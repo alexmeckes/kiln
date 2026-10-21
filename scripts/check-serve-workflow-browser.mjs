@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { loadavg } from 'node:os';
 import { argumentsMap, launchBrowser } from './performance-browser.mjs';
 
 const options = argumentsMap();
@@ -10,8 +11,8 @@ for (const key of ['url', 'project', 'output', 'mode', 'multiplier'])
 const base = new URL(options.get('url'));
 assert(['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname));
 const mode = options.get('mode');
-assert(['serve', 'dev'].includes(mode));
-const multiplier = Number(options.get('multiplier'));
+assert(['serve', 'dev', 'warm'].includes(mode));
+let multiplier = Number(options.get('multiplier'));
 assert(Number.isInteger(multiplier) && multiplier > 0 && multiplier < 998);
 const output = resolve(options.get('output'));
 const sourcePath = resolve(options.get('project'), 'game/src/lib.rs');
@@ -21,6 +22,7 @@ const pages = [];
 let browser;
 let validSource;
 const delay = (ms) => new Promise((done) => setTimeout(done, ms));
+const epochMilliseconds = () => performance.timeOrigin + performance.now();
 async function status() {
   const response = await fetch(new URL('/api/reload', base), { signal: AbortSignal.timeout(5000) });
   const body = await response.json();
@@ -93,22 +95,132 @@ async function observe(label, selected, expected) {
   }
   await writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
 }
+
+async function warmEdits(initial) {
+  const samples = Number(options.get('samples'));
+  assert(Number.isInteger(samples) && samples >= 1 && samples <= 10);
+  report.warm_samples = [];
+  for (let index = 0; index < samples; index++) {
+    const source = await readFile(sourcePath, 'utf8');
+    const expression = /counter\.speed \* (?:(\d+)\.0 \* )?context\.input/g;
+    const matches = [...source.matchAll(expression)];
+    assert.equal(matches.length, 1);
+    assert.equal(Number(matches[0][1] || 1), multiplier);
+    validSource = source.replace(expression, `counter.speed * ${multiplier + 1}.0 * context.input`);
+    const began = performance.now();
+    const sample = {
+      index,
+      previous_build_id: initial.build_id,
+      edit_started_at_unix_ms: epochMilliseconds(),
+      expected_counter: multiplier + 1,
+      load_average_before_1_5_15m: loadavg(),
+      passed: false,
+      backends: [],
+    };
+    // Retain attempted samples and partial observations if a later wait fails.
+    report.warm_samples.push(sample);
+    // Only shipped Studio polls the service during this interval. Extra observer
+    // status requests would hash project sources and perturb the measured path.
+    const observations = pages.map(async ({ page, backend, events }) => {
+      await page.waitForFunction(
+        (previous) => {
+          const value = window.engineStudio?.progress();
+          return value?.ready && value.loaded_build_id !== previous && value.submitted_frames > 0;
+        },
+        initial.build_id,
+        { timeout: 120000, polling: 50 },
+      );
+      const observed = performance.now();
+      const progress = await page.evaluate(() => engineStudio.progress());
+      const row = {
+        backend,
+        progress,
+        edit_to_first_matching_observation_seconds: (observed - began) / 1000,
+        observed_at_unix_ms: performance.timeOrigin + observed,
+        browser_first_submission_at_unix_ms:
+          progress.browser_time_origin_ms + progress.first_submitted_at_ms,
+        browser_navigation_to_submission_seconds: progress.first_submitted_at_ms / 1000,
+        studio_events: events.filter(
+          (event) => event.observed_at_unix_ms >= sample.edit_started_at_unix_ms,
+        ),
+      };
+      sample.backends.push(row);
+      return row;
+    });
+    await writeFile(sourcePath, validSource);
+    sample.edit_write_completed_at_unix_ms = epochMilliseconds();
+    sample.backends = await Promise.all(observations);
+    sample.edit_to_both_first_matching_observations_seconds = (performance.now() - began) / 1000;
+    assert.equal(
+      sample.backends[0].progress.loaded_build_id,
+      sample.backends[1].progress.loaded_build_id,
+    );
+    for (const row of sample.backends) {
+      assert.notEqual(row.progress.application_identity, initial.identities.simulation);
+      assert.equal(row.progress.asset_error, false);
+      row.edit_to_browser_first_submission_seconds =
+        (row.browser_first_submission_at_unix_ms - sample.edit_started_at_unix_ms) / 1000;
+      row.observation_lag_after_browser_submission_seconds =
+        (row.observed_at_unix_ms - row.browser_first_submission_at_unix_ms) / 1000;
+    }
+    // Publication/factory checks, clicks, state dumps and screenshots follow the
+    // timed first-frame endpoint. They cannot inflate the feedback measurement.
+    const selected = await status();
+    assert.equal(selected.status, 'ready');
+    assert.equal(selected.stale, false);
+    assert.equal(selected.build_id, sample.backends[0].progress.loaded_build_id);
+    await observe(`warm-${index + 1}`, selected, multiplier + 1);
+    sample.verification_completed_at_unix_ms = epochMilliseconds();
+    sample.load_average_after_1_5_15m = loadavg();
+    sample.passed = true;
+    await writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+    initial = selected;
+    multiplier++;
+  }
+  return initial;
+}
 try {
-  const initial = await waitStatus((value) => value.status === 'ready' && !value.stale);
+  let initial = await waitStatus((value) => value.status === 'ready' && !value.stale);
   browser = await launchBrowser();
   report.browser_version = browser.version();
   for (const backend of ['webgl', 'webgpu']) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
     const errors = [];
+    const events = [];
     page.on('pageerror', (error) => errors.push(error.message));
-    pages.push({ page, context, backend, errors });
+    page.on('framenavigated', (frame) => {
+      if (frame === page.mainFrame())
+        events.push({
+          kind: 'navigation',
+          observed_at_unix_ms: epochMilliseconds(),
+          url: frame.url(),
+        });
+    });
+    page.on('response', async (response) => {
+      if (new URL(response.url()).pathname !== '/api/reload') return;
+      const observed = epochMilliseconds();
+      try {
+        const body = await response.json();
+        events.push({
+          kind: 'studio-build-status',
+          observed_at_unix_ms: observed,
+          request_timing: response.request().timing(),
+          status: body.result?.status,
+          build_id: body.result?.build_id,
+        });
+      } catch {
+        /* dev may replace its service during a response. */
+      }
+    });
+    pages.push({ page, context, backend, errors, events });
     const url = new URL(base);
     url.searchParams.set('backend', backend);
     await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 120000 });
   }
   await observe('initial', initial, multiplier);
-  if (mode === 'dev') {
+  if (mode === 'warm') initial = await warmEdits(initial);
+  if (mode === 'dev' || mode === 'warm') {
     const original = await readFile(sourcePath, 'utf8');
     const matches = [...original.matchAll(/counter\.speed \* (?:(\d+)\.0 \* )?context\.input/g)];
     assert.equal(matches.length, 1, 'Expected one counter multiplier');
