@@ -28,9 +28,21 @@ exports, saves, selected builds and authored files were retained.
   Backtrace locations remain available; variable/type debugger inspection needs
   an explicit `CARGO_PROFILE_DEV_DEBUG=2` or `CARGO_PROFILE_TEST_DEBUG=2` rebuild.
   CI keeps its existing zero-symbol overrides. Release profiles are unchanged.
-- Do not copy target caches into evidence or consolidate independent projects
+- Do not retain copied target caches in completed evidence or consolidate independent projects
   into a global Cargo target: the [build contract](build-identities.md) records
   a correctness issue with shared unhashed Wasm libraries.
+
+An explicit `ENGINE_BUILD_CACHE_SOURCE` hint can seed an absent project target
+from a compatible trusted project's current cache. This creates independent
+private copies, with no global cache, index or extra donor retention. It copies
+only the selected host/Wasm profile's dependency/build/fingerprint slices;
+incremental state, project package outputs, tests outside these slices and
+publications are excluded. The complete seed is capped at 8 GiB and 50,000 files,
+and requires free space for its logical size plus 1 GiB before copying. An
+oversized, busy, stale or incompatible donor falls back to ordinary compilation.
+The donor remains owned by its project and may be cleaned normally; the new
+target follows this same per-project lifecycle. See the
+[admission contract](build-identities.md#optional-private-dependency-seeding).
 
 ## Completed disposable proofs
 

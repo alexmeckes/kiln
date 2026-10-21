@@ -1,5 +1,24 @@
 # Web packaging and performance evidence
 
+## First project dependency reuse — 2026-10-20
+
+One local macOS counter-fixture pair measured an empty private target at 127.629
+seconds and an explicitly seeded private target at 12.865 seconds, including
+3.497 seconds for donor admission and independent dependency copies. Native
+Cargo changed from 67.820 to 2.790 seconds and Wasm Cargo from 55.332 to 3.626
+seconds; each seeded target compiled only the game and wrapper. The CLI, dev
+profile and all 1,917 SDK input hashes matched. The seeded copy changed the
+existing counter multiplier from 26 to 27 before timing and verified that output,
+complete native/Wasm state and JSON save continuation. No new game was added.
+
+This is one warm-registry/OS-cache pair with uncontrolled unrelated OS load,
+not a general speedup estimate. A compatible completed donor is required; a
+first-ever build still compiles its dependencies. Both task-owned compiler caches
+were removed afterward. The [repeatable protocol](first-run-builds.md) and
+[portable acceptance](first-run-builds-acceptance.json) retain phase/artifact/byte
+counts, refusal probes, a subsequent edit and save-rejection proof, real browser
+first submissions on both backends, launch limitations and cleanup receipts.
+
 ## Lifecycle and completed-query scaling — 2026-10-20
 
 The dev-profile `lifecycle_scaling_bench` fixture measures commands separately

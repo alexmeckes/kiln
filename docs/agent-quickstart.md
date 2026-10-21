@@ -343,6 +343,23 @@ top-down actors, use the supported [physics reset recipe](top-down2d.md#restarti
 
 `engine new PATH --template game` creates `engine.toml`, a game crate and matching native/Wasm entrypoints. Build and export execute trusted local Cargo code.
 
+A project's first build normally compiles its private native/Wasm dependencies.
+When another trusted project already has a current compatible build, an optional
+hint can seed dependencies for an additional project's first build:
+
+```sh
+ENGINE_BUILD_CACHE_SOURCE=/absolute/completed-project \
+  "$ENGINE" build --project "$PROJECT" --profile dev
+```
+
+Inspect `build_cache_seed.status` and its `reason` when skipped. Seeding uses
+independent bounded copies; Cargo still validates fingerprints and compiles the
+destination game and entrypoints. It requires matching SDK, dependencies,
+compiler, profile and configuration, and an absent destination `.engine/target`.
+It does not accelerate the first ever build without a compatible donor.
+See [cache admission](build-identities.md#optional-private-dependency-seeding)
+and [storage limits](build-storage.md).
+
 | Command | Effect |
 | --- | --- |
 | `engine build-status --project ROOT` | Recompute freshness and read diagnostics; no compilation, publication or selection |

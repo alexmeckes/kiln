@@ -1,6 +1,7 @@
 //! Trusted local Rust application builds and transport-independent project dispatch.
 mod android;
 mod application_identity;
+mod cache_seed;
 mod cargo;
 mod desktop;
 pub(crate) use android::{build_android_player, package_android_apk};
@@ -678,6 +679,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
     metadata_command
         .arg(crate::toolchain::prerequisites::rust_selector())
         .args(["metadata", "--format-version", "1"])
+        .env_remove(cache_seed::SOURCE_VARIABLE)
         .current_dir(&root);
     let metadata = metadata_command
         .output()
@@ -743,6 +745,8 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
             json!({"native_cargo":0,"wasm_cargo":0,"bindgen_and_staging":0});
         // Stored Cargo reports describe the original compile, not this reuse.
         current["cargo_output"] = json!({"native":null,"wasm":null});
+        current["build_cache_seed"] =
+            json!({"status":"not_needed","reason":"verified_publication_reused"});
         emit(
             json!({"phase":"build_plan","profile":profile,"status":"reused",
             "reason":["unchanged_inputs_and_verified_payloads"],"artifact_actions":current["artifact_actions"]}),
@@ -769,6 +773,11 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         "invalidation":input_changes(&root, &previous, &inputs)?}),
     );
     let mut diagnostics = Vec::new();
+    let build_cache_seed = if compile_native || compile_wasm {
+        cache_seed::seed(&root, &manifest, &inputs, profile, &graph)
+    } else {
+        json!({"status":"not_needed","reason":"verified_native_and_wasm_reused"})
+    };
     let attempt = (|| {
         let wasm_started = Instant::now();
         let wasm_artifacts = if compile_wasm {
@@ -912,6 +921,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                     .map_err(|error| CliError::io(&published, error))?;
             }
             let mut ready = json!({
+                "build_cache_seed":build_cache_seed,
                 "cargo_output":{"native":native_artifacts.report.summary(),"wasm":wasm_artifacts.report.summary()},
                 "artifact_actions":{"native":if compile_native {"compiled"} else {"reused"},"wasm":if compile_wasm {"compiled"} else {"reused"},"web":"packaged"},
                 "last_build_plan":plan,"build_changes":input_changes(&root, &previous, &inputs)?,"build_reused":false,
@@ -940,6 +950,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         Ok(value) => Ok(value),
         Err(error) => {
             let mut failed = previous;
+            failed["build_cache_seed"] = build_cache_seed;
             failed["status"] = json!("failed");
             failed["current_source_hash"] = json!(inputs.source_hash);
             failed["current_identities"] = json!(inputs.identities);

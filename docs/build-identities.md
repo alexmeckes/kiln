@@ -183,6 +183,40 @@ not establish complete packaged source provenance. `selected_publication` report
 the service's selection separately. These observations do not hash loaded Wasm
 bytes or establish GPU completion.
 
+## Optional private dependency seeding
+
+`ENGINE_BUILD_CACHE_SOURCE=/absolute/trusted-project` is an optional build hint
+for an additional project's first build. It never shares a writable target or
+copies publication/status files. An existing destination target, including an
+empty one, is left untouched. The first ever build still needs compilation when
+no compatible donor exists.
+
+Admission requires a current, verified donor publication for the requested
+profile, the same canonical SDK and complete SDK source hashes, matching Cargo
+manifests/lockfiles/configuration and the exact compiler recorded by Cargo.
+Reobserving the donor with the current build environment must reproduce its
+published source identity. Project Rust source may differ; project package and
+target artifacts/fingerprints are excluded so destination factories compile
+again. Project-owned build scripts conservatively disable seeding. Trusted SDK
+and dependency build scripts retain the ordinary declared-input limitations:
+external state and raw concurrent Cargo activity remain caller-controlled.
+
+The destination build lock is already held. The donor lock is acquired without
+waiting, so reciprocal hints cannot deadlock. Selected host/Wasm profile
+`deps`, `build` and `.fingerprint` slices are copied into temporary private
+storage, with cached file modification times preserved. No authored source
+timestamps change. Symlinks, mounted subtrees, incomplete copies and exceeded
+storage limits reject the seed; temporary files are removed before ordinary
+Cargo compilation continues. Cargo still revalidates copied fingerprints.
+Native factory probes, Cargo-reported artifact confinement, complete source
+guards and native/Wasm/browser publication integrity remain required.
+
+`build_cache_seed` reports `seeded`, `skipped`, `not_requested` or `not_needed`,
+with a skip reason or copied bytes/files and elapsed time. The hint's location
+is not a simulation input and cannot change checkpoint compatibility. See
+[storage policy](build-storage.md) and the [repeatable first-run measurement](first-run-builds.md) for
+the measured scope; a seeded first build is distinct from an entirely cold one.
+
 ## Existing saves and verification
 
 The identity format change conservatively invalidates exact checkpoints from

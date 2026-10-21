@@ -195,6 +195,9 @@ fn run_command_with_reader(
     start_stderr: impl FnOnce(ChildStderr) -> std::io::Result<JoinHandle<CapturedOutput>>,
 ) -> Result<CargoArtifacts, CliError> {
     let _progress = PhaseProgress::start(phase.name());
+    // This hint controls orchestration only. It must not become an undeclared
+    // option_env!/build-script input to otherwise identical compiled factories.
+    command.env_remove(super::cache_seed::SOURCE_VARIABLE);
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -415,6 +418,16 @@ fn observe_test_failure(bytes: &[u8], report: &mut CargoReport) {
 mod tests {
     use super::*;
     use std::{fs, io::Cursor};
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_seed_location_is_not_a_compiler_or_build_script_input() {
+        let mut command = Process::new("sh");
+        command
+            .args(["-c", "test -z \"$ENGINE_BUILD_CACHE_SOURCE\""])
+            .env(super::super::cache_seed::SOURCE_VARIABLE, "/private/donor");
+        run_command(command, &mut Vec::new(), CargoPhase::NativeBuild).unwrap();
+    }
 
     #[test]
     fn assertion_identity_survives_a_large_scene_diff() {
