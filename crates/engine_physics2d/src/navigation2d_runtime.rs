@@ -66,14 +66,28 @@ fn route_matches(
             && route.query.max_cost == agent.max_cost
     })
 }
-fn plan(
-    state: &mut NavigationAgentState2d,
-    agent: &NavigationAgent2d,
-    prepared: &PreparedNavigation2d,
+struct PlanRequest<'a> {
+    agent: &'a NavigationAgent2d,
+    prepared: &'a PreparedNavigation2d,
     start: [f32; 2],
     tick: u64,
     fresh: bool,
+    admissions_remaining: &'a mut usize,
+}
+fn plan(
+    world: &mut EngineWorld,
+    id: &str,
+    state: &mut NavigationAgentState2d,
+    request: PlanRequest<'_>,
 ) -> Result<(), String> {
+    let PlanRequest {
+        agent,
+        prepared,
+        start,
+        tick,
+        fresh,
+        admissions_remaining,
+    } = request;
     if !fresh && state.planned_tick.is_some() {
         if state.replan_count >= agent.max_replans {
             state.status = NavigationStatus2d::Blocked;
@@ -82,6 +96,18 @@ fn plan(
         }
         state.replan_count += 1;
     }
+    state.planned_tick = Some(tick);
+    if budgeted::enabled(world) {
+        return budgeted::submit(
+            world,
+            id,
+            state,
+            agent,
+            prepared,
+            start,
+            admissions_remaining,
+        );
+    }
     let result = prepared.route(
         start,
         agent
@@ -89,6 +115,10 @@ fn plan(
             .ok_or("Navigation2D plan requires destination")?,
         agent.max_cost,
     )?;
+    accept_route(state, result);
+    Ok(())
+}
+pub(super) fn accept_route(state: &mut NavigationAgentState2d, result: NavigationRouteResult2d) {
     state.status = if result.status == NavigationRouteStatus2d::Found {
         NavigationStatus2d::Following
     } else {
@@ -103,8 +133,6 @@ fn plan(
     };
     state.route = Some(result);
     state.waypoint = 0;
-    state.planned_tick = Some(tick);
-    Ok(())
 }
 fn target(state: &mut NavigationAgentState2d, start: [f32; 2]) -> Option<[f32; 2]> {
     let points = &state.route.as_ref()?.route.as_ref()?.waypoints;
@@ -139,8 +167,12 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
     dynamic::sample(world, context.tick)?;
     cache::refresh(world)?;
     ownership::invalidate_changed_routes(world)?;
+    budgeted::synchronize(world)?;
     let neighbors = crowd::capture(world)?;
-    for id in world.query_active::<NavigationAgent2d>() {
+    let mut admissions_remaining = MAX_NAVIGATION_ADMISSIONS_PER_TICK2D;
+    let mut ids = world.query_active::<NavigationAgent2d>();
+    budgeted::order_followers(world, &mut ids);
+    for id in ids {
         let agent = world.get::<NavigationAgent2d>(&id).unwrap().clone();
         let (start, profile, controller) = geometry(world, &id, &agent)?;
         let prepared = cache::observed_preparation(world, &agent, profile)?;
@@ -175,6 +207,24 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             state.waypoint = 0;
             state.blocked_ticks = 0;
         } else {
+            let planning = budgeted::poll(world, &id, &mut state)?;
+            if !planning
+                && state.status == NavigationStatus2d::Pending
+                && matches!(
+                    state.reason,
+                    NavigationReason2d::QueueCapacity | NavigationReason2d::AdmissionBudget
+                )
+            {
+                budgeted::submit(
+                    world,
+                    &id,
+                    &mut state,
+                    &agent,
+                    &prepared,
+                    start,
+                    &mut admissions_remaining,
+                )?;
+            }
             let matches = route_matches(&state, &agent, &prepared);
             let due = state.planned_tick.is_none_or(|tick| {
                 context.tick.saturating_sub(tick) >= u64::from(agent.replan_interval_ticks)
@@ -182,12 +232,30 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             let blocked_replan = state.status == NavigationStatus2d::Following
                 && state.blocked_ticks >= agent.replan_interval_ticks
                 && due;
-            if fresh || ((!matches || blocked_replan) && due) {
-                plan(&mut state, &agent, &prepared, start, context.tick, fresh)?;
+            if !planning
+                && state.status != NavigationStatus2d::Pending
+                && (fresh || ((!matches || blocked_replan) && due))
+            {
+                plan(
+                    world,
+                    &id,
+                    &mut state,
+                    PlanRequest {
+                        agent: &agent,
+                        prepared: &prepared,
+                        start,
+                        tick: context.tick,
+                        fresh,
+                        admissions_remaining: &mut admissions_remaining,
+                    },
+                )?;
             }
             if !route_matches(&state, &agent, &prepared) {
                 // Old policy is never applied while a direct-edit replan is throttled.
-                if state.status != NavigationStatus2d::Blocked {
+                if !matches!(
+                    state.status,
+                    NavigationStatus2d::Blocked | NavigationStatus2d::Pending
+                ) {
                     state.status = NavigationStatus2d::Idle;
                     state.reason = NavigationReason2d::SourceChanged;
                 }
@@ -198,7 +266,19 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 {
                     next = None;
                     if due {
-                        plan(&mut state, &agent, &prepared, start, context.tick, false)?;
+                        plan(
+                            world,
+                            &id,
+                            &mut state,
+                            PlanRequest {
+                                agent: &agent,
+                                prepared: &prepared,
+                                start,
+                                tick: context.tick,
+                                fresh: false,
+                                admissions_remaining: &mut admissions_remaining,
+                            },
+                        )?;
                     }
                     if state.status == NavigationStatus2d::Following {
                         next = target(&mut state, start)
@@ -254,7 +334,10 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
 
 pub(super) fn complete(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     let ids = world.query_active::<NavigationAgent2d>();
-    if ids.iter().cloned().collect::<BTreeSet<_>>()
+    if world
+        .query::<NavigationAgent2d>()
+        .into_iter()
+        .collect::<BTreeSet<_>>()
         != world
             .resource::<ownership::Navigation2dOwnership>()
             .unwrap()

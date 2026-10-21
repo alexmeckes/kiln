@@ -978,3 +978,320 @@ fn dormant_scene_rebases_job_boundaries_and_deadlines_without_computation() {
         JobStatus::Completed { work_units: 1, .. }
     ));
 }
+
+struct ReservedCounter;
+impl RuntimeJob for ReservedCounter {
+    type Input = Task;
+    type Progress = u32;
+    type Output = String;
+    fn reserved_bytes(_: &Task) -> Result<usize, String> {
+        Ok(2048)
+    }
+    fn validate_input(i: &Task) -> Result<(), String> {
+        Counter::validate_input(i)
+    }
+    fn validate_progress(i: &Task, p: &u32) -> Result<(), String> {
+        Counter::validate_progress(i, p)
+    }
+    fn validate_output(i: &Task, p: &u32, o: &String) -> Result<(), String> {
+        Counter::validate_output(i, p, o)
+    }
+    fn step(i: &Task, p: &u32) -> Result<JobStep<u32, String>, String> {
+        Counter::step(i, p)
+    }
+}
+fn reserved_builder() -> EngineBuilder {
+    let mut b = builder_with(JobLimits {
+        max_job_bytes: 2048,
+        max_total_bytes: 4096,
+        ..JobLimits::default()
+    });
+    b.register_job::<ReservedCounter>("test.reserved@1", json!({"reservation":2048}))
+        .unwrap();
+    b
+}
+#[test]
+fn reservations_backpressure_without_consuming_identity_and_restore_exactly() {
+    assert_eq!(JobLimits::default().max_job_bytes, 64 * 1024);
+    assert_eq!(JobLimits::default().max_total_bytes, 512 * 1024);
+    let mut e = reserved_builder().build(scene(), 7).unwrap();
+    let mut handle = None;
+    edit(&mut e, |w| {
+        let owner = w.entity_lifetime(OWNER).unwrap();
+        let JobAdmission::Submitted(h) =
+            w.try_submit_job::<ReservedCounter>(&owner, task(1), 0, JobOptions::default())?
+        else {
+            panic!("first job must fit");
+        };
+        assert_eq!(w.job_input(&h)?.unwrap().target, 1);
+        let before = w.resource_json(RUNTIME_JOBS)?;
+        assert!(matches!(
+            w.try_submit_job::<ReservedCounter>(&owner, task(1), 0, JobOptions::default())?,
+            JobAdmission::AtCapacity
+        ));
+        assert_eq!(w.resource_json(RUNTIME_JOBS)?, before);
+        handle = Some(h);
+        Ok(())
+    });
+    let h = handle.unwrap();
+    let cp = e.checkpoint().unwrap();
+    let mut restored = reserved_builder()
+        .restore_checkpoint(scene(), cp.clone())
+        .unwrap();
+    for _ in 0..3 {
+        step(&mut e);
+        step(&mut restored);
+        assert_eq!(e.checkpoint().unwrap(), restored.checkpoint().unwrap());
+    }
+    edit(&mut e, |w| {
+        // Completed receipts still reserve their declared space until acknowledged.
+        let owner = w.entity_lifetime(OWNER).unwrap();
+        assert!(matches!(
+            w.try_submit_job::<ReservedCounter>(&owner, task(1), 0, JobOptions::default())?,
+            JobAdmission::AtCapacity
+        ));
+        assert!(w.take_job_receipt(&h)?.is_some());
+        assert!(w.job_input(&h)?.is_none());
+        assert!(matches!(
+            w.try_submit_job::<ReservedCounter>(&owner, task(1), 0, JobOptions::default())?,
+            JobAdmission::Submitted(_)
+        ));
+        Ok(())
+    });
+    let mut source = reserved_builder()
+        .restore_checkpoint(scene(), cp.clone())
+        .unwrap();
+    let before = source.world().job_input_identity(&h).unwrap().unwrap();
+    let restored = reserved_builder()
+        .restore_checkpoint(scene(), cp.clone())
+        .unwrap();
+    assert_ne!(
+        before,
+        restored.world().job_input_identity(&h).unwrap().unwrap()
+    );
+    step(&mut source);
+    assert_eq!(
+        before,
+        source.world().job_input_identity(&h).unwrap().unwrap()
+    );
+    let mut corrupt = cp.resources[RUNTIME_JOBS].clone();
+    corrupt["entries"]["1"]["reserved_bytes"] = json!(2047);
+    assert!(
+        source
+            .replace_resources(BTreeMap::from([(RUNTIME_JOBS.into(), corrupt)]))
+            .err()
+            .unwrap()
+            .contains("reservation")
+    );
+}
+#[test]
+fn impossible_reservation_is_error_not_retryable_backpressure() {
+    let mut b = builder_with(JobLimits {
+        max_job_bytes: 1024,
+        max_total_bytes: 4096,
+        ..Default::default()
+    });
+    b.register_job::<ReservedCounter>("test.reserved@1", json!({}))
+        .unwrap();
+    let mut e = b.build(scene(), 7).unwrap();
+    edit(&mut e, |w| {
+        let before = w.resource_json(RUNTIME_JOBS)?;
+        assert!(
+            w.try_submit_job::<ReservedCounter>(
+                &w.entity_lifetime(OWNER).unwrap(),
+                task(1),
+                0,
+                JobOptions::default()
+            )
+            .err()
+            .unwrap()
+            .contains("max_job_bytes")
+        );
+        assert_eq!(w.resource_json(RUNTIME_JOBS)?, before);
+        Ok(())
+    });
+}
+
+#[test]
+fn cached_payload_validation_never_survives_resource_decoding_or_bad_step_output() {
+    let mut e = builder_with(JobLimits {
+        work_units_per_tick: 1,
+        ..Default::default()
+    })
+    .build(scene(), 7)
+    .unwrap();
+    let h = submit(&mut e, 2);
+    for phase in 0..4 {
+        let before = e.checkpoint().unwrap();
+        let mut invalid = before.resources[RUNTIME_JOBS].clone();
+        if phase < 2 {
+            invalid["entries"]["1"]["progress"] = json!(3);
+        } else {
+            invalid["entries"]["1"]["state"]["output"] = json!("wrong");
+        }
+        let error = e
+            .replace_resources(BTreeMap::from([(RUNTIME_JOBS.into(), invalid)]))
+            .expect_err("Decoded payload must be validated again");
+        assert!(error.contains("counter"), "{error}");
+        assert_eq!(e.checkpoint().unwrap(), before);
+        if phase < 3 {
+            step(&mut e);
+        }
+    }
+    let mut invalid_step = task(2);
+    invalid_step.behavior = 2;
+    edit(&mut e, |world| {
+        world.replace_job(
+            &h,
+            invalid_step.clone(),
+            0,
+            JobOptions {
+                input_revision: 1,
+                expires_tick: None,
+            },
+        )?;
+        Ok(())
+    });
+    let error = e
+        .step(InputState::default())
+        .expect_err("New progress must invalidate its old certificate");
+    assert!(error.contains("Invalid counter progress"), "{error}");
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LossyJobNumber(u32);
+impl Serialize for LossyJobNumber {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u32(self.0 % 10)
+    }
+}
+impl<'de> Deserialize<'de> for LossyJobNumber {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        u32::deserialize(deserializer).map(Self)
+    }
+}
+struct LossyWireJob;
+impl RuntimeJob for LossyWireJob {
+    type Input = LossyJobNumber;
+    type Progress = LossyJobNumber;
+    type Output = LossyJobNumber;
+    fn validate_input(input: &Self::Input) -> Result<(), String> {
+        if !(1..10).contains(&input.0) {
+            return Err("Lossy input was not decoded from its wire value".into());
+        }
+        Ok(())
+    }
+    fn validate_progress(input: &Self::Input, progress: &Self::Progress) -> Result<(), String> {
+        if progress.0 > input.0 {
+            return Err("Lossy progress was not decoded from its wire value".into());
+        }
+        Ok(())
+    }
+    fn validate_output(
+        input: &Self::Input,
+        progress: &Self::Progress,
+        output: &Self::Output,
+    ) -> Result<(), String> {
+        if progress != input || output != input {
+            return Err("Lossy result was not decoded from its wire value".into());
+        }
+        Ok(())
+    }
+    fn step(
+        input: &Self::Input,
+        progress: &Self::Progress,
+    ) -> Result<JobStep<Self::Progress, Self::Output>, String> {
+        let next = progress.0 + 1;
+        if next == input.0 {
+            Ok(JobStep::Complete {
+                progress: LossyJobNumber(next + 10),
+                output: LossyJobNumber(next + 20),
+            })
+        } else {
+            Ok(JobStep::Continue(LossyJobNumber(next + 10)))
+        }
+    }
+}
+fn lossy_builder() -> EngineBuilder {
+    let mut builder = builder_with(JobLimits {
+        work_units_per_tick: 1,
+        ..Default::default()
+    });
+    builder
+        .register_job::<LossyWireJob>("test.lossy_wire@1", json!({"wire":"modulo_ten"}))
+        .unwrap();
+    builder
+}
+#[test]
+fn typed_payload_caches_use_wire_decoding_for_submission_steps_and_restore() {
+    let mut engine = lossy_builder().build(scene(), 7).unwrap();
+    let mut handle = None;
+    edit(&mut engine, |world| {
+        handle = Some(world.submit_job::<LossyWireJob>(
+            &world.entity_lifetime(OWNER).unwrap(),
+            LossyJobNumber(42),
+            LossyJobNumber(100),
+            JobOptions::default(),
+        )?);
+        Ok(())
+    });
+    let mut handle = handle.unwrap();
+    assert_eq!(
+        engine.world().job_input(&handle).unwrap(),
+        Some(LossyJobNumber(2))
+    );
+    for _ in 0..3 {
+        let checkpoint = engine.checkpoint().unwrap();
+        let mut restored = lossy_builder()
+            .restore_checkpoint(scene(), checkpoint)
+            .unwrap();
+        step(&mut engine);
+        step(&mut restored);
+        assert_eq!(engine.checkpoint().unwrap(), restored.checkpoint().unwrap());
+    }
+    assert!(matches!(
+        engine
+            .world()
+            .job_observation(&handle)
+            .unwrap()
+            .unwrap()
+            .status,
+        JobStatus::Completed {
+            progress: LossyJobNumber(2),
+            output: LossyJobNumber(2),
+            ..
+        }
+    ));
+    edit(&mut engine, |world| {
+        handle = world.replace_job(
+            &handle,
+            LossyJobNumber(43),
+            LossyJobNumber(100),
+            JobOptions {
+                input_revision: 1,
+                expires_tick: None,
+            },
+        )?;
+        assert_eq!(world.job_input(&handle)?, Some(LossyJobNumber(3)));
+        Ok(())
+    });
+    let checkpoint = engine.checkpoint().unwrap();
+    let mut restored = lossy_builder()
+        .restore_checkpoint(scene(), checkpoint)
+        .unwrap();
+    for _ in 0..4 {
+        step(&mut engine);
+        step(&mut restored);
+        assert_eq!(engine.checkpoint().unwrap(), restored.checkpoint().unwrap());
+    }
+    edit(&mut engine, |world| {
+        let receipt = world.take_job_receipt(&handle)?.unwrap();
+        assert_eq!(
+            receipt.outcome,
+            JobOutcome::Completed {
+                output: LossyJobNumber(3)
+            }
+        );
+        Ok(())
+    });
+}

@@ -1,0 +1,763 @@
+{
+  "feature": "Opt-in budgeted Navigation2D planning",
+  "recorded_at_utc": "2026-10-21T23:02:09.796915+00:00",
+  "source_parent_commit": "599b0cf8f770b7e33454c0609eeac07ec82515cc",
+  "source_files_sha256": {
+    "crates/engine_core/src/jobs.rs": "1a08152bafeb00f23ab560771935a56ef31157b1b0303248d28dcea3684f6bda",
+    "crates/engine_core/src/system_access.rs": "fbbf091bbc0ea07133d18c3538271c232c094431b5e7e0858a26911662981683",
+    "crates/engine_core/tests/jobs.rs": "7e1a637f66c4bd1d3ec5207267d69bcd658617ff2dea1772901131a8d8e53b4a",
+    "crates/engine_features/src/navigation2d/mod.rs": "3b8bd1c68204af3e64122f93091f12dd4bfad5d53d2647265214dd8eba552441",
+    "crates/engine_features/src/navigation2d/job.rs": "4d9b8e5d21096fa28bf04b3b67fb78ae1249c7012ffa06cf5ebbfd437499f030",
+    "crates/engine_features/src/navigation2d/job/packed.rs": "0ebca8015fb20f0b9939a12d8ee78766399a8fe8b6e1a007fc163fe40dbc42a6",
+    "crates/engine_features/src/navigation2d/job/validation.rs": "7cf4039a686feca56b387451145848853e7293cef45c43cda27e4cb762dba362",
+    "crates/engine_features/tests/navigation2d_jobs.rs": "3747cf568c6ea1864f8f2e5eda900021763f9971444be1bddc3130ada1fecdcf",
+    "crates/engine_features/examples/navigation2d_bench.rs": "0655de7d86d3ad9d7225d7da322a478d0a9a736685dc6742aa4cf3d331e7aa3a",
+    "crates/engine_physics2d/src/navigation2d.rs": "ee30a7a548258f72b6d46a5066c90b4ef77bca0f5165ceade3af69d8c52168d8",
+    "crates/engine_physics2d/src/navigation2d_cache.rs": "0fcc3458b33e79d69f4778c26059e966c3975b2efaab464caec726560f79d807",
+    "crates/engine_physics2d/src/navigation2d_ownership.rs": "7952f9b697361b130057a096bd823153f671c24752f03bc294a202f0fdd3df11",
+    "crates/engine_physics2d/src/navigation2d_runtime.rs": "ab8038779044479e50e05f1f763f2572e91bba1838343ac3926375983b7dcad6",
+    "crates/engine_physics2d/src/navigation2d_validation.rs": "41b31ede402bee5d041dcbaf457d052f592c003343dc4ebd40216e638f53f2df",
+    "crates/engine_physics2d/src/navigation2d_budgeted.rs": "1f918609521290e5b801845d4f8ef61b1f47d840630a87383223488e663b1573",
+    "crates/engine_physics2d/examples/navigation2d_budgeted_bench.rs": "3741881e9a6778cc97dcab97ea352157f7c7456a3c7088a65912f8eeba4dff27",
+    "crates/engine_physics2d/examples/navigation2d_budgeted_demo.rs": "750cf6b6dc188dbfaf626875c4c93d7e8c5b326a9488a6df5fb614685bf33915",
+    "crates/engine_physics2d/examples/support/navigation2d_budgeted.rs": "2e14acd970e8c51ac719129a7168000ebdfa3e6ac986ae3d4eb625b289a77433",
+    "crates/engine_physics2d/tests/navigation2d_budgeted.rs": "5f62b1c0eeb20a5de45195cdeb7b2309c3d2fd5f0557c62a5b99272bf12a9ebd",
+    "crates/engine_physics2d/tests/navigation2d_budgeted_fixture.rs": "8717a158a4f628549acbb512853ea4a98c6f4f96846070f071d263ec362539d3"
+  },
+  "host": {
+    "architecture": "arm64",
+    "macos": "26.6.2",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)"
+  },
+  "verification": {
+    "test_counts": {
+      "core-final": 293,
+      "feature-final": 7,
+      "physics-final": 16
+    },
+    "clippy": "engine_core, engine_features, engine_physics2d; all targets; warnings denied",
+    "format_and_script_syntax": "passed",
+    "native_wasm_navigation": {
+      "passed": true,
+      "scope": "Exact native dev/Node-Wasm release snapshots, complete solver checkpoints and saved continuation. No device, GPU or wall-time performance claim.",
+      "assertions": [
+        "pending_no_movement",
+        "goal_replacement",
+        "map_replacement",
+        "pending_cancel",
+        "owner_expiry",
+        "pause_no_work",
+        "exact_running_restore",
+        "exact_pending_publication_restore",
+        "zero_delta_no_work",
+        "synchronous_route_equivalence",
+        "physical_arrival",
+        "unreachable_result",
+        "multi_owner_capacity_wait_restore",
+        "complete_solver_continuation",
+        "acknowledged_queue_empty"
+      ],
+      "metrics": [
+        {
+          "checkpoint_job_phases": [
+            "running"
+          ],
+          "checkpoint_job_work_units": 1,
+          "checkpoint_jobs": 1,
+          "checkpoint_tick": 2,
+          "complete_checkpoint_continuation": true,
+          "final_jobs": 0,
+          "final_position": [
+            6.499996185302734,
+            4.5,
+            2
+          ],
+          "final_status": "arrived",
+          "final_tick": 242,
+          "first_route_tick": 5,
+          "kind": "arrival",
+          "max_jobs": 64,
+          "restored_ticks": 240,
+          "secondary_position": null,
+          "secondary_status": null
+        },
+        {
+          "checkpoint_job_phases": [],
+          "checkpoint_job_work_units": 0,
+          "checkpoint_jobs": 0,
+          "checkpoint_tick": 2,
+          "complete_checkpoint_continuation": true,
+          "final_jobs": 0,
+          "final_position": [
+            6.499999046325684,
+            5.5,
+            2
+          ],
+          "final_status": "arrived",
+          "final_tick": 242,
+          "first_route_tick": 7,
+          "kind": "goal_changed",
+          "max_jobs": 64,
+          "restored_ticks": 240,
+          "secondary_position": null,
+          "secondary_status": null
+        },
+        {
+          "checkpoint_job_phases": [],
+          "checkpoint_job_work_units": 0,
+          "checkpoint_jobs": 0,
+          "checkpoint_tick": 2,
+          "complete_checkpoint_continuation": true,
+          "final_jobs": 0,
+          "final_position": [
+            6.499998092651367,
+            4.5,
+            2
+          ],
+          "final_status": "arrived",
+          "final_tick": 242,
+          "first_route_tick": 7,
+          "kind": "map_changed",
+          "max_jobs": 64,
+          "restored_ticks": 240,
+          "secondary_position": null,
+          "secondary_status": null
+        },
+        {
+          "checkpoint_job_phases": [],
+          "checkpoint_job_work_units": 0,
+          "checkpoint_jobs": 0,
+          "checkpoint_tick": 2,
+          "complete_checkpoint_continuation": true,
+          "final_jobs": 0,
+          "final_position": [
+            1.5,
+            1.5,
+            2
+          ],
+          "final_status": "idle",
+          "final_tick": 242,
+          "first_route_tick": null,
+          "kind": "cancel",
+          "max_jobs": 64,
+          "restored_ticks": 240,
+          "secondary_position": null,
+          "secondary_status": null
+        },
+        {
+          "checkpoint_job_phases": [],
+          "checkpoint_job_work_units": 0,
+          "checkpoint_jobs": 0,
+          "checkpoint_tick": 2,
+          "complete_checkpoint_continuation": true,
+          "final_jobs": 0,
+          "final_position": null,
+          "final_status": null,
+          "final_tick": 242,
+          "first_route_tick": null,
+          "kind": "owner_removed",
+          "max_jobs": 64,
+          "restored_ticks": 240,
+          "secondary_position": null,
+          "secondary_status": null
+        },
+        {
+          "checkpoint_job_phases": [
+            "running"
+          ],
+          "checkpoint_job_work_units": 1,
+          "checkpoint_jobs": 1,
+          "checkpoint_tick": 2,
+          "complete_checkpoint_continuation": true,
+          "final_jobs": 0,
+          "final_position": [
+            6.499996185302734,
+            4.5,
+            2
+          ],
+          "final_status": "arrived",
+          "final_tick": 242,
+          "first_route_tick": 5,
+          "kind": "pause",
+          "max_jobs": 64,
+          "restored_ticks": 240,
+          "secondary_position": null,
+          "secondary_status": null
+        },
+        {
+          "checkpoint_job_phases": [
+            "pending"
+          ],
+          "checkpoint_job_work_units": 3,
+          "checkpoint_jobs": 1,
+          "checkpoint_tick": 4,
+          "complete_checkpoint_continuation": true,
+          "final_jobs": 0,
+          "final_position": [
+            6.499996185302734,
+            4.5,
+            2
+          ],
+          "final_status": "arrived",
+          "final_tick": 244,
+          "first_route_tick": 5,
+          "kind": "publication_pending",
+          "max_jobs": 64,
+          "restored_ticks": 240,
+          "secondary_position": null,
+          "secondary_status": null
+        },
+        {
+          "checkpoint_job_phases": [
+            "running"
+          ],
+          "checkpoint_job_work_units": 1,
+          "checkpoint_jobs": 1,
+          "checkpoint_tick": 2,
+          "complete_checkpoint_continuation": true,
+          "final_jobs": 0,
+          "final_position": [
+            1.5,
+            1.5,
+            2
+          ],
+          "final_status": "unreachable",
+          "final_tick": 242,
+          "first_route_tick": 4,
+          "kind": "unreachable",
+          "max_jobs": 64,
+          "restored_ticks": 240,
+          "secondary_position": null,
+          "secondary_status": null
+        },
+        {
+          "checkpoint_job_phases": [
+            "running"
+          ],
+          "checkpoint_job_work_units": 1,
+          "checkpoint_jobs": 1,
+          "checkpoint_tick": 2,
+          "complete_checkpoint_continuation": true,
+          "final_jobs": 0,
+          "final_position": [
+            6.499996185302734,
+            4.5,
+            2
+          ],
+          "final_status": "arrived",
+          "final_tick": 242,
+          "first_route_tick": 5,
+          "kind": "capacity",
+          "max_jobs": 1,
+          "restored_ticks": 240,
+          "secondary_position": [
+            6.499996185302734,
+            5.5,
+            2
+          ],
+          "secondary_status": "arrived"
+        }
+      ],
+      "trials": [
+        {
+          "kind": "arrival",
+          "restored_ticks": 240
+        },
+        {
+          "kind": "goal_changed",
+          "restored_ticks": 240
+        },
+        {
+          "kind": "map_changed",
+          "restored_ticks": 240
+        },
+        {
+          "kind": "cancel",
+          "restored_ticks": 240
+        },
+        {
+          "kind": "owner_removed",
+          "restored_ticks": 240
+        },
+        {
+          "kind": "pause",
+          "restored_ticks": 240
+        },
+        {
+          "kind": "publication_pending",
+          "restored_ticks": 240
+        },
+        {
+          "kind": "unreachable",
+          "restored_ticks": 240
+        },
+        {
+          "kind": "capacity",
+          "restored_ticks": 240
+        }
+      ],
+      "native_sha256": "66a158046b8676a7a6ad058e97ca4c158a910cd42fabc3c5cdc01b9edb065a72",
+      "wasm_sha256": "94f98593cd12fc18980dd9cdee3059a5e85e0d2fba35d4d6aaca81b10a1d28fd"
+    },
+    "native_wasm_jobs_volumes": {
+      "passed": true,
+      "fixture": "jobs_volumes",
+      "scope": "Exact native/Node-Wasm complete state, checkpoints and saved continuation. No GPU or browser-device claim.",
+      "native_sha256": "b1faf79cb21c11e0c00ab3b2cf6af41ad59ecd1d0345b79af5eed272d07bbf53",
+      "wasm_sha256": "b7c74d03db4de13f955f012051d65842a8a223c680642908f9b8698370430145",
+      "checkpoints": 6
+    },
+    "cli_build": "cargo build -p engine_cli --locked",
+    "web_build": "scripts/build-web.sh; release WebGPU + WebGL2",
+    "cli_sha256": "61bc7e33bf49cffb8cf2011ddf16368d0fc3ac3fcdf601f11258ee09ab951c47",
+    "web_wasm_sha256": "ec03825d0430ddfc5b0a750d5edc4afe49d3e0f414fba8aec58b766122618e4b"
+  },
+  "benchmarks": [
+    {
+      "artifact": "integration-final-32.json",
+      "sha256": "c40651109c25b5a68d9afb5bf5673484d1aaf1ea09d3df83adcfaf26cf77e13c",
+      "observations": [
+        {
+          "size": 32,
+          "cells": 1024,
+          "kind": "open",
+          "requests": 8,
+          "trial": 0,
+          "until_ready": [
+            {
+              "mode": "synchronous",
+              "planning_ticks": 1,
+              "measured_ticks": 1,
+              "first_tick_ms": 1.690084,
+              "peak_tick_ms": 1.690084,
+              "total_tick_ms": 1.690084,
+              "capacity_waiter_ticks": 0
+            },
+            {
+              "mode": "budgeted",
+              "planning_ticks": 5,
+              "measured_ticks": 5,
+              "first_tick_ms": 1.0018749999999998,
+              "peak_tick_ms": 2.132584,
+              "total_tick_ms": 7.919043,
+              "capacity_waiter_ticks": 0
+            }
+          ],
+          "matched_horizon": {
+            "ticks": 5,
+            "synchronous_total_tick_ms": 6.452792,
+            "synchronous_peak_tick_ms": 1.575583,
+            "budgeted_total_tick_ms": 7.919043,
+            "budgeted_peak_tick_ms": 2.132584
+          }
+        },
+        {
+          "size": 32,
+          "cells": 1024,
+          "kind": "open",
+          "requests": 32,
+          "trial": 0,
+          "until_ready": [
+            {
+              "mode": "synchronous",
+              "planning_ticks": 1,
+              "measured_ticks": 1,
+              "first_tick_ms": 4.285541,
+              "peak_tick_ms": 4.285541,
+              "total_tick_ms": 4.285541,
+              "capacity_waiter_ticks": 0
+            },
+            {
+              "mode": "budgeted",
+              "planning_ticks": 11,
+              "measured_ticks": 11,
+              "first_tick_ms": 2.612,
+              "peak_tick_ms": 3.767042,
+              "total_tick_ms": 37.417834,
+              "capacity_waiter_ticks": 0
+            }
+          ],
+          "matched_horizon": {
+            "ticks": 11,
+            "synchronous_total_tick_ms": 35.675708,
+            "synchronous_peak_tick_ms": 4.444417,
+            "budgeted_total_tick_ms": 37.417834,
+            "budgeted_peak_tick_ms": 3.767042
+          }
+        },
+        {
+          "size": 32,
+          "cells": 1024,
+          "kind": "open",
+          "requests": 64,
+          "trial": 0,
+          "until_ready": [
+            {
+              "mode": "synchronous",
+              "planning_ticks": 1,
+              "measured_ticks": 1,
+              "first_tick_ms": 10.445917000000001,
+              "peak_tick_ms": 10.445917000000001,
+              "total_tick_ms": 10.445917000000001,
+              "capacity_waiter_ticks": 0
+            },
+            {
+              "mode": "budgeted",
+              "planning_ticks": 20,
+              "measured_ticks": 20,
+              "first_tick_ms": 6.813124999999999,
+              "peak_tick_ms": 9.08025,
+              "total_tick_ms": 138.582252,
+              "capacity_waiter_ticks": 0
+            }
+          ],
+          "matched_horizon": {
+            "ticks": 20,
+            "synchronous_total_tick_ms": 153.28999800000003,
+            "synchronous_peak_tick_ms": 8.943958,
+            "budgeted_total_tick_ms": 138.582252,
+            "budgeted_peak_tick_ms": 9.08025
+          }
+        },
+        {
+          "size": 32,
+          "cells": 1024,
+          "kind": "maze",
+          "requests": 8,
+          "trial": 0,
+          "until_ready": [
+            {
+              "mode": "synchronous",
+              "planning_ticks": 1,
+              "measured_ticks": 1,
+              "first_tick_ms": 1.325166,
+              "peak_tick_ms": 1.325166,
+              "total_tick_ms": 1.325166,
+              "capacity_waiter_ticks": 0
+            },
+            {
+              "mode": "budgeted",
+              "planning_ticks": 5,
+              "measured_ticks": 5,
+              "first_tick_ms": 0.93,
+              "peak_tick_ms": 1.449042,
+              "total_tick_ms": 6.350875,
+              "capacity_waiter_ticks": 0
+            }
+          ],
+          "matched_horizon": {
+            "ticks": 5,
+            "synchronous_total_tick_ms": 7.730667,
+            "synchronous_peak_tick_ms": 1.900708,
+            "budgeted_total_tick_ms": 6.350875,
+            "budgeted_peak_tick_ms": 1.449042
+          }
+        },
+        {
+          "size": 32,
+          "cells": 1024,
+          "kind": "maze",
+          "requests": 32,
+          "trial": 0,
+          "until_ready": [
+            {
+              "mode": "synchronous",
+              "planning_ticks": 1,
+              "measured_ticks": 1,
+              "first_tick_ms": 6.927709,
+              "peak_tick_ms": 6.927709,
+              "total_tick_ms": 6.927709,
+              "capacity_waiter_ticks": 0
+            },
+            {
+              "mode": "budgeted",
+              "planning_ticks": 12,
+              "measured_ticks": 12,
+              "first_tick_ms": 3.032166,
+              "peak_tick_ms": 5.467874999999999,
+              "total_tick_ms": 57.246125,
+              "capacity_waiter_ticks": 0
+            }
+          ],
+          "matched_horizon": {
+            "ticks": 12,
+            "synchronous_total_tick_ms": 52.912542,
+            "synchronous_peak_tick_ms": 5.473541999999999,
+            "budgeted_total_tick_ms": 57.246125,
+            "budgeted_peak_tick_ms": 5.467874999999999
+          }
+        },
+        {
+          "size": 32,
+          "cells": 1024,
+          "kind": "maze",
+          "requests": 64,
+          "trial": 0,
+          "until_ready": [
+            {
+              "mode": "synchronous",
+              "planning_ticks": 1,
+              "measured_ticks": 1,
+              "first_tick_ms": 12.598417000000001,
+              "peak_tick_ms": 12.598417000000001,
+              "total_tick_ms": 12.598417000000001,
+              "capacity_waiter_ticks": 0
+            },
+            {
+              "mode": "budgeted",
+              "planning_ticks": 22,
+              "measured_ticks": 22,
+              "first_tick_ms": 6.499,
+              "peak_tick_ms": 12.253833,
+              "total_tick_ms": 184.339206,
+              "capacity_waiter_ticks": 0
+            }
+          ],
+          "matched_horizon": {
+            "ticks": 22,
+            "synchronous_total_tick_ms": 201.62070600000004,
+            "synchronous_peak_tick_ms": 11.914875,
+            "budgeted_total_tick_ms": 184.339206,
+            "budgeted_peak_tick_ms": 12.253833
+          }
+        },
+        {
+          "size": 32,
+          "cells": 1024,
+          "kind": "unreachable",
+          "requests": 8,
+          "trial": 0,
+          "until_ready": [
+            {
+              "mode": "synchronous",
+              "planning_ticks": 1,
+              "measured_ticks": 1,
+              "first_tick_ms": 1.049833,
+              "peak_tick_ms": 1.049833,
+              "total_tick_ms": 1.049833,
+              "capacity_waiter_ticks": 0
+            },
+            {
+              "mode": "budgeted",
+              "planning_ticks": 4,
+              "measured_ticks": 4,
+              "first_tick_ms": 1.440292,
+              "peak_tick_ms": 2.210792,
+              "total_tick_ms": 6.269875999999999,
+              "capacity_waiter_ticks": 0
+            }
+          ],
+          "matched_horizon": {
+            "ticks": 4,
+            "synchronous_total_tick_ms": 2.978583,
+            "synchronous_peak_tick_ms": 0.9273330000000001,
+            "budgeted_total_tick_ms": 6.269875999999999,
+            "budgeted_peak_tick_ms": 2.210792
+          }
+        },
+        {
+          "size": 32,
+          "cells": 1024,
+          "kind": "unreachable",
+          "requests": 32,
+          "trial": 0,
+          "until_ready": [
+            {
+              "mode": "synchronous",
+              "planning_ticks": 1,
+              "measured_ticks": 1,
+              "first_tick_ms": 3.10025,
+              "peak_tick_ms": 3.10025,
+              "total_tick_ms": 3.10025,
+              "capacity_waiter_ticks": 0
+            },
+            {
+              "mode": "budgeted",
+              "planning_ticks": 10,
+              "measured_ticks": 10,
+              "first_tick_ms": 4.005375,
+              "peak_tick_ms": 4.005375,
+              "total_tick_ms": 36.932209,
+              "capacity_waiter_ticks": 0
+            }
+          ],
+          "matched_horizon": {
+            "ticks": 10,
+            "synchronous_total_tick_ms": 31.716583,
+            "synchronous_peak_tick_ms": 4.207,
+            "budgeted_total_tick_ms": 36.932209,
+            "budgeted_peak_tick_ms": 4.005375
+          }
+        },
+        {
+          "size": 32,
+          "cells": 1024,
+          "kind": "unreachable",
+          "requests": 64,
+          "trial": 0,
+          "until_ready": [
+            {
+              "mode": "synchronous",
+              "planning_ticks": 1,
+              "measured_ticks": 1,
+              "first_tick_ms": 9.111417,
+              "peak_tick_ms": 9.111417,
+              "total_tick_ms": 9.111417,
+              "capacity_waiter_ticks": 0
+            },
+            {
+              "mode": "budgeted",
+              "planning_ticks": 18,
+              "measured_ticks": 18,
+              "first_tick_ms": 4.860583,
+              "peak_tick_ms": 7.4971250000000005,
+              "total_tick_ms": 113.39616799999999,
+              "capacity_waiter_ticks": 0
+            }
+          ],
+          "matched_horizon": {
+            "ticks": 18,
+            "synchronous_total_tick_ms": 110.71391499999999,
+            "synchronous_peak_tick_ms": 7.431208,
+            "budgeted_total_tick_ms": 113.39616799999999,
+            "budgeted_peak_tick_ms": 7.4971250000000005
+          }
+        }
+      ]
+    },
+    {
+      "artifact": "integration-final-128-open.json",
+      "sha256": "afd5cbc46cf2a1492fb550705effb0b779132ca139164f47bb28a49573673987",
+      "observations": [
+        {
+          "size": 128,
+          "cells": 16384,
+          "kind": "open",
+          "requests": 64,
+          "trial": 0,
+          "until_ready": [
+            {
+              "mode": "synchronous",
+              "planning_ticks": 1,
+              "measured_ticks": 1,
+              "first_tick_ms": 76.753625,
+              "peak_tick_ms": 76.753625,
+              "total_tick_ms": 76.753625,
+              "capacity_waiter_ticks": 0
+            },
+            {
+              "mode": "budgeted",
+              "planning_ticks": 262,
+              "measured_ticks": 262,
+              "first_tick_ms": 16.193875,
+              "peak_tick_ms": 34.815332999999995,
+              "total_tick_ms": 6021.481293999998,
+              "capacity_waiter_ticks": 207
+            }
+          ],
+          "matched_horizon": {
+            "ticks": 262,
+            "synchronous_total_tick_ms": 5264.685917000007,
+            "synchronous_peak_tick_ms": 75.017375,
+            "budgeted_total_tick_ms": 6021.481293999998,
+            "budgeted_peak_tick_ms": 34.815332999999995
+          }
+        },
+        {
+          "size": 128,
+          "cells": 16384,
+          "kind": "open",
+          "requests": 64,
+          "trial": 1,
+          "until_ready": [
+            {
+              "mode": "budgeted",
+              "planning_ticks": 262,
+              "measured_ticks": 262,
+              "first_tick_ms": 16.716833,
+              "peak_tick_ms": 29.725167,
+              "total_tick_ms": 5833.478618999999,
+              "capacity_waiter_ticks": 207
+            },
+            {
+              "mode": "synchronous",
+              "planning_ticks": 1,
+              "measured_ticks": 1,
+              "first_tick_ms": 77.34041699999999,
+              "peak_tick_ms": 77.34041699999999,
+              "total_tick_ms": 77.34041699999999,
+              "capacity_waiter_ticks": 0
+            }
+          ],
+          "matched_horizon": {
+            "ticks": 262,
+            "synchronous_total_tick_ms": 5265.7370820000015,
+            "synchronous_peak_tick_ms": 78.11825,
+            "budgeted_total_tick_ms": 5833.478618999999,
+            "budgeted_peak_tick_ms": 29.725167
+          }
+        },
+        {
+          "size": 128,
+          "cells": 16384,
+          "kind": "open",
+          "requests": 64,
+          "trial": 2,
+          "until_ready": [
+            {
+              "mode": "synchronous",
+              "planning_ticks": 1,
+              "measured_ticks": 1,
+              "first_tick_ms": 77.903667,
+              "peak_tick_ms": 77.903667,
+              "total_tick_ms": 77.903667,
+              "capacity_waiter_ticks": 0
+            },
+            {
+              "mode": "budgeted",
+              "planning_ticks": 262,
+              "measured_ticks": 262,
+              "first_tick_ms": 17.315208,
+              "peak_tick_ms": 29.671083,
+              "total_tick_ms": 5953.7474999999995,
+              "capacity_waiter_ticks": 207
+            }
+          ],
+          "matched_horizon": {
+            "ticks": 262,
+            "synchronous_total_tick_ms": 5157.526963000003,
+            "synchronous_peak_tick_ms": 76.457875,
+            "budgeted_total_tick_ms": 5953.7474999999995,
+            "budgeted_peak_tick_ms": 29.671083
+          }
+        }
+      ]
+    }
+  ],
+  "benchmark_binary_sha256": "43dd65af3457b1af4bbb66b0427a70ea3c0d781e9ba80b430a18f914f798e369",
+  "measurement_limits": [
+    "Monotonic wall-clock durations around complete Engine::step; rendering/device time excluded.",
+    "Shared busy machine, three large-grid trials; no absolute frame-time guarantee.",
+    "Until-ready totals cover different tick counts. Matched-horizon totals include all physics/world work.",
+    "Pending followers remain stationary, so movement timing differs between matched workloads.",
+    "64 open-grid requests at quota 16 finish in 262 ticks; synchronous planning remains default.",
+    "No GPU, browser device, mobile, or cross-OS execution claim."
+  ],
+  "storage": {
+    "shared_sdk_target_only": true,
+    "private_game_targets_created": 0,
+    "sdk_allocated_before_cleanup": 16402522112,
+    "sdk_allocated_after_cleanup": 13925117952,
+    "removed_test_executables": 70,
+    "removed_allocated_bytes": 2477404160,
+    "removed_manifest": "removed-test-executables.json",
+    "open_file_check": "No open files under target/debug; no Cargo/rustc/SDK process running before cleanup.",
+    "retained_cli_help": "passed",
+    "retained": "Current CLI, library/build dependencies, release benchmarks, Wasm outputs, reports, authored content and exports. No cargo clean."
+  },
+  "evidence_directory": "test-results/budgeted-navigation2d-20261021",
+  "repeat": [
+    "CARGO_BUILD_JOBS=2 cargo run --release -p engine_physics2d --example navigation2d_budgeted_bench --locked -- --size 128 --quota 16 --requests 64 --kind open --trials 3",
+    "CARGO_BUILD_JOBS=2 node scripts/check-navigation2d-budgeted.mjs NEW_DIRECTORY"
+  ]
+}

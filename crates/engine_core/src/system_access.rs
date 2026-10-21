@@ -235,6 +235,33 @@ impl SystemWorld<'_> {
         self.world.submit_job::<J>(owner, input, progress, options)
     }
 
+    pub fn try_submit_job<J: jobs::RuntimeJob>(
+        &mut self,
+        owner: &deferred_commands::EntityLifetime,
+        input: J::Input,
+        progress: J::Progress,
+        options: jobs::JobOptions,
+    ) -> Result<jobs::JobAdmission<J>, String> {
+        self.permit(JOBS, true)?;
+        self.permit(ENTITIES, false)?;
+        self.world
+            .try_submit_job::<J>(owner, input, progress, options)
+    }
+    pub fn job_input<J: jobs::RuntimeJob>(
+        &self,
+        handle: &jobs::JobHandle<J>,
+    ) -> Result<Option<J::Input>, String> {
+        self.permit(JOBS, false)?;
+        self.world.job_input(handle)
+    }
+    pub fn job_input_identity<J: jobs::RuntimeJob>(
+        &self,
+        handle: &jobs::JobHandle<J>,
+    ) -> Result<Option<jobs::JobInputIdentity>, String> {
+        self.permit(JOBS, false)?;
+        self.world.job_input_identity(handle)
+    }
+
     pub fn replace_job<J: jobs::RuntimeJob>(
         &mut self,
         handle: &jobs::JobHandle<J>,

@@ -32,6 +32,8 @@ pub(super) struct Navigation2dCache {
     prepared: BTreeMap<String, Prepared>,
     #[serde(skip)]
     pub routes: BTreeMap<String, NavigationRouteResult2d>,
+    #[serde(skip)]
+    pub planning_inputs: BTreeMap<u64, super::budgeted::PlanningInputCertificate>,
 }
 fn key(
     agent: &NavigationAgent2d,

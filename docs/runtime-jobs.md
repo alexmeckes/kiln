@@ -14,6 +14,7 @@ Install `RuntimeJobsPlugin { limits: JobLimits { work_units_per_tick: 3,
 serializable, cloneable `Input`, `Progress` and `Output` types, and these methods:
 
 ```rust,ignore
+fn reserved_bytes(input: &Self::Input) -> Result<usize, String>; // defaults to zero
 fn validate_input(input: &Self::Input) -> Result<(), String>;
 fn validate_progress(input: &Self::Input, progress: &Self::Progress)
     -> Result<(), String>;
@@ -33,7 +34,9 @@ a closure, static, RNG, mutable service or an unsaved allocation.
 Callbacks receive only captured typed input and progress; they never receive an
 `EngineWorld`. Implementations and validators are trusted Rust and must be pure,
 deterministic, bounded and free of I/O, wall-clock reads and side effects. The
-engine cannot preempt a callback that violates its declared unit contract. Unit
+engine cannot preempt a callback that violates its declared unit contract. Input
+and progress are read-only, including any interior state: callbacks must never
+mutate them through shared pointers or interior mutability. Unit
 quotas bound the number of callback calls, not CPU time or temporary allocations.
 Version changes to callback semantics in the registration descriptor or compiled
 application identity. Names and Rust marker types are unique; at most 64 types
@@ -140,11 +143,42 @@ undo published output. Automatic reasons are `OwnerExpired` and
 
 Default limits are **64 total records**, **64 units per admitted tick**, **64 KiB
 per record** and **512 KiB for the complete queue**. The configurable maxima are
-64 records, 4096 units, 64 KiB per record and 512 KiB total. Limits must be positive;
+64 records, 4096 units, 512 KiB per record and 4 MiB total. Limits must be positive;
 total bytes must cover at least the per-record limit. Terminal unacknowledged
 records retain their slot and byte cost. Active records reserve 128 additional
 bytes each for terminal metadata so later cancellation/publication cannot exhaust
 an already admitted record's envelope. Queue metadata is part of the total bound.
+
+`try_submit_job` has the same validation as `submit_job` but returns
+`JobAdmission::AtCapacity` for full slot/aggregate budgets without consuming a
+ticket. Invalid jobs and a per-record limit too small for the job remain errors;
+retrying cannot repair that configuration. Checked callbacks expose both methods.
+
+A job can implement `reserved_bytes(input)` with a conservative bound for its
+complete serialized record throughout execution, including input, progress,
+output and metadata. Nonzero reservations remain charged until acknowledgement,
+including cancelled/completed receipts. Admission checks the reservation and
+steps cannot exceed it. This lets producers wait for capacity without an admitted
+job unexpectedly exhausting the shared byte budget as its frontier grows. Zero
+preserves the legacy per-boundary growth checks. Saved reservations are recomputed
+from captured input and must agree; reservation calculations are trusted bounded
+callbacks with the same purity contract as validators.
+
+`job_input` reads the immutable capture with normal handle guards.
+`job_input_identity` supplies an opaque transient equality token for derived
+consumer validation caches. It survives boundary clones but changes on
+submission, replacement and resource decoding/restore, even for the same saved
+handle. Keep it outside saves; use it only to skip recertifying an unchanged
+capture, never to choose gameplay outcomes.
+
+Payloads are immutable shared data in memory. Lazy typed caches are populated
+from decoded JSON, never from pre-serialization Rust values, preserving custom
+serde round-trip behavior. Transient certificates avoid
+revalidating unchanged typed payloads, and exact cached JSON sizes avoid scanning
+those payloads again during queue accounting. New continuation/output resets the
+certificate; decoding a save rebuilds sizes and reruns validators. Metadata,
+clocks, ownership and configured byte limits are still checked at each boundary.
+These caches are never serialized and do not affect scheduling or publication.
 
 Captured input/progress and every returned continuation/result pass JSON number,
 byte, typed decoding and registered validation checks. The complete queue byte

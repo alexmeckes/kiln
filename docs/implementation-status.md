@@ -28,6 +28,13 @@ Ill-conditioned composed boxes reject explicitly; raw volume queries provide
 no physical contacts. Tracked enter/exit delivery is a separate opt-in plugin. A shared graph-search fixture
 verifies their composition and exact native/Wasm saved continuation.
 
+[Budgeted 2D navigation](navigation2d-budgeted.md) applies those jobs to physical
+circle followers through an explicit plugin. Searches capture the prepared graph,
+retain their frontier in saves, wait stationary under queue pressure and cancel
+when their source, request or incarnation changes. Existing synchronous routing
+remains the default. Shared quotas bound declared graph operations, not complete
+frame time; preparation, physics and serialization still have costs.
+
 [Tracked spatial overlaps](spatial-overlaps.md) build on volume queries with
 explicit incarnation-owned watches and sampled membership. A game-ordered serial
 system publishes typed next-boundary enter/exit messages; cancelled or expired
