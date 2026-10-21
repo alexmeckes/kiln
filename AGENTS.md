@@ -85,6 +85,11 @@ derived indexes rebuild from validated edge state. Spatial point indexes borrow 
 immutable world; retained hits are observations, not live references. Checked
 callbacks receive only the restricted typed view, latch ignored access errors,
 and remain serial; legacy callbacks stay trusted and advisory.
+Shared hierarchy caches preserve exact root-to-leaf arithmetic and invalidate
+matrix/activation lanes separately. Retained spatial sampling borrows its cache
+and world, refreshes complete journal suffixes, and rebuilds on source/reset/history
+loss. Derived caches never enter saves; private journal/incarnation replacement
+must invalidate external baselines after successful publication.
 
 ### Assets and characters
 

@@ -34,6 +34,8 @@ external consumer to rebuild its baseline and obtain a fresh observation. This
 also rejects an old token after a checkpoint rewind reaches the same journal
 revision through a different branch. The epoch is only an observation marker;
 it never enters journal/checkpoint authority or changes simulation identity.
+Successful `replace_resources` publication of the journal or entity-incarnation
+resource also advances this marker; failed replacements leave it unchanged.
 Every returned batch carries `scene_id`. Bare revisions are the lower-level API:
 the caller must handle resets itself. Neither token form can be transplanted
 between independent runtimes, including independent instances of the same scene.
@@ -106,8 +108,10 @@ replacement retains both resource values and the original journal.
 
 Journaling does not serialize the world to discover edits. Existing engine
 validation, structural preparation, snapshots and checkpoints still perform their
-usual complete validation/encoding. Transform descendant discovery happens at
-the mutation boundary; this contract does not promise a cached hierarchy index.
+usual complete validation/encoding. Transform descendant discovery uses the
+world's shared maintained hierarchy index at the mutation boundary. Derived
+matrix and activation invalidation works independently of installing this journal;
+see [shared hierarchy propagation](core-primitives.md#shared-hierarchy-propagation).
 The journal is scene-local and must not be copied as session-scoped game progress.
 Game-specific meanings, cache updates and subscriber lifecycle belong to plugins.
 

@@ -16,8 +16,9 @@ assert(
         '--core-primitives',
         '--input-contexts',
         '--data-primitives',
+        '--hierarchy-spatial',
       ].includes(process.argv[3])),
-  'Usage: node scripts/check-entity-lifecycle.mjs NEW_OUTPUT [--deferred|--time-domains|--core-primitives|--input-contexts|--data-primitives]',
+  'Usage: node scripts/check-entity-lifecycle.mjs NEW_OUTPUT [--deferred|--time-domains|--core-primitives|--input-contexts|--data-primitives|--hierarchy-spatial]',
 );
 const fixture =
   {
@@ -26,8 +27,10 @@ const fixture =
     '--core-primitives': 'core_primitives',
     '--input-contexts': 'input_contexts',
     '--data-primitives': 'data_primitives',
+    '--hierarchy-spatial': 'hierarchy_spatial',
   }[process.argv[3]] || 'entity_lifecycle';
 const output = resolve(process.argv[2]);
+const coreFixture = ['data_primitives', 'hierarchy_spatial'].includes(fixture);
 mkdirSync(output, { recursive: false });
 const report = {
   passed: false,
@@ -49,15 +52,15 @@ try {
   const common = [
     '--locked',
     '-p',
-    fixture === 'data_primitives' ? 'engine_core' : 'engine_runtime',
+    coreFixture ? 'engine_core' : 'engine_runtime',
     '--example',
     fixture,
   ];
   const nativeText = run('cargo', ['run', '--quiet', ...common], true);
   writeFileSync(resolve(output, 'native.json'), nativeText);
   const native = JSON.parse(nativeText);
-  const payload = fixture === 'data_primitives' ? native.result : native;
-  if (fixture === 'data_primitives') assert.equal(native.ok, true);
+  const payload = coreFixture ? native.result : native;
+  if (coreFixture) assert.equal(native.ok, true);
   assert.equal(payload.passed, true);
   run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);
   const wasm = resolve(root, `target/wasm32-unknown-unknown/release/examples/${fixture}.wasm`);

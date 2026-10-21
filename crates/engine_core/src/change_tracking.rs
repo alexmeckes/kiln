@@ -159,8 +159,9 @@ impl ChangeTracking {
             through_revision: self.revision,
             records: self
                 .records
-                .iter()
-                .filter(|r| r.revision > after)
+                // Retained revisions are contiguous from floor + 1. Indexing
+                // that suffix avoids rescanning old history at every boundary.
+                .range((after - self.floor) as usize..)
                 .cloned()
                 .collect(),
         })

@@ -4,8 +4,8 @@ Four opt-in [data primitives](core-primitives.md#data-sharing-primitives) add
 bounded incremental mutation journals with independent saved cursors,
 registered typed entity relationships with deletion policies, collider-free
 XY/XYZ point indexes, and checked serial system callbacks with restricted typed
-access. Spatial indexes are borrowed observations rebuilt after edits; checked
-callbacks do not imply parallel execution or a Rust sandbox. See their linked
+access. Spatial observations can use a retained journal-driven cache with sparse
+BVH refits; checked callbacks do not imply parallel execution or a Rust sandbox. See their linked
 contracts for installation, limits and verification.
 
 [Live visual tuning](visual-preview.md) adds bounded Studio UI/material overlays,
@@ -36,6 +36,15 @@ world, device or export acceptance; reports enumerate unchecked scope.
 [Time domains and reusable timers](time-domains.md) are opt-in kernel primitives: up to 16 independently scaled/paused local clocks and 256 one-shot/repeating timer records with lifetime ownership, durable firing counts and exact checkpoint continuation. Independent domains advance on paused step calls, including neutral samples requested by visible browser playback. Opted-in systems use a domain and processing mode; ordinary gameplay stays frozen. This is not wall-clock scheduling or automatic subsystem time scaling.
 
 [Core primitives](core-primitives.md) provide bounded typed next-boundary message channels with independent retained subscriber cursors and incarnation cleanup; inherited activation with explicit system/query gates and physics/playback adapters; atomic world-preserving TRS reparenting; and composed runtime queries with serialized change baselines. Complete native/Wasm continuation and a real-browser paused save/load fixture cover their composition. Custom plugins must adopt activation; query observations are explicit full-entity comparisons, not incremental dirty indexes.
+
+[Shared hierarchy propagation](core-primitives.md#shared-hierarchy-propagation)
+maintains immediate child edges and lazily caches composed matrices and inherited
+activation. Typed writes and committed structural edits invalidate affected
+subtrees independently of the change journal. Transform and activation dirty lanes
+remain separate; matrices preserve the original root-to-leaf arithmetic, including
+transformless nodes. Derived caches and work counters are private to each live
+world and rebuilt for restore; authoritative checkpoints retain their existing
+format. This does not add parallel scheduling.
 
 [Device scenario tapes](scenario-inputs.md) exercise live InputMap bindings through
 scenarios, profiles, change workers and exact native/Wasm save continuation. Holds

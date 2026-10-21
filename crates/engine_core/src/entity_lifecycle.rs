@@ -83,40 +83,6 @@ impl EngineWorld {
         }
         Ok(())
     }
-    /// Close original hierarchy roots once for both direct and atomic removal.
-    /// No index survives this immutable observation. Leaf/empty groups avoid
-    /// allocating an adjacency map; deep reverse-UUID chains avoid repeated scans.
-    pub(crate) fn subtree_ids(&self, roots: &BTreeSet<String>) -> BTreeSet<String> {
-        if roots.is_empty()
-            || !self.entities.values().any(|meta| {
-                meta.parent
-                    .as_ref()
-                    .is_some_and(|parent| roots.contains(parent))
-            })
-        {
-            return roots.clone();
-        }
-        let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for (child, meta) in &self.entities {
-            if let Some(parent) = &meta.parent {
-                children
-                    .entry(parent.as_str())
-                    .or_default()
-                    .push(child.as_str());
-            }
-        }
-        let mut removed = BTreeSet::new();
-        let mut pending: Vec<_> = roots.iter().map(String::as_str).collect();
-        while let Some(next) = pending.pop() {
-            if removed.insert(next.to_owned())
-                && let Some(descendants) = children.get(next)
-            {
-                pending.extend(descendants.iter().copied());
-            }
-        }
-        removed
-    }
-
     /// Validate and decode the complete final scene before committing structural
     /// edits. Surviving declared references into removed subtrees must be repaired
     /// explicitly in `replace`, never silently nulled or heuristically cascaded.
@@ -163,8 +129,10 @@ impl EngineWorld {
         for id in &removed {
             self.record_entity_removed(id);
         }
+        self.detach_hierarchy(removed.iter().chain(&presentation_changed).cloned());
         self.ecs = staged.ecs;
         self.entities = staged.entities;
+        self.attach_hierarchy(presentation_changed.iter().cloned());
         self.commit_relationship_deletion(relationship_deletion);
         self.record_despawn(&removed);
         if let Some(g) = generation {

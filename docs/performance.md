@@ -1704,3 +1704,44 @@ These are dev CPU measurements, not a guarantee of 60 FPS on a target device.
 ```sh
 cargo run -p engine_physics --example navigation_crowd --locked -- --benchmark
 ```
+
+
+## Shared hierarchy and retained spatial propagation — 2026-10-21
+
+World matrix and inherited-activation reads now share transient per-world caches.
+Committed hierarchy changes maintain parent/child indexes; component writes dirty
+only their affected lane and subtree. Retained spatial samples consume new journal
+records and refit changed BVH branches. Unchanged samples recompute no points;
+structural membership changes rebuild topology while retaining unaffected points.
+
+The release `hierarchy_spatial --bench` fixture runs five alternating paired trials
+for each of two 512-entity workloads. Each trial has 40 boundaries, alternating
+stationary frames with movement of one root. Depth 1 moves one entity; depth 16
+moves one 16-entity tree. The following are medians of trial totals, in milliseconds:
+
+| Depth | Full spatial sample | Retained refresh | Public-API traversal oracle | Cached hierarchy reads |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 16.640 | 0.305 | 10.471 | 6.208 |
+| 16 | 29.894 | 0.927 | 114.127 | 6.516 |
+
+Both spatial arms use the current shared hierarchy cache. Their measured refresh
+cost fell about 98% and 97% respectively in these local workloads. The hierarchy
+oracle preserves the old arithmetic but uses public typed/ID lookups in place of
+private metadata access; its timings are a reference comparison, not an exact
+old-binary speedup. The benchmark excludes stepping, validation, query evaluation,
+rendering and initial cache admission. Builds had stopped; other machine load was
+not controlled. These measurements do not establish whole-frame or GPU gains.
+
+Deterministic work assertions passed independently of timing: unchanged boundaries
+recomputed zero matrices or points; moving a root recomputed exactly 1 or 16,
+without activation recomputation or spatial topology rebuild. Across 40 boundaries,
+the depth-16 case refreshed 320 points, compared with 20,480 for full sampling.
+Queries were compared exactly outside the timers. Separate conformance compares
+bitwise matrices, complete native/Wasm state and four continuation ticks at each
+of eight JSON save points, including activation, reparenting and UUID reuse.
+
+Reproduce using the commands in [the core contract](core-primitives.md), after
+compilation finishes. [Recorded acceptance](hierarchy-spatial-acceptance.json)
+retains all ten timing trials, source/build hashes, limits and storage inventory.
+No game or private compiler cache was created; the shared SDK target grew from
+about 12.2 to 12.6 GiB and was retained for active engine development.

@@ -26,6 +26,8 @@ pub mod activation;
 pub mod change_tracking;
 pub mod deferred_commands;
 mod entity_lifecycle;
+mod hierarchy;
+pub use hierarchy::HierarchyStats;
 pub mod input_contexts;
 pub mod messages;
 pub mod processing;
@@ -1090,6 +1092,8 @@ struct EntityMeta {
     entity: Entity,
 }
 pub struct EngineWorld {
+    pub(crate) derived_identity: Arc<()>,
+    hierarchy: std::sync::Mutex<hierarchy::Hierarchy>,
     ecs: EcsWorld,
     entities: BTreeMap<String, EntityMeta>,
     resources: BTreeMap<String, Box<dyn Any + Send + Sync>>,
@@ -1114,6 +1118,8 @@ impl EngineWorld {
             return Err(serde_json::to_string(&errors).unwrap());
         }
         let mut world = Self {
+            derived_identity: Arc::new(()),
+            hierarchy: hierarchy::new_hierarchy(),
             ecs: EcsWorld::new(),
             entities: BTreeMap::new(),
             resources: registry
@@ -1136,6 +1142,7 @@ impl EngineWorld {
         for (id, entity) in scene.entities {
             world.insert_entity(&id, entity)?;
         }
+        world.rebuild_hierarchy();
         Ok(world)
     }
     fn insert_entity(&mut self, id: &str, definition: EntityDef) -> Result<(), String> {
@@ -1264,22 +1271,24 @@ impl EngineWorld {
     pub fn get_mut<T: Component<Mutability = Mutable>>(&mut self, id: &str) -> Option<&mut T> {
         self.ecs.components().get_id(TypeId::of::<T>())?;
         let entity = self.entities.get(id)?.entity;
-        if self.change_tracking_enabled() {
+        if self.change_tracking_enabled() || Self::is_hierarchy_component::<T>() {
             self.ecs.get::<T>(entity)?;
-            if let Some(name) = self
+            self.invalidate_hierarchy_component::<T>(id);
+        }
+        if self.change_tracking_enabled()
+            && let Some(name) = self
                 .registry
                 .component_names_by_type
                 .get(&TypeId::of::<T>())
                 .cloned()
-            {
-                self.record_component_change(
-                    id,
-                    &name,
-                    change_tracking::ChangeKind::ComponentChanged {
-                        component: name.clone(),
-                    },
-                );
-            }
+        {
+            self.record_component_change(
+                id,
+                &name,
+                change_tracking::ChangeKind::ComponentChanged {
+                    component: name.clone(),
+                },
+            );
         }
         self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())
     }
@@ -1367,6 +1376,7 @@ impl EngineWorld {
             .change_tracking_enabled()
             .then(|| (name.clone(), self.ecs.get::<T>(entity).is_some()));
         self.ecs.entity_mut(entity).insert(value);
+        self.invalidate_hierarchy_component::<T>(id);
         if let Some((name, existed)) = tracked_change {
             let change = if existed {
                 change_tracking::ChangeKind::ComponentChanged {
@@ -1402,6 +1412,7 @@ impl EngineWorld {
             .change_tracking_enabled()
             .then(|| self.registry.component_names_by_type[&TypeId::of::<T>()].clone());
         self.ecs.entity_mut(entity).remove::<T>();
+        self.invalidate_hierarchy_component::<T>(id);
         if let Some(name) = tracked_name {
             self.record_component_change(
                 id,
@@ -1455,6 +1466,7 @@ impl EngineWorld {
             inserted.push(id);
         }
         if let Some(generation) = generation {
+            self.attach_hierarchy(inserted.iter().cloned());
             self.record_spawn(&inserted, generation);
             for id in &inserted {
                 self.record_entity_added(id);
@@ -1475,6 +1487,7 @@ impl EngineWorld {
         for id in &removed {
             self.record_entity_removed(id);
         }
+        self.detach_hierarchy(removed.iter().cloned());
         self.record_despawn(&removed);
         for id in &removed {
             let meta = self.entities.remove(id).unwrap();
@@ -1496,9 +1509,10 @@ impl EngineWorld {
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
-        let meta = self.entities.get_mut(id).unwrap();
-        if meta.parent.as_deref() != parent {
-            meta.parent = parent.map(str::to_owned);
+        if self.parent(id) != parent {
+            self.detach_hierarchy([id.to_owned()]);
+            self.entities.get_mut(id).unwrap().parent = parent.map(str::to_owned);
+            self.attach_hierarchy([id.to_owned()]);
             self.record_entity_change(id, change_tracking::ChangeKind::ParentChanged);
             self.invalidate_world_transform(id);
             // An away-and-back reparent in one tick also breaks pose continuity.
@@ -1608,29 +1622,7 @@ impl EngineWorld {
         Ok(())
     }
     pub fn world_matrix(&self, id: &str) -> Result<Mat4, String> {
-        let mut chain = vec![];
-        let mut current = Some(id);
-        let mut seen = BTreeSet::new();
-        while let Some(id) = current {
-            if !seen.insert(id) {
-                return Err("Hierarchy cycle".into());
-            }
-            let meta = self.entities.get(id).ok_or("Unknown parent entity")?;
-            chain.push(self.ecs.get::<Transform>(meta.entity));
-            current = meta.parent.as_deref();
-        }
-        let mut matrix = Mat4::IDENTITY;
-        for t in chain.into_iter().rev().flatten() {
-            matrix *= Mat4::from_scale_rotation_translation(
-                Vec3::from_array(t.scale),
-                Quat::from_array(t.rotation),
-                Vec3::from_array(t.translation),
-            );
-        }
-        if !matrix.is_finite() {
-            return Err(format!("Entity {id} has a non-finite world matrix"));
-        }
-        Ok(matrix)
+        self.cached_world_matrix(id)
     }
     /// Decomposed world transform for inspection. Use world_matrix for exact geometry.
     /// These values also appear in serialized presentation, so the workspace
@@ -1910,6 +1902,14 @@ impl Engine {
             Ok(presentation) => {
                 for name in previous.keys() {
                     self.world.record_resource_change(name);
+                }
+                // A valid replacement can rewind journal history or change live
+                // incarnations without a component mutation. External derived
+                // observations must establish a new baseline after publication.
+                if previous.contains_key(change_tracking::CHANGE_TRACKING)
+                    || previous.contains_key(ENTITY_LIFECYCLE)
+                {
+                    self.world.mark_presentation_discontinuity();
                 }
                 self.presentation = presentation;
                 Ok(())

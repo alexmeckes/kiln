@@ -98,6 +98,37 @@ retain their explicit domain/subscription policies. Authored data, source
 validation, presentation and reference integrity still apply to inactive entities.
 Use `Engine::edited_candidate` for activation edits that require reconciliation.
 
+## Shared hierarchy propagation
+
+`world.parent(id)` and `world.children(id)` expose immediate hierarchy edges;
+children are returned in stable UUID order. Unknown entities have no parent or
+children. The world maintains its child index on successful structural commits,
+including same-UUID destruction/recreation. Failed batches and rejected parent
+changes leave the live index and cached observations unchanged.
+
+`world.world_matrix(id)` and `world.is_entity_active(id)` share derived caches.
+Successful mutable Transform/Activation access conservatively invalidates its
+owner and descendants, even when the reference is unused. Typed insertion/removal
+and complete entity replacement also invalidate affected observations. Parent
+changes invalidate both inherited lanes; local Transform writes leave activation
+cached, and Activation writes leave matrices cached. These hooks work without
+`ChangeTrackingPlugin`. Consumers lazily recompute only requested dirty ancestor
+chains. Transformless nodes skip multiplication, and transformed nodes preserve
+the original root-to-leaf multiplication order without decomposition or rounding.
+
+The index, cached matrices/activation and `world.hierarchy_stats()` are transient
+derived state. A fresh/restored/candidate world builds its own index and caches;
+they never enter checkpoints, scene documents or simulation identity. The stats
+fields `matrices_recomputed`, `activations_recomputed` and `index_rebuilds` are
+saturating per-instance work counters. Resolving a transformless node counts as
+one matrix recomputation; a cache hit counts as none. Counter values can differ
+with read order without changing authoritative state. Propagation is shared by
+readers; systems remain serial. Interior mutation through trusted custom shared
+references still requires the ordinary mutable-access contract.
+
+Run `cargo test -p engine_core --test hierarchy --locked` for exact arithmetic,
+sparse work counters, mutation/lifecycle invalidation and restored continuation.
+
 ## World-preserving reparenting
 
 `world.reparent(id, new_parent, ReparentMode::KeepLocal)` preserves the existing
@@ -158,6 +189,21 @@ relationship deletion and reincarnation, and spatial observations. It compares
 complete native/Node-Wasm results across four checkpoint phases, each with four
 continuation ticks after JSON restoration. See [recorded data primitive
 acceptance](data-primitives-acceptance.json) for scope and storage evidence.
+
+Hierarchy propagation and retained spatial refresh have a separate combined proof:
+
+```sh
+cargo test -p engine_core --test hierarchy --test retained_spatial --test hierarchy_spatial --locked
+node scripts/check-entity-lifecycle.mjs test-results/NEW-HIERARCHY-PROOF --hierarchy-spatial
+CARGO_BUILD_JOBS=2 cargo build -p engine_core --example hierarchy_spatial --release --locked
+target/release/examples/hierarchy_spatial --bench
+```
+
+The proof compares bitwise matrices with an independent ancestor-traversal oracle
+and retained query results with full samples, including eight checkpoints and
+four continuation ticks after JSON restore. The measurement uses existing SDK
+storage and a small engine fixture. Run it after builds stop; see
+[measurement scope and evidence](hierarchy-spatial-acceptance.json).
 
 ## Verification
 

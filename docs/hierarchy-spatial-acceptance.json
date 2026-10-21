@@ -1,0 +1,234 @@
+{
+  "date": "2026-10-21",
+  "passed": true,
+  "scope": "Shared hierarchy propagation and retained spatial queries. No new game, renderer or device behavior claim.",
+  "conformance": {
+    "passed": true,
+    "fixture": "hierarchy_spatial",
+    "scope": "Exact native/Node-Wasm complete state, checkpoints and saved continuation. No GPU or browser-device claim.",
+    "native_sha256": "67b3d2defa77ee01960a0076cbefff19c75b36e5712e7388f8ab27396b902a1f",
+    "wasm_sha256": "a736805854d51f0e72b29436e6c29f1207018ab047f48821afeec2ab7a431356",
+    "checkpoints": 8,
+    "command": "CARGO_BUILD_JOBS=2 node scripts/check-entity-lifecycle.mjs NEW_OUTPUT --hierarchy-spatial",
+    "continuation_ticks_per_checkpoint": 4,
+    "raw_evidence": "test-results/hierarchy-spatial-20261021"
+  },
+  "validation": [
+    "196 core tests passed, including six hierarchy, nine retained spatial, bitwise matrix oracle and exact combined continuation.",
+    "24 affected 2D/3D physics lifecycle and geometry query tests passed.",
+    "Borrow-safety compile-fail doctest passed.",
+    "Core all-target Clippy passed with warnings denied; Rust formatting, verifier Prettier and diff whitespace checks passed.",
+    "Fresh native CLI and shipped release WebGPU/WebGL2 Wasm rebuilt.",
+    "Existing native/Wasm motion conformance passed with complete checkpoints and watched equivalence.",
+    "Independent Sol review completed; identified and fixed journal/incarnation replacement invalidation, with regression coverage."
+  ],
+  "measurement": {
+    "passed": true,
+    "scope": "Five alternating paired trials per depth (1 and 16) in one executable. Each trial reads 512 entities for 40 frames, alternating unchanged frames and one moving tree. Hierarchy timing compares a public-API ancestor traversal oracle with warm shared lookups. The oracle includes additional typed/ID lookups compared with the former private implementation; this is a reference comparison, not an exact old-binary speedup. Spatial timing compares full sample with retained refresh, both using the current shared hierarchy cache. Timings exclude stepping, validation, queries, rendering and initial cache creation. No whole-frame or GPU speedup claim.",
+    "trials": [
+      {
+        "activations_recomputed": 0,
+        "cached_hierarchy_ms": 6.0806260000000005,
+        "depth": 1,
+        "entities": 512,
+        "frames": 40,
+        "full_spatial_sample_ms": 15.404371999999999,
+        "matrices_recomputed": 20,
+        "retained_nodes_refit": 200,
+        "retained_points_recomputed": 20,
+        "retained_spatial_sample_ms": 0.307539,
+        "traversal_oracle_ms": 11.530956999999999,
+        "trial": 0
+      },
+      {
+        "activations_recomputed": 0,
+        "cached_hierarchy_ms": 6.208497,
+        "depth": 1,
+        "entities": 512,
+        "frames": 40,
+        "full_spatial_sample_ms": 18.527126000000003,
+        "matrices_recomputed": 20,
+        "retained_nodes_refit": 200,
+        "retained_points_recomputed": 20,
+        "retained_spatial_sample_ms": 0.29887199999999997,
+        "traversal_oracle_ms": 10.629583,
+        "trial": 1
+      },
+      {
+        "activations_recomputed": 0,
+        "cached_hierarchy_ms": 7.727419,
+        "depth": 1,
+        "entities": 512,
+        "frames": 40,
+        "full_spatial_sample_ms": 15.032247,
+        "matrices_recomputed": 20,
+        "retained_nodes_refit": 200,
+        "retained_points_recomputed": 20,
+        "retained_spatial_sample_ms": 0.279379,
+        "traversal_oracle_ms": 9.766961,
+        "trial": 2
+      },
+      {
+        "activations_recomputed": 0,
+        "cached_hierarchy_ms": 6.20308,
+        "depth": 1,
+        "entities": 512,
+        "frames": 40,
+        "full_spatial_sample_ms": 16.639878,
+        "matrices_recomputed": 20,
+        "retained_nodes_refit": 200,
+        "retained_points_recomputed": 20,
+        "retained_spatial_sample_ms": 0.316751,
+        "traversal_oracle_ms": 9.976959,
+        "trial": 3
+      },
+      {
+        "activations_recomputed": 0,
+        "cached_hierarchy_ms": 7.890750000000001,
+        "depth": 1,
+        "entities": 512,
+        "frames": 40,
+        "full_spatial_sample_ms": 22.982622000000003,
+        "matrices_recomputed": 20,
+        "retained_nodes_refit": 200,
+        "retained_points_recomputed": 20,
+        "retained_spatial_sample_ms": 0.30496100000000004,
+        "traversal_oracle_ms": 10.470915000000002,
+        "trial": 4
+      },
+      {
+        "activations_recomputed": 0,
+        "cached_hierarchy_ms": 6.749373,
+        "depth": 16,
+        "entities": 512,
+        "frames": 40,
+        "full_spatial_sample_ms": 58.226873999999995,
+        "matrices_recomputed": 320,
+        "retained_nodes_refit": 460,
+        "retained_points_recomputed": 320,
+        "retained_spatial_sample_ms": 0.734004,
+        "traversal_oracle_ms": 114.12720499999999,
+        "trial": 0
+      },
+      {
+        "activations_recomputed": 0,
+        "cached_hierarchy_ms": 5.84912,
+        "depth": 16,
+        "entities": 512,
+        "frames": 40,
+        "full_spatial_sample_ms": 52.780293,
+        "matrices_recomputed": 320,
+        "retained_nodes_refit": 460,
+        "retained_points_recomputed": 320,
+        "retained_spatial_sample_ms": 3.021417,
+        "traversal_oracle_ms": 139.197294,
+        "trial": 1
+      },
+      {
+        "activations_recomputed": 0,
+        "cached_hierarchy_ms": 6.516295,
+        "depth": 16,
+        "entities": 512,
+        "frames": 40,
+        "full_spatial_sample_ms": 23.27854,
+        "matrices_recomputed": 320,
+        "retained_nodes_refit": 460,
+        "retained_points_recomputed": 320,
+        "retained_spatial_sample_ms": 0.926995,
+        "traversal_oracle_ms": 108.18916100000001,
+        "trial": 2
+      },
+      {
+        "activations_recomputed": 0,
+        "cached_hierarchy_ms": 5.819204,
+        "depth": 16,
+        "entities": 512,
+        "frames": 40,
+        "full_spatial_sample_ms": 19.472088,
+        "matrices_recomputed": 320,
+        "retained_nodes_refit": 460,
+        "retained_points_recomputed": 320,
+        "retained_spatial_sample_ms": 3.463876,
+        "traversal_oracle_ms": 122.48129200000001,
+        "trial": 3
+      },
+      {
+        "activations_recomputed": 0,
+        "cached_hierarchy_ms": 6.620253000000001,
+        "depth": 16,
+        "entities": 512,
+        "frames": 40,
+        "full_spatial_sample_ms": 29.893582,
+        "matrices_recomputed": 320,
+        "retained_nodes_refit": 460,
+        "retained_points_recomputed": 320,
+        "retained_spatial_sample_ms": 0.7322080000000001,
+        "traversal_oracle_ms": 84.89462999999999,
+        "trial": 4
+      }
+    ],
+    "command": "CARGO_BUILD_JOBS=2 cargo build -p engine_core --example hierarchy_spatial --release --locked; after builds stop: target/release/examples/hierarchy_spatial --bench",
+    "profile": "release",
+    "median_totals_per_40_boundaries": {
+      "1": {
+        "traversal_oracle_ms": 10.470915000000002,
+        "cached_hierarchy_ms": 6.208497,
+        "full_spatial_sample_ms": 16.639878,
+        "retained_spatial_sample_ms": 0.30496100000000004,
+        "matrices_recomputed": 20,
+        "retained_points_recomputed": 20,
+        "activations_recomputed": 0
+      },
+      "16": {
+        "traversal_oracle_ms": 114.12720499999999,
+        "cached_hierarchy_ms": 6.516295,
+        "full_spatial_sample_ms": 29.893582,
+        "retained_spatial_sample_ms": 0.926995,
+        "matrices_recomputed": 320,
+        "retained_points_recomputed": 320,
+        "activations_recomputed": 0
+      }
+    },
+    "executable_sha256": "7d98d4dea579d3f7b42b1a38b69e472423b0d9b55ebed4cd65a6700e935eaa3c"
+  },
+  "limits": [
+    "Timing samples are local paired consumer measurements; no whole-frame, GPU, physical-device or universal latency claim. Other machine load was not controlled.",
+    "Hierarchy timing oracle uses public APIs with additional typed/ID lookups compared with old private traversal. Its timing is not an exact before/after binary comparison.",
+    "Spatial full-sample and retained arms both use current shared hierarchy caches. Timings exclude stepping, validation, query evaluation, rendering and initial admission.",
+    "BVH refits preserve exact queries but do not rebalance after extensive movement; construct a new retained cache to rebuild. Membership changes rebuild topology.",
+    "Caches and work counters are transient. Source/reset/history loss rebuilds complete baselines. Successful private journal/incarnation replacement resets observations; failures preserve markers.",
+    "Execution stays serial; hierarchy preserves EngineWorld Send/Sync traits without claiming parallel callback safety."
+  ],
+  "storage": {
+    "initial_sdk_target_bytes": 13098823680,
+    "final_sdk_target_bytes": 13529526272,
+    "proof_bytes": 8056832,
+    "inventory_bytes": {
+      "target/debug/deps": 9939243008,
+      "target/debug/incremental": 0,
+      "target/debug/examples": 426672128,
+      "target/wasm32-unknown-unknown": 2150907904,
+      "target/release": 408338432
+    },
+    "cargo_build_jobs": 2,
+    "private_project_caches_created": 0,
+    "worktrees_created": 0,
+    "retention_decision": "Retain active SDK target, current CLI and Wasm, reusable dependencies and small proof artifacts. No copied compiler cache, cargo clean or deletion of unrelated evidence."
+  },
+  "source_sha256": {
+    "crates/engine_core/src/lib.rs": "2452e79c4f74171dce2c8fd78c30cd83a8fc752a7aeddbf8eb3ecc05724e7bc5",
+    "crates/engine_core/src/hierarchy.rs": "bb00bdee613e33a16c872fa08faf2aa9e884713d8eaf5f2036704fd1e4ad5c04",
+    "crates/engine_core/src/activation.rs": "0ff01eb4bfa818156f1fbf9d54eac9043131eaa332353ffebee7166b12e1376c",
+    "crates/engine_core/src/entity_lifecycle.rs": "7bb5937b45569acebfe786941bbcf7cef3b0a4cd7da80ae502e6656c4fbe8378",
+    "crates/engine_core/src/change_tracking.rs": "73fe3760fb1cc0f527d3599678dab1773e7724679dc512e195a9c84716e7946e",
+    "crates/engine_core/src/spatial.rs": "d5576ee04181687b50a149e8fd6ba6b2e7adf5f43c054a4e22019e9987715804",
+    "crates/engine_core/examples/hierarchy_spatial.rs": "df8b836e108f3aa9516f0256c9663804b4f22a81a24d12121517c092e04376ec",
+    "crates/engine_core/examples/support/hierarchy_spatial.rs": "65924a6fc0d315d42262a8303790604c7c792d8356efa529dc4873df66f4a682",
+    "crates/engine_core/examples/support/hierarchy_spatial_bench.rs": "a7c182c65a5163e4b2d93a5ac3e2bbc557d4bf148a75e4887100d6115429a505",
+    "scripts/check-entity-lifecycle.mjs": "1699d7a1998232bc2384d691dd7900d594c0eb3f5149e053debbb0ad995365d9"
+  },
+  "current_build_sha256": {
+    "target/debug/engine": "ae63bbea833d9e9fc9c51ed183aac344821379fb7b9d240ac5ffbfdf23f5a61e",
+    "web/pkg/engine_web_bg.wasm": "7338865626ba9d80fa5646bd16b734d899b21ab699aef1e976ef3683755d06da"
+  }
+}
