@@ -10,10 +10,14 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 assert(
   process.argv.length === 3 ||
     (process.argv.length === 4 &&
-      ['--deferred', '--time-domains', '--core-primitives', '--input-contexts'].includes(
-        process.argv[3],
-      )),
-  'Usage: node scripts/check-entity-lifecycle.mjs NEW_OUTPUT [--deferred|--time-domains|--core-primitives|--input-contexts]',
+      [
+        '--deferred',
+        '--time-domains',
+        '--core-primitives',
+        '--input-contexts',
+        '--data-primitives',
+      ].includes(process.argv[3])),
+  'Usage: node scripts/check-entity-lifecycle.mjs NEW_OUTPUT [--deferred|--time-domains|--core-primitives|--input-contexts|--data-primitives]',
 );
 const fixture =
   {
@@ -21,6 +25,7 @@ const fixture =
     '--time-domains': 'time_domains',
     '--core-primitives': 'core_primitives',
     '--input-contexts': 'input_contexts',
+    '--data-primitives': 'data_primitives',
   }[process.argv[3]] || 'entity_lifecycle';
 const output = resolve(process.argv[2]);
 mkdirSync(output, { recursive: false });
@@ -28,7 +33,7 @@ const report = {
   passed: false,
   fixture,
   scope:
-    'Exact native/Node-Wasm lifecycle/time checkpoints and presentation data. No GPU or browser-device claim.',
+    'Exact native/Node-Wasm complete state, checkpoints and saved continuation. No GPU or browser-device claim.',
 };
 const run = (program, args, capture = false) =>
   execFileSync(program, args, {
@@ -41,11 +46,19 @@ const run = (program, args, capture = false) =>
 try {
   const disk = statfsSync(root);
   assert(disk.bavail * disk.bsize >= 12 * 1024 ** 3, 'At least 12 GiB free required');
-  const common = ['--locked', '-p', 'engine_runtime', '--example', fixture];
+  const common = [
+    '--locked',
+    '-p',
+    fixture === 'data_primitives' ? 'engine_core' : 'engine_runtime',
+    '--example',
+    fixture,
+  ];
   const nativeText = run('cargo', ['run', '--quiet', ...common], true);
   writeFileSync(resolve(output, 'native.json'), nativeText);
   const native = JSON.parse(nativeText);
-  assert.equal(native.passed, true);
+  const payload = fixture === 'data_primitives' ? native.result : native;
+  if (fixture === 'data_primitives') assert.equal(native.ok, true);
+  assert.equal(payload.passed, true);
   run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);
   const wasm = resolve(root, `target/wasm32-unknown-unknown/release/examples/${fixture}.wasm`);
   run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
@@ -65,7 +78,7 @@ try {
     .update(readFileSync(resolve(root, `target/debug/examples/${fixture}`)))
     .digest('hex');
   report.wasm_sha256 = createHash('sha256').update(readFileSync(wasm)).digest('hex');
-  report.checkpoints = native.tape.length;
+  report.checkpoints = payload.tape.length;
   report.passed = true;
 } catch (error) {
   report.error = String(error.stack || error);

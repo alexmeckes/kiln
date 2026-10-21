@@ -23,6 +23,7 @@ pub const TICK_HZ: u32 = 60;
 pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub mod activation;
+pub mod change_tracking;
 pub mod deferred_commands;
 mod entity_lifecycle;
 pub mod input_contexts;
@@ -30,7 +31,10 @@ pub mod messages;
 pub mod processing;
 pub mod queries;
 pub mod random;
+pub mod relationships;
 pub mod reparent;
+pub mod spatial;
+pub mod system_access;
 pub mod time;
 pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
 pub const CORE_VERSION: &str = "generic-kernel-v3";
@@ -434,7 +438,7 @@ struct Registry {
 #[derive(Clone)]
 struct RegisteredSystem {
     descriptor: SystemDescriptor,
-    run: SystemFn,
+    run: system_access::SystemRunner,
 }
 
 #[derive(Clone)]
@@ -725,7 +729,10 @@ impl EngineBuilder {
         {
             return Err(format!("Duplicate system {}", descriptor.name));
         }
-        self.systems.push(RegisteredSystem { descriptor, run });
+        self.systems.push(RegisteredSystem {
+            descriptor,
+            run: system_access::SystemRunner::Trusted(run),
+        });
         Ok(self)
     }
     pub fn add_startup_system(
@@ -740,7 +747,10 @@ impl EngineBuilder {
         {
             return Err(format!("Duplicate startup system {}", descriptor.name));
         }
-        self.startup.push(RegisteredSystem { descriptor, run });
+        self.startup.push(RegisteredSystem {
+            descriptor,
+            run: system_access::SystemRunner::Trusted(run),
+        });
         Ok(self)
     }
     /// Reconcile entity membership after an isolated candidate edit. These
@@ -758,7 +768,10 @@ impl EngineBuilder {
         {
             return Err(format!("Duplicate reconcile system {}", descriptor.name));
         }
-        self.reconcile.push(RegisteredSystem { descriptor, run });
+        self.reconcile.push(RegisteredSystem {
+            descriptor,
+            run: system_access::SystemRunner::Trusted(run),
+        });
         Ok(self)
     }
     /// Register a named, versioned read-only presentation projection. Modifiers run
@@ -908,7 +921,8 @@ impl EngineBuilder {
             input: InputState::default(),
         };
         for system in startup {
-            (system.run)(&mut engine.world, &context)
+            system
+                .invoke(&mut engine.world, &context)
                 .map_err(|e| format!("Startup {}: {e}", system.descriptor.name))?;
         }
         engine.world.validate()?;
@@ -946,6 +960,9 @@ impl EngineBuilder {
         let systems = ordered(self.systems)?;
         let startup = ordered(self.startup)?;
         let reconcile = ordered(self.reconcile)?;
+        for stage in [&systems, &startup, &reconcile] {
+            system_access::validate(&self.registry, stage)?;
+        }
         let catalog = catalog(&self.registry, &systems, &startup, &reconcile);
         let fingerprint = hash(&catalog)?;
         let registry = Arc::new(self.registry);
@@ -991,9 +1008,9 @@ fn catalog(
         "resources": registry.resources.iter()
             .map(|(n, b)| (n.clone(), b.descriptor.clone()))
             .collect::<BTreeMap<_, _>>(),
-        "systems": systems.iter().map(|s| &s.descriptor).collect::<Vec<_>>(),
-        "startup": startup.iter().map(|s| &s.descriptor).collect::<Vec<_>>(),
-        "reconcile": reconcile.iter().map(|s| &s.descriptor).collect::<Vec<_>>()
+        "systems": systems.iter().map(system_access::descriptor).collect::<Vec<_>>(),
+        "startup": startup.iter().map(system_access::descriptor).collect::<Vec<_>>(),
+        "reconcile": reconcile.iter().map(system_access::descriptor).collect::<Vec<_>>()
     });
     if registry
         .resources
@@ -1010,6 +1027,7 @@ fn catalog(
         value["progress"] = progress.descriptor();
     }
     extensions::include_catalog(registry, &mut value);
+    system_access::include_catalog(&mut value, systems, startup, reconcile);
     value
 }
 fn ordered(systems: Vec<RegisteredSystem>) -> Result<Vec<RegisteredSystem>, String> {
@@ -1246,6 +1264,23 @@ impl EngineWorld {
     pub fn get_mut<T: Component<Mutability = Mutable>>(&mut self, id: &str) -> Option<&mut T> {
         self.ecs.components().get_id(TypeId::of::<T>())?;
         let entity = self.entities.get(id)?.entity;
+        if self.change_tracking_enabled() {
+            self.ecs.get::<T>(entity)?;
+            if let Some(name) = self
+                .registry
+                .component_names_by_type
+                .get(&TypeId::of::<T>())
+                .cloned()
+            {
+                self.record_component_change(
+                    id,
+                    &name,
+                    change_tracking::ChangeKind::ComponentChanged {
+                        component: name.clone(),
+                    },
+                );
+            }
+        }
         self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())
     }
     /// Read one registered resource without serializing unrelated resources or physics buffers.
@@ -1299,6 +1334,11 @@ impl EngineWorld {
             .registry
             .resource_names_by_type
             .get(&TypeId::of::<T>())?;
+        if self.change_tracking_enabled() {
+            let name = name.clone();
+            self.record_resource_change(&name);
+            return self.resources.get_mut(&name)?.downcast_mut();
+        }
         self.resources.get_mut(name)?.downcast_mut()
     }
     pub fn tick(&self) -> u64 {
@@ -1323,7 +1363,22 @@ impl EngineWorld {
             return Err(serde_json::to_string(&errors).unwrap());
         }
         let entity = self.entities.get(id).ok_or("Unknown entity")?.entity;
+        let tracked_change = self
+            .change_tracking_enabled()
+            .then(|| (name.clone(), self.ecs.get::<T>(entity).is_some()));
         self.ecs.entity_mut(entity).insert(value);
+        if let Some((name, existed)) = tracked_change {
+            let change = if existed {
+                change_tracking::ChangeKind::ComponentChanged {
+                    component: name.clone(),
+                }
+            } else {
+                change_tracking::ChangeKind::ComponentAdded {
+                    component: name.clone(),
+                }
+            };
+            self.record_component_change(id, &name, change);
+        }
         Ok(())
     }
     /// Remove one registered typed component without despawning its entity.
@@ -1343,7 +1398,19 @@ impl EngineWorld {
         if self.ecs.get::<T>(entity).is_none() {
             return Ok(false);
         }
+        let tracked_name = self
+            .change_tracking_enabled()
+            .then(|| self.registry.component_names_by_type[&TypeId::of::<T>()].clone());
         self.ecs.entity_mut(entity).remove::<T>();
+        if let Some(name) = tracked_name {
+            self.record_component_change(
+                id,
+                &name,
+                change_tracking::ChangeKind::ComponentRemoved {
+                    component: name.clone(),
+                },
+            );
+        }
         self.mark_presentation_structure_change([id.to_owned()]);
         Ok(true)
     }
@@ -1389,6 +1456,9 @@ impl EngineWorld {
         }
         if let Some(generation) = generation {
             self.record_spawn(&inserted, generation);
+            for id in &inserted {
+                self.record_entity_added(id);
+            }
             // Invalidate only after commit: a failed batch must retain the live
             // world's history. IDs alone cannot detect same-tick replacements.
             self.mark_presentation_structure_change(inserted);
@@ -1401,11 +1471,16 @@ impl EngineWorld {
             return Err("Unknown entity".into());
         }
         let removed = self.subtree_ids(&BTreeSet::from([id.to_owned()]));
+        let relationship_deletion = self.prepare_relationship_deletion(&removed)?;
+        for id in &removed {
+            self.record_entity_removed(id);
+        }
         self.record_despawn(&removed);
         for id in &removed {
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
         }
+        self.commit_relationship_deletion(relationship_deletion);
         self.mark_presentation_structure_change(std::iter::empty());
         Ok(removed.into_iter().collect())
     }
@@ -1424,6 +1499,8 @@ impl EngineWorld {
         let meta = self.entities.get_mut(id).unwrap();
         if meta.parent.as_deref() != parent {
             meta.parent = parent.map(str::to_owned);
+            self.record_entity_change(id, change_tracking::ChangeKind::ParentChanged);
+            self.invalidate_world_transform(id);
             // An away-and-back reparent in one tick also breaks pose continuity.
             self.mark_presentation_structure_change([id.to_owned()]);
         }
@@ -1517,6 +1594,8 @@ impl EngineWorld {
     }
     pub fn validate(&self) -> Result<(), String> {
         self.validate_lifecycle()?;
+        self.validate_relationships()?;
+        self.validate_change_tracking()?;
         let scene = self.scene()?;
         let errors = scene.validate_with_registry(&self.registry.model);
         if !errors.is_empty() {
@@ -1758,7 +1837,8 @@ impl Engine {
             validate_wire_numbers(&value)?;
             let resource = (binding.decode)(value)?;
             (binding.validate)(resource.as_ref())?;
-            candidate.world.resources.insert(name, resource);
+            candidate.world.resources.insert(name.clone(), resource);
+            candidate.world.record_resource_change(&name);
         }
         edit(&mut candidate.world)?;
         candidate.world.validate()?;
@@ -1768,7 +1848,8 @@ impl Engine {
             input: InputState::default(),
         };
         for system in &candidate.reconcile {
-            (system.run)(&mut candidate.world, &context)
+            system
+                .invoke(&mut candidate.world, &context)
                 .map_err(|e| format!("Reconcile {}: {e}", system.descriptor.name))?;
         }
         candidate.world.validate()?;
@@ -1827,6 +1908,9 @@ impl Engine {
         })();
         match validated {
             Ok(presentation) => {
+                for name in previous.keys() {
+                    self.world.record_resource_change(name);
+                }
                 self.presentation = presentation;
                 Ok(())
             }
@@ -1953,7 +2037,7 @@ impl Engine {
                 .filter(|_| sampling)
                 .map(|config| system_watch::sample(&self.world, config));
             let result = profiling::observe_system(&mut profiler, &system.descriptor.name, || {
-                (system.run)(&mut self.world, &context)
+                system.invoke(&mut self.world, &context)
             });
             if let Some(trace) = &mut trace {
                 let watched = before.map(|before| {

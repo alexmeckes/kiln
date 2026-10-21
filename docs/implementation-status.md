@@ -1,5 +1,13 @@
 # Implementation status
 
+Four opt-in [data primitives](core-primitives.md#data-sharing-primitives) add
+bounded incremental mutation journals with independent saved cursors,
+registered typed entity relationships with deletion policies, collider-free
+XY/XYZ point indexes, and checked serial system callbacks with restricted typed
+access. Spatial indexes are borrowed observations rebuilt after edits; checked
+callbacks do not imply parallel execution or a Rust sandbox. See their linked
+contracts for installation, limits and verification.
+
 [Live visual tuning](visual-preview.md) adds bounded Studio UI/material overlays,
 with shared Rust layout/projection, target incarnation pins, atomic validation,
 guarded replacement/revert and device submission rollback. Overlays never enter

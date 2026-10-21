@@ -28,7 +28,7 @@ pub fn limits() -> Value {
         "search":"case-insensitive substring of declaration name or description",
         "operation_coverage":"JSON request contracts exposed by engine schema plus discover; not every CLI command",
         "component_descriptors":"engine descriptors, not necessarily JSON Schema",
-        "system_access":"advisory",
+        "system_access":"advisory unless descriptor.access_enforcement is checked; checked access is a restricted Rust API, not a sandbox or parallel execution guarantee",
         "system_order":"declaration_index is catalog declaration order; before/after determine runtime execution order"
     })
 }

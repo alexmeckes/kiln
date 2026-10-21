@@ -77,6 +77,15 @@ occluders. Physics-derived silhouettes are read-only presentation and share the 
 complete lighting capacity and planar composed transforms before GPU admission.
 Legacy sprites and particles remain unlit unless their contract opts in.
 
+`docs/change-tracking.md`, `docs/entity-relationships.md`, `docs/spatial-queries.md`
+and `docs/system-access.md` define opt-in data primitives. Journal mutable access
+conservatively; preserve independent cursors and explicit overflow resynchronization.
+Relation endpoints pin incarnations, deletion policies preflight atomically, and
+derived indexes rebuild from validated edge state. Spatial point indexes borrow an
+immutable world; retained hits are observations, not live references. Checked
+callbacks receive only the restricted typed view, latch ignored access errors,
+and remain serial; legacy callbacks stay trusted and advisory.
+
 ### Assets and characters
 
 `docs/asset-pipeline.md` defines stable source recipes, complete dependency observations and reviewed reimport. Runtime content hashes stay immutable. Keep generated baselines separate from authored overlays; arrays and ambiguous topology changes require explicit conflicts. Publish recipes and scenes through one mixed project transaction, using the original preparation hash.
@@ -335,7 +344,7 @@ never repin changed live recipe sources on restart.
 
 ## Gameplay and verification
 
-Use `crates/engine_core/examples/support/motion.rs` as the minimal complete custom plugin. Register serializable typed data, validators, named actions and ordered systems. Components/resources participate in snapshots and checkpoints. System access metadata is advisory; plugins are trusted Rust code. Returned system errors quarantine the runtime rather than rolling arbitrary writes back.
+Use `crates/engine_core/examples/support/motion.rs` as the minimal complete custom plugin. Register serializable typed data, validators, named actions and ordered systems. Components/resources participate in snapshots and checkpoints. Legacy system access metadata is advisory; opt-in checked callbacks use the restricted typed view described in `docs/system-access.md`. Plugins remain trusted Rust code. Returned system errors quarantine the runtime rather than rolling arbitrary writes back.
 
 Scenario assertions address generic state by JSON pointer. Check `result.passed`, not just transport `ok`. See `examples/physics.scenario.json` and `scripts/check-agent-workflow.py` for complete public-interface examples.
 

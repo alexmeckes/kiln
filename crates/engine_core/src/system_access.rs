@@ -1,0 +1,316 @@
+//! Opt-in typed access boundaries for serial gameplay callbacks.
+//!
+//! A checked callback cannot obtain the underlying world. Access failures latch
+//! even when the callback ignores a Result. This is an API contract for trusted
+//! Rust, not a sandbox for globals, unsafe code or interior-mutability tricks.
+use crate::*;
+use std::cell::RefCell;
+
+/// Declares entity identity/hierarchy reads, separately from component values.
+pub const ENTITIES: &str = "$entities";
+pub type CheckedSystemFn = fn(&mut SystemWorld<'_>, &TickContext) -> Result<(), String>;
+
+#[derive(Clone, Copy)]
+pub(crate) enum SystemRunner {
+    Trusted(SystemFn),
+    Checked(CheckedSystemFn),
+}
+
+impl RegisteredSystem {
+    pub(crate) fn invoke(&self, world: &mut EngineWorld, tick: &TickContext) -> Result<(), String> {
+        match self.run {
+            SystemRunner::Trusted(run) => run(world, tick),
+            SystemRunner::Checked(run) => {
+                let mut view = SystemWorld {
+                    world,
+                    descriptor: &self.descriptor,
+                    violation: RefCell::new(None),
+                };
+                let result = run(&mut view, tick);
+                // An ignored access error must not turn a forbidden operation
+                // into a successful tick. Existing quarantine semantics apply.
+                match view.violation.into_inner() {
+                    Some(error) => Err(error),
+                    None => result,
+                }
+            }
+        }
+    }
+}
+
+/// Restricted, lifetime-bound world view. Write permission also permits reads.
+/// Names resolve through the actual registered Rust type, never caller text.
+pub struct SystemWorld<'a> {
+    world: &'a mut EngineWorld,
+    descriptor: &'a SystemDescriptor,
+    violation: RefCell<Option<String>>,
+}
+
+impl SystemWorld<'_> {
+    fn denied<T>(&self, detail: String) -> Result<T, String> {
+        let error = format!("System {} access violation: {detail}", self.descriptor.name);
+        self.violation.borrow_mut().get_or_insert(error.clone());
+        Err(error)
+    }
+
+    fn permit(&self, name: &str, write: bool) -> Result<(), String> {
+        if self.descriptor.writes.iter().any(|n| n == name)
+            || (!write && self.descriptor.reads.iter().any(|n| n == name))
+        {
+            Ok(())
+        } else {
+            self.denied(format!(
+                "undeclared {} of {name}",
+                if write { "write" } else { "read" }
+            ))
+        }
+    }
+
+    fn component<T: Component>(&self, write: bool) -> Result<(), String> {
+        let Some(name) = self
+            .world
+            .registry
+            .component_names_by_type
+            .get(&TypeId::of::<T>())
+        else {
+            return self.denied("unregistered component Rust type".into());
+        };
+        self.permit(name, write)
+    }
+
+    fn resource_type<T: 'static>(&self, write: bool) -> Result<(), String> {
+        let Some(name) = self
+            .world
+            .registry
+            .resource_names_by_type
+            .get(&TypeId::of::<T>())
+        else {
+            return self.denied("unregistered resource Rust type".into());
+        };
+        self.permit(name, write)
+    }
+
+    pub fn get<T: Component>(&self, id: &str) -> Result<Option<&T>, String> {
+        self.component::<T>(false)?;
+        Ok(self.world.get::<T>(id))
+    }
+
+    pub fn get_mut<T: Component<Mutability = Mutable>>(
+        &mut self,
+        id: &str,
+    ) -> Result<Option<&mut T>, String> {
+        self.component::<T>(true)?;
+        Ok(self.world.get_mut::<T>(id))
+    }
+
+    pub fn query<T: Component>(&self) -> Result<Vec<String>, String> {
+        self.component::<T>(false)?;
+        Ok(self.world.query::<T>())
+    }
+
+    pub fn iter<T: Component>(&self) -> Result<impl Iterator<Item = (&str, &T)>, String> {
+        self.component::<T>(false)?;
+        Ok(self.world.iter::<T>())
+    }
+
+    pub fn insert<T: Component<Mutability = Mutable> + Serialize>(
+        &mut self,
+        id: &str,
+        value: T,
+    ) -> Result<(), String> {
+        self.component::<T>(true)?;
+        self.world.insert(id, value)
+    }
+
+    pub fn remove_component<T: Component>(&mut self, id: &str) -> Result<bool, String> {
+        self.component::<T>(true)?;
+        self.world.remove_component::<T>(id)
+    }
+
+    pub fn resource<T: 'static>(&self) -> Result<Option<&T>, String> {
+        self.resource_type::<T>(false)?;
+        Ok(self.world.resource::<T>())
+    }
+
+    pub fn resource_mut<T: 'static>(&mut self) -> Result<Option<&mut T>, String> {
+        self.resource_type::<T>(true)?;
+        Ok(self.world.resource_mut::<T>())
+    }
+
+    pub fn ids(&self) -> Result<Vec<String>, String> {
+        self.permit(ENTITIES, false)?;
+        Ok(self.world.ids())
+    }
+
+    pub fn parent(&self, id: &str) -> Result<Option<&str>, String> {
+        self.permit(ENTITIES, false)?;
+        Ok(self.world.parent(id))
+    }
+
+    pub fn entity_generation(&self, id: &str) -> Result<Option<u64>, String> {
+        self.permit(ENTITIES, false)?;
+        Ok(self.world.entity_generation(id))
+    }
+
+    pub fn world_transform(&self, id: &str) -> Result<Transform, String> {
+        self.permit(ENTITIES, false)?;
+        self.component::<Transform>(false)?;
+        self.world.world_transform(id)
+    }
+}
+
+impl EngineBuilder {
+    pub fn add_checked_system(
+        &mut self,
+        descriptor: SystemDescriptor,
+        run: CheckedSystemFn,
+    ) -> Result<&mut Self, String> {
+        add(&mut self.systems, descriptor, run)?;
+        Ok(self)
+    }
+
+    pub fn add_checked_startup_system(
+        &mut self,
+        descriptor: SystemDescriptor,
+        run: CheckedSystemFn,
+    ) -> Result<&mut Self, String> {
+        add(&mut self.startup, descriptor, run)?;
+        Ok(self)
+    }
+
+    pub fn add_checked_reconcile_system(
+        &mut self,
+        descriptor: SystemDescriptor,
+        run: CheckedSystemFn,
+    ) -> Result<&mut Self, String> {
+        add(&mut self.reconcile, descriptor, run)?;
+        Ok(self)
+    }
+
+    /// Declared overlaps, not an execution plan or a proof of thread safety.
+    /// Legacy callbacks are opaque barriers; execution remains serial.
+    pub fn system_access_plan(&self) -> Result<Value, String> {
+        for systems in [&self.systems, &self.startup, &self.reconcile] {
+            validate(&self.registry, systems)?;
+        }
+        Ok(plan(&self.systems, &self.startup, &self.reconcile))
+    }
+}
+
+fn add(
+    systems: &mut Vec<RegisteredSystem>,
+    descriptor: SystemDescriptor,
+    run: CheckedSystemFn,
+) -> Result<(), String> {
+    if descriptor.name.is_empty()
+        || descriptor.name.len() > 128
+        || descriptor.name.chars().any(char::is_control)
+    {
+        return Err("Checked system names require 1..128 printable bytes".into());
+    }
+    if systems.iter().any(|s| s.descriptor.name == descriptor.name) {
+        return Err(format!("Duplicate system {}", descriptor.name));
+    }
+    systems.push(RegisteredSystem {
+        descriptor,
+        run: SystemRunner::Checked(run),
+    });
+    Ok(())
+}
+
+pub(crate) fn validate(registry: &Registry, systems: &[RegisteredSystem]) -> Result<(), String> {
+    for system in systems {
+        if !matches!(system.run, SystemRunner::Checked(_)) {
+            continue;
+        }
+        let d = &system.descriptor;
+        if d.reads.len() + d.writes.len() > 128 {
+            return Err(format!("System {} exceeds 128 access declarations", d.name));
+        }
+        for name in d.reads.iter().chain(&d.writes) {
+            if name == ENTITIES {
+                if d.writes.contains(name) {
+                    return Err("Checked systems expose entity topology as read-only; use an explicit trusted structural boundary".into());
+                }
+                continue;
+            }
+            let component = registry.components.contains_key(name);
+            let resource = registry.resources.contains_key(name);
+            if component == resource {
+                return Err(format!(
+                    "System {} has unknown or ambiguous access declaration {name}",
+                    d.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn stage_plan(systems: &[RegisteredSystem]) -> Value {
+    let mut conflicts = Vec::new();
+    for (i, a) in systems.iter().enumerate() {
+        for b in &systems[i + 1..] {
+            let mut targets = BTreeSet::new();
+            if matches!(a.run, SystemRunner::Trusted(_))
+                || matches!(b.run, SystemRunner::Trusted(_))
+            {
+                targets.insert("*".to_string());
+            } else {
+                for name in &a.descriptor.writes {
+                    if b.descriptor.reads.contains(name) || b.descriptor.writes.contains(name) {
+                        targets.insert(name.clone());
+                    }
+                }
+                for name in &b.descriptor.writes {
+                    if a.descriptor.reads.contains(name) {
+                        targets.insert(name.clone());
+                    }
+                }
+            }
+            if !targets.is_empty() {
+                conflicts.push(
+                    json!({"first":a.descriptor.name,"second":b.descriptor.name,"targets":targets}),
+                );
+            }
+        }
+    }
+    json!({
+        "systems": systems.iter().map(|s| json!({"name":s.descriptor.name,"mode":match s.run {SystemRunner::Trusted(_)=>"trusted",SystemRunner::Checked(_)=>"checked"}})).collect::<Vec<_>>(),
+        "declared_conflicts":conflicts
+    })
+}
+
+fn plan(
+    systems: &[RegisteredSystem],
+    startup: &[RegisteredSystem],
+    reconcile: &[RegisteredSystem],
+) -> Value {
+    json!({"version":1,"execution":"serial","scope":"restricted API access, not a Rust sandbox or parallel safety proof", "tick":stage_plan(systems),"startup":stage_plan(startup),"reconcile":stage_plan(reconcile)})
+}
+
+pub(crate) fn include_catalog(
+    catalog: &mut Value,
+    systems: &[RegisteredSystem],
+    startup: &[RegisteredSystem],
+    reconcile: &[RegisteredSystem],
+) {
+    if systems
+        .iter()
+        .chain(startup)
+        .chain(reconcile)
+        .any(|s| matches!(s.run, SystemRunner::Checked(_)))
+    {
+        catalog["access_declarations"] = json!("per_system");
+        catalog["system_access"] = plan(systems, startup, reconcile);
+    }
+}
+
+pub(crate) fn descriptor(system: &RegisteredSystem) -> Value {
+    let mut value =
+        serde_json::to_value(&system.descriptor).expect("serializable system descriptor");
+    if matches!(system.run, SystemRunner::Checked(_)) {
+        value["access_enforcement"] = json!("checked");
+    }
+    value
+}

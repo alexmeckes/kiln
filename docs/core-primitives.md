@@ -131,6 +131,34 @@ These are explicit snapshot comparisons, not an incremental dirty-index or
 performance optimization. Observations are scene-scoped runtime data, not
 publication guards for [project queries](project-query.md).
 
+## Data-sharing primitives
+
+- [Incremental change tracking](change-tracking.md) records mutation metadata
+  without serializing whole entities to detect changes. Saved consumers advance
+  independently and must explicitly resynchronize after retained-history overflow.
+- [Typed entity relationships](entity-relationships.md) register bounded graph
+  kinds with forward/reverse queries, incarnation-safe endpoints and explicit
+  drop/reject policies on deletion.
+- [Spatial queries](spatial-queries.md) sample collider-free XY/XYZ point indexes
+  for radius, box and nearest queries, with masks and inherited activation.
+- [Checked system access](system-access.md) restricts opted-in callbacks to
+  declared typed reads/writes and exposes conflicts while retaining serial order.
+
+These mechanisms are opt-in; the snapshot-based query observations above keep
+their existing semantics. The combined engine-only fixture checks composition
+and exact native/Wasm save continuation without adding a game or device host.
+
+```sh
+cargo test -p engine_core --test change_tracking --test relationships --test spatial --test system_access --test data_primitives --locked
+node scripts/check-entity-lifecycle.mjs test-results/NEW-DATA-PROOF --data-primitives
+```
+
+The data fixture combines checked writes, independent change consumers,
+relationship deletion and reincarnation, and spatial observations. It compares
+complete native/Node-Wasm results across four checkpoint phases, each with four
+continuation ticks after JSON restoration. See [recorded data primitive
+acceptance](data-primitives-acceptance.json) for scope and storage evidence.
+
 ## Verification
 
 ```sh

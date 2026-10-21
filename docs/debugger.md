@@ -161,7 +161,9 @@ causality. A callback can write and restore a value without a visible difference
 Kernel input/context/time/deferred/message boundaries and destination startup are
 outside these samples. Their changes must not be attributed to the first scheduled
 system. Campaign transition evidence continues to describe admission separately.
-Declared read/write access remains advisory. Only selected codecs are used; trusted
+Declared read/write access remains advisory for legacy callbacks; opt-in
+[checked systems](system-access.md) enforce their restricted API separately from
+these observations. Only selected codecs are used; trusted
 codec implementations can allocate internally, and retained diagnostic limits do
 not sandbox plugin code.
 

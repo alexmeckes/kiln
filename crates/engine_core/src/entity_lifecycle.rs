@@ -140,11 +140,68 @@ impl EngineWorld {
         if removed.is_empty() && spawned.is_empty() && presentation_changed.is_empty() {
             return Ok(vec![]);
         }
+        let relationship_deletion = self.prepare_relationship_deletion(&removed)?;
+        // Capture only membership metadata for changed survivors. Never encode
+        // unrelated entity values to maintain the incremental journal.
+        let tracked_before: BTreeMap<_, _> = if self.change_tracking_enabled() {
+            presentation_changed
+                .iter()
+                .filter(|id| self.contains(id))
+                .map(|id| {
+                    (
+                        id.clone(),
+                        (
+                            self.parent(id).map(str::to_owned),
+                            self.tracked_component_names(id),
+                        ),
+                    )
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        for id in &removed {
+            self.record_entity_removed(id);
+        }
         self.ecs = staged.ecs;
         self.entities = staged.entities;
+        self.commit_relationship_deletion(relationship_deletion);
         self.record_despawn(&removed);
         if let Some(g) = generation {
             self.record_spawn(&spawned, g);
+        }
+        for id in &spawned {
+            self.record_entity_added(id);
+        }
+        for (id, (parent, before)) in tracked_before {
+            use change_tracking::ChangeKind;
+            self.record_entity_change(&id, ChangeKind::EntityChanged);
+            let after = self.tracked_component_names(&id);
+            for name in before.difference(&after) {
+                self.record_component_change(
+                    &id,
+                    name,
+                    ChangeKind::ComponentRemoved {
+                        component: name.clone(),
+                    },
+                );
+            }
+            for name in &after {
+                let change = if before.contains(name) {
+                    ChangeKind::ComponentChanged {
+                        component: name.clone(),
+                    }
+                } else {
+                    ChangeKind::ComponentAdded {
+                        component: name.clone(),
+                    }
+                };
+                self.record_component_change(&id, name, change);
+            }
+            if parent.as_deref() != self.parent(&id) {
+                self.record_entity_change(&id, ChangeKind::ParentChanged);
+                self.invalidate_world_transform(&id);
+            }
         }
         self.mark_presentation_structure_change(presentation_changed);
         Ok(removed.into_iter().collect())
@@ -165,6 +222,7 @@ impl EngineWorld {
             return Err("Unknown despawn root".into());
         }
         let removed = self.subtree_ids(&batch.despawn);
+        self.prepare_relationship_deletion(&removed)?;
         if batch
             .replace
             .keys()

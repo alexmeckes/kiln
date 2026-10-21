@@ -110,8 +110,10 @@ stale authoring guards.
 - `system` and `startup` rows retain their zero-based `declaration_index` even
   though discovery sorts rows for stable pagination. This is registration order;
   the `before`/`after` constraints determine execution order when a runtime is
-  built. Access declarations remain advisory; they do not prove that a trusted
-  Rust callback obeys them.
+  built. Access declarations are advisory unless the descriptor explicitly has
+  `access_enforcement: "checked"`. Checked callbacks receive the restricted
+  typed API described in [system access](system-access.md); this does not sandbox
+  Rust globals/interior mutability or establish parallel execution safety.
 - A pointer result is an exact fragment. References within it may still require
   the containing contract; it is not necessarily a standalone schema.
 - Custom game registrations come from the selected application's factory. The
