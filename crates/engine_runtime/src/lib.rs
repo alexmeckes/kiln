@@ -163,6 +163,8 @@ pub fn application_catalog() -> Result<serde_json::Value, String> {
     gameplay_behavior_registry()?.install(&mut builder)?;
     engine_features::FeaturesPlugin.build(&mut builder)?;
     engine_features::CameraCompositionPlugin.build(&mut builder)?;
+    engine_physics::PhysicsCameraPlugin.build(&mut builder)?;
+    engine_physics::PhysicsCameraCompositionPlugin.build(&mut builder)?;
     engine_features::PerceptionPlugin.build(&mut builder)?;
     engine_physics::PhysicsBehaviorPlugin.build(&mut builder)?;
     engine_physics::PhysicsCharacterEnvironmentPlugin.build(&mut builder)?;
@@ -302,6 +304,8 @@ impl Simulation {
             .resource_scope(engine_physics::PHYSICS_STATE)
             .is_some()
         {
+            engine_physics::PhysicsCameraPlugin.build(&mut builder)?;
+            engine_physics::PhysicsCameraCompositionPlugin.build(&mut builder)?;
             engine_physics::PhysicsBehaviorPlugin.build(&mut builder)?;
             engine_physics::PhysicsCharacterEnvironmentPlugin.build(&mut builder)?;
             engine_physics::PhysicsRagdollPlugin.build(&mut builder)?;

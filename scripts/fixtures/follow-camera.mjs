@@ -352,3 +352,72 @@ window.captureComposition = async (phase) => {
     sim.free();
   }
 };
+
+window.captureObstruction = async (phase) => {
+  const proof = (await (await fetch('/__camera-proof.json')).json()).obstruction;
+  const expected = proof.phases[phase];
+  const canonical = (value) =>
+    JSON.stringify(value, function (key, item) {
+      return item && typeof item === 'object' && !Array.isArray(item)
+        ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)))
+        : item;
+    });
+  const same = (actual, expected, message) => {
+    if (canonical(actual) !== canonical(expected)) throw new Error(`${phase}: ${message}`);
+  };
+  const sim = WasmSimulation.from_checkpoint(
+    JSON.stringify(proof.scene),
+    JSON.stringify(expected.checkpoint),
+  );
+  try {
+    await renderer.prepare_scene_render_pipeline(sim);
+    sim.set_render_interpolation(true);
+    sim.action_step(1, JSON.stringify({ actions: {} }));
+    same(JSON.parse(sim.checkpoint_json()), expected.next, 'Native/browser next sample differs');
+    const checkpoint = sim.checkpoint_json();
+    renderer.frame_scene(sim);
+    const samples = [];
+    // Protection is held at the current completed physics view at every alpha.
+    // The first disabled bracket also snaps before normal interpolation resumes.
+    for (const alpha of [0, 0.5, 1]) {
+      renderer.set_scene_camera_interpolated(sim, alpha);
+      renderer.draw_interpolated(sim, alpha);
+      const camera = JSON.parse(renderer.camera_json());
+      same(camera, expected.view, `Render alpha ${alpha} exposed an uncorrected view`);
+      samples.push(camera);
+    }
+    if (phase === 'paused') {
+      for (let frame = 0; frame < 5; frame++) {
+        renderer.set_scene_camera_interpolated(sim, 0.5);
+        renderer.draw_interpolated(sim, 0.5);
+      }
+    }
+    if (sim.checkpoint_json() !== checkpoint)
+      throw new Error(`${phase}: final-camera rendering mutated authoritative state`);
+    const restored = sim.saved_candidate(sim.save_game(`Final camera ${phase}`));
+    try {
+      sim.action_step(expected.continuation_ticks, JSON.stringify({ actions: {} }));
+      restored.action_step(expected.continuation_ticks, JSON.stringify({ actions: {} }));
+      same(JSON.parse(sim.checkpoint_json()), expected.continuation, 'Native continuation differs');
+      same(
+        JSON.parse(restored.checkpoint_json()),
+        expected.continuation,
+        'Saved continuation differs',
+      );
+    } finally {
+      restored.free();
+    }
+    return {
+      phase,
+      samples,
+      protected: expected.protected,
+      observation: expected.observation,
+      draw_readonly: true,
+      native_continuation: true,
+      save_continuation: true,
+      pause_frozen: phase === 'paused',
+    };
+  } finally {
+    sim.free();
+  }
+};

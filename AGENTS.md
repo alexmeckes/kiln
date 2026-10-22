@@ -217,8 +217,11 @@ wheel impulses and full solver state. Game code owns recovery and driver policy.
 `docs/camera-composition.md` defines owned follow-camera overrides, interruptible
 blends and additive impulses. Pin requester/provider incarnations separately,
 blend from the retained unshaken view, and preserve sampled offsets and cut
-generations through saves. Restore never resamples providers. Final blended paths
-are not collision sweeps; source obstruction stays in the physics bridge.
+generations through saves. Restore never resamples providers.
+`docs/camera-obstruction.md` defines the opt-in final physics bridge. Keep requested
+composition separate from corrected output; preserve historical query receipts
+without resampling on restore. Render completed protected camera views without
+interpolating through untested geometry. Unresolved placements remain explicit.
 
 `docs/character-root-motion.md` defines the optional physics bridge and per-tick
 displacement authority. Bound rigs follow their capsule ancestor; never consume

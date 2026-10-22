@@ -343,6 +343,10 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
 /// Resolve the enabled camera for rendering or camera-relative game controls.
 /// This reads the same checkpointed state on native and Wasm. It does not tick.
 pub fn follow_camera_view(world: &EngineWorld) -> Result<Option<FollowCameraView>, String> {
+    if let Some(view) = crate::camera_composition_obstruction::resolved_composed_camera_view(world)
+    {
+        return Ok(Some(view.clone()));
+    }
     if let Some(view) = crate::camera_composition::composed_camera_view(world) {
         return Ok(Some(view.clone()));
     }

@@ -37,6 +37,7 @@ struct PoseFrame {
     owners: BTreeMap<String, String>,
     camera_id: Option<String>,
     camera_override: bool,
+    camera_protected: bool,
     camera_cut: u64,
     camera: Option<FollowCameraView>,
 }
@@ -110,6 +111,7 @@ impl PoseFrame {
                 |state| state.output.is_some() && (state.active.is_some() || state.blend.is_some()),
             ),
             camera_cut: engine_features::camera_composition_cut(world),
+            camera_protected: engine_features::camera_composition_obstruction_active(world),
             camera: follow_camera_view(world).ok().flatten(),
         }
     }
@@ -518,9 +520,21 @@ impl PresentationHistory {
 
     pub fn camera(&self, engine: &Engine, alpha: f32) -> Result<Option<FollowCameraView>, String> {
         checked_alpha(alpha)?;
+        // A completed physics sweep protects one sampled ray, not the curve between
+        // two views. Keep that resolved view for every render alpha, without doing
+        // physics work during drawing. This also covers a newly enabled receipt
+        // when an edit has invalidated the ordinary interpolation bracket.
+        if engine_features::camera_composition_obstruction_active(engine.world()) {
+            return follow_camera_view(engine.world());
+        }
         let Some((previous, current)) = self.pair(engine, alpha) else {
             return follow_camera_view(engine.world());
         };
+        // Disabling protection must not blend the prior corrected frame back into
+        // the first unprotected view. Ordinary interpolation resumes next tick.
+        if previous.camera_protected || current.camera_protected {
+            return follow_camera_view(engine.world());
+        }
         Ok(match (&previous.camera, &current.camera) {
             (Some(a), Some(b))
                 if a.projection == b.projection && previous.camera_continuous(current) =>
@@ -739,6 +753,7 @@ mod tests {
             owners: BTreeMap::new(),
             camera_id: None,
             camera_override: false,
+            camera_protected: false,
             camera_cut: 0,
             camera: None,
         }
@@ -907,6 +922,212 @@ mod tests {
         assert!(previous.camera_continuous(&current));
         current.camera_cut = 1;
         assert!(!previous.camera_continuous(&current));
+    }
+
+    #[test]
+    fn final_camera_protection_holds_completed_view_across_activation_disable_restore_and_cuts() {
+        use engine_core::{EngineBuilder, InputState, SystemDescriptor};
+        use engine_features::{
+            CameraCompositionObstructionConfig, CameraCompositionPlugin, CameraOverrideRequest,
+            CameraSource, FeaturesPlugin, FollowCameraProjection,
+            camera_composition_obstruction_active, configure_camera_composition_obstruction,
+            request_camera_override,
+        };
+        use engine_model::{EntityDef, Scene};
+        use engine_physics::{
+            PhysicsCameraCompositionPlugin, PhysicsCameraPlugin, PhysicsPlugin, RigidBody,
+        };
+        use serde_json::json;
+        const TARGET: &str = "24000000-0000-4000-8000-000000000001";
+        const CAMERA: &str = "24000000-0000-4000-8000-000000000002";
+        const WALL: &str = "24000000-0000-4000-8000-000000000003";
+        let entity = |components| EntityDef {
+            label: "Camera fixture".into(),
+            parent: None,
+            components,
+        };
+        let scene = Scene {
+            schema_version: 1,
+            id: "24000000-0000-4000-8000-000000000000".into(),
+            label: "Final camera presentation".into(),
+            entities: [
+                (
+                    TARGET.into(),
+                    entity([("engine.transform3d@1".into(), json!(Transform::default()))].into()),
+                ),
+                (
+                    CAMERA.into(),
+                    entity(
+                        [(
+                            "engine.follow_camera@1".into(),
+                            json!(FollowCamera {
+                                target: TARGET.into(),
+                                offset: [0.; 3],
+                                pitch: 0.,
+                                distance: 7.,
+                                follow_factor: 1.,
+                                ..Default::default()
+                            }),
+                        )]
+                        .into(),
+                    ),
+                ),
+                (
+                    WALL.into(),
+                    entity(
+                        [
+                            (
+                                "engine.transform3d@1".into(),
+                                json!(Transform {
+                                    translation: [0., 0., 3.],
+                                    scale: [8., 8., 1.],
+                                    ..Default::default()
+                                }),
+                            ),
+                            (
+                                "engine.rigid_body@1".into(),
+                                json!(RigidBody {
+                                    kind: "fixed".into(),
+                                    ..Default::default()
+                                }),
+                            ),
+                            (
+                                "engine.collider@1".into(),
+                                json!({"shape":"box","sensor":false}),
+                            ),
+                        ]
+                        .into(),
+                    ),
+                ),
+            ]
+            .into(),
+        };
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder.add_plugin(CameraCompositionPlugin).unwrap();
+        builder.add_plugin(PhysicsCameraPlugin).unwrap();
+        builder.add_plugin(PhysicsCameraCompositionPlugin).unwrap();
+        for action in ["protect", "disable", "cut"] {
+            builder
+                .register_action(action, "Presentation fixture control", 0., 1.)
+                .unwrap();
+        }
+        builder
+            .add_system(
+                SystemDescriptor::new("presentation_fixture.move").before("features.follow_camera"),
+                |world, context| {
+                    world.get_mut::<Transform>(TARGET).unwrap().translation[0] += 0.25;
+                    if context.input.action("protect") > 0. || context.input.action("cut") > 0. {
+                        configure_camera_composition_obstruction(
+                            world,
+                            Some(CameraCompositionObstructionConfig::default()),
+                        )?;
+                    }
+                    if context.input.action("cut") > 0. {
+                        let mut view = follow_camera_view(world)?.unwrap();
+                        view.target = [10., 0., 0.];
+                        view.projection = FollowCameraProjection::Orthographic;
+                        request_camera_override(
+                            world,
+                            CameraOverrideRequest {
+                                owner: world.entity_lifetime(TARGET).unwrap(),
+                                source: CameraSource::View { view },
+                                priority: 10,
+                                blend_ticks: 0,
+                            },
+                        )?;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        // A policy change after sampling is a real saved pending state. This
+        // leaves an adjacent protected/unprotected presentation bracket intact.
+        builder
+            .add_system(
+                SystemDescriptor::new("presentation_fixture.disable")
+                    .after("physics.camera_composition_obstruction"),
+                |world, context| {
+                    if context.input.action("disable") > 0. {
+                        configure_camera_composition_obstruction(world, None)?;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let mut engine = builder.build(scene, 1).unwrap();
+        let mut history = PresentationHistory::default();
+        history.set_enabled(true, &engine);
+        let input = |action: &str| InputState {
+            actions: [(action.into(), 1.)].into(),
+            ..Default::default()
+        };
+        let assert_completed = |history: &PresentationHistory, engine: &Engine| {
+            let before = engine.checkpoint().unwrap();
+            let view = follow_camera_view(engine.world()).unwrap();
+            for alpha in [0., 0.5, 1.] {
+                assert_eq!(history.camera(engine, alpha).unwrap(), view);
+                history.sample(engine, alpha, true).unwrap();
+            }
+            assert_eq!(
+                engine.checkpoint().unwrap(),
+                before,
+                "Presentation must be read-only"
+            );
+        };
+        engine.step(input("protect")).unwrap();
+        history.observe(&engine);
+        assert!(camera_composition_obstruction_active(engine.world()));
+        assert!(
+            follow_camera_view(engine.world())
+                .unwrap()
+                .unwrap()
+                .distance
+                < 7.
+        );
+        assert_completed(&history, &engine);
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        assert_completed(&history, &engine);
+        engine.step(input("disable")).unwrap();
+        history.observe(&engine);
+        assert!(camera_composition_obstruction_active(engine.world()));
+        assert_completed(&history, &engine);
+        let pending = engine.checkpoint().unwrap();
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        assert!(!camera_composition_obstruction_active(engine.world()));
+        assert!(history.pair(&engine, 0.).unwrap().0.camera_protected);
+        assert_completed(&history, &engine);
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        let a = history.camera(&engine, 0.).unwrap().unwrap();
+        let b = history.camera(&engine, 1.).unwrap().unwrap();
+        assert_ne!(
+            a.target, b.target,
+            "Ordinary interpolation resumes after the disabled bracket"
+        );
+        assert_eq!(
+            history.camera(&engine, 0.5).unwrap().unwrap().target[0],
+            (a.target[0] + b.target[0]) * 0.5
+        );
+        engine.restore(pending).unwrap();
+        history.snap(&engine);
+        assert_completed(&history, &engine);
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        assert_completed(&history, &engine);
+        engine.step(input("cut")).unwrap();
+        history.observe(&engine);
+        assert_completed(&history, &engine);
+        assert_eq!(
+            follow_camera_view(engine.world())
+                .unwrap()
+                .unwrap()
+                .projection,
+            FollowCameraProjection::Orthographic
+        );
     }
 
     #[test]

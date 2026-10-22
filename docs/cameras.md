@@ -36,6 +36,9 @@ target after initialization holds the last sampled view. Shared native/browser i
 smooths within one projection and snaps when projection changes. Rendering never
 changes the camera's simulation or save state.
 
+For blends and shake, opt into the separate [final camera obstruction bridge](camera-obstruction.md).
+It resolves the composed view and retains requested/resolved placement diagnostics.
+
 Inspect the registered descriptor for all orbit, follow and clipping bounds.
 Verification uses `rig_camera` tests, `verify_rig_camera.mjs` for exact
 native/Wasm continuation, and `scripts/check-follow-camera-browser.mjs --output

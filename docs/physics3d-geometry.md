@@ -75,7 +75,14 @@ named serializable request/result types:
 - `RayQuery3d`: origin, direction, distance and equivalent filter fields.
 
 Queries inspect completed physics geometry, including tick zero. They do not
-step, mutate caches, or change checkpoints. Directions normalize; distances are
+step, mutate caches, or change checkpoints. Zero-time authored kinematic pose
+edits publish the body and collider pose immediately without advancing the
+solver; saves preserve that pose. Movement submitted before a normal physics
+step still uses the kinematic next-position path and produces velocity. Use the
+filtered queries above for geometry after zero-time edits; the legacy `ray_cast`
+broadphase catches up on the next solver step.
+
+Directions normalize; distances are
 world meters. Filters explicitly include sensors, membership/filter masks and at
 most 64 existing entity UUID exclusions. Unknown exclusions fail in the new
 APIs. Exclusions name individual entities, not descendants.

@@ -80,8 +80,9 @@ reads a specific authored provider. These queries do not tick or mutate state.
 
 Source providers retain their ordinary physics obstruction result. A blend
 between safe endpoint views, or an additive offset, is not a collision-free
-camera path: composition does not sweep the final blended/offset eye. Explicit
-captured views have no inferred obstruction policy.
+camera path by itself. Opt into [final camera obstruction](camera-obstruction.md)
+to resolve the completed blend and offsets against physics. Captured views have
+no inferred obstruction policy.
 
 ## Impulses
 

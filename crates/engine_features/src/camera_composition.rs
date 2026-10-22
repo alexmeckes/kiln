@@ -136,7 +136,7 @@ impl Plugin for CameraCompositionPlugin {
         Ok(())
     }
 }
-fn view_valid(v: &FollowCameraView) -> Result<(), String> {
+pub(crate) fn view_valid(v: &FollowCameraView) -> Result<(), String> {
     if v.target
         .iter()
         .any(|v| !v.is_finite() || v.abs() > 100000000.)

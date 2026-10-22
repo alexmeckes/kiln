@@ -44,6 +44,28 @@ try {
       },
     ),
   );
+  const finalPhases = compositionProof.obstruction.phases;
+  const blendReceipt = finalPhases.blend.observation.receipt;
+  assert.equal(blendReceipt.sightline_hit.entity_id, compositionProof.obstruction.wall);
+  assert.ok(blendReceipt.resolved_view.distance < blendReceipt.requested_view.distance);
+  const shakeReceipt = finalPhases.shake.observation.receipt;
+  assert.ok(shakeReceipt.requested_view.yaw > 0, 'Final sweep must include angular shake');
+  assert.ok(
+    shakeReceipt.requested_view.target[0] > 0,
+    'Final sweep must include translation shake',
+  );
+  assert.equal(shakeReceipt.sightline_hit.entity_id, compositionProof.obstruction.wall);
+  assert.ok(
+    finalPhases.moving_obstacle.observation.receipt.sightline_hit.distance >
+      shakeReceipt.sightline_hit.distance,
+    'Final sweep must sample the moved physical obstacle',
+  );
+  assert.equal(finalPhases.recovery.observation.receipt.recovery_limited, true);
+  assert.ok(finalPhases.clear.view.distance > finalPhases.recovery.view.distance);
+  assert.equal(finalPhases.clear.observation.receipt.sightline_hit, null);
+  assert.equal(finalPhases.disabled.protected, false);
+  assert.equal(finalPhases.disabled.observation.receipt, null);
+  assert.equal(finalPhases.cut.observation.receipt.previous_eye, null);
   await writeFile(resolve(output, 'native-proof.json'), JSON.stringify(compositionProof));
   server = await staticServer(resolve(root, 'web'), {
     routes: new Map([
@@ -112,6 +134,44 @@ try {
     assert.notDeepEqual(pixels[1], pixels[2], 'Interrupted blend must change rendered pixels');
     assert.deepEqual(pixels[2], pixels[3], 'Paused camera must preserve rendered pixels');
     observations.push({ composition });
+    const obstruction = [];
+    const obstructionPixels = new Map();
+    for (const phase of [
+      'activation',
+      'blend',
+      'shake',
+      'paused',
+      'moving_obstacle',
+      'recovery',
+      'clear',
+      'disabled',
+      'cut',
+    ]) {
+      const result = await page.evaluate((phase) => window.captureObstruction(phase), phase);
+      assert.equal(result.draw_readonly, true);
+      assert.equal(result.native_continuation, true);
+      assert.equal(result.save_continuation, true);
+      assert.equal(result.protected, phase !== 'disabled');
+      if (phase === 'paused') assert.equal(result.pause_frozen, true);
+      obstructionPixels.set(
+        phase,
+        await page.screenshot({
+          path: resolve(output, `${backend}-final-obstruction-${phase}.png`),
+        }),
+      );
+      obstruction.push(result);
+    }
+    assert.deepEqual(
+      obstructionPixels.get('shake'),
+      obstructionPixels.get('paused'),
+      'Host suspension must preserve protected camera pixels',
+    );
+    assert.notDeepEqual(
+      obstructionPixels.get('shake'),
+      obstructionPixels.get('clear'),
+      'Obstruction recovery must change rendered pixels',
+    );
+    observations.push({ obstruction });
     await page.evaluate(() => window.beginInput());
     await page.mouse.move(480, 180);
     await page.mouse.click(480, 180);
