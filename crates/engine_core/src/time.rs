@@ -62,6 +62,8 @@ pub struct TimerObservation {
     pub domain: String,
     /// Historical provenance once the owner expires.
     pub owner: Option<EntityLifetime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::scopes::ScopeId>,
     pub deadline_subticks: u64,
     pub period_subticks: Option<u64>,
     pub pending_firings: u64,
@@ -167,6 +169,7 @@ fn validate_state(state: &TimeState) -> Result<(), String> {
                 && (timer.period_subticks.is_some()
                     || timer.pending_firings != 1
                     || timer.deadline_subticks > clock.elapsed_subticks))
+            || (timer.scope.is_some() && timer.owner.is_none())
             || timer.owner.as_ref().is_some_and(|owner| {
                 owner.generation > MAX_TICK
                     || !uuid::Uuid::parse_str(&owner.entity_id)
@@ -198,6 +201,20 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
         .any(|t| t.owner.as_ref().is_some_and(|o| o.generation > serial))
     {
         return Err("Timer owner generation exceeds lifecycle history".into());
+    }
+    for timer in state.timers.values() {
+        if let Some(scope) = &timer.scope {
+            crate::scopes::validate_scope_binding(
+                world,
+                scope,
+                timer.owner.as_ref().ok_or("Scoped timer needs an owner")?,
+            )?;
+            if timer.outcome == TimerOutcome::Active
+                && !crate::scopes::scope_is_active(world, scope)
+            {
+                return Err("Active timer belongs to a closed ownership scope".into());
+            }
+        }
     }
     Ok(())
 }
@@ -245,6 +262,28 @@ impl EngineWorld {
         repeat_ticks: Option<u64>,
         owner: Option<&EntityLifetime>,
     ) -> Result<TimerId, String> {
+        self.start_timer_with_scope(domain, delay_ticks, repeat_ticks, owner, None)
+    }
+    /// Capture the scope's exact owner before admission. Closing the scope
+    /// cancels future firings while retaining occurrences already produced.
+    pub fn start_scoped_timer(
+        &mut self,
+        domain: &str,
+        delay_ticks: u64,
+        repeat_ticks: Option<u64>,
+        scope: &crate::scopes::ScopeId,
+    ) -> Result<TimerId, String> {
+        let owner = crate::scopes::require_live_scope(self, scope)?;
+        self.start_timer_with_scope(domain, delay_ticks, repeat_ticks, Some(&owner), Some(scope))
+    }
+    fn start_timer_with_scope(
+        &mut self,
+        domain: &str,
+        delay_ticks: u64,
+        repeat_ticks: Option<u64>,
+        owner: Option<&EntityLifetime>,
+        scope: Option<&crate::scopes::ScopeId>,
+    ) -> Result<TimerId, String> {
         let delay = duration(delay_ticks)?;
         let period = repeat_ticks.map(duration).transpose()?;
         if owner.is_some_and(|o| self.entity_lifetime(&o.entity_id).as_ref() != Some(o)) {
@@ -265,6 +304,7 @@ impl EngineWorld {
                 id,
                 domain: domain.into(),
                 owner: owner.cloned(),
+                scope: scope.cloned(),
                 deadline_subticks: deadline,
                 period_subticks: period,
                 pending_firings: 0,
@@ -389,6 +429,47 @@ pub(crate) fn has_independent_clock(world: &EngineWorld) -> bool {
     world.resource::<TimeState>().is_some_and(|s| {
         s.clocks.iter().any(|(n, c)| {
             !c.paused && c.scale > 0 && definitions.0[n].pause_policy == PausePolicy::Independent
+        })
+    })
+}
+
+/// Scope cleanup retains terminal observations and all already produced firings.
+pub(crate) fn cancel_scoped(
+    world: &mut EngineWorld,
+    scopes: &BTreeSet<crate::scopes::ScopeId>,
+    reason: &crate::scopes::ScopeCancellation,
+) {
+    let Some(state) = world.resource_mut::<TimeState>() else {
+        return;
+    };
+    for timer in state.timers.values_mut() {
+        if timer
+            .scope
+            .as_ref()
+            .is_some_and(|scope| scopes.contains(scope))
+            && timer.outcome == TimerOutcome::Active
+        {
+            timer.outcome = TimerOutcome::Cancelled {
+                reason: match reason {
+                    crate::scopes::ScopeCancellation::OwnerExpired => {
+                        TimerCancellation::OwnerExpired
+                    }
+                    crate::scopes::ScopeCancellation::Explicit => TimerCancellation::Explicit,
+                },
+            };
+        }
+    }
+}
+pub(crate) fn has_scope_references(
+    world: &EngineWorld,
+    scopes: &BTreeSet<crate::scopes::ScopeId>,
+) -> bool {
+    world.resource::<TimeState>().is_some_and(|state| {
+        state.timers.values().any(|timer| {
+            timer
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scopes.contains(scope))
         })
     })
 }

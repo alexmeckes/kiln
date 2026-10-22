@@ -155,3 +155,14 @@ tracking, relationships and spatial queries, in native Rust and Node Wasm.
 `cargo test -p engine_core --test checked_commands --locked` covers checked queue
 permissions, deferred spawn/destroy/reparent, cancellation and acknowledgement,
 owner expiry, bounded atomic admission, saved continuation and named cursor access.
+
+## Shared ownership scopes
+
+`$scopes` read authorizes scope observations and scoped queue admission. Writes
+permit scope creation, cancellation and release; creation also requires
+`$entities` read. Scoped jobs retain `$jobs` write and `$entities` read requirements;
+scoped deferred commands retain `$commands` write and `$entities` read. Replacing a
+scoped job additionally requires `$scopes` read. `$scopes` write is explicitly a
+broad cancellation capability across the attached subsystems, not per-scope
+isolation. See [ownership scopes](ownership-scopes.md) for retained receipts,
+boundary ordering and checkpoint rules.

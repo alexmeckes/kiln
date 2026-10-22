@@ -36,6 +36,7 @@ pub mod queries;
 pub mod random;
 pub mod relationships;
 pub mod reparent;
+pub mod scopes;
 pub mod spatial;
 pub mod spatial_overlaps;
 pub mod spatial_volumes;
@@ -427,6 +428,8 @@ struct ResourceBinding {
 struct Registry {
     runtime_jobs: Option<jobs::JobRegistry>,
     message_boundaries: Vec<MessageBoundary>,
+    scope_message_cancellations: Vec<scopes::MessageCancellation>,
+    scope_message_references: Vec<scopes::MessageReferences>,
     application_identity: Option<String>,
     model: ComponentRegistry,
     components: BTreeMap<String, ComponentBinding>,
@@ -470,6 +473,8 @@ impl EngineBuilder {
             registry: Registry {
                 runtime_jobs: None,
                 message_boundaries: vec![],
+                scope_message_cancellations: vec![],
+                scope_message_references: vec![],
                 application_identity: None,
                 model: engine_model::builtin_registry(),
                 components: BTreeMap::new(),
@@ -2004,6 +2009,7 @@ impl Engine {
             Ok(())
         })?;
         let gameplay_admitted = self.admit_player_input(&mut input)?;
+        scopes::expire(&mut self.world);
         let domain_before = time::clock_samples(&self.world);
         if gameplay_admitted
             && self
@@ -2016,6 +2022,9 @@ impl Engine {
             })
             .inspect_err(|error| self.fault = Some(error.clone()))?;
         }
+        // Deferred destruction must close action lifetimes before any job,
+        // subscription or independent timer can publish at this boundary.
+        scopes::expire(&mut self.world);
         if gameplay_admitted && jobs::execution_enabled(&self.registry) {
             profiling::observe_phase(&mut profiler, "runtime_jobs", || {
                 jobs::advance(&mut self.world)

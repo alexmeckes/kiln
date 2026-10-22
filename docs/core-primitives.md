@@ -334,3 +334,11 @@ continue exactly, without synthesizing entry effects during restore.
 cargo test -p engine_core --test spatial_overlaps --test spatial_overlaps_fixture --locked
 CARGO_BUILD_JOBS=2 node scripts/check-entity-lifecycle.mjs test-results/NEW-OVERLAPS --spatial-overlaps
 ```
+
+## Shared action lifetimes
+
+[Ownership scopes](ownership-scopes.md) group timers, message subscriptions,
+runtime jobs and deferred commands under nested entity-owned action lifetimes.
+Cancellation closes only the selected subtree; other actions on the same entity
+continue. Prior firings and completed results remain observable, and complete
+scope/adapter bindings survive checkpoints without running cleanup on restore.

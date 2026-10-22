@@ -29,6 +29,8 @@ pub struct Delivery<T> {
 #[serde(deny_unknown_fields)]
 struct Subscription {
     owner: Option<EntityLifetime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<crate::scopes::ScopeId>,
     cursor: u64,
     paused: bool,
 }
@@ -94,6 +96,7 @@ fn validate<T: Message>(c: &Channel<T>) -> Result<(), String> {
         if id.0 == 0
             || id.0 > c.subscription_serial
             || s.cursor > c.serial
+            || (s.scope.is_some() && s.owner.is_none())
             || s.owner.as_ref().is_some_and(|o| {
                 o.generation > MAX_TICK
                     || !uuid::Uuid::parse_str(&o.entity_id)
@@ -135,6 +138,21 @@ fn validate_world<T: Message>(w: &EngineWorld) -> Result<(), String> {
         .any(|s| s.owner.as_ref().is_some_and(|o| o.generation > generation))
     {
         return Err("Subscription owner exceeds lifetime history".into());
+    }
+    for subscription in c.subscriptions.values() {
+        if let Some(scope) = &subscription.scope {
+            crate::scopes::validate_scope_binding(
+                w,
+                scope,
+                subscription
+                    .owner
+                    .as_ref()
+                    .ok_or("Scoped subscription needs an owner")?,
+            )?;
+            if !crate::scopes::scope_is_active(w, scope) {
+                return Err("Message subscription belongs to a closed ownership scope".into());
+            }
+        }
     }
     Ok(())
 }
@@ -198,6 +216,12 @@ impl EngineBuilder {
         }
         self.register_resource(T::NAME, Channel::<T>::default(), validate::<T>)?;
         self.registry.message_boundaries.push(boundary::<T>);
+        self.registry
+            .scope_message_cancellations
+            .push(cancel_scoped::<T>);
+        self.registry
+            .scope_message_references
+            .push(has_scope_references::<T>);
         self.add_restore_validator(validate_world::<T>);
         // Delivery semantics participate in catalog identity alongside the type.
         self.registry.resources.get_mut(T::NAME).unwrap().descriptor["message_contract"] = json!({
@@ -215,11 +239,27 @@ impl EngineWorld {
         &mut self,
         owner: Option<&EntityLifetime>,
     ) -> Result<SubscriptionId, String> {
+        self.subscribe_messages_with_scope::<T>(owner, None)
+    }
+    /// Subscribe under a live scope without changing publication ownership or
+    /// retention for other readers of this channel.
+    pub fn subscribe_scoped_messages<T: Message>(
+        &mut self,
+        scope: &crate::scopes::ScopeId,
+    ) -> Result<SubscriptionId, String> {
+        let owner = crate::scopes::require_live_scope(self, scope)?;
+        self.subscribe_messages_with_scope::<T>(Some(&owner), Some(scope))
+    }
+    fn subscribe_messages_with_scope<T: Message>(
+        &mut self,
+        owner: Option<&EntityLifetime>,
+        scope: Option<&crate::scopes::ScopeId>,
+    ) -> Result<SubscriptionId, String> {
         if owner.is_some_and(|o| self.entity_lifetime(&o.entity_id).as_ref() != Some(o)) {
             return Err("Subscription owner expired".into());
         }
         let c = self
-            .resource_mut::<Channel<T>>()
+            .resource::<Channel<T>>()
             .ok_or("Unregistered message type")?;
         if c.subscriptions.len() >= MAX_SUBSCRIPTIONS {
             return Err("Subscription capacity reached".into());
@@ -230,15 +270,19 @@ impl EngineWorld {
             .filter(|n| *n <= MAX_TICK)
             .ok_or("Subscription serial exhausted")?;
         let id = SubscriptionId(next);
-        c.subscriptions.insert(
+        let mut candidate = c.clone();
+        candidate.subscriptions.insert(
             id,
             Subscription {
                 owner: owner.cloned(),
+                scope: scope.cloned(),
                 cursor: c.serial,
                 paused: false,
             },
         );
-        c.subscription_serial = next;
+        candidate.subscription_serial = next;
+        validate(&candidate)?;
+        *self.resource_mut::<Channel<T>>().unwrap() = candidate;
         Ok(id)
     }
     pub fn publish_message<T: Message>(&mut self, value: T) -> Result<u64, String> {
@@ -305,6 +349,11 @@ impl EngineWorld {
         {
             return Err("Subscription owner expired".into());
         }
+        if let Some(scope) = &s.scope
+            && !crate::scopes::scope_is_live(self, scope)
+        {
+            return Err("Subscription ownership scope is no longer live".into());
+        }
         if s.paused {
             return Ok(vec![]);
         }
@@ -352,4 +401,35 @@ impl EngineWorld {
         prune(c);
         removed
     }
+}
+
+/// Remove scoped readers only; publications retained for unrelated readers stay.
+pub(crate) fn cancel_scoped<T: Message>(
+    world: &mut EngineWorld,
+    scopes: &BTreeSet<crate::scopes::ScopeId>,
+    _reason: &crate::scopes::ScopeCancellation,
+) {
+    let Some(channel) = world.resource_mut::<Channel<T>>() else {
+        return;
+    };
+    channel.subscriptions.retain(|_, subscription| {
+        !subscription
+            .scope
+            .as_ref()
+            .is_some_and(|scope| scopes.contains(scope))
+    });
+    prune(channel);
+}
+pub(crate) fn has_scope_references<T: Message>(
+    world: &EngineWorld,
+    scopes: &BTreeSet<crate::scopes::ScopeId>,
+) -> bool {
+    world.resource::<Channel<T>>().is_some_and(|channel| {
+        channel.subscriptions.values().any(|subscription| {
+            subscription
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scopes.contains(scope))
+        })
+    })
 }

@@ -12,6 +12,9 @@ pub const ENTITIES: &str = "$entities";
 pub const COMMANDS: &str = "$commands";
 /// Typed resumable computation queue; does not authorize world mutation.
 pub const JOBS: &str = "$jobs";
+/// Ownership-scope lifecycle. Writes authorize broad cancellation across all
+/// registered scoped subsystems, independently of their queue permissions.
+pub const SCOPES: &str = "$scopes";
 pub type CheckedSystemFn = fn(&mut SystemWorld<'_>, &TickContext) -> Result<(), String>;
 
 #[derive(Clone, Copy)]
@@ -164,6 +167,38 @@ impl SystemWorld<'_> {
         Ok(self.world.entity_lifetime(id))
     }
 
+    /// Create a lifetime-bound scene scope; a parent must have the same owner.
+    pub fn create_scope(
+        &mut self,
+        owner: &deferred_commands::EntityLifetime,
+        parent: Option<&scopes::ScopeId>,
+    ) -> Result<scopes::ScopeId, String> {
+        self.permit(SCOPES, true)?;
+        self.permit(ENTITIES, false)?;
+        self.world.create_scope(owner, parent)
+    }
+
+    pub fn scope_observation(
+        &self,
+        scope: &scopes::ScopeId,
+    ) -> Result<Option<scopes::ScopeObservation>, String> {
+        self.permit(SCOPES, false)?;
+        self.world.scope_observation(scope)
+    }
+
+    /// This broad capability may cancel deferred commands, computations,
+    /// messages and timers attached to the scope subtree. Their individual queue
+    /// permissions are not required and no payload references are exposed.
+    pub fn cancel_scope(&mut self, scope: &scopes::ScopeId) -> Result<bool, String> {
+        self.permit(SCOPES, true)?;
+        self.world.cancel_scope(scope)
+    }
+
+    pub fn release_scope(&mut self, scope: &scopes::ScopeId) -> Result<bool, String> {
+        self.permit(SCOPES, true)?;
+        self.world.release_scope(scope)
+    }
+
     /// Authorizes a complete structural batch, including validation of the
     /// complete candidate. This capability is broader than component access;
     /// it never grants direct references or immediate structural publication.
@@ -175,6 +210,18 @@ impl SystemWorld<'_> {
         self.permit(COMMANDS, true)?;
         self.permit(ENTITIES, false)?;
         self.world.defer_entity_batch(owner, batch)
+    }
+
+    /// Enqueue structural work under an explicitly observed live scope.
+    pub fn defer_scoped_entity_batch(
+        &mut self,
+        scope: &scopes::ScopeId,
+        batch: EntityBatch,
+    ) -> Result<deferred_commands::DeferredCommandId, String> {
+        self.permit(COMMANDS, true)?;
+        self.permit(ENTITIES, false)?;
+        self.permit(SCOPES, false)?;
+        self.world.defer_scoped_entity_batch(scope, batch)
     }
 
     pub fn pending_deferred_commands(
@@ -247,6 +294,34 @@ impl SystemWorld<'_> {
         self.world
             .try_submit_job::<J>(owner, input, progress, options)
     }
+    pub fn submit_scoped_job<J: jobs::RuntimeJob>(
+        &mut self,
+        scope: &scopes::ScopeId,
+        input: J::Input,
+        progress: J::Progress,
+        options: jobs::JobOptions,
+    ) -> Result<jobs::JobHandle<J>, String> {
+        self.permit(JOBS, true)?;
+        self.permit(ENTITIES, false)?;
+        self.permit(SCOPES, false)?;
+        self.world
+            .submit_scoped_job::<J>(scope, input, progress, options)
+    }
+
+    pub fn try_submit_scoped_job<J: jobs::RuntimeJob>(
+        &mut self,
+        scope: &scopes::ScopeId,
+        input: J::Input,
+        progress: J::Progress,
+        options: jobs::JobOptions,
+    ) -> Result<jobs::JobAdmission<J>, String> {
+        self.permit(JOBS, true)?;
+        self.permit(ENTITIES, false)?;
+        self.permit(SCOPES, false)?;
+        self.world
+            .try_submit_scoped_job::<J>(scope, input, progress, options)
+    }
+
     pub fn job_input<J: jobs::RuntimeJob>(
         &self,
         handle: &jobs::JobHandle<J>,
@@ -271,6 +346,9 @@ impl SystemWorld<'_> {
     ) -> Result<jobs::JobHandle<J>, String> {
         self.permit(JOBS, true)?;
         self.permit(ENTITIES, false)?;
+        if self.world.job_has_scope(handle)? {
+            self.permit(SCOPES, false)?;
+        }
         self.world.replace_job(handle, input, progress, options)
     }
 
@@ -415,6 +493,15 @@ pub(crate) fn validate(registry: &Registry, systems: &[RegisteredSystem]) -> Res
             return Err(format!("System {} exceeds 128 access declarations", d.name));
         }
         for name in d.reads.iter().chain(&d.writes) {
+            if name == SCOPES {
+                if !registry.resources.contains_key(scopes::OWNERSHIP_SCOPES) {
+                    return Err(format!(
+                        "System {} declares {SCOPES} without OwnershipScopesPlugin",
+                        d.name
+                    ));
+                }
+                continue;
+            }
             if name == JOBS {
                 if registry.runtime_jobs.is_none() {
                     return Err(format!(

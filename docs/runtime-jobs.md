@@ -232,3 +232,7 @@ Wasm conformance route is documented in the [scripts guide](../scripts/README.md
 
 See the [combined acceptance record](jobs-volumes-acceptance.json) for the tested
 build, operation counts and exact native/Wasm continuation scope.
+
+For one nested action lifetime shared with other subsystem work, use the explicit
+[ownership-scope adapters](ownership-scopes.md). Cancellation preserves prior
+observations and completed effects; each subsystem retains its existing bounds.

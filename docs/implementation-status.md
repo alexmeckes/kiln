@@ -17,6 +17,14 @@ queue structural edits through the broad `$commands` capability, retaining the
 existing next-unpaused-boundary, incarnation and checkpoint contracts. This adds
 neither parallel scheduling nor immediate structural mutation while iterating.
 
+[Ownership scopes](ownership-scopes.md) add opt-in nested action lifetimes attached
+to one entity incarnation. Cancellation closes scoped timers, subscriptions,
+runtime jobs and queued commands while preserving unrelated work and prior
+receipts. Graph and adapter bindings survive saves; expired owners settle at the
+next accepted boundary, including paused calls. Explicit release waits for
+retained timer/job observations. This does not add game action policy or undo
+already applied effects.
+
 [Budgeted runtime jobs](runtime-jobs.md) add opt-in serial typed computations
 with captured input/progress, deterministic per-tick work quotas, a saved fair
 cursor, incarnation cancellation and next-boundary completion receipts. Producers

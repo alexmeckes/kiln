@@ -50,6 +50,8 @@ pub struct DeferredReceipt {
 #[serde(deny_unknown_fields)]
 struct PendingCommand {
     owner: EntityLifetime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<crate::scopes::ScopeId>,
     batch: EntityBatch,
     /// Live endpoints observed during enqueue, including the removal closure.
     guards: BTreeMap<String, u64>,
@@ -180,6 +182,12 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
         .unwrap()
         .serial;
     for command in queue.pending.values() {
+        if let Some(scope) = &command.scope {
+            crate::scopes::validate_scope_binding(world, scope, &command.owner)?;
+            if !crate::scopes::scope_is_active(world, scope) {
+                return Err("Pending deferred command belongs to a closed ownership scope".into());
+            }
+        }
         for (id, entity) in command
             .batch
             .spawn
@@ -235,6 +243,24 @@ impl EngineWorld {
         owner: &EntityLifetime,
         batch: EntityBatch,
     ) -> Result<DeferredCommandId, String> {
+        self.defer_entity_batch_with_scope(owner, batch, None)
+    }
+    /// Queue structural work under the exact captured owner of a live scope.
+    /// Scope metadata participates in the complete admission byte envelope.
+    pub fn defer_scoped_entity_batch(
+        &mut self,
+        scope: &crate::scopes::ScopeId,
+        batch: EntityBatch,
+    ) -> Result<DeferredCommandId, String> {
+        let owner = crate::scopes::require_live_scope(self, scope)?;
+        self.defer_entity_batch_with_scope(&owner, batch, Some(scope))
+    }
+    fn defer_entity_batch_with_scope(
+        &mut self,
+        owner: &EntityLifetime,
+        batch: EntityBatch,
+        scope: Option<&crate::scopes::ScopeId>,
+    ) -> Result<DeferredCommandId, String> {
         let queue = self
             .resource::<DeferredCommands>()
             .ok_or("Install DeferredCommandsPlugin first")?;
@@ -269,6 +295,7 @@ impl EngineWorld {
             id,
             PendingCommand {
                 owner,
+                scope: scope.cloned(),
                 batch,
                 guards,
                 removed: prepared.removed,
@@ -400,4 +427,60 @@ pub(crate) fn flush(world: &mut EngineWorld) -> Result<(), String> {
             );
     }
     Ok(())
+}
+
+/// Cancel queued structural effects synchronously. Durable receipts keep owner
+/// provenance but no scope reference, matching ordinary receipt semantics.
+pub(crate) fn cancel_scoped(
+    world: &mut EngineWorld,
+    scopes: &BTreeSet<crate::scopes::ScopeId>,
+    reason: &crate::scopes::ScopeCancellation,
+) {
+    let Some(queue) = world.resource_mut::<DeferredCommands>() else {
+        return;
+    };
+    let ids: Vec<_> = queue
+        .pending
+        .iter()
+        .filter(|(_, command)| {
+            command
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scopes.contains(scope))
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        let command = queue.pending.remove(&id).unwrap();
+        queue.receipts.insert(
+            id,
+            DeferredReceipt {
+                id,
+                owner: command.owner,
+                outcome: DeferredOutcome::Cancelled {
+                    reason: match reason {
+                        crate::scopes::ScopeCancellation::OwnerExpired => {
+                            DeferredCancellation::OwnerExpired
+                        }
+                        crate::scopes::ScopeCancellation::Explicit => {
+                            DeferredCancellation::Explicit
+                        }
+                    },
+                },
+            },
+        );
+    }
+}
+pub(crate) fn has_scope_references(
+    world: &EngineWorld,
+    scopes: &BTreeSet<crate::scopes::ScopeId>,
+) -> bool {
+    world.resource::<DeferredCommands>().is_some_and(|queue| {
+        queue.pending.values().any(|command| {
+            command
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scopes.contains(scope))
+        })
+    })
 }

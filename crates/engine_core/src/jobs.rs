@@ -2,6 +2,7 @@
 //! trusted pure callback, not a hard time limit or an operating-system task.
 use super::*;
 use crate::deferred_commands::EntityLifetime;
+use crate::scopes::{ScopeCancellation, ScopeId};
 use std::{fmt, marker::PhantomData, ops::Deref, sync::OnceLock};
 
 pub const RUNTIME_JOBS: &str = "engine.runtime_jobs@1";
@@ -326,6 +327,8 @@ struct Record {
     #[serde(default, skip_serializing_if = "is_zero")]
     reserved_bytes: usize,
     owner: EntityLifetime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<ScopeId>,
     input_revision: u64,
     submitted_tick: u64,
     expires_tick: Option<u64>,
@@ -346,6 +349,8 @@ struct RecordWire<'a, P> {
     #[serde(skip_serializing_if = "is_zero")]
     reserved_bytes: usize,
     owner: &'a EntityLifetime,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<&'a ScopeId>,
     input_revision: u64,
     submitted_tick: u64,
     expires_tick: Option<u64>,
@@ -394,6 +399,7 @@ impl Record {
             kind: &self.kind,
             reserved_bytes: self.reserved_bytes,
             owner: &self.owner,
+            scope: self.scope.as_ref(),
             input_revision: self.input_revision,
             submitted_tick: self.submitted_tick,
             expires_tick: self.expires_tick,
@@ -504,12 +510,49 @@ fn decode_owned<T: Clone + DeserializeOwned + Send + Sync + 'static>(
 ) -> Result<T, String> {
     Ok((*decode::<T>(payload)?).clone())
 }
+// A job's reservation does not know which optional engine-owned scope tag it
+// will carry. Add that exact immutable wire overhead without changing ordinary
+// jobs' reservation values or serialization.
+fn job_reservation<J: RuntimeJob>(
+    input: &J::Input,
+    scope: Option<&ScopeId>,
+) -> Result<usize, String> {
+    let declared = J::reserved_bytes(input)?;
+    if declared == 0 {
+        return Ok(0);
+    }
+    let Some(scope) = scope else {
+        return Ok(declared);
+    };
+    let overhead = serialized_len(scope)?
+        .checked_add(9) // Comma plus the JSON field name `"scope":`.
+        .ok_or("Scoped runtime job reservation overflow")?;
+    let base = declared
+        .checked_add(overhead)
+        .ok_or("Scoped runtime job reservation overflow")?;
+    let original_digits = declared.ilog10();
+    let mut reserved = base;
+    loop {
+        // The reservation is itself serialized. Crossing a decimal boundary
+        // adds bytes to the record, which the final reservation must also cover.
+        // This monotone fixed point takes at most usize's decimal digit count.
+        let growth = (reserved.ilog10() - original_digits) as usize;
+        let next = base
+            .checked_add(growth)
+            .ok_or("Scoped runtime job reservation overflow")?;
+        if next == reserved {
+            return Ok(reserved);
+        }
+        reserved = next;
+    }
+}
+
 fn validate_typed<J: RuntimeJob>(record: &Record) -> Result<(), String> {
     let input = decode::<J::Input>(&record.input)?;
     let progress = decode::<J::Progress>(&record.progress)?;
     if record.validated_input.get().is_none() {
         J::validate_input(&input)?;
-        if record.reserved_bytes != J::reserved_bytes(&input)? {
+        if record.reserved_bytes != job_reservation::<J>(&input, record.scope.as_ref())? {
             return Err("Runtime job reservation does not match captured input".into());
         }
         let _ = record.validated_input.set(());
@@ -717,6 +760,15 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         {
             return Err("Invalid runtime job owner, revision or time".into());
         }
+        if let Some(scope) = &record.scope {
+            crate::scopes::validate_scope_binding(world, scope, &record.owner)?;
+            // Open scopes with a stale owner remain restorable until the next
+            // structural boundary expires the scope. Closed scopes cannot retain
+            // active work, even when its output was only pending publication.
+            if record.state.active() && !crate::scopes::scope_is_active(world, scope) {
+                return Err("Active runtime job belongs to a closed ownership scope".into());
+            }
+        }
         match &record.state {
             State::Pending { ready_tick, .. } | State::Completed { ready_tick, .. } => {
                 if record.work_units == 0
@@ -770,6 +822,43 @@ impl EngineWorld {
         progress: J::Progress,
         options: JobOptions,
     ) -> Result<JobAdmission<J>, String> {
+        self.try_submit_job_with_scope::<J>(owner, None, input, progress, options)
+    }
+    /// Submit a captured computation under an active, live ownership scope.
+    pub fn submit_scoped_job<J: RuntimeJob>(
+        &mut self,
+        scope: &ScopeId,
+        input: J::Input,
+        progress: J::Progress,
+        options: JobOptions,
+    ) -> Result<JobHandle<J>, String> {
+        match self.try_submit_scoped_job::<J>(scope, input, progress, options)? {
+            JobAdmission::Submitted(handle) => Ok(handle),
+            JobAdmission::AtCapacity => {
+                Err("Runtime job capacity reached; acknowledge receipts".into())
+            }
+        }
+    }
+    /// Scope liveness and complete scoped byte capacity are checked before a
+    /// ticket is consumed. Failed admission leaves both queues unchanged.
+    pub fn try_submit_scoped_job<J: RuntimeJob>(
+        &mut self,
+        scope: &ScopeId,
+        input: J::Input,
+        progress: J::Progress,
+        options: JobOptions,
+    ) -> Result<JobAdmission<J>, String> {
+        let owner = crate::scopes::require_live_scope(self, scope)?;
+        self.try_submit_job_with_scope::<J>(&owner, Some(scope.clone()), input, progress, options)
+    }
+    fn try_submit_job_with_scope<J: RuntimeJob>(
+        &mut self,
+        owner: &EntityLifetime,
+        scope: Option<ScopeId>,
+        input: J::Input,
+        progress: J::Progress,
+        options: JobOptions,
+    ) -> Result<JobAdmission<J>, String> {
         let (name, binding) = binding::<J>(&self.registry)?;
         let limits = &self.registry.runtime_jobs.as_ref().unwrap().limits;
         if self.entity_lifetime(&owner.entity_id).as_ref() != Some(owner) {
@@ -787,8 +876,9 @@ impl EngineWorld {
             input_identity: JobInputIdentity::default(),
             validated_payload: Arc::default(),
             validated_input: Arc::default(),
-            reserved_bytes: J::reserved_bytes(&input)?,
+            reserved_bytes: job_reservation::<J>(&input, scope.as_ref())?,
             owner: owner.clone(),
+            scope,
             input_revision: options.input_revision,
             submitted_tick: self.tick,
             expires_tick: options.expires_tick,
@@ -830,6 +920,14 @@ impl EngineWorld {
             .get(&handle.ticket)
             .filter(|record| record.kind == name && record.input_revision == handle.input_revision))
     }
+    pub(crate) fn job_has_scope<J: RuntimeJob>(
+        &self,
+        handle: &JobHandle<J>,
+    ) -> Result<bool, String> {
+        Ok(self
+            .job_record(handle)?
+            .is_some_and(|record| record.scope.is_some()))
+    }
     /// Replace captured inputs atomically. A failed replacement preserves the old
     /// revision and output; success makes every old handle stale immediately.
     pub fn replace_job<J: RuntimeJob>(
@@ -848,6 +946,9 @@ impl EngineWorld {
         if self.entity_lifetime(&old.owner.entity_id).as_ref() != Some(&old.owner) {
             return Err("Runtime job owner incarnation is not live".into());
         }
+        if let Some(scope) = &old.scope {
+            crate::scopes::require_live_scope(self, scope)?;
+        }
         validate_options(options, self.tick)?;
         let (_, binding) = binding::<J>(&self.registry)?;
         let limits = &self.registry.runtime_jobs.as_ref().unwrap().limits;
@@ -856,8 +957,9 @@ impl EngineWorld {
             input_identity: JobInputIdentity::default(),
             validated_payload: Arc::default(),
             validated_input: Arc::default(),
-            reserved_bytes: J::reserved_bytes(&input)?,
+            reserved_bytes: job_reservation::<J>(&input, old.scope.as_ref())?,
             owner: old.owner.clone(),
+            scope: old.scope.clone(),
             input_revision: options.input_revision,
             submitted_tick: self.tick,
             expires_tick: options.expires_tick,
@@ -992,6 +1094,45 @@ impl EngineWorld {
         count
     }
 }
+/// Scope cancellation is structural maintenance, including during a paused
+/// pump. It never runs callbacks or rewrites already published terminal history.
+pub(crate) fn cancel_scoped(
+    world: &mut EngineWorld,
+    scopes: &BTreeSet<ScopeId>,
+    reason: &ScopeCancellation,
+) {
+    let Some(queue) = world.resource_mut::<RuntimeJobs>() else {
+        return;
+    };
+    let reason = match reason {
+        ScopeCancellation::Explicit => JobCancellation::Explicit,
+        ScopeCancellation::OwnerExpired => JobCancellation::OwnerExpired,
+    };
+    for record in queue.entries.values_mut().filter(|record| {
+        record.state.active()
+            && record
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scopes.contains(scope))
+    }) {
+        record.state = State::Cancelled {
+            reason: reason.clone(),
+        };
+    }
+}
+
+/// Terminal receipts still retain their binding until explicitly acknowledged.
+pub(crate) fn has_scope_references(world: &EngineWorld, scopes: &BTreeSet<ScopeId>) -> bool {
+    world.resource::<RuntimeJobs>().is_some_and(|queue| {
+        queue.entries.values().any(|record| {
+            record
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scopes.contains(scope))
+        })
+    })
+}
+
 fn validate_options(options: JobOptions, tick: u64) -> Result<(), String> {
     if options.input_revision > MAX_TICK
         || options
@@ -1130,6 +1271,7 @@ mod payload_cache_tests {
             validated_payload: Arc::default(),
             validated_input: Arc::default(),
             reserved_bytes: 0,
+            scope: None,
             owner: EntityLifetime {
                 entity_id: "fa000000-0000-4000-8000-000000000001".into(),
                 generation: 1,
@@ -1225,6 +1367,84 @@ mod payload_cache_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn scoped_reservations_cover_their_own_decimal_growth_and_exact_wire_size() {
+        struct Boundary;
+        impl RuntimeJob for Boundary {
+            type Input = usize;
+            type Progress = ();
+            type Output = ();
+            fn reserved_bytes(input: &usize) -> Result<usize, String> {
+                Ok(*input)
+            }
+            fn validate_input(_: &usize) -> Result<(), String> {
+                Ok(())
+            }
+            fn validate_progress(_: &usize, _: &()) -> Result<(), String> {
+                Ok(())
+            }
+            fn validate_output(_: &usize, _: &(), _: &()) -> Result<(), String> {
+                Ok(())
+            }
+            fn step(_: &usize, _: &()) -> Result<JobStep<(), ()>, String> {
+                Ok(JobStep::Continue(()))
+            }
+        }
+        let scope: ScopeId = serde_json::from_value(json!({
+            "scene_id":"fa000000-0000-4000-8000-000000000000", "serial":1
+        }))
+        .unwrap();
+        for declared in [990, 9990, 99_990] {
+            let mut ordinary = record();
+            ordinary.reserved_bytes = declared;
+            ordinary.input = wire(&"").unwrap();
+            ordinary.progress = wire(&()).unwrap();
+            let padding = declared - ordinary.serialized_bytes().unwrap() - TERMINAL_RESERVE_BYTES;
+            ordinary.input = wire(&"x".repeat(padding)).unwrap();
+            assert_eq!(
+                ordinary.serialized_bytes().unwrap() + TERMINAL_RESERVE_BYTES,
+                declared
+            );
+            assert_eq!(
+                job_reservation::<Boundary>(&declared, None).unwrap(),
+                declared
+            );
+
+            let direct = declared + serialized_len(&scope).unwrap() + 9;
+            let adjusted = job_reservation::<Boundary>(&declared, Some(&scope)).unwrap();
+            assert_eq!(adjusted, direct + 1);
+            let mut scoped = ordinary;
+            scoped.scope = Some(scope.clone());
+            scoped.reserved_bytes = adjusted;
+            assert_eq!(
+                scoped.serialized_bytes().unwrap() + TERMINAL_RESERVE_BYTES,
+                adjusted
+            );
+            assert_eq!(
+                scoped.serialized_bytes().unwrap(),
+                serde_json::to_vec(&scoped).unwrap().len()
+            );
+            let restored: Record =
+                serde_json::from_value(serde_json::to_value(&scoped).unwrap()).unwrap();
+            assert_eq!(restored.scope, scoped.scope);
+            assert_eq!(
+                restored.serialized_bytes().unwrap(),
+                scoped.serialized_bytes().unwrap()
+            );
+            let queue = RuntimeJobs {
+                serial: 1,
+                cursor: 0,
+                entries: BTreeMap::from([(1, restored)]),
+            };
+            assert_eq!(
+                queue_bytes(&queue, false).unwrap(),
+                serde_json::to_vec(&queue).unwrap().len()
+            );
+        }
+        assert_eq!(job_reservation::<Boundary>(&0, Some(&scope)).unwrap(), 0);
+        assert!(job_reservation::<Boundary>(&usize::MAX, Some(&scope)).is_err());
     }
 
     #[test]

@@ -152,3 +152,7 @@ The helper requires 12 GiB free, reuses SDK caches, and writes raw output and a
 report to a fresh evidence directory. It creates no disposable project target.
 See [recorded acceptance](time-domains-acceptance.json) for this build's evidence
 and [storage discipline](build-storage.md) for cache maintenance.
+
+For one nested action lifetime shared with other subsystem work, use the explicit
+[ownership-scope adapters](ownership-scopes.md). Cancellation preserves prior
+observations and completed effects; each subsystem retains its existing bounds.

@@ -99,6 +99,15 @@ preflight all term permissions, including absent optional components and exclusi
 The checked `$commands` capability authorizes broad deferred structural effects;
 it never grants immediate live component references or bypasses incarnation guards.
 
+`docs/ownership-scopes.md` defines bounded nested action lifetimes over timers,
+subscriptions, jobs and deferred commands. Descendants share one entity incarnation.
+Cancel pending work synchronously while retaining prior firings and terminal receipts;
+never retract publications from other message readers. Expire owners before deferred
+work and again before job/message/timer delivery, including paused calls. Restore
+validates bindings without executing cleanup. Release closed subtrees only after
+retained timer/job references are acknowledged; IDs never recycle. Scope metadata
+must participate in adapter byte admission and checked access remains explicit.
+
 `docs/runtime-jobs.md` defines opt-in typed captured computations with deterministic
 work quotas and next-boundary receipts. Callbacks are pure bounded units, not
 preemptible threads. Preserve cursor, progress, revisions and incarnation owners;
