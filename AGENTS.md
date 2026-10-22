@@ -108,6 +108,13 @@ validates bindings without executing cleanup. Release closed subtrees only after
 retained timer/job references are acknowledged; IDs never recycle. Scope metadata
 must participate in adapter byte admission and checked access remains explicit.
 
+`docs/atomic-commands.md` defines opt-in mixed deferred entity/resource/message
+batches. Stage complete candidates before publication, keep exact value and entity
+preimages distinct from incarnation guards, and reject stale work at its boundary.
+Restore validates without executing or refreshing observations. Generic resource
+replacement must never expose engine-owned authority or channel internals; checked
+access requires each resource/channel write in addition to structural permission.
+
 `docs/value-modifiers.md` defines typed scalar bases and scoped additive,
 multiplicative and priority-override contributions. Consumers explicitly read
 resolved values; never write subsystem-owned components implicitly. Pin target

@@ -226,3 +226,10 @@ the 25 focused checks, both conformance results and build-storage maintenance.
 For one nested action lifetime shared with other subsystem work, use the explicit
 [ownership-scope adapters](ownership-scopes.md). Cancellation preserves prior
 observations and completed effects; each subsystem retains its existing bounds.
+
+## Mixed atomic commands
+
+For one queued operation that combines structural edits with typed resource
+compare/exchange and message publication, see [atomic runtime batches](atomic-commands.md).
+It reuses this queue, owner guards, ticket ordering and receipts while adding
+explicit opt-in adapters and complete preflight before publication.

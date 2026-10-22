@@ -23,6 +23,7 @@ pub const TICK_HZ: u32 = 60;
 pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub mod activation;
+pub mod atomic_commands;
 pub mod change_tracking;
 pub mod deferred_commands;
 mod entity_lifecycle;
@@ -427,6 +428,7 @@ struct ResourceBinding {
 }
 #[derive(Clone)]
 struct Registry {
+    atomic_commands: Option<atomic_commands::AtomicRegistry>,
     runtime_jobs: Option<jobs::JobRegistry>,
     value_modifiers: Option<value_modifiers::ValueRegistry>,
     message_boundaries: Vec<MessageBoundary>,
@@ -473,6 +475,7 @@ impl EngineBuilder {
     pub fn new() -> Self {
         let mut out = Self {
             registry: Registry {
+                atomic_commands: None,
                 runtime_jobs: None,
                 value_modifiers: None,
                 message_boundaries: vec![],
@@ -1047,6 +1050,7 @@ fn catalog(
     extensions::include_catalog(registry, &mut value);
     jobs::include_catalog(registry, &mut value);
     value_modifiers::include_catalog(registry, &mut value);
+    atomic_commands::include_catalog(registry, &mut value);
     system_access::include_catalog(&mut value, systems, startup, reconcile);
     value
 }

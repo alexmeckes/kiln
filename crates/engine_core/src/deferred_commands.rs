@@ -52,6 +52,8 @@ struct PendingCommand {
     owner: EntityLifetime,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scope: Option<crate::scopes::ScopeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    atomic: Option<crate::atomic_commands::AtomicPayload>,
     batch: EntityBatch,
     /// Live endpoints observed during enqueue, including the removal closure.
     guards: BTreeMap<String, u64>,
@@ -110,6 +112,9 @@ fn validate_queue(queue: &DeferredCommands) -> Result<(), String> {
         return Err("Invalid deferred command capacity or ticket identity".into());
     }
     for command in queue.pending.values() {
+        if let Some(atomic) = &command.atomic {
+            crate::atomic_commands::validate_shape(atomic, &command.batch, &command.removed)?;
+        }
         if !valid_lifetime(&command.owner)
             || command.guards.len() > engine_model::MAX_ENTITIES
             || command
@@ -182,6 +187,14 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
         .unwrap()
         .serial;
     for command in queue.pending.values() {
+        if let Some(atomic) = &command.atomic {
+            crate::atomic_commands::validate_payload(
+                world,
+                atomic,
+                &command.batch,
+                &command.removed,
+            )?;
+        }
         if let Some(scope) = &command.scope {
             crate::scopes::validate_scope_binding(world, scope, &command.owner)?;
             if !crate::scopes::scope_is_active(world, scope) {
@@ -261,6 +274,15 @@ impl EngineWorld {
         batch: EntityBatch,
         scope: Option<&crate::scopes::ScopeId>,
     ) -> Result<DeferredCommandId, String> {
+        self.defer_entity_batch_with_atomic(owner, batch, scope, None)
+    }
+    pub(crate) fn defer_entity_batch_with_atomic(
+        &mut self,
+        owner: &EntityLifetime,
+        batch: EntityBatch,
+        scope: Option<&crate::scopes::ScopeId>,
+        mut atomic: Option<crate::atomic_commands::AtomicPayload>,
+    ) -> Result<DeferredCommandId, String> {
         let queue = self
             .resource::<DeferredCommands>()
             .ok_or("Install DeferredCommandsPlugin first")?;
@@ -278,9 +300,13 @@ impl EngineWorld {
                 .filter(|id| *id <= MAX_TICK)
                 .ok_or("Deferred ticket serial exhausted")?,
         );
-        let prepared = self.prepare_entity_batch(batch.clone())?;
+        let removed = if atomic.is_some() && crate::atomic_commands::entities_empty(&batch) {
+            BTreeSet::new()
+        } else {
+            self.prepare_entity_batch(batch.clone())?.removed
+        };
         let mut endpoints = batch_endpoints(self, &batch)?;
-        endpoints.extend(prepared.removed.iter().cloned());
+        endpoints.extend(removed.iter().cloned());
         let guards = endpoints
             .into_iter()
             .map(|id| {
@@ -289,6 +315,9 @@ impl EngineWorld {
                     .ok_or("Deferred endpoint is not live".to_owned())
             })
             .collect::<Result<_, _>>()?;
+        if let Some(payload) = &mut atomic {
+            crate::atomic_commands::capture_sources(self, payload, &batch, &removed)?;
+        }
         let mut candidate = queue.clone();
         candidate.serial = id.0;
         candidate.pending.insert(
@@ -296,9 +325,10 @@ impl EngineWorld {
             PendingCommand {
                 owner,
                 scope: scope.cloned(),
+                atomic,
                 batch,
                 guards,
-                removed: prepared.removed,
+                removed,
             },
         );
         validate_queue(&candidate)?;
@@ -392,15 +422,19 @@ pub(crate) fn flush(world: &mut EngineWorld) -> Result<(), String> {
             } else {
                 // Revalidate the complete removal closure and final candidate. Newly
                 // attached children are never swept into a previously queued removal.
-                let result = world
-                    .prepare_entity_batch(command.batch)
-                    .and_then(|prepared| {
-                        if prepared.removed != command.removed {
-                            Err("Deferred destruction subtree changed".into())
-                        } else {
-                            world.commit_entity_batch(prepared).map(|_| ())
-                        }
-                    });
+                let result = if let Some(atomic) = command.atomic {
+                    crate::atomic_commands::apply(world, command.batch, atomic, &command.removed)
+                } else {
+                    world
+                        .prepare_entity_batch(command.batch)
+                        .and_then(|prepared| {
+                            if prepared.removed != command.removed {
+                                Err("Deferred destruction subtree changed".into())
+                            } else {
+                                world.commit_entity_batch(prepared).map(|_| ())
+                            }
+                        })
+                };
                 match result {
                     Ok(()) => DeferredOutcome::Applied,
                     Err(mut error) => {

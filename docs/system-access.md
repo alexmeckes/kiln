@@ -177,3 +177,11 @@ retain type, scene and incarnation checks. `$scopes` write can cancel attached
 modifiers even without `$values` write, as part of its broad cancellation contract.
 Resolved values never grant component write authority; game consumers still need
 their ordinary subsystem access. See [value modifiers](value-modifiers.md).
+
+## Atomic runtime batches
+
+[Atomic batches](atomic-commands.md) require `$commands` write and `$entities`
+read, plus explicit writes to every replaced resource and published message
+channel. Resource observations require resource read access; scoped admission
+also requires scope read access. All permissions are checked before enqueueing.
+The broad structural capability does not grant arbitrary resource replacement.

@@ -295,6 +295,68 @@ impl SystemWorld<'_> {
         self.world.defer_scoped_entity_batch(scope, batch)
     }
 
+    /// Capture the typed value used by an atomic compare-and-exchange.
+    pub fn observe_atomic_resource<
+        T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static,
+    >(
+        &self,
+    ) -> Result<crate::atomic_commands::AtomicResourceObservation<T>, String> {
+        self.resource_type::<T>(false)?;
+        self.world.observe_atomic_resource::<T>()
+    }
+
+    pub fn compare_exchange_atomic_resource<
+        T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static,
+    >(
+        &self,
+        batch: &mut crate::atomic_commands::AtomicCommandBatch,
+        expected: &crate::atomic_commands::AtomicResourceObservation<T>,
+        replacement: T,
+    ) -> Result<(), String> {
+        self.resource_type::<T>(true)?;
+        batch.compare_exchange_resource(self.world, expected, replacement)?;
+        Ok(())
+    }
+
+    pub fn publish_atomic_message<T: messages::Message>(
+        &self,
+        batch: &mut crate::atomic_commands::AtomicCommandBatch,
+        value: T,
+    ) -> Result<(), String> {
+        self.permit(T::NAME, true)?;
+        batch.publish_message(self.world, value)?;
+        Ok(())
+    }
+
+    /// Structural access does not grant writes to resources or message channels.
+    /// Check the complete declared effect set before admitting any queued work.
+    pub fn defer_atomic_batch(
+        &mut self,
+        owner: &deferred_commands::EntityLifetime,
+        batch: crate::atomic_commands::AtomicCommandBatch,
+    ) -> Result<deferred_commands::DeferredCommandId, String> {
+        self.permit(COMMANDS, true)?;
+        self.permit(ENTITIES, false)?;
+        for name in batch.required_write_names() {
+            self.permit(name, true)?;
+        }
+        self.world.defer_atomic_batch(owner, batch)
+    }
+
+    pub fn defer_scoped_atomic_batch(
+        &mut self,
+        scope: &scopes::ScopeId,
+        batch: crate::atomic_commands::AtomicCommandBatch,
+    ) -> Result<deferred_commands::DeferredCommandId, String> {
+        self.permit(COMMANDS, true)?;
+        self.permit(ENTITIES, false)?;
+        self.permit(SCOPES, false)?;
+        for name in batch.required_write_names() {
+            self.permit(name, true)?;
+        }
+        self.world.defer_scoped_atomic_batch(scope, batch)
+    }
+
     pub fn pending_deferred_commands(
         &self,
     ) -> Result<Vec<deferred_commands::DeferredCommandId>, String> {

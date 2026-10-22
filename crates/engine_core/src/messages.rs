@@ -65,6 +65,71 @@ fn payload<T: Message>(value: &T) -> Result<T, String> {
     normalized.validate()?;
     Ok(normalized)
 }
+// Build a complete detached channel using the same admission checks as ordinary
+// publication. Atomic commands stage this before publishing any of their effects.
+fn prepare_publication<T: Message>(
+    c: &Channel<T>,
+    values: &[T],
+) -> Result<(Channel<T>, Vec<u64>), String> {
+    if values.is_empty() {
+        return Ok((c.clone(), vec![]));
+    }
+    if c.subscriptions.is_empty() {
+        return Err("Message has no subscribers".into());
+    }
+    let mut candidate = c.clone();
+    prune(&mut candidate);
+    if values.len() > MAX_MESSAGES - candidate.messages.len() {
+        return Err("Message channel full; acknowledge or unsubscribe".into());
+    }
+    let serial = c
+        .serial
+        .checked_add(values.len() as u64)
+        .filter(|n| *n <= MAX_TICK)
+        .ok_or("Message sequence exhausted")?;
+    let due = c
+        .boundary
+        .checked_add(1)
+        .filter(|n| *n <= MAX_TICK)
+        .ok_or("Message boundary exhausted")?;
+    let mut sequences = Vec::with_capacity(values.len());
+    for (offset, value) in values.iter().enumerate() {
+        let sequence = c.serial + offset as u64 + 1;
+        candidate.messages.push(Delivery {
+            sequence,
+            payload: payload(value)?,
+            boundary: due,
+        });
+        sequences.push(sequence);
+    }
+    candidate.serial = serial;
+    validate(&candidate)?;
+    Ok((candidate, sequences))
+}
+
+pub(crate) fn atomic_adapter<T: Message>() -> crate::atomic_commands::AtomicMessageAdapter {
+    crate::atomic_commands::AtomicMessageAdapter {
+        ty: TypeId::of::<Channel<T>>(),
+        payload_ty: TypeId::of::<T>(),
+        normalize: |wire| {
+            let value: T = serde_json::from_value(wire).map_err(|e| e.to_string())?;
+            serde_json::to_value(payload(&value)?).map_err(|e| e.to_string())
+        },
+        prepare: |world, wires| {
+            let channel = world
+                .resource::<Channel<T>>()
+                .ok_or("Unregistered message type")?;
+            let values = wires
+                .iter()
+                .cloned()
+                .map(|wire| serde_json::from_value::<T>(wire).map_err(|e| e.to_string()))
+                .collect::<Result<Vec<_>, _>>()?;
+            let (candidate, _) = prepare_publication(channel, &values)?;
+            Ok(Box::new(candidate))
+        },
+    }
+}
+
 fn validate<T: Message>(c: &Channel<T>) -> Result<(), String> {
     if c.boundary > MAX_TICK
         || c.serial > MAX_TICK
@@ -298,36 +363,7 @@ impl EngineWorld {
         if values.is_empty() {
             return Ok(vec![]);
         }
-        if c.subscriptions.is_empty() {
-            return Err("Message has no subscribers".into());
-        }
-        let mut candidate = c.clone();
-        prune(&mut candidate);
-        if values.len() > MAX_MESSAGES - candidate.messages.len() {
-            return Err("Message channel full; acknowledge or unsubscribe".into());
-        }
-        let serial = c
-            .serial
-            .checked_add(values.len() as u64)
-            .filter(|n| *n <= MAX_TICK)
-            .ok_or("Message sequence exhausted")?;
-        let due = c
-            .boundary
-            .checked_add(1)
-            .filter(|n| *n <= MAX_TICK)
-            .ok_or("Message boundary exhausted")?;
-        let mut sequences = Vec::with_capacity(values.len());
-        for (offset, value) in values.iter().enumerate() {
-            let sequence = c.serial + offset as u64 + 1;
-            candidate.messages.push(Delivery {
-                sequence,
-                payload: payload(value)?,
-                boundary: due,
-            });
-            sequences.push(sequence);
-        }
-        candidate.serial = serial;
-        validate(&candidate)?;
+        let (candidate, sequences) = prepare_publication(c, values)?;
         *self.resource_mut::<Channel<T>>().unwrap() = candidate;
         Ok(sequences)
     }

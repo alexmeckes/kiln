@@ -33,6 +33,13 @@ ordering define finite resolution. Games consume resolved values through their
 existing subsystem adapters; this does not introduce automatic component writes
 or a game-specific stat/effect framework.
 
+[Atomic runtime batches](atomic-commands.md) combine deferred entity edits,
+opt-in typed resource compare/exchange and typed message publication. Detached
+preparation precedes all domain writes; stale observations, capacity failures and
+expired owners produce durable rejected/cancelled receipts. The existing queue
+orders batches and preserves them through pause and saves. This is bounded staged
+publication, with no rollback of arbitrary callbacks or later systems.
+
 [Budgeted runtime jobs](runtime-jobs.md) add opt-in serial typed computations
 with captured input/progress, deterministic per-tick work quotas, a saved fair
 cursor, incarnation cancellation and next-boundary completion receipts. Producers

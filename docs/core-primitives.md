@@ -31,6 +31,11 @@ one next-step boundary. An invalid payload or capacity failure leaves channel
 contents and serials unchanged. Empty batches are no-ops; nonempty batches require
 a subscriber and share the same channel limits as individual publication.
 
+For a single deferred operation that also changes entities and typed resources,
+use [atomic runtime batches](atomic-commands.md). Explicitly enabled channels
+share this publication contract; their complete candidates are prepared before
+any entity or resource effect is committed.
+
 `pause_subscription` hides deliveries while retaining the backlog;
 `unsubscribe_messages` releases that reader's retention. An expired owner is
 removed at the next boundary, before delivery. Same-UUID recreation cannot revive
