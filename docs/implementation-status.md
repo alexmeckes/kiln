@@ -40,7 +40,8 @@ unrelated movement or presentation-component edits survive queued mutations.
 Read-only typed preconditions retain dependent component presence/value or resource
 values without writing them; admission and execution recheck the original inputs,
 and checked submission requires their read permissions. Complete entity candidate
-validation remains the staging path. Detached
+validation remains the staging path. [Staging measurements](atomic-staging-performance.md)
+cover small batches through 4,096 entities and reduced validation allocations. Detached
 preparation precedes all domain writes; stale observations, capacity failures and
 expired owners produce durable rejected/cancelled receipts. The existing queue
 orders batches and preserves them through pause and saves. This is bounded staged

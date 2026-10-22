@@ -1,5 +1,7 @@
 //! Atomic structural batches and checkpointed entity incarnation identity.
 use super::*;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod staging_bench;
 pub const ENTITY_LIFECYCLE: &str = "engine.entity_lifecycle@1";
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,6 +98,8 @@ impl EngineWorld {
         &mut self,
         prepared: PreparedEntityBatch,
     ) -> Result<Vec<String>, String> {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _staging_phase = staging_bench::enter(staging_bench::Phase::Commit);
         let PreparedEntityBatch {
             staged,
             removed,
@@ -178,6 +182,8 @@ impl EngineWorld {
         &self,
         batch: EntityBatch,
     ) -> Result<PreparedEntityBatch, String> {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _staging_phase = staging_bench::enter(staging_bench::Phase::Preparation);
         if batch.spawn.len() + batch.replace.len() + batch.despawn.len()
             > engine_model::MAX_ENTITIES
             || serde_json::to_vec(&batch).map_err(|e| e.to_string())?.len()
@@ -215,6 +221,8 @@ impl EngineWorld {
         candidate.entities.extend(batch.replace);
         let spawned: Vec<_> = batch.spawn.keys().cloned().collect();
         candidate.entities.extend(batch.spawn);
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let staging_references = staging_bench::enter(staging_bench::Phase::ReferenceValidation);
         for (owner, e) in &candidate.entities {
             for reference in self
                 .registry
@@ -230,6 +238,8 @@ impl EngineWorld {
                 }
             }
         }
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        drop(staging_references);
         let generation = if spawned.is_empty() {
             None
         } else {
@@ -242,6 +252,8 @@ impl EngineWorld {
         // JSON (1 and 1.0, or explicit/default fields, may decode identically).
         // The original complete scene was already encoded during preparation;
         // only replaced entities need another encode after private decoding.
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let staging_comparison = staging_bench::enter(staging_bench::Phase::ReplacementComparison);
         let mut presentation_changed = spawned.clone();
         for (id, before) in replaced_before {
             let meta = &staged.entities[&id];
@@ -260,6 +272,8 @@ impl EngineWorld {
                 presentation_changed.push(id);
             }
         }
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        drop(staging_comparison);
         Ok(PreparedEntityBatch {
             staged,
             removed,

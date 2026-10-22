@@ -1141,10 +1141,20 @@ pub struct EngineWorld {
 }
 impl EngineWorld {
     fn from_scene(scene: Scene, seed: u64, registry: Arc<Registry>) -> Result<Self, String> {
-        let errors = scene.validate_with_registry(&registry.model);
+        let errors = {
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            let _staging_phase = entity_lifecycle::staging_bench::enter(
+                entity_lifecycle::staging_bench::Phase::ModelValidation,
+            );
+            scene.validate_with_registry(&registry.model)
+        };
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let staging_setup = entity_lifecycle::staging_bench::enter(
+            entity_lifecycle::staging_bench::Phase::WorldSetup,
+        );
         let mut world = Self {
             derived_identity: Arc::new(()),
             hierarchy: hierarchy::new_hierarchy(),
@@ -1168,9 +1178,21 @@ impl EngineWorld {
             presentation_reset_epoch: 0,
             presentation_entity_versions: BTreeMap::new(),
         };
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        drop(staging_setup);
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let staging_decode = entity_lifecycle::staging_bench::enter(
+            entity_lifecycle::staging_bench::Phase::EntityDecoding,
+        );
         for (id, entity) in scene.entities {
             world.insert_entity(&id, entity)?;
         }
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        drop(staging_decode);
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _staging_hierarchy = entity_lifecycle::staging_bench::enter(
+            entity_lifecycle::staging_bench::Phase::HierarchySetup,
+        );
         world.rebuild_hierarchy();
         Ok(world)
     }
@@ -1576,6 +1598,10 @@ impl EngineWorld {
         &self.events
     }
     pub fn scene(&self) -> Result<Scene, String> {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _staging_phase = entity_lifecycle::staging_bench::enter(
+            entity_lifecycle::staging_bench::Phase::SceneEncoding,
+        );
         let mut entities = BTreeMap::new();
         // Resolve codecs against actual ECS membership once per archetype, for
         // this immutable call only. Keeping registry order preserves error order.
@@ -1645,7 +1671,13 @@ impl EngineWorld {
         self.validate_relationships()?;
         self.validate_change_tracking()?;
         let scene = self.scene()?;
-        let errors = scene.validate_with_registry(&self.registry.model);
+        let errors = {
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            let _staging_phase = entity_lifecycle::staging_bench::enter(
+                entity_lifecycle::staging_bench::Phase::ModelValidation,
+            );
+            scene.validate_with_registry(&self.registry.model)
+        };
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }

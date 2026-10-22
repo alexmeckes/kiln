@@ -62,6 +62,8 @@ pub use render_pipeline::{
 };
 mod physics_authoring;
 mod validation;
+#[cfg(test)]
+mod validation_equivalence;
 pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap, validate_sprite_geometry};
 pub use validation::ValidationContext;
 
@@ -214,9 +216,12 @@ impl Scene {
         let context = ValidationContext::new(self, registry);
         // Callbacks borrow the path only for this invocation; diagnostics own
         // their strings. Reuse capacity without retaining any validation result.
+        let mut path = String::from("/entities/");
         let mut component_path = String::new();
         for (id, entity) in &self.entities {
-            let path = format!("/entities/{}", pointer_segment(id));
+            path.truncate("/entities/".len());
+            path.push_str(&pointer_segment(id));
+            let entity_path_len = path.len();
             validate_id(id, &path, &mut diagnostics);
             if id == &self.id {
                 diagnostics.push(Diagnostic::new(
@@ -225,16 +230,20 @@ impl Scene {
                     "The scene and an entity cannot share an ID.",
                 ));
             }
-            validate_label(&entity.label, &format!("{path}/label"), &mut diagnostics);
+            path.push_str("/label");
+            validate_label(&entity.label, &path, &mut diagnostics);
+            path.truncate(entity_path_len);
             if let Some(parent) = &entity.parent {
-                validate_id(parent, &format!("{path}/parent"), &mut diagnostics);
+                path.push_str("/parent");
+                validate_id(parent, &path, &mut diagnostics);
                 if !self.entities.contains_key(parent) {
                     diagnostics.push(Diagnostic::new(
                         "missing_parent",
-                        format!("{path}/parent"),
+                        &path,
                         format!("Parent entity {parent} does not exist."),
                     ));
                 }
+                path.truncate(entity_path_len);
             }
             if entity.components.len() > MAX_COMPONENTS_PER_ENTITY {
                 diagnostics.push(Diagnostic::new(
@@ -322,7 +331,11 @@ impl Scene {
     fn validate_hierarchy(&self, diagnostics: &mut Vec<Diagnostic>) {
         // Iterative traversal avoids stack overflow even for a malformed deep scene.
         let mut finished = BTreeSet::<&str>::new();
-        for start in self.entities.keys() {
+        for (start, entity) in &self.entities {
+            if entity.parent.is_none() {
+                finished.insert(start);
+                continue;
+            }
             let mut chain = BTreeSet::<&str>::new();
             let mut current = Some(start.as_str());
             while let Some(id) = current {
@@ -356,7 +369,10 @@ fn pointer_segment(segment: &str) -> std::borrow::Cow<'_, str> {
 }
 
 fn validate_id(id: &str, path: &str, diagnostics: &mut Vec<Diagnostic>) {
-    let valid = uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id);
+    let valid = uuid::Uuid::parse_str(id).is_ok_and(|uuid| {
+        let mut canonical = [0; 36];
+        uuid.hyphenated().encode_lower(&mut canonical) == id
+    });
     if !valid {
         diagnostics.push(Diagnostic::new(
             "invalid_id",
@@ -1452,7 +1468,11 @@ mod tests {
                 .any(|diagnostic| diagnostic.code == "number_out_of_range"
                     && diagnostic.path.ends_with("/color/0"))
         );
+        player_mut(&mut scene).components.get_mut(SHAPE).unwrap()["color"] = json!([1.0, 0.0, 0.0]);
         player_mut(&mut scene).components.get_mut(SHAPE).unwrap()["kind"] = json!("capsule");
+        assert!(scene.validate().is_empty());
+        player_mut(&mut scene).components.get_mut(SHAPE).unwrap()["kind"] =
+            json!("unsupported_shape_kind");
         assert!(has_code(&scene, "invalid_component"));
     }
 
