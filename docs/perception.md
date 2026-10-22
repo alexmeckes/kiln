@@ -72,3 +72,8 @@ Verification: `cargo test -p engine_features --test perception --locked`, physic
 `--example perception3d` and physics2d `--example perception2d`, and
 `node scripts/check-perception.mjs test-results/NEW-PROOF`. The helper reuses SDK
 native/release-Wasm caches and compares exact complete snapshots/checkpoints.
+
+For opt-in fair per-tick sight work limits and explicitly dated observations,
+see [budgeted perception](perception-budgeted.md). Default sampling remains
+complete each perception update. Target positions are shared within that immutable
+boundary, and physical occlusion uses the filtered early-exit boolean ray query.

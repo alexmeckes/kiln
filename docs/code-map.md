@@ -110,6 +110,7 @@ and fresh output directories; a named scenario needs that project's current buil
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |
 | Add sight/hearing or awareness conditions | `engine_features/src/perception/`, dimensional physics `perception.rs`, runtime factory composition | Feature `perception` tests, dimensional `perception3d`/`perception2d` examples, `scripts/check-perception.mjs`; see [perception](perception.md) |
+| Bound sight work and inspect freshness | `crates/engine_features/src/perception/{budgeted,targets,runtime}.rs`, dimensional physics `queries.rs` | Feature `perception_budgeted` and dimensional `geometry_queries` tests; `node scripts/check-perception-budgeted.mjs NEW_DIRECTORY`; [budget contract and benchmark](perception-budgeted.md). |
 
 ### 2D content, effects and audio
 

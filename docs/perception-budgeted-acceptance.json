@@ -1,0 +1,2204 @@
+{
+  "passed": true,
+  "recorded_at": "2026-10-21T21:54:25.911238-04:00",
+  "parent_commit": "a75d7fa09bf7d80ee1a3b0467cc55116fe454434",
+  "scope": "Bounded engine-only sight fixture; complete CPU ticks, explicit detection latency and exact native/Node-Wasm continuation. No GPU/device/FPS claim.",
+  "host": "macOS-26.6.2-arm64-arm-64bit",
+  "rust": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "fixture": {
+    "sensors": 32,
+    "targets": 128,
+    "colliders": 256,
+    "warmup_ticks": 16,
+    "measured_ticks": 96,
+    "budgeted_target_units": 512
+  },
+  "metrics": [
+    {
+      "implementation": "baseline",
+      "kind": "dense",
+      "mode": "default",
+      "trials": 3,
+      "median_tick_ms": 46.7295,
+      "median_p95_tick_ms": 103.230125,
+      "median_peak_tick_ms": 240.052375,
+      "peak_tick_range_ms": [
+        158.058375,
+        354.642042
+      ],
+      "checkpoint_bytes": [
+        1130605,
+        1130605,
+        1130605
+      ],
+      "trials_complete_tick": [
+        {
+          "median_ms": 130.038459,
+          "minimum_ms": 72.170125,
+          "p95_ms": 260.63216700000004,
+          "peak_ms": 354.642042,
+          "samples": 96,
+          "total_ms": 13589.576125
+        },
+        {
+          "median_ms": 42.777833,
+          "minimum_ms": 29.961458,
+          "p95_ms": 103.230125,
+          "peak_ms": 240.052375,
+          "samples": 96,
+          "total_ms": 4989.005578
+        },
+        {
+          "median_ms": 46.7295,
+          "minimum_ms": 35.515541999999996,
+          "p95_ms": 73.032584,
+          "peak_ms": 158.058375,
+          "samples": 96,
+          "total_ms": 4876.804672999998
+        }
+      ],
+      "peak_candidate_samples": 4096,
+      "peak_derived_rays": 4096,
+      "perception_profile_median_ms": 36.057250000000295
+    },
+    {
+      "implementation": "baseline",
+      "kind": "sparse",
+      "mode": "default",
+      "trials": 3,
+      "median_tick_ms": 15.314791,
+      "median_p95_tick_ms": 22.9175,
+      "median_peak_tick_ms": 34.8315,
+      "peak_tick_range_ms": [
+        26.4115,
+        76.91025
+      ],
+      "checkpoint_bytes": [
+        886032,
+        886032,
+        886032
+      ],
+      "trials_complete_tick": [
+        {
+          "median_ms": 15.716833,
+          "minimum_ms": 13.13275,
+          "p95_ms": 22.9175,
+          "peak_ms": 26.4115,
+          "samples": 96,
+          "total_ms": 1585.412126
+        },
+        {
+          "median_ms": 14.562999999999999,
+          "minimum_ms": 12.340708000000001,
+          "p95_ms": 18.498792,
+          "peak_ms": 34.8315,
+          "samples": 96,
+          "total_ms": 1463.0552519999997
+        },
+        {
+          "median_ms": 15.314791,
+          "minimum_ms": 11.199875,
+          "p95_ms": 24.535041,
+          "peak_ms": 76.91025,
+          "samples": 96,
+          "total_ms": 1621.6333340000003
+        }
+      ],
+      "peak_candidate_samples": 4096,
+      "peak_derived_rays": 128,
+      "perception_profile_median_ms": 5.807583000001614
+    },
+    {
+      "implementation": "optimized",
+      "kind": "dense",
+      "mode": "budgeted",
+      "trials": 3,
+      "median_tick_ms": 16.073667,
+      "median_p95_tick_ms": 19.386292,
+      "median_peak_tick_ms": 28.002125,
+      "peak_tick_range_ms": [
+        19.886083,
+        40.483875000000005
+      ],
+      "checkpoint_bytes": [
+        1192032,
+        1192032,
+        1192032
+      ],
+      "trials_complete_tick": [
+        {
+          "median_ms": 16.460416,
+          "minimum_ms": 9.668792,
+          "p95_ms": 19.386292,
+          "peak_ms": 28.002125,
+          "samples": 96,
+          "total_ms": 1518.697662
+        },
+        {
+          "median_ms": 16.073667,
+          "minimum_ms": 8.865333,
+          "p95_ms": 19.055209,
+          "peak_ms": 19.886083,
+          "samples": 96,
+          "total_ms": 1471.4305060000006
+        },
+        {
+          "median_ms": 13.059375,
+          "minimum_ms": 7.506791,
+          "p95_ms": 22.5585,
+          "peak_ms": 40.483875000000005,
+          "samples": 96,
+          "total_ms": 1373.3213750000004
+        }
+      ],
+      "peak_candidate_samples": 512,
+      "peak_derived_rays": 512,
+      "perception_profile_median_ms": 6.181292000001122,
+      "detection": [
+        {
+          "detected": 384,
+          "expected_latency_bound_ticks": 7,
+          "expected_stable_sweep_ticks": 8,
+          "latency_bound_asserted": true,
+          "maximum_completed_sample_latency_ticks": 7,
+          "missed_transients": 0,
+          "overdue_at_horizon": 0,
+          "p95_completed_sample_latency_ticks": 7,
+          "pending_at_horizon": 0,
+          "scope": "Every dense sensor reacts to the moving primary target/blocker; sparse geometry affects sensor0 only. Events expire when geometry changes again after8ticks. When the stable full-sensor sweep fits this dwell, a passing run requires zero missed transients and every detection within sweep-1 ticks; horizon-pending events may not already exceed that bound. Slower sweeps report misses explicitly without asserting detection of each transient."
+        },
+        {
+          "detected": 384,
+          "expected_latency_bound_ticks": 7,
+          "expected_stable_sweep_ticks": 8,
+          "latency_bound_asserted": true,
+          "maximum_completed_sample_latency_ticks": 7,
+          "missed_transients": 0,
+          "overdue_at_horizon": 0,
+          "p95_completed_sample_latency_ticks": 7,
+          "pending_at_horizon": 0,
+          "scope": "Every dense sensor reacts to the moving primary target/blocker; sparse geometry affects sensor0 only. Events expire when geometry changes again after8ticks. When the stable full-sensor sweep fits this dwell, a passing run requires zero missed transients and every detection within sweep-1 ticks; horizon-pending events may not already exceed that bound. Slower sweeps report misses explicitly without asserting detection of each transient."
+        },
+        {
+          "detected": 384,
+          "expected_latency_bound_ticks": 7,
+          "expected_stable_sweep_ticks": 8,
+          "latency_bound_asserted": true,
+          "maximum_completed_sample_latency_ticks": 7,
+          "missed_transients": 0,
+          "overdue_at_horizon": 0,
+          "p95_completed_sample_latency_ticks": 7,
+          "pending_at_horizon": 0,
+          "scope": "Every dense sensor reacts to the moving primary target/blocker; sparse geometry affects sensor0 only. Events expire when geometry changes again after8ticks. When the stable full-sensor sweep fits this dwell, a passing run requires zero missed transients and every detection within sweep-1 ticks; horizon-pending events may not already exceed that bound. Slower sweeps report misses explicitly without asserting detection of each transient."
+        }
+      ]
+    },
+    {
+      "implementation": "optimized",
+      "kind": "dense",
+      "mode": "default",
+      "trials": 3,
+      "median_tick_ms": 52.091334,
+      "median_p95_tick_ms": 66.365708,
+      "median_peak_tick_ms": 100.6,
+      "peak_tick_range_ms": [
+        84.18775000000001,
+        156.32637499999998
+      ],
+      "checkpoint_bytes": [
+        1130605,
+        1130605,
+        1130605
+      ],
+      "trials_complete_tick": [
+        {
+          "median_ms": 52.091334,
+          "minimum_ms": 15.236375,
+          "p95_ms": 69.79625,
+          "peak_ms": 100.6,
+          "samples": 96,
+          "total_ms": 4458.718202999999
+        },
+        {
+          "median_ms": 52.66625,
+          "minimum_ms": 17.903458,
+          "p95_ms": 61.856208,
+          "peak_ms": 84.18775000000001,
+          "samples": 96,
+          "total_ms": 4451.864173
+        },
+        {
+          "median_ms": 44.686792000000004,
+          "minimum_ms": 13.629166,
+          "p95_ms": 66.365708,
+          "peak_ms": 156.32637499999998,
+          "samples": 96,
+          "total_ms": 4207.666880999999
+        }
+      ],
+      "peak_candidate_samples": 4096,
+      "peak_derived_rays": 4096,
+      "perception_profile_median_ms": 35.91858300000058,
+      "detection": [
+        {
+          "detected": 384,
+          "expected_latency_bound_ticks": 0,
+          "expected_stable_sweep_ticks": 1,
+          "latency_bound_asserted": true,
+          "maximum_completed_sample_latency_ticks": 0,
+          "missed_transients": 0,
+          "overdue_at_horizon": 0,
+          "p95_completed_sample_latency_ticks": 0,
+          "pending_at_horizon": 0,
+          "scope": "Every dense sensor reacts to the moving primary target/blocker; sparse geometry affects sensor0 only. Events expire when geometry changes again after8ticks. When the stable full-sensor sweep fits this dwell, a passing run requires zero missed transients and every detection within sweep-1 ticks; horizon-pending events may not already exceed that bound. Slower sweeps report misses explicitly without asserting detection of each transient."
+        },
+        {
+          "detected": 384,
+          "expected_latency_bound_ticks": 0,
+          "expected_stable_sweep_ticks": 1,
+          "latency_bound_asserted": true,
+          "maximum_completed_sample_latency_ticks": 0,
+          "missed_transients": 0,
+          "overdue_at_horizon": 0,
+          "p95_completed_sample_latency_ticks": 0,
+          "pending_at_horizon": 0,
+          "scope": "Every dense sensor reacts to the moving primary target/blocker; sparse geometry affects sensor0 only. Events expire when geometry changes again after8ticks. When the stable full-sensor sweep fits this dwell, a passing run requires zero missed transients and every detection within sweep-1 ticks; horizon-pending events may not already exceed that bound. Slower sweeps report misses explicitly without asserting detection of each transient."
+        },
+        {
+          "detected": 384,
+          "expected_latency_bound_ticks": 0,
+          "expected_stable_sweep_ticks": 1,
+          "latency_bound_asserted": true,
+          "maximum_completed_sample_latency_ticks": 0,
+          "missed_transients": 0,
+          "overdue_at_horizon": 0,
+          "p95_completed_sample_latency_ticks": 0,
+          "pending_at_horizon": 0,
+          "scope": "Every dense sensor reacts to the moving primary target/blocker; sparse geometry affects sensor0 only. Events expire when geometry changes again after8ticks. When the stable full-sensor sweep fits this dwell, a passing run requires zero missed transients and every detection within sweep-1 ticks; horizon-pending events may not already exceed that bound. Slower sweeps report misses explicitly without asserting detection of each transient."
+        }
+      ]
+    },
+    {
+      "implementation": "optimized",
+      "kind": "sparse",
+      "mode": "budgeted",
+      "trials": 3,
+      "median_tick_ms": 9.039375,
+      "median_p95_tick_ms": 12.674291,
+      "median_peak_tick_ms": 16.231790999999998,
+      "peak_tick_range_ms": [
+        15.570625,
+        19.649832999999997
+      ],
+      "checkpoint_bytes": [
+        945797,
+        945797,
+        945797
+      ],
+      "trials_complete_tick": [
+        {
+          "median_ms": 9.72875,
+          "minimum_ms": 7.494708999999999,
+          "p95_ms": 12.674291,
+          "peak_ms": 15.570625,
+          "samples": 96,
+          "total_ms": 961.714582
+        },
+        {
+          "median_ms": 9.039375,
+          "minimum_ms": 7.409332999999999,
+          "p95_ms": 16.880833000000003,
+          "peak_ms": 19.649832999999997,
+          "samples": 96,
+          "total_ms": 939.0286219999998
+        },
+        {
+          "median_ms": 8.346709,
+          "minimum_ms": 6.2758329999999996,
+          "p95_ms": 12.431,
+          "peak_ms": 16.231790999999998,
+          "samples": 96,
+          "total_ms": 844.772914
+        }
+      ],
+      "peak_candidate_samples": 512,
+      "peak_derived_rays": 16,
+      "perception_profile_median_ms": 1.4717080000009446,
+      "detection": [
+        {
+          "detected": 12,
+          "expected_latency_bound_ticks": 7,
+          "expected_stable_sweep_ticks": 8,
+          "latency_bound_asserted": true,
+          "maximum_completed_sample_latency_ticks": 0,
+          "missed_transients": 0,
+          "overdue_at_horizon": 0,
+          "p95_completed_sample_latency_ticks": 0,
+          "pending_at_horizon": 0,
+          "scope": "Every dense sensor reacts to the moving primary target/blocker; sparse geometry affects sensor0 only. Events expire when geometry changes again after8ticks. When the stable full-sensor sweep fits this dwell, a passing run requires zero missed transients and every detection within sweep-1 ticks; horizon-pending events may not already exceed that bound. Slower sweeps report misses explicitly without asserting detection of each transient."
+        },
+        {
+          "detected": 12,
+          "expected_latency_bound_ticks": 7,
+          "expected_stable_sweep_ticks": 8,
+          "latency_bound_asserted": true,
+          "maximum_completed_sample_latency_ticks": 0,
+          "missed_transients": 0,
+          "overdue_at_horizon": 0,
+          "p95_completed_sample_latency_ticks": 0,
+          "pending_at_horizon": 0,
+          "scope": "Every dense sensor reacts to the moving primary target/blocker; sparse geometry affects sensor0 only. Events expire when geometry changes again after8ticks. When the stable full-sensor sweep fits this dwell, a passing run requires zero missed transients and every detection within sweep-1 ticks; horizon-pending events may not already exceed that bound. Slower sweeps report misses explicitly without asserting detection of each transient."
+        },
+        {
+          "detected": 12,
+          "expected_latency_bound_ticks": 7,
+          "expected_stable_sweep_ticks": 8,
+          "latency_bound_asserted": true,
+          "maximum_completed_sample_latency_ticks": 0,
+          "missed_transients": 0,
+          "overdue_at_horizon": 0,
+          "p95_completed_sample_latency_ticks": 0,
+          "pending_at_horizon": 0,
+          "scope": "Every dense sensor reacts to the moving primary target/blocker; sparse geometry affects sensor0 only. Events expire when geometry changes again after8ticks. When the stable full-sensor sweep fits this dwell, a passing run requires zero missed transients and every detection within sweep-1 ticks; horizon-pending events may not already exceed that bound. Slower sweeps report misses explicitly without asserting detection of each transient."
+        }
+      ]
+    },
+    {
+      "implementation": "optimized",
+      "kind": "sparse",
+      "mode": "default",
+      "trials": 3,
+      "median_tick_ms": 13.578875,
+      "median_p95_tick_ms": 18.407334000000002,
+      "median_peak_tick_ms": 45.229541,
+      "peak_tick_range_ms": [
+        35.862958,
+        130.810542
+      ],
+      "checkpoint_bytes": [
+        886032,
+        886032,
+        886032
+      ],
+      "trials_complete_tick": [
+        {
+          "median_ms": 13.705833,
+          "minimum_ms": 11.610166999999999,
+          "p95_ms": 17.519541999999998,
+          "peak_ms": 35.862958,
+          "samples": 96,
+          "total_ms": 1369.6563780000006
+        },
+        {
+          "median_ms": 13.578875,
+          "minimum_ms": 11.105958000000001,
+          "p95_ms": 27.154,
+          "peak_ms": 130.810542,
+          "samples": 96,
+          "total_ms": 1539.7640059999999
+        },
+        {
+          "median_ms": 13.546707999999999,
+          "minimum_ms": 10.645083,
+          "p95_ms": 18.407334000000002,
+          "peak_ms": 45.229541,
+          "samples": 96,
+          "total_ms": 1379.1357920000003
+        }
+      ],
+      "peak_candidate_samples": 4096,
+      "peak_derived_rays": 128,
+      "perception_profile_median_ms": 4.053208000000041,
+      "detection": [
+        {
+          "detected": 12,
+          "expected_latency_bound_ticks": 0,
+          "expected_stable_sweep_ticks": 1,
+          "latency_bound_asserted": true,
+          "maximum_completed_sample_latency_ticks": 0,
+          "missed_transients": 0,
+          "overdue_at_horizon": 0,
+          "p95_completed_sample_latency_ticks": 0,
+          "pending_at_horizon": 0,
+          "scope": "Every dense sensor reacts to the moving primary target/blocker; sparse geometry affects sensor0 only. Events expire when geometry changes again after8ticks. When the stable full-sensor sweep fits this dwell, a passing run requires zero missed transients and every detection within sweep-1 ticks; horizon-pending events may not already exceed that bound. Slower sweeps report misses explicitly without asserting detection of each transient."
+        },
+        {
+          "detected": 12,
+          "expected_latency_bound_ticks": 0,
+          "expected_stable_sweep_ticks": 1,
+          "latency_bound_asserted": true,
+          "maximum_completed_sample_latency_ticks": 0,
+          "missed_transients": 0,
+          "overdue_at_horizon": 0,
+          "p95_completed_sample_latency_ticks": 0,
+          "pending_at_horizon": 0,
+          "scope": "Every dense sensor reacts to the moving primary target/blocker; sparse geometry affects sensor0 only. Events expire when geometry changes again after8ticks. When the stable full-sensor sweep fits this dwell, a passing run requires zero missed transients and every detection within sweep-1 ticks; horizon-pending events may not already exceed that bound. Slower sweeps report misses explicitly without asserting detection of each transient."
+        },
+        {
+          "detected": 12,
+          "expected_latency_bound_ticks": 0,
+          "expected_stable_sweep_ticks": 1,
+          "latency_bound_asserted": true,
+          "maximum_completed_sample_latency_ticks": 0,
+          "missed_transients": 0,
+          "overdue_at_horizon": 0,
+          "p95_completed_sample_latency_ticks": 0,
+          "pending_at_horizon": 0,
+          "scope": "Every dense sensor reacts to the moving primary target/blocker; sparse geometry affects sensor0 only. Events expire when geometry changes again after8ticks. When the stable full-sensor sweep fits this dwell, a passing run requires zero missed transients and every detection within sweep-1 ticks; horizon-pending events may not already exceed that bound. Slower sweeps report misses explicitly without asserting detection of each transient."
+        }
+      ]
+    }
+  ],
+  "initial_baseline_profiles": [
+    {
+      "kind": "dense",
+      "trial": 0,
+      "complete_tick": {
+        "median_ms": 45.6675,
+        "minimum_ms": 32.700708,
+        "p95_ms": 66.430583,
+        "peak_ms": 132.317167,
+        "samples": 96,
+        "total_ms": 4629.638120999998
+      },
+      "profile_pass": {
+        "complete_profiled_tick": {
+          "median_ms": 53.52858300000116,
+          "minimum_ms": 34.95787500000006,
+          "p95_ms": 131.95395800000006,
+          "peak_ms": 167.79008399999657,
+          "samples": 96,
+          "total_ms": 6113.922876999995
+        },
+        "phase:input_admission": {
+          "median_ms": 0.0020000000004074536,
+          "minimum_ms": 0.0014999999984866008,
+          "p95_ms": 0.0024169999960577115,
+          "peak_ms": 0.0027090000003227033,
+          "samples": 96,
+          "total_ms": 0.19445999998015395
+        },
+        "phase:presentation": {
+          "median_ms": 0.4086670000015147,
+          "minimum_ms": 0.36391700000058336,
+          "p95_ms": 1.3365409999987605,
+          "peak_ms": 3.5171250000003056,
+          "samples": 96,
+          "total_ms": 53.125961000004736
+        },
+        "phase:restore_validation": {
+          "median_ms": 1.7309580000001006,
+          "minimum_ms": 0.7880000000004657,
+          "p95_ms": 5.945249999997031,
+          "peak_ms": 10.288500000000568,
+          "samples": 96,
+          "total_ms": 211.00965900000074
+        },
+        "phase:world_validation": {
+          "median_ms": 6.739582999999584,
+          "minimum_ms": 5.058250000001863,
+          "p95_ms": 31.884083000000828,
+          "peak_ms": 38.53679199999897,
+          "samples": 96,
+          "total_ms": 919.8641650000068
+        },
+        "system:background.update": {
+          "median_ms": 0.002749999999650754,
+          "minimum_ms": 0.0018340000005991897,
+          "p95_ms": 0.0034169999962614384,
+          "peak_ms": 0.003624999999829015,
+          "samples": 96,
+          "total_ms": 0.2662450000025274
+        },
+        "system:features.animation": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 0.00020800000038434519,
+          "p95_ms": 0.00045900000077381264,
+          "peak_ms": 0.0005830000000059954,
+          "samples": 96,
+          "total_ms": 0.03321000001005814
+        },
+        "system:features.animation_blend": {
+          "median_ms": 0.0005830000027344795,
+          "minimum_ms": 0.0004580000004352769,
+          "p95_ms": 0.0007919999998193816,
+          "peak_ms": 0.0009169999993901001,
+          "samples": 96,
+          "total_ms": 0.05879600000571372
+        },
+        "system:features.animation_machine": {
+          "median_ms": 0.0008749999997235136,
+          "minimum_ms": 0.0006670000002486631,
+          "p95_ms": 0.0011250000002291927,
+          "peak_ms": 0.001374999999825377,
+          "samples": 96,
+          "total_ms": 0.08633300002611577
+        },
+        "system:features.audio": {
+          "median_ms": 0.00033300000040981104,
+          "minimum_ms": 0.0002500000009604264,
+          "p95_ms": 0.000499999998282874,
+          "peak_ms": 0.0005839999994350364,
+          "samples": 96,
+          "total_ms": 0.033957999993617705
+        },
+        "system:features.audio_mixer": {
+          "median_ms": 0.0002919999969890341,
+          "minimum_ms": 0.0001250000004802132,
+          "p95_ms": 0.0003749999996216502,
+          "peak_ms": 0.0003750000005311449,
+          "samples": 96,
+          "total_ms": 0.02774899999212721
+        },
+        "system:features.behavior": {
+          "median_ms": 0.002165999998396728,
+          "minimum_ms": 0.0015840000014577527,
+          "p95_ms": 0.0024169999960577115,
+          "peak_ms": 0.0054579999996349216,
+          "samples": 96,
+          "total_ms": 0.2097949999906632
+        },
+        "system:features.chunks": {
+          "median_ms": 0.0005830000000059954,
+          "minimum_ms": 0.0004579999986162875,
+          "p95_ms": 0.0007500000010622898,
+          "peak_ms": 0.0009589999990566866,
+          "samples": 96,
+          "total_ms": 0.057159999996201805
+        },
+        "system:features.follow_camera": {
+          "median_ms": 0.0003329999981360743,
+          "minimum_ms": 0.0001250000004802132,
+          "p95_ms": 0.0004580000004352769,
+          "peak_ms": 0.0007500000001527951,
+          "samples": 96,
+          "total_ms": 0.031416999990597105
+        },
+        "system:features.morph_animation": {
+          "median_ms": 0.0014580000006390037,
+          "minimum_ms": 0.0011670000003505265,
+          "p95_ms": 0.0017919999991136137,
+          "peak_ms": 0.0020409999997355044,
+          "samples": 96,
+          "total_ms": 0.14100300000245625
+        },
+        "system:features.motion_warp": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 0.00012500000002546585,
+          "p95_ms": 0.0005000000001018634,
+          "peak_ms": 0.0005829999990965007,
+          "samples": 96,
+          "total_ms": 0.032169999985399045
+        },
+        "system:features.particles": {
+          "median_ms": 0.002790999998978805,
+          "minimum_ms": 0.0019160000010742806,
+          "p95_ms": 0.0032919999998739513,
+          "peak_ms": 9.346832999999606,
+          "samples": 96,
+          "total_ms": 9.609121000004507
+        },
+        "system:features.perception": {
+          "median_ms": 40.26616700000159,
+          "minimum_ms": 25.313874999999825,
+          "p95_ms": 102.20808300000135,
+          "peak_ms": 135.04391599999872,
+          "samples": 96,
+          "total_ms": 4723.1268349999955
+        },
+        "system:features.rig": {
+          "median_ms": 0.0004169999992882367,
+          "minimum_ms": 0.0003329999999550637,
+          "p95_ms": 0.0005829999990965007,
+          "peak_ms": 0.0006250000005820766,
+          "samples": 96,
+          "total_ms": 0.041999000007308496
+        },
+        "system:features.sequence": {
+          "median_ms": 0.0010830000001078588,
+          "minimum_ms": 0.0007079999995767139,
+          "p95_ms": 0.0015000000003055902,
+          "peak_ms": 0.0021670000005542533,
+          "samples": 96,
+          "total_ms": 0.10799600000245846
+        },
+        "system:features.sprite_animation": {
+          "median_ms": 0.000582999999551248,
+          "minimum_ms": 0.0004579999986162875,
+          "p95_ms": 0.0007499999992433004,
+          "peak_ms": 0.0008329999982379377,
+          "samples": 96,
+          "total_ms": 0.05544999999983702
+        },
+        "system:features.tile_animation": {
+          "median_ms": 0.0004170000011072261,
+          "minimum_ms": 0.0003329999999550637,
+          "p95_ms": 0.0006250000005820766,
+          "peak_ms": 0.0007080000013957033,
+          "samples": 96,
+          "total_ms": 0.042788000017480954
+        },
+        "system:features.trails": {
+          "median_ms": 0.0008339999994859681,
+          "minimum_ms": 0.0005410000003394089,
+          "p95_ms": 0.0012080000014975667,
+          "peak_ms": 0.0012920000008307397,
+          "samples": 96,
+          "total_ms": 0.08479300000044532
+        },
+        "system:features.ui": {
+          "median_ms": 0.010249999999814463,
+          "minimum_ms": 0.007958999998663785,
+          "p95_ms": 0.012417000000368716,
+          "peak_ms": 4.00470900000073,
+          "samples": 96,
+          "total_ms": 4.973664000011013
+        },
+        "system:features.ui_locale": {
+          "median_ms": 0.0009589999990566866,
+          "minimum_ms": 0.0008329999982379377,
+          "p95_ms": 0.0012080000014975667,
+          "peak_ms": 0.001374999999825377,
+          "samples": 96,
+          "total_ms": 0.09550099999569284
+        },
+        "system:features.ui_widgets": {
+          "median_ms": 0.0007499999956053216,
+          "minimum_ms": 0.0005830000000059954,
+          "p95_ms": 0.0009169999975711107,
+          "peak_ms": 0.000999999996565748,
+          "samples": 96,
+          "total_ms": 0.07112600000164093
+        },
+        "system:perception.benchmark.motion": {
+          "median_ms": 0.0072079999999914435,
+          "minimum_ms": 0.006124999999883585,
+          "p95_ms": 0.008374999997613486,
+          "peak_ms": 0.024167000001398264,
+          "samples": 96,
+          "total_ms": 0.7145819999955165
+        },
+        "system:physics2d.step": {
+          "median_ms": 0.9290000000019063,
+          "minimum_ms": 0.8263340000003154,
+          "p95_ms": 5.4693330000009155,
+          "peak_ms": 33.770791999999346,
+          "samples": 96,
+          "total_ms": 184.53291599999466
+        }
+      }
+    },
+    {
+      "kind": "dense",
+      "trial": 1,
+      "complete_tick": {
+        "median_ms": 45.262249999999995,
+        "minimum_ms": 34.504167,
+        "p95_ms": 60.709917000000004,
+        "peak_ms": 70.96412500000001,
+        "samples": 96,
+        "total_ms": 4426.649668000001
+      },
+      "profile_pass": {
+        "complete_profiled_tick": {
+          "median_ms": 41.99995799999988,
+          "minimum_ms": 33.641749999999774,
+          "p95_ms": 49.54558300000099,
+          "peak_ms": 53.26666599999953,
+          "samples": 96,
+          "total_ms": 4041.1698760000077
+        },
+        "phase:input_admission": {
+          "median_ms": 0.001999999999497959,
+          "minimum_ms": 0.001457999999729509,
+          "p95_ms": 0.0024170000001504377,
+          "peak_ms": 0.006499999999505235,
+          "samples": 96,
+          "total_ms": 0.19454400000972782
+        },
+        "phase:presentation": {
+          "median_ms": 0.40570800000023155,
+          "minimum_ms": 0.3627080000001115,
+          "p95_ms": 0.6766250000000582,
+          "peak_ms": 1.1618750000002365,
+          "samples": 96,
+          "total_ms": 42.202166000007765
+        },
+        "phase:restore_validation": {
+          "median_ms": 1.6846660000001066,
+          "minimum_ms": 0.7771250000005239,
+          "p95_ms": 2.5514169999987644,
+          "peak_ms": 3.3868750000001455,
+          "samples": 96,
+          "total_ms": 155.34254200001533
+        },
+        "phase:world_validation": {
+          "median_ms": 6.2257080000017595,
+          "minimum_ms": 4.965667000000394,
+          "p95_ms": 9.07287499999984,
+          "peak_ms": 10.964167000000089,
+          "samples": 96,
+          "total_ms": 620.6971300000082
+        },
+        "system:background.update": {
+          "median_ms": 0.0024999999986903276,
+          "minimum_ms": 0.0010839999995368998,
+          "p95_ms": 0.003125000000181899,
+          "peak_ms": 0.0032920000012381934,
+          "samples": 96,
+          "total_ms": 0.2422119999955612
+        },
+        "system:features.animation": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 0.00020800000038434519,
+          "p95_ms": 0.00045899999986431794,
+          "peak_ms": 0.0011659999981930014,
+          "samples": 96,
+          "total_ms": 0.03382799999917552
+        },
+        "system:features.animation_blend": {
+          "median_ms": 0.0005839999998897838,
+          "minimum_ms": 0.0004169999992882367,
+          "p95_ms": 0.0007089999999152496,
+          "peak_ms": 0.0010000000002037268,
+          "samples": 96,
+          "total_ms": 0.058249000016758146
+        },
+        "system:features.animation_machine": {
+          "median_ms": 0.0008339999994859681,
+          "minimum_ms": 0.0005419999997684499,
+          "p95_ms": 0.0011249999997744453,
+          "peak_ms": 0.0014590000009775395,
+          "samples": 96,
+          "total_ms": 0.08341599998857419
+        },
+        "system:features.audio": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 0.0002500000009604264,
+          "p95_ms": 0.0004999999991923687,
+          "peak_ms": 0.0006250000005820766,
+          "samples": 96,
+          "total_ms": 0.0341190000115148
+        },
+        "system:features.audio_mixer": {
+          "median_ms": 0.00029100000028847717,
+          "minimum_ms": 0.0001250000004802132,
+          "p95_ms": 0.0004169999992882367,
+          "peak_ms": 0.0006670000002486631,
+          "samples": 96,
+          "total_ms": 0.027751000010994176
+        },
+        "system:features.behavior": {
+          "median_ms": 0.0020830000003115856,
+          "minimum_ms": 0.0016250000026047928,
+          "p95_ms": 0.0025420000001759036,
+          "peak_ms": 0.0028750000001309672,
+          "samples": 96,
+          "total_ms": 0.2034220000075493
+        },
+        "system:features.chunks": {
+          "median_ms": 0.0005839999994350364,
+          "minimum_ms": 0.0004579999986162875,
+          "p95_ms": 0.0007910000003903406,
+          "peak_ms": 0.0008330000018759165,
+          "samples": 96,
+          "total_ms": 0.05858599998873615
+        },
+        "system:features.follow_camera": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 0.0001250000004802132,
+          "p95_ms": 0.0004579999995257822,
+          "peak_ms": 0.0005000000001018634,
+          "samples": 96,
+          "total_ms": 0.030244999992874
+        },
+        "system:features.morph_animation": {
+          "median_ms": 0.0014160000005176698,
+          "minimum_ms": 0.0009579999987181509,
+          "p95_ms": 0.0016669999995428952,
+          "peak_ms": 0.0017909999996845727,
+          "samples": 96,
+          "total_ms": 0.13616199999455603
+        },
+        "system:features.motion_warp": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 0.0001249999986612238,
+          "p95_ms": 0.0004170000011072261,
+          "peak_ms": 0.0006250000005820766,
+          "samples": 96,
+          "total_ms": 0.03183700000204226
+        },
+        "system:features.particles": {
+          "median_ms": 0.00258399999984249,
+          "minimum_ms": 0.0017500000012660166,
+          "p95_ms": 0.0032089999999698193,
+          "peak_ms": 0.008416999999099062,
+          "samples": 96,
+          "total_ms": 0.2547479999925599
+        },
+        "system:features.perception": {
+          "median_ms": 32.20095900000024,
+          "minimum_ms": 25.885708000000704,
+          "p95_ms": 39.672583999999915,
+          "peak_ms": 43.25116700000035,
+          "samples": 96,
+          "total_ms": 3117.7628759999943
+        },
+        "system:features.rig": {
+          "median_ms": 0.0004169999992882367,
+          "minimum_ms": 0.00029100000028847717,
+          "p95_ms": 0.0005830000000059954,
+          "peak_ms": 0.0006250000001273293,
+          "samples": 96,
+          "total_ms": 0.04116600000588733
+        },
+        "system:features.sequence": {
+          "median_ms": 0.001082999999198364,
+          "minimum_ms": 0.0006250000005820766,
+          "p95_ms": 0.0015829999997549749,
+          "peak_ms": 0.01616700000158744,
+          "samples": 96,
+          "total_ms": 0.12216799999646355
+        },
+        "system:features.sprite_animation": {
+          "median_ms": 0.0005420000006779446,
+          "minimum_ms": 0.0004170000011072261,
+          "p95_ms": 0.0007919999998193816,
+          "peak_ms": 0.001374999999825377,
+          "samples": 96,
+          "total_ms": 0.056247999996230647
+        },
+        "system:features.tile_animation": {
+          "median_ms": 0.0004169999974692473,
+          "minimum_ms": 0.00029100000028847717,
+          "p95_ms": 0.0005830000009154901,
+          "peak_ms": 0.0008749999997235136,
+          "samples": 96,
+          "total_ms": 0.041335999994089434
+        },
+        "system:features.trails": {
+          "median_ms": 0.0008329999991474324,
+          "minimum_ms": 0.0005830000000059954,
+          "p95_ms": 0.0011669999994410318,
+          "peak_ms": 1.7091660000023694,
+          "samples": 96,
+          "total_ms": 1.7885369999949035
+        },
+        "system:features.ui": {
+          "median_ms": 0.010540999999648193,
+          "minimum_ms": 0.008499999999912689,
+          "p95_ms": 0.012166999998953543,
+          "peak_ms": 0.015459000000191736,
+          "samples": 96,
+          "total_ms": 1.0192490000015368
+        },
+        "system:features.ui_locale": {
+          "median_ms": 0.0009580000005371403,
+          "minimum_ms": 0.0006670000002486631,
+          "p95_ms": 0.00112500000068394,
+          "peak_ms": 0.001291000000492204,
+          "samples": 96,
+          "total_ms": 0.09224899999981062
+        },
+        "system:features.ui_widgets": {
+          "median_ms": 0.0007089999999152496,
+          "minimum_ms": 0.0005830000004607427,
+          "p95_ms": 0.0009159999999610591,
+          "peak_ms": 0.0011250000002291927,
+          "samples": 96,
+          "total_ms": 0.07045500000594984
+        },
+        "system:perception.benchmark.motion": {
+          "median_ms": 0.006916999998793472,
+          "minimum_ms": 0.004666999999244581,
+          "p95_ms": 0.007834000000002561,
+          "peak_ms": 0.009208000001308392,
+          "samples": 96,
+          "total_ms": 0.667125000010401
+        },
+        "system:physics2d.step": {
+          "median_ms": 0.9080420000009326,
+          "minimum_ms": 0.8429999999989377,
+          "p95_ms": 1.6212090000008175,
+          "peak_ms": 1.843417000000045,
+          "samples": 96,
+          "total_ms": 95.32091899999386
+        }
+      }
+    },
+    {
+      "kind": "dense",
+      "trial": 2,
+      "complete_tick": {
+        "median_ms": 41.9305,
+        "minimum_ms": 34.703708999999996,
+        "p95_ms": 49.94125,
+        "peak_ms": 55.533417,
+        "samples": 96,
+        "total_ms": 4042.455661999999
+      },
+      "profile_pass": {
+        "complete_profiled_tick": {
+          "median_ms": 41.397500000000036,
+          "minimum_ms": 34.28637499999786,
+          "p95_ms": 53.017125000000306,
+          "peak_ms": 56.59554200000093,
+          "samples": 96,
+          "total_ms": 4073.451499000004
+        },
+        "phase:input_admission": {
+          "median_ms": 0.001958000000740867,
+          "minimum_ms": 0.0015829999993002275,
+          "p95_ms": 0.0024160000002666493,
+          "peak_ms": 0.002749999999650754,
+          "samples": 96,
+          "total_ms": 0.1905809999932444
+        },
+        "phase:presentation": {
+          "median_ms": 0.4000420000011218,
+          "minimum_ms": 0.3643340000007811,
+          "p95_ms": 0.6775000000002365,
+          "peak_ms": 1.1749169999984588,
+          "samples": 96,
+          "total_ms": 42.634665999993786
+        },
+        "phase:restore_validation": {
+          "median_ms": 1.7164169999996375,
+          "minimum_ms": 0.7809999999999491,
+          "p95_ms": 2.9594999999999345,
+          "peak_ms": 4.262958000001163,
+          "samples": 96,
+          "total_ms": 164.77996100000473
+        },
+        "phase:world_validation": {
+          "median_ms": 6.382790999999997,
+          "minimum_ms": 5.281542000000627,
+          "p95_ms": 9.239458000000013,
+          "peak_ms": 14.463709000000563,
+          "samples": 96,
+          "total_ms": 645.2111179999999
+        },
+        "system:background.update": {
+          "median_ms": 0.0026250000009895302,
+          "minimum_ms": 0.001500000001215085,
+          "p95_ms": 0.0033329999987472547,
+          "peak_ms": 0.003499999999803549,
+          "samples": 96,
+          "total_ms": 0.2550020000153381
+        },
+        "system:features.animation": {
+          "median_ms": 0.0002920000006270129,
+          "minimum_ms": 0.00016700000196578912,
+          "p95_ms": 0.00045899999895482324,
+          "peak_ms": 0.0005000000019208528,
+          "samples": 96,
+          "total_ms": 0.03183700000408862
+        },
+        "system:features.animation_blend": {
+          "median_ms": 0.0005830000000059954,
+          "minimum_ms": 0.00045900000077381264,
+          "p95_ms": 0.0007089999999152496,
+          "peak_ms": 0.0007920000025478657,
+          "samples": 96,
+          "total_ms": 0.057292000009283583
+        },
+        "system:features.animation_machine": {
+          "median_ms": 0.0008749999997235136,
+          "minimum_ms": 0.0006250000005820766,
+          "p95_ms": 0.00112500000068394,
+          "peak_ms": 0.0012090000009266078,
+          "samples": 96,
+          "total_ms": 0.08512700000164841
+        },
+        "system:features.audio": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 0.000249999999141437,
+          "p95_ms": 0.0004580000004352769,
+          "peak_ms": 0.00045900000077381264,
+          "samples": 96,
+          "total_ms": 0.0325809999858393
+        },
+        "system:features.audio_mixer": {
+          "median_ms": 0.00029099999937898247,
+          "minimum_ms": 0.00020799999947485048,
+          "p95_ms": 0.0003749999996216502,
+          "peak_ms": 0.00045899999895482324,
+          "samples": 96,
+          "total_ms": 0.027164000003494948
+        },
+        "system:features.behavior": {
+          "median_ms": 0.002084000000195374,
+          "minimum_ms": 0.0016250000007858034,
+          "p95_ms": 0.0024170000015146798,
+          "peak_ms": 0.0025420000001759036,
+          "samples": 96,
+          "total_ms": 0.20071099999609032
+        },
+        "system:features.chunks": {
+          "median_ms": 0.0005829999990965007,
+          "minimum_ms": 0.0004579999986162875,
+          "p95_ms": 0.0007080000000314612,
+          "peak_ms": 0.0008749999997235136,
+          "samples": 96,
+          "total_ms": 0.054790999980241395
+        },
+        "system:features.follow_camera": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 8.299999899463728e-05,
+          "p95_ms": 0.0004170000011072261,
+          "peak_ms": 0.00045900000077381264,
+          "samples": 96,
+          "total_ms": 0.031036999997695602
+        },
+        "system:features.morph_animation": {
+          "median_ms": 0.0014580000001842564,
+          "minimum_ms": 0.0009160000026895432,
+          "p95_ms": 0.0016249999998763087,
+          "peak_ms": 0.0017499999994470272,
+          "samples": 96,
+          "total_ms": 0.13729600000874598
+        },
+        "system:features.motion_warp": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 0.0001249999986612238,
+          "p95_ms": 0.0004170000001977314,
+          "peak_ms": 0.0005419999997684499,
+          "samples": 96,
+          "total_ms": 0.03182700000479599
+        },
+        "system:features.particles": {
+          "median_ms": 0.002624999999170541,
+          "minimum_ms": 0.0017920000000231084,
+          "p95_ms": 0.003209000002243556,
+          "peak_ms": 1.594916000000012,
+          "samples": 96,
+          "total_ms": 1.8451239999997142
+        },
+        "system:features.perception": {
+          "median_ms": 31.396582999999737,
+          "minimum_ms": 26.370333000000755,
+          "p95_ms": 40.777249999999185,
+          "peak_ms": 45.220916000000216,
+          "samples": 96,
+          "total_ms": 3110.4325460000077
+        },
+        "system:features.rig": {
+          "median_ms": 0.0004169999992882367,
+          "minimum_ms": 0.0002500000000509317,
+          "p95_ms": 0.0005419999997684499,
+          "peak_ms": 0.0006250000001273293,
+          "samples": 96,
+          "total_ms": 0.040494999992233716
+        },
+        "system:features.sequence": {
+          "median_ms": 0.0010830000001078588,
+          "minimum_ms": 0.0008330000018759165,
+          "p95_ms": 0.001457999999729509,
+          "peak_ms": 0.0017079999997804407,
+          "samples": 96,
+          "total_ms": 0.10595600000442573
+        },
+        "system:features.sprite_animation": {
+          "median_ms": 0.0005410000012489036,
+          "minimum_ms": 0.0004579999986162875,
+          "p95_ms": 0.0007080000000314612,
+          "peak_ms": 0.0007919999998193816,
+          "samples": 96,
+          "total_ms": 0.05332599999701415
+        },
+        "system:features.tile_animation": {
+          "median_ms": 0.0003750000014406396,
+          "minimum_ms": 0.00029099999937898247,
+          "p95_ms": 0.0005419999997684499,
+          "peak_ms": 0.0005830000009154901,
+          "samples": 96,
+          "total_ms": 0.04004500000041844
+        },
+        "system:features.trails": {
+          "median_ms": 0.0007920000025478657,
+          "minimum_ms": 0.0005409999994299142,
+          "p95_ms": 0.0010830000010173535,
+          "peak_ms": 0.5912090000001626,
+          "samples": 96,
+          "total_ms": 0.6705380000087189
+        },
+        "system:features.ui": {
+          "median_ms": 0.011000000000422006,
+          "minimum_ms": 0.008792000000539701,
+          "p95_ms": 0.012917000000015832,
+          "peak_ms": 0.06320899999991525,
+          "samples": 96,
+          "total_ms": 1.1106710000015028
+        },
+        "system:features.ui_locale": {
+          "median_ms": 0.0009580000005371403,
+          "minimum_ms": 0.0007500000010622898,
+          "p95_ms": 0.0011670000003505265,
+          "peak_ms": 0.004624999997759005,
+          "samples": 96,
+          "total_ms": 0.09771099998965838
+        },
+        "system:features.ui_widgets": {
+          "median_ms": 0.0007080000013957033,
+          "minimum_ms": 0.0005829999990965007,
+          "p95_ms": 0.0009160000026895432,
+          "peak_ms": 0.0009999999997489795,
+          "samples": 96,
+          "total_ms": 0.06975099999385748
+        },
+        "system:perception.benchmark.motion": {
+          "median_ms": 0.007042000001092674,
+          "minimum_ms": 0.00520900000083202,
+          "p95_ms": 0.008249999998952262,
+          "peak_ms": 0.5392079999983252,
+          "samples": 96,
+          "total_ms": 1.2378749999957108
+        },
+        "system:physics2d.step": {
+          "median_ms": 0.9340409999995245,
+          "minimum_ms": 0.8539170000003651,
+          "p95_ms": 1.6231250000000728,
+          "peak_ms": 2.5822919999991427,
+          "samples": 96,
+          "total_ms": 99.48512699999583
+        }
+      }
+    },
+    {
+      "kind": "sparse",
+      "trial": 0,
+      "complete_tick": {
+        "median_ms": 13.311167000000001,
+        "minimum_ms": 10.332625,
+        "p95_ms": 20.843583,
+        "peak_ms": 24.122166,
+        "samples": 96,
+        "total_ms": 1347.8255010000003
+      },
+      "profile_pass": {
+        "complete_profiled_tick": {
+          "median_ms": 12.500874999999724,
+          "minimum_ms": 10.29162499999984,
+          "p95_ms": 18.56112499999972,
+          "peak_ms": 23.332417000000078,
+          "samples": 96,
+          "total_ms": 1281.0488719999948
+        },
+        "phase:input_admission": {
+          "median_ms": 0.0019999999999527063,
+          "minimum_ms": 0.001540999999633641,
+          "p95_ms": 0.002500000000509317,
+          "peak_ms": 0.03254199999901175,
+          "samples": 96,
+          "total_ms": 0.22391899998524423
+        },
+        "phase:presentation": {
+          "median_ms": 0.3972089999988384,
+          "minimum_ms": 0.36287500000071304,
+          "p95_ms": 0.6617080000000897,
+          "peak_ms": 4.290917000000263,
+          "samples": 96,
+          "total_ms": 44.741412999999284
+        },
+        "phase:restore_validation": {
+          "median_ms": 0.7542080000002898,
+          "minimum_ms": 0.6324580000000424,
+          "p95_ms": 1.4481249999998909,
+          "peak_ms": 9.047625000000153,
+          "samples": 96,
+          "total_ms": 87.73845799999367
+        },
+        "phase:world_validation": {
+          "median_ms": 5.35320800000045,
+          "minimum_ms": 4.407916999999543,
+          "p95_ms": 8.01391700000022,
+          "peak_ms": 10.462249999999585,
+          "samples": 96,
+          "total_ms": 552.9159209999993
+        },
+        "system:background.update": {
+          "median_ms": 0.0025420000001759036,
+          "minimum_ms": 0.0015839999996387633,
+          "p95_ms": 0.003250000000662112,
+          "peak_ms": 0.1150420000003578,
+          "samples": 96,
+          "total_ms": 0.365125000006401
+        },
+        "system:features.animation": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 0.000249999999141437,
+          "p95_ms": 0.00045799999975315586,
+          "peak_ms": 0.0006670000002486631,
+          "samples": 96,
+          "total_ms": 0.03287599999566737
+        },
+        "system:features.animation_blend": {
+          "median_ms": 0.0005830000000059954,
+          "minimum_ms": 0.0004169999992882367,
+          "p95_ms": 0.0007500000010622898,
+          "peak_ms": 0.0010419999998703133,
+          "samples": 96,
+          "total_ms": 0.056957999990572716
+        },
+        "system:features.animation_machine": {
+          "median_ms": 0.0008749999997235136,
+          "minimum_ms": 0.0006250000005820766,
+          "p95_ms": 0.0010839999986274051,
+          "peak_ms": 0.001334000000042579,
+          "samples": 96,
+          "total_ms": 0.08441900000843816
+        },
+        "system:features.audio": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 0.00024999999959618435,
+          "p95_ms": 0.0005000000001018634,
+          "peak_ms": 0.0005420000006779446,
+          "samples": 96,
+          "total_ms": 0.03357199999277327
+        },
+        "system:features.audio_mixer": {
+          "median_ms": 0.00029100000028847717,
+          "minimum_ms": 0.00016599999980826396,
+          "p95_ms": 0.0004170000001977314,
+          "peak_ms": 0.0005000000001018634,
+          "samples": 96,
+          "total_ms": 0.027911999995922088
+        },
+        "system:features.behavior": {
+          "median_ms": 0.0021249999990686774,
+          "minimum_ms": 0.0015839999996387633,
+          "p95_ms": 0.002624999999170541,
+          "peak_ms": 0.010249999997540726,
+          "samples": 96,
+          "total_ms": 0.21195999999349624
+        },
+        "system:features.chunks": {
+          "median_ms": 0.0005830000009154901,
+          "minimum_ms": 0.0004579999986162875,
+          "p95_ms": 0.0007919999998193816,
+          "peak_ms": 0.0008340000003954628,
+          "samples": 96,
+          "total_ms": 0.0571270000059485
+        },
+        "system:features.follow_camera": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 0.0001250000004802132,
+          "p95_ms": 0.0004580000004352769,
+          "peak_ms": 0.0007499999992433004,
+          "samples": 96,
+          "total_ms": 0.031918999999788866
+        },
+        "system:features.morph_animation": {
+          "median_ms": 0.0014579999988200143,
+          "minimum_ms": 0.0010839999995368998,
+          "p95_ms": 0.00166700000045239,
+          "peak_ms": 0.001750000000356522,
+          "samples": 96,
+          "total_ms": 0.13874600000599457
+        },
+        "system:features.motion_warp": {
+          "median_ms": 0.0003330000017740531,
+          "minimum_ms": 0.00016599999980826396,
+          "p95_ms": 0.0004170000011072261,
+          "peak_ms": 0.0006250000005820766,
+          "samples": 96,
+          "total_ms": 0.0321749999993699
+        },
+        "system:features.particles": {
+          "median_ms": 0.0026669999988371274,
+          "minimum_ms": 0.0017919999991136137,
+          "p95_ms": 0.0032920000003286987,
+          "peak_ms": 0.02562500000021828,
+          "samples": 96,
+          "total_ms": 0.2759610000077828
+        },
+        "system:features.perception": {
+          "median_ms": 4.61850000000004,
+          "minimum_ms": 3.9165839999996024,
+          "p95_ms": 7.824083000000201,
+          "peak_ms": 9.401667000000089,
+          "samples": 96,
+          "total_ms": 490.3390440000196
+        },
+        "system:features.rig": {
+          "median_ms": 0.0004170000001977314,
+          "minimum_ms": 0.0002920000006270129,
+          "p95_ms": 0.0005830000009154901,
+          "peak_ms": 0.0009159999990515644,
+          "samples": 96,
+          "total_ms": 0.04224500000395892
+        },
+        "system:features.sequence": {
+          "median_ms": 0.0010419999998703133,
+          "minimum_ms": 0.0007089999999152496,
+          "p95_ms": 0.0015419999999721767,
+          "peak_ms": 0.002124999999978172,
+          "samples": 96,
+          "total_ms": 0.10421499999984007
+        },
+        "system:features.sprite_animation": {
+          "median_ms": 0.0005419999997684499,
+          "minimum_ms": 0.0003330000017740531,
+          "p95_ms": 0.0007089999999152496,
+          "peak_ms": 0.12675000000035652,
+          "samples": 96,
+          "total_ms": 0.1794599999966522
+        },
+        "system:features.tile_animation": {
+          "median_ms": 0.00041600000076869037,
+          "minimum_ms": 0.000249999999141437,
+          "p95_ms": 0.0005419999997684499,
+          "peak_ms": 0.0006670000002486631,
+          "samples": 96,
+          "total_ms": 0.040705000000343716
+        },
+        "system:features.trails": {
+          "median_ms": 0.0008330000000569271,
+          "minimum_ms": 0.0005410000003394089,
+          "p95_ms": 0.0011249999997744453,
+          "peak_ms": 0.0015410000005431357,
+          "samples": 96,
+          "total_ms": 0.08079199999679076
+        },
+        "system:features.ui": {
+          "median_ms": 0.010917000001427368,
+          "minimum_ms": 0.00766600000042672,
+          "p95_ms": 0.01262499999938882,
+          "peak_ms": 0.028166000000055647,
+          "samples": 96,
+          "total_ms": 1.0838309999910507
+        },
+        "system:features.ui_locale": {
+          "median_ms": 0.0009580000005371403,
+          "minimum_ms": 0.0007500000001527951,
+          "p95_ms": 0.0011669999998957792,
+          "peak_ms": 0.001209000000017113,
+          "samples": 96,
+          "total_ms": 0.09283100000516242
+        },
+        "system:features.ui_widgets": {
+          "median_ms": 0.0007079999995767139,
+          "minimum_ms": 0.0005829999990965007,
+          "p95_ms": 0.0009160000008705538,
+          "peak_ms": 0.16854199999943376,
+          "samples": 96,
+          "total_ms": 0.2365389999981744
+        },
+        "system:perception.benchmark.motion": {
+          "median_ms": 0.006916999999702966,
+          "minimum_ms": 0.00579100000049948,
+          "p95_ms": 0.008832999999867752,
+          "peak_ms": 0.16433300000062445,
+          "samples": 96,
+          "total_ms": 0.8271289999959208
+        },
+        "system:physics2d.step": {
+          "median_ms": 0.913209000000279,
+          "minimum_ms": 0.842000000000553,
+          "p95_ms": 1.5129589999996824,
+          "peak_ms": 2.0270409999998265,
+          "samples": 96,
+          "total_ms": 96.62187700000914
+        }
+      }
+    },
+    {
+      "kind": "sparse",
+      "trial": 1,
+      "complete_tick": {
+        "median_ms": 13.490625,
+        "minimum_ms": 10.226249999999999,
+        "p95_ms": 21.782458000000002,
+        "peak_ms": 32.911875,
+        "samples": 96,
+        "total_ms": 1443.435336
+      },
+      "profile_pass": {
+        "complete_profiled_tick": {
+          "median_ms": 12.402917000000343,
+          "minimum_ms": 7.800792000000001,
+          "p95_ms": 24.959874999998647,
+          "peak_ms": 188.47095900000022,
+          "samples": 96,
+          "total_ms": 1515.152130999998
+        },
+        "phase:input_admission": {
+          "median_ms": 0.001999999999497959,
+          "minimum_ms": 0.0014169999999467109,
+          "p95_ms": 0.002457999999933236,
+          "peak_ms": 0.0026250000000800355,
+          "samples": 96,
+          "total_ms": 0.1923320000066724
+        },
+        "phase:presentation": {
+          "median_ms": 0.39895800000022064,
+          "minimum_ms": 0.2581659999987096,
+          "p95_ms": 0.8229590000009921,
+          "peak_ms": 48.2248329999984,
+          "samples": 96,
+          "total_ms": 91.04820000000313
+        },
+        "phase:restore_validation": {
+          "median_ms": 0.7412500000000364,
+          "minimum_ms": 0.5050000000001091,
+          "p95_ms": 1.6945000000005166,
+          "peak_ms": 3.2453330000007554,
+          "samples": 96,
+          "total_ms": 82.20858099999191
+        },
+        "phase:world_validation": {
+          "median_ms": 5.273541999999452,
+          "minimum_ms": 3.417666000000281,
+          "p95_ms": 8.807791999999608,
+          "peak_ms": 111.71366599999965,
+          "samples": 96,
+          "total_ms": 647.0069540000031
+        },
+        "system:background.update": {
+          "median_ms": 0.0027090000003227033,
+          "minimum_ms": 0.0014999999998508429,
+          "p95_ms": 0.0034589999995660037,
+          "peak_ms": 0.02516600000035396,
+          "samples": 96,
+          "total_ms": 0.3008390000068175
+        },
+        "system:features.animation": {
+          "median_ms": 0.00033400000029359944,
+          "minimum_ms": 0.00020900000072288094,
+          "p95_ms": 0.0005000000005566108,
+          "peak_ms": 0.005082999999103777,
+          "samples": 96,
+          "total_ms": 0.03928599999835569
+        },
+        "system:features.animation_blend": {
+          "median_ms": 0.0005840000003445311,
+          "minimum_ms": 0.0004170000001977314,
+          "p95_ms": 0.0007920000007288763,
+          "peak_ms": 0.0009999999983847374,
+          "samples": 96,
+          "total_ms": 0.059173999993163306
+        },
+        "system:features.animation_machine": {
+          "median_ms": 0.0009159999995063117,
+          "minimum_ms": 0.0006670000002486631,
+          "p95_ms": 0.001291000000492204,
+          "peak_ms": 0.0015419999981531873,
+          "samples": 96,
+          "total_ms": 0.08858099999656588
+        },
+        "system:features.audio": {
+          "median_ms": 0.00033400000029359944,
+          "minimum_ms": 0.000249999999141437,
+          "p95_ms": 0.0005830000000059954,
+          "peak_ms": 0.0006670000002486631,
+          "samples": 96,
+          "total_ms": 0.03587600000605562
+        },
+        "system:features.audio_mixer": {
+          "median_ms": 0.00029100000028847717,
+          "minimum_ms": 0.0001249999995707185,
+          "p95_ms": 0.0003750000005311449,
+          "peak_ms": 0.0004580000004352769,
+          "samples": 96,
+          "total_ms": 0.02707500000451546
+        },
+        "system:features.behavior": {
+          "median_ms": 0.002084000000195374,
+          "minimum_ms": 0.0014169999999467109,
+          "p95_ms": 0.0025829999995039543,
+          "peak_ms": 0.002708000000438915,
+          "samples": 96,
+          "total_ms": 0.20479100000443395
+        },
+        "system:features.chunks": {
+          "median_ms": 0.0005830000000059954,
+          "minimum_ms": 0.00041599999985919567,
+          "p95_ms": 0.0007919999998193816,
+          "peak_ms": 0.0009169999993901001,
+          "samples": 96,
+          "total_ms": 0.056911999994326834
+        },
+        "system:features.follow_camera": {
+          "median_ms": 0.0002920000006270129,
+          "minimum_ms": 8.299999990413198e-05,
+          "p95_ms": 0.0004580000004352769,
+          "peak_ms": 0.0005410000003394089,
+          "samples": 96,
+          "total_ms": 0.0307009999978618
+        },
+        "system:features.morph_animation": {
+          "median_ms": 0.001457999999729509,
+          "minimum_ms": 0.000875000000178261,
+          "p95_ms": 0.0017920000009326031,
+          "peak_ms": 0.013207999999394815,
+          "samples": 96,
+          "total_ms": 0.1510820000030435
+        },
+        "system:features.motion_warp": {
+          "median_ms": 0.00033399999938410474,
+          "minimum_ms": 0.0001250000004802132,
+          "p95_ms": 0.0004580000004352769,
+          "peak_ms": 0.0005000000001018634,
+          "samples": 96,
+          "total_ms": 0.03245999999671767
+        },
+        "system:features.particles": {
+          "median_ms": 0.002707999999074673,
+          "minimum_ms": 0.001708000000235188,
+          "p95_ms": 0.003290999999990163,
+          "peak_ms": 0.003749999999854481,
+          "samples": 96,
+          "total_ms": 0.2590390000000298
+        },
+        "system:features.perception": {
+          "median_ms": 4.594999999999345,
+          "minimum_ms": 2.8982080000005226,
+          "p95_ms": 13.876000000000204,
+          "peak_ms": 54.715290999998615,
+          "samples": 96,
+          "total_ms": 578.3742439999974
+        },
+        "system:features.rig": {
+          "median_ms": 0.0004170000011072261,
+          "minimum_ms": 0.00029200000017226557,
+          "p95_ms": 0.0005829999990965007,
+          "peak_ms": 0.0006250000005820766,
+          "samples": 96,
+          "total_ms": 0.04224100000715225
+        },
+        "system:features.sequence": {
+          "median_ms": 0.0010830000001078588,
+          "minimum_ms": 0.0007499999992433004,
+          "p95_ms": 0.0014580000006390037,
+          "peak_ms": 0.0018749999999272404,
+          "samples": 96,
+          "total_ms": 0.10616799999661453
+        },
+        "system:features.sprite_animation": {
+          "median_ms": 0.0005830000000059954,
+          "minimum_ms": 0.0004170000001977314,
+          "p95_ms": 0.000792000000274129,
+          "peak_ms": 0.013290999999298947,
+          "samples": 96,
+          "total_ms": 0.06883699999866622
+        },
+        "system:features.tile_animation": {
+          "median_ms": 0.00041600000076869037,
+          "minimum_ms": 0.0002500000009604264,
+          "p95_ms": 0.0005839999994350364,
+          "peak_ms": 0.0009160000004158064,
+          "samples": 96,
+          "total_ms": 0.041125000006559276
+        },
+        "system:features.trails": {
+          "median_ms": 0.0008330000000569271,
+          "minimum_ms": 0.0005839999998897838,
+          "p95_ms": 0.00112500000068394,
+          "peak_ms": 0.0014169999999467109,
+          "samples": 96,
+          "total_ms": 0.08424899999522495
+        },
+        "system:features.ui": {
+          "median_ms": 0.010667000000466942,
+          "minimum_ms": 0.008208999999624211,
+          "p95_ms": 0.013250000001789886,
+          "peak_ms": 2.577249999999367,
+          "samples": 96,
+          "total_ms": 3.621254999999792
+        },
+        "system:features.ui_locale": {
+          "median_ms": 0.000959000000875676,
+          "minimum_ms": 0.0006659999999101274,
+          "p95_ms": 0.0012079999996785773,
+          "peak_ms": 0.0020000000004074536,
+          "samples": 96,
+          "total_ms": 0.0947490000014568
+        },
+        "system:features.ui_widgets": {
+          "median_ms": 0.0007499999992433004,
+          "minimum_ms": 0.0005410000012489036,
+          "p95_ms": 0.0009170000012090895,
+          "peak_ms": 0.0011659999981930014,
+          "samples": 96,
+          "total_ms": 0.07195000000206164
+        },
+        "system:perception.benchmark.motion": {
+          "median_ms": 0.006999999999607098,
+          "minimum_ms": 0.004917000000205007,
+          "p95_ms": 0.00933300000019699,
+          "peak_ms": 0.04724999999962165,
+          "samples": 96,
+          "total_ms": 0.727831000003107
+        },
+        "system:physics2d.step": {
+          "median_ms": 0.9312079999999696,
+          "minimum_ms": 0.6360829999994166,
+          "p95_ms": 1.8630420000008598,
+          "peak_ms": 5.587875000001077,
+          "samples": 96,
+          "total_ms": 105.23362300000827
+        }
+      }
+    },
+    {
+      "kind": "sparse",
+      "trial": 2,
+      "complete_tick": {
+        "median_ms": 15.82975,
+        "minimum_ms": 10.487209,
+        "p95_ms": 54.632167,
+        "peak_ms": 235.185417,
+        "samples": 96,
+        "total_ms": 2183.1401670000005
+      },
+      "profile_pass": {
+        "complete_profiled_tick": {
+          "median_ms": 14.533500000000004,
+          "minimum_ms": 10.59820800000034,
+          "p95_ms": 30.523707999998805,
+          "peak_ms": 36.29108300000007,
+          "samples": 96,
+          "total_ms": 1560.0745840000025
+        },
+        "phase:input_admission": {
+          "median_ms": 0.002082999999402091,
+          "minimum_ms": 0.00166700000045239,
+          "p95_ms": 0.0024580000001606095,
+          "peak_ms": 0.00762499999927968,
+          "samples": 96,
+          "total_ms": 0.20291499999757434
+        },
+        "phase:presentation": {
+          "median_ms": 0.4244579999999587,
+          "minimum_ms": 0.36095899999963876,
+          "p95_ms": 2.548291000000063,
+          "peak_ms": 4.2523750000002565,
+          "samples": 96,
+          "total_ms": 65.48766600000522
+        },
+        "phase:restore_validation": {
+          "median_ms": 0.7696250000008149,
+          "minimum_ms": 0.6486249999998108,
+          "p95_ms": 1.763582999999926,
+          "peak_ms": 18.289834000001065,
+          "samples": 96,
+          "total_ms": 112.88246299998764
+        },
+        "phase:world_validation": {
+          "median_ms": 5.986582999999882,
+          "minimum_ms": 4.555332999999337,
+          "p95_ms": 12.150582999999642,
+          "peak_ms": 25.559207999998762,
+          "samples": 96,
+          "total_ms": 667.8822880000005
+        },
+        "system:background.update": {
+          "median_ms": 0.0027080000008936622,
+          "minimum_ms": 0.0020000000004074536,
+          "p95_ms": 0.0035000000002582965,
+          "peak_ms": 0.0037909999991825316,
+          "samples": 96,
+          "total_ms": 0.26395199999547003
+        },
+        "system:features.animation": {
+          "median_ms": 0.0002920000006270129,
+          "minimum_ms": 0.00020800000038434519,
+          "p95_ms": 0.0004999999991923687,
+          "peak_ms": 0.0005419999997684499,
+          "samples": 96,
+          "total_ms": 0.03162799999381605
+        },
+        "system:features.animation_blend": {
+          "median_ms": 0.0005840000012540258,
+          "minimum_ms": 0.000499999998282874,
+          "p95_ms": 0.000709000000369997,
+          "peak_ms": 0.0008330000009664218,
+          "samples": 96,
+          "total_ms": 0.05854299999646173
+        },
+        "system:features.animation_machine": {
+          "median_ms": 0.0008330000009664218,
+          "minimum_ms": 0.0006669999993391684,
+          "p95_ms": 0.0011249999997744453,
+          "peak_ms": 0.001208000000588072,
+          "samples": 96,
+          "total_ms": 0.08341400000517751
+        },
+        "system:features.audio": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 0.00020900000072288094,
+          "p95_ms": 0.00045899999986431794,
+          "peak_ms": 0.0005829999990965007,
+          "samples": 96,
+          "total_ms": 0.03325500000505599
+        },
+        "system:features.audio_mixer": {
+          "median_ms": 0.00029100000028847717,
+          "minimum_ms": 0.0001249999995707185,
+          "p95_ms": 0.0003749999996216502,
+          "peak_ms": 0.0005000000001018634,
+          "samples": 96,
+          "total_ms": 0.027868999990232624
+        },
+        "system:features.behavior": {
+          "median_ms": 0.002165999999306223,
+          "minimum_ms": 0.0017080000006899354,
+          "p95_ms": 0.002541999999721156,
+          "peak_ms": 0.0032499999997526174,
+          "samples": 96,
+          "total_ms": 0.20679599999402853
+        },
+        "system:features.chunks": {
+          "median_ms": 0.0005839999994350364,
+          "minimum_ms": 0.0004579999995257822,
+          "p95_ms": 0.0007499999992433004,
+          "peak_ms": 0.0007500000010622898,
+          "samples": 96,
+          "total_ms": 0.057129999996050174
+        },
+        "system:features.follow_camera": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 0.00016700000014679972,
+          "p95_ms": 0.0004580000004352769,
+          "peak_ms": 0.0005410000003394089,
+          "samples": 96,
+          "total_ms": 0.031992999981639514
+        },
+        "system:features.morph_animation": {
+          "median_ms": 0.0014580000006390037,
+          "minimum_ms": 0.001207999997859588,
+          "p95_ms": 0.0017499999994470272,
+          "peak_ms": 0.002124999999978172,
+          "samples": 96,
+          "total_ms": 0.1432499999925767
+        },
+        "system:features.motion_warp": {
+          "median_ms": 0.0003329999999550637,
+          "minimum_ms": 0.00016700000014679972,
+          "p95_ms": 0.0004170000011072261,
+          "peak_ms": 0.0005000000001018634,
+          "samples": 96,
+          "total_ms": 0.03233199999522185
+        },
+        "system:features.particles": {
+          "median_ms": 0.0027500000005602487,
+          "minimum_ms": 0.00220900000022084,
+          "p95_ms": 0.0033749999997780833,
+          "peak_ms": 0.05254199999944831,
+          "samples": 96,
+          "total_ms": 0.31908599999974285
+        },
+        "system:features.perception": {
+          "median_ms": 5.252209000000221,
+          "minimum_ms": 3.9558749999996508,
+          "p95_ms": 10.08224999999993,
+          "peak_ms": 13.75945800000045,
+          "samples": 96,
+          "total_ms": 576.0249600000009
+        },
+        "system:features.rig": {
+          "median_ms": 0.0004169999992882367,
+          "minimum_ms": 0.0002920000006270129,
+          "p95_ms": 0.0006249999996725819,
+          "peak_ms": 0.0006670000002486631,
+          "samples": 96,
+          "total_ms": 0.04203999999253938
+        },
+        "system:features.sequence": {
+          "median_ms": 0.0011249999988649506,
+          "minimum_ms": 0.0007909999985713512,
+          "p95_ms": 0.001457999999729509,
+          "peak_ms": 0.002458999999362277,
+          "samples": 96,
+          "total_ms": 0.10882600000263665
+        },
+        "system:features.sprite_animation": {
+          "median_ms": 0.0005420000002231973,
+          "minimum_ms": 0.0004579999986162875,
+          "p95_ms": 0.000709000000369997,
+          "peak_ms": 0.0008749999997235136,
+          "samples": 96,
+          "total_ms": 0.05424900000139132
+        },
+        "system:features.tile_animation": {
+          "median_ms": 0.0004169999992882367,
+          "minimum_ms": 0.00029200000017226557,
+          "p95_ms": 0.0006249999987630872,
+          "peak_ms": 0.0006670000002486631,
+          "samples": 96,
+          "total_ms": 0.04208400000402435
+        },
+        "system:features.trails": {
+          "median_ms": 0.0008749999999508873,
+          "minimum_ms": 0.0006670000002486631,
+          "p95_ms": 0.0011660000000119908,
+          "peak_ms": 0.0012500000011641532,
+          "samples": 96,
+          "total_ms": 0.08653600000320694
+        },
+        "system:features.ui": {
+          "median_ms": 0.01091599999972459,
+          "minimum_ms": 0.009250000000065484,
+          "p95_ms": 0.013041999999586551,
+          "peak_ms": 0.023374999999759893,
+          "samples": 96,
+          "total_ms": 1.0743730000006053
+        },
+        "system:features.ui_locale": {
+          "median_ms": 0.0009580000005371403,
+          "minimum_ms": 0.0007500000001527951,
+          "p95_ms": 0.0011660000000119908,
+          "peak_ms": 0.0011670000012600212,
+          "samples": 96,
+          "total_ms": 0.09332900000526934
+        },
+        "system:features.ui_widgets": {
+          "median_ms": 0.0007080000000314612,
+          "minimum_ms": 0.0005830000000059954,
+          "p95_ms": 0.0009169999993901001,
+          "peak_ms": 0.013665999999830092,
+          "samples": 96,
+          "total_ms": 0.08275499999695057
+        },
+        "system:perception.benchmark.motion": {
+          "median_ms": 0.007000000000061846,
+          "minimum_ms": 0.006124999999883585,
+          "p95_ms": 0.008624999999938154,
+          "peak_ms": 0.07762500000080763,
+          "samples": 96,
+          "total_ms": 0.7654530000042996
+        },
+        "system:physics2d.step": {
+          "median_ms": 0.9410829999997077,
+          "minimum_ms": 0.8646250000001601,
+          "p95_ms": 1.9235000000007858,
+          "peak_ms": 14.781708000000435,
+          "samples": 96,
+          "total_ms": 125.90279200000441
+        }
+      }
+    }
+  ],
+  "baseline_executable": {
+    "parent": "a75d7fa09bf7d80ee1a3b0467cc55116fe454434",
+    "benchmark_sha256": "61c1dbe0f64a20aaba05fb69b419217817af6052ed6f542a7d9b0ee7a1cd88ef",
+    "binary_sha256": "46702e4a4cac82110ef841cd3961593087e2b688eda2875d785928a85854d65a",
+    "binary_bytes": 23588624,
+    "measurement_note": "Other projects have active compilation on this shared host. Preserve baseline executable for later paired comparisons; do not stop their work."
+  },
+  "unchanged_default_every_tick_complete_hashes_match": true,
+  "baseline_binary_reference_matches": true,
+  "focused_tests": {
+    "features": {
+      "passed": 21,
+      "log": "test-results/budgeted-perception-20261021/features-tests.log"
+    },
+    "target-helper": {
+      "passed": 1,
+      "log": "test-results/budgeted-perception-20261021/target-helper-tests.log"
+    },
+    "physics2d": {
+      "passed": 15,
+      "log": "test-results/budgeted-perception-20261021/physics2d-tests.log"
+    },
+    "physics3d": {
+      "passed": 12,
+      "log": "test-results/budgeted-perception-20261021/physics3d-tests.log"
+    }
+  },
+  "parity": {
+    "parity-budgeted": {
+      "passed": true,
+      "cases": [
+        {
+          "name": "perception_budgeted2d",
+          "passed": true,
+          "native_trace": "perception_budgeted2d/native.json.gz",
+          "wasm_trace": "perception_budgeted2d/wasm.json.gz",
+          "assertions": [
+            "atomic_sensor_sweep",
+            "disabled_declarations_spend_quota",
+            "saved_partial_cursor",
+            "dated_epoch_zero_sight",
+            "freshness_age_zero_vs_held_frame",
+            "real_physical_occlusion",
+            "moving_blocker_and_target",
+            "hearing_on_unsampled_sensor",
+            "pause_freezes_sweep_and_freshness",
+            "remove_sensor",
+            "delete_target_provenance",
+            "zero_delta_no_sample",
+            "every_tick_complete_restored_continuation"
+          ],
+          "metrics": [
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": false,
+              "kind": "cursor",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 128,
+              "restored_ticks": 16
+            },
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": false,
+              "kind": "moving_blocker",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 128,
+              "restored_ticks": 16
+            },
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": false,
+              "kind": "moving_target",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 128,
+              "restored_ticks": 16
+            },
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": true,
+              "kind": "hearing",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 128,
+              "restored_ticks": 16
+            },
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": false,
+              "kind": "pause",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 128,
+              "restored_ticks": 16
+            },
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": false,
+              "kind": "remove_sensor",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 128,
+              "restored_ticks": 16
+            },
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": false,
+              "kind": "delete_target",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 124,
+              "restored_ticks": 16
+            },
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": false,
+              "kind": "zero_delta",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 128,
+              "restored_ticks": 16
+            }
+          ],
+          "native_sha256": "2a7384f0bd38e055be0344ab93eb6033c1b37842c209a06e72c66d072a4ff4eb",
+          "wasm_sha256": "94dec1fa374b03b1498519afe88b07993253d7d84c19c3534dd768e78a592854"
+        },
+        {
+          "name": "perception_budgeted3d",
+          "passed": true,
+          "native_trace": "perception_budgeted3d/native.json.gz",
+          "wasm_trace": "perception_budgeted3d/wasm.json.gz",
+          "assertions": [
+            "atomic_sensor_sweep",
+            "disabled_declarations_spend_quota",
+            "saved_partial_cursor",
+            "dated_epoch_zero_sight",
+            "freshness_age_zero_vs_held_frame",
+            "real_physical_occlusion",
+            "moving_blocker_and_target",
+            "hearing_on_unsampled_sensor",
+            "pause_freezes_sweep_and_freshness",
+            "remove_sensor",
+            "delete_target_provenance",
+            "zero_delta_no_sample",
+            "every_tick_complete_restored_continuation"
+          ],
+          "metrics": [
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": false,
+              "kind": "cursor",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 128,
+              "restored_ticks": 16
+            },
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": false,
+              "kind": "moving_blocker",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 128,
+              "restored_ticks": 16
+            },
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": false,
+              "kind": "moving_target",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 128,
+              "restored_ticks": 16
+            },
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": true,
+              "kind": "hearing",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 128,
+              "restored_ticks": 16
+            },
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": false,
+              "kind": "pause",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 128,
+              "restored_ticks": 16
+            },
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": false,
+              "kind": "remove_sensor",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 128,
+              "restored_ticks": 16
+            },
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": false,
+              "kind": "delete_target",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 124,
+              "restored_ticks": 16
+            },
+            {
+              "complete_restored_continuation": true,
+              "heard_without_sight": false,
+              "kind": "zero_delta",
+              "maximum_final_sight_age": 1,
+              "peak_reserved_units": 128,
+              "restored_ticks": 16
+            }
+          ],
+          "native_sha256": "cdac2511d8c36828cf8db2a67e76a690cf2e07a5c7f8f585c51a9bb790a7dec3",
+          "wasm_sha256": "e21055d03f035aef483afcd4087e9af686ea80e36950eff8a10e892e17b10613"
+        }
+      ],
+      "scope": "Exact every-tick native dev/Node-Wasm release physical XY/XYZ snapshot, full solver checkpoint, dated sight freshness and restored continuation. Shared SDK targets; no device or wall-time performance claim."
+    },
+    "parity-default": {
+      "passed": true,
+      "cases": [
+        {
+          "crate": "engine_features",
+          "name": "perception",
+          "passed": true,
+          "wasm_sha256": "19a843d0a9910a87da818462dad482822182b1723605b30f7558a5117619c54d"
+        },
+        {
+          "crate": "engine_physics",
+          "name": "perception3d",
+          "passed": true,
+          "wasm_sha256": "2573bce1083ce6a97ea69c21701cd26390ae4e31e38defacd476be9ae3c090ca"
+        },
+        {
+          "crate": "engine_physics2d",
+          "name": "perception2d",
+          "passed": true,
+          "wasm_sha256": "76460bb6705f9c1e21b54c42f9c730ccb80774729ee468a8fafc5df912e5046e"
+        }
+      ],
+      "scope": "Exact native/Wasm sight cones, delayed hearing, memory expiration, 2D/3D physical occlusion and complete saved continuation. SDK fixtures; no new device behavior."
+    }
+  },
+  "verification": {
+    "native_all_target_clippy": "passed: engine_features, engine_physics2d, engine_physics; warnings denied",
+    "wasm_library_clippy": "passed: same three crates; warnings denied",
+    "format": "passed",
+    "script_syntax": "passed",
+    "native_cli_rebuilt": true,
+    "shipped_release_webgpu_webgl2_rebuilt": true
+  },
+  "source_sha256": {
+    "crates/engine_features/src/perception/budgeted.rs": "952149584ac503923a2c0e2c8784cdcbab7545d3a5dfb8a4296539392ff4b9f3",
+    "crates/engine_features/src/perception/targets.rs": "899cb80266c32abbce3e6dd7af39e8ad5a00bd42fa28194494afa798d3474e9c",
+    "crates/engine_features/src/perception/runtime.rs": "60fa26224a950528d0a7d6b568551dbe9e64758f75d96e10256e827d23e2afa6",
+    "crates/engine_features/src/perception/validation.rs": "bea8d55fa98efd547fc6816c146f1588c0a4e9ee81f10bccb48614c76515a8a2",
+    "crates/engine_features/src/perception/mod.rs": "fac849261b8ba6f018e59c7e6aa2a9ab2eb133eaaf77405adfc5bb68abc90ad1",
+    "crates/engine_physics/src/queries.rs": "a2fee84c68d1da9da754cf881300c4dad6d6ed52af44d83dfb576e07505d6ad5",
+    "crates/engine_physics2d/src/queries.rs": "687a7e7f62c01d129d5e08bd7d9b954b60b09a65e542489e6dd3b5e299fe2ae7",
+    "crates/engine_physics/src/perception.rs": "c7e2405d3b8b4f9e44ebdc5795139fe8aa8a3078d4923976b1a0b9d7fdd3e530",
+    "crates/engine_physics2d/src/perception.rs": "8869732d28e16aef58db8a05f27728488e503e290707eb8c9f28d40cf1cd0afe",
+    "crates/engine_physics2d/examples/perception_bench.rs": "d7e21120e0f310cb95b97640e19e43c19c5d497af632ed514c5d92df2c0efd92",
+    "scripts/check-perception-budgeted.mjs": "e443e4e1d557dd81220a9cd9ede77a3e11f8894e31c78d42574dd260741d9aa4",
+    "crates/engine_features/tests/perception_budgeted.rs": "0b4d0c9672f3ce3d5b017cb070332e217240ead14de9f24fb4612e15eb0e6aab",
+    "crates/engine_features/examples/support/perception_budgeted.rs": "54f070cb7b701fd36c9c1a4cd7ad5e539a6e06a435932ff555b14d8955392f0d",
+    "crates/engine_physics/src/lib.rs": "c6514046f7ee4dcd9a2aac55018e31423c068196ba5e6d0a3e9ccd03ebc717ab",
+    "crates/engine_physics/tests/geometry_queries.rs": "dd7605075978618b3d2fccdbba03139798b9fca7e1f151b9c1dd22c37ce9199f",
+    "crates/engine_physics/examples/perception_budgeted3d.rs": "46d9def7d5bdc6d20f43b279f05970c5003959877e44d1f06220d4bc62346b46",
+    "crates/engine_physics2d/src/lib.rs": "23a305767230ee97479980e33a1e719a001b604f9c56398b7ccc87d0b5d3afb5",
+    "crates/engine_physics2d/tests/geometry_queries.rs": "642812554d5adcb36b91ad32a5a7243b09cdc226aba14fea7d9a04acaecce9bb",
+    "crates/engine_physics2d/examples/perception_budgeted2d.rs": "0afeacc3ccad3623ce745d7e672806dde8a7f4bdcce7b8e0d3fce152aa306026"
+  },
+  "evidence_directory": "test-results/budgeted-perception-20261021",
+  "measurement_order": [
+    "dense-0-baseline",
+    "dense-0-optimized",
+    "dense-0-budgeted",
+    "dense-1-optimized",
+    "dense-1-budgeted",
+    "dense-1-baseline",
+    "dense-2-budgeted",
+    "dense-2-baseline",
+    "dense-2-optimized",
+    "sparse-0-baseline",
+    "sparse-0-optimized",
+    "sparse-0-budgeted",
+    "sparse-1-optimized",
+    "sparse-1-budgeted",
+    "sparse-1-baseline",
+    "sparse-2-budgeted",
+    "sparse-2-baseline",
+    "sparse-2-optimized"
+  ],
+  "limits": [
+    "Shared development host: the initial baseline overlapped unrelated builds. Final rotated measurements began after this task's builds; OS scheduling and preemption still affect timings.",
+    "Sight quota bounds target tests/rays, not full tick duration.",
+    "Quota512 with32 sensors/128 targets samples4 sensors/tick: up to7 producer ticks delay, plus the existing prior-tick consumer boundary.",
+    "A transient shorter than a sensor sweep can be missed. Hearing and memory aging retain their every-boundary contracts.",
+    "Saved dated sight history adds checkpoint storage; default sampling remains opt-in-free."
+  ],
+  "storage": {
+    "shared_sdk_target": true,
+    "cargo_jobs": 2,
+    "private_build_cache_created": false,
+    "initial_target_kib": 14027272,
+    "final_target_kib": 15476092,
+    "net_target_growth_kib": 1448820,
+    "final_evidence_kib": 128256,
+    "cleanup": {
+      "removed_files": 10,
+      "estimated_reclaimed_allocated_bytes": 588931072,
+      "paths": [
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/perception_budgeted-0c87f8e72d5d5397",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/perception-87535f628a2aad1c",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/engine_features-95e45a0508a1661a",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/examples/perception_budgeted3d-27b2b5ba72bdb162",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/geometry_queries-a7c00dcaa76368e1",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/examples/perception3d-bf3cd96e177ffbcd",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/examples/perception2d-83a62ba69569a85d",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/geometry_queries-ae8d3415a13f9779",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/examples/perception_budgeted2d-c46ed4d00965f660",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/budgeted-perception-20261021/baseline-benchmark"
+      ],
+      "retained": "Current CLI, SDK dependency caches, current examples/Wasm, authored sources and compressed evidence."
+    },
+    "retained_cli_help_passed": true,
+    "note": "Unused test executables and temporary pre-change benchmark removed only after compiler and open-file idle checks. Matching native/dev/release-Wasm caches remain warm; no whole cache copied or private target created."
+  }
+}

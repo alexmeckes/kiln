@@ -438,6 +438,26 @@ ownership, partial allocation cleanup and pitched stream scheduling checks.
 reuses SDK native-dev/release-Wasm caches; require12 GiB free, retain reports/bindings,
 and apply idle SDK cache maintenance at8GiB. No new game or browser device required.
 
+`node scripts/check-perception-budgeted.mjs NEW_OUTPUT` verifies eight small
+budgeted sight cases in both XY and XYZ, comparing complete native/Wasm state,
+solver saves, freshness and continuation. It pins two Cargo jobs and the SDK
+`target`, requires 12 GiB free, and retains compressed JSON traces and Node bindings.
+
+For CPU timing and detection latency together, run:
+
+```sh
+CARGO_BUILD_JOBS=2 cargo run --release -p engine_physics2d --example perception_bench --locked -- \
+  --mode paired --sight-budget 512 --obstacles 256 --warmup 16 --ticks 96 --trials 3 --profile
+```
+
+The engine-only dense/sparse fixture reports complete tick median/p95/peak,
+per-system profiles, sight work, all affected sensors' detection delay and missed
+transients. Profiled stepping must preserve every complete state hash; save restore
+is also checked. `--mode default` and `--mode budgeted` isolate either policy.
+It creates no project or private Cargo cache; redirect JSON to a fresh evidence
+file if retaining a run. Timing is host dependent and includes scheduling noise.
+See [the contract and measured tradeoffs](../docs/perception-budgeted.md).
+
 `node scripts/check-behavior-reactive.mjs NEW_OUTPUT` compares complete native/release-Wasm reactive selector/sequence and parallel all/any task snapshots, pause, cancellation, timeout and saved/dormant continuation. Uses SDK caches, writes fresh report/bindings; no new game. Run matching native CLI and Wasm builds for public integration.
 
 `node scripts/check-navigation3.mjs NEW_OUTPUT` compares six engine-only native/release-Wasm tile-run, rotating-carrier, carving and crowd cases with exact saves. Requires12 GiB free; reuses SDK caches, writes fresh reports/bindings and creates no game. See [the contract](../docs/navigation-expansion.md).

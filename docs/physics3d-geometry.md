@@ -52,6 +52,11 @@ then run geometric tests; they do not use Rapier's broad phase. This also keeps
 queries available immediately after admitted zero-time edits and restoration,
 without advancing or rebuilding the solver.
 
+`ray_intersects(world, &RayQuery3d)` shares the exact admission, filters and
+solid-origin predicate of `filtered_ray_cast`, but returns a boolean and stops
+at the first hit. It is suitable for occlusion and reads reconciled collider poses
+without requiring another solver step or broad-phase update.
+
 Prefer these filtered APIs for gameplay: sensors are excluded by default, and
 `excluded_entities` should explicitly include the querying character when a
 self-hit is unwanted. Collision group membership and filter masks are explicit.

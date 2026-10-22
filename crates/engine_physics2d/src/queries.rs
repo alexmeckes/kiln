@@ -128,6 +128,40 @@ pub struct RayHit2d {
 /// is changed. Nearest ties resolve by entity UUID; distances are world meters.
 /// Origins inside solid geometry return distance zero. At most2048 colliders.
 pub fn ray_cast(world: &EngineWorld, query: &RayQuery2d) -> Result<Option<RayHit2d>, String> {
+    let hits = ray_hits(world, query)?;
+    let origin = Vector::from_array(query.origin);
+    let direction = Vector::from_array(query.direction).normalize();
+    let mut nearest: Option<RayHit2d> = None;
+    for (id, hit) in hits {
+        if nearest
+            .as_ref()
+            .is_none_or(|old| hit.time_of_impact < old.distance)
+        {
+            nearest = Some(RayHit2d {
+                entity_id: id.to_owned(),
+                distance: hit.time_of_impact,
+                point: (origin + direction * hit.time_of_impact).to_array(),
+                normal: hit.normal.to_array(),
+            });
+        }
+    }
+    Ok(nearest)
+}
+
+/// Test whether any completed collider blocks the ray. Shares the exact filters,
+/// solid-origin behavior and geometry predicate with `ray_cast`, but stops at
+/// the first hit. It neither selects a nearest collider nor allocates a receipt.
+pub fn ray_intersects(world: &EngineWorld, query: &RayQuery2d) -> Result<bool, String> {
+    Ok(ray_hits(world, query)?.next().is_some())
+}
+
+// Lazy traversal lets boolean and nearest queries share admission and filtering.
+// Use completed collider poses directly: queries also work after zero-time edits,
+// before another solver step or broad-phase update.
+fn ray_hits<'a>(
+    world: &'a EngineWorld,
+    query: &'a RayQuery2d,
+) -> Result<impl Iterator<Item = (&'a str, rapier2d::parry::query::RayIntersection)> + 'a, String> {
     let origin = Vector::from_array(query.origin);
     let direction = Vector::from_array(query.direction);
     if !origin.is_finite()
@@ -150,36 +184,22 @@ pub fn ray_cast(world: &EngineWorld, query: &RayQuery2d) -> Result<Option<RayHit
         Group::from_bits_retain(query.filter),
         InteractionTestMode::And,
     );
-    let mut nearest: Option<RayHit2d> = None;
-    for (id, link) in &state.links {
+    Ok(state.links.iter().filter_map(move |(id, link)| {
         if !link.enabled {
-            continue;
+            return None;
         }
         let collider = &state.world.colliders[link.collider];
         if (!query.include_sensors && collider.is_sensor())
             || query.excluded_entities.contains(id)
             || !groups.test(collider.collision_groups())
         {
-            continue;
+            return None;
         }
-        if let Some(hit) = collider.shape().cast_ray_and_get_normal(
-            collider.position(),
-            &ray,
-            query.max_distance,
-            true,
-        ) && nearest
-            .as_ref()
-            .is_none_or(|old| hit.time_of_impact < old.distance)
-        {
-            nearest = Some(RayHit2d {
-                entity_id: id.clone(),
-                distance: hit.time_of_impact,
-                point: (origin + ray.dir * hit.time_of_impact).to_array(),
-                normal: hit.normal.to_array(),
-            });
-        }
-    }
-    Ok(nearest)
+        collider
+            .shape()
+            .cast_ray_and_get_normal(collider.position(), &ray, query.max_distance, true)
+            .map(|hit| (id.as_str(), hit))
+    }))
 }
 
 fn prepare_shape_query(

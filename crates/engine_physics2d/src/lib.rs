@@ -35,7 +35,7 @@ pub use platformer_navigation::*;
 pub use queries::{
     MAX_OVERLAP_RESULTS2D, MAX_QUERY_EXCLUSIONS2D, OverlapQuery2d, OverlapResult2d, QueryFilter2d,
     RayHit2d, RayQuery2d, ShapeCastQuery2d, ShapeHit2d, ShapeQuery2d, overlap, ray_cast,
-    shape_cast,
+    ray_intersects, shape_cast,
 };
 pub use simulation::{apply_impulse, apply_impulse_at_point, set_velocity};
 pub use tiles::*;

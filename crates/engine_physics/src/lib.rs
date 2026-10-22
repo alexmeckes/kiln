@@ -107,7 +107,7 @@ pub use navigation::{
 pub use queries::{
     MAX_OVERLAP_RESULTS3D, MAX_QUERY_EXCLUSIONS3D, OverlapQuery3d, OverlapResult3d, QueryFilter3d,
     RayHit3d, RayQuery3d, ShapeCastQuery3d, ShapeHit3d, ShapeQuery3d, SphereHit, filtered_ray_cast,
-    overlap, shape_cast, sphere_cast,
+    overlap, ray_intersects, shape_cast, sphere_cast,
 };
 pub use root_motion::{
     CHARACTER_ROOT_MOTION, CHARACTER_ROOT_MOTION_STATE, CharacterRootMotion,

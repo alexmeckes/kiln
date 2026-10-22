@@ -2,7 +2,7 @@ use engine_core::{EngineBuilder, EngineWorld};
 use engine_features::{PerceptionQuery2d, PerceptionRay};
 use serde_json::json;
 fn blocked(world: &EngineWorld, ray: &PerceptionRay) -> Result<bool, String> {
-    crate::ray_cast(
+    crate::ray_intersects(
         world,
         &crate::RayQuery2d {
             origin: [ray.origin[0], ray.origin[1]],
@@ -14,7 +14,6 @@ fn blocked(world: &EngineWorld, ray: &PerceptionRay) -> Result<bool, String> {
             excluded_entities: ray.excluded_entities.clone(),
         },
     )
-    .map(|hit| hit.is_some())
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_extension(
