@@ -4,6 +4,7 @@
 //! decodes immutable clips and renders their resolved intent through CPAL. Its
 //! callback counters and sample phase are observations, never save authority.
 mod decode;
+mod dsp;
 mod mixer;
 mod streaming;
 pub use mixer::PreparedAudio;
@@ -12,8 +13,8 @@ use mixer::{Clip, Mixer, VoiceIntent};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use engine_core::EngineWorld;
 use engine_features::{
-    AUDIO_MIXER, AUDIO_SOURCE, AudioDsp, AudioListener, AudioListenerFrame, AudioMixer,
-    AudioRolloff, AudioSource, AudioSpatial, AudioState, audio_spatial_gain, extract_audio_mix,
+    AUDIO_MIXER, AUDIO_SOURCE, AudioListener, AudioListenerFrame, AudioMixer, AudioRolloff,
+    AudioSource, AudioSpatial, AudioState, audio_spatial_gain, extract_audio_mix,
     follow_camera_view,
 };
 use serde::Serialize;
@@ -331,7 +332,7 @@ impl NativeAudio {
         fixed_dt: f64,
         paused: bool,
     ) -> Result<PreparedAudio, String> {
-        let frame = prepare(&self.clips, world, fixed_dt, paused)?;
+        let frame = prepare_at_rate(&self.clips, world, fixed_dt, paused, self.sample_rate)?;
         for voice in &frame.voices {
             if voice.clip.stream.is_some() && voice.position < voice.end {
                 let first = voice.position.floor() as usize;
@@ -372,7 +373,7 @@ impl NativeAudio {
         // A rolling stream miss is a device underrun, not failed world admission.
         // Admission uses strict prepare above; normal playback recovers when the
         // worker publishes PCM without mutating or stopping logical transport.
-        let frame = prepare(&self.clips, world, fixed_dt, paused)?;
+        let frame = prepare_at_rate(&self.clips, world, fixed_dt, paused, self.sample_rate)?;
         self.commit(frame)
     }
 
@@ -554,6 +555,16 @@ fn prepare(
     fixed_dt: f64,
     paused: bool,
 ) -> Result<PreparedAudio, String> {
+    prepare_at_rate(clips, world, fixed_dt, paused, 48000)
+}
+
+fn prepare_at_rate(
+    clips: &BTreeMap<String, Arc<Clip>>,
+    world: &EngineWorld,
+    fixed_dt: f64,
+    paused: bool,
+    output_rate: u32,
+) -> Result<PreparedAudio, String> {
     validate_world(clips, world, fixed_dt)?;
     let mix = extract_audio_mix(world)?;
     let listener = match mix.as_ref().and_then(|frame| frame.listener.clone()) {
@@ -567,8 +578,7 @@ fn prepare(
             .ok_or("Native audio mixer owner is missing")?
             .generation;
         for voice in mix.voices {
-            if voice.dsp != AudioDsp::default() || voice.speed_q8.is_some() || voice.room.is_some()
-            {
+            if voice.dsp.reverb.is_some() || voice.speed_q8.is_some() || voice.room.is_some() {
                 return Err(
                     "Native audio projection requires unsupported speed/DSP/room processing".into(),
                 );
@@ -580,7 +590,7 @@ fn prepare(
                 * fixed_dt
                 * f64::from(clip.sample_rate);
             let gain = spatial_gains(
-                voice.gain,
+                1.,
                 voice.spatial.as_ref(),
                 voice.position.unwrap_or([0.; 3]),
                 &listener,
@@ -608,6 +618,8 @@ fn prepare(
                 paused: paused || mix.paused,
                 gain,
                 spatial: voice.spatial.is_some(),
+                input_gain: voice.gain,
+                dsp: dsp::PreparedDsp::new(&voice.dsp, output_rate),
             });
         }
     }
@@ -667,6 +679,8 @@ fn prepare(
                 &listener,
             ),
             spatial: source.spatial,
+            input_gain: 1.,
+            dsp: dsp::PreparedDsp::default(),
         });
     }
     if voices.len() > MAX_NATIVE_AUDIO_VOICES {

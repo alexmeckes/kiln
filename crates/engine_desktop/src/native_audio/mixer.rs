@@ -10,6 +10,8 @@ pub(super) struct Clip {
 }
 
 pub(super) struct VoiceIntent {
+    pub input_gain: f32,
+    pub dsp: super::dsp::PreparedDsp,
     pub key: String,
     // Host-only initial group admission. Rolling voices never wait on lookahead.
     pub music_group: Option<String>,
@@ -58,6 +60,7 @@ pub struct PreparedAudio {
 }
 
 struct Voice {
+    dsp: super::dsp::State,
     intent: VoiceIntent,
     position: f64,
     ended: bool,
@@ -142,9 +145,15 @@ impl Mixer {
                 } else {
                     delta
                 };
+                let reset_dsp =
+                    voice.intent.paused != intent.paused || voice.intent.dsp != intent.dsp;
+                if reset_dsp {
+                    voice.dsp = super::dsp::State::default();
+                }
                 if (voice.intent.paused && !intent.paused)
                     || (!voice.ended && distance > f64::from(intent.clip.sample_rate) * 0.1)
                 {
+                    voice.dsp = super::dsp::State::default();
                     voice.position = intent.position;
                     voice.ended = false;
                 }
@@ -153,6 +162,7 @@ impl Mixer {
                 self.voices.insert(
                     intent.key.clone(),
                     Voice {
+                        dsp: super::dsp::State::default(),
                         position: intent.position,
                         ended: false,
                         last_segment: None,
@@ -213,19 +223,28 @@ impl Mixer {
                 let b = intent.sample(next, channel)?;
                 Some(a + (b - a) * fraction)
             };
+            let mut underrun = false;
             let mut stereo = match (sample(0), sample(1)) {
                 (Some(left), Some(right)) => [left, right],
                 _ => {
+                    underrun = true;
                     self.underrun_frames = self.underrun_frames.saturating_add(1);
                     [0.; 2]
                 }
             };
+            stereo = voice
+                .dsp
+                .process(&intent.dsp, stereo.map(|v| v * intent.input_gain));
             if intent.spatial {
                 let mono = (stereo[0] + stereo[1]) * 0.5;
                 stereo.fill(mono);
             }
-            for channel in 0..2 {
-                mixed[channel] += stereo[channel] * intent.gain[channel];
+            // Missing PCM is explicit silence, even while zero-input DSP
+            // advances its device histories for continuity after recovery.
+            if !underrun {
+                for channel in 0..2 {
+                    mixed[channel] += stereo[channel] * intent.gain[channel];
+                }
             }
             voice.position +=
                 intent.rate * f64::from(intent.clip.sample_rate) / f64::from(output_rate);

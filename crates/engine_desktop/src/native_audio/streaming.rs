@@ -209,6 +209,8 @@ mod tests {
     }
     fn voice(clip: Arc<Clip>, clips: &BTreeMap<String, Arc<Clip>>, position: f64) -> VoiceIntent {
         VoiceIntent {
+            input_gain: 1.,
+            dsp: super::dsp::PreparedDsp::default(),
             key: "stream".into(),
             music_group: None,
             window_ready: true,

@@ -132,14 +132,30 @@ pub fn embedded_fonts() -> Result<(), String> {
     Ok(())
 }
 pub fn audio_cue(name: &str, cue: &SoundCue) -> Result<(), String> {
+    audio_cue_for_target(
+        name,
+        cue,
+        cfg!(any(target_os = "android", target_os = "ios")),
+    )
+}
+
+/// Inspect authored audio for an explicit export target, independent of the host.
+pub fn audio_cue_for_target(name: &str, cue: &SoundCue, mobile: bool) -> Result<(), String> {
+    cue.dsp.validate()?;
     if cue.speed.is_some()
-        || cue.dsp != AudioDsp::default()
-        || cue.spatial.as_ref().is_some_and(|spatial| {
-            spatial.room_mask != 0 || spatial.occlusion_mask != 0 || spatial.physics.is_some()
-        })
+        || cue.dsp.reverb.is_some()
+        || cue
+            .spatial
+            .as_ref()
+            .is_some_and(|spatial| spatial.room_mask != 0)
+        || (mobile
+            && (cue.dsp != AudioDsp::default()
+                || cue.spatial.as_ref().is_some_and(|spatial| {
+                    spatial.occlusion_mask != 0 || spatial.physics.is_some()
+                })))
     {
         return Err(format!(
-            "Native audio cue {name:?} requires unsupported independent speed, DSP, room or occlusion processing"
+            "Native audio cue {name:?} requires unsupported independent speed, reverb or room processing (mobile also excludes DSP and occlusion)"
         ));
     }
     Ok(())
@@ -181,11 +197,28 @@ pub fn audio_bytes(bytes: &[u8]) -> Result<(), String> {
 /// Retain entity and component addresses instead of turning a whole scene into
 /// a single error string. Structural/typed scene validation must run first.
 pub fn scene_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
-    scene_diagnostics_with_gamepads(scene, !cfg!(any(target_os = "android", target_os = "ios")))
+    scene_diagnostics_for_target(scene, cfg!(any(target_os = "android", target_os = "ios")))
 }
 
 /// Offline target admission; device availability is checked separately at launch.
 pub fn scene_diagnostics_with_gamepads(scene: &Scene, gamepads: bool) -> Vec<Diagnostic> {
+    scene_diagnostics_with_capabilities(
+        scene,
+        gamepads,
+        cfg!(any(target_os = "android", target_os = "ios")),
+    )
+}
+
+/// Target-specific input and audio admission, including dormant cue declarations.
+pub fn scene_diagnostics_for_target(scene: &Scene, mobile: bool) -> Vec<Diagnostic> {
+    scene_diagnostics_with_capabilities(scene, !mobile, mobile)
+}
+
+fn scene_diagnostics_with_capabilities(
+    scene: &Scene,
+    gamepads: bool,
+    mobile: bool,
+) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for (id, entity) in &scene.entities {
         for (name, value) in &entity.components {
@@ -206,7 +239,7 @@ pub fn scene_diagnostics_with_gamepads(scene: &Scene, gamepads: bool) -> Vec<Dia
                         .map_err(|e| e.to_string())
                         .and_then(|mixer| {
                             for (cue_name, cue) in &mixer.cues {
-                                audio_cue(cue_name, cue)?;
+                                audio_cue_for_target(cue_name, cue, mobile)?;
                             }
                             Ok(())
                         })

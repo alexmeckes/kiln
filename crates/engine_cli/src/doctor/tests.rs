@@ -129,3 +129,75 @@ fn desktop_stream_duration_metadata_and_mobile_rejection() {
             .any(|diagnostic| diagnostic.message.contains("at least one second"))
     );
 }
+
+#[test]
+fn authored_audio_capabilities_follow_requested_target() {
+    let scene_with = |cue: serde_json::Value| -> engine_model::Scene {
+        serde_json::from_value(json!({
+            "schema_version":1,"id":"41000000-0000-4000-8000-999999999998",
+            "label":"Target audio", "entities":{
+                "41000000-0000-4000-8000-000000000001":{
+                    "label":"Dormant mixer", "parent":null, "components":{
+                        "engine.audio_mixer@1":{"buses":{},"cues":{"dormant":cue}}
+                    }
+                }
+            }
+        }))
+        .unwrap()
+    };
+    let supported = json!({
+        "variants":[],"bus":"master",
+        "dsp":{"high_pass_hz":100.,"low_pass_hz":8000.,"compressor":{}},
+        "spatial":{"min_distance":1.,"max_distance":20.,"occlusion_mask":1,"physics":{}}
+    });
+    let scene = scene_with(supported.clone());
+    if !cfg!(any(target_os = "android", target_os = "ios")) {
+        assert!(
+            engine_desktop::capabilities::scene_diagnostics_with_gamepads(&scene, false).is_empty()
+        );
+    }
+    for target in ["macos", "windows", "android", "ios"] {
+        let request: DoctorRequest = serde_json::from_value(json!({
+            "target":target,"backend":"native"
+        }))
+        .unwrap();
+        let diagnostics =
+            engine_desktop::capabilities::scene_diagnostics_for_target(&scene, request.mobile());
+        assert_eq!(
+            diagnostics.is_empty(),
+            !request.mobile(),
+            "{target}: {diagnostics:?}"
+        );
+    }
+    // Keep DSP and each occlusion source independently target-gated.
+    for supported in [
+        json!({"variants":[],"bus":"master","dsp":{"low_pass_hz":8000.}}),
+        json!({"variants":[],"bus":"master","dsp":{"high_pass_hz":100.}}),
+        json!({"variants":[],"bus":"master","dsp":{"compressor":{}}}),
+        json!({"variants":[],"bus":"master","spatial":{"min_distance":1.,"max_distance":20.,"occlusion_mask":1}}),
+        json!({"variants":[],"bus":"master","spatial":{"min_distance":1.,"max_distance":20.,"physics":{}}}),
+    ] {
+        let scene = scene_with(supported);
+        assert!(
+            engine_desktop::capabilities::scene_diagnostics_for_target(&scene, false).is_empty()
+        );
+        assert_eq!(
+            engine_desktop::capabilities::scene_diagnostics_for_target(&scene, true).len(),
+            1
+        );
+    }
+    for unsupported in [
+        json!({"variants":[],"bus":"master","speed":1.}),
+        json!({"variants":[],"bus":"master","dsp":{"reverb":{}}}),
+        json!({"variants":[],"bus":"master","spatial":{"min_distance":1.,"max_distance":20.,"room_mask":1}}),
+    ] {
+        for mobile in [false, true] {
+            let diagnostics = engine_desktop::capabilities::scene_diagnostics_for_target(
+                &scene_with(unsupported.clone()),
+                mobile,
+            );
+            assert_eq!(diagnostics.len(), 1, "{unsupported}: {diagnostics:?}");
+            assert_eq!(diagnostics[0].code, "native_capability");
+        }
+    }
+}

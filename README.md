@@ -69,8 +69,9 @@ are specific to each host:
 Native desktop supports typed widgets, shared image/theme styling and authored-font
 shaping. [Controller input](docs/controller-input.md) adds explicit player claims,
 guarded rebinding and device-capability-checked feedback. [Segmented streaming audio](docs/audio.md#native-desktop-streaming) uses background
-decoding and bounded playback windows. Touch, independent audio speed and audio
-DSP/rooms/occlusion remain unsupported. See the
+decoding and bounded playback windows. [Native audio DSP](docs/audio.md#native-desktop-dsp)
+adds high/low-pass filters, compression and shared resolved occlusion. Touch,
+independent audio speed, reverb and acoustic rooms remain unsupported. See the
 [native device contract](docs/native-player.md#runtime-and-devices) before choosing
 that export. Required page loads hold simulation ticks until admission; background
 I/O does not imply seamless movement through unloaded geometry.

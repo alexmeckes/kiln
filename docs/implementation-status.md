@@ -403,7 +403,9 @@ output and native quick-save/load. Native packages contain game content without
 the browser runtime, although export currently stages through the common web
 exporter first. [Native segmented streaming](audio.md#native-desktop-streaming)
 uses bounded background decoding, source-phase windows and saved logical clocks.
-Independent audio speed and audio DSP/rooms/occlusion remain unsupported. The [macOS acceptance](native-player-acceptance.json) records real
+[Native DSP](audio.md#native-desktop-dsp) supports high/low-pass filters, stereo-linked
+compression and shared resolved box/physics occlusion. Independent audio speed,
+reverb and rooms remain unsupported. The [macOS acceptance](native-player-acceptance.json) records real
 Metal window execution, audio callbacks, disk-save relaunch and 26 exact Wasm
 simulation states. A separate OS keyboard/mouse check covers movement, UI,
 save/load, camera preservation and pause/resume. Public native exports and the

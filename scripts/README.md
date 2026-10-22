@@ -766,3 +766,17 @@ after rebuilding the matching CLI and web package. Run
 for WebGPU execution and WebGL2 portable execution/compute rejection. See
 [verification scope](../docs/runtime-rendering-verification.md); CPU tests alone
 are not device evidence. All output directories must be fresh.
+
+### Native desktop audio DSP
+
+`python3 scripts/check-native-audio-dsp.py --output NEW_DIRECTORY` reuses SDK
+native/release-Wasm artifacts and the streaming fixture. It measures production
+filter attenuation, compressor dynamic range and release-profile 64-voice mixer cost
+(using the export host target cache), then checks
+real CPAL/GPU output, pause/save/load, disk relaunch and exact native/Wasm state.
+Requires unlocked macOS with an output device, pinned tooling and 12 GiB free.
+`--skip-build` does not establish artifact freshness; use only with independently
+verified matching artifacts. Reports, saves and packages are retained; temporary
+proof state is cleaned in `finally`. Moving box/physics occlusion is covered by
+`node scripts/check-audio-expansion.mjs NEW_DIRECTORY`. See the
+[native DSP contract](../docs/audio.md#native-desktop-dsp) for device differences.

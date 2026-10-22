@@ -196,9 +196,12 @@ def prepare_fixture(output, artifacts):
 
 
 def initial_script():
+    # Explicit focus avoids inheriting an ambient startup Focused(false) event.
+    # This uses the shipped focus adapter; actual OS grabs remain required below.
     # First neutral sample acknowledges initial capture reset. Quick pointer
     # ownership, pause, saved input history and a post-load fresh key are explicit.
     return [
+        {'op': 'focus', 'focused': True},
         {'op': 'step'},
         {'op': 'pointer', 'x': 630, 'y': 270},
         {'op': 'wheel', 'delta': [0, -1], 'lines': True},
@@ -227,6 +230,7 @@ def initial_script():
         {'op': 'step'},
         # The fixture explicitly opts into relative capture. These primary clicks
         # run through the same OS-grab adapter as live window events.
+        {'op': 'focus', 'focused': True},
         {'op': 'pointer', 'x': 790, 'y': 440},
         {'op': 'button', 'down': True}, {'op': 'button', 'down': False},
         {'op': 'step'},
@@ -234,11 +238,13 @@ def initial_script():
         {'op': 'step'},
         {'op': 'save'},
         {'op': 'relative_motion', 'delta': [80, 40]}, {'op': 'step'},
+        {'op': 'focus', 'focused': True},
         {'op': 'button', 'down': True}, {'op': 'button', 'down': False},
         {'op': 'step'},
         {'op': 'relative_motion', 'delta': [10, 0]},
         {'op': 'pause', 'paused': True}, {'op': 'step'},
         {'op': 'pause', 'paused': False}, {'op': 'step'},
+        {'op': 'focus', 'focused': True},
         {'op': 'pointer', 'x': 790, 'y': 440},
         {'op': 'button', 'down': True}, {'op': 'button', 'down': False},
         {'op': 'step'},
@@ -275,6 +281,7 @@ def controller_script():
 
 def relaunch_script():
     return [
+        {'op': 'focus', 'focused': True},
         {'op': 'load'},
         {'op': 'step'},
         {'op': 'pause', 'paused': False},
