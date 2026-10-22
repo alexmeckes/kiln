@@ -12,8 +12,9 @@ versioned name. Discover the selected application's contracts before editing.
 
 Use [implementation status](implementation-status.md) to distinguish implemented
 features from [design proposals](design.md). A historical acceptance record is
-evidence for its recorded source and host. Read the relevant domain guide and
-run affected checks on your change; reading or running every guide is unnecessary.
+evidence for its recorded source and host. For engine changes, read the relevant
+[domain invariants](engine-contracts.md) and guide, then run affected checks;
+reading or running every guide is unnecessary.
 
 For the first edit:
 

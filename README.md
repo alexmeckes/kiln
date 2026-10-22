@@ -31,6 +31,24 @@ The [design](docs/design.md) describes direction; [implementation status](docs/i
 describes implemented features and limits. Acceptance records identify the source,
 workload and host they tested; they do not certify later builds or every game.
 
+## Start an agent task
+
+For an existing project, first read its instructions and inspect `git status` so
+unrelated work stays intact. Select the correct `engine.toml` application, then
+check freshness with `engine build-status` and inspect authored content with
+`engine inspect --source-only`. These operations do not compile or run startup;
+[the quickstart](docs/agent-quickstart.md#find-the-right-application) provides the
+exact commands and application-selection rules. Build explicitly when needed,
+then discover only the contracts relevant to the edit.
+
+For engine changes, use [AGENTS.md](AGENTS.md) and one
+[code-map row](docs/code-map.md#where-to-make-a-change) to find the owner,
+[domain invariants](docs/engine-contracts.md) and focused checks. Keep game policy
+in game crates. Run the smallest relevant fixture first, preserve exact save and
+native/Wasm comparisons, and rebuild both runtime artifacts after simulation
+changes. Keep one warm build cache per project and retain evidence separately;
+[storage discipline](docs/build-storage.md) explains safe cleanup.
+
 ## Building a complete game
 
 The implemented systems cover the foundation for a scoped 2D or modest 3D game:
@@ -130,10 +148,9 @@ rebuild both the native CLI and Wasm, then restart the service.
 
 ## Create an independent game
 
-With the CLI built, create a game in a fresh directory outside this checkout:
-
-Independent builds also require the pinned `wasm-bindgen` executable. The web
-build above installs it, or install it without building the bundled Studio:
+Build the CLI as above. Independent projects also require the pinned
+`wasm-bindgen` executable. The web build installs it, or install it without
+building the bundled Studio:
 
 ```sh
 cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools
@@ -141,6 +158,7 @@ cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools
 
 `engine build` checks it before compilation. `engine doctor --project GAME`
 reports its missing path and installation command without compiling or installing.
+Create the game in a fresh directory outside this checkout:
 
 ```sh
 target/debug/engine new ../my-game --template game
@@ -188,13 +206,16 @@ an uncertain mutation is retried with the same request ID and payload. Typed
 schemas, bounded observations, inspectable runtime state, and deterministic
 checkpoint replay give agents explicit evidence for their changes.
 
-For the bundled project:
+For the bundled project, after the matching CLI and Wasm build above:
 
 ```sh
 target/debug/engine project --project .
 target/debug/engine inspect examples/physics.scene.json
 target/debug/engine scenario --project . --request examples/physics.scenario.json
 ```
+
+`project` may compile a missing or stale application. For inspection without an
+implicit build, use the [first-task commands](#start-an-agent-task).
 
 An MCP client can launch the engine with absolute paths:
 
@@ -325,12 +346,11 @@ target/debug/engine verify --project ../my-game --mode iteration \
   --output ../my-game/.engine/evidence/iteration-01
 ```
 
-For full acceptance, omit `--mode iteration` and choose a fresh output directory.
-Web is the default target and requires both WebGL and WebGPU browser checks;
-`--target macos` verifies a native package on the current Mac. Iteration checks
-build/tests/UI/native-Wasm save parity and reports `full_acceptance:false` because
-it skips packaging and devices. A build or transport success alone is not a
-passing gameplay check: inspect `result.passed`, `coverage` and `findings`.
+Every verification run needs a fresh output directory. Iteration mode reports
+`full_acceptance:false` because it skips packaging and devices. For full
+acceptance, omit `--mode iteration` and select the intended target; web requires
+both WebGL and WebGPU. Inspect `result.passed`, `coverage` and `findings`: a build
+or transport success alone does not establish correct gameplay.
 
 The [verification guide](docs/game-verification.md) defines prerequisites, game
 hooks, explicit UI allowances and evidence limits. [Playtest recordings](docs/playtest-recording.md)
