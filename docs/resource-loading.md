@@ -63,7 +63,9 @@ lazy trust of unverified package files.
 The native resource service reserves 64 MiB encoded and 512 MiB decoded across
 two workers. File reads, GLB/image decoding and clip decoding run off the device
 thread. Conservative per-request decoded reservations are 256 MiB for a mesh,
-64 MiB for an image, 128 MiB for a clip and 1 MiB for a material program. Completed
+64 MiB for an image and 1 MiB for a material program. Audio requests reserve
+the shared validator's conservative decoded bound for each clip/chunk; stream
+manifests reserve their bounded metadata. Completed
 work is charged at retained CPU/GPU/PCM size; encoded source bytes are released.
 Existing renderer and audio limits still apply and can reject a candidate below
 the outer service budget. A cache budget is not a process RSS measurement:
@@ -86,6 +88,16 @@ asset. Active resource admission waits before further stepping/rendering. No
 catch-up simulation ticks accumulate during admission. Pending host jobs are
 never saved: restoring a save reconstructs ownership from the validated runtime.
 An in-flight world transition must first commit or cancel before saving.
+
+Native desktop stream lookahead uses a separate `audio-output` owner, so ordinary
+late segment delivery never holds simulation ticks. Startup and prepared
+world/save candidates also pin their initial stream windows until admission.
+Logical and callback references protect shared PCM; stale window workers retain
+reservations until settlement. Explicit trimming removes unowned stream chunks. A rolling segment rejected
+only for audio capacity is retried when actual callback/cache residency plus
+queued/in-flight reservations leaves room; codec/hash failures remain failed.
+See [native streaming](audio.md#native-desktop-streaming) for output and evidence
+bounds. Mobile hosts retain their existing clip-only audio admission.
 
 ### Budgeted device transfers
 

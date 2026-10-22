@@ -301,6 +301,19 @@ report directory with exact native/Wasm PCM-bit comparisons, persistent-world
 travel/save continuation, OfflineAudioContext chunk-boundary output and bounded
 cache observations. This proves Web Audio graph output, not physical speakers.
 
+For native desktop output, run:
+
+```sh
+python3 scripts/check-native-audio-stream.py --output test-results/native-stream-new
+```
+
+The helper reuses the native-player fixture and SDK native/Wasm caches, creates
+an eight-segment track, and verifies actual CPAL output, window bounds, looping,
+paused silence, disk-save relaunch and exact Wasm continuation. CPU package
+verification rejects a corrupt dormant segment. It requires an unlocked desktop,
+GPU/audio device and 12 GiB free; `--skip-build` does not establish freshness.
+Reports/packages/saves are retained and proof cleanup runs in `finally`.
+
 ## Dormant world archive conformance
 
 Reuse current SDK artifacts; this fixture does not create a game or private Cargo

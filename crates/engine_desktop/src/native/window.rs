@@ -337,7 +337,7 @@ impl Player {
         if !self.capture_trace || self.trace_truncated {
             return Ok(());
         }
-        let entry = json!({"operation":operation,"state":self.runtime.observation()?,"resources":self.resources.ledger.status()});
+        let entry = json!({"operation":operation,"state":self.runtime.observation()?,"resources":self.resources.ledger.status(),"audio":self.audio.stats()});
         let remaining = MAX_TRACE_BYTES.saturating_sub(self.trace_bytes);
         let size = measured_json_size(&entry, remaining);
         if self.trace.len() >= 4096 || size.is_err() {
@@ -421,6 +421,8 @@ impl Player {
         if self.pending.is_none() {
             self.resources
                 .own_engine("active", self.runtime.engine(), &self.renderer)?;
+            self.resources
+                .own_audio(self.runtime.engine(), &self.audio)?;
             self.resources.start(&mut self.renderer, &mut self.audio)?;
             if !self.resources.ready("active")? {
                 self.pending = Some(PendingAdmission::Active);
@@ -453,10 +455,15 @@ impl Player {
             .take_prepared(ticket.epoch)
             .map_err(|error| error.to_string())?;
         self.resources.release("warm");
-        if let Err(error) =
-            self.resources
-                .own_engine("candidate", candidate.simulation().engine(), &self.renderer)
+        if let Err(error) = self
+            .resources
+            .own_engine("candidate", candidate.simulation().engine(), &self.renderer)
+            .and_then(|()| {
+                self.resources
+                    .own_initial_audio("candidate", candidate.simulation().engine())
+            })
         {
+            self.resources.release("candidate");
             world
                 .cancel(ticket.epoch)
                 .map_err(|error| error.to_string())?;
@@ -547,16 +554,22 @@ impl Player {
                     candidate.simulation().engine(),
                     &self.renderer,
                 )?;
+                self.resources
+                    .own_initial_audio("candidate", candidate.simulation().engine())?;
             }
             Some(PendingAdmission::Load(candidate, _)) => {
                 *candidate = candidate.chunk_page_candidate(&plan, &pages)?;
                 self.resources
                     .own_engine("candidate", candidate.engine(), &self.renderer)?;
+                self.resources
+                    .own_initial_audio("candidate", candidate.engine())?;
             }
             Some(PendingAdmission::Pages { candidate, .. }) => {
                 let prepared = self.runtime.chunk_page_candidate(&plan, &pages)?;
                 self.resources
                     .own_engine("candidate", prepared.engine(), &self.renderer)?;
+                self.resources
+                    .own_initial_audio("candidate", prepared.engine())?;
                 *candidate = Some(prepared);
             }
             _ => return Err("Page admission has no candidate owner".into()),
@@ -568,6 +581,10 @@ impl Player {
 
     fn poll_resources(&mut self) -> Result<()> {
         self.pages.poll()?;
+        // Rolling audio windows have their own owner: late segment decoding
+        // produces silence/diagnostics without pausing authoritative gameplay.
+        self.resources
+            .own_audio(self.runtime.engine(), &self.audio)?;
         self.resources.poll(&mut self.renderer, &mut self.audio)?;
         if self.pending.is_none()
             && !self.page_suspended
@@ -839,6 +856,13 @@ impl Player {
         self.resources.release("warm");
         self.resources
             .own_engine("candidate", candidate.engine(), &self.renderer)?;
+        if let Err(error) = self
+            .resources
+            .own_initial_audio("candidate", candidate.engine())
+        {
+            self.resources.release("candidate");
+            return Err(error);
+        }
         self.pending = Some(PendingAdmission::Load(candidate, record));
         self.sync_audio()
     }
@@ -1693,6 +1717,7 @@ pub(super) fn run(
     let mut audio = NativeAudio::open()?;
     let mut resources = Resources::new(package)?;
     resources.own_engine("active", runtime.engine(), &renderer)?;
+    resources.own_initial_audio("active", runtime.engine())?;
     loop {
         resources.poll(&mut renderer, &mut audio)?;
         if resources.ready("active")? {

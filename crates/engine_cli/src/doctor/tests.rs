@@ -85,3 +85,47 @@ fn report_preserves_ios_platform_selection() {
         assert_eq!(report["backend"], "native");
     }
 }
+
+#[test]
+fn desktop_stream_duration_metadata_and_mobile_rejection() {
+    let bytes = serde_json::to_vec(&json!({
+        "format":"engine-audio-stream", "version":1, "sample_rate":8000, "channels":1,
+        "segments":[{"asset":"a".repeat(64),"frames":8000},{"asset":"b".repeat(64),"frames":8000}]
+    }))
+    .unwrap();
+    let metadata = engine_desktop::capabilities::audio_metadata(&bytes, false).unwrap();
+    assert_eq!(metadata.frames, 16000);
+    assert_eq!(metadata.decoded_bytes, 0);
+    assert!(
+        engine_desktop::capabilities::audio_duration_end(
+            metadata.frames,
+            metadata.sample_rate,
+            Some(1.5)
+        )
+        .is_ok()
+    );
+    assert!(
+        engine_desktop::capabilities::audio_duration_end(
+            metadata.frames,
+            metadata.sample_rate,
+            Some(2.5)
+        )
+        .is_err()
+    );
+    assert!(
+        engine_desktop::capabilities::audio_metadata(&bytes, true)
+            .unwrap_err()
+            .contains("Mobile")
+    );
+    let mut scene = engine_model::sample_scene();
+    scene.entities.clear();
+    scene.entities.insert("ca000000-0000-4000-8000-000000000001".into(), serde_json::from_value(json!({
+        "label":"Short stream", "parent":null, "components":{"engine.audio_source@1":{"asset":"c".repeat(64),"duration_ticks":59}}
+    })).unwrap());
+    let metadata = BTreeMap::from([("c".repeat(64), metadata)]);
+    assert!(
+        engine_desktop::capabilities::audio_scene_diagnostics(&scene, &metadata)
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("at least one second"))
+    );
+}

@@ -5,6 +5,7 @@
 //! callback counters and sample phase are observations, never save authority.
 mod decode;
 mod mixer;
+mod streaming;
 pub use mixer::PreparedAudio;
 use mixer::{Clip, Mixer, VoiceIntent};
 
@@ -27,8 +28,11 @@ use std::{
 };
 
 pub const MAX_NATIVE_AUDIO_VOICES: usize = 64;
+pub const MAX_NATIVE_STREAM_VOICES: usize = 16;
+pub const MAX_NATIVE_AUDIO_STREAMS: usize = 128;
 pub use crate::capabilities::{MAX_NATIVE_AUDIO_ASSETS, MAX_NATIVE_AUDIO_BYTES};
 const MAX_DEVICE_ERROR_BYTES: usize = 512;
+pub(crate) const AUDIO_CAPACITY_ERROR: &str = "Native audio resident budget exceeded";
 
 /// The same complete clip admission without opening an OS audio device. Export
 /// verification uses this to reject unsupported dormant content before shipping.
@@ -46,10 +50,40 @@ impl NativeAudioAssets {
     /// Complete codec validation without retaining dormant PCM after export
     /// admission. Device workers later decode only owned scene resources.
     pub fn insert_metadata_asset(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
-        let prepared = PreparedClip::decode(id, bytes)?;
-        let mut clip = Arc::try_unwrap(prepared.clip).map_err(|_| "Unexpected shared clip")?;
-        clip.samples = Vec::new();
-        clip.reserved_bytes = 0;
+        if format!("{:x}", Sha256::digest(bytes)) != id {
+            return Err("Native audio asset SHA256 does not match its immutable ID".into());
+        }
+        let info = crate::capabilities::audio_metadata(
+            bytes,
+            cfg!(any(target_os = "android", target_os = "ios")),
+        )?;
+        let stream = if info.codec == "stream" {
+            Some(engine_assets::audio::AudioStream::parse(bytes).map_err(|error| error.message)?)
+        } else {
+            None
+        };
+        // Inspection validates the complete encoded stream without allocating a
+        // PCM vector only to discard it during dormant package admission.
+        let clip = Clip {
+            samples: Vec::new(),
+            sample_rate: info.sample_rate,
+            channels: info.channels as usize,
+            frames: info.frames as usize,
+            reserved_bytes: stream.as_ref().map_or(0, |_| bytes.len()),
+            stream,
+        };
+        if !self.clips.contains_key(id)
+            && (self.clips.len() >= MAX_NATIVE_AUDIO_ASSETS
+                || (clip.stream.is_some()
+                    && self
+                        .clips
+                        .values()
+                        .filter(|clip| clip.stream.is_some())
+                        .count()
+                        >= MAX_NATIVE_AUDIO_STREAMS))
+        {
+            return Err("Native audio metadata exceeds asset/stream count bounds".into());
+        }
         self.clips.insert(id.into(), Arc::new(clip));
         Ok(())
     }
@@ -148,6 +182,11 @@ impl std::fmt::Write for BoundedDeviceError {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct NativeAudioStats {
+    pub stream_segment_crossings: u64,
+    pub stream_underrun_frames: u64,
+    pub streamed_voices: usize,
+    pub buffered_segments: usize,
+    pub buffered_segment_bytes: usize,
     pub callbacks: u64,
     pub nonzero_samples: u64,
     pub output_frames: u64,
@@ -225,21 +264,52 @@ impl NativeAudio {
     /// Preload before world admission. SHA256 and the shared complete-file audio
     /// validator run before decoding or publishing into the bounded cache.
     pub fn insert_asset(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
-        insert_clip(&mut self.clips, &mut self.reserved_bytes, id, bytes)
+        self.insert_prepared(PreparedClip::decode(id, bytes)?)
     }
 
     pub fn insert_prepared(&mut self, clip: PreparedClip) -> Result<(), String> {
         if self.clips.contains_key(&clip.id) {
             return Ok(());
         }
-        if self.clips.len() >= MAX_NATIVE_AUDIO_ASSETS
-            || self.reserved_bytes + clip.bytes() > MAX_NATIVE_AUDIO_BYTES
+        if self.clips.len() >= MAX_NATIVE_AUDIO_ASSETS {
+            return Err("Native audio asset count exceeded".into());
+        }
+        if self.resident_bytes()? + clip.bytes() > MAX_NATIVE_AUDIO_BYTES {
+            return Err(AUDIO_CAPACITY_ERROR.into());
+        }
+        if clip.clip.stream.is_some()
+            && self
+                .clips
+                .values()
+                .filter(|clip| clip.stream.is_some())
+                .count()
+                >= MAX_NATIVE_AUDIO_STREAMS
         {
-            return Err("Native audio resident budget exceeded".into());
+            return Err("Native audio exceeds 128 stream manifests".into());
         }
         self.reserved_bytes += clip.bytes();
         self.clips.insert(clip.id, clip.clip);
         Ok(())
+    }
+    pub(crate) fn resident_bytes(&self) -> Result<usize, String> {
+        let mut resident = BTreeMap::new();
+        for clip in self.clips.values() {
+            resident.insert(Arc::as_ptr(clip) as usize, clip.reserved_bytes);
+        }
+        let mixer = self
+            .mixer
+            .lock()
+            .map_err(|_| "Native audio callback state is poisoned")?;
+        for (voice, _) in mixer.positions() {
+            resident.insert(Arc::as_ptr(&voice.clip) as usize, voice.clip.reserved_bytes);
+            for segment in &voice.segments {
+                resident.insert(
+                    Arc::as_ptr(&segment.clip) as usize,
+                    segment.clip.reserved_bytes,
+                );
+            }
+        }
+        Ok(resident.values().sum())
     }
     pub fn retain_assets(&mut self, ids: &std::collections::BTreeSet<String>) {
         self.clips.retain(|id, _| ids.contains(id));
@@ -261,7 +331,23 @@ impl NativeAudio {
         fixed_dt: f64,
         paused: bool,
     ) -> Result<PreparedAudio, String> {
-        prepare(&self.clips, world, fixed_dt, paused)
+        let frame = prepare(&self.clips, world, fixed_dt, paused)?;
+        for voice in &frame.voices {
+            if voice.clip.stream.is_some() && voice.position < voice.end {
+                let first = voice.position.floor() as usize;
+                let next = if first + 1 < voice.end.ceil() as usize {
+                    first + 1
+                } else if voice.looped {
+                    0
+                } else {
+                    first
+                };
+                if voice.sample(first, 0).is_none() || voice.sample(next, 0).is_none() {
+                    return Err("Native audio stream current segment is not resident".into());
+                }
+            }
+        }
+        Ok(frame)
     }
 
     /// Publish a previously prepared projection. Call reset before committing a
@@ -283,7 +369,10 @@ impl NativeAudio {
                 "Native audio output failed: {message}. Further errors remain in audio diagnostics."
             );
         }
-        let frame = self.prepare(world, fixed_dt, paused)?;
+        // A rolling stream miss is a device underrun, not failed world admission.
+        // Admission uses strict prepare above; normal playback recovers when the
+        // worker publishes PCM without mutating or stopping logical transport.
+        let frame = prepare(&self.clips, world, fixed_dt, paused)?;
         self.commit(frame)
     }
 
@@ -297,7 +386,16 @@ impl NativeAudio {
 
     pub fn stats(&self) -> NativeAudioStats {
         let read = |value: &AtomicU64| value.load(Ordering::Relaxed);
+        let (stream_underrun_frames, (streamed_voices, buffered_segments, buffered_segment_bytes)) =
+            self.mixer.lock().map_or((0, (0, 0, 0)), |mixer| {
+                (mixer.underrun_frames, mixer.stream_stats())
+            });
         NativeAudioStats {
+            stream_segment_crossings: self.mixer.lock().map_or(0, |mixer| mixer.segment_crossings),
+            stream_underrun_frames,
+            streamed_voices,
+            buffered_segments,
+            buffered_segment_bytes,
             callbacks: read(&self.counters.callbacks),
             nonzero_samples: read(&self.counters.nonzero_samples),
             output_frames: read(&self.counters.output_frames),
@@ -311,7 +409,7 @@ impl NativeAudio {
                 .and_then(|message| message.clone()),
             voices: self.mixer.lock().map_or(0, |mixer| mixer.len()),
             cached_assets: self.clips.len(),
-            reserved_bytes: self.reserved_bytes,
+            reserved_bytes: self.resident_bytes().unwrap_or(MAX_NATIVE_AUDIO_BYTES),
             sample_rate: self.sample_rate,
             channels: self.channels,
             device: self.device.clone(),
@@ -338,6 +436,26 @@ fn insert_clip(
         return Err("Native audio cache exceeds 1024 assets".into());
     }
     crate::capabilities::audio_bytes(bytes)?;
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
+        let stream = engine_assets::audio::AudioStream::parse(bytes).map_err(|e| e.message)?;
+        if clips.values().filter(|clip| clip.stream.is_some()).count() >= MAX_NATIVE_AUDIO_STREAMS {
+            return Err("Native audio exceeds 128 stream manifests".into());
+        }
+        if bytes.len() > MAX_NATIVE_AUDIO_BYTES - *reserved_bytes {
+            return Err("Native audio stream metadata exceeds resident budget".into());
+        }
+        let clip = Clip {
+            samples: Vec::new(),
+            sample_rate: stream.sample_rate,
+            channels: stream.channels as usize,
+            frames: stream.frames() as usize,
+            reserved_bytes: bytes.len(),
+            stream: Some(stream),
+        };
+        *reserved_bytes += bytes.len();
+        clips.insert(id.into(), Arc::new(clip));
+        return Ok(());
+    }
     let info = engine_assets::audio::inspect_audio(bytes).map_err(|e| e.message)?;
     let reservation = usize::try_from(info.decoded_bytes).map_err(|e| e.to_string())?;
     if reservation > MAX_NATIVE_AUDIO_BYTES - *reserved_bytes {
@@ -348,6 +466,7 @@ fn insert_clip(
         return Err("Native audio decoder disagrees with its inspected frame count".into());
     }
     let clip = Clip {
+        stream: None,
         samples,
         sample_rate: info.sample_rate,
         channels: info.channels as usize,
@@ -421,7 +540,12 @@ fn clip_for<'a>(
 }
 
 fn duration_end(clip: &Clip, seconds: Option<f64>) -> Result<f64, String> {
-    crate::capabilities::audio_duration_end(clip.frames as u64, clip.sample_rate, seconds)
+    let end =
+        crate::capabilities::audio_duration_end(clip.frames as u64, clip.sample_rate, seconds)?;
+    if clip.stream.is_some() && end < f64::from(clip.sample_rate) {
+        return Err("Native audio streams require at least one authored second".into());
+    }
+    Ok(end)
 }
 
 fn prepare(
@@ -462,10 +586,16 @@ fn prepare(
                 &listener,
             );
             voices.push(VoiceIntent {
+                music_group: voice
+                    .music_layer
+                    .as_ref()
+                    .map(|_| format!("{}:{incarnation}:{}", mix.mixer, mix.source_hash)),
+                window_ready: true,
                 key: format!(
                     "mixer:{}:{incarnation}:{}:{}",
                     mix.mixer, mix.source_hash, voice.id
                 ),
+                segments: streaming::segments(clips, &clip)?,
                 clip,
                 position: if voice.looped {
                     position % end
@@ -513,10 +643,13 @@ fn prepare(
             rolloff: AudioRolloff::Inverse,
         });
         voices.push(VoiceIntent {
+            music_group: None,
+            window_ready: true,
             key: format!(
                 "source:{id}:{incarnation}:{}:{}:{}",
                 source.asset, state.generation, source.looped
             ),
+            segments: streaming::segments(clips, &clip)?,
             clip,
             position: if source.looped {
                 position % end
@@ -538,6 +671,17 @@ fn prepare(
     }
     if voices.len() > MAX_NATIVE_AUDIO_VOICES {
         return Err("Native audio projection exceeds combined 64-voice device bound".into());
+    }
+    if voices
+        .iter()
+        .filter(|voice| voice.clip.stream.is_some())
+        .count()
+        > MAX_NATIVE_STREAM_VOICES
+    {
+        return Err("Native audio projection exceeds 16 streamed voices".into());
+    }
+    for voice in &mut voices {
+        streaming::retain_window(voice);
     }
     Ok(PreparedAudio { voices })
 }

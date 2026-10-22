@@ -208,6 +208,52 @@ trim a non-integral final tick explicitly. The helper requires a fresh output
 folder and never publishes scene edits. Studio auditions use the same stream
 scheduler and cancellation rules in their isolated device graph.
 
+### Native desktop streaming
+
+The native desktop player accepts the same immutable version 1 stream manifests
+and supported chunk codecs. Package verification checks every segment, including
+dormant ones, against its hash, frame count, rate and channel count. Playback
+retains manifest metadata and a moving decoded PCM window instead of decoding the
+entire track into resident memory. Up to 128 manifests and 16 streamed voices
+share the existing 64-voice/128 MiB decoded-reservation limits with clips. Each
+voice requests two seconds of device-time lookahead at its resolved pitch, plus
+bounded interpolation and phase-drift coverage. Android and iOS continue to reject
+streams.
+
+The shared resource ledger owns segment reads and background decoding. Initial
+playback and prepared world/save candidates admit their complete initial windows
+before publication. Newly introduced synchronized music layers wait for every
+layer's complete window before becoming audible together at their current logical
+phases. Already-running layers continue during ordinary lookahead misses. Ordinary lookahead has a separate host owner: a delayed chunk
+produces silence and an underrun diagnostic without pausing simulation. Cancelled
+workers keep reservations until settlement; late completions cannot revive a
+released owner. Shared chunks remain pinned while another voice or candidate uses
+them. Device callback snapshots retain immutable PCM, with no callback file I/O,
+decoding or allocation.
+
+The device follows resolved pitch, gain and loop duration. Linear interpolation
+crosses chunk and authored loop boundaries; pause silences output, and restoration
+rebuilds device playback from the saved logical source phase. Worker jobs, device
+buffers and callback counters are not checkpoint data. Native PCM is not promised
+to match Web Audio samples or device timing exactly.
+
+Native diagnostics expose stream voices, buffered segments/bytes, segment
+crossings and underrun frames alongside the shared audio cache reservation and
+resource-ledger budgets. Target checks validate stream dependencies and duration;
+runtime admission remains responsible for simultaneous voice/window capacity.
+Independent speed, cue DSP, rooms and occlusion remain unsupported on native.
+
+```sh
+python3 scripts/check-native-audio-stream.py --output test-results/native-audio-stream-new
+```
+
+This uses the existing SDK fixture and caches, exercises a loop and pause/save/load
+with real CPAL callbacks, relaunches from disk and compares complete native/Wasm
+state. It also rejects a corrupt dormant segment. It requires an unlocked desktop
+and audio output device; callback samples do not prove audible speaker output.
+[Recorded acceptance](native-audio-stream-acceptance.json) pins the tested source
+and native/Wasm artifacts, including synchronized layers sharing segment PCM.
+
 Automatic beat detection and sample-accurate simulation/device lock remain outside this contract. Bounded pitch, occlusion and DSP are described below.
 
 ## Examples and verification

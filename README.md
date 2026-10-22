@@ -62,14 +62,15 @@ are specific to each host:
 | --- | --- | --- |
 | Browser | Default web export | WebGPU/WebGL2, browser input, UI, audio and IndexedDB saves |
 | Desktop WebView | `--target macos` or `--target windows` | The standalone browser player inside an OS window, with native save storage; GPU support depends on the system WebView |
-| Native desktop | `--target macos` or `--target windows`, plus `--backend native` | Rust/wgpu rendering, keyboard/mouse/controllers, bounded UI and clip audio, native saves and terrain/tile page loading |
+| Native desktop | `--target macos` or `--target windows`, plus `--backend native` | Rust/wgpu rendering, keyboard/mouse/controllers, bounded UI and clip/stream audio, native saves and terrain/tile page loading |
 | Android development APK | `--target android --backend native` | arm64/Vulkan, captured touch controls, single-scene playback, suspension saves and native UI/audio; [scope and evidence](docs/mobile-exports.md) |
 | iOS native app | `--target ios --backend native`; optional `--ios-platform device` | arm64/Metal, single-scene playback, captured touch, suspension and saves; ad-hoc Simulator app or unsigned device app; [scope and evidence](docs/ios-exports.md) |
 
 Native desktop supports typed widgets, shared image/theme styling and authored-font
 shaping. [Controller input](docs/controller-input.md) adds explicit player claims,
-guarded rebinding and device-capability-checked feedback. Touch, streamed audio
-and audio DSP/rooms/occlusion remain unsupported. See the
+guarded rebinding and device-capability-checked feedback. [Segmented streaming audio](docs/audio.md#native-desktop-streaming) uses background
+decoding and bounded playback windows. Touch, independent audio speed and audio
+DSP/rooms/occlusion remain unsupported. See the
 [native device contract](docs/native-player.md#runtime-and-devices) before choosing
 that export. Required page loads hold simulation ticks until admission; background
 I/O does not imply seamless movement through unloaded geometry.

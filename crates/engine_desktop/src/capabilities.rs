@@ -39,6 +39,19 @@ pub fn audio_scene_diagnostics(
     }
     let mut check = |asset: &str, ticks: Option<u32>, path: String| {
         // Missing/malformed assets are diagnosed by the shared asset validator.
+        if metadata.get(asset).is_some_and(|info| {
+            info.codec == "stream"
+                && ticks.map_or(info.frames < u64::from(info.sample_rate), |value| {
+                    value < 60
+                })
+        }) {
+            diagnostics.push(Diagnostic::new(
+                "native_audio_duration",
+                path,
+                "Native stream authored duration must be at least one second",
+            ));
+            return;
+        }
         if let Some(info) = metadata.get(asset)
             && let Err(message) = audio_duration_end(
                 info.frames,
@@ -131,9 +144,36 @@ pub fn audio_cue(name: &str, cue: &SoundCue) -> Result<(), String> {
     }
     Ok(())
 }
+/// Offline duration metadata. Streams reserve PCM dynamically for each live
+/// logical/device window (including candidate and callback snapshots), under the
+/// adapter's 128 MiB cap. A static declaration is not a residency guarantee.
+pub fn audio_metadata(
+    bytes: &[u8],
+    mobile: bool,
+) -> Result<engine_assets::audio::AudioInfo, String> {
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
+        if mobile {
+            return Err("Mobile audio does not yet support segmented stream manifests".into());
+        }
+        let manifest =
+            engine_assets::audio::AudioStream::parse(bytes).map_err(|error| error.message)?;
+        return Ok(engine_assets::audio::AudioInfo {
+            codec: "stream".into(),
+            sample_rate: manifest.sample_rate,
+            channels: manifest.channels,
+            frames: manifest.frames(),
+            decoded_bytes: 0,
+        });
+    }
+    engine_assets::audio::inspect_audio(bytes).map_err(|error| error.message)
+}
+
 pub fn audio_bytes(bytes: &[u8]) -> Result<(), String> {
     if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
-        return Err("Native audio does not yet support segmented stream manifests".into());
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            return Err("Mobile audio does not yet support segmented stream manifests".into());
+        }
+        engine_assets::audio::AudioStream::parse(bytes).map_err(|error| error.message)?;
     }
     Ok(())
 }

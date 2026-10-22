@@ -26,6 +26,7 @@ fn wav(samples: &[i16], channels: u16) -> Vec<u8> {
 
 fn clip() -> Arc<Clip> {
     Arc::new(Clip {
+        stream: None,
         samples: vec![0., 0.25, 0.5, 0.75],
         sample_rate: 8000,
         channels: 1,
@@ -37,7 +38,10 @@ fn clip() -> Arc<Clip> {
 fn intent(key: &str, position: f64) -> VoiceIntent {
     VoiceIntent {
         key: key.into(),
+        music_group: None,
+        window_ready: true,
         clip: clip(),
+        segments: Vec::new(),
         position,
         end: 4.,
         rate: 1.,
@@ -115,11 +119,11 @@ fn immutable_asset_and_capacity_failures_do_not_publish_cache_entries() {
 }
 
 #[test]
-fn segmented_streams_are_explicitly_rejected() {
+fn malformed_stream_manifests_are_rejected_before_admission() {
     let bytes = br#"{"format":"engine-audio-stream","version":1}"#;
     let id = format!("{:x}", Sha256::digest(bytes));
     let error = insert_clip(&mut BTreeMap::new(), &mut 0, &id, bytes).unwrap_err();
-    assert!(error.contains("segmented stream"));
+    assert!(error.contains("missing field"));
 }
 
 #[test]
@@ -415,4 +419,62 @@ fn music_group_projects_shared_resolved_gains_and_source_phase_together() {
     }
     assert_eq!(prepared.voices[0].position, prepared.voices[1].position);
     assert_eq!(engine.checkpoint().unwrap(), snapshot);
+}
+
+#[test]
+fn stream_metadata_enforces_authored_duration_and_stream_voice_capacity() {
+    let manifest = serde_json::to_vec(&json!({
+        "format":"engine-audio-stream", "version":1, "sample_rate":8000, "channels":1,
+        "segments":[{"asset":"a".repeat(64),"frames":8000}]
+    }))
+    .unwrap();
+    let id = format!("{:x}", Sha256::digest(&manifest));
+    let mut assets = NativeAudioAssets::default();
+    assets.insert_metadata_asset(&id, &manifest).unwrap();
+    let mut engine = source_engine(&id, 16);
+    engine.step(InputState::default()).unwrap();
+    assert!(assets.validate_world(engine.world(), 1. / 60.).is_ok());
+    assert!(
+        assets
+            .validate_world(engine.world(), 1. / 120.)
+            .unwrap_err()
+            .contains("one authored second")
+    );
+    let required = assets.required_assets(engine.world(), 1. / 60.).unwrap();
+    assert!(required.contains(&"a".repeat(64)));
+    let mut excessive = source_engine(&id, 17);
+    excessive.step(InputState::default()).unwrap();
+    assert!(
+        assets
+            .validate_world(excessive.world(), 1. / 60.)
+            .unwrap_err()
+            .contains("16 streamed voices")
+    );
+}
+
+#[test]
+fn new_music_group_waits_for_all_windows_but_rolling_music_keeps_playing() {
+    let group = |first_ready, second_ready, generation| {
+        let mut first = intent(&format!("music:{generation}:first"), 0.);
+        first.music_group = Some(format!("score:{generation}"));
+        first.window_ready = first_ready;
+        let mut second = intent(&format!("music:{generation}:second"), 0.);
+        second.music_group = first.music_group.clone();
+        second.window_ready = second_ready;
+        PreparedAudio {
+            voices: vec![first, second],
+        }
+    };
+    let mut mixer = Mixer::default();
+    mixer.apply(group(true, false, 1));
+    assert_eq!(mixer.len(), 0);
+    mixer.apply(group(true, true, 1));
+    assert_eq!(mixer.len(), 2);
+    mixer.apply(group(false, false, 1));
+    assert_eq!(mixer.len(), 2);
+    // A true logical restart has new voice keys and needs a complete group again.
+    mixer.apply(group(true, false, 2));
+    assert_eq!(mixer.len(), 0);
+    mixer.apply(group(true, true, 2));
+    assert_eq!(mixer.len(), 2);
 }

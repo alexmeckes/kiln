@@ -42,6 +42,8 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
     let mut page_paths = BTreeMap::new();
     let mut audio = NativeAudioAssets::default();
     let mut programs = Vec::new();
+    let mut streams = Vec::new();
+    let mut audio_paths = BTreeMap::new();
     for entry in entries {
         if kinds
             .insert(entry.asset_id.clone(), entry.kind.clone())
@@ -78,12 +80,36 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
             "tile_chunk" => {
                 engine_features::parse_tile_chunk_page(&bytes)?;
             }
-            "audio" => audio.insert_metadata_asset(&entry.asset_id, &bytes)?,
+            "audio" => {
+                crate::capabilities::audio_bytes(&bytes)?;
+                audio.insert_metadata_asset(&entry.asset_id, &bytes)?;
+                audio_paths.insert(entry.asset_id.clone(), entry.path.clone());
+                if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
+                    streams.push(
+                        engine_assets::audio::AudioStream::parse(&bytes).map_err(diagnostics)?,
+                    );
+                }
+            }
             "material_program" => {
                 let program = engine_assets::MaterialProgram::parse(&bytes).map_err(diagnostics)?;
                 programs.push(program);
             }
             kind => return Err(format!("Unsupported native asset kind: {kind}")),
+        }
+    }
+    // Check dormant chunks too, but retain no decoded PCM in this CPU-only pass.
+    for stream in streams {
+        for (index, segment) in stream.segments.iter().enumerate() {
+            let path = audio_paths
+                .get(&segment.asset)
+                .ok_or_else(|| format!("Missing native audio stream segment {}", segment.asset))?;
+            let bytes = package.read_payload(path)?;
+            if crate::digest(&bytes) != segment.asset {
+                return Err("Native audio stream segment hash mismatch".into());
+            }
+            stream
+                .validate_segment(index, &bytes)
+                .map_err(diagnostics)?;
         }
     }
     for program in programs {
@@ -265,7 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn audio_stream_manifest_is_rejected_without_an_audio_device() {
+    fn malformed_audio_stream_manifest_is_rejected_without_an_audio_device() {
         let (mut package, runtime) = fixture();
         indexed(
             &mut package,
@@ -273,10 +299,6 @@ mod tests {
             br#"{"format":"engine-audio-stream","version":1}"#,
             1,
         );
-        assert!(
-            verify_content(&package, &runtime)
-                .unwrap_err()
-                .contains("segmented stream")
-        );
+        assert!(verify_content(&package, &runtime).is_err());
     }
 }

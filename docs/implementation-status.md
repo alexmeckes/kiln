@@ -398,11 +398,12 @@ limits.
 
 The [native desktop player](native-player.md), selected with `--backend native`,
 links the same Rust game factory and `engine_runtime` to the shared wgpu renderer.
-It adds keyboard/mouse/controller mapping, bounded shared-layout UI painting, CPAL clip
+It adds keyboard/mouse/controller mapping, bounded shared-layout UI painting, CPAL clip/stream
 output and native quick-save/load. Native packages contain game content without
 the browser runtime, although export currently stages through the common web
-exporter first. Streaming audio, independent audio speed and audio DSP/rooms/occlusion are explicitly
-unsupported. The [macOS acceptance](native-player-acceptance.json) records real
+exporter first. [Native segmented streaming](audio.md#native-desktop-streaming)
+uses bounded background decoding, source-phase windows and saved logical clocks.
+Independent audio speed and audio DSP/rooms/occlusion remain unsupported. The [macOS acceptance](native-player-acceptance.json) records real
 Metal window execution, audio callbacks, disk-save relaunch and 26 exact Wasm
 simulation states. A separate OS keyboard/mouse check covers movement, UI,
 save/load, camera preservation and pause/resume. Public native exports and the

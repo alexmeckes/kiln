@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) struct Clip {
     pub samples: Vec<f32>,
+    pub stream: Option<engine_assets::audio::AudioStream>,
     pub sample_rate: u32,
     pub channels: usize,
     pub frames: usize,
@@ -10,7 +11,11 @@ pub(super) struct Clip {
 
 pub(super) struct VoiceIntent {
     pub key: String,
+    // Host-only initial group admission. Rolling voices never wait on lookahead.
+    pub music_group: Option<String>,
+    pub window_ready: bool,
     pub clip: Arc<Clip>,
+    pub segments: Vec<SegmentPcm>,
     pub position: f64,
     pub end: f64,
     pub rate: f64,
@@ -18,6 +23,33 @@ pub(super) struct VoiceIntent {
     pub paused: bool,
     pub gain: [f32; 2],
     pub spatial: bool,
+}
+
+pub(super) struct SegmentPcm {
+    pub id: String,
+    pub start: usize,
+    pub clip: Arc<Clip>,
+}
+
+impl VoiceIntent {
+    pub(super) fn sample(&self, frame: usize, channel: usize) -> Option<f32> {
+        if self.clip.stream.is_none() {
+            return self
+                .clip
+                .samples
+                .get(frame * self.clip.channels + channel)
+                .copied();
+        }
+        let index = self
+            .segments
+            .partition_point(|segment| segment.start <= frame);
+        let segment = self.segments.get(index.checked_sub(1)?)?;
+        segment
+            .clip
+            .samples
+            .get((frame - segment.start) * self.clip.channels + channel)
+            .copied()
+    }
 }
 
 /// A validated device projection. Creating one never changes current playback.
@@ -29,14 +61,41 @@ struct Voice {
     intent: VoiceIntent,
     position: f64,
     ended: bool,
+    last_segment: Option<usize>,
 }
 
 #[derive(Default)]
 pub(super) struct Mixer {
     voices: BTreeMap<String, Voice>,
+    pub underrun_frames: u64,
+    pub segment_crossings: u64,
 }
 
 impl Mixer {
+    pub fn positions(&self) -> impl Iterator<Item = (&VoiceIntent, f64)> {
+        self.voices
+            .values()
+            .map(|voice| (&voice.intent, voice.position))
+    }
+
+    pub fn stream_stats(&self) -> (usize, usize, usize) {
+        let mut clips = BTreeMap::new();
+        let voices = self
+            .voices
+            .values()
+            .filter(|voice| voice.intent.clip.stream.is_some())
+            .count();
+        for voice in self.voices.values() {
+            for segment in &voice.intent.segments {
+                clips.insert(
+                    Arc::as_ptr(&segment.clip) as usize,
+                    segment.clip.samples.len() * std::mem::size_of::<f32>(),
+                );
+            }
+        }
+        (voices, clips.len(), clips.values().sum())
+    }
+
     pub fn clear(&mut self) {
         self.voices.clear();
     }
@@ -45,7 +104,30 @@ impl Mixer {
         self.voices.len()
     }
 
-    pub fn apply(&mut self, frame: PreparedAudio) {
+    pub fn apply(&mut self, mut frame: PreparedAudio) {
+        let pending_groups: std::collections::BTreeSet<_> = frame
+            .voices
+            .iter()
+            .filter_map(|intent| intent.music_group.as_ref())
+            .filter(|group| {
+                frame.voices.iter().any(|intent| {
+                    intent.music_group.as_ref() == Some(*group)
+                        && !self.voices.contains_key(&intent.key)
+                }) && frame.voices.iter().any(|intent| {
+                    intent.music_group.as_ref() == Some(*group) && !intent.window_ready
+                })
+            })
+            .cloned()
+            .collect();
+        // Withheld voices remain in the pre-publication projection used by the
+        // resource owner. Admission retries at the latest logical source phase.
+        frame.voices.retain(|intent| {
+            self.voices.contains_key(&intent.key)
+                || intent
+                    .music_group
+                    .as_ref()
+                    .is_none_or(|group| !pending_groups.contains(group))
+        });
         self.voices
             .retain(|key, _| frame.voices.iter().any(|intent| intent.key == *key));
         for intent in frame.voices {
@@ -73,6 +155,7 @@ impl Mixer {
                     Voice {
                         position: intent.position,
                         ended: false,
+                        last_segment: None,
                         intent,
                     },
                 );
@@ -98,6 +181,24 @@ impl Mixer {
                 }
             }
             let first = voice.position.floor() as usize;
+            if intent.clip.stream.is_some() {
+                let segment = intent
+                    .segments
+                    .partition_point(|segment| segment.start <= first);
+                if let Some(segment) = segment
+                    .checked_sub(1)
+                    .and_then(|index| intent.segments.get(index))
+                    && first < segment.start + segment.clip.frames
+                {
+                    if voice
+                        .last_segment
+                        .is_some_and(|previous| previous != segment.start)
+                    {
+                        self.segment_crossings = self.segment_crossings.saturating_add(1);
+                    }
+                    voice.last_segment = Some(segment.start);
+                }
+            }
             let next = if first + 1 < intent.end.ceil() as usize {
                 first + 1
             } else if intent.looped {
@@ -108,11 +209,17 @@ impl Mixer {
             let fraction = (voice.position - first as f64) as f32;
             let sample = |channel: usize| {
                 let channel = channel.min(intent.clip.channels - 1);
-                let a = intent.clip.samples[first * intent.clip.channels + channel];
-                let b = intent.clip.samples[next * intent.clip.channels + channel];
-                a + (b - a) * fraction
+                let a = intent.sample(first, channel)?;
+                let b = intent.sample(next, channel)?;
+                Some(a + (b - a) * fraction)
             };
-            let mut stereo = [sample(0), sample(1)];
+            let mut stereo = match (sample(0), sample(1)) {
+                (Some(left), Some(right)) => [left, right],
+                _ => {
+                    self.underrun_frames = self.underrun_frames.saturating_add(1);
+                    [0.; 2]
+                }
+            };
             if intent.spatial {
                 let mono = (stereo[0] + stereo[1]) * 0.5;
                 stereo.fill(mono);

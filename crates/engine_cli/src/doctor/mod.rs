@@ -182,7 +182,9 @@ impl Project {
                     let Ok(bytes) = asset_bytes(id) else {
                         continue;
                     };
-                    if let Err(message) = engine_desktop::capabilities::audio_bytes(&bytes) {
+                    let supported =
+                        engine_desktop::capabilities::audio_metadata(&bytes, request.mobile());
+                    if let Err(message) = supported {
                         let details = crate::asset_references::reference_details(&resolved);
                         report.finding(
                             "target",
@@ -193,8 +195,16 @@ impl Project {
                             details.clone(),
                         );
                     } else if !audio.contains_key(id) {
-                        match engine_assets::audio::inspect_audio(&bytes) {
+                        let metadata = supported;
+                        match metadata {
                             Ok(info) => {
+                                if info.codec == "stream" {
+                                    report.observations.insert("native_audio_stream_capacity".into(), json!({
+                                        "admission":"dynamic per live logical, callback and candidate windows",
+                                        "max_pcm_bytes":engine_desktop::capabilities::MAX_NATIVE_AUDIO_BYTES,
+                                        "static_residency_guarantee":false
+                                    }));
+                                }
                                 audio.insert(id.clone(), info);
                             }
                             Err(error) => {
@@ -204,7 +214,7 @@ impl Project {
                                     Some(relative),
                                     "native_audio_metadata",
                                     details["path"].as_str().unwrap_or(""),
-                                    &error.message,
+                                    &error,
                                     details.clone(),
                                 );
                             }
