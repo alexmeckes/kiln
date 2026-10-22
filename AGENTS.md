@@ -113,7 +113,11 @@ batches. Stage complete candidates before publication, keep exact value and enti
 preimages distinct from incarnation guards, and reject stale work at its boundary.
 Restore validates without executing or refreshing observations. Generic resource
 replacement must never expose engine-owned authority or channel internals; checked
-access requires each resource/channel write in addition to structural permission.
+access requires each component/resource/channel write in addition to structural
+permission. Component operations guard only typed presence/value and target
+incarnation; build transient replacements from current entity definitions. Preserve
+unrelated edits and distinguish present-null components from absence in saves.
+Validate the complete candidate and reject overlapping whole-entity/component edits.
 
 `docs/value-modifiers.md` defines typed scalar bases and scoped additive,
 multiplicative and priority-override contributions. Consumers explicitly read

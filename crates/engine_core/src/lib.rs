@@ -402,6 +402,7 @@ pub trait Plugin {
 #[derive(Clone)]
 struct ComponentBinding {
     ty: TypeId,
+    normalize: fn(Value) -> Result<Value, String>,
     insert: fn(&mut EcsWorld, Entity, Value) -> Result<(), String>,
     encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
 }
@@ -564,6 +565,10 @@ impl EngineBuilder {
             name.into(),
             ComponentBinding {
                 ty: TypeId::of::<T>(),
+                normalize: |value| {
+                    let value: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
+                    serde_json::to_value(value).map_err(|e| e.to_string())
+                },
                 insert: |world, entity, value| {
                     let v: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
                     world.entity_mut(entity).insert(v);

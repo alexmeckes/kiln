@@ -6,6 +6,11 @@ use crate::deferred_commands::{DeferredCommandId, EntityLifetime};
 use crate::messages::Message;
 use crate::scopes::ScopeId;
 use std::marker::PhantomData;
+mod components;
+pub use components::{
+    AtomicComponentObservation, MAX_ATOMIC_COMPONENT_BYTES, MAX_ATOMIC_COMPONENT_WRITES,
+    MAX_ATOMIC_COMPONENTS,
+};
 
 pub const MAX_ATOMIC_RESOURCES: usize = 32;
 pub const MAX_ATOMIC_RESOURCE_WRITES: usize = 32;
@@ -14,6 +19,56 @@ pub const MAX_ATOMIC_RESOURCE_BYTES: usize = 64 * 1024;
 
 type PreparedResource = Box<dyn Any + Send + Sync>;
 type PrepareMessages = fn(&EngineWorld, &[Value]) -> Result<PreparedResource, String>;
+
+// Match canonical_hash's JSON transport semantics without serialization or
+// hashing allocations. Payload bounds are checked before these comparisons.
+fn json_equivalent(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(left), Value::Bool(right)) => left == right,
+        (Value::String(left), Value::String(right)) => left == right,
+        (Value::Number(left), Value::Number(right)) => match (left.as_f64(), right.as_f64()) {
+            (Some(left), Some(right)) if left.is_finite() && right.is_finite() => {
+                (left == 0. && right == 0.) || left.to_bits() == right.to_bits()
+            }
+            _ => false,
+        },
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(left, right)| json_equivalent(left, right))
+        }
+        (Value::Object(left), Value::Object(right)) => {
+            left.len() == right.len()
+                && left.iter().all(|(key, left)| {
+                    right
+                        .get(key)
+                        .is_some_and(|right| json_equivalent(left, right))
+                })
+        }
+        _ => false,
+    }
+}
+fn optional_json_equivalent(left: Option<&Value>, right: Option<&Value>) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => json_equivalent(left, right),
+        _ => false,
+    }
+}
+fn entity_equivalent(left: &EntityDef, right: &EntityDef) -> bool {
+    left.label == right.label
+        && left.parent == right.parent
+        && left.components.len() == right.components.len()
+        && left.components.iter().all(|(name, left)| {
+            right
+                .components
+                .get(name)
+                .is_some_and(|right| json_equivalent(left, right))
+        })
+}
 
 pub(crate) struct AtomicMessageAdapter {
     pub(crate) ty: TypeId,
@@ -35,6 +90,9 @@ impl Clone for AtomicMessageAdapter {
 pub(crate) struct AtomicRegistry {
     resources: BTreeSet<String>,
     messages: BTreeMap<String, AtomicMessageAdapter>,
+    components: BTreeSet<String>,
+    // Derived only at explicit component opt-in; absent from catalog and saves.
+    component_scratch: BTreeSet<String>,
 }
 pub(crate) fn installed(registry: &Registry) -> bool {
     registry.atomic_commands.is_some()
@@ -98,6 +156,8 @@ pub struct AtomicCommandBatch {
     pub entities: EntityBatch,
     resources: Vec<ResourceCas>,
     messages: Vec<Publication>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    components: Vec<components::ComponentWrite>,
 }
 impl AtomicCommandBatch {
     pub fn new(entities: EntityBatch) -> Self {
@@ -112,6 +172,7 @@ impl AtomicCommandBatch {
             .iter()
             .map(|r| r.resource.as_str())
             .chain(self.messages.iter().map(|m| m.channel.as_str()))
+            .chain(components::write_names(&self.components))
     }
     pub fn compare_exchange_resource<
         T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static,
@@ -173,6 +234,7 @@ impl AtomicCommandBatch {
                 sources: BTreeMap::new(),
                 resources: self.resources,
                 messages: self.messages,
+                components: self.components,
             },
         )
     }
@@ -318,6 +380,8 @@ pub(crate) struct AtomicPayload {
     sources: BTreeMap<String, EntityDef>,
     resources: Vec<ResourceCas>,
     messages: Vec<Publication>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    components: Vec<components::ComponentWrite>,
 }
 fn source_ids(batch: &EntityBatch, removed: &BTreeSet<String>) -> BTreeSet<String> {
     batch
@@ -329,6 +393,38 @@ fn source_ids(batch: &EntityBatch, removed: &BTreeSet<String>) -> BTreeSet<Strin
 }
 pub(crate) fn entities_empty(batch: &EntityBatch) -> bool {
     batch.spawn.is_empty() && batch.replace.is_empty() && batch.despawn.is_empty()
+}
+pub(crate) fn prepare_entities(
+    world: &EngineWorld,
+    batch: &EntityBatch,
+    payload: &AtomicPayload,
+) -> Result<Option<entity_lifecycle::PreparedEntityBatch>, String> {
+    if payload.components.is_empty() {
+        return if entities_empty(batch) {
+            Ok(None)
+        } else {
+            world.prepare_entity_batch(batch.clone()).map(Some)
+        };
+    }
+    let removed = world.subtree_ids(&batch.despawn);
+    components::validate_shape(&payload.components, batch, &removed)?;
+    let effective = components::materialize(world, batch, &payload.components)?;
+    world.prepare_entity_batch(effective).map(Some)
+}
+pub(crate) fn component_endpoints(
+    world: &EngineWorld,
+    payload: &AtomicPayload,
+    batch: &EntityBatch,
+) -> Result<BTreeSet<String>, String> {
+    let mut endpoints = components::endpoints(world, &payload.components)?;
+    endpoints.retain(|id| !batch.spawn.contains_key(id));
+    Ok(endpoints)
+}
+pub(crate) fn validate_component_guards(
+    payload: &AtomicPayload,
+    guards: &BTreeMap<String, u64>,
+) -> Result<(), String> {
+    components::validate_guards(&payload.components, guards)
 }
 fn value_bytes(value: &Value) -> Result<(), String> {
     validate_wire_numbers(value)?;
@@ -359,7 +455,7 @@ fn canonical_resource(
     value: &Value,
 ) -> Result<PreparedResource, String> {
     let (decoded, canonical) = decode_resource(reg, name, value.clone())?;
-    if canonical != *value {
+    if !json_equivalent(&canonical, value) {
         return Err("Atomic resource payload is not codec-canonical".into());
     }
     Ok(decoded)
@@ -369,6 +465,7 @@ pub(crate) fn validate_shape(
     batch: &EntityBatch,
     removed: &BTreeSet<String>,
 ) -> Result<(), String> {
+    components::validate_shape(&payload.components, batch, removed)?;
     if payload.sources.keys().cloned().collect::<BTreeSet<_>>() != source_ids(batch, removed)
         || payload.resources.len() > MAX_ATOMIC_RESOURCE_WRITES
         || payload.messages.len() > MAX_ATOMIC_PUBLICATIONS
@@ -407,6 +504,7 @@ pub(crate) fn validate_payload(
 ) -> Result<(), String> {
     let reg = registry(&world.registry)?;
     validate_shape(payload, batch, removed)?;
+    components::validate_payload(world, &payload.components)?;
     if !payload.sources.is_empty() {
         let mut ecs = EcsWorld::new();
         for (id, entity) in &payload.sources {
@@ -425,7 +523,10 @@ pub(crate) fn validate_payload(
             .messages
             .get(&message.channel)
             .ok_or("Atomic message channel has not opted in")?;
-        if (adapter.normalize)(message.payload.clone())? != message.payload {
+        if !json_equivalent(
+            &(adapter.normalize)(message.payload.clone())?,
+            &message.payload,
+        ) {
             return Err("Atomic message payload is not codec-canonical".into());
         }
     }
@@ -467,7 +568,7 @@ fn validate_source_entity(
             .get(name)
             .ok_or("Missing atomic source runtime codec")?;
         (binding.insert)(ecs, id, value.clone())?;
-        if (binding.encode)(ecs, id)?.as_ref() != Some(value) {
+        if !optional_json_equivalent((binding.encode)(ecs, id)?.as_ref(), Some(value)) {
             return Err(format!("Noncanonical atomic source component {name}"));
         }
     }
@@ -518,13 +619,16 @@ fn stage(
 ) -> Result<BTreeMap<String, PreparedResource>, String> {
     let reg = registry(&world.registry)?;
     for (id, expected) in &payload.sources {
-        if source_entity(world, id)?.as_ref() != Some(expected) {
+        if !source_entity(world, id)?
+            .as_ref()
+            .is_some_and(|actual| entity_equivalent(actual, expected))
+        {
             return Err("Atomic entity source changed".into());
         }
     }
     let mut staged = BTreeMap::new();
     for write in &payload.resources {
-        if world.resource_json(&write.resource)? != write.expected {
+        if !json_equivalent(&world.resource_json(&write.resource)?, &write.expected) {
             return Err(format!(
                 "Atomic resource compare-exchange conflict: {}",
                 write.resource
@@ -557,11 +661,7 @@ pub(crate) fn apply(
     payload: AtomicPayload,
     removed: &BTreeSet<String>,
 ) -> Result<(), String> {
-    let prepared = if entities_empty(&batch) {
-        None
-    } else {
-        Some(world.prepare_entity_batch(batch)?)
-    };
+    let prepared = prepare_entities(world, &batch, &payload)?;
     if prepared
         .as_ref()
         .map(|p| &p.removed)
@@ -584,13 +684,19 @@ pub(crate) fn apply(
     Ok(())
 }
 fn contract(registry: &AtomicRegistry) -> Value {
-    json!({"version":1,"boundary":"existing_next_unpaused_deferred_boundary","order":"shared_ticket_ascending",
+    let mut value = json!({"version":1,"boundary":"existing_next_unpaused_deferred_boundary","order":"shared_ticket_ascending",
         "sources":"exact_canonical_entity_preimages_and_resource_value_cas","validation":"scene_and_registered_pure_codecs_only",
         "publication":"all_preflight_before_entity_resource_message_commit","resources":registry.resources,
         "messages":registry.messages.keys().collect::<Vec<_>>(),
         "limits":{"resource_kinds":MAX_ATOMIC_RESOURCES,"resource_writes":MAX_ATOMIC_RESOURCE_WRITES,
             "publications":MAX_ATOMIC_PUBLICATIONS,"resource_value_bytes":MAX_ATOMIC_RESOURCE_BYTES,
-            "pending_bytes":crate::deferred_commands::MAX_DEFERRED_BYTES,"tickets":crate::deferred_commands::MAX_DEFERRED_COMMANDS}})
+            "pending_bytes":crate::deferred_commands::MAX_DEFERRED_BYTES,"tickets":crate::deferred_commands::MAX_DEFERRED_COMMANDS}});
+    if !registry.components.is_empty() {
+        value["components"] = json!({"kinds":registry.components,"conflict":"touched_component_exact_value_only",
+            "absence":"tagged_absent_or_present_including_null","merge":"current_untouched_entity_fields",
+            "max_kinds":MAX_ATOMIC_COMPONENTS,"max_writes":MAX_ATOMIC_COMPONENT_WRITES,"value_bytes":MAX_ATOMIC_COMPONENT_BYTES});
+    }
+    value
 }
 fn refresh_descriptor(builder: &mut EngineBuilder) {
     let descriptor = contract(builder.registry.atomic_commands.as_ref().unwrap());
@@ -613,6 +719,50 @@ mod tests {
     use crate::deferred_commands::{DEFERRED_COMMANDS, DeferredCommandsPlugin};
     const SCENE: &str = "ac120000-0000-4000-8000-000000000000";
     const OWNER: &str = "ac120000-0000-4000-8000-000000000001";
+    #[test]
+    fn numeric_json_equivalence_matches_transport_hash_without_rounding_or_shape_changes() {
+        let adjacent = f64::from_bits(0.125_f64.to_bits() + 1);
+        let cases = [
+            (json!(1), json!(1.0), true),
+            (json!(-0.0), json!(0), true),
+            (
+                json!(9_007_199_254_740_991_u64),
+                json!(9_007_199_254_740_991.0_f64),
+                true,
+            ),
+            (
+                json!({"nested":[1,-0.0,{"value":2.0}]}),
+                json!({"nested":[1.0,0,{"value":2}]}),
+                true,
+            ),
+            (json!(0.125), json!(adjacent), false),
+            (
+                json!({"value":1}),
+                json!({"value":1.0,"default":false}),
+                false,
+            ),
+            (json!([1]), json!([1.0, null]), false),
+            (json!("1"), json!(1), false),
+            (json!(false), json!(0), false),
+        ];
+        for (left, right, equivalent) in cases {
+            assert_eq!(json_equivalent(&left, &right), equivalent);
+            assert_eq!(
+                canonical_hash(&left).unwrap() == canonical_hash(&right).unwrap(),
+                equivalent
+            );
+        }
+        assert!(!optional_json_equivalent(None, Some(&Value::Null)));
+        let original = entity();
+        let mut transported = original.clone();
+        transported
+            .components
+            .get_mut("engine.transform3d@1")
+            .unwrap()["translation"] = json!([0, 0, 0]);
+        assert!(entity_equivalent(&original, &transported));
+        transported.label.push('!');
+        assert!(!entity_equivalent(&original, &transported));
+    }
     #[derive(Clone, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Counter {
@@ -733,6 +883,7 @@ mod tests {
             sources: BTreeMap::from([(OWNER.into(), entity())]),
             resources: vec![],
             messages: vec![],
+            components: vec![],
         };
         validate_payload(w, &payload, &batch, &removed).unwrap();
         payload.sources.get_mut(OWNER).unwrap().label = "Historical source differs".into();
@@ -757,7 +908,8 @@ mod tests {
             .components
             .get_mut("engine.transform3d@1")
             .unwrap()["translation"] = json!([0, 0, 0]);
-        assert!(validate_payload(w, &payload, &batch, &removed).is_err());
+        validate_payload(w, &payload, &batch, &removed).unwrap();
+        stage(w, &payload).unwrap();
         payload.sources.clear();
         assert!(validate_shape(&payload, &batch, &removed).is_err());
     }
@@ -775,6 +927,7 @@ mod tests {
                 replacement: json!({"value":4,"enabled":false}),
             }],
             messages: vec![],
+            components: vec![],
         };
         validate_payload(w, &payload, &batch, &removed).unwrap();
         assert!(stage(w, &payload).is_err());

@@ -34,7 +34,10 @@ existing subsystem adapters; this does not introduce automatic component writes
 or a game-specific stat/effect framework.
 
 [Atomic runtime batches](atomic-commands.md) combine deferred entity edits,
-opt-in typed resource compare/exchange and typed message publication. Detached
+opt-in typed resource compare/exchange, typed component insert/replace/remove and
+message publication. Component observations pin presence/value and incarnation;
+unrelated movement or presentation-component edits survive queued mutations.
+Complete entity candidate validation remains the staging path. Detached
 preparation precedes all domain writes; stale observations, capacity failures and
 expired owners produce durable rejected/cancelled receipts. The existing queue
 orders batches and preserves them through pause and saves. This is bounded staged

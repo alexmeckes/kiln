@@ -185,3 +185,11 @@ read, plus explicit writes to every replaced resource and published message
 channel. Resource observations require resource read access; scoped admission
 also requires scope read access. All permissions are checked before enqueueing.
 The broad structural capability does not grant arbitrary resource replacement.
+
+Typed atomic component observations require the component's read permission and
+`$entities` read. Checked `insert_atomic_component`, `replace_atomic_component`
+and `remove_atomic_component` capture helpers require the component's write
+permission. Both submit variants recheck every component write, including
+prebuilt batches. These permissions also apply to absent components. The existing
+whole-entity `$commands` capability remains broad; it does not replace the typed
+adapter's explicit declaration.

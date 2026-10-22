@@ -1,6 +1,6 @@
 # Atomic runtime command batches
 
-`engine_core::atomic_commands` combines deferred entity edits, explicit typed
+`engine_core::atomic_commands` combines deferred entity and component edits, explicit typed
 resource compare/exchange and typed message publication in one bounded operation.
 For example, a game can consume an inventory item, spawn its effect entity and
 publish an activation message together. If any part fails admission or boundary
@@ -45,6 +45,10 @@ Resource observations capture the scene, registered type and normalized serializ
 value. The resource must still match that value when the batch is admitted and
 when it commits. This is value comparison, not a revision or mutation-history
 check: a value that changes and then returns to the observed value matches again.
+Numeric comparisons follow the engine's canonical JSON rules: `1` and `1.0`
+match, as do positive and negative zero. Other finite floating-point values must
+match exactly; field omission and shape changes are not numeric normalization.
+This preserves pending saves through JavaScript stringify/parse.
 Duplicate writes to one resource in a batch are rejected. Observations and queued
 payloads can survive checkpoints; they are not portable authorization tokens.
 
@@ -56,6 +60,67 @@ newly attached children are never silently added to a queued removal. Replacemen
 cover the complete entity definition. Schedule their capture after other systems
 that write that entity in the same tick, or expect those later edits to invalidate
 the queued replacement.
+
+## Typed component operations
+
+Enable each registered Rust component type with
+`builder.enable_atomic_component::<Health>()`. Capture an observation with
+`world.observe_atomic_component::<Health>(&target_lifetime)`, then add a typed
+operation to the existing batch:
+
+```rust,ignore
+builder.enable_atomic_component::<Health>()?;
+let target = world.entity_lifetime(target_id).ok_or("Missing target")?;
+let observed = world.observe_atomic_component::<Health>(&target)?;
+let mut batch = AtomicCommandBatch::default();
+batch.replace_component(&world, &observed, Health { current: 75 })?;
+let ticket = world.defer_atomic_batch(&owner, batch)?;
+```
+
+`insert_component` requires observed absence. `replace_component` and
+`remove_component` require observed presence. They capture the registered type,
+scene and target incarnation along with a canonical value or explicit absence.
+A present component serialized as JSON `null` remains distinct from an absent
+component through saves. Capture never mutates the live entity.
+
+Both admission and commit compare only the touched component's value or absence.
+For example, a queued Health replacement survives an intervening Transform edit,
+a label change or reparenting. Its candidate preserves those latest unrelated
+values. Two competing Health replacements still conflict, and destroying and
+recreating the target never retargets a captured observation. As with resources,
+this is exact-value comparison; a value that changes and returns to the observed
+value matches again.
+
+Each `(entity, component)` pair may appear only once per batch. Different components
+on the same entity can be edited together. A component operation cannot target an
+entity also spawned, completely replaced or removed by that batch, including a
+descendant in its destruction closure. Put initial components in a spawn's entity
+definition. These restrictions make overlapping writes explicit rather than
+assigning a hidden order to them.
+
+Declared entity references in replacement component values receive incarnation
+guards; references to entities spawned by the same batch resolve in its complete
+candidate. Complete final-scene validation still applies. Removing a component or
+repairing a reference cannot bypass registered scene constraints, hierarchy rules
+or subsystem authority. The batch can combine these changes with resource writes
+and messages under the same all-or-nothing publication contract.
+
+Historical component observations remain saved inputs. Restore checks their
+registered types, canonical values, bounds and guard coverage without refreshing
+them from the live world. A well-formed stale observation settles at the normal
+boundary. Registration and its limits are discoverable in the atomic contract.
+Applications that do not enable component operations retain the prior atomic
+catalog and omit empty component-operation fields from the queue wire format.
+
+Limits are 64 enabled component kinds, 128 component operations per batch and
+64 KiB per present expected/replacement value. All operations and guards count
+toward the existing 512 KiB pending queue envelope. Rejected capture/admission
+leaves the batch or queue unchanged and consumes no ticket.
+
+The implementation builds complete entity candidates from current state and
+passes them through the existing structural validation/publication path. It
+preserves unrelated component data but still has whole-scene staging costs and
+conservative change-journal invalidation; it is not an in-place sparse ECS commit.
 
 ## Boundary and failure behavior
 
@@ -105,12 +170,19 @@ restores and rejects or cancels at its normal boundary. Derived prepared ECS and
 channel candidates are transient and are rebuilt rather than checkpointed.
 
 Checked callbacks require `$commands` write and `$entities` read, plus write
-permission for every replaced resource and published channel. Observing a resource
+permission for every touched component, replaced resource and published channel. Observing a resource
 requires its read permission. Scoped admission additionally requires scope read
 permission. Use the checked view's `compare_exchange_atomic_resource` and
 `publish_atomic_message` helpers to populate a batch without exposing the raw
 world. Submission checks every requested write again. The structural capability
-alone does not authorize resource writes.
+alone does not authorize resource or component operations through these typed
+adapters. The existing whole-entity structural capability retains its broad scope.
+
+Checked component observations require component read and `$entities` read.
+Use `insert_atomic_component`, `replace_atomic_component` and
+`remove_atomic_component` on the checked view to populate a batch; each requires
+the named component's write permission. Submission checks all component writes
+again, including batches captured elsewhere.
 
 ## Verification
 
@@ -127,3 +199,38 @@ GPU or device parity.
 
 The recorded acceptance results and storage accounting are in
 [atomic-commands-acceptance.json](atomic-commands-acceptance.json).
+
+For typed component continuation and staging measurements:
+
+```sh
+cargo test -p engine_core --test atomic_components --test atomic_components_fixture --locked
+node scripts/check-atomic-components.mjs NEW_DIRECTORY
+cargo build -p engine_core --example atomic_components_bench --release --locked
+target/release/examples/atomic_components_bench
+```
+
+Run the benchmark after compilation stops. It compares successful whole-entity
+and typed-component batches at 32 and 256 entities in alternating trials, with
+allocation and timing scope recorded in its output. CPU staging measurements do
+not establish game frame rates. The typed-component acceptance results are in
+[atomic-components-acceptance.json](atomic-components-acceptance.json).
+
+The recorded release run edits 32 components per batch. Removing redundant
+scratch ECS construction from plain-component normalization reduced capture
+allocation calls from 11,620 to 1,252 (89%), with requested bytes falling from
+2,109,568 to 213,472. Median capture time fell from 0.66–0.68 ms to 0.09–0.10 ms
+across the two scene sizes. Components with hooks or required components retain
+the original detached insertion/encoding path; complete candidate validation and
+commit remain unchanged.
+
+| Scene entities | Component admission allocations, before → after | Complete step allocations, before → after |
+|---|---:|---:|
+| 32 | 10,603 → 3,691 | 11,673 → 4,761 |
+| 256 | 16,130 → 9,218 | 23,107 → 16,195 |
+
+These are medians of five trial means with eight paired samples each, after two
+warmup pairs per scene size. All 80 final complete checkpoints matched the
+whole-entity arm. Before/after timings were collected sequentially on a development
+host; the larger scene's complete-step time did not improve, and the unchanged
+whole-entity arm also slowed. Allocation reductions are repeatable in this fixture,
+but the measurements do not establish an overall staging or frame-rate speedup.

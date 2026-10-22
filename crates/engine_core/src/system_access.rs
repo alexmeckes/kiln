@@ -328,6 +328,48 @@ impl SystemWorld<'_> {
         Ok(())
     }
 
+    /// Observe one component or its absence on an exact live incarnation.
+    pub fn observe_atomic_component<T: Component>(
+        &self,
+        target: &deferred_commands::EntityLifetime,
+    ) -> Result<crate::atomic_commands::AtomicComponentObservation<T>, String> {
+        self.component::<T>(false)?;
+        self.permit(ENTITIES, false)?;
+        self.world.observe_atomic_component::<T>(target)
+    }
+
+    pub fn insert_atomic_component<T: Component<Mutability = Mutable> + Serialize>(
+        &self,
+        batch: &mut crate::atomic_commands::AtomicCommandBatch,
+        expected: &crate::atomic_commands::AtomicComponentObservation<T>,
+        value: T,
+    ) -> Result<(), String> {
+        self.component::<T>(true)?;
+        batch.insert_component(self.world, expected, value)?;
+        Ok(())
+    }
+
+    pub fn replace_atomic_component<T: Component<Mutability = Mutable> + Serialize>(
+        &self,
+        batch: &mut crate::atomic_commands::AtomicCommandBatch,
+        expected: &crate::atomic_commands::AtomicComponentObservation<T>,
+        value: T,
+    ) -> Result<(), String> {
+        self.component::<T>(true)?;
+        batch.replace_component(self.world, expected, value)?;
+        Ok(())
+    }
+
+    pub fn remove_atomic_component<T: Component<Mutability = Mutable>>(
+        &self,
+        batch: &mut crate::atomic_commands::AtomicCommandBatch,
+        expected: &crate::atomic_commands::AtomicComponentObservation<T>,
+    ) -> Result<(), String> {
+        self.component::<T>(true)?;
+        batch.remove_component(self.world, expected)?;
+        Ok(())
+    }
+
     /// Structural access does not grant writes to resources or message channels.
     /// Check the complete declared effect set before admitting any queued work.
     pub fn defer_atomic_batch(

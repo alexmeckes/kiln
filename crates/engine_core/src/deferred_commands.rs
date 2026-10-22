@@ -194,6 +194,15 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
                 &command.batch,
                 &command.removed,
             )?;
+            crate::atomic_commands::validate_component_guards(atomic, &command.guards)?;
+            if crate::atomic_commands::component_endpoints(world, atomic, &command.batch)?
+                .iter()
+                .any(|id| !command.guards.contains_key(id))
+            {
+                return Err(
+                    "Atomic component endpoint is missing its captured incarnation guard".into(),
+                );
+            }
         }
         if let Some(scope) = &command.scope {
             crate::scopes::validate_scope_binding(world, scope, &command.owner)?;
@@ -300,13 +309,20 @@ impl EngineWorld {
                 .filter(|id| *id <= MAX_TICK)
                 .ok_or("Deferred ticket serial exhausted")?,
         );
-        let removed = if atomic.is_some() && crate::atomic_commands::entities_empty(&batch) {
-            BTreeSet::new()
+        let removed = if let Some(payload) = &atomic {
+            crate::atomic_commands::prepare_entities(self, &batch, payload)?
+                .map(|prepared| prepared.removed)
+                .unwrap_or_default()
         } else {
             self.prepare_entity_batch(batch.clone())?.removed
         };
         let mut endpoints = batch_endpoints(self, &batch)?;
         endpoints.extend(removed.iter().cloned());
+        if let Some(payload) = &atomic {
+            endpoints.extend(crate::atomic_commands::component_endpoints(
+                self, payload, &batch,
+            )?);
+        }
         let guards = endpoints
             .into_iter()
             .map(|id| {
