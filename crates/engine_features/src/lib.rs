@@ -57,6 +57,7 @@ pub mod terrain;
 pub mod tile_animation;
 pub mod tiles;
 pub mod trails;
+pub mod transform_constraints;
 pub mod ui;
 pub mod ui_control;
 pub mod ui_layout;
@@ -109,6 +110,7 @@ pub use sprite_animation::*;
 pub use tile_animation::*;
 pub use tiles::*;
 pub use trails::*;
+pub use transform_constraints::*;
 pub use ui::*;
 pub use ui_control::*;
 pub use ui_layout::*;
@@ -554,6 +556,7 @@ impl Plugin for FeaturesTypesPlugin {
         sequence::register(builder)?;
         runtime_tweens::register(builder)?;
         paths::register(builder)?;
+        transform_constraints::register(builder)?;
         behavior::register(builder)?;
         dormancy::register(builder)?;
         Ok(())
@@ -658,6 +661,7 @@ impl Plugin for FeaturesPlugin {
             SystemDescriptor::new("features.initialize")
                 .writes(ANIMATION_OBSERVATIONS)
                 .writes(PATH_FOLLOWER_STATE)
+                .writes(TRANSFORM_CONSTRAINT_STATE)
                 .writes("engine.path_cache@1")
                 .writes(ANIMATION_STATE)
                 .writes(PARTICLE_STATE)
@@ -818,6 +822,28 @@ impl Plugin for FeaturesPlugin {
             camera = camera.after("physics.step");
         }
         builder.add_system(camera, camera::update)?;
+        let mut constraints = SystemDescriptor::new("features.transform_constraints")
+            .after("features.animation")
+            .after("features.animation_blend")
+            .after("features.rig")
+            .after("features.sequence")
+            .after("features.tweens")
+            .after("features.path_transform")
+            .before("features.follow_camera")
+            .before("features.trails")
+            .before("features.particles")
+            .reads(TRANSFORM_CONSTRAINT)
+            .writes(TRANSFORM_CONSTRAINT_STATE)
+            .writes("engine.transform3d@1");
+        for step in ["physics.step", "physics2d.step"] {
+            if builder.catalog()["systems"]
+                .as_array()
+                .is_some_and(|systems| systems.iter().any(|s| s["name"] == step))
+            {
+                constraints = constraints.after(step);
+            }
+        }
+        builder.add_system(constraints, transform_constraints::update)?;
         builder.add_system(
             SystemDescriptor::new("features.audio")
                 .reads(AUDIO_SOURCE)
@@ -906,6 +932,7 @@ impl Plugin for FeaturesPlugin {
         builder.add_reconcile_system(
             SystemDescriptor::new("features.reconcile")
                 .writes(PATH_FOLLOWER_STATE)
+                .writes(TRANSFORM_CONSTRAINT_STATE)
                 .writes("engine.path_cache@1")
                 .writes(ANIMATION_OBSERVATIONS)
                 .writes(RIG_STATE)
@@ -936,6 +963,7 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
 
 fn validate_world(world: &EngineWorld) -> Result<(), String> {
     paths::validate_world(world)?;
+    transform_constraints::validate_world(world)?;
     chunked_tiles::validate_world(world)?;
     terrain::stream::validate_world(world)?;
     sequence::validate_world(world)?;
@@ -981,6 +1009,7 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
     animation_controller::initialize(world)?;
     motion_warp::initialize(world)?;
     sequence::initialize(world, context)?;
+    transform_constraints::initialize(world)?;
     camera::initialize(world, context)?;
     audio::initialize(world, context)?;
     audio_mixer::initialize(world, context)?;

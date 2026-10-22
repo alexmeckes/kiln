@@ -108,6 +108,15 @@ unsafe interpolation; unresolved overlap or placement conflicts stay explicit.
 
 [GPU particles](gpu-particles.md) are an explicit compute-only visual path, separate from authoritative CPU particles: saved source pins, seeds and fixed-tick phases reconstruct looping local-space ballistic billboards. Native/WebGPU support is capability-gated; WebGL2 rejects it. This is not arbitrary compute scheduling or collision-driven gameplay. See [verification procedure and limits](runtime-rendering-verification.md).
 
+[Transform constraints](transform-constraints.md) provide ordinary-entity aim and
+weighted world-space position/rotation copying with explicit offsets and axes.
+A bounded dependency graph includes hierarchy influence; complete outputs stage
+before publication. Constraints reject competing transform writers and physical
+descendants. Target incarnation expiry and source edits require explicit reset;
+saved captured samples validate without resampling live targets. Scale remains
+unowned. This is fixed-tick transform control, not a physical joint or general
+expression graph.
+
 [Spatial paths](spatial-paths.md) add bounded world-space XY/XYZ cubic curves,
 reusable distance samplers and checkpointed follower intent. Loop/clamp, signed
 speed, pause, explicit seek/reset and source-incarnation expiry preserve sampled

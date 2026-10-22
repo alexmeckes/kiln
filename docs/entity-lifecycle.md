@@ -129,7 +129,7 @@ and overlapping selectors resolve each concrete field once. The walker bounds
 selector depth, traversal and reference count. Declare live bindings explicitly;
 do not declare historical provenance strings as live bindings.
 
-The checked batch rejects any surviving declared reference into its removal set.
+By default, the checked batch rejects a surviving declared reference into its removal set.
 Repair those fields explicitly through `replace`, or include their owners in the
 removed subtree. It never guesses which references to null or which unrelated
 owners to delete. Component/domain validators still define other missing-target
@@ -140,6 +140,16 @@ UUID-looking strings, resource fields, queued requests or historical observation
 
 `ComponentRegistry::entity_references` exposes the same bounded walker for custom
 authoring/inspection. It describes declared edges, not ownership policy.
+
+A registered component whose runtime deliberately handles target expiry may opt
+in with descriptor metadata `retain_entity_references_on_delete: true`. This
+applies to that component's declared references only. Absent, malformed or false
+metadata retains the default protection. Checked deletion preserves the referring
+component unchanged and still validates the complete candidate; it does not
+invent cleanup or bypass the component's missing-target rules. Reference discovery,
+prefab remapping and incarnation guards for new deferred work remain unchanged.
+[Transform constraints](transform-constraints.md) use this policy to hold their
+historical sample until expiry is observed, including after save/load.
 
 ## Runtime prefab instantiation
 

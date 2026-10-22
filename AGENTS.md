@@ -200,6 +200,15 @@ and historical samples on restore, and require explicit reset after source
 change/expiry. Followers never move physics directly; the opt-in root nonphysical
 translation adapter rejects physical descendants and competing animation/sequence
 writers, and preflights authority and bounds before writes.
+`docs/transform-constraints.md` defines ordinary nonphysical aim/copy ownership.
+Stage the complete hierarchy-aware dependency graph after movement and before
+camera/trail consumers. Preserve unowned channels and reject competing writers;
+constraints cannot move physical descendants. Bind owner and target incarnations,
+retain declared target references on deletion through the explicit descriptor
+policy without bypassing candidate validators or new-work guards,
+require explicit reset after source change/target expiry, and replay captured
+frames only for save validation. Zero-time edits never resample existing history.
+
 `docs/root-motion.md` defines translation, optional Y-axis turn and opt-in full quaternion extraction. Full rotation requires a centered pivot and all/no translation axes; planar consumers reject it. Root-motion deltas are
 read-only intent: one scheduled consumer converts/applies them to its movement
 system. The extractor never writes the rig owner's physical transform.

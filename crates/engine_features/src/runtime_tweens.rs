@@ -415,6 +415,25 @@ fn update(world: &mut EngineWorld, domain: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Recheck ownership without reading property values or advancing tween clocks.
+/// Used when a newly installed ordinary transform owner is reconciled/sampled.
+pub(crate) fn validate_target_authority(world: &EngineWorld) -> Result<(), String> {
+    let Some(state) = world.resource::<Tweens>() else {
+        return Ok(());
+    };
+    if state.entries.is_empty() {
+        return Ok(());
+    }
+    let registry = targets(world)?;
+    let scene = world.scene()?;
+    for entry in state.entries.values() {
+        if world.entity_lifetime(&entry.owner.entity_id).as_ref() == Some(&entry.owner) {
+            registry.validate_scene_target(&scene, &entry.target, None)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     let state = world.resource::<Tweens>().ok_or("Missing runtime tweens")?;
     validate(state)?;

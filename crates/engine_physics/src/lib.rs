@@ -589,6 +589,17 @@ impl Plugin for PhysicsPlugin {
         {
             step_descriptor = step_descriptor.before("features.particles");
         }
+        // Ordinary constraints sample completed movement, in either plugin order.
+        if builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|systems| {
+                systems
+                    .iter()
+                    .any(|system| system["name"] == "features.transform_constraints")
+            })
+        {
+            step_descriptor = step_descriptor.before("features.transform_constraints");
+        }
         builder.add_system(step_descriptor, step)?;
         builder.add_reconcile_system(
             SystemDescriptor::new("physics.reconcile")

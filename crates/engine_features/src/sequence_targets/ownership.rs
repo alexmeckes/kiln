@@ -60,6 +60,18 @@ pub(super) fn validate(
     }
     let paths = resolved_write_paths(descriptor, target);
     if descriptor.component == "engine.transform3d@1"
+        && let Some(value) = components.get(crate::TRANSFORM_CONSTRAINT)
+    {
+        let constraint: crate::TransformConstraint = serde_json::from_value(value.clone())
+            .map_err(|_| "Invalid transform constraint owner")?;
+        if paths
+            .iter()
+            .any(|path| crate::transform_constraints::owns(&constraint, path))
+        {
+            return Err("Transform constraint already owns this channel".into());
+        }
+    }
+    if descriptor.component == "engine.transform3d@1"
         && components.contains_key("engine.path_transform@1")
         && paths.iter().any(|path| paths_overlap(path, "/translation"))
     {

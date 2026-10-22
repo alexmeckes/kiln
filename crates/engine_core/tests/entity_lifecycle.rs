@@ -48,6 +48,151 @@ fn builder() -> EngineBuilder {
     .unwrap();
     b
 }
+fn retain_builder(policy: serde_json::Value) -> EngineBuilder {
+    let mut b = EngineBuilder::new();
+    b.register_component::<Links>(
+        "test.links@1",
+        json!({
+            "entity_references":["/targets/*"],"retain_entity_references_on_delete":policy,
+        }),
+        |_| Ok(()),
+    )
+    .unwrap();
+    b
+}
+
+#[test]
+fn checked_deletion_can_retain_explicit_history_without_touching_bindings() {
+    let source = retain_builder(json!(true)).build(scene(), 4).unwrap();
+    let old_generation = source.world().entity_generation(CHILD).unwrap();
+    let edited = source
+        .edited_candidate(|world| {
+            world.apply_entity_batch(EntityBatch {
+                despawn: [ROOT.into()].into(),
+                ..Default::default()
+            })?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(edited.world().ids(), vec![WATCH]);
+    let links = edited.world().get::<Links>(WATCH).unwrap();
+    assert_eq!(links.targets["a"].as_deref(), Some(CHILD));
+    assert_eq!(links.history, CHILD);
+    let restored = retain_builder(json!(true))
+        .restore_checkpoint(scene(), edited.checkpoint().unwrap())
+        .unwrap();
+    assert_eq!(restored.checkpoint().unwrap(), edited.checkpoint().unwrap());
+    let replacement = restored
+        .edited_candidate(|world| world.spawn(CHILD, definition(None)))
+        .unwrap();
+    assert!(replacement.world().entity_generation(CHILD).unwrap() > old_generation);
+    assert_eq!(
+        replacement.world().get::<Links>(WATCH).unwrap().targets["a"].as_deref(),
+        Some(CHILD)
+    );
+}
+
+#[test]
+fn malformed_retention_policy_fails_closed_and_failed_deletion_is_atomic() {
+    for policy in [
+        json!(false),
+        json!("true"),
+        json!(1),
+        json!(null),
+        json!({"enabled":true}),
+    ] {
+        let source = retain_builder(policy).build(scene(), 4).unwrap();
+        let before = source.checkpoint().unwrap();
+        let error = source
+            .edited_candidate(|world| {
+                world.apply_entity_batch(EntityBatch {
+                    despawn: [ROOT.into()].into(),
+                    ..Default::default()
+                })?;
+                Ok(())
+            })
+            .err()
+            .unwrap();
+        assert!(error.contains("Surviving reference"), "{error}");
+        assert_eq!(source.checkpoint().unwrap(), before);
+    }
+}
+
+#[test]
+fn retained_reference_policy_does_not_bypass_candidate_domain_validation() {
+    let mut b = retain_builder(json!(true));
+    b.model_registry_mut()
+        .register_scene_validator("test.live_binding@1", |scene| {
+            if !scene.entities.contains_key(CHILD) {
+                vec![engine_model::Diagnostic::new(
+                    "missing_live_binding",
+                    "/entities",
+                    "Domain still requires the live child",
+                )]
+            } else {
+                vec![]
+            }
+        })
+        .unwrap();
+    let source = b.build(scene(), 4).unwrap();
+    let before = source.checkpoint().unwrap();
+    let error = source
+        .edited_candidate(|world| {
+            world.apply_entity_batch(EntityBatch {
+                despawn: [ROOT.into()].into(),
+                ..Default::default()
+            })?;
+            Ok(())
+        })
+        .err()
+        .unwrap();
+    assert!(error.contains("missing_live_binding"), "{error}");
+    assert_eq!(source.checkpoint().unwrap(), before);
+}
+
+#[test]
+fn retained_reference_targets_still_pin_new_deferred_work_incarnations() {
+    use engine_core::deferred_commands::{
+        DeferredCancellation, DeferredCommandsPlugin, DeferredOutcome,
+    };
+    const NEW: &str = "ed000000-0000-4000-8000-000000000004";
+    let mut b = retain_builder(json!(true));
+    b.add_plugin(DeferredCommandsPlugin).unwrap();
+    let mut run = b.build(scene(), 4).unwrap();
+    let mut ticket = None;
+    run = run
+        .edited_candidate(|world| {
+            let mut spawned = definition(None);
+            spawned.components.insert(
+                "test.links@1".into(),
+                json!({"targets":{"live":CHILD},"history":"provenance"}),
+            );
+            ticket = Some(world.defer_entity_batch(
+                &world.entity_lifetime(WATCH).unwrap(),
+                EntityBatch {
+                    spawn: [(NEW.into(), spawned)].into(),
+                    ..Default::default()
+                },
+            )?);
+            world.apply_entity_batch(EntityBatch {
+                despawn: [CHILD.into()].into(),
+                ..Default::default()
+            })?;
+            world.spawn(CHILD, definition(Some(ROOT)))
+        })
+        .unwrap();
+    run.step(InputState::default()).unwrap();
+    assert!(!run.world().contains(NEW));
+    assert_eq!(
+        run.world()
+            .deferred_receipt(ticket.unwrap())
+            .unwrap()
+            .outcome,
+        DeferredOutcome::Cancelled {
+            reason: DeferredCancellation::TargetExpired
+        }
+    );
+}
 #[test]
 fn atomic_cleanup_rejects_dangling_edges_and_preserves_history() {
     let e = builder().build(scene(), 4).unwrap();

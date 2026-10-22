@@ -230,7 +230,12 @@ impl EngineWorld {
                 .entity_references(e)
                 .map_err(|e| serde_json::to_string(&e).unwrap())?
             {
-                if removed.contains(&reference.entity_id) {
+                if removed.contains(&reference.entity_id)
+                    && !self
+                        .registry
+                        .model
+                        .retain_entity_reference_on_delete(&reference)
+                {
                     return Err(format!(
                         "Surviving reference from {owner} component {} at {} to removed entity {}; repair explicitly in the batch",
                         reference.component, reference.pointer, reference.entity_id

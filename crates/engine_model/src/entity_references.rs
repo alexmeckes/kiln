@@ -98,6 +98,23 @@ fn visit(
     Ok(())
 }
 impl ComponentRegistry {
+    /// Whether this enumerated reference may survive checked deletion of its
+    /// target. Components opt in with the exact descriptor boolean
+    /// `retain_entity_references_on_delete: true` and remain responsible for
+    /// validating and settling missing-target history. All other values fail
+    /// closed. This does not remove the edge from enumeration, prefab remapping
+    /// or incarnation guards for newly submitted work.
+    pub fn retain_entity_reference_on_delete(&self, reference: &EntityReference) -> bool {
+        self.components
+            .get(&reference.component)
+            .is_some_and(|spec| {
+                spec.descriptor
+                    .get("retain_entity_references_on_delete")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            })
+    }
+
     /// Enumerate declared fields only. This describes identity edges, not delete
     /// policy: owners decide whether a missing target is invalid or historical.
     /// Optional missing paths/nulls are skipped. `*` selects object/array children.

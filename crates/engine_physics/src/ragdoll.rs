@@ -353,6 +353,7 @@ impl Plugin for PhysicsRagdollPlugin {
         b.add_system(
             SystemDescriptor::new("physics.ragdoll.complete")
                 .after("physics.step")
+                .before("features.transform_constraints")
                 .before("features.trails")
                 .before("features.particles")
                 .before("features.follow_camera")
