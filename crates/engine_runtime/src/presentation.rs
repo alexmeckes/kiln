@@ -36,6 +36,8 @@ struct PoseFrame {
     sprite_skins: BTreeMap<String, SpriteSkin2d>,
     owners: BTreeMap<String, String>,
     camera_id: Option<String>,
+    camera_override: bool,
+    camera_cut: u64,
     camera: Option<FollowCameraView>,
 }
 
@@ -104,8 +106,33 @@ impl PoseFrame {
                 })
                 .collect(),
             camera_id,
+            camera_override: engine_features::camera_composition_observation(world).is_some_and(
+                |state| state.output.is_some() && (state.active.is_some() || state.blend.is_some()),
+            ),
+            camera_cut: engine_features::camera_composition_cut(world),
             camera: follow_camera_view(world).ok().flatten(),
         }
+    }
+
+    /// Override views carry their own cut generation because overrides may have
+    /// no scene entity or live target. Base views keep the full hierarchy guards.
+    fn camera_continuous(&self, other: &Self) -> bool {
+        if self.camera_cut != other.camera_cut {
+            return false;
+        }
+        if self.camera_override || other.camera_override {
+            return true;
+        }
+        self.camera_id == other.camera_id
+            && self.camera_target == other.camera_target
+            && other
+                .camera_id
+                .as_ref()
+                .is_some_and(|id| self.continuous(other, id))
+            && other
+                .camera_target
+                .as_ref()
+                .is_some_and(|id| self.continuous(other, id))
     }
 
     fn compatible(&self, other: &Self) -> bool {
@@ -496,17 +523,7 @@ impl PresentationHistory {
         };
         Ok(match (&previous.camera, &current.camera) {
             (Some(a), Some(b))
-                if a.projection == b.projection
-                    && previous.camera_id == current.camera_id
-                    && previous.camera_target == current.camera_target
-                    && current
-                        .camera_id
-                        .as_ref()
-                        .is_some_and(|id| previous.continuous(current, id))
-                    && current
-                        .camera_target
-                        .as_ref()
-                        .is_some_and(|id| previous.continuous(current, id)) =>
+                if a.projection == b.projection && previous.camera_continuous(current) =>
             {
                 Some(FollowCameraView {
                     target: Vec3::from_array(a.target)
@@ -514,8 +531,13 @@ impl PresentationHistory {
                         .to_array(),
                     yaw: a.yaw + shortest_angle(b.yaw - a.yaw) * alpha,
                     pitch: lerp(a.pitch, b.pitch, alpha),
-                    // Never interpolate beyond the latest admitted obstruction length.
-                    distance: lerp(a.distance, b.distance, alpha).min(b.distance),
+                    // Base views never interpolate beyond admitted obstruction. Explicit
+                    // composition distances follow their captured blend endpoints.
+                    distance: if previous.camera_override || current.camera_override {
+                        lerp(a.distance, b.distance, alpha)
+                    } else {
+                        lerp(a.distance, b.distance, alpha).min(b.distance)
+                    },
                     fov_y: lerp(a.fov_y, b.fov_y, alpha),
                     projection: b.projection,
                     ortho_height: lerp(a.ortho_height, b.ortho_height, alpha),
@@ -716,6 +738,8 @@ mod tests {
             sprite_skins: BTreeMap::new(),
             owners: BTreeMap::new(),
             camera_id: None,
+            camera_override: false,
+            camera_cut: 0,
             camera: None,
         }
     }
@@ -871,6 +895,114 @@ mod tests {
         assert!(checked_alpha(-0.1).is_err());
         assert!(checked_alpha(1.).is_ok());
     }
+    #[test]
+    fn composed_camera_continuity_uses_cut_generation_without_live_target() {
+        let mut previous = frame(1, &[]);
+        let mut current = frame(2, &[]);
+        assert!(!previous.camera_continuous(&current));
+        current.camera_override = true;
+        assert!(previous.camera_continuous(&current));
+        previous.camera_override = true;
+        current.camera_override = false;
+        assert!(previous.camera_continuous(&current));
+        current.camera_cut = 1;
+        assert!(!previous.camera_continuous(&current));
+    }
+
+    #[test]
+    fn impulse_only_camera_snaps_when_base_target_is_recreated() {
+        use engine_core::{EngineBuilder, InputState, SystemDescriptor};
+        use engine_features::{
+            CameraCompositionPlugin, CameraImpulseRequest, FeaturesPlugin, FollowCamera,
+            add_camera_impulse,
+        };
+        use engine_model::{EntityDef, Scene};
+        const TARGET: &str = "23000000-0000-4000-8000-000000000001";
+        const CAMERA: &str = "23000000-0000-4000-8000-000000000002";
+        fn target(x: f32) -> EntityDef {
+            EntityDef {
+                label: "Target".into(),
+                parent: None,
+                components: BTreeMap::from([(
+                    "engine.transform3d@1".into(),
+                    serde_json::json!(Transform {
+                        translation: [x, 0., 0.],
+                        ..Transform::default()
+                    }),
+                )]),
+            }
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "23000000-0000-4000-8000-000000000003".into(),
+            label: "Impulse continuity".into(),
+            entities: BTreeMap::from([
+                (TARGET.into(), target(0.)),
+                (
+                    CAMERA.into(),
+                    EntityDef {
+                        label: "Camera".into(),
+                        parent: None,
+                        components: BTreeMap::from([(
+                            "engine.follow_camera@1".into(),
+                            serde_json::json!(FollowCamera {
+                                target: TARGET.into(),
+                                follow_factor: 1.,
+                                ..FollowCamera::default()
+                            }),
+                        )]),
+                    },
+                ),
+            ]),
+        };
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder.add_plugin(CameraCompositionPlugin).unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("replace_camera_target").before("features.follow_camera"),
+                |world, _| {
+                    if world.tick() == 1 {
+                        world.despawn(TARGET)?;
+                        world.spawn(TARGET, target(40.))?;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let mut engine = builder.build(scene, 1).unwrap();
+        let owner = engine.world().entity_lifetime(CAMERA).unwrap();
+        engine = engine
+            .edited_candidate(|world| {
+                add_camera_impulse(
+                    world,
+                    CameraImpulseRequest {
+                        owner,
+                        translation: [1., 0., 0.],
+                        yaw: 0.,
+                        pitch: 0.,
+                        duration_ticks: 10,
+                        wave: engine_features::CameraImpulseWave::Decay,
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let mut history = PresentationHistory::default();
+        history.set_enabled(true, &engine);
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        let previous = PoseFrame::capture(&engine);
+        assert!(!previous.camera_override);
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        let current = PoseFrame::capture(&engine);
+        assert!(!current.camera_override);
+        assert!(!previous.camera_continuous(&current));
+        let exact = follow_camera_view(engine.world()).unwrap();
+        assert_eq!(history.camera(&engine, 0.5).unwrap(), exact);
+    }
+
     #[test]
     fn camera_yaw_crosses_wrap_on_short_arc() {
         let a = std::f32::consts::PI - 0.1;

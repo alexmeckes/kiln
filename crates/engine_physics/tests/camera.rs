@@ -285,3 +285,54 @@ fn camera_spawned_after_bridge_has_a_checkpointable_pending_state() {
     engine.step(InputState::default()).unwrap();
     assert_eq!(engine.snapshot().unwrap(), expected);
 }
+
+#[test]
+fn composition_samples_current_obstruction_in_either_plugin_order() {
+    use engine_features::{
+        CameraCompositionPlugin, CameraOverrideRequest, CameraSource, request_camera_override,
+    };
+    for composition_first in [false, true] {
+        let (mut builder, scene) = fixture(false);
+        if composition_first {
+            builder.add_plugin(CameraCompositionPlugin).unwrap();
+        }
+        builder.add_plugin(PhysicsCameraPlugin).unwrap();
+        if !composition_first {
+            builder.add_plugin(CameraCompositionPlugin).unwrap();
+        }
+        builder
+            .add_system(
+                engine_core::SystemDescriptor::new("fixture.move_wall").before("physics.step"),
+                |world, _| {
+                    world.get_mut::<Transform>(WALL).unwrap().translation[0] = 20.;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let mut engine = builder.build(scene, 1).unwrap();
+        let owner = engine.world().entity_lifetime(PLAYER).unwrap();
+        let provider = engine.world().entity_lifetime(CAMERA).unwrap();
+        engine = engine
+            .edited_candidate(|world| {
+                request_camera_override(
+                    world,
+                    CameraOverrideRequest {
+                        owner,
+                        source: CameraSource::Follow { camera: provider },
+                        priority: 1,
+                        blend_ticks: 0,
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        engine.step(InputState::default()).unwrap();
+        assert_eq!(
+            follow_camera_view(engine.world())
+                .unwrap()
+                .unwrap()
+                .distance,
+            7.
+        );
+    }
+}

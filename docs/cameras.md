@@ -3,8 +3,10 @@
 `FeaturesPlugin` registers `engine.follow_camera@1`. Bind `target` to a transformed
 entity's UUID. The camera samples completed movement, follows the target plus its
 world-space `offset`, and optionally orbits through named yaw/pitch actions.
-Only one enabled follow or 2D camera is allowed. Smoothing and orbit state are
-fixed-tick data and survive exact saves.
+Only one enabled authored base camera is allowed. Smoothing and orbit state are
+fixed-tick data and survive exact saves. Optional [camera composition](camera-composition.md)
+selects disabled follow-camera providers or captured views with owned overrides,
+interruptible blends and additive shake/recoil. It does not mix with camera2d.
 
 The default `projection` is `"perspective"`, with `fov_y` in radians. For a
 fixed-angle top-down or isometric view, use `"orthographic"`:

@@ -214,6 +214,12 @@ ray/swept-volume suspension vehicles with explicit geared torque and differentia
 pending handoffs, publish solved poses before trails/cameras, and preserve actual
 wheel impulses and full solver state. Game code owns recovery and driver policy.
 
+`docs/camera-composition.md` defines owned follow-camera overrides, interruptible
+blends and additive impulses. Pin requester/provider incarnations separately,
+blend from the retained unshaken view, and preserve sampled offsets and cut
+generations through saves. Restore never resamples providers. Final blended paths
+are not collision sweeps; source obstruction stays in the physics bridge.
+
 `docs/character-root-motion.md` defines the optional physics bridge and per-tick
 displacement authority. Bound rigs follow their capsule ancestor; never consume
 their motion a second time by directly moving the rig. Inspect requested and actual

@@ -1,5 +1,7 @@
 // Small authored-camera fixture using the current SDK runtime and real GPU backends.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { statfsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,21 +16,51 @@ await mkdir(output, { recursive: false });
 const document = `<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">
 <style>body{margin:0}canvas{display:block;width:640px;height:360px}</style>
 <canvas id="canvas" width="640" height="360"></canvas><script type="module" src="/__camera.mjs"></script>`;
-const server = await staticServer(resolve(root, 'web'), {
-  routes: new Map([
-    ['/__camera.html', { body: document, type: 'text/html' }],
-    [
-      '/__camera.mjs',
-      {
-        body: await readFile(resolve(root, 'scripts/fixtures/follow-camera.mjs')),
-        type: 'text/javascript',
-      },
-    ],
-  ]),
-});
 let browser;
+let server;
 const report = { passed: false, runs: [] };
 try {
+  const disk = statfsSync(root);
+  assert(disk.bavail * disk.bsize >= 12 * 1024 ** 3, 'At least 12 GiB free required');
+  // Generate proof using the same stock runtime/catalog loaded by web/pkg. No compiler copy.
+  const compositionProof = JSON.parse(
+    execFileSync(
+      'cargo',
+      [
+        'run',
+        '--locked',
+        '--quiet',
+        '-p',
+        'engine_runtime',
+        '--example',
+        'camera_composition_proof',
+      ],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'inherit'],
+        timeout: 600_000,
+        maxBuffer: 64 * 1024 * 1024,
+      },
+    ),
+  );
+  await writeFile(resolve(output, 'native-proof.json'), JSON.stringify(compositionProof));
+  server = await staticServer(resolve(root, 'web'), {
+    routes: new Map([
+      [
+        '/__camera-proof.json',
+        { body: JSON.stringify(compositionProof), type: 'application/json' },
+      ],
+      ['/__camera.html', { body: document, type: 'text/html' }],
+      [
+        '/__camera.mjs',
+        {
+          body: await readFile(resolve(root, 'scripts/fixtures/follow-camera.mjs')),
+          type: 'text/javascript',
+        },
+      ],
+    ]),
+  });
   browser = await launchBrowser({});
   for (const backend of ['webgpu', 'webgl']) {
     const page = await browser.newPage({
@@ -64,6 +96,22 @@ try {
     assert.ok(Math.abs(observations[0].ground[0] - 8) < 0.001);
     assert.ok(Math.abs(observations[0].ground[0] - observations[1].ground[0]) < 0.001);
     assert.ok(Math.abs(observations[2].ground[0] - observations[3].ground[0]) > 1);
+    const composition = [];
+    const pixels = [];
+    for (const phase of ['baseline', 'blend', 'interrupted', 'paused']) {
+      const result = await page.evaluate((phase) => window.captureComposition(phase), phase);
+      assert.equal(result.draw_readonly, true);
+      assert.equal(result.continuation, true);
+      if (phase === 'paused') assert.equal(result.pause_frozen, true);
+      pixels.push(
+        await page.screenshot({ path: resolve(output, `${backend}-composition-${phase}.png`) }),
+      );
+      composition.push(result);
+    }
+    assert.notDeepEqual(pixels[0], pixels[1], 'Blend must change rendered pixels');
+    assert.notDeepEqual(pixels[1], pixels[2], 'Interrupted blend must change rendered pixels');
+    assert.deepEqual(pixels[2], pixels[3], 'Paused camera must preserve rendered pixels');
+    observations.push({ composition });
     await page.evaluate(() => window.beginInput());
     await page.mouse.move(480, 180);
     await page.mouse.click(480, 180);
@@ -143,9 +191,12 @@ try {
     await page.close();
   }
   report.passed = true;
+} catch (error) {
+  report.error = String(error.stack || error);
+  throw error;
 } finally {
   await browser?.close();
-  await server.close();
+  await server?.close();
   await writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
 }
 console.log(JSON.stringify({ passed: report.passed, report: resolve(output, 'report.json') }));

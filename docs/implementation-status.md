@@ -92,6 +92,13 @@ Typed next-boundary interval observations, explicit teleport resets and saved
 sampled histories preserve continuation. Work/event overflow rejects atomically;
 rotation or shape changes use endpoint observations rather than rotational sweeps.
 
+[Camera composition](camera-composition.md) adds incarnation-owned overrides,
+live disabled follow-camera providers, interruptible blends and deterministic
+additive shake/recoil. Saved samples and progress preserve pause/load continuation;
+projection changes and explicit cuts reset presentation interpolation. This covers
+perspective/orthographic follow views, not camera2d framing or collision-free
+final blended paths.
+
 [Runtime tweens](runtime-tweens.md) interpolate registered typed properties toward runtime-selected endpoints. Tickets own targets, release on completion/cancellation, pin incarnations, support gameplay or explicit domain clocks and preserve captured endpoints/progress in saves. Existing sequence/subsystem ownership remains enforced.
 
 [Procedural geometry](procedural-geometry.md) supplies bounded component-owned indexed triangle meshes, atomic replacement, source-hashed transient GPU caches and shared material/shadow/picking paths. [Vertex programs](vertex-programs.md) add bounded presentation deformation; [render textures](render-textures.md) expose secondary camera outputs as material base color through a one-way graph.

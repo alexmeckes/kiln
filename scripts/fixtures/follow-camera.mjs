@@ -266,3 +266,89 @@ window.captureWorldUi = async (width, height, pan = 0) => {
   worldUiFixture = { simulation, host, layer };
   return result;
 };
+
+// These are real, validated stock-runtime checkpoints emitted by the Rust SDK.
+// JavaScript never fabricates camera state or installs a second simulation policy.
+window.captureComposition = async (phase) => {
+  const compositionProof = await (await fetch('/__camera-proof.json')).json();
+  const sim = WasmSimulation.from_checkpoint(
+    JSON.stringify(compositionProof.scene),
+    JSON.stringify(compositionProof.phases[phase]),
+  );
+  try {
+    await renderer.prepare_scene_render_pipeline(sim);
+    let interpolation = null;
+    if (phase === 'blend') {
+      sim.set_render_interpolation(true);
+      sim.action_step(1, JSON.stringify({ actions: {} }));
+      const checkpoint = sim.checkpoint_json();
+      const samples = [];
+      for (const alpha of [0, 0.5, 1]) {
+        renderer.set_scene_camera_interpolated(sim, alpha);
+        renderer.draw_interpolated(sim, alpha);
+        samples.push(JSON.parse(renderer.camera_json()));
+      }
+      if (!(
+        samples[0].target[0] < samples[1].target[0] && samples[1].target[0] < samples[2].target[0]
+      ))
+        throw new Error('Resolved camera blend must interpolate between fixed-tick views');
+      if (
+        Math.abs(samples[1].target[0] - (samples[0].target[0] + samples[2].target[0]) / 2) > 0.00001
+      )
+        throw new Error('Camera interpolation midpoint differs');
+      if (sim.checkpoint_json() !== checkpoint)
+        throw new Error('Interpolated draw mutated camera state');
+      interpolation = samples;
+    }
+    const before = sim.checkpoint_json();
+    renderer.frame_scene(sim);
+    renderer.set_scene_camera(sim);
+    renderer.draw(sim);
+    const camera = JSON.parse(renderer.camera_json());
+    if (sim.checkpoint_json() !== before) throw new Error('Composition draw mutated state');
+    const saved = sim.save_game('Mid-transition camera composition');
+    const restored = sim.saved_candidate(saved);
+    try {
+      if (phase === 'paused') {
+        // Host pause suspends stepping; rendering and save/load must preserve state.
+        for (let frame = 0; frame < 5; frame++) {
+          renderer.set_scene_camera(sim);
+          renderer.draw(sim);
+        }
+        if (sim.checkpoint_json() !== before) throw new Error('Host-paused composition advanced');
+      }
+      if (phase === 'interrupted' || phase === 'paused') {
+        restored.action_step(compositionProof.continuation_ticks, JSON.stringify({ actions: {} }));
+        const canonical = (value) =>
+          JSON.stringify(value, function (key, item) {
+            return item && typeof item === 'object' && !Array.isArray(item)
+              ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)))
+              : item;
+          });
+        if (
+          canonical(JSON.parse(restored.checkpoint_json())) !==
+          canonical(compositionProof.continuation)
+        )
+          throw new Error('Native/browser camera continuation differs');
+      } else {
+        sim.action_step(3, JSON.stringify({ actions: {} }));
+        restored.action_step(3, JSON.stringify({ actions: {} }));
+        if (sim.checkpoint_json() !== restored.checkpoint_json())
+          throw new Error('Composition save continuation differs');
+      }
+    } finally {
+      restored.free();
+    }
+    // Keep the originally selected camera frame on screen for pixel comparison.
+    return {
+      phase,
+      camera,
+      interpolation,
+      draw_readonly: true,
+      continuation: true,
+      pause_frozen: phase === 'paused',
+    };
+  } finally {
+    sim.free();
+  }
+};
