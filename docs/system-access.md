@@ -193,3 +193,10 @@ permission. Both submit variants recheck every component write, including
 prebuilt batches. These permissions also apply to absent components. The existing
 whole-entity `$commands` capability remains broad; it does not replace the typed
 adapter's explicit declaration.
+
+Read-only atomic preconditions use `guard_atomic_component` and
+`guard_atomic_resource`. These require the named read permission (component capture
+also requires `$entities` read), and both atomic submission methods recheck the
+complete read set even for externally constructed batches. Guarded data is never
+rewritten just to assert a dependency. Actual effects retain their write checks;
+see [read-only preconditions](atomic-commands.md#read-only-preconditions).

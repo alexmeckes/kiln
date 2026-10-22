@@ -37,7 +37,10 @@ or a game-specific stat/effect framework.
 opt-in typed resource compare/exchange, typed component insert/replace/remove and
 message publication. Component observations pin presence/value and incarnation;
 unrelated movement or presentation-component edits survive queued mutations.
-Complete entity candidate validation remains the staging path. Detached
+Read-only typed preconditions retain dependent component presence/value or resource
+values without writing them; admission and execution recheck the original inputs,
+and checked submission requires their read permissions. Complete entity candidate
+validation remains the staging path. Detached
 preparation precedes all domain writes; stale observations, capacity failures and
 expired owners produce durable rejected/cancelled receipts. The existing queue
 orders batches and preserves them through pause and saves. This is bounded staged

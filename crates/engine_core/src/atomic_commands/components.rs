@@ -77,6 +77,13 @@ pub(super) struct ComponentWrite {
     expected: ComponentValue,
     replacement: ComponentValue,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ComponentGuard {
+    target: EntityLifetime,
+    component: String,
+    expected: ComponentValue,
+}
 fn component_name<T: Component>(reg: &Registry) -> Result<&str, String> {
     let atomic = registry(reg)?;
     let name = reg
@@ -161,6 +168,50 @@ impl EngineWorld {
     }
 }
 impl AtomicCommandBatch {
+    /// Require captured presence/absence and value on this target incarnation
+    /// before the batch, without writing it. Guard/write key overlap is rejected.
+    pub fn guard_component<T: Component>(
+        &mut self,
+        world: &EngineWorld,
+        expected: &AtomicComponentObservation<T>,
+    ) -> Result<&mut Self, String> {
+        let name = component_name::<T>(&world.registry)?;
+        if expected.scene_id != world.scene_id
+            || expected.component != name
+            || !valid_target(&expected.target)
+        {
+            return Err(
+                "Atomic component observation belongs to another scene, type or target".into(),
+            );
+        }
+        self.check_component_key(name, &expected.target.entity_id)?;
+        if let Some(value) = expected.expected.value() {
+            canonical(world, name, value)?;
+        }
+        self.component_guards.push(ComponentGuard {
+            target: expected.target.clone(),
+            component: name.into(),
+            expected: expected.expected.clone(),
+        });
+        Ok(self)
+    }
+    fn check_component_key(&self, name: &str, target: &str) -> Result<(), String> {
+        if self.components.len() + self.component_guards.len() >= MAX_ATOMIC_COMPONENT_WRITES
+            || self
+                .components
+                .iter()
+                .any(|write| write.target.entity_id == target && write.component == name)
+            || self
+                .component_guards
+                .iter()
+                .any(|guard| guard.target.entity_id == target && guard.component == name)
+        {
+            return Err(
+                "Atomic component operation capacity reached or target component repeated".into(),
+            );
+        }
+        Ok(())
+    }
     pub fn insert_component<T: Component<Mutability = Mutable> + Serialize>(
         &mut self,
         world: &EngineWorld,
@@ -216,15 +267,7 @@ impl AtomicCommandBatch {
                 "Atomic component observation belongs to another scene, type or target".into(),
             );
         }
-        if self.components.len() >= MAX_ATOMIC_COMPONENT_WRITES
-            || self.components.iter().any(|write| {
-                write.target.entity_id == expected.target.entity_id && write.component == name
-            })
-        {
-            return Err(
-                "Atomic component write capacity reached or target component repeated".into(),
-            );
-        }
+        self.check_component_key(name, &expected.target.entity_id)?;
         if let Some(value) = expected.expected.value() {
             canonical(world, name, value)?;
         }
@@ -452,6 +495,86 @@ pub(super) fn materialize(
     }
     Ok(effective)
 }
+pub(super) fn read_names(reads: &[ComponentGuard]) -> impl Iterator<Item = &str> {
+    reads.iter().map(|guard| guard.component.as_str())
+}
+pub(super) fn read_endpoints(reads: &[ComponentGuard]) -> BTreeSet<String> {
+    reads
+        .iter()
+        .map(|guard| guard.target.entity_id.clone())
+        .collect()
+}
+pub(super) fn validate_read_shape(
+    reads: &[ComponentGuard],
+    writes: &[ComponentWrite],
+) -> Result<(), String> {
+    if reads.len() + writes.len() > MAX_ATOMIC_COMPONENT_WRITES {
+        return Err("Atomic component operation capacity exceeded".into());
+    }
+    let mut pairs: BTreeSet<_> = writes
+        .iter()
+        .map(|write| (&write.target.entity_id, &write.component))
+        .collect();
+    for guard in reads {
+        if !valid_target(&guard.target)
+            || guard.component.is_empty()
+            || guard.component.len() > 128
+            || !pairs.insert((&guard.target.entity_id, &guard.component))
+        {
+            return Err("Invalid or repeated atomic component read guard".into());
+        }
+        if let Some(value) = guard.expected.value() {
+            value_bounds(value)?;
+        }
+    }
+    Ok(())
+}
+pub(super) fn validate_read_payload(
+    world: &EngineWorld,
+    reads: &[ComponentGuard],
+) -> Result<(), String> {
+    for guard in reads {
+        if !registry(&world.registry)?
+            .components
+            .contains(&guard.component)
+        {
+            return Err("Component has not opted into atomic commands".into());
+        }
+        if let Some(value) = guard.expected.value() {
+            canonical(world, &guard.component, value)?;
+        }
+    }
+    Ok(())
+}
+pub(super) fn validate_read_guards(
+    reads: &[ComponentGuard],
+    guards: &BTreeMap<String, u64>,
+) -> Result<(), String> {
+    if reads
+        .iter()
+        .any(|guard| guards.get(&guard.target.entity_id) != Some(&guard.target.generation))
+    {
+        return Err(
+            "Atomic component read target does not match its captured incarnation guard".into(),
+        );
+    }
+    Ok(())
+}
+pub(super) fn check_reads(world: &EngineWorld, reads: &[ComponentGuard]) -> Result<(), String> {
+    for guard in reads {
+        if world.entity_lifetime(&guard.target.entity_id).as_ref() != Some(&guard.target) {
+            return Err("Atomic component read target incarnation is not live".into());
+        }
+        let actual = current(world, &guard.target, &guard.component)?;
+        if !optional_json_equivalent(actual.value(), guard.expected.value()) {
+            return Err(format!(
+                "Atomic component read guard conflict: {}",
+                guard.component
+            ));
+        }
+    }
+    Ok(())
+}
 pub(super) fn write_names(writes: &[ComponentWrite]) -> impl Iterator<Item = &str> {
     writes.iter().map(|write| write.component.as_str())
 }
@@ -673,6 +796,52 @@ mod tests {
         );
         assert!(builder.enable_atomic_component::<Transform>().is_err());
         assert_eq!(builder.catalog(), enabled);
+    }
+    #[test]
+    fn component_read_shapes_share_write_keys_and_pin_only_target_endpoints() {
+        let operation = write();
+        let read = ComponentGuard {
+            target: operation.target.clone(),
+            component: operation.component.clone(),
+            expected: ComponentValue::Present {
+                value: json!({"target":"ac130000-0000-4000-8000-000000000099"}),
+            },
+        };
+        assert_eq!(
+            read_endpoints(std::slice::from_ref(&read)),
+            BTreeSet::from([TARGET.into()])
+        );
+        validate_read_guards(
+            std::slice::from_ref(&read),
+            &BTreeMap::from([(TARGET.into(), 0)]),
+        )
+        .unwrap();
+        assert!(
+            validate_read_guards(
+                std::slice::from_ref(&read),
+                &BTreeMap::from([(TARGET.into(), 1)])
+            )
+            .is_err()
+        );
+        assert!(
+            validate_read_shape(
+                std::slice::from_ref(&read),
+                std::slice::from_ref(&operation)
+            )
+            .is_err()
+        );
+        let mut reads: Vec<_> = (0..MAX_ATOMIC_COMPONENT_WRITES - 1)
+            .map(|index| ComponentGuard {
+                component: format!("fixture.read{index}@1"),
+                ..read.clone()
+            })
+            .collect();
+        validate_read_shape(&reads, std::slice::from_ref(&operation)).unwrap();
+        reads.push(ComponentGuard {
+            component: "fixture.extra@1".into(),
+            ..read
+        });
+        assert!(validate_read_shape(&reads, &[operation]).is_err());
     }
     #[test]
     fn component_shape_rejects_duplicates_overlaps_and_inexact_incarnation_guards() {

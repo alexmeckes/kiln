@@ -118,6 +118,9 @@ permission. Component operations guard only typed presence/value and target
 incarnation; build transient replacements from current entity definitions. Preserve
 unrelated edits and distinguish present-null components from absence in saves.
 Validate the complete candidate and reject overlapping whole-entity/component edits.
+Read-only guards compare prebatch values without publishing writes or dirty entries;
+static restore must preserve stale observations. Recheck named read permissions at
+submission, distinguish absence from null, and share guard/write capacity bounds.
 
 `docs/value-modifiers.md` defines typed scalar bases and scoped additive,
 multiplicative and priority-override contributions. Consumers explicitly read

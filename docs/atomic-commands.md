@@ -109,8 +109,8 @@ Historical component observations remain saved inputs. Restore checks their
 registered types, canonical values, bounds and guard coverage without refreshing
 them from the live world. A well-formed stale observation settles at the normal
 boundary. Registration and its limits are discoverable in the atomic contract.
-Applications that do not enable component operations retain the prior atomic
-catalog and omit empty component-operation fields from the queue wire format.
+Applications without component opt-in omit the component-operation contract and
+empty component-operation fields from the queue wire format.
 
 Limits are 64 enabled component kinds, 128 component operations per batch and
 64 KiB per present expected/replacement value. All operations and guards count
@@ -121,6 +121,65 @@ The implementation builds complete entity candidates from current state and
 passes them through the existing structural validation/publication path. It
 preserves unrelated component data but still has whole-scene staging costs and
 conservative change-journal invalidation; it is not an in-place sparse ECS commit.
+
+## Read-only preconditions
+
+Use `guard_component` or `guard_resource` when a batch depends on captured state
+that it should not change. These use the existing component/resource opt-ins and
+observations. For example, verify the player's key component while changing the
+door and publishing its event:
+
+```rust,ignore
+builder.enable_atomic_component::<Key>()?;
+let player = world.entity_lifetime(player_id).ok_or("Missing player")?;
+let key = world.observe_atomic_component::<Key>(&player)?;
+let mut batch = AtomicCommandBatch::default();
+batch.guard_component(&world, &key)?;
+// Add the door's component replacement and event publication to this batch.
+let ticket = world.defer_atomic_batch(&owner, batch)?;
+```
+
+Game code must first interpret the observed value and decide whether the action
+is allowed. The guard preserves that decision's input; it does not infer that a
+present key is suitable for a particular door. `guard_resource(&world, &observed)`
+likewise retains an existing typed resource observation without replacing it.
+
+Admission and execution compare each guarded value against its captured value.
+Component guards distinguish absence from present JSON null and pin the target's
+incarnation. Unrelated component, label or parent edits do not invalidate a guard.
+A guard does not additionally pin entities named inside its observed value; those
+UUIDs are captured data. Capture a separate target observation when that target's
+incarnation or state matters. Equality uses the same exact-value/ABA and numeric
+transport rules as writes.
+
+All guards read the state before this batch's effects. A guard may therefore
+inspect an entity that the same batch wholly replaces or destroys. A failed guard
+prevents every effect in the batch. Guard-only batches are allowed and produce a
+normal queue receipt without changing guarded data or emitting its change-journal
+entries. Actual structural writes retain their existing conservative journal rules.
+
+Resource guards and resource writes together share the 32-entry limit; component
+guards and component writes share the 128-entry limit. Repeating a guard or adding
+a guard and a write for the same resource or `(entity, component)` is rejected in
+either construction order. Writes already carry their own expected value. Guards
+share the existing per-value and complete pending-payload byte limits.
+
+Saves retain the original observations and target guards. Restore validates types,
+canonical values, bounds and guard coverage without refreshing values or requiring
+the historical target still to be live. Stale values reject at the normal execution
+boundary; expired targets use the queue's existing incarnation cancellation.
+Global pause defers execution, while explicit and scope cancellation keep their
+existing behavior. Guards run no user-defined predicates.
+
+The atomic catalog advertises read-guard semantics and combined limits. Empty
+guard arrays are omitted from queue payloads. Exact saves still require compatible
+simulation/catalog identities; omitted fields do not migrate an incompatible save.
+
+Checked helpers `guard_atomic_component` and `guard_atomic_resource` require the
+corresponding read permission; component capture also requires `$entities` read.
+Both submission methods recheck all declared reads, including externally captured
+batches, in addition to their ordinary effect permissions. Write access is needed
+only for actual effects. A dependency does not need a dummy write.
 
 ## Boundary and failure behavior
 
@@ -234,3 +293,15 @@ whole-entity arm. Before/after timings were collected sequentially on a developm
 host; the larger scene's complete-step time did not improve, and the unchanged
 whole-entity arm also slowed. Allocation reductions are repeatable in this fixture,
 but the measurements do not establish an overall staging or frame-rate speedup.
+
+For read-only guard continuation:
+
+```sh
+cargo test -p engine_core --test atomic_read_guards --test atomic_read_guards_fixture --locked
+node scripts/check-atomic-read-guards.mjs NEW_DIRECTORY
+```
+
+The engine-only fixture compares complete original/restored native and Node/Wasm
+state, including a pending save normalized by actual JavaScript stringify/parse.
+Recorded checks and storage accounting are in
+[atomic-read-guards-acceptance.json](atomic-read-guards-acceptance.json).

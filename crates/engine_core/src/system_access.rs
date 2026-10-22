@@ -318,6 +318,19 @@ impl SystemWorld<'_> {
         Ok(())
     }
 
+    /// Require a captured resource value without publishing a replacement.
+    pub fn guard_atomic_resource<
+        T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static,
+    >(
+        &self,
+        batch: &mut crate::atomic_commands::AtomicCommandBatch,
+        expected: &crate::atomic_commands::AtomicResourceObservation<T>,
+    ) -> Result<(), String> {
+        self.resource_type::<T>(false)?;
+        batch.guard_resource(self.world, expected)?;
+        Ok(())
+    }
+
     pub fn publish_atomic_message<T: messages::Message>(
         &self,
         batch: &mut crate::atomic_commands::AtomicCommandBatch,
@@ -336,6 +349,18 @@ impl SystemWorld<'_> {
         self.component::<T>(false)?;
         self.permit(ENTITIES, false)?;
         self.world.observe_atomic_component::<T>(target)
+    }
+
+    /// Require a captured component value or absence without modifying it.
+    pub fn guard_atomic_component<T: Component>(
+        &self,
+        batch: &mut crate::atomic_commands::AtomicCommandBatch,
+        expected: &crate::atomic_commands::AtomicComponentObservation<T>,
+    ) -> Result<(), String> {
+        self.component::<T>(false)?;
+        self.permit(ENTITIES, false)?;
+        batch.guard_component(self.world, expected)?;
+        Ok(())
     }
 
     pub fn insert_atomic_component<T: Component<Mutability = Mutable> + Serialize>(
@@ -379,6 +404,9 @@ impl SystemWorld<'_> {
     ) -> Result<deferred_commands::DeferredCommandId, String> {
         self.permit(COMMANDS, true)?;
         self.permit(ENTITIES, false)?;
+        for name in batch.required_read_names() {
+            self.permit(name, false)?;
+        }
         for name in batch.required_write_names() {
             self.permit(name, true)?;
         }
@@ -393,6 +421,9 @@ impl SystemWorld<'_> {
         self.permit(COMMANDS, true)?;
         self.permit(ENTITIES, false)?;
         self.permit(SCOPES, false)?;
+        for name in batch.required_read_names() {
+            self.permit(name, false)?;
+        }
         for name in batch.required_write_names() {
             self.permit(name, true)?;
         }

@@ -145,6 +145,12 @@ struct ResourceCas {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ResourceGuard {
+    resource: String,
+    expected: Value,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Publication {
     channel: String,
     payload: Value,
@@ -158,6 +164,10 @@ pub struct AtomicCommandBatch {
     messages: Vec<Publication>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     components: Vec<components::ComponentWrite>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    resource_guards: Vec<ResourceGuard>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    component_guards: Vec<components::ComponentGuard>,
 }
 impl AtomicCommandBatch {
     pub fn new(entities: EntityBatch) -> Self {
@@ -174,6 +184,46 @@ impl AtomicCommandBatch {
             .chain(self.messages.iter().map(|m| m.channel.as_str()))
             .chain(components::write_names(&self.components))
     }
+    /// Read permissions required by captured guards; these names grant no writes.
+    pub fn required_read_names(&self) -> impl Iterator<Item = &str> {
+        self.resource_guards
+            .iter()
+            .map(|guard| guard.resource.as_str())
+            .chain(components::read_names(&self.component_guards))
+    }
+    /// Require the observed resource prestate at admission and execution without
+    /// writing it. A resource may appear only once across guards and writes.
+    pub fn guard_resource<T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static>(
+        &mut self,
+        world: &EngineWorld,
+        expected: &AtomicResourceObservation<T>,
+    ) -> Result<&mut Self, String> {
+        let name = resource_name::<T>(&world.registry)?;
+        if expected.scene_id != world.scene_id || expected.resource != name {
+            return Err(
+                "Atomic resource observation belongs to another scene or registered type".into(),
+            );
+        }
+        self.check_resource_key(name)?;
+        canonical_resource(&world.registry, name, &expected.value)?;
+        self.resource_guards.push(ResourceGuard {
+            resource: name.into(),
+            expected: expected.value.clone(),
+        });
+        Ok(self)
+    }
+    fn check_resource_key(&self, name: &str) -> Result<(), String> {
+        if self.resources.len() + self.resource_guards.len() >= MAX_ATOMIC_RESOURCE_WRITES
+            || self.resources.iter().any(|write| write.resource == name)
+            || self
+                .resource_guards
+                .iter()
+                .any(|guard| guard.resource == name)
+        {
+            return Err("Atomic resource operation capacity reached or resource repeated".into());
+        }
+        Ok(())
+    }
     pub fn compare_exchange_resource<
         T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static,
     >(
@@ -188,11 +238,7 @@ impl AtomicCommandBatch {
                 "Atomic resource observation belongs to another scene or registered type".into(),
             );
         }
-        if self.resources.len() >= MAX_ATOMIC_RESOURCE_WRITES
-            || self.resources.iter().any(|r| r.resource == name)
-        {
-            return Err("Atomic resource write capacity reached or resource repeated".into());
-        }
+        self.check_resource_key(name)?;
         canonical_resource(&world.registry, name, &expected.value)?;
         let replacement = serde_json::to_value(replacement).map_err(|e| e.to_string())?;
         let (_, replacement) = decode_resource(&world.registry, name, replacement)?;
@@ -235,6 +281,8 @@ impl AtomicCommandBatch {
                 resources: self.resources,
                 messages: self.messages,
                 components: self.components,
+                resource_guards: self.resource_guards,
+                component_guards: self.component_guards,
             },
         )
     }
@@ -382,6 +430,10 @@ pub(crate) struct AtomicPayload {
     messages: Vec<Publication>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     components: Vec<components::ComponentWrite>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    resource_guards: Vec<ResourceGuard>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    component_guards: Vec<components::ComponentGuard>,
 }
 fn source_ids(batch: &EntityBatch, removed: &BTreeSet<String>) -> BTreeSet<String> {
     batch
@@ -399,6 +451,7 @@ pub(crate) fn prepare_entities(
     batch: &EntityBatch,
     payload: &AtomicPayload,
 ) -> Result<Option<entity_lifecycle::PreparedEntityBatch>, String> {
+    check_read_guards(world, payload)?;
     if payload.components.is_empty() {
         return if entities_empty(batch) {
             Ok(None)
@@ -417,6 +470,7 @@ pub(crate) fn component_endpoints(
     batch: &EntityBatch,
 ) -> Result<BTreeSet<String>, String> {
     let mut endpoints = components::endpoints(world, &payload.components)?;
+    endpoints.extend(components::read_endpoints(&payload.component_guards));
     endpoints.retain(|id| !batch.spawn.contains_key(id));
     Ok(endpoints)
 }
@@ -425,6 +479,7 @@ pub(crate) fn validate_component_guards(
     guards: &BTreeMap<String, u64>,
 ) -> Result<(), String> {
     components::validate_guards(&payload.components, guards)
+        .and_then(|()| components::validate_read_guards(&payload.component_guards, guards))
 }
 fn value_bytes(value: &Value) -> Result<(), String> {
     validate_wire_numbers(value)?;
@@ -466,13 +521,21 @@ pub(crate) fn validate_shape(
     removed: &BTreeSet<String>,
 ) -> Result<(), String> {
     components::validate_shape(&payload.components, batch, removed)?;
+    components::validate_read_shape(&payload.component_guards, &payload.components)?;
     if payload.sources.keys().cloned().collect::<BTreeSet<_>>() != source_ids(batch, removed)
-        || payload.resources.len() > MAX_ATOMIC_RESOURCE_WRITES
+        || payload.resources.len() + payload.resource_guards.len() > MAX_ATOMIC_RESOURCE_WRITES
         || payload.messages.len() > MAX_ATOMIC_PUBLICATIONS
     {
         return Err("Invalid atomic source coverage or operation capacity".into());
     }
     let mut names = BTreeSet::new();
+    for guard in &payload.resource_guards {
+        if guard.resource.is_empty() || guard.resource.len() > 128 || !names.insert(&guard.resource)
+        {
+            return Err("Atomic read resource names are invalid or repeated".into());
+        }
+        value_bytes(&guard.expected)?;
+    }
     for write in &payload.resources {
         if write.resource.is_empty() || write.resource.len() > 128 || !names.insert(&write.resource)
         {
@@ -505,6 +568,10 @@ pub(crate) fn validate_payload(
     let reg = registry(&world.registry)?;
     validate_shape(payload, batch, removed)?;
     components::validate_payload(world, &payload.components)?;
+    components::validate_read_payload(world, &payload.component_guards)?;
+    for guard in &payload.resource_guards {
+        canonical_resource(&world.registry, &guard.resource, &guard.expected)?;
+    }
     if !payload.sources.is_empty() {
         let mut ecs = EcsWorld::new();
         for (id, entity) in &payload.sources {
@@ -655,6 +722,18 @@ fn stage(
     }
     Ok(staged)
 }
+fn check_read_guards(world: &EngineWorld, payload: &AtomicPayload) -> Result<(), String> {
+    components::check_reads(world, &payload.component_guards)?;
+    for guard in &payload.resource_guards {
+        if !json_equivalent(&world.resource_json(&guard.resource)?, &guard.expected) {
+            return Err(format!(
+                "Atomic resource read guard conflict: {}",
+                guard.resource
+            ));
+        }
+    }
+    Ok(())
+}
 pub(crate) fn apply(
     world: &mut EngineWorld,
     batch: EntityBatch,
@@ -688,6 +767,9 @@ fn contract(registry: &AtomicRegistry) -> Value {
         "sources":"exact_canonical_entity_preimages_and_resource_value_cas","validation":"scene_and_registered_pure_codecs_only",
         "publication":"all_preflight_before_entity_resource_message_commit","resources":registry.resources,
         "messages":registry.messages.keys().collect::<Vec<_>>(),
+        "read_guards":{"comparison":"exact_semantic_json_prebatch_value","writes":"none",
+            "resource_guards_plus_writes":MAX_ATOMIC_RESOURCE_WRITES,"component_guards_plus_writes":MAX_ATOMIC_COMPONENT_WRITES,
+            "component_endpoints":"target_incarnation_only","duplicates":"reject_guard_or_write_same_key"},
         "limits":{"resource_kinds":MAX_ATOMIC_RESOURCES,"resource_writes":MAX_ATOMIC_RESOURCE_WRITES,
             "publications":MAX_ATOMIC_PUBLICATIONS,"resource_value_bytes":MAX_ATOMIC_RESOURCE_BYTES,
             "pending_bytes":crate::deferred_commands::MAX_DEFERRED_BYTES,"tickets":crate::deferred_commands::MAX_DEFERRED_COMMANDS}});
@@ -884,6 +966,8 @@ mod tests {
             resources: vec![],
             messages: vec![],
             components: vec![],
+            resource_guards: vec![],
+            component_guards: vec![],
         };
         validate_payload(w, &payload, &batch, &removed).unwrap();
         payload.sources.get_mut(OWNER).unwrap().label = "Historical source differs".into();
@@ -928,6 +1012,8 @@ mod tests {
             }],
             messages: vec![],
             components: vec![],
+            resource_guards: vec![],
+            component_guards: vec![],
         };
         validate_payload(w, &payload, &batch, &removed).unwrap();
         assert!(stage(w, &payload).is_err());
@@ -939,6 +1025,95 @@ mod tests {
         payload.resources[0].replacement = json!({"value":4,"enabled":false});
         payload.resources.push(payload.resources[0].clone());
         assert!(validate_shape(&payload, &batch, &removed).is_err());
+    }
+    #[test]
+    fn resource_read_guards_preserve_state_and_reject_duplicate_read_write_orders() {
+        let engine = engine();
+        let world = engine.world();
+        let observed = world.observe_atomic_resource::<Counter>().unwrap();
+        let before = world.resource_json("fixture.atomic_counter@1").unwrap();
+        let mut reads = AtomicCommandBatch::default();
+        reads.guard_resource(world, &observed).unwrap();
+        assert_eq!(
+            reads.required_read_names().collect::<Vec<_>>(),
+            vec!["fixture.atomic_counter@1"]
+        );
+        assert!(reads.required_write_names().next().is_none());
+        let captured = serde_json::to_value(&reads).unwrap();
+        assert!(reads.guard_resource(world, &observed).is_err());
+        assert!(
+            reads
+                .compare_exchange_resource(
+                    world,
+                    &observed,
+                    Counter {
+                        value: 3,
+                        enabled: false
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(serde_json::to_value(&reads).unwrap(), captured);
+        let mut writes = AtomicCommandBatch::default();
+        writes
+            .compare_exchange_resource(
+                world,
+                &observed,
+                Counter {
+                    value: 3,
+                    enabled: false,
+                },
+            )
+            .unwrap();
+        let captured = serde_json::to_value(&writes).unwrap();
+        assert!(writes.guard_resource(world, &observed).is_err());
+        assert_eq!(serde_json::to_value(&writes).unwrap(), captured);
+        let (batch, mut payload) = reads.into_parts();
+        validate_payload(world, &payload, &batch, &BTreeSet::new()).unwrap();
+        assert!(prepare_entities(world, &batch, &payload).unwrap().is_none());
+        assert!(stage(world, &payload).unwrap().is_empty());
+        assert_eq!(
+            world.resource_json("fixture.atomic_counter@1").unwrap(),
+            before
+        );
+        payload.resource_guards[0].expected = json!({"value":3,"enabled":false});
+        validate_payload(world, &payload, &batch, &BTreeSet::new()).unwrap();
+        assert!(prepare_entities(world, &batch, &payload).is_err());
+        payload.resource_guards[0].expected = json!({"value":2});
+        assert!(validate_payload(world, &payload, &batch, &BTreeSet::new()).is_err());
+        let empty = serde_json::to_value(AtomicCommandBatch::default()).unwrap();
+        assert!(empty.get("resource_guards").is_none());
+        assert!(empty.get("component_guards").is_none());
+    }
+    #[test]
+    fn resource_read_shape_shares_write_capacity_and_keys() {
+        let payload = AtomicPayload {
+            sources: BTreeMap::new(),
+            resources: vec![ResourceCas {
+                resource: "fixture.write@1".into(),
+                expected: json!(0),
+                replacement: json!(1),
+            }],
+            messages: vec![],
+            components: vec![],
+            component_guards: vec![],
+            resource_guards: (0..MAX_ATOMIC_RESOURCE_WRITES - 1)
+                .map(|index| ResourceGuard {
+                    resource: format!("fixture.read{index}@1"),
+                    expected: json!(0),
+                })
+                .collect(),
+        };
+        validate_shape(&payload, &EntityBatch::default(), &BTreeSet::new()).unwrap();
+        let mut over = payload.clone();
+        over.resource_guards.push(ResourceGuard {
+            resource: "fixture.extra@1".into(),
+            expected: json!(0),
+        });
+        assert!(validate_shape(&over, &EntityBatch::default(), &BTreeSet::new()).is_err());
+        let mut duplicate = payload;
+        duplicate.resource_guards[0].resource = "fixture.write@1".into();
+        assert!(validate_shape(&duplicate, &EntityBatch::default(), &BTreeSet::new()).is_err());
     }
     #[test]
     fn legacy_pending_wire_omits_atomic_and_observation_retyping_is_rejected() {
