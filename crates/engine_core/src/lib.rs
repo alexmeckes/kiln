@@ -53,12 +53,16 @@ pub use player_controls::{PlayerControlsState, PlayerPause};
 mod lighting2d;
 mod material;
 pub use lighting2d::{Light2d, Light2dEnvironment, Light2dOccluder, Light2dReceiver};
+pub mod gpu_particles;
+pub use gpu_particles::{GpuParticleEmitter, GpuParticleState};
+pub mod procedural_geometry;
+pub use procedural_geometry::{PROCEDURAL_MESH, ProceduralMesh, ProceduralVertex};
 mod morph;
 pub use morph::{MAX_MORPH_TARGETS, MORPH_WEIGHTS, MorphWeights};
 mod presentation2d;
 mod render_extensions;
 pub use material::{AlphaMode, Light, LightKind, Material, RenderLight, RenderMaterialFeatures};
-pub use render_extensions::{RenderPipeline, Surface};
+pub use render_extensions::{RenderPipeline, Surface, ViewTexture};
 pub mod dormancy;
 pub use dormancy::ClockFields;
 pub mod profiling;
@@ -188,6 +192,12 @@ pub struct RenderEntity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub procedural_mesh: Option<ProceduralMesh>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_particle_emitter: Option<engine_model::gpu_particles::GpuParticleEmitter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_particle_state: Option<engine_model::gpu_particles::GpuParticleState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terrain: Option<engine_model::TerrainDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_lighting: Option<engine_model::EnvironmentLighting>,
@@ -221,6 +231,8 @@ pub struct RenderEntity {
     pub surface: Option<engine_model::SurfaceDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render_pipeline: Option<engine_model::RenderPipeline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_texture: Option<engine_model::ViewTexture>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<RenderLight>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -526,6 +538,7 @@ impl EngineBuilder {
             .unwrap();
         skin::register(&mut out).expect("builtin skin registration");
         sprite_skin2d::register(&mut out).expect("builtin sprite skin registration");
+        procedural_geometry::register(&mut out).expect("builtin procedural geometry registration");
         morph::register(&mut out).expect("builtin morph registration");
         out.bind_component::<Material>("engine.material@1").unwrap();
         out.bind_component::<Light>("engine.light@1").unwrap();
@@ -538,6 +551,8 @@ impl EngineBuilder {
         out.bind_component::<Light2dOccluder>(engine_model::LIGHT2D_OCCLUDER)
             .unwrap();
         out.bind_component::<Surface>("engine.surface@1").unwrap();
+        out.bind_component::<ViewTexture>(engine_model::VIEW_TEXTURE)
+            .unwrap();
         out.bind_component::<RenderPipeline>("engine.render_pipeline@1")
             .unwrap();
         out.bind_component::<Lod>("engine.lod@1").unwrap();
@@ -1738,6 +1753,9 @@ impl EngineWorld {
                     role: presentation.role,
                     active: presentation.active,
                     mesh_id: entity.get::<Mesh>().map(|m| m.asset.clone()),
+                    procedural_mesh: entity.get::<ProceduralMesh>().cloned(),
+                    gpu_particle_emitter: entity.get::<GpuParticleEmitter>().map(|v| v.0.clone()),
+                    gpu_particle_state: entity.get::<GpuParticleState>().map(|v| v.0.clone()),
                     terrain: entity.get::<Terrain>().map(|t| t.0.clone()),
                     decal: entity.get::<Decal>().map(|t| t.0.clone()),
                     environment_lighting: entity.get::<EnvironmentLighting>().map(|t| t.0.clone()),
@@ -1754,6 +1772,7 @@ impl EngineWorld {
                     color_texture: material.and_then(|m| m.color_texture.clone()),
                     material_features: material.and_then(Material::features),
                     surface: entity.get::<Surface>().map(|surface| surface.0.clone()),
+                    view_texture: entity.get::<ViewTexture>().map(|binding| binding.0.clone()),
                     render_pipeline: entity
                         .get::<RenderPipeline>()
                         .map(|pipeline| pipeline.0.clone()),

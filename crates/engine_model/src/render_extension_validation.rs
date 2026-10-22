@@ -26,14 +26,14 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
                     }
                 }
                 if components.contains_key("engine.surface@1")
-                    && !["engine.mesh@1", "engine.shape@1", "engine.sprite@1", "engine.tilemap@1"]
+                    && !["engine.mesh@1", "engine.procedural_mesh@1", "engine.shape@1", "engine.sprite@1", "engine.tilemap@1"]
                         .iter()
                         .any(|name| components.contains_key(*name))
                 {
                     diagnostics.push(Diagnostic::new(
                         "surface_geometry",
                         format!("/entities/{id}/components/engine.surface@1"),
-                        "A surface program requires a mesh, primitive, sprite or tilemap on the same entity",
+                        "A surface program requires a mesh, procedural mesh, primitive, sprite or tilemap on the same entity",
                     ));
                 }
             }

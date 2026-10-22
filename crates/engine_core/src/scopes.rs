@@ -45,8 +45,8 @@ struct Scopes {
     entries: BTreeMap<u64, ScopeObservation>,
 }
 
-pub(crate) type MessageCancellation = fn(&mut EngineWorld, &BTreeSet<ScopeId>, &ScopeCancellation);
-pub(crate) type MessageReferences = fn(&EngineWorld, &BTreeSet<ScopeId>) -> bool;
+pub type MessageCancellation = fn(&mut EngineWorld, &BTreeSet<ScopeId>, &ScopeCancellation);
+pub type MessageReferences = fn(&EngineWorld, &BTreeSet<ScopeId>) -> bool;
 
 /// Install only in factories that need shared cancellation across subsystems.
 pub struct OwnershipScopesPlugin;
@@ -217,7 +217,7 @@ fn subtree(scopes: &Scopes, id: &ScopeId) -> BTreeSet<ScopeId> {
 }
 
 fn cancel_set(world: &mut EngineWorld, ids: &BTreeSet<ScopeId>, reason: ScopeCancellation) {
-    // All adapters are built-in bounded mutations; no game callbacks run here.
+    // Registered adapters are trusted bounded subsystem mutations, never gameplay callbacks.
     time::cancel_scoped(world, ids, &reason);
     jobs::cancel_scoped(world, ids, &reason);
     value_modifiers::cancel_scoped(world, ids, &reason);
@@ -231,6 +231,20 @@ fn cancel_set(world: &mut EngineWorld, ids: &BTreeSet<ScopeId>, reason: ScopeCan
         if scope.status == ScopeStatus::Active {
             scope.status = ScopeStatus::Cancelled { reason };
         }
+    }
+}
+
+impl EngineBuilder {
+    /// Register a bounded subsystem cancellation adapter. Callbacks must only
+    /// retire attached pending work, never invoke gameplay or publish effects.
+    pub fn register_scope_adapter(
+        &mut self,
+        cancel: MessageCancellation,
+        references: MessageReferences,
+    ) -> &mut Self {
+        self.registry.scope_message_cancellations.push(cancel);
+        self.registry.scope_message_references.push(references);
+        self
     }
 }
 

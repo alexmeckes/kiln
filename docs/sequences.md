@@ -129,6 +129,8 @@ their exact type and legal range. Easing belongs to the interval leaving a key:
 `linear`, `step`, `ease_in`, `ease_out` or `smooth_step`.
 
 Properties have one sequence owner, including paused and completed sequences.
+[Runtime property tweens](runtime-tweens.md) share these typed adapters but cannot
+replace a sequence owner. Tween completion/cancellation releases its own ownership.
 Use parallel tracks in that owner to coordinate entities. Per-track and sequence
 weights blend against captured initial values, never against a previous sampled
 frame. Physics, rig poses and other feature-owned properties retain their existing

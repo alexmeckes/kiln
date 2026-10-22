@@ -64,6 +64,7 @@ parent preserves a child's already recorded cancellation reason.
 | Message subscriptions | Scoped readers are removed and channel retention is pruned | Other readers and their pending publications remain intact |
 | Runtime jobs | Running and pending work becomes cancelled before successful publication | Already completed/cancelled receipts remain until acknowledged |
 | Deferred commands | Queued batches become cancelled receipts without executing | Already applied effects and terminal receipts remain unchanged |
+| Runtime property tweens | Attached tweens stop immediately and release property ownership | Last sampled values remain; no terminal acknowledgement |
 | Scalar modifiers | Contributions on any target are removed and resolved values recomputed | Current bases and unrelated contributions remain; no terminal acknowledgement |
 
 A scope owns subscriptions, not arbitrary published messages. Cancelling it does
@@ -162,3 +163,6 @@ native/Wasm Clippy, matching CLI/web rebuilds and bounded storage cleanup.
 removes their contributions immediately, preserving each target's current base
 and unrelated effects. These records require no terminal acknowledgement. Target
 entities may differ from the scope owner; both incarnations are checked.
+
+[Runtime property tweens](runtime-tweens.md) optionally attach their captured
+interpolation to a scope; the target may differ from the action owner.

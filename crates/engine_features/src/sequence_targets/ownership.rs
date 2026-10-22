@@ -59,6 +59,12 @@ pub(super) fn validate(
         }
     }
     let paths = resolved_write_paths(descriptor, target);
+    if descriptor.component == "engine.transform3d@1"
+        && components.contains_key("engine.path_transform@1")
+        && paths.iter().any(|path| paths_overlap(path, "/translation"))
+    {
+        return Err("Path follower already owns this translation".into());
+    }
     let legacy_properties: &[&str] = match descriptor.component.as_str() {
         "engine.transform3d@1" => &["translation", "rotation", "scale"],
         "engine.material@1" => &["color", "roughness", "metallic"],

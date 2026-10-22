@@ -53,8 +53,9 @@ Views own named, fixed-resolution offscreen targets. Their cameras sample the
 same presented world; they do not create worlds or advance simulation clocks.
 Composition rectangles use normalized top-left `[x, y, width, height]` coordinates.
 Views compose over the primary view in `(order, id)` order. Camera projections
-are `perspective`, `orthographic` or flat XY `2d`. View textures cannot feed each
-other or material programs in this version, so there is no feedback cycle.
+are `perspective`, `orthographic` or flat XY `2d`. View textures may supply mesh/primitive base-color maps through
+[`engine.view_texture@1`](render-textures.md). All consumers are excluded from
+secondary views, so there is no feedback cycle.
 Picking uses the primary camera; secondary views do not expose a picking API.
 
 There are at most four additional views, each 16–2,048 pixels per dimension,
@@ -95,8 +96,9 @@ The component selects that immutable asset and supplies optional typed overrides
 ```
 
 `engine.material@1` still describes the underlying PBR material and alpha mode.
-The surface program modifies fragment values. It cannot change vertices,
-animation, bounds, collision or picking. Picking remains geometric even when an
+The surface program modifies fragment values. An optional bounded
+[vertex hook](vertex-programs.md) deforms static mesh presentation with explicit
+conservative bounds. Programs cannot change animation, collision or picking. Picking remains geometric even when an
 effect makes pixels transparent. Material output alpha participates in the
 underlying mask/blend policy; an opaque material remains opaque.
 
@@ -115,8 +117,8 @@ with unknown names/wrong vector lengths reject admission.
 Programs are deliberately bounded: 64 KiB JSON, 16 KiB WGSL, 16 parameters,
 four textures and 16 authored functions. The compiler also bounds intermediate
 expressions, expanded call cost and texture samples. Loops, recursion, resource
-declarations, custom entry points, vertex deformation and arbitrary shader
-attributes are unavailable. The shared compiler validates WGSL and translation
+declarations, custom entry points and arbitrary shader
+attributes are unavailable. Vertex hooks use the same bounded source contract. The shared compiler validates WGSL and translation
 to GLSL ES 3.00 before device-specific pipeline creation. Compiler diagnostics
 include a code, JSON path and source line/column where available.
 The renderer admits at most 32 programs and 512 KiB of combined program source,

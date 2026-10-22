@@ -14,6 +14,7 @@ pub use chunked_tiles::*;
 mod dormancy;
 pub mod foot_plant;
 pub mod full_body_ik;
+pub mod gpu_particles;
 pub mod grid;
 pub mod ik;
 pub use full_body_ik::*;
@@ -44,6 +45,7 @@ pub mod rig;
 pub mod root_motion;
 pub use motion_warp::*;
 pub mod background;
+pub mod runtime_tweens;
 pub mod scene_layers;
 pub mod sequence;
 pub mod sequence_preview;
@@ -95,6 +97,7 @@ pub use pose_constraints::*;
 pub use prefab::*;
 pub use rig::*;
 pub use root_motion::*;
+pub use runtime_tweens::*;
 pub use scene_layers::*;
 pub use sequence::*;
 use serde_json::{Value, json};
@@ -413,6 +416,7 @@ impl Plugin for FeaturesTypesPlugin {
         camera::register(builder)?;
         navigation::register(builder)?;
         particles::register(builder)?;
+        gpu_particles::register(builder)?;
         trails::register(builder)?;
         sprite_animation::register(builder)?;
         behavior_animation::register(builder)?;
@@ -534,6 +538,7 @@ impl Plugin for FeaturesTypesPlugin {
             .register_scene_validator("engine.features.dependencies@1", validate_scene)?;
         sequence_targets::register_sequence_targets(builder)?;
         sequence::register(builder)?;
+        runtime_tweens::register(builder)?;
         paths::register(builder)?;
         behavior::register(builder)?;
         dormancy::register(builder)?;
@@ -631,6 +636,7 @@ pub struct FeaturesPlugin;
 impl Plugin for FeaturesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         builder.add_plugin(FeaturesTypesPlugin)?;
+        runtime_tweens::install(builder)?;
         chunked_tiles::install(builder)?;
         terrain::stream::install(builder)?;
         background::install(builder)?;
@@ -845,6 +851,13 @@ impl Plugin for FeaturesPlugin {
             particles = particles.after("physics2d.step");
         }
         builder.add_system(particles, particles::update)?;
+        builder.add_system(
+            SystemDescriptor::new("features.gpu_particles")
+                .after("features.particles")
+                .reads(engine_model::gpu_particles::GPU_PARTICLE_EMITTER)
+                .writes(engine_model::gpu_particles::GPU_PARTICLE_STATE),
+            gpu_particles::update,
+        )?;
         // Trail history observes completed pose and movement. Reciprocal edges
         // in each physics plugin cover the opposite plugin installation order.
         let mut trails = SystemDescriptor::new("features.trails")
@@ -912,6 +925,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     chunked_tiles::validate_world(world)?;
     terrain::stream::validate_world(world)?;
     sequence::validate_world(world)?;
+    runtime_tweens::validate_world(world)?;
     animation::validate_world(world)?;
     morph_animation::validate_world(world)?;
     rig::validate_world(world)?;
@@ -925,6 +939,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     audio::validate_world(world)?;
     audio_mixer::validate_world(world)?;
     particles::validate_world(world)?;
+    gpu_particles::validate_world(world)?;
     trails::validate_world(world)?;
     sprite_animation::validate_world(world)?;
     tile_animation::validate_world(world)?;
@@ -956,6 +971,7 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
     audio::initialize(world, context)?;
     audio_mixer::initialize(world, context)?;
     particles::initialize(world, context)?;
+    gpu_particles::initialize(world, context)?;
     trails::initialize(world, context)?;
     sprite_animation::initialize(world, context)?;
     tile_animation::initialize(world, context)?;

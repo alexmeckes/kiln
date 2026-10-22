@@ -524,3 +524,17 @@ closed group; publish it with original guards, never partial generated entities.
 `docs/area-transparency.md` defines four-sample rectangular lighting and weighted transparency. Preserve complete shadow/target capacity checks and prior targets on failed admission. Weighted passes require float blending, bound total submitted transparent triangles and fragment radiance, and never change depth/picking/simulation authority. Additive and XY passes retain their documented order.
 
 `docs/cloud-progress.md` defines authenticated per-account/game progress CAS and explicit two-sided review. Keep credentials outside saves/scenes, preserve original local and remote guards, retain exact pending request IDs after uncertain outcomes, and never load a runtime as a synchronization side effect.
+
+`docs/runtime-tweens.md` defines bounded runtime property tickets over registered
+sequence targets. Preserve captured endpoints, clock progress and incarnation
+owners; enforce shared property authority and release on completion/cancellation.
+`docs/procedural-geometry.md` defines bounded component-owned triangle meshes.
+GPU caches are derived; complete candidate geometry validates before publication.
+`docs/vertex-programs.md` defines presentation-only local displacement with an
+enforced radius. Color/depth/shadows share the hook; picking/collision retain
+original geometry and unsupported animation combinations reject explicitly.
+`docs/render-textures.md` defines one-way secondary-camera material textures.
+Exclude consumers from producer views and release draw bindings before retiring
+target allocations. `docs/gpu-particles.md` defines compute-only visual effects:
+saved source/phase inputs are authoritative, GPU buffers never enter saves and
+unsupported devices reject rather than choosing a silent fallback.

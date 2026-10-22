@@ -735,3 +735,20 @@ CLI and Wasm builds. It reuses the arena scene as an input-wiring fixture and
 checks raw device mapping, logical holds, profiling and exact native/Wasm save
 continuation. It writes a small scene and evidence without a new game/cache.
 See [scenario input tapes](../docs/scenario-inputs.md).
+
+## Runtime and rendering primitives
+
+`crates/engine_core/examples/verify_procedural_geometry.mjs` and
+`crates/engine_features/examples/verify_runtime_tweens.mjs` /
+`verify_gpu_particles.mjs` reuse the SDK target for exact native/Wasm state and
+save continuation checks. They create no game project or copied Cargo cache.
+
+`cargo run -p engine_render --features native --example runtime_rendering --locked -- NEW_DIRECTORY`
+executes a small offscreen GPU fixture and emits source inputs, exact material
+bytes, PNGs and a report. Serve those current inputs with
+`python3 scripts/serve-render-capabilities.py --port PORT --runtime-rendering-dir NEW_DIRECTORY`
+after rebuilding the matching CLI and web package. Run
+`node scripts/check-runtime-rendering.mjs http://127.0.0.1:PORT/runtime-rendering.html NEW_BROWSER_DIRECTORY`
+for WebGPU execution and WebGL2 portable execution/compute rejection. See
+[verification scope](../docs/runtime-rendering-verification.md); CPU tests alone
+are not device evidence. All output directories must be fresh.

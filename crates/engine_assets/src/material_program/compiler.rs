@@ -14,6 +14,9 @@ pub struct CompiledMaterialProgram {
     pub stats: ProgramStats,
 }
 const TYPES: &str = r#"
+struct VertexInput { position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>, time_seconds: f32 };
+struct VertexOutput { position: vec3<f32>, normal: vec3<f32> };
+fn vertex_default(input: VertexInput) -> VertexOutput { return VertexOutput(input.position, input.normal); }
 struct MaterialInput {
     base_color: vec4<f32>,
     emission: vec3<f32>,
@@ -96,9 +99,24 @@ pub(super) fn compile(
             texture_binding + 1, binding.name
         ));
     }
+    let has_vertex = functions.iter().any(|(name, _)| name == "vertex_effect");
+    if has_vertex != program.vertex.is_some() {
+        return Err(at_source(
+            program,
+            "vertex_function_contract",
+            "vertex declaration and vertex_effect(VertexInput)->VertexOutput must be supplied together",
+            0,
+        ));
+    }
+    if !has_vertex {
+        prelude.push_str("fn vertex_effect(input: VertexInput) -> VertexOutput { return vertex_default(input); }\n");
+    }
+    let radius = program.vertex.as_ref().map_or(0., |v| v.max_displacement);
+    prelude.push_str(&format!("const _engine_vertex_radius: f32 = {radius:?};\n"));
     let source_start = prelude.len();
     let wgsl = format!("{prelude}{}\n", program.source);
-    let complete = format!("{wgsl}{WRAPPER}");
+    let vertex_wrapper = "@vertex fn _engine_vertex_validate(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> { let result = vertex_effect(VertexInput(position, vec3<f32>(0.,1.,0.), vec2<f32>(0.), 0.)); return vec4<f32>(result.position + result.normal * 0.001, 1.); }";
+    let complete = format!("{wgsl}{WRAPPER}{vertex_wrapper}");
     let source_location = |location: Option<naga::SourceLocation>| -> usize {
         location
             .and_then(|l| (l.offset as usize).checked_sub(source_start))
@@ -120,7 +138,7 @@ pub(super) fn compile(
         )
     })?;
     if module.global_variables.len() != 1 + 2 * texture_bindings.len()
-        || module.entry_points.len() != 1
+        || module.entry_points.len() != 2
         || module.constants.len() > 64
     {
         return Err(at_source(
@@ -165,13 +183,40 @@ pub(super) fn compile(
         .unwrap()
         .0;
     let mut visiting = Vec::new();
-    let cost = expanded_cost(&module, entry, &mut costs, &mut visiting)
+    let mut cost = expanded_cost(&module, entry, &mut costs, &mut visiting)
         .map_err(|e| at_source(program, "material_program_cost", e, 0))?;
     // Also inspect unreachable helpers. A future small source edit must not
     // activate a hidden unbounded loop or resource operation.
     for (handle, _) in module.functions.iter() {
         expanded_cost(&module, handle, &mut costs, &mut visiting)
             .map_err(|e| at_source(program, "material_program_cost", e, 0))?;
+    }
+    if has_vertex {
+        let handle = module
+            .functions
+            .iter()
+            .find(|(_, f)| f.name.as_deref() == Some("vertex_effect"))
+            .unwrap()
+            .0;
+        let vertex_cost = expanded_cost(&module, handle, &mut costs, &mut visiting)
+            .map_err(|e| at_source(program, "material_program_cost", e, 0))?;
+        cost.0 = cost.0.saturating_add(vertex_cost.0);
+        if cost.0 > MAX_PROGRAM_EXPANDED_COST {
+            return Err(at_source(
+                program,
+                "material_program_cost",
+                "Combined vertex and fragment cost exceeds 8192 operations",
+                0,
+            ));
+        }
+        if vertex_cost.1 != 0 {
+            return Err(at_source(
+                program,
+                "vertex_texture_contract",
+                "Vertex programs cannot sample textures",
+                0,
+            ));
+        }
     }
     let mut glsl = String::new();
     let options = naga::back::glsl::Options {
@@ -183,23 +228,28 @@ pub(super) fn compile(
         binding_map: Default::default(),
         zero_initialize_workgroup_memory: true,
     };
-    let pipeline = naga::back::glsl::PipelineOptions {
-        shader_stage: naga::ShaderStage::Fragment,
-        entry_point: "_engine_program_validate".into(),
-        multiview: None,
-    };
-    let mut writer = naga::back::glsl::Writer::new(
-        &mut glsl,
-        &module,
-        &info,
-        &options,
-        &pipeline,
-        naga::proc::BoundsCheckPolicies::default(),
-    )
-    .map_err(|e| at_source(program, "material_glsl_portability", e.to_string(), 0))?;
-    writer
-        .write()
+    for (shader_stage, entry_point) in [
+        (naga::ShaderStage::Vertex, "_engine_vertex_validate"),
+        (naga::ShaderStage::Fragment, "_engine_program_validate"),
+    ] {
+        let pipeline = naga::back::glsl::PipelineOptions {
+            shader_stage,
+            entry_point: entry_point.into(),
+            multiview: None,
+        };
+        let mut writer = naga::back::glsl::Writer::new(
+            &mut glsl,
+            &module,
+            &info,
+            &options,
+            &pipeline,
+            naga::proc::BoundsCheckPolicies::default(),
+        )
         .map_err(|e| at_source(program, "material_glsl_portability", e.to_string(), 0))?;
+        writer
+            .write()
+            .map_err(|e| at_source(program, "material_glsl_portability", e.to_string(), 0))?;
+    }
     Ok(CompiledMaterialProgram {
         wgsl,
         parameter_bindings,

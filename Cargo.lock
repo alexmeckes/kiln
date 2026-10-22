@@ -1362,6 +1362,7 @@ dependencies = [
  "image",
  "js-sys",
  "naga",
+ "pollster",
  "serde",
  "serde_json",
  "sha2",

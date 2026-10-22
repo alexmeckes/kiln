@@ -51,7 +51,9 @@ mod render_detail;
 mod render_extension_validation;
 pub use render_detail::{LodDefinition, MeshLevel, MeshLodDefinition};
 mod debug_draw;
+pub mod gpu_particles;
 mod render_pipeline;
+mod view_texture;
 pub use debug_draw::{
     DEBUG_CIRCLE_SEGMENTS, DEBUG_DRAW, DebugCircle, DebugDraw, DebugLine, MAX_DEBUG_SEGMENTS,
 };
@@ -60,6 +62,7 @@ pub use render_pipeline::{
     MAX_SURFACE_PARAMETERS, PostProcessSettings, RenderPipeline, RenderView, RenderViewCamera,
     SurfaceDefinition, TransparencyMode, ViewProjection,
 };
+pub use view_texture::{VIEW_TEXTURE, ViewTexture};
 mod physics_authoring;
 mod validation;
 #[cfg(test)]
@@ -1071,6 +1074,7 @@ pub fn builtin_registry() -> ComponentRegistry {
     environment::register(&mut registry);
     decals::register(&mut registry);
     render_pipeline::register(&mut registry);
+    view_texture::register(&mut registry);
     debug_draw::register(&mut registry);
     render_extension_validation::register(&mut registry);
     presentation2d::register(&mut registry);

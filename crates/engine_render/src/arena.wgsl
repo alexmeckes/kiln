@@ -127,6 +127,21 @@ struct _engine_VertexOutput {
     @location(11) lod_fade: f32,
 };
 // ENGINE_MATERIAL_PROGRAM
+// Both color and depth consume the same bounded mesh-local deformation.
+fn _engine_vertex_deform(position: vec3<f32>, normal: vec3<f32>, uv: vec2<f32>) -> VertexOutput {
+    let authored = vertex_effect(VertexInput(position, normal, uv, _engine_camera.lights_info.z));
+    var result = VertexOutput(position, normal);
+    let delta = authored.position - position;
+    let extent = max(max(abs(delta.x),abs(delta.y)),abs(delta.z));
+    if all(delta == delta) && extent <= 1e10 {
+        let distance = length(delta);
+        result.position += delta * min(1., _engine_vertex_radius / max(distance, 0.000001));
+    }
+    if all(authored.normal == authored.normal) && all(abs(authored.normal) < vec3<f32>(1e10)) && dot(authored.normal,authored.normal)>0.000001 {
+        result.normal = normalize(authored.normal);
+    }
+    return result;
+}
 // Skin palettes are mesh-local; the mesh instance matrix is applied once after blending.
 fn _engine_skin_matrix(input: _engine_VertexInput) -> mat4x4<f32> {
     if input.material.z < 0.5 {
@@ -151,11 +166,13 @@ fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     let skin = _engine_skin_matrix(input);
     var local = skin * vec4<f32>(input.position, 1.0);
     if input.material.z < -0.5 { local.y += input.tangent.w * clamp(-input.material.z-1.,0.,1.); }
+    let deformed = _engine_vertex_deform(local.xyz, _engine_skin_normal(skin, input.normal), input.uv);
+    local = vec4<f32>(deformed.position, 1.);
     // Match CPU affine point transforms even when normalized f32 weights sum to 1 +/- ULP.
     let world = model * vec4<f32>(local.xyz, 1.0);
     var output: _engine_VertexOutput;
     output.clip = _engine_camera.view_projection * world;
-    output.normal = normalize(mat3x3<f32>(input.normal0.xyz, input.normal1.xyz, input.normal2.xyz) * _engine_skin_normal(skin, input.normal));
+    output.normal = normalize(mat3x3<f32>(input.normal0.xyz, input.normal1.xyz, input.normal2.xyz) * deformed.normal);
     let linear = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz)
         * mat3x3<f32>(skin[0].xyz, skin[1].xyz, skin[2].xyz);
     let orientation = select(-1.0, 1.0, determinant(linear) >= 0.0);
@@ -199,6 +216,8 @@ struct _engine_ShadowOutput {
     let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
     var local = _engine_skin_matrix(input) * vec4<f32>(input.position, 1.0);
     if input.material.z < -0.5 { local.y += input.tangent.w * clamp(-input.material.z-1.,0.,1.); }
+    let deformed = _engine_vertex_deform(local.xyz, _engine_skin_normal(_engine_skin_matrix(input),input.normal), input.uv);
+    local = vec4<f32>(deformed.position, 1.);
     var output: _engine_ShadowOutput;
     output.clip = _engine_camera.light_projection * model * vec4<f32>(local.xyz, 1.0);
     output.uv = input.uv;
@@ -207,7 +226,7 @@ struct _engine_ShadowOutput {
     output.lod_fade = input.normal0.w;
     output.facing_flags = input.material.w;
     output.world = (model * vec4<f32>(local.xyz,1.)).xyz;
-    output.normal = normalize(mat3x3<f32>(input.normal0.xyz,input.normal1.xyz,input.normal2.xyz)*_engine_skin_normal(_engine_skin_matrix(input),input.normal));
+    output.normal = normalize(mat3x3<f32>(input.normal0.xyz,input.normal1.xyz,input.normal2.xyz)*deformed.normal);
     output.color = input.color.rgb;
     if input.material.z < -0.5 { output.color *= input.weights.rgb; }
     return output;

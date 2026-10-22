@@ -12,6 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 FIXTURE_FILES = {
+    "/runtime-rendering.html": ROOT / "scripts/fixtures/runtime-rendering.html",
+    "/runtime-rendering.mjs": ROOT / "scripts/fixtures/runtime-rendering.mjs",
     "/audio-complete.html": ROOT / "scripts/fixtures/audio-complete.html",
     "/audio-complete.mjs": ROOT / "scripts/fixtures/audio-complete.mjs",
     "/tone.mp3": ROOT / "test-assets/audio-codecs/tone.mp3",
@@ -52,6 +54,8 @@ FIXTURE_FILES = {
 }
 
 GENERATED_INPUTS = {
+    "/runtime-rendering-data.json": "--runtime-rendering-dir",
+    "/runtime-rendering-program.json": "--runtime-rendering-dir",
     '/audio-complete-data.json': '--audio-data',
     '/mesh-lod-data.json': '--mesh-lod-data',
     '/sprite-rig-data.json': '--sprite-rig-dir',
@@ -92,10 +96,14 @@ if __name__ == '__main__':
     parser.add_argument('--audio-data', type=Path, help='audio_complete native.json from the current proof')
     parser.add_argument('--mesh-lod-data', type=Path, help='Mesh detail proof native.json')
     parser.add_argument('--sprite-rig-dir', type=Path, help='Generated rig fixture directory with fixture.json and texture.png')
+    parser.add_argument("--runtime-rendering-dir", type=Path, help="Current runtime_rendering native fixture output directory")
     args = parser.parse_args()
     if args.port == 4180:
         parser.error('Port 4180 is reserved; choose a task-owned port')
     fixture_paths = {}
+    if args.runtime_rendering_dir:
+        fixture_paths["/runtime-rendering-data.json"] = args.runtime_rendering_dir / "fixture.json"
+        fixture_paths["/runtime-rendering-program.json"] = args.runtime_rendering_dir / "program.json"
     for route, path in {
         '/audio-complete-data.json': args.audio_data,
         '/mesh-lod-data.json': args.mesh_lod_data,

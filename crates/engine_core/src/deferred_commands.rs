@@ -250,6 +250,21 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
 }
 
 impl EngineWorld {
+    /// Validate incarnation provenance without requiring that its entity is live.
+    /// Restore uses this to retain expired work until its next accepted boundary.
+    pub fn validate_entity_lifetime_history(&self, owner: &EntityLifetime) -> Result<(), String> {
+        if !valid_lifetime(owner)
+            || owner.generation
+                > self
+                    .resource::<entity_lifecycle::EntityLifecycle>()
+                    .unwrap()
+                    .serial
+        {
+            return Err("Invalid entity lifetime history".into());
+        }
+        Ok(())
+    }
+
     pub fn entity_lifetime(&self, id: &str) -> Option<EntityLifetime> {
         self.entity_generation(id).map(|generation| EntityLifetime {
             entity_id: id.into(),

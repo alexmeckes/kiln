@@ -7,6 +7,7 @@ pub(super) fn default_program() -> String {
         label: String::new(),
         parameters: Default::default(),
         textures: Default::default(),
+        vertex: None,
         source: "fn material_effect(input: MaterialInput) -> MaterialOutput { return material_default(input); }".into(),
     }
     .compile()

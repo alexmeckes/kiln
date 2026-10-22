@@ -23,6 +23,8 @@ pub use capture::{CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE};
 mod debug;
 #[path = "renderer_gltf.rs"]
 mod glb;
+#[path = "renderer_gpu_particles.rs"]
+mod gpu_particles;
 #[path = "renderer_lighting.rs"]
 mod lighting;
 #[path = "renderer_lighting2d.rs"]
@@ -43,6 +45,8 @@ mod particles;
 mod post;
 #[path = "renderer_primitives.rs"]
 mod primitives;
+#[path = "renderer_procedural.rs"]
+mod procedural;
 #[path = "renderer_program_gpu.rs"]
 mod program_gpu;
 #[path = "renderer_program_shader.rs"]
@@ -239,12 +243,14 @@ enum Geometry {
     Asset(String, usize),
     Morphed(String, usize, String),
     Terrain(String, usize),
+    Procedural(String),
 }
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum TextureKey {
     White,
     External(String),
     Embedded(String, usize),
+    View(String),
 }
 struct GpuTexture {
     srgb: wgpu::TextureView,
@@ -398,12 +404,14 @@ pub struct SceneRenderer {
     soft_layout: wgpu::BindGroupLayout,
     white_texture: GpuTexture,
     environment_sampler: wgpu::Sampler,
+    view_texture_sampler: wgpu::Sampler,
     environment_receipts: Vec<serde_json::Value>,
     material_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
     programs: Rc<RefCell<program_gpu::Cache>>,
     materials: BTreeMap<MaterialKey, wgpu::BindGroup>,
     textures: BTreeMap<String, TextureAsset>,
+    view_textures: BTreeMap<String, GpuTexture>,
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
     line_buffer: wgpu::Buffer,
@@ -412,6 +420,11 @@ pub struct SceneRenderer {
     curved: BTreeMap<String, Mesh>,
     assets: BTreeMap<String, Asset>,
     terrain_meshes: BTreeMap<String, Vec<Mesh>>,
+    procedural_meshes: BTreeMap<String, Mesh>,
+    gpu_particles_supported: bool,
+    gpu_particles: Rc<RefCell<gpu_particles::State>>,
+    gpu_particle_receipts: Vec<serde_json::Value>,
+    gpu_particles_population: String,
     terrain_active: BTreeSet<String>,
     terrain_receipts: Vec<serde_json::Value>,
     morph_buffers: BTreeMap<Geometry, wgpu::Buffer>,
@@ -514,7 +527,27 @@ impl SceneRenderer {
         ) && hdr_features
             .flags
             .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
-        let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
+        let adapter_limits = adapter.limits();
+        let gpu_particles_supported = info.backend != wgpu::Backend::Gl
+            && adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+            && adapter_limits.max_storage_buffers_per_shader_stage >= 1
+            && adapter_limits.max_storage_buffer_binding_size >= 262144
+            && adapter_limits.max_compute_invocations_per_workgroup >= 64
+            && adapter_limits.max_compute_workgroup_size_x >= 64
+            && adapter_limits.max_compute_workgroups_per_dimension >= 128;
+        let mut limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits);
+        if gpu_particles_supported {
+            limits.max_storage_buffers_per_shader_stage = 1;
+            limits.max_storage_buffer_binding_size = 262144;
+            limits.max_compute_invocations_per_workgroup = 64;
+            limits.max_compute_workgroup_size_x = 64;
+            limits.max_compute_workgroup_size_y = 1;
+            limits.max_compute_workgroup_size_z = 1;
+            limits.max_compute_workgroups_per_dimension = 128;
+        }
         let max_dimension = limits.max_texture_dimension_2d;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
@@ -1009,6 +1042,14 @@ impl SceneRenderer {
         let offscreen_output = surface
             .is_none()
             .then(|| capture::target(&device, [width, height]));
+        let view_texture_sampler = texture_gpu::create_sampler(
+            &device,
+            texture::Sampler {
+                u: texture::Wrap::Clamp,
+                v: texture::Wrap::Clamp,
+                ..Default::default()
+            },
+        );
         let mut result = Self {
             #[cfg(target_arch = "wasm32")]
             canvas,
@@ -1076,6 +1117,7 @@ impl SceneRenderer {
             texture_layout,
             soft_layout,
             environment_sampler,
+            view_texture_sampler,
             environment_receipts: Vec::new(),
             white_texture,
             material_layout,
@@ -1083,6 +1125,7 @@ impl SceneRenderer {
             programs: Rc::new(RefCell::new(program_gpu::Cache::default())),
             materials: BTreeMap::new(),
             textures: BTreeMap::new(),
+            view_textures: BTreeMap::new(),
             instance_buffer,
             instance_capacity,
             line_buffer,
@@ -1091,6 +1134,11 @@ impl SceneRenderer {
             curved,
             assets: BTreeMap::new(),
             terrain_meshes: BTreeMap::new(),
+            procedural_meshes: BTreeMap::new(),
+            gpu_particles_supported,
+            gpu_particles: Rc::new(RefCell::new(gpu_particles::State::default())),
+            gpu_particle_receipts: Vec::new(),
+            gpu_particles_population: String::new(),
             terrain_active: BTreeSet::new(),
             terrain_receipts: Vec::new(),
             morph_buffers: BTreeMap::new(),
@@ -1200,6 +1248,22 @@ impl SceneRenderer {
         value["local_shadows"] = serde_json::json!({"supported":true,"max_faces":local_shadows::MAX_FACES,"active_faces":self.local_shadow_faces,"point_faces":6,"spot_faces":1,"rect_faces":4,"rect_samples":4,"atlas_size":self.shadow_size,"face_size":self.shadow_size / local_shadows::ATLAS_COLUMNS,"filter":"four-tap comparison PCF; clamped per-face","caster_alpha":"opaque and mask only"});
         value["environment_lighting"] = serde_json::json!({"draws":self.environment_receipts,"max_probes":8,"diffuse":"nine image-derived SH coefficients","reflection":"16 GGX importance samples with mip filtering","probes":"static sphere selected at owner origin by priority/distance/UUID","lightmaps":"explicit sRGB irradiance replaces diffuse ambient"});
         value["effects_expansion"] = serde_json::json!({"decal_input_triangles":self.effects_receipts[0],"decal_output_triangles":self.effects_receipts[1],"mesh_particle_triangles":self.effects_receipts[2],"soft_depth":"opaque prepass, view-space metres","decals":"explicit receiver clipping, read-only"});
+        value["gpu_particles"] = serde_json::json!({"supported":self.gpu_particles_supported,"compute":true,"max_emitters":32,"max_particles":65536,"instance_stride":32,"max_output_bytes":2097152,"draws":self.gpu_particle_receipts,"fallback":"none; WebGL2 explicitly unsupported"});
+        value["gpu_particles"]["resources"] = self.gpu_particle_resource_receipts();
+        value["procedural_geometry"] = serde_json::json!({
+            "max_meshes":engine_core::procedural_geometry::MAX_PROCEDURAL_MESHES,
+            "max_vertices_per_mesh":engine_core::procedural_geometry::MAX_PROCEDURAL_VERTICES,
+            "max_indices_per_mesh":engine_core::procedural_geometry::MAX_PROCEDURAL_INDICES,
+            "max_scene_vertices":engine_core::procedural_geometry::MAX_PROCEDURAL_SCENE_VERTICES,
+            "max_scene_indices":engine_core::procedural_geometry::MAX_PROCEDURAL_SCENE_INDICES,
+            "cached_content_count":self.procedural_meshes.len(),
+            "cached_vertices":self.procedural_meshes.values().map(|mesh|mesh.cpu_vertices.len()).sum::<usize>(),
+            "cached_indices":self.procedural_meshes.values().map(|mesh|mesh.triangles.len()).sum::<usize>(),
+            "cached_gpu_buffer_bytes":self.procedural_meshes.values().map(|mesh|mesh.cpu_vertices.len()*std::mem::size_of::<Vertex>()+mesh.triangles.len()*std::mem::size_of::<u32>()).sum::<usize>(),
+            "bounds":"current component vertices; composed world matrices",
+            "picking":"current indexed triangles before or after GPU drawing",
+            "cache":"transient content-addressed geometry shared across color and shadow passes",
+        });
         value["terrain"] = serde_json::json!({"max_owners":engine_model::MAX_TERRAINS,"max_samples":engine_model::MAX_TERRAIN_SAMPLES,"cache_sources":self.terrain_meshes.len(),"draws":self.terrain_receipts,"materials":"four weighted PBR layers with optional local XZ/triplanar color textures","lod":"edge-preserving distance tiers and opt-in continuous geometric transitions; holes retain full detail"});
         value["mesh_lod"] = serde_json::json!({"draws":self.mesh_lod_receipts,"transition":"complementary 4x4 screen dithering","picking":"dominant resident representation","streaming":"immutable static GLBs; base mesh remains resident"});
         value["mesh_batches"] = serde_json::json!({"instances":self.mesh_instance_count,"draw_batches":self.mesh_batch_count,"lod_culled_entities":self.lod_culled,"sharing":"opaque/masked geometry + material + skin palette; transforms and colors instanced","transparent":"stable depth-sorted primitive draws","picking":"stable entity UUID, same selected LOD"});
@@ -1315,7 +1379,7 @@ impl SceneRenderer {
             "parameters": 16,
             "textures": 4,
             "stages": ["mesh", "shadow", "sprite", "tilemap"],
-            "vertex_deformation": false,
+            "vertex_deformation": {"supported":true,"static_meshes":true,"skinning":false,"morphs":false,"bounds":"enforced_local_radius","picking":"undeformed_geometry"},
             "immutable_source_sha256": true,
         });
         value["camera_modes"] = serde_json::json!(["perspective", "orthographic", "2d"]);
@@ -1469,6 +1533,7 @@ impl SceneRenderer {
             && !entities.iter().any(|e| {
                 e.active
                     && (e.mesh_id.is_some()
+                        || e.procedural_mesh.is_some()
                         || ["box", "sphere", "capsule", "cylinder", "ring"]
                             .contains(&e.kind.as_str()))
             })
@@ -1520,7 +1585,29 @@ impl SceneRenderer {
             .iter()
             .find(|e| e.id == id)
             .ok_or_else(|| error("Unknown entity"))?;
-        let points = if entity.mesh_id.is_some() {
+        let has_vertex = entity.surface.as_ref().is_some_and(|surface| {
+            self.programs
+                .borrow()
+                .programs
+                .get(&surface.program)
+                .is_some_and(|p| p.source.vertex.is_some())
+        });
+        let points = if has_vertex {
+            let (min, max) = self
+                .bounds(entity)
+                .ok_or_else(|| error("No vertex program bounds"))?;
+            corners(min, max)
+                .into_iter()
+                .map(|p| entity_matrix(entity).transform_point3(p))
+                .collect()
+        } else if let Some(source) = &entity.procedural_mesh {
+            source.validate().map_err(error)?;
+            source
+                .vertices
+                .iter()
+                .map(|v| entity_matrix(entity).transform_point3(Vec3::from_array(v.position)))
+                .collect()
+        } else if entity.mesh_id.is_some() {
             self.mesh_points(entity).map_err(error)?
         } else if let Some((min, max)) = self.bounds(entity) {
             corners(min, max)
@@ -2179,6 +2266,24 @@ impl SceneRenderer {
                         })
                         .min_by(f32::total_cmp)
                 })
+            } else if let Some(source) = &entity.procedural_mesh {
+                source.validate().ok().and_then(|()| {
+                    source
+                        .indices
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .filter_map(|t| {
+                            skin::ray_triangle(
+                                o,
+                                d,
+                                Vec3::from_array(source.vertices[t[0] as usize].position),
+                                Vec3::from_array(source.vertices[t[1] as usize].position),
+                                Vec3::from_array(source.vertices[t[2] as usize].position),
+                            )
+                        })
+                        .min_by(f32::total_cmp)
+                })
             } else if let Some(source) = &entity.terrain {
                 // Picking can precede first draw: generate the same selected tier
                 // on CPU rather than falling back to a box or stale cached mesh.
@@ -2444,6 +2549,7 @@ impl SceneRenderer {
             TextureKey::White => &self.white_texture,
             TextureKey::External(id) => &self.textures[id].maps,
             TextureKey::Embedded(id, index) => &self.assets[id].textures[index],
+            TextureKey::View(id) => &self.view_textures[id],
         }
     }
     fn admit_materials(&mut self, used: BTreeSet<MaterialKey>) -> Result<(), RenderError> {
@@ -2513,6 +2619,36 @@ impl SceneRenderer {
     fn validate_environment(&self, entities: &[RenderEntity]) -> Result<(), RenderError> {
         environment::frame(entities).map_err(error)?;
         for e in entities {
+            let vertex_program = e.surface.as_ref().is_some_and(|surface| {
+                self.programs
+                    .borrow()
+                    .programs
+                    .get(&surface.program)
+                    .is_some_and(|p| p.source.vertex.is_some())
+            });
+            if vertex_program
+                && (e.terrain.is_some()
+                    || e.sprite.is_some()
+                    || e.tilemap.is_some()
+                    || e.sprite_skin.is_some()
+                    || e.skin.is_some()
+                    || e.morph_weights.is_some()
+                    || (e.mesh_id.is_none()
+                        && e.procedural_mesh.is_none()
+                        && !["box", "sphere", "capsule", "cylinder", "ring"]
+                            .contains(&e.kind.as_str()))
+                    || e.mesh_id
+                        .as_ref()
+                        .and_then(|id| self.assets.get(id))
+                        .is_some_and(|asset| {
+                            asset.parts.iter().any(|p| !p.morph_targets.is_empty())
+                        }))
+            {
+                return Err(error(
+                    "Vertex programs support static meshes and primitives; skinning, morphs, sprites, tiles and terrain require an explicit supported deformation adapter",
+                ));
+            }
+
             for texture in [
                 e.environment_lighting.as_ref().map(|v| &v.texture),
                 e.reflection_probe.as_ref().map(|v| &v.texture),
@@ -2542,6 +2678,12 @@ impl SceneRenderer {
         entity: &RenderEntity,
         selected: Option<environment::Selection<'_>>,
     ) -> Result<MaterialKey, RenderError> {
+        if let Some(binding) = &entity.view_texture {
+            if !self.view_textures.contains_key(&binding.view) {
+                return Err(error("View texture source is not prepared"));
+            }
+            key.textures[0] = TextureKey::View(binding.view.clone());
+        }
         let mut values = [0.; 52];
         if let Some(selected) = selected {
             key.environment_texture = self.external_texture(Some(selected.texture))?;
@@ -2834,10 +2976,40 @@ impl SceneRenderer {
         if authored.next().is_some() {
             return Err(error("At most one active render pipeline is allowed"));
         }
-        Ok(selected.unwrap_or_else(|| self.render_cache.borrow().manual.clone()))
+        let config = selected.unwrap_or_else(|| self.render_cache.borrow().manual.clone());
+        for entity in entities {
+            if let Some(binding) = &entity.view_texture {
+                binding.validate().map_err(error)?;
+                if !config.views.iter().any(|view| view.id == binding.view) {
+                    return Err(error(format!(
+                        "Unknown view texture source {}",
+                        binding.view
+                    )));
+                }
+                if entity.terrain.is_some()
+                    || entity.sprite.is_some()
+                    || entity.tilemap.is_some()
+                    || entity.sprite_skin.is_some()
+                    || (entity.mesh_id.is_none()
+                        && entity.procedural_mesh.is_none()
+                        && !["box", "sphere", "capsule", "cylinder", "ring"]
+                            .contains(&entity.kind.as_str()))
+                {
+                    return Err(error(
+                        "View textures require mesh, procedural mesh or primitive geometry",
+                    ));
+                }
+                if entity.color_texture.is_some() {
+                    return Err(error("View texture conflicts with authored color texture"));
+                }
+            }
+        }
+        Ok(config)
     }
     pub fn render_pipeline_ready(&self, entities: &[RenderEntity]) -> bool {
-        if debug::extract(entities).is_err()
+        if !self.gpu_particles_ready(entities)
+            || procedural::sources(entities).is_err()
+            || debug::extract(entities).is_err()
             || lighting2d::extract(entities).is_err()
             || sprites::validate(entities).is_err()
         {
@@ -2857,12 +3029,15 @@ impl SceneRenderer {
         entities: &[RenderEntity],
     ) -> Result<Admission, RenderError> {
         // Reject malformed raw presentation before touching the prepared target cache.
+        gpu_particles::validate(entities, self.gpu_particles_supported).map_err(error)?;
+        procedural::sources(entities).map_err(error)?;
         debug::extract(entities).map_err(error)?;
         lighting2d::extract(entities).map_err(error)?;
         sprites::validate(entities).map_err(error)?;
         terrain::sources(entities).map_err(error)?;
         self.validate_environment(entities)?;
-        self.stage_render_pipeline(self.selected_render_config(entities)?, false)
+        let targets = self.stage_render_pipeline(self.selected_render_config(entities)?, false)?;
+        self.stage_gpu_particles(entities, targets)
     }
     pub fn configure_render_pipeline(&mut self, json: &str) -> Result<Admission, RenderError> {
         if json.len() > 64 * 1024 {
@@ -2986,6 +3161,8 @@ impl SceneRenderer {
             }
         }
         debug::extract(entities).map_err(error)?;
+        self.prepare_gpu_particles(entities)?;
+        self.prepare_procedural(entities)?;
         self.prepare_terrain(entities)?;
         let config = self.selected_render_config(entities)?;
         let key = post::key(&config, [self.config.width, self.config.height]);
@@ -2999,6 +3176,44 @@ impl SceneRenderer {
             .ok_or_else(|| {
                 error("Render configuration is not prepared; await prepare_scene_render_pipeline before candidate admission")
             })?;
+        // Bind groups retain TextureViews. Drop prior view bindings before replacing
+        // targets, including same-name views resized or prepared for another scene.
+        self.materials.retain(|key, _| {
+            !key.textures
+                .iter()
+                .any(|t| matches!(t, TextureKey::View(_)))
+        });
+        self.view_textures = prepared
+            .config
+            .views
+            .iter()
+            .zip(&prepared.views)
+            .map(|(view, target)| {
+                let output = target.output(prepared.config.post.fxaa).clone();
+                (
+                    view.id.clone(),
+                    GpuTexture {
+                        srgb: output.clone(),
+                        linear: output,
+                        sampler: self.view_texture_sampler.clone(),
+                    },
+                )
+            })
+            .collect();
+        // All consumers are absent from producer views. No target is ever read
+        // while attached for writing, and no previous-frame state enters saves.
+        let source_entities =
+            if prepared.views.is_empty() || !entities.iter().any(|e| e.view_texture.is_some()) {
+                std::borrow::Cow::Borrowed(entities)
+            } else {
+                std::borrow::Cow::Owned(
+                    entities
+                        .iter()
+                        .filter(|e| e.view_texture.is_none())
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                )
+            };
         // Authored settings belong to this draw only. Restore host defaults even
         // when a view fails, so later scenes cannot inherit a removed owner.
         let host_environment = (
@@ -3039,7 +3254,13 @@ impl SceneRenderer {
                 self.gizmos = false;
                 self.update_camera();
                 let before = self.post_pass_count;
-                self.draw_view(entities, particles, trails, target, &prepared.config.post)?;
+                self.draw_view(
+                    &source_entities,
+                    particles,
+                    trails,
+                    target,
+                    &prepared.config.post,
+                )?;
                 self.view_receipts.push(serde_json::json!({
                     "id": view.id,
                     "size": view.size,
@@ -3080,6 +3301,15 @@ impl SceneRenderer {
         self.gizmos = primary_flags.1;
         self.active_view_size = [self.config.width, self.config.height];
         self.update_camera();
+        // Do not let per-draw material groups pin outputs after the target cache
+        // retires a failed/superseded candidate. GPU submissions retain their own
+        // references; the cache alone owns persistent target allocations.
+        self.materials.retain(|key, _| {
+            !key.textures
+                .iter()
+                .any(|t| matches!(t, TextureKey::View(_)))
+        });
+        self.view_textures.clear();
         result?;
         let frame = if let Some(surface) = &self.surface {
             Some(match surface.get_current_texture() {
@@ -3136,6 +3366,7 @@ impl SceneRenderer {
             self.queue.present(frame);
         }
         self.render_cache.borrow_mut().active_key = key;
+        self.finish_gpu_particles();
         self.terrain_active = terrain::sources(entities)
             .map_err(error)?
             .into_keys()
@@ -3232,6 +3463,44 @@ impl SceneRenderer {
         ))
     }
     fn bounds(&self, entity: &RenderEntity) -> Option<(Vec3, Vec3)> {
+        let (min, max) = self.undeformed_bounds(entity)?;
+        let radius = entity
+            .surface
+            .as_ref()
+            .and_then(|surface| {
+                self.programs
+                    .borrow()
+                    .programs
+                    .get(&surface.program)
+                    .and_then(|p| p.source.vertex.as_ref().map(|v| v.max_displacement))
+            })
+            .unwrap_or(0.);
+        // The shader deforms in each part's coordinates. Enclose its displacement
+        // sphere after the authored source transform, including nonuniform scale.
+        let factor = entity
+            .mesh_id
+            .as_ref()
+            .and_then(|id| self.assets.get(id))
+            .filter(|_| entity.mesh_node.is_none())
+            .map_or(Vec3::ONE, |asset| {
+                asset.parts.iter().fold(Vec3::ONE, |factor, part| {
+                    let m = part.source_world;
+                    factor.max(
+                        m.x_axis.truncate().abs()
+                            + m.y_axis.truncate().abs()
+                            + m.z_axis.truncate().abs(),
+                    )
+                })
+            });
+        let extent = factor * radius;
+        Some((min - extent, max + extent))
+    }
+    fn undeformed_bounds(&self, entity: &RenderEntity) -> Option<(Vec3, Vec3)> {
+        if let Some(source) = &entity.procedural_mesh {
+            source.validate().ok()?;
+            let (lo, hi) = source.bounds();
+            return Some((Vec3::from_array(lo), Vec3::from_array(hi)));
+        }
         if let Some(t) = &entity.terrain {
             let (lo, hi) = t.bounds();
             return Some((Vec3::from_array(lo), Vec3::from_array(hi)));
@@ -3382,6 +3651,7 @@ impl SceneRenderer {
     }
     fn geometry(&self, key: &Geometry) -> &Mesh {
         match key {
+            Geometry::Procedural(id) => &self.procedural_meshes[id],
             Geometry::Cube => &self.cube,
             Geometry::Sphere => &self.sphere,
             Geometry::Curved(kind) => &self.curved[kind],
@@ -3722,6 +3992,7 @@ impl SceneRenderer {
             let selected_environment =
                 environment.select(entity_matrix(e).transform_point3(Vec3::ZERO));
             if e.mesh_id.is_some()
+                || e.procedural_mesh.is_some()
                 || e.terrain.is_some()
                 || ["box", "sphere", "capsule", "cylinder", "ring"].contains(&e.kind.as_str())
             {
@@ -3875,7 +4146,9 @@ impl SceneRenderer {
                     }
                 }
             } else {
-                let key = if let Some(terrain) = &e.terrain {
+                let key = if let Some(source) = &e.procedural_mesh {
+                    Geometry::Procedural(source.content_hash().map_err(error)?)
+                } else if let Some(terrain) = &e.terrain {
                     let key = self.terrain_geometry(e).map_err(error)?;
                     let Geometry::Terrain(source, tier) = &key else {
                         unreachable!()
@@ -4468,6 +4741,7 @@ impl SceneRenderer {
                 pass.draw(0..6, batch.start..batch.end);
             }
         }
+        self.encode_gpu_particles(&mut encoder, entities, target)?;
         self.post_pass_count += self.post_passes.process(
             &self.device,
             &mut encoder,

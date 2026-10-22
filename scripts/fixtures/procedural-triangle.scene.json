@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "id": "dd000000-0000-4000-8000-000000000000",
+  "label": "Procedural triangle",
+  "entities": {
+    "dd000000-0000-4000-8000-000000000001": {
+      "label": "Triangle",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "engine.procedural_mesh@1": {
+          "vertices": [
+            {
+              "position": [
+                0,
+                0,
+                0
+              ],
+              "normal": [
+                0,
+                0,
+                1
+              ],
+              "uv": [
+                0,
+                0
+              ]
+            },
+            {
+              "position": [
+                1,
+                0,
+                0
+              ],
+              "normal": [
+                0,
+                0,
+                1
+              ],
+              "uv": [
+                1,
+                0
+              ]
+            },
+            {
+              "position": [
+                0,
+                1,
+                0
+              ],
+              "normal": [
+                0,
+                0,
+                1
+              ],
+              "uv": [
+                0,
+                1
+              ]
+            }
+          ],
+          "indices": [
+            0,
+            1,
+            2
+          ]
+        }
+      }
+    }
+  }
+}
