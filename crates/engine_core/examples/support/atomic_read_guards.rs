@@ -1,4 +1,6 @@
 //! Bounded read-precondition proof using complete native/Wasm checkpoint state.
+#[path = "timed_gate.rs"]
+mod timed_gate;
 use engine_core::{
     Component, Engine, EngineBuilder, EngineWorld, EntityBatch, InputState, Transform,
     atomic_commands::{AtomicCommandBatch, AtomicCommandsPlugin},
@@ -534,6 +536,6 @@ pub fn run() -> Result<Value, String> {
         trials.push(json!({"kind":kind,"handles":handles,"midpoint":midpoint,"terminal_saved":terminal_saved,"samples":samples}));
     }
     Ok(
-        json!({"passed":true,"assertions":["mixed_success_preserves_guarded_and_unrelated_data","guard_may_read_entity_replaced_by_same_batch","changed_resource_rejects_after_stale_save","changed_component_rejects_after_stale_save","absence_and_present_null_are_distinct","target_incarnation_cannot_alias","pause_and_scope_cancellation_preserve_sibling","guard_only_has_no_domain_writes","typed_effects_are_exactly_once","every_boundary_complete_json_restored_continuation"],"metrics":{"cases":8,"continuation_boundaries_per_case":TICKS},"trials":trials,"transport_expected":resume_transport_checkpoint(&pending_transport_checkpoint()?)?}),
+        json!({"passed":true,"assertions":["mixed_success_preserves_guarded_and_unrelated_data","guard_may_read_entity_replaced_by_same_batch","changed_resource_rejects_after_stale_save","changed_component_rejects_after_stale_save","absence_and_present_null_are_distinct","target_incarnation_cannot_alias","pause_and_scope_cancellation_preserve_sibling","guard_only_has_no_domain_writes","typed_effects_are_exactly_once","every_boundary_complete_json_restored_continuation","timed_gate_input_refresh_pause_cancellation_and_incarnation_replay"],"metrics":{"cases":8,"continuation_boundaries_per_case":TICKS,"timed_gate_cases":6,"timed_gate_edge_cases":2,"timed_gate_stress_cases":2},"trials":trials,"transport_expected":resume_transport_checkpoint(&pending_transport_checkpoint()?)?,"timed_gate":timed_gate::run()?}),
     )
 }

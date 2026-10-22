@@ -156,3 +156,6 @@ and [storage discipline](build-storage.md) for cache maintenance.
 For one nested action lifetime shared with other subsystem work, use the explicit
 [ownership-scope adapters](ownership-scopes.md). Cancellation preserves prior
 observations and completed effects; each subsystem retains its existing bounds.
+
+For an executable composition with input, refresh, deferred effects and reusable
+scope cleanup, see the [timed switch and gate example](timed-gate-trial.md).

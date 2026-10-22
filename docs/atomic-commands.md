@@ -306,5 +306,9 @@ state, including a pending save normalized by actual JavaScript stringify/parse.
 Recorded checks and storage accounting are in
 [atomic-read-guards-acceptance.json](atomic-read-guards-acceptance.json).
 
+The same verifier also runs the [timed switch and gate example](timed-gate-trial.md):
+input edges, timer refresh, queued-close cancellation, lifetime reuse and bounded
+retirement of terminal results, with complete restored continuation.
+
 For the 1/8/32-edit matrix through 4,096 entities, phase attribution and the
 measured validation-allocation reduction, see [atomic staging performance](atomic-staging-performance.md).

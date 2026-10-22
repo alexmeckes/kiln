@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 assert.equal(process.argv.length, 3, 'Usage: node scripts/check-atomic-read-guards.mjs NEW_OUTPUT');
 const output = resolve(process.argv[2]);
 mkdirSync(output, { recursive: false });
-const report = { passed: false, scope: 'Exact every-boundary native dev/Node-Wasm release atomic resource/component read guards with mixed effects and unrelated movement, durable receipts and complete JSON-restored continuation. Shared SDK targets; no game, device or performance claim.' };
+const report = { passed: false, scope: 'Exact every-boundary native dev/Node-Wasm release atomic resource/component read guards and reusable timed-gate composition, with complete JSON-restored continuation. Full original traces; complete checkpoint/snapshot hashes and selected full states for sustained reuse. Shared SDK targets; no game, device or performance claim.' };
 const run = (program, args, capture = false) => execFileSync(program, args, {
   cwd: root, encoding: 'utf8', timeout: 600_000, maxBuffer: 64 * 1024 * 1024,
   env: { ...process.env, CARGO_BUILD_JOBS: '2', CARGO_TARGET_DIR: resolve(root, 'target') },
@@ -29,6 +29,46 @@ try {
   assert.equal(native.result.passed, true);
   assert.equal(native.result.trials.length, 8);
   for (const trial of native.result.trials) assert.equal(trial.samples.length, 6);
+  const gate = native.result.timed_gate;
+  assert.equal(gate.passed, true);
+  assert.equal(gate.open_gameplay_boundaries, 6);
+  assert.equal(gate.timer_delay_ticks, 5);
+  assert.deepEqual(gate.trials.map(t => t.kind), [
+    'pause_halfway_held_and_exact_close', 'refresh_active_timer',
+    'refresh_at_old_expiry', 'destroy_switch_active_timer',
+    'destroy_switch_queued_close', 'queued_close_gate_incarnation_reuse',
+  ]);
+  for (const trial of gate.trials) assert(trial.samples.length >= 10);
+  assert.deepEqual(gate.edge_trials.map(t => t.kind), [
+    'refresh_after_old_close_publication', 'held_resume_requires_release',
+  ]);
+  for (const trial of gate.edge_trials) assert(trial.samples.length >= 10);
+  assert.deepEqual(gate.stress.map(t => t.kind), ['repeated_refresh', 'completed_cycles']);
+  for (const [index, trial] of gate.stress.entries()) {
+    assert.equal(trial.passed, true);
+    assert.equal(trial.activations, 300);
+    assert.equal(trial.scopes_retired, 300);
+    assert.equal(trial.timers_retired, 300);
+    assert.equal(trial.command_receipts_acknowledged, index === 0 ? 1 : 300);
+    assert.equal(trial.history_entries, 8);
+    assert.equal(trial.boundary_hashes.length, index === 0 ? 905 : 2101);
+    assert(trial.selected_full_states.length >= 8);
+    for (const boundary of trial.boundary_hashes) {
+      assert.equal(typeof boundary.label, 'string');
+      for (const hash of [boundary.checkpoint_hash, boundary.snapshot_hash]) {
+        assert.equal(typeof hash, 'string');
+        assert(/^[0-9a-f]{64}$/.test(hash), 'Expected complete-state SHA-256');
+      }
+    }
+  }
+  report.timed_gate = {
+    assertions: gate.assertions,
+    full_trace_boundaries: [...gate.trials, ...gate.edge_trials].reduce((sum, t) => sum + t.samples.length, 0),
+    stress: gate.stress.map(({ boundary_hashes, selected_full_states, ...summary }) => ({
+      ...summary, complete_state_boundaries: boundary_hashes.length,
+      selected_full_states: selected_full_states.length,
+    })),
+  };
   run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);
   const wasm = resolve(root, `target/wasm32-unknown-unknown/release/examples/${name}.wasm`);
   run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [wasm, '--target', 'nodejs', '--out-dir', resolve(output, 'pkg')]);

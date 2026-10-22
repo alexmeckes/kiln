@@ -423,6 +423,10 @@ For characters, discover `engine_character` or the `character_schema` returned b
 
 For runtime spawning and destruction, read [entity lifecycle](entity-lifecycle.md): expand a prefab read-only, publish its complete fragment, and repair incoming references atomically when removing it.
 
+For a small Rust gameplay composition, start with the [timed switch and gate](timed-gate-trial.md).
+It combines shared input edges, timers, cancellation scopes, guarded deferred
+component changes and saves, including the cleanup needed for repeated use.
+
 `engine prefab OP --project ROOT --request REQUEST.json` and MCP `engine_prefab_OP` expose `list`, `put`, `capture`, `instantiate` and `rebase`. HTTP uses `GET /api/prefabs` for listing and `POST /api/prefabs/OP` for mutations. CLI listing needs no `--request` file. List returns source paths, IDs, revisions and full templates. Every mutation requires a unique `request_id`; retry the same uncertain request unchanged.
 
 - `put`: `{path, expected_revision, template, request_id}`. Null revision creates a new source; otherwise supply the observed template revision.

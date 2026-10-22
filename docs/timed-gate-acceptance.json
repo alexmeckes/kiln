@@ -1,0 +1,192 @@
+{
+  "date": "2026-10-22",
+  "base_commit": "e8b4596003d82b55b542eefd6129d63a69b59c0b",
+  "scope": "Existing core fixture composition and agent-facing lifecycle example. No production engine change, new game, rendering, physical input, performance or mobile claim.",
+  "fresh_trial": {
+    "model": "gpt-6.1-sol",
+    "reasoning": "high",
+    "history": "none",
+    "first_native_seconds_approx": 270,
+    "native_wasm_seconds_approx": 344,
+    "timings": "Participant log; no complete tool/token telemetry. Protected SDK/docs unchanged during participant phase; source/log frozen before independent review.",
+    "six_traces_full_observations": 86,
+    "friction": [
+      "One missing source-path search",
+      "One compile error from assumed nonexistent EngineWorld::entity_definition, corrected by participant"
+    ],
+    "independent_failure": "Activation 9: deliberately bounded retained proof ledger. Fixture lifecycle completeness gap, not a missing engine primitive.",
+    "frozen_source_sha256": {
+      "crates/engine_core/examples/support/atomic_read_guards.rs": "860c7fdc2ce9f7ffcf3b509a4038ecce0e2741e90d27c5498abbc5d8f61d20a3",
+      "crates/engine_core/examples/support/timed_gate.rs": "9952395e4a2beec1051c1a1592942bc01603847f2522cdb0b9b578c2b71d0eb0",
+      "crates/engine_core/tests/atomic_read_guards_fixture.rs": "3284ae4f5e34e85ae8d55ee9cbbfe8b60bc2027d600b61f15107c26d8b1d261d"
+    }
+  },
+  "repair": "One live action, eight provenance summaries; cancel scope, acknowledge timer/command outcomes and release scope. Existing capacities unchanged. Fresh trial and coordinator repair evidence kept separate.",
+  "checks": {
+    "focused_tests_passed": 62,
+    "native_clippy": "engine_core --all-targets --locked -- -D warnings",
+    "wasm_clippy": "engine_core --example atomic_read_guards --target wasm32-unknown-unknown --locked -- -D warnings",
+    "native_wasm": {
+      "passed": true,
+      "scope": "Exact every-boundary native dev/Node-Wasm release atomic resource/component read guards and reusable timed-gate composition, with complete JSON-restored continuation. Full original traces; complete checkpoint/snapshot hashes and selected full states for sustained reuse. Shared SDK targets; no game, device or performance claim.",
+      "timed_gate": {
+        "assertions": [
+          "shared_press_edges_ignore_held_input",
+          "refresh_cancels_old_action_before_timer_consumption",
+          "refresh_on_expiry_ignores_retained_old_firing",
+          "pause_freezes_remaining_duration",
+          "halfway_and_pending_complete_json_restore",
+          "destroyed_switch_cancels_timer_and_queued_close_even_paused",
+          "same_uuid_switch_does_not_revive_old_work",
+          "same_uuid_gate_rejects_incarnation_pinned_queued_close",
+          "every_recorded_boundary_complete_original_restored_equality",
+          "retirement_releases_adapter_capacity",
+          "queued_close_commit_precedes_refresh_and_is_not_retracted",
+          "held_resume_requires_release"
+        ],
+        "full_trace_boundaries": 115,
+        "stress": [
+          {
+            "activations": 300,
+            "command_receipts_acknowledged": 1,
+            "history_entries": 8,
+            "kind": "repeated_refresh",
+            "passed": true,
+            "scopes_retired": 300,
+            "timers_retired": 300,
+            "complete_state_boundaries": 905,
+            "selected_full_states": 9
+          },
+          {
+            "activations": 300,
+            "command_receipts_acknowledged": 300,
+            "history_entries": 8,
+            "kind": "completed_cycles",
+            "passed": true,
+            "scopes_retired": 300,
+            "timers_retired": 300,
+            "complete_state_boundaries": 2101,
+            "selected_full_states": 9
+          }
+        ]
+      },
+      "browser_transport_trace": "browser-transport.json.gz",
+      "browser_transport": {
+        "passed": true,
+        "original_checksum_preserved": true,
+        "integral_float_and_signed_zero_representation_changed": true,
+        "continuation_boundaries": 2
+      },
+      "native_trace": "native.json.gz",
+      "wasm_trace": "wasm.json.gz",
+      "assertions": [
+        "mixed_success_preserves_guarded_and_unrelated_data",
+        "guard_may_read_entity_replaced_by_same_batch",
+        "changed_resource_rejects_after_stale_save",
+        "changed_component_rejects_after_stale_save",
+        "absence_and_present_null_are_distinct",
+        "target_incarnation_cannot_alias",
+        "pause_and_scope_cancellation_preserve_sibling",
+        "guard_only_has_no_domain_writes",
+        "typed_effects_are_exactly_once",
+        "every_boundary_complete_json_restored_continuation",
+        "timed_gate_input_refresh_pause_cancellation_and_incarnation_replay"
+      ],
+      "metrics": {
+        "cases": 8,
+        "continuation_boundaries_per_case": 6,
+        "timed_gate_cases": 6,
+        "timed_gate_edge_cases": 2,
+        "timed_gate_stress_cases": 2
+      },
+      "native_sha256": "f1a38157a7876d46e137948c2aaa505cf3add82ff8dcf0880f187d04954ac991",
+      "wasm_sha256": "4957e9590958e907b7bdc94f402594009f72ba5f3102067cc53928beb63ffda7"
+    },
+    "verifier_negative_controls": {
+      "passed": true,
+      "results": [
+        {
+          "name": "missing_timed_gate",
+          "rejected": true
+        },
+        {
+          "name": "missing_edge_case",
+          "rejected": true
+        },
+        {
+          "name": "short_reuse_run",
+          "rejected": true
+        },
+        {
+          "name": "unacknowledged_receipts",
+          "rejected": true
+        },
+        {
+          "name": "missing_checkpoint_hash",
+          "rejected": true
+        }
+      ]
+    }
+  },
+  "limits": [
+    "Checked u32 activation counters and existing engine clock/ticket bounds",
+    "Owner expiry cancels while paused; example retirement runs on next gameplay callback",
+    "Stress retains complete-state hashes per boundary and selected full states; each boundary compares full original/restored state before hashing",
+    "Native dev and release Node-Wasm simulation; JavaScript numeric transport, not browser DOM or GPU execution"
+  ],
+  "storage": {
+    "baseline_target_kib": 15805216,
+    "baseline_test_results_kib": 12352580,
+    "after": {
+      "target_kib": 15835920,
+      "test-results_kib": 12361916,
+      "test-results/timed-gate-trial-20261022_kib": 9336,
+      "free_bytes": 397153619968
+    },
+    "cleanup": {
+      "removed_files": 6,
+      "estimated_reclaimed_allocated_bytes": 113147904,
+      "paths": [
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/atomic_read_guards-1c330cf29fb5986f",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/deferred_commands-4067df8d58c772cc",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/atomic_read_guards_fixture-5779ef68315a1e0f",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/time_domains-5f72405506380db7",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/input_contexts-bfbdd5ceeb5ab043",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/ownership_scope_adapters-c0c6d06e829738f5"
+      ],
+      "retained": "Current CLI, SDK dependency caches, current examples/Wasm, authored sources and compressed evidence."
+    },
+    "private_targets_created": 0
+  },
+  "source_sha256": {
+    "crates/engine_core/examples/support/atomic_read_guards.rs": "1f4bbbbd4a6118082538f95df42f3dd3db677d2e99b8e7caa7777d0badf98f5a",
+    "crates/engine_core/examples/support/timed_gate.rs": "148456c9ea6fa95267b557abd4fe02bfcc34ce141579a4ffa6b995d7752611e4",
+    "crates/engine_core/tests/atomic_read_guards_fixture.rs": "bfd96a1e1f154c74f9b1e55180aeb6662fa39048c2bd97f67eae35b18e59ac99",
+    "scripts/check-atomic-read-guards.mjs": "02a8266ac8bda27ac5863be7aa67ea52b2c725ef027b961b4ce63c966f01f511",
+    "scripts/README.md": "f9590b5b898175f4b8bf9ed1e1cd05dfe13c1da8aca989c425e9821b01f51ef4",
+    "docs/agent-quickstart.md": "64aa8086f7d2138989ad5f80e8b55e033e1f1c0542b5afa90cedf07c6638b0f5",
+    "docs/code-map.md": "af2acceb2fa8488beb2048e01d6b46e090b83842e5f2411e3d4ca4803121cdf2",
+    "docs/ownership-scopes.md": "3adb5ab0a26a1720e338f1e204dc5a92b16472aa2915cab16fec810737d06f0b",
+    "docs/time-domains.md": "55a3b55717996d4bfb6ec3c0655e63aa8afbc6acc0486a8b6af288e50d23e17c",
+    "docs/atomic-commands.md": "7be196556d2cfbf1dbe57f5728d9e4979b43fe7a169d8bcc2f38fcf77598b05f",
+    "docs/timed-gate-trial.md": "96150ce26cd39fc35f8ecf11430bf891007453d38cb6b222a1f2dc7337fe1402"
+  },
+  "evidence_directory": "test-results/timed-gate-trial-20261022",
+  "evidence_sha256": {
+    "coordinator-baseline.json": "4f37a61261b7257eb8a5ec33250c80686989eeac01f624a9d3deefc11368dfd6",
+    "participant-brief.md": "290b8f766126ba5935d28aa29556ecb6ac89b15a588fbbb4da260a54c8c5e9af",
+    "participant-log.md": "009834be4d2cd8b5b09bcf814328d9c1563287adb341a3d1af2105241d72d174",
+    "participant-submission.json": "3d58a6bfd87aace5f88170da6066f4511f728318302f9431c5aa52cdbaa69de6",
+    "reuse-before.log": "ca217b15fac5ad4c72ca99907fb2b184d7c029d7e5cd650c113d34386ae388ec",
+    "coordinator-repair-log.md": "135ea6e433d15a9753864eb6c322b300ba82bc803da4b7cd715ea9236115424f",
+    "final-tests.log": "4833eaa8df4d0c1a67b3461f76c2284a86abf4bc9fd0b586794c6a2e33df782f",
+    "clippy-native.log": "11c180957371e85ea6c73ce76bb7ca3146d9d8c2f31b81ec7c15b7569442d23c",
+    "clippy-wasm.log": "ccae0b7b70a13666e9ca52a6067958dc2f265555d78b2cfab0c493fbd1a5d571",
+    "final-parity/report.json": "ad86b4728b4f3bae62db341830ef770c1d30cab672ab1d9ee69c65ecf8217b86",
+    "final-parity/native.json.gz": "ebc468a463a24beaa17b261251622165518aadb8e5c85d7052045bf9d8137376",
+    "final-parity/wasm.json.gz": "fb42e097775e7b6f02c8bfdd250410d369d39fe2d327f0acaf31ad8c29557f57",
+    "final-parity/browser-transport.json.gz": "f494a638008ebfb5d64ea672c2a1b28ab3468f0c1ea03e626d73ccd35b394989",
+    "verifier-negative-controls.json": "866b1c9c107a5048a20745180d10550662c8f12e80dfd5c232c87095749f2b95",
+    "storage-cleanup.json": "2f38ad73ab90e11723020a84d639ab29987e635305bb22bdd66632f50040f80d"
+  }
+}

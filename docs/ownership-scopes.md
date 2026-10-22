@@ -79,6 +79,21 @@ cleanup. Deferred receipts retain entity-owner provenance rather than a scope
 binding, so they can outlive a released scope. Game-held handles become stale;
 their observation is `None` after release. New scopes receive new serials.
 
+## Reusing an action without retaining live work
+
+Cancellation alone does not free capacity. When an action completes or is
+superseded, close its scope, inspect and acknowledge its terminal timer/job/command
+results, then release the scope. A completed timer can still report a firing after
+cancellation; decide whether the action is authorized before acting on that result.
+Deferred receipts can outlive a released scope but still consume their own bounded
+ledger until taken. Retain any useful history in a separately bounded application
+summary rather than retaining adapter records indefinitely.
+
+The [timed switch and gate example](timed-gate-trial.md) composes input edges,
+scoped timers and guarded deferred edits with this retirement path. It exercises
+repeated refresh and completion beyond the adapter capacities without increasing
+those capacities.
+
 ## Boundary order, pause and ownership
 
 Owner expiry closes active scopes before deferred work at each accepted step,
