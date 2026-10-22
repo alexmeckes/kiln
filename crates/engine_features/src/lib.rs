@@ -36,6 +36,7 @@ pub use navigation_mesh_prepare::{
 pub mod motion_warp;
 pub mod navigation_prepare;
 pub mod particles;
+pub mod paths;
 pub mod perception;
 pub use perception::*;
 pub mod prefab;
@@ -89,6 +90,7 @@ pub use navigation::*;
 pub use navigation_prepare::*;
 pub use navigation2d::*;
 pub use particles::*;
+pub use paths::*;
 pub use pose_constraints::*;
 pub use prefab::*;
 pub use rig::*;
@@ -532,6 +534,7 @@ impl Plugin for FeaturesTypesPlugin {
             .register_scene_validator("engine.features.dependencies@1", validate_scene)?;
         sequence_targets::register_sequence_targets(builder)?;
         sequence::register(builder)?;
+        paths::register(builder)?;
         behavior::register(builder)?;
         dormancy::register(builder)?;
         Ok(())
@@ -634,6 +637,8 @@ impl Plugin for FeaturesPlugin {
         builder.add_startup_system(
             SystemDescriptor::new("features.initialize")
                 .writes(ANIMATION_OBSERVATIONS)
+                .writes(PATH_FOLLOWER_STATE)
+                .writes("engine.path_cache@1")
                 .writes(ANIMATION_STATE)
                 .writes(PARTICLE_STATE)
                 .writes(TRAIL_STATE)
@@ -663,6 +668,25 @@ impl Plugin for FeaturesPlugin {
         if physics {
             animation = animation.before("physics.step");
         }
+        builder.add_system(
+            SystemDescriptor::new("features.paths")
+                .reads(SPATIAL_PATH)
+                .reads(PATH_FOLLOWER)
+                .writes(PATH_FOLLOWER_STATE)
+                .writes("engine.path_cache@1"),
+            paths::update,
+        )?;
+        builder.add_system(
+            SystemDescriptor::new("features.path_transform")
+                .after("features.paths")
+                .before("features.animation")
+                .before("features.follow_camera")
+                .before("features.trails")
+                .reads(PATH_FOLLOWER_STATE)
+                .reads(PATH_TRANSFORM)
+                .writes("engine.transform3d@1"),
+            paths::transform::update,
+        )?;
         builder.add_system(animation, animation::update)?;
         let mut sequencing = SystemDescriptor::new("features.sequence")
             .before("features.animation")
@@ -854,6 +878,8 @@ impl Plugin for FeaturesPlugin {
         )?;
         builder.add_reconcile_system(
             SystemDescriptor::new("features.reconcile")
+                .writes(PATH_FOLLOWER_STATE)
+                .writes("engine.path_cache@1")
                 .writes(ANIMATION_OBSERVATIONS)
                 .writes(RIG_STATE)
                 .writes(ANIMATION_BLEND_STATE)
@@ -882,6 +908,7 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
 }
 
 fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    paths::validate_world(world)?;
     chunked_tiles::validate_world(world)?;
     terrain::stream::validate_world(world)?;
     sequence::validate_world(world)?;
@@ -912,6 +939,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
 /// clocks/poses. New entities acquire the same initial state as fresh startup;
 /// their one-time sprite entry events are part of successful admission.
 fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    paths::initialize(world)?;
     ui_widgets::initialize(world)?;
     ui_locale::initialize(world)?;
     ui::validate_actions(world)?;

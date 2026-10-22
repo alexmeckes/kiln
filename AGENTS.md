@@ -187,6 +187,12 @@ points; forward seeks sample only on the next real trail update. Preflight resta
 capacity across the complete cue batch before property writes. Preview replaces
 game callbacks with an isolated schedule and binds its selected owner on restore;
 its fresh clock rejects retained nonzero trail clocks rather than clearing them.
+`docs/spatial-paths.md` defines bounded world-space XY/XYZ curves and saved
+follower intent. Keep baked tables transient, preserve source/incarnation pins
+and historical samples on restore, and require explicit reset after source
+change/expiry. Followers never move physics directly; the opt-in root nonphysical
+translation adapter rejects physical descendants and competing animation/sequence
+writers, and preflights authority and bounds before writes.
 `docs/root-motion.md` defines translation, optional Y-axis turn and opt-in full quaternion extraction. Full rotation requires a centered pivot and all/no translation axes; planar consumers reject it. Root-motion deltas are
 read-only intent: one scheduled consumer converts/applies them to its movement
 system. The extractor never writes the rig owner's physical transform.

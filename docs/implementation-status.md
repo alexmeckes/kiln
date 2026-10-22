@@ -86,6 +86,15 @@ already pending messages follow the existing delivery-boundary contract. Saves
 retain membership and pending delivery without resampling on load. Bounds reject
 excess membership or event backlog rather than dropping transitions.
 
+[Spatial paths](spatial-paths.md) add bounded world-space XY/XYZ cubic curves,
+reusable distance samplers and checkpointed follower intent. Loop/clamp, signed
+speed, pause, explicit seek/reset and source-incarnation expiry preserve sampled
+history through saves. The opt-in root nonphysical translation adapter rejects
+competing transform authority and leaves rotation/scale unchanged. Tables are
+transient; source changes stop followers until explicit reset. This is sampled
+polyline geometry, not automatic orientation, obstacle navigation or a physical
+path follower.
+
 [Live visual tuning](visual-preview.md) adds bounded Studio UI/material overlays,
 with shared Rust layout/projection, target incarnation pins, atomic validation,
 guarded replacement/revert and device submission rollback. Overlays never enter
