@@ -1,4 +1,5 @@
 import { GameHostUi } from './game-host-ui.js';
+import { ControllerDevice } from './controller-device.js';
 import { AudioDevice } from './game-host-audio.js';
 export { cameraListener, wavDecodedBytes } from './game-host-audio.js';
 
@@ -56,6 +57,18 @@ export class GameHost extends AudioDevice {
     this.enabled = false;
     this.keyboardCodes = new Set();
     this.gamepadButtons = new Set();
+    this.controllers = new ControllerDevice();
+    window.addEventListener('gamepaddisconnected', (event) =>
+      this.controllers.disconnect(event.gamepad.index),
+    );
+    this.controllerConnections = new Map();
+    this.controllerSimulation = null;
+    this.inputPreferences = { version: 1, overrides: [] };
+    this.preferenceKey = null;
+    this.controllerUiHeld = new Set();
+    this.controllerUiAxes = new Set();
+    this.rumbleCursor = null;
+    this.rumbleActive = new Map();
     this.mapsPresent = false;
     const editing = (event) =>
       ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName) ||
@@ -334,6 +347,7 @@ export class GameHost extends AudioDevice {
   deviceState() {
     return {
       ...this.audioDeviceState(),
+      controllers: [...this.controllers.observations.values()],
       held_keys: this.keys.size,
       held_buttons: this.buttons.size,
       queued_pulses: Object.keys(this.pulses).length,
@@ -345,14 +359,16 @@ export class GameHost extends AudioDevice {
       pointer_lock_pending: Boolean(this.pointerLockRequest && !this.pointerLockRequest.cancelled),
     };
   }
-  syncInputMaps(scene) {
+  syncInputMaps(scene, simulation = null) {
     this.keyboardCodes.clear();
     this.gamepadButtons.clear();
     this.mapsPresent = false;
     this.wheelBound = false;
     this.pointerLockAllowed = false;
-    for (const entity of Object.values(scene.entities)) {
-      const map = entity.components['engine.input_map@1'];
+    const maps = simulation?.input_maps_json
+      ? JSON.parse(simulation.input_maps_json())
+      : Object.values(scene.entities).map((entity) => entity.components['engine.input_map@1']);
+    for (const map of maps) {
       if (map) {
         this.mapsPresent = true;
         this.pointerLockAllowed ||= map.pointer_lock === true;
@@ -360,6 +376,9 @@ export class GameHost extends AudioDevice {
           if (b.kind === 'mouse_axis' && b.axis === 'wheel') this.wheelBound = true;
           if (b.kind === 'keyboard') this.keyboardCodes.add(b.code);
           if (b.kind === 'gamepad_button') this.gamepadButtons.add(`${b.gamepad}:${b.button}`);
+          if (b.kind === 'gamepad_player_button')
+            for (const [slot, state] of this.controllerConnections)
+              if (state.player === b.player) this.gamepadButtons.add(`${slot}:${b.button}`);
         }
       }
     }
@@ -369,6 +388,10 @@ export class GameHost extends AudioDevice {
     if (releasePointer) this.releasePointerLock();
     this.pointerClient = null;
     this.captureResetPending = true;
+    this.controllers.reset();
+    this.controllerResetPending = true;
+    this.rumbleCursor = null;
+    this.rumbleActive.clear();
     if (!preserveUi) this.ui.clearInput();
     this.keys.clear();
     this.keysPressed.clear();
@@ -384,33 +407,176 @@ export class GameHost extends AudioDevice {
     if (this.onControlAction?.(action, value)) return;
     this.pulses[action] = value;
   }
-  sampleGamepads() {
-    return Array.from(navigator.getGamepads?.() || [])
-      .slice(0, 8)
-      .map((pad) =>
-        pad
-          ? {
-              buttons: Array.from(pad.buttons)
-                .slice(0, 32)
-                .map((b) => clamp(b.value, 0, 1)),
-              axes: Array.from(pad.axes)
-                .slice(0, 16)
-                .map((n) => clamp(n, -1, 1)),
-            }
-          : { buttons: [], axes: [] },
-      );
+  sampleGamepads(simulation = null) {
+    const pads = this.controllers.sample();
+    if (simulation) this.syncControllers(simulation, pads);
+    return pads;
   }
-  sample() {
+  syncControllers(simulation, pads) {
+    if (!simulation.controller_connect) return;
+    if (this.controllerSimulation !== simulation) {
+      this.controllers.reset();
+      this.controllerConnections.clear();
+      this.rumbleCursor = null;
+      this.rumbleActive.clear();
+      this.controllerSimulation = simulation;
+      simulation.set_input_preferences(JSON.stringify(this.inputPreferences));
+    }
+    if (this.controllerResetPending) {
+      simulation.controller_reset();
+      this.controllerResetPending = false;
+    }
+    for (const [slot, state] of this.controllerConnections) {
+      if (this.controllers.identities.get(slot) !== state.identity) {
+        simulation.controller_disconnect(JSON.stringify(state.connection));
+        this.controllerConnections.delete(slot);
+      }
+    }
+    for (const [slot, identity] of this.controllers.identities) {
+      if (!this.controllerConnections.has(slot))
+        this.controllerConnections.set(slot, {
+          identity,
+          connection: JSON.parse(simulation.controller_connect(slot)),
+          player: null,
+        });
+      const state = this.controllerConnections.get(slot);
+      simulation.controller_sample(JSON.stringify(state.connection), JSON.stringify(pads[slot]));
+      // A fresh standard Start gesture explicitly joins; enumeration never claims.
+      const start = (pads[slot].buttons[9] || 0) > 0.5;
+      if (start && !state.joinHeld && state.player === null) {
+        const claimed = new Set(
+          [...this.controllerConnections.values()].map((state) => state.player),
+        );
+        const player = Array.from({ length: 8 }, (_, player) => player).find(
+          (player) => !claimed.has(player),
+        );
+        if (player !== undefined) {
+          this.claimController(slot, player);
+          this.canvas.tabIndex = this.canvas.tabIndex >= 0 ? this.canvas.tabIndex : 0;
+          this.canvas.focus?.({ preventScroll: true });
+        }
+      }
+      state.joinHeld = start;
+    }
+  }
+  controllerState() {
+    return [...this.controllerConnections.entries()].map(([slot, { connection, player }]) => ({
+      ...connection,
+      player,
+      capabilities: { ...this.controllers.observations.get(slot) },
+    }));
+  }
+  claimController(slot, player) {
+    const state = this.controllerConnections.get(slot);
+    if (!state) throw new Error('Controller is not connected');
+    this.controllerSimulation.controller_claim(JSON.stringify(state.connection), player);
+    state.player = player;
+    this.controllers.stop(slot);
+  }
+  releaseController(slot) {
+    const state = this.controllerConnections.get(slot);
+    if (!state) throw new Error('Controller is not connected');
+    this.controllerSimulation.controller_release(JSON.stringify(state.connection));
+    state.player = null;
+    this.controllers.stop(slot);
+  }
+  configureInputPreferences(scope, storage = globalThis.localStorage) {
+    if (typeof scope !== 'string' || !scope.length || scope.length > 256)
+      throw new Error('Input preferences require a bounded application scope');
+    const key = `engine.input-preferences.v1:${scope}`;
+    const stored = storage?.getItem(key);
+    if (stored && stored.length > 65536) throw new Error('Input preferences exceed 64 KiB');
+    const candidate = stored ? JSON.parse(stored) : { version: 1, overrides: [] };
+    if (this.controllerSimulation) this.setInputPreferences(candidate, false);
+    else this.inputPreferences = candidate;
+    this.preferenceKey = key;
+    this.preferenceStorage = storage;
+  }
+  setInputPreferences(preferences, persist = true) {
+    if (!this.controllerSimulation) throw new Error('Input preferences require an active runtime');
+    const encoded = JSON.stringify(preferences);
+    const conflicts = JSON.parse(this.controllerSimulation.set_input_preferences(encoded));
+    this.inputPreferences = JSON.parse(encoded);
+    this.controllers.reset();
+    if (persist && this.preferenceKey) this.preferenceStorage?.setItem(this.preferenceKey, encoded);
+    return conflicts;
+  }
+  async rumbleController(slot, intent) {
+    const state = this.controllerConnections.get(slot);
+    if (!state) return false;
+    this.controllerSimulation.controller_validate_rumble(
+      JSON.stringify({ connection: state.connection, ...intent }),
+    );
+    return this.controllers.rumble(slot, intent);
+  }
+
+  updateControllerFeedback(simulation, running) {
+    if (!simulation?.controller_feedback) return;
+    const report = JSON.parse(
+      simulation.controller_feedback(
+        BigInt(this.rumbleCursor ?? 0),
+        JSON.stringify([...this.rumbleActive.values()]),
+      ),
+    );
+    const baseline = this.rumbleCursor === null || !running || report.lost;
+    this.rumbleCursor = report.cursor;
+    for (const [slot, serial] of this.rumbleActive)
+      if (baseline || !report.live.includes(serial)) {
+        this.controllers.stop(slot);
+        this.rumbleActive.delete(slot);
+      }
+    if (baseline) return;
+    for (const intent of report.intents) {
+      const entry = [...this.controllerConnections.entries()].find(
+        ([, state]) => state.player === intent.player,
+      );
+      if (!entry) continue;
+      const [slot] = entry;
+      this.rumbleActive.set(slot, intent.serial);
+      this.rumbleController(slot, {
+        strong: intent.strong,
+        weak: intent.weak,
+        duration_ms: intent.duration_ms,
+      }).catch(this.onError);
+    }
+  }
+  sample(simulation = null) {
     this.releasePointerForUi();
     // Camera motion changes the world point even without a pointer event.
     // Sample using the same camera observation as this fixed input boundary.
     this.refreshPointer();
     const pads = this.sampleGamepads();
+    const beforeUi = pads.map((pad) => [...pad.buttons]);
+    const uiOwned = Boolean(this.ui.focused || this.ui.navigationScroll);
     this.ui.gamepads(
       pads,
       performance.now(),
       (pad, button) => !this.gamepadButtons.has(`${pad}:${button}`),
     );
+    pads.forEach((pad, slot) =>
+      pad.buttons.forEach((value, button) => {
+        const key = `${slot}:${button}`;
+        if (beforeUi[slot][button] > 0.5 && value === 0) this.controllerUiHeld.add(key);
+        if (!(beforeUi[slot][button] > 0.5)) this.controllerUiHeld.delete(key);
+        if (this.controllerUiHeld.has(key)) pad.buttons[button] = 0;
+      }),
+    );
+    pads.forEach((pad, slot) =>
+      pad.axes.forEach((value, axis) => {
+        const key = `${slot}:${axis}`;
+        if (Math.abs(value) <= 0.1) this.controllerUiAxes.delete(key);
+        else if (uiOwned || this.ui.focused || this.ui.navigationScroll)
+          this.controllerUiAxes.add(key);
+        if (
+          uiOwned ||
+          this.ui.focused ||
+          this.ui.navigationScroll ||
+          this.controllerUiAxes.has(key)
+        )
+          pad.axes[axis] = 0;
+      }),
+    );
+    if (simulation) this.syncControllers(simulation, pads);
     const sample = {
       // Preserve a complete press/release between fixed ticks for one sample.
       keys: (this.ui.widgets.active()
@@ -431,7 +597,7 @@ export class GameHost extends AudioDevice {
     return sample;
   }
   input(simulation, fallback = { actions: {} }) {
-    const sample = this.sample();
+    const sample = this.sample(simulation);
     const result = this.mapsPresent
       ? JSON.parse(simulation.map_input(JSON.stringify(sample)))
       : { actions: { ...fallback.actions } };
@@ -476,13 +642,14 @@ export class GameHost extends AudioDevice {
     } = {},
   ) {
     this.enabled = playing && running;
+    this.updateControllerFeedback(simulation, playing && running);
     if (!playing) {
       this.layer.hidden = true;
       this.stopVoices();
       return;
     }
     this.layer.hidden = false;
-    this.syncInputMaps(snapshot.scene);
+    this.syncInputMaps(snapshot.scene, simulation);
     this.renderUi(snapshot.scene, simulation, alpha);
     this.updateAudio(snapshot, { running: audioRunning, playing, camera });
   }

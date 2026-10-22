@@ -62,12 +62,14 @@ are specific to each host:
 | --- | --- | --- |
 | Browser | Default web export | WebGPU/WebGL2, browser input, UI, audio and IndexedDB saves |
 | Desktop WebView | `--target macos` or `--target windows` | The standalone browser player inside an OS window, with native save storage; GPU support depends on the system WebView |
-| Native desktop | `--target macos` or `--target windows`, plus `--backend native` | Rust/wgpu rendering, keyboard/mouse, bounded UI and clip audio, native saves and terrain/tile page loading |
+| Native desktop | `--target macos` or `--target windows`, plus `--backend native` | Rust/wgpu rendering, keyboard/mouse/controllers, bounded UI and clip audio, native saves and terrain/tile page loading |
 | Android development APK | `--target android --backend native` | arm64/Vulkan, captured touch controls, single-scene playback, suspension saves and native UI/audio; [scope and evidence](docs/mobile-exports.md) |
 | iOS native app | `--target ios --backend native`; optional `--ios-platform device` | arm64/Metal, single-scene playback, captured touch, suspension and saves; ad-hoc Simulator app or unsigned device app; [scope and evidence](docs/ios-exports.md) |
 
 Native desktop supports typed widgets, shared image/theme styling and authored-font
-shaping. Gamepads/touch, streamed audio and audio DSP/rooms/occlusion remain unsupported. See the
+shaping. [Controller input](docs/controller-input.md) adds explicit player claims,
+guarded rebinding and device-capability-checked feedback. Touch, streamed audio
+and audio DSP/rooms/occlusion remain unsupported. See the
 [native device contract](docs/native-player.md#runtime-and-devices) before choosing
 that export. Required page loads hold simulation ticks until admission; background
 I/O does not imply seamless movement through unloaded geometry.
@@ -250,7 +252,7 @@ choosing an export. Domain guides describe operations, bounds and verification;
 | Procedural geometry | Bounded runtime triangle meshes with shared materials, bounds, picking and shadows | [Procedural meshes](docs/procedural-geometry.md) |
 | Animation | Rigs/clips, controllers, blend spaces/layers, root motion, retargeting, IK, motion warping, foot planting, morphs and sequences | [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Advanced animation](docs/advanced-animation.md) · [Sequences](docs/sequences.md) |
 | Rendering | PBR, image lighting, probes/lightmaps, local/area shadows, weighted transparency, mesh LOD, perspective/orthographic follow cameras, camera targets, HDR/post-processing, portable fragment/vertex programs and camera-output material textures | [Capabilities](docs/render-capabilities.md) · [Cameras](docs/cameras.md) · [Environment](docs/environment-lighting.md) · [Area lights/transparency](docs/area-transparency.md) · [Extensions](docs/renderer-extensibility.md) · [Vertex programs](docs/vertex-programs.md) · [Render textures](docs/render-textures.md) |
-| UI and input | Context stacks, shared action edges/buffering, 3D cursor-plane bindings, responsive layout, world-anchored roots, progress fills, images/nine-slice panels, themes, measured text, focus, virtual controls, form widgets, font shaping and localization | [Input contexts](docs/input-contexts.md) · [Pointer planes](docs/pointer-input.md) · [UI](docs/ui.md) · [World roots](docs/ui.md#world-space-roots) · [Progress fills](docs/ui.md#progress-fills) · [Visual styling](docs/ui-visuals.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
+| UI and input | Controller player claims, guarded rebinding, bounded feedback, context stacks, shared action edges/buffering, 3D cursor-plane bindings, responsive layout, world-anchored roots, progress fills, images/nine-slice panels, themes, measured text, focus, virtual controls, form widgets, font shaping and localization | [Controllers](docs/controller-input.md) · [Input contexts](docs/input-contexts.md) · [Pointer planes](docs/pointer-input.md) · [UI](docs/ui.md) · [World roots](docs/ui.md#world-space-roots) · [Progress fills](docs/ui.md#progress-fills) · [Visual styling](docs/ui-visuals.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
 | Effects | Pooled HDR particles, shaped/timed emission, visual collision responses, sub-emitters, mesh particles, trails, clipped decals and opt-in compute-driven visual particles | [Particles](docs/particles.md) · [Expanded effects](docs/effects-expansion.md) · [Trails](docs/trails.md) · [GPU particles](docs/gpu-particles.md) |
 | Audio | Clip/stream playback, mixing/buses, fades/ducking, synchronized music, spatial audio, room/reverb and occlusion contracts | [Audio and device bounds](docs/audio.md) |
 | Assets and prefabs | Guarded import/reimport, declared asset dependencies, atlas packing, rig mapping, nested prefabs, variants and typed instance parameters | [Assets](docs/asset-pipeline.md) · [Dependencies](docs/asset-dependencies.md) · [Atlases](docs/atlas-packing.md) · [Prefabs](docs/prefab-composition.md) |

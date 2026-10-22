@@ -32,7 +32,7 @@ host.configure(JSON.parse(runtime.scene_json()));
 host.enabled = true;
 window.padValue = 0;
 Object.defineProperty(navigator, 'getGamepads', {
-  value: () => [{ buttons: [{ value: window.padValue }], axes: [] }],
+  value: () => [{ index: 0, connected: true, id: 'fixture', mapping: 'standard', buttons: [{ value: window.padValue }], axes: [] }],
 });
 window.tape = [];
 window.state = () => JSON.parse(runtime.state_json());

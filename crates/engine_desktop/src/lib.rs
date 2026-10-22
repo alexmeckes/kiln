@@ -8,6 +8,8 @@ pub mod capabilities;
 pub mod native;
 #[cfg(feature = "player")]
 pub mod native_audio;
+#[cfg(all(feature = "native", any(target_os = "macos", target_os = "windows")))]
+pub mod native_gamepad;
 #[cfg(feature = "player")]
 pub mod native_input;
 #[cfg(feature = "player")]

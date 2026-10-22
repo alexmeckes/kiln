@@ -1347,6 +1347,51 @@ mod tests {
             }}
         }})).unwrap(),1).unwrap()
     }
+    #[cfg(feature = "native")]
+    #[test]
+    fn controller_confirm_and_cancel_keep_ui_ownership_until_release() {
+        let engine = engine();
+        let mut ui = NativeUi::new();
+        ui.render(engine.world(), 320, 180).unwrap();
+        let mut navigation = crate::native_gamepad::ControllerUi::default();
+        let mut input = crate::native_input::NativeInput::default();
+        let pad = |button: Option<usize>| {
+            let mut buttons = vec![0.; 17];
+            if let Some(button) = button {
+                buttons[button] = 1.;
+            }
+            vec![engine_features::GamepadSample {
+                buttons,
+                axes: vec![0.; 4],
+            }]
+        };
+        navigation.update(&pad(Some(9)), &mut ui);
+        assert!(ui.focused().is_some());
+        input.set_keyboard_captured(true);
+        navigation.update(&pad(None), &mut ui);
+        navigation.update(&pad(Some(0)), &mut ui);
+        assert_eq!(
+            ui.take_input(engine.world()).unwrap().actions["confirm"],
+            1.
+        );
+        navigation.update(&pad(None), &mut ui);
+        navigation.update(&pad(Some(1)), &mut ui);
+        assert!(ui.focused().is_none());
+        input.set_keyboard_captured(false);
+        input.gamepads(pad(Some(1))).unwrap();
+        // The cancel press cannot become gameplay input on focus exit.
+        assert!(
+            input
+                .sample(engine.world(), Default::default(), false)
+                .unwrap()
+                .actions
+                .is_empty()
+        );
+        assert!(ui.take_input(engine.world()).unwrap().actions.is_empty());
+        input.gamepads(pad(None)).unwrap();
+        navigation.update(&pad(None), &mut ui);
+    }
+
     #[test]
     fn touch_cancel_reset_and_release_do_not_retarget_or_replay_clicks() {
         let engine = engine();

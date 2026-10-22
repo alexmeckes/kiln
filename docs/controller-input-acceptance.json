@@ -1,0 +1,93 @@
+{
+  "date": "2026-10-22",
+  "passed": true,
+  "scope": "Native desktop and browser controller primitives; no new game",
+  "source_sha256": {
+    "crates/engine_features/src/input.rs": "f800152d7d133d25d5c60a7f73e66b3373d1f6b9fb3c1c8b4db3c12380e65404",
+    "crates/engine_features/src/input/controllers.rs": "caa0950018670422958d61b8a93795889abfd2fe608926207a5c204a66f7cc42",
+    "crates/engine_desktop/src/native_gamepad.rs": "689890edb287e8c5e4f2f6d0e28cc824be1e362ad80a258ba271bc91353c665d",
+    "crates/engine_desktop/src/native_input.rs": "de96236285b2e70ea9e093de77bdea3497c678435a2050055ba2bd2e24333828",
+    "crates/engine_desktop/src/native/window.rs": "2ed3c35713fe96a2111969e9d0b2e7d8ea08e34eebecf3933a714eb4092af161",
+    "crates/engine_web/src/controllers.rs": "cc73ea544923a71228e22229625a2462568fda23732807ae8ba656142f9d3c43",
+    "web/controller-device.js": "577ae6547d1266f0881986f6e916021e8e264818c84c6152466251a3a072a095",
+    "web/game-host.js": "592cd94d9aabf69d6ed50b3bc9cc73f68b6c49dea53ac45255c4901909ee3eda",
+    "Cargo.lock": "f8c3d3ee970d69018cddab3d13a7b6633c1f2f6b021cd0351b22187e660a0541"
+  },
+  "verification": {
+    "shared_integration_tests": 6,
+    "shared_schema_and_save_validation_unit_tests": 2,
+    "native_library_tests": 84,
+    "target_diagnostic_tests": 8,
+    "host_checks": 43,
+    "clippy": [
+      "desktop native all-targets",
+      "desktop shell all-targets",
+      "Wasm webgl library"
+    ],
+    "native_wasm_contract_fixture": "exact output including feedback checkpoint/continuation, preferences and malformed restore rejection",
+    "native_app": {
+      "passed": true,
+      "presented_frames": 279,
+      "controller_device_injection": true,
+      "exact_replay_states": 54,
+      "disk_save_relaunch": true,
+      "audio_callbacks": true,
+      "offscreen": true
+    },
+    "browser": {
+      "passed": true,
+      "checks": [
+        "sparse index",
+        "explicit player claim",
+        "guarded persistent rebinding",
+        "restore release barrier",
+        "same-id hotplug generation",
+        "Rust UI focus, Dpad/confirm consumption and close release barrier",
+        "fresh host localStorage preference reload",
+        "fresh Start gesture joins first free player and focuses canvas"
+      ],
+      "scope": "Real Chromium and Wasm input mapping with controlled Gamepad API observations; no physical controller or motor evidence."
+    },
+    "webview_package": {
+      "passed": true,
+      "checks": [
+        "public export produces a native package",
+        "receipt hashes account for every delivered file",
+        "existing output is never replaced",
+        "moved application verifies all packaged content",
+        "actual native WebView renders and advances the packaged Wasm game",
+        "native save survives process exit and relaunch on a different origin",
+        "load restores the exact complete saved state",
+        "corrupt packaged content is rejected before gameplay"
+      ]
+    },
+    "formatting": "cargo fmt plus changed JavaScript Prettier checks passed"
+  },
+  "fixes_found_in_verification": [
+    "Authored entity incarnation zero is a valid feedback owner",
+    "Same-poll disconnect/reconnect revokes native claims immediately",
+    "Empty pending input must not truncate held physical samples",
+    "Preferences are isolated by app ID even with a shared data directory",
+    "Empty preferences preserve legacy maps beyond diagnostic capacity",
+    "Wasm u64 feedback cursor is supplied as BigInt"
+  ],
+  "storage": {
+    "private_game_created": false,
+    "sdk_target_reused": true,
+    "unused_test_bytes_removed": 374593152,
+    "disposable_package_cache_bytes_removed": 290004992,
+    "final_sdk_target_kib": 18425320,
+    "retained_evidence_kib": 133272,
+    "retained": "reports, saves, exports, current CLI and reusable dependencies"
+  },
+  "limitations": [
+    "Physical controller testing explicitly waived by user; samples were injected",
+    "No tactile motor or actual Windows device acceptance",
+    "gilrs macOS rumble unsupported; output reports capability/errors",
+    "Mobile hosts still reject gamepad bindings",
+    "Browser preferences are origin-local; changing WebView ports do not share them",
+    "Preference map indices require review if authored map ordering changes",
+    "Stock native player exposes rebinding APIs, not an interactive settings screen"
+  ],
+  "evidence_root": "test-results/controller-input-20261022"
+}

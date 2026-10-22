@@ -55,7 +55,7 @@ supported surface than the browser player:
 
 | Area | Native contract |
 | --- | --- |
-| Input | Keyboard and mouse events use authored `InputMap` bindings and the shared Rust mapper. Short presses survive until one fixed sample. World-XY PointerAxis values are available only with a 2D camera; a perspective or general orthographic 3D camera produces no XY pointer. Separate [camera-ray/plane bindings](pointer-input.md) support 3D aiming. Unlocked mouse deltas and downward-positive wheel use logical pixels. Explicit opt-in [relative capture](pointer-input.md#optional-relative-pointer-capture) uses device-relative units after a primary gesture; it is released by Escape, focus/UI capture, pause and save/load. Focus loss, load and pause clear captured input; stale OS key repeats cannot resurrect a cleared key. Gamepad bindings and touch are unsupported. |
+| Input | Keyboard, mouse and normalized controllers use authored `InputMap` bindings and the shared Rust mapper. Short presses survive until one fixed sample. World-XY PointerAxis values are available only with a 2D camera; a perspective or general orthographic 3D camera produces no XY pointer. Separate [camera-ray/plane bindings](pointer-input.md) support 3D aiming. Unlocked mouse deltas and downward-positive wheel use logical pixels. Explicit opt-in [relative capture](pointer-input.md#optional-relative-pointer-capture) uses device-relative units after a primary gesture; it is released by Escape, focus/UI capture, pause and save/load. Focus loss, load and pause clear captured input; stale OS key repeats cannot resurrect a cleared key. [Controllers](controller-input.md) add explicit player claims, rebinding and capability-checked feedback; macOS rumble and desktop touch are unsupported. |
 | UI | Shared Rust layout, clipping, scrolling, resource-bound text and embedded-font rich text; button, hold and stick controls, pointer hit testing and keyboard focus. Typed text/toggle/slider/select/list widgets submit shared guarded edits; authored fonts use shared Rust glyphs. Images, nine-slice panels and state themes share layout with the browser. Committed OS text is supported; no clipboard integration or accessibility tree. See [UI visuals and bounds](ui-visuals.md). |
 | Audio | Immutable mono/stereo WAV, FLAC, MP3, AAC-LC ADTS and Ogg Opus mapping-family-0 clips; [shared codec bounds](audio.md#compressed-formats-imported-impulses-and-explicit-rooms) apply. Shared resolved mixer/legacy-source gain, pitch, loop phase and music-group admission. Spatial sound uses explicit equal-power stereo panning and the shared distance law, with explicit listener or camera/origin fallback. Segmented streams, independent speed, DSP, rooms and occlusion are rejected, including dormant cues. |
 | Saves | Existing runtime envelopes and app-scoped atomic native storage. Candidate simulation, assets and device capabilities are admitted before replacing the current runtime. A successful load pauses and resets device capture/audio phase. |
@@ -118,6 +118,19 @@ currently expose one quick-save slot, using the existing store's bounded records
 and atomic replacement. Exact saves retain their simulation/catalog/content
 compatibility checks; this is not checkpoint migration or a new durable-progress
 UI. See [storage and envelopes](desktop-exports.md#saves-and-runtime-boundaries).
+
+Native host integrations expose runtime rebinding through
+`NativeInput::rebind(world, InputPreferences)`. Populate each override with its
+observed map/binding index, original `expected` binding and replacement; the call
+validates the complete candidate, returns bounded conflicts, and resets held input
+before installing it. Use `SaveStore::put_input_preferences(input.preferences())`
+after successful installation and `SaveStore::input_preferences()` at launch.
+Preferences use a bounded atomic file named from the app namespace, separate from
+save slots even when apps share a custom data directory. The shipped acceptance
+tape exposes the same operation as `{"op":"rebind","preferences":...}`; the
+stock player does not include an interactive rebinding screen. A game host can
+provide that screen using these public APIs without modifying authored maps or
+checkpoint data.
 
 ## Verification
 

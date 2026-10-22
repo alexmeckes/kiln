@@ -153,6 +153,13 @@ and physical hardware sensitivity are not cross-device equivalence claims.
 
 [Input contexts](input-contexts.md) add opt-in scene-local stack routing, modal/selective consumption, shared held/pressed/released observations and bounded expiring press queues. Context owners use incarnation tokens; saves retain raw/routed history and buffers. Browser capture resets enter the deterministic input tape and require held controls to release. Contexts do not unpause simulation or route DOM widget edits; gamepad browser evidence uses controlled samples rather than physical hardware.
 
+[Controller input](controller-input.md) adds native desktop device sampling,
+explicit connection-generation/player claims, guarded host preference overrides,
+controller UI navigation and bounded incarnation-owned feedback intent. Browser
+and native adapters share Rust routing. Disconnects drop claims; saves do not
+restore physical connections or replay old rumble. Mobile controller input remains
+unsupported, and the native macOS backend has no rumble output.
+
 The opt-in [controllable character recipe](controllable-character.md) composes a
 local 2D motor, sprite, camera, respawn HUD and existing pause controls. Focused
 discovery reports installation status; guarded preparation and scene admission
@@ -391,11 +398,10 @@ limits.
 
 The [native desktop player](native-player.md), selected with `--backend native`,
 links the same Rust game factory and `engine_runtime` to the shared wgpu renderer.
-It adds keyboard/mouse mapping, bounded shared-layout UI painting, CPAL clip
+It adds keyboard/mouse/controller mapping, bounded shared-layout UI painting, CPAL clip
 output and native quick-save/load. Native packages contain game content without
 the browser runtime, although export currently stages through the common web
-exporter first. Gamepads and streaming
-audio, independent audio speed and audio DSP/rooms/occlusion are explicitly
+exporter first. Streaming audio, independent audio speed and audio DSP/rooms/occlusion are explicitly
 unsupported. The [macOS acceptance](native-player-acceptance.json) records real
 Metal window execution, audio callbacks, disk-save relaunch and 26 exact Wasm
 simulation states. A separate OS keyboard/mouse check covers movement, UI,

@@ -378,6 +378,16 @@ fn descriptor(name: &str) -> Value {
                                     "min": "finite world minimum [-10000,10000]",
                                     "max": "finite world maximum greater than minimum; normalized to [-1,1]"
                                 },
+                                "gamepad_player_button": {
+                                    "player": "explicit claimed player 0..7",
+                                    "button": "0..31",
+                                    "action": "registered action"
+                                },
+                                "gamepad_player_axis": {
+                                    "player": "explicit claimed player 0..7",
+                                    "axis": "0..15", "action": "registered action",
+                                    "deadzone": "[0,0.95]", "scale": "[-1,1]"
+                                },
                                 "gamepad_button": {
                                     "gamepad": "0..7",
                                     "button": "0..31",
@@ -997,4 +1007,15 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod controller_schema_tests {
+    #[test]
+    fn descriptor_exposes_explicit_player_bindings() {
+        let text = super::descriptor("engine.input_map@1").to_string();
+        assert!(text.contains("gamepad_player_button"));
+        assert!(text.contains("gamepad_player_axis"));
+        assert!(text.contains("explicit claimed player 0..7"));
+    }
 }

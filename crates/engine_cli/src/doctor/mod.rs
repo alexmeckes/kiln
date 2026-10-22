@@ -158,7 +158,10 @@ impl Project {
             }
             if request.native() {
                 let source = crate::wire_value(&loaded.model)?;
-                for d in engine_desktop::capabilities::scene_diagnostics(&loaded.model) {
+                for d in engine_desktop::capabilities::scene_diagnostics_with_gamepads(
+                    &loaded.model,
+                    !request.mobile(),
+                ) {
                     report.finding(
                         "target",
                         Some(relative),

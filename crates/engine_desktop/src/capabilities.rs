@@ -87,14 +87,24 @@ pub fn audio_scene_diagnostics(
 }
 
 pub fn input_map(map: &InputMap) -> Result<(), String> {
+    input_map_with_gamepads(map, !cfg!(any(target_os = "android", target_os = "ios")))
+}
+
+/// Inspect the selected export target, independently of the machine running doctor.
+pub fn input_map_with_gamepads(map: &InputMap, gamepads: bool) -> Result<(), String> {
     engine_features::validate_input_map(map)?;
-    if map.bindings.iter().any(|binding| {
-        matches!(
-            binding,
-            InputBinding::GamepadButton { .. } | InputBinding::GamepadAxis { .. }
-        )
-    }) {
-        return Err("Native input does not yet support gamepad bindings".into());
+    if !gamepads
+        && map.bindings.iter().any(|binding| {
+            matches!(
+                binding,
+                InputBinding::GamepadButton { .. }
+                    | InputBinding::GamepadAxis { .. }
+                    | InputBinding::GamepadPlayerButton { .. }
+                    | InputBinding::GamepadPlayerAxis { .. }
+            )
+        })
+    {
+        return Err("Mobile input does not support gamepad bindings".into());
     }
     Ok(())
 }
@@ -131,13 +141,18 @@ pub fn audio_bytes(bytes: &[u8]) -> Result<(), String> {
 /// Retain entity and component addresses instead of turning a whole scene into
 /// a single error string. Structural/typed scene validation must run first.
 pub fn scene_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
+    scene_diagnostics_with_gamepads(scene, !cfg!(any(target_os = "android", target_os = "ios")))
+}
+
+/// Offline target admission; device availability is checked separately at launch.
+pub fn scene_diagnostics_with_gamepads(scene: &Scene, gamepads: bool) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for (id, entity) in &scene.entities {
         for (name, value) in &entity.components {
             let result = match name.as_str() {
                 engine_features::INPUT_MAP => serde_json::from_value::<InputMap>(value.clone())
                     .map_err(|e| e.to_string())
-                    .and_then(|map| input_map(&map)),
+                    .and_then(|map| input_map_with_gamepads(&map, gamepads)),
                 engine_features::UI_WIDGET => {
                     serde_json::from_value::<engine_features::UiWidget>(value.clone())
                         .map_err(|e| e.to_string())

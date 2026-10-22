@@ -92,6 +92,21 @@ enum Operation {
     Focus {
         focused: bool,
     },
+    GamepadClaim {
+        slot: u8,
+        player: Option<u8>,
+    },
+    Rebind {
+        preferences: engine_features::InputPreferences,
+    },
+    Gamepad {
+        slot: u8,
+        connected: bool,
+        #[serde(default)]
+        buttons: Vec<f32>,
+        #[serde(default)]
+        axes: Vec<f32>,
+    },
     Step,
     Text {
         text: String,
@@ -249,6 +264,10 @@ struct Player {
     audio: NativeAudio,
     ui: NativeUi,
     input: NativeInput,
+    gamepads: crate::native_gamepad::NativeGamepads,
+    controller_ui: crate::native_gamepad::ControllerUi,
+    scripted_gamepads: engine_features::ControllerSlots,
+    scripted_connections: [Option<engine_features::ControllerConnection>; 8],
     store: SaveStore,
     app_id: String,
     size: [u32; 2],
@@ -305,6 +324,10 @@ impl Player {
     }
 
     fn reset_capture(&mut self) {
+        self.gamepads
+            .baseline_feedback(self.runtime.engine().world());
+        self.controller_ui.reset();
+        self.scripted_gamepads.reset();
         self.reset_pointer_device();
         self.ui.clear_input();
         self.input.set_keyboard_captured(false);
@@ -1245,6 +1268,89 @@ impl HostLoop {
             Operation::Button { down } => self.pointer_button(0, down, window),
             Operation::RelativeMotion { delta } => self.relative_motion(delta),
             Operation::Focus { focused } => self.focus(focused),
+            Operation::Rebind { preferences } => {
+                self.player
+                    .input
+                    .rebind(self.player.runtime.engine().world(), preferences)?;
+                self.player
+                    .store
+                    .put_input_preferences(self.player.input.preferences())?;
+                self.player.gamepads.reset();
+                self.player.scripted_gamepads.reset();
+                Ok(())
+            }
+            Operation::GamepadClaim { slot, player } => {
+                self.player.input.clear_controllers();
+                let connection = self
+                    .player
+                    .scripted_connections
+                    .get(slot as usize)
+                    .and_then(|v| *v)
+                    .ok_or("Script controller is disconnected")?;
+                match player {
+                    Some(player) => self.player.scripted_gamepads.claim(connection, player)?,
+                    None => self.player.scripted_gamepads.release(connection)?,
+                }
+                self.player
+                    .input
+                    .player_gamepads(self.player.scripted_gamepads.player_samples())
+            }
+            Operation::Gamepad {
+                slot,
+                connected,
+                buttons,
+                axes,
+            } => {
+                let current = self
+                    .player
+                    .scripted_connections
+                    .get_mut(slot as usize)
+                    .ok_or("Invalid scripted controller slot")?;
+                if connected {
+                    let connection = match *current {
+                        Some(connection) => connection,
+                        None => {
+                            let connection = self.player.scripted_gamepads.connect(slot)?;
+                            *current = Some(connection);
+                            connection
+                        }
+                    };
+                    self.player
+                        .scripted_gamepads
+                        .sample(connection, engine_features::GamepadSample { buttons, axes })?;
+                } else if let Some(connection) = current.take() {
+                    self.player.scripted_gamepads.disconnect(connection)?;
+                    self.player.input.clear_controllers();
+                }
+                let samples = self.player.scripted_gamepads.samples();
+                let previous_focus = self.player.ui.focused().map(str::to_owned);
+                self.player
+                    .controller_ui
+                    .update(&samples, &mut self.player.ui);
+                if previous_focus != self.player.ui.focused().map(str::to_owned) {
+                    self.player.gamepads.reset();
+                    self.player.scripted_gamepads.reset();
+                    self.player.input.clear_controllers();
+                }
+                let controller_captured = self.player.paused()
+                    || self.player.ui.focused().is_some()
+                    || previous_focus != self.player.ui.focused().map(str::to_owned);
+                self.player.input.player_gamepads(if controller_captured {
+                    Vec::new()
+                } else {
+                    self.player.scripted_gamepads.player_samples()
+                })?;
+                self.player.input.gamepads(
+                    if self.player.paused()
+                        || self.player.ui.focused().is_some()
+                        || previous_focus != self.player.ui.focused().map(str::to_owned)
+                    {
+                        Vec::new()
+                    } else {
+                        samples
+                    },
+                )
+            }
             Operation::Wheel { delta, lines } => {
                 if delta.iter().any(|value| !value.is_finite()) {
                     return Err("Scripted wheel must be finite".into());
@@ -1292,6 +1398,50 @@ impl HostLoop {
     fn advance(&mut self, window: &Window) -> Result<bool> {
         let now = Instant::now();
         self.update_visibility(window, now)?;
+        if self.script.is_none() {
+            let previous = self.player.gamepads.connections();
+            let samples = self.player.gamepads.poll()?;
+            if previous != self.player.gamepads.connections() {
+                self.player.input.clear_controllers();
+            }
+            if self.player.focused && self.player.visible {
+                let previous_focus = self.player.ui.focused().map(str::to_owned);
+                self.player
+                    .controller_ui
+                    .update(&samples, &mut self.player.ui);
+                if previous_focus != self.player.ui.focused().map(str::to_owned) {
+                    self.player.gamepads.reset();
+                    self.player.scripted_gamepads.reset();
+                    self.player.input.clear_controllers();
+                }
+                self.player.input.player_gamepads(
+                    if self.player.paused()
+                        || self.player.ui.focused().is_some()
+                        || previous_focus != self.player.ui.focused().map(str::to_owned)
+                    {
+                        Vec::new()
+                    } else {
+                        self.player.gamepads.slots.player_samples()
+                    },
+                )?;
+                self.player.input.gamepads(
+                    if self.player.paused()
+                        || self.player.ui.focused().is_some()
+                        || previous_focus != self.player.ui.focused().map(str::to_owned)
+                    {
+                        Vec::new()
+                    } else {
+                        samples
+                    },
+                )?;
+            } else {
+                self.player.gamepads.reset();
+            }
+        }
+        self.player.gamepads.feedback(
+            self.player.runtime.engine().world(),
+            !self.player.audio_paused(),
+        );
         self.player.poll_resources()?;
         if self.player.pending.is_some() {
             self.reset_clock(now);
@@ -1386,6 +1536,7 @@ impl HostLoop {
                 "ui":NativeUi::capabilities(), "audio":self.player.audio.stats(), "trace":self.player.trace,
                 "trace_bytes":self.player.trace_bytes, "trace_truncated":self.player.trace_truncated,
                 "paused":self.player.paused(), "host_pause_fallback":self.player.runtime.engine().player_controls().is_none(),
+                "controllers":{"backend":"gilrs","initialized":true,"hardware_tested":false,"connected":self.player.gamepads.connections(),"last_output_error":self.player.gamepads.last_output_error,"rumble_platform_supported":cfg!(target_os = "windows")},
                 "physical_key_events":self.player.physical_keys, "physical_mouse_events":self.player.physical_clicks,
                 "rejected_save_controls":self.player.rejected_save_controls, "last_save_error":self.player.last_save_error,
                 "max_backlog_seconds":self.max_backlog_seconds,
@@ -1576,6 +1727,10 @@ pub(super) fn run(
         audio,
         ui: NativeUi::new(),
         input: NativeInput::default(),
+        gamepads: crate::native_gamepad::NativeGamepads::new()?,
+        controller_ui: Default::default(),
+        scripted_gamepads: Default::default(),
+        scripted_connections: [None; 8],
         store,
         app_id: config.app_id,
         size,
@@ -1599,6 +1754,11 @@ pub(super) fn run(
         rejected_save_controls: 0,
         last_save_error: None,
     };
+    if let Some(preferences) = player.store.input_preferences()? {
+        player
+            .input
+            .rebind(player.runtime.engine().world(), preferences)?;
+    }
     player.accept_devices(devices, CameraPlacement::Preserve)?;
     player.draw()?;
     player.warm_resources()?;

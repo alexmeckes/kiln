@@ -135,6 +135,7 @@ impl DesktopConfig {
                 "player.css",
                 "player-runtime.js",
                 "game-host.js",
+                "controller-device.js",
                 "game-host-audio.js",
                 "game-host-ui.js",
                 "game-host-ui-images.js",
@@ -203,6 +204,7 @@ pub(crate) fn allowed_payload(path: &str) -> bool {
             | "playtest-panel.js"
             | "playtest.css"
             | "game-host.js"
+            | "controller-device.js"
             | "game-host-audio.js"
             | "audio-reverb.js"
             | "audio-stretch.js"
@@ -381,6 +383,7 @@ pub(crate) fn test_package() -> (tempfile::TempDir, std::path::PathBuf, Verified
         "player.css",
         "player-runtime.js",
         "game-host.js",
+        "controller-device.js",
         "game-host-audio.js",
         "game-host-ui.js",
         "game-host-ui-images.js",
