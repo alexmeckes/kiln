@@ -36,6 +36,7 @@ and fresh output directories; a named scenario needs that project's current buil
 
 - [Project operations and agent authoring](#project-operations-and-agent-authoring)
 - [Game runtime, state and builds](#game-runtime-state-and-builds)
+- [Perception](#perception)
 - [2D content, effects and audio](#2d-content-effects-and-audio)
 - [3D movement, characters and animation](#3d-movement-characters-and-animation)
 - [Browser, rendering and measurement](#browser-rendering-and-measurement)
@@ -70,6 +71,7 @@ and fresh output directories; a named scenario needs that project's current buil
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |
 | Bound compiler caches and completed proof history | `scripts/build_storage.py`, `scripts/clean-build-artifacts.py`, root Cargo dev profile | `python3 scripts/check-build-storage.py`, real offline dry-run/apply and a focused native build; see [storage policy](build-storage.md) |
+| Measure atomic staging or change its report tooling | `scripts/check-atomic-staging.py`, `crates/engine_core/src/entity_lifecycle/staging_bench.rs` | `python3 scripts/check-atomic-staging-report.py` for report/aggregation changes; the release matrix for measured runtime changes. Reuse retained raw reports for tooling-only equivalence checks. See [measurement scope](atomic-staging-performance.md). |
 | Add local clocks or reusable timers | `crates/engine_core/src/time.rs`, kernel step boundary | Core `time_domains`, `player_controls`, `deferred_commands`, `profiling` tests; `node scripts/check-entity-lifecycle.mjs NEW_DIRECTORY --time-domains`; see [time contract](time-domains.md) |
 | Track mutations, relate entities, query nonphysical space or enforce system access | `crates/engine_core/src/{change_tracking,relationships,spatial,system_access}.rs`, world mutation/lifecycle hooks | Core `change_tracking`, `relationships`, `spatial`, `system_access`, `data_primitives` tests; `node scripts/check-entity-lifecycle.mjs NEW_DIRECTORY --data-primitives`; see [contracts](core-primitives.md#data-sharing-primitives). |
 | Iterate typed component batches or enqueue checked structural work | `crates/engine_core/src/{typed_queries,system_access,deferred_commands}.rs` | Core `typed_queries`, `checked_commands`, `query_commands_fixture` tests; `node scripts/check-entity-lifecycle.mjs NEW_DIRECTORY --query-commands`; release `query_bench` for repeated selection work/allocations. See [typed queries](typed-queries.md) and [checked access](system-access.md). |

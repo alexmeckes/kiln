@@ -470,9 +470,10 @@ After a completed task, inspect offline fixtures with
 plan with `--apply`. Keep selected publications and the latest two per profile;
 debug/change history pins preserve all publications until explicitly retired.
 Do not delete evidence/export trees wholesale. Treat 8 GiB of SDK `target` output
-as a maintenance trigger: once Cargo/services are idle, clean unused profiles or
-use `cargo clean --profile dev`, then rebuild only the needed CLI/test targets.
-Do not immediately repopulate every target just to verify cleanup. The
+as a maintenance trigger: once Cargo/services are idle, inventory generated files
+and prune only identified unused artifacts. Preserve the current CLI and reusable
+dependencies; do not use broad `cargo clean` for routine maintenance. Verify the
+retained CLI instead of rebuilding every target just to verify cleanup. The
 [storage guide](docs/build-storage.md) defines scope, limitations and commands.
 
 `docs/multiplayer.md` defines authoritative peer input, ownership epochs and predictive reconciliation. Keep tickets outside scenes/checkpoints, reject obsolete generations and simulation identities, and use host transfer for ownership changes. Missing input is neutral; only the server advances authority. Connected Wasm clients cannot also use ordinary local stepping.

@@ -36,6 +36,28 @@ def fixture():
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_trial_aggregation_uses_median_of_means(self):
+        trials = []
+        for values in ((0, 100), (6, 6), (8, 8)):
+            trials.append({"samples": [
+                {"typed_component": {"admission": {"elapsed_ns": value}}}
+                for value in values
+            ]})
+        self.assertEqual(staging.trial_metric(
+            trials, "typed_component", "admission", "elapsed_ns"), 8)
+
+    def test_missing_fields_and_phase_errors_identify_the_problem(self):
+        report = fixture()
+        del report["trials"][0]["samples"][0]["first_arm"]
+        with self.assertRaisesRegex(ValueError, "Missing benchmark field: first_arm"):
+            staging.validate(report)
+        report = fixture()
+        report["trials"][0]["samples"][0]["typed_component"]["admission"]["phases"][
+            "model_validation"]["elapsed_ns"] = -1
+        with self.assertRaisesRegex(
+                ValueError, r"entities=32.*typed_component.admission.model_validation.elapsed_ns"):
+            staging.validate(report)
+
     def test_complete_matrix_passes(self):
         self.assertEqual(len(staging.validate(fixture())), 72)
 
@@ -46,7 +68,7 @@ class EvidenceTests(unittest.TestCase):
                              checkpoint_sha256="b" * 64)):
             report = fixture()
             mutation(report)
-            with self.assertRaises(AssertionError):
+            with self.assertRaises(ValueError):
                 staging.validate(report)
 
     def test_corrupt_attribution_configuration_or_oracle_fails(self):
@@ -68,7 +90,7 @@ class EvidenceTests(unittest.TestCase):
                 else:
                     sample["admission"]["phases"]["model_validation"]["elapsed_ns"] = (
                         -1 if case == "negative" else float("nan"))
-                with self.assertRaises(AssertionError):
+                with self.assertRaises(ValueError):
                     staging.validate(report)
 
 

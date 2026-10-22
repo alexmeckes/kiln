@@ -38,8 +38,10 @@ scene. The first pair in each cell also restores a pending save, compares the
 first resumed boundary and three subsequent ticks. The helper requires matching
 checkpoint hashes across all builds and runs. Summaries are medians of trial
 means. `python3 scripts/check-atomic-staging-report.py` exercises malformed-report
-negative controls without compiling. A passing report establishes valid, equivalent samples; it does not
-automatically assert a speedup or establish game frame rates.
+negative controls and trial-aggregation checks without compiling. Invalid reports
+name the failing sample, stage or field; these checks also run under `python3 -O`.
+A passing report establishes valid, equivalent samples; it does not automatically
+assert a speedup or establish game frame rates.
 
 ## Validation allocation reduction
 

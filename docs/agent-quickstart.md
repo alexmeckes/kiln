@@ -1,6 +1,19 @@
 # Agent quickstart
 
-The CLI, MCP server, and browser Studio share project operations and the durable scene transaction layer. Discover schemas before editing; inspect the runtime catalog for systems, resources and logical actions. Address entities by stable UUID and components by versioned name. The [code map](code-map.md) identifies the implementation and verification path for each contract.
+The CLI, MCP server, and browser Studio share project operations and durable scene
+transactions. Address entities by stable UUID and components by registered,
+versioned name. Discover the selected application's contracts before editing.
+
+| Your task | First step |
+| --- | --- |
+| Create a game | Follow the [independent-project setup](../README.md#create-an-independent-game), then return here |
+| Edit or repair a game | [Select the application](#find-the-right-application), inspect its source and discover only the contracts you need |
+| Change the engine | Read [AGENTS.md](../AGENTS.md), then use the [code map](code-map.md#where-to-make-a-change) for the owner, contract and focused checks |
+
+Use [implementation status](implementation-status.md) to distinguish implemented
+features from [design proposals](design.md). A historical acceptance record is
+evidence for its recorded source and host. Read the relevant domain guide and
+run affected checks on your change; reading or running every guide is unnecessary.
 
 For the first edit:
 
@@ -48,8 +61,9 @@ use full output for replay. See [scenario feedback](scenario-feedback.md).
   runs the complete workflow, including UI checks at three viewport sizes.
   Add `--mode iteration` during development to run the dev build, tests, authored
   UI and native/Wasm parity/save checks without release export or a browser.
-  Iteration success reports `full_acceptance:false`; full acceptance requires
-  the default full mode and both browser backends.
+  Iteration success reports `full_acceptance:false`; full acceptance uses the
+  default full mode for the selected target. Web requires both browser backends;
+  `--target macos` requires native package/device checks on the current Mac.
   Configure a project browser hook and explicit UI allowances in `verification.json`;
   see [verification](game-verification.md). Every invocation needs a fresh output.
 
@@ -76,15 +90,20 @@ for measured results and limits.
 
 ## Find the right application
 
-These are exact CLI shapes. `schema` uses the working directory; `inspect` also
-supports an explicit project. Set `ENGINE` to the absolute executable path and
-`PROJECT` to the absolute game directory:
+Set `ENGINE` to the absolute executable path and `PROJECT` to the absolute game
+directory. Start with operations that do not build implicitly:
 
 ```sh
 "$ENGINE" build-status --project "$PROJECT"
+"$ENGINE" inspect --source-only --project "$PROJECT" scenes/main.scene.json
+```
+
+Use focused discovery below for exact contracts. When you need the full project
+or schema inventory, these commands may compile a missing or stale application:
+
+```sh
 "$ENGINE" project --project "$PROJECT"
 (cd "$PROJECT" && "$ENGINE" schema)
-"$ENGINE" inspect --source-only --project "$PROJECT" scenes/main.scene.json
 ```
 
 `schema` selects the custom application only when the current directory itself contains `engine.toml`; it does not search parent directories. `inspect SCENE` without `--project` resolves the existing scene and searches its ancestors for the nearest manifest. `inspect --source-only --project ROOT SCENE` returns authored content and guards without startup or an implicit build. Outside a manifest project, these commands use the bundled runtime. MCP/HTTP operations use the project root supplied when their service starts.
@@ -103,6 +122,12 @@ later pages. [Focused discovery](discovery.md) defines identities, bounds and
 exact JSON-pointer lookups.
 
 Keep temporary request JSON in `.engine/scratch/` inside the game project, and generated logs or evidence in `.engine/evidence/`. These output directories are excluded from build and content scans; large reports in ordinary directories add work to Studio reload polling. Keep game source, reusable helpers, authored scenes and regression tests in their normal project directories so they remain discoverable.
+
+Before editing an unfamiliar checkout, inspect `git status --short` and preserve
+existing changes. Choose the scene from the project manifest or project response;
+`scenes/main.scene.json` above is an example path. Keep the original observation's
+document/catalog guards until publication. If source changes, reconsider the
+candidate instead of substituting newer guards into the old request.
 
 ## Connect through MCP
 

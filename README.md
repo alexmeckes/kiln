@@ -16,32 +16,20 @@ contract, prepare an edit, test it, and publish with the original revision guard
 Studio uses those same operations. Game rules live in game crates, separate from
 the engine.
 
-| Start here | Guide |
+| Task | Start here |
 | --- | --- |
-| Try the editor | [Run the bundled Studio](#run-the-bundled-studio) |
-| Build your own game | [Create an independent game](#create-an-independent-game) |
-| Connect a coding agent | [Agent interface](#build-games-through-the-agent-interface) · [Quickstart](docs/agent-quickstart.md) |
-| Change engine code | [AGENTS.md](AGENTS.md) · [Task-based code map](docs/code-map.md#where-to-make-a-change) |
-| Check what exists | [Capabilities below](#capabilities) · [Implementation status and limits](docs/implementation-status.md) |
-| Assess readiness for a game | [Building a complete game](#building-a-complete-game) · [Runtime support](#choose-a-runtime) |
-| Test or ship a game | [Verify and export](#verify-and-export) · [Verification modes](docs/game-verification.md) |
-| Load resources across scenes | [Shared resource loading and budgets](docs/resource-loading.md) · [World transitions](docs/worlds.md) |
-| Stream terrain and tile maps | [Terrain pages](docs/terrain3d.md#immutable-page-streaming) · [Tile pages](docs/chunked-worlds.md#on-demand-source-pages) · [Native delivery](docs/resource-loading.md#native-terrain-and-tile-pages) |
-| Get targeted test feedback | [Compact scenario results](docs/scenario-feedback.md): bounded assertions and selected state paths, with full replay output available |
-| Tune a live visual preview | [UI/material overrides](docs/visual-preview.md): guarded replace/revert without changing gameplay state or saves |
-| Inspect an exact runtime frame | [Direct debugger-to-Studio handoff](docs/debugger.md#direct-agent-handoff-to-an-open-studio): reuse a native experiment for canvas + UI feedback without rerunning it |
-| Replay quickly and capture many frames | [Headless batch capture](docs/batch-capture.md): warm workers, unpaced fixed ticks, sparse screenshots and optional exact native endpoint checks |
-| Investigate runtime cost | [Profiling API](docs/performance-api.md) · [Measured performance](docs/performance.md) |
+| Run the editor | [Bundled Studio](#run-the-bundled-studio) |
+| Build a game | [Independent project](#create-an-independent-game) → [agent quickstart](docs/agent-quickstart.md) |
+| Work in an existing game | [Select the application](docs/agent-quickstart.md#find-the-right-application) → [discover its contracts](docs/discovery.md) |
+| Change engine code | [AGENTS.md](AGENTS.md) → [task-based code map](docs/code-map.md#where-to-make-a-change) |
+| Find a feature or its limits | [Capabilities](#capabilities) → [implementation status](docs/implementation-status.md) |
+| Test, debug or ship | [Verify and export](#verify-and-export) → [script prerequisites](scripts/README.md) |
+| Investigate performance | [Profiling API](docs/performance-api.md) → [measured evidence](docs/performance.md) |
 
-This is an actively developed engine. The [design](docs/design.md) describes the
-larger direction; [implementation status](docs/implementation-status.md) is the
-reference for shipped contracts and their verification scope.
-
-UI authoring includes [tinted images, nine-slice panels, themes and native typed controls](docs/ui-visuals.md).
-[UI/VFX acceptance](docs/ui-vfx-acceptance.json) records desktop/browser checks and
-explicit pending mobile device coverage. Use the
-[combined effects preview and cost check](docs/effects-preview.md) to test
-linked particles, trails, decals and sequences without creating a game.
+Use the selected application's discovered contracts for exact request shapes.
+The [design](docs/design.md) describes direction; [implementation status](docs/implementation-status.md)
+describes implemented features and limits. Acceptance records identify the source,
+workload and host they tested; they do not certify later builds or every game.
 
 ## Building a complete game
 
@@ -61,12 +49,9 @@ fixtures and reference-game checks do not establish long-session stability,
 performance at the game's intended content scale, usability or visual polish.
 Full public-preview gates and broader agent-productivity evaluation remain open.
 
-The next useful production proof is to finish an existing reference game with
-complete onboarding, menus/settings, progression, an ending and reliable saves;
-profile its actual content on a defined minimum device; and test packaged builds
-with players unfamiliar with the engine. Engine additions should address concrete
-blockers found in that work. See the [reference games](#play-and-debug-the-reference-games)
-and [verification workflow](#verify-and-export).
+Use an existing [reference game](#play-and-debug-the-reference-games) or your own
+small fixture to reproduce a blocker before adding engine behavior. Verify the
+intended target with representative content and explicit gameplay assertions.
 
 ## Choose a runtime
 
@@ -97,20 +82,18 @@ ownership, staged uploads, terrain/tile paging and packaged save/relaunch.
 
 ## What we are building
 
-The engine owns reusable systems; independent game crates own gameplay policy.
 Exported games run without Studio, an engine service, an agent or model credentials.
-The [agent-first architecture](docs/agent-first-architecture.md) explains how shared
-project operations, guarded edits and reproducible checks support that workflow.
-Reference games exercise these contracts; full public-preview gates and broader
-agent-productivity evaluation are tracked in [implementation status](docs/implementation-status.md).
+The [agent-first architecture](docs/agent-first-architecture.md) describes shared
+project operations, guarded edits and reproducible checks. Game crates own game
+rules; engine crates own reusable mechanisms.
 
 ## Run the bundled Studio
 
 Install [Rust through rustup](https://rustup.rs/) and a native linker for your
 platform. The repository pins Rust and the Wasm target in `rust-toolchain.toml`.
 On a fresh Mac, install Xcode Command Line Tools (`xcode-select --install`).
-Install Node 22 or newer for browser checks and formatting; run `npm ci` in
-this checkout and `npx playwright install chromium` before browser verification.
+Install Node 22+ and Python 3.9+ for the verification tools. After cloning, run
+`npm ci` and `npx playwright install chromium` before browser verification.
 Ensure `~/.cargo/bin` is on `PATH` in the shell running the engine.
 Use a Bash-compatible shell and allow at least 12 GiB of free disk for build
 headroom. Clone the repository, then run:
@@ -168,33 +151,20 @@ components, resources, actions and systems. The build compiles the same game
 factory for native and Wasm; scenarios, Studio, discovery and export use that
 game's registry.
 
-Successful code rebuilds reload Studio with a fresh runtime. Failed builds retain
-the previous working application and report structured compiler diagnostics.
-Use `engine serve` for a single selected build, or `engine dev` for automatic
-rebuilds. The [serve and reload check](docs/serve-lifecycle.md) verifies launch,
-browser reload, compiler-error recovery and watched-service shutdown.
-`engine build-status --project ../my-game` explains build freshness without
-compiling. Development and release builds remain separate; export packages a
-release build while preserving the selected development preview.
-Game factories bind both compiled identities; older projects need the
-[one-line authoring identity migration](docs/build-identities.md#bind-identities-in-the-application-factory).
+`engine dev` watches code and reloads Studio after a successful build; a failed
+build retains the previous working application and reports compiler diagnostics.
+Use `engine build-status --project ../my-game` to inspect freshness without
+compiling. `engine serve` runs a selected build without watching source.
 
-Gameplay edits reuse unchanged shared engine crates. Wasm packaging overlaps
-native compilation and factory verification, while source guards and complete
-package-integrity checks still gate publication. The [build performance evidence](docs/performance.md#packaging-overlap--2026-10-19)
-records measured improvements, repeatable checks and their workload limits.
-Keep one private build cache per active project; [completed proof cleanup](docs/build-storage.md)
-removes disposable caches and obsolete publications while retaining source and evidence.
+Development and release builds remain separate. Export builds release while
+preserving the selected development preview. Keep one warm cache per active
+project; [build identities](docs/build-identities.md) define safe reuse and
+[build storage](docs/build-storage.md) defines bounded cleanup. Never copy a
+compiler cache into evidence or share one Cargo target across independent games.
 
-Use [Verify and export](#verify-and-export) for target checks, acceptance and packaging.
-
-See [build identities](docs/build-identities.md) for artifact reuse and save
-compatibility. Exact checkpoints require compatible simulation and content;
-[durable progress saves](docs/progress-saves.md) provide explicit, game-owned
-schema migrations across updates.
-
-New projects share one [pause/resume/save flow](docs/player-controls.md) across
-keyboard and player controls.
+Exact checkpoints require compatible simulation and content. For progress across
+updates, use explicit game-owned [progress migrations](docs/progress-saves.md).
+New projects share the [pause/resume/save flow](docs/player-controls.md).
 
 ## Build games through the agent interface
 
@@ -245,21 +215,20 @@ engine systems:
 | [Interaction](docs/interaction-recipe.md) | Explicit targets, typed completion actions and prompt/progress UI |
 | [Objectives and game flow](docs/objective-game-flow.md) | Objective counters/prerequisites, result HUD and saved run restart |
 
-[Entity lifecycle](docs/entity-lifecycle.md) covers deferred structural commands
-with incarnation-owned cancellation and saved results, prefab spawning, atomic
-reference repair, subtree destruction and save continuation across respawns.
-[Time domains and timers](docs/time-domains.md) add opt-in scaled clocks, explicit
-pause policies, owned cancellation and saved repeating/one-shot results.
-[Core primitives](docs/core-primitives.md) add typed message channels, domain-aware
-processing during pause, inherited activation, world-preserving reparenting and
-composable runtime queries with saved change observations.
-[Input contexts](docs/input-contexts.md) provide modal/selective routing, shared
-action edges, bounded buffered presses and saved release barriers.
+Choose the smallest feedback tool that answers the question:
 
-Use the [isolated debugger](docs/debugger.md) for step/assert/trace, replay and
-checkpoint experiments, and [profiling operations](docs/performance-api.md) for
-named system timings. Keep drafts in `.engine/scratch/`, project reports in
-`.engine/evidence/`, and reusable game code/scenarios in their source directories.
+| Question | Tool |
+| --- | --- |
+| Did an authored edit validate? | [Doctor](docs/project-doctor.md), source inspection and the operation's diagnostics |
+| Did gameplay produce the expected state? | [Compact scenarios](docs/scenario-feedback.md) or [isolated debugger experiments](docs/debugger.md) |
+| Does the UI or effect look right? | [Visual overrides](docs/visual-preview.md), [combined effects preview](docs/effects-preview.md) or [an exact-frame Studio handoff](docs/debugger.md#direct-agent-handoff-to-an-open-studio) |
+| Can a reported bug recur? | [Playtest recording → regression](docs/playtest-recording.md) |
+| Need many replay frames? | [Headless batch capture](docs/batch-capture.md) or [native offscreen capture](docs/native-offscreen.md) |
+| Is the target ready to ship? | [Full target-aware verification](docs/game-verification.md) |
+
+Keep request drafts in `.engine/scratch/`, project reports in `.engine/evidence/`,
+and reusable game code/scenarios in their source directories. Scratch and evidence
+are excluded from source scans; game source belongs in tracked directories.
 
 ## Capabilities
 
@@ -270,7 +239,9 @@ choosing an export. Domain guides describe operations, bounds and verification;
 
 | Area | Systems | Entry guides |
 | --- | --- | --- |
-| Core primitives | Entity generations, deferred commands, atomic entity/component/resource/message batches with read-only preconditions, typed messages, shared hierarchy/activation propagation, reparenting, time domains, owned timers, nested cancellation scopes and scoped scalar modifiers; opt-in change journals, typed relationships, retained spatial point/volume queries with tracked enter/exit membership, typed component queries, budgeted resumable jobs and checked serial systems with deferred structural access | [Lifecycle](docs/entity-lifecycle.md) · [Atomic batches](docs/atomic-commands.md) · [Scopes](docs/ownership-scopes.md) · [Values](docs/value-modifiers.md) · [Core](docs/core-primitives.md#data-sharing-primitives) · [Time](docs/time-domains.md) · [Typed queries](docs/typed-queries.md) · [Jobs](docs/runtime-jobs.md) · [Volumes](docs/spatial-volumes.md) · [Overlaps](docs/spatial-overlaps.md) |
+| Runtime state | Entity incarnations, atomic entity/component/resource/message batches, read-only preconditions, hierarchy, activation and reparenting | [Lifecycle](docs/entity-lifecycle.md) · [Atomic batches](docs/atomic-commands.md) · [Core](docs/core-primitives.md) |
+| Runtime queries | Change journals, typed relationships, stable component queries and retained spatial point/volume queries with enter/exit membership | [Data primitives](docs/core-primitives.md#data-sharing-primitives) · [Typed queries](docs/typed-queries.md) · [Volumes](docs/spatial-volumes.md) · [Overlaps](docs/spatial-overlaps.md) |
+| Work and lifetimes | Time domains, owned timers, nested cancellation scopes, scalar modifiers, budgeted resumable jobs and checked serial systems | [Time](docs/time-domains.md) · [Scopes](docs/ownership-scopes.md) · [Values](docs/value-modifiers.md) · [Jobs](docs/runtime-jobs.md) · [Checked access](docs/system-access.md) |
 | Gameplay | Typed Rust plugins, hierarchical state machines, behavior trees, sight/hearing memory with opt-in sight budgets and explicit freshness, and reusable character/interaction/objective recipes | [Behaviors](docs/behaviors.md) · [Perception](docs/perception.md) · [Sight budgets](docs/perception-budgeted.md) · [Recipes](#build-games-through-the-agent-interface) |
 | 2D | Sprites/clips, skeletal sprite meshes, animated tilemaps, swept motors, joints, moving platforms, weighted navigation with opt-in saved/budgeted searches and shared destination fields, platformer routes and lighting | [Skeletal sprites](docs/skeletal2d.md) · [Tilesets](docs/tilesets.md) · [Physics](docs/physics2d.md) · [Navigation](docs/navigation-expansion.md) · [Budgeted paths](docs/navigation2d-budgeted.md) · [Shared destinations](docs/navigation2d-shared.md) · [Lighting](docs/lighting2d.md) |
 | 3D | Rigid bodies, hull/compound colliders, capsule movement, joints/ropes, navigation/carriers, terrain, ragdolls and suspension vehicles | [Geometry](docs/physics3d-geometry.md) · [Joints](docs/physics-joints.md) · [Navigation](docs/navigation.md) · [Terrain](docs/terrain3d.md) · [Physical characters](docs/physical-characters.md) |
@@ -317,16 +288,11 @@ target/debug/engine dev --project examples/tactics-game --port 4180
 
 ## Import and animate characters
 
-Use `engine character` to inspect an asset and prepare a fragment, then publish
-through a guarded scene operation. Shared Rust GLB decoding keeps source node
-indices, joint UUIDs and skin palettes distinct. The [character guide](docs/characters.md)
-covers accepted asset formats, clip sampling and skin limits.
-
-Review [automatic mapping proposals](docs/rig-mapping.md) or supply explicit mappings for [retargeting](docs/retargeting.md), pose targets for
-[two-bone IK](docs/ik.md), and the optional [capsule bridge](docs/character-root-motion.md)
-to resolve extracted root motion through physics. These systems expose prepared
-results and movement receipts for inspection; they do not infer anatomy or game
-policy.
+[Character preparation](docs/characters.md) returns a fragment to apply with the
+original scene/catalog guards. [Rig mapping](docs/rig-mapping.md),
+[retargeting](docs/retargeting.md), [IK](docs/ik.md) and the
+[root-motion capsule bridge](docs/character-root-motion.md) each have explicit
+contracts; source nodes, joint UUIDs and skin palette indices are distinct.
 
 ## Verify and export
 
@@ -336,51 +302,32 @@ GPU presentation and exact pause/save/relaunch/resume. Both reuse declared tests
 UI checks and native/Wasm save parity. `--mode iteration` skips exports and devices.
 See [target selection and coverage](docs/game-verification.md#target-selection).
 
-Before building or exporting, run a read-only [target-aware project check](docs/project-doctor.md):
+Run a static target check before building or exporting. It reports missing
+assets, source errors and prerequisites without compiling or starting gameplay:
 
 ```sh
-./target/debug/engine doctor --project ../my-game --target web
-# Native desktop: --target macos --backend native
-# Mobile: --target android, or --target ios --ios-platform simulator
+target/debug/engine doctor --project ../my-game --target web
 ```
 
-Doctor reports structured source, asset, target and prerequisite diagnostics without
-building or starting the game. A stale build blocks application-dependent checks;
-follow its explicit build remediation, then rerun. Check `result.passed` and coverage.
-This static check does not replace runtime or export acceptance.
-
-For acceptance from source through an exported browser player, install Python
-3.9+, Node.js 22+ and the SDK's `npm ci` dependencies first. Full verification
-also needs local Google Chrome or Playwright Chromium; see the
-[verification prerequisites](docs/game-verification.md). Then run into a fresh
-output directory:
+A stale build blocks application-dependent checks; follow its remediation, then
+rerun. Check `result.passed` and coverage. During development, use iteration mode:
 
 ```sh
-./target/debug/engine verify --project ../my-game \
-  --output ../my-game/.engine/evidence/acceptance-01
+target/debug/engine verify --project ../my-game --mode iteration \
+  --output ../my-game/.engine/evidence/iteration-01
 ```
 
-This sequences build, declared tests, UI layout checks, native/Wasm save comparisons,
-release export and WebGL/WebGPU checks. It rejects changed inputs and retains logs
-behind a compact report. The [verification guide](docs/game-verification.md) explains
-gameplay hooks and the limits of smoke checks.
+For full acceptance, omit `--mode iteration` and choose a fresh output directory.
+Web is the default target and requires both WebGL and WebGPU browser checks;
+`--target macos` verifies a native package on the current Mac. Iteration checks
+build/tests/UI/native-Wasm save parity and reports `full_acceptance:false` because
+it skips packaging and devices. A build or transport success alone is not a
+passing gameplay check: inspect `result.passed`, `coverage` and `findings`.
 
-Browser playtests can become repeatable regressions: open **Playtest recording**
-in Studio or the player, choose **Restart & record**, play, and **Report this
-moment**. The downloads contain exact replay inputs/state and a scenario request.
-Add explicit expected assertions before promoting a recording into your declared
-suite. See [playtest recording and regression workflow](docs/playtest-recording.md).
-
-During development, add `--mode iteration` to run the dev build, tests, authored
-UI and native/Wasm parity/save checks without release export or browser checks.
-Reports mark those stages skipped and return `full_acceptance:false`. Full mode
-remains the default; web acceptance requires both browser backends, while native
-macOS acceptance requires its package and device checks.
-
-For completed proof projects, inspect generated storage with
-`python3 scripts/clean-build-artifacts.py --project PROJECT`; add `--apply` after
-stopping project processes. The [storage guide](docs/build-storage.md) covers
-automatic proof cleanup, retained builds and local cache budgets.
+The [verification guide](docs/game-verification.md) defines prerequisites, game
+hooks, explicit UI allowances and evidence limits. [Playtest recordings](docs/playtest-recording.md)
+can seed regression scenarios; add expected assertions before promoting them
+into the suite. Run measurements separately from builds.
 
 ### Export a standalone player
 
@@ -398,42 +345,19 @@ needs no engine service or Studio. Serve it over HTTPS or localhost with Wasm
 MIME support. Browser Save/Load uses IndexedDB. Optional project `CREDITS.md`
 attribution ships in the package.
 
-[Desktop export](docs/desktop-exports.md) offers two runtime paths:
-`--target macos` produces an `.app`; `--target windows` produces a portable
-executable folder. Supply a stable `--app-id com.example.game` and build on the
-matching OS. The default wraps the standalone Wasm player in a system WebView.
-Add `--backend native` for Rust simulation, the shared GPU renderer and native
-input/audio/UI/save adapters; see the [supported native surface and fixture
-check](docs/native-player.md). Saves are app-scoped. Packages use the host
-architecture and are unsigned; installers, signing and notarization are separate
-distribution steps.
+Choose desktop or mobile flags from [the runtime table](#choose-a-runtime).
+Use a stable `--app-id com.example.game` for native saves and a fresh output
+directory. Build desktop packages on the matching OS. The target guides own
+platform prerequisites and installation commands:
 
-Native packages also provide [offscreen PNG capture](docs/native-offscreen.md)
-without a window/surface. Game systems can author persistent bounded
-[debug lines and circles](docs/debug-draw.md) through typed components.
+- [Desktop exports](docs/desktop-exports.md): WebView or [native Rust](docs/native-player.md), unsigned host-architecture packages.
+- [Android](docs/mobile-exports.md): SDK/NDK/Java, development-signed arm64 APK.
+- [iOS](docs/ios-exports.md): macOS/Xcode, Simulator app or unsigned device app.
 
-Mobile exports use the same Rust runtime and renderer. Both currently support
-single scenes. Supply a stable app ID and a new output directory:
-
-```sh
-# Requires Android SDK/NDK, Java and the Rust Android target.
-target/debug/engine export --project ../my-game \
-  --scene scenes/main.scene.json --web web --target android --backend native \
-  --app-id com.example.game --output ../my-game/exports/android-1
-
-# Requires macOS, Xcode and the Rust iOS Simulator target.
-target/debug/engine export --project ../my-game \
-  --scene scenes/main.scene.json --web web --target ios --backend native \
-  --ios-platform simulator --app-id com.example.game \
-  --output ../my-game/exports/ios-simulator-1
-```
-
-The [Android guide](docs/mobile-exports.md) specifies toolchain versions and
-installation of the development-signed `game.apk`. The [iOS guide](docs/ios-exports.md)
-covers the ad-hoc signed `Game.app` and `--ios-platform device` for an unsigned
-phone build. Device signing/provisioning, production store packages and submission
-remain separate. Native apps contain no Wasm; matching web build artifacts are
-still required by the shared content-staging operation during export.
+Mobile playback currently supports single scenes. Phone execution, signing,
+notarization and store distribution have the limits stated in those guides.
+Native apps contain no Wasm; matching web artifacts are still needed by the
+shared export content-staging operation.
 
 ### Measure an exported game
 
@@ -449,11 +373,9 @@ node scripts/performance-player.mjs --export dist --name my-game \
 Use fresh report paths and run measurements separately from builds. These checks
 measure idle playback on this machine, including CPU frame cost, startup and
 Wasm memory; they do not exercise your game's input or establish native desktop
-performance. For a controlled simulation-only comparison, use
-[the paired Wasm benchmark](docs/performance.md#identical-animation-decoding--2026-10-16)
-or [the paired release CLI profiler](docs/performance.md#typed-runtime-lookups--2026-10-19).
-The latter compares retained native executables on a bundled fixture and rejects
-manifest projects that would dispatch both versions to the same compiled worker.
+performance. For simulation costs, use the [paired release CLI profiler](docs/performance.md#typed-runtime-lookups--2026-10-19)
+or [atomic staging matrix](docs/atomic-staging-performance.md). Each defines its
+fixture, provenance checks, timing scope and reuse limits.
 
 ## Extend the engine in Rust
 
@@ -496,17 +418,13 @@ lifecycle/save checks, and exact replay; see the [Android](docs/mobile-exports.m
 and [iOS](docs/ios-exports.md) fixture commands. Native unit tests and DOM mocks
 alone do not verify those device paths.
 
-[Acceptance records](docs/implementation-status.md) describe their recorded build
-and scope, not a guarantee for later source. The historical
-[capability expansion record](docs/engine-expansion-acceptance.md) includes broad
-regression checks, native/Wasm comparisons, both browser GPU backends and real
-macOS save/relaunch acceptance. Older records retain their original deadline and
-startup failures rather than rewriting historical evidence.
-
-Keep one warm compiler cache per active project. Check `du -sh target test-results`
-before large proofs; at 8 GiB of SDK `target` output, stop Cargo/services and clean
-unused profiles. Keep reports, saves and exports. The [storage guide](docs/build-storage.md)
-explains bounded cleanup and when `cargo clean --profile dev` is appropriate.
+Before a large proof, check `df -h .` and `du -sh target test-results`.
+Use the shared SDK cache for engine work and one private cache per independent
+game. At 8 GiB of SDK output, inspect generated artifacts after Cargo/services
+stop; prune only identified unused files and preserve the current CLI and warm
+dependencies. Do not use broad `cargo clean` for routine maintenance.
+[The storage guide](docs/build-storage.md) covers offline proof-project cleanup
+and retention of source, reports, saves and exports.
 
 ## Structure and current scope
 
@@ -524,7 +442,8 @@ explains bounded cleanup and when `cargo clean --profile dev` is appropriate.
 | `docs/`, `scripts/` | Domain contracts, recorded evidence and reusable build/verification tools |
 
 The [code map](docs/code-map.md) links each task to its owning module, contract
-and tests. Crate READMEs provide local entry points. Generated `target/`,
+and tests. Public Rust module docs and the linked domain guide define local
+contracts. Generated `target/`,
 `web/pkg/`, `.engine/`, exports and `test-results/` are ignored: fix source and
 rebuild rather than editing generated copies. Use `rg --no-ignore` with an
 explicit generated path when investigating retained evidence.
