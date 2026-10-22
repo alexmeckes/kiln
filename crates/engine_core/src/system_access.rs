@@ -15,6 +15,9 @@ pub const JOBS: &str = "$jobs";
 /// Ownership-scope lifecycle. Writes authorize broad cancellation across all
 /// registered scoped subsystems, independently of their queue permissions.
 pub const SCOPES: &str = "$scopes";
+/// Typed scalar bases and scoped modifier contributions. This broad ledger
+/// capability grants no direct references to arbitrary components or resources.
+pub const VALUES: &str = "$values";
 pub type CheckedSystemFn = fn(&mut SystemWorld<'_>, &TickContext) -> Result<(), String>;
 
 #[derive(Clone, Copy)]
@@ -187,7 +190,7 @@ impl SystemWorld<'_> {
     }
 
     /// This broad capability may cancel deferred commands, computations,
-    /// messages and timers attached to the scope subtree. Their individual queue
+    /// messages, timers and scalar contributions attached to the scope subtree. Their individual queue
     /// permissions are not required and no payload references are exposed.
     pub fn cancel_scope(&mut self, scope: &scopes::ScopeId) -> Result<bool, String> {
         self.permit(SCOPES, true)?;
@@ -197,6 +200,74 @@ impl SystemWorld<'_> {
     pub fn release_scope(&mut self, scope: &scopes::ScopeId) -> Result<bool, String> {
         self.permit(SCOPES, true)?;
         self.world.release_scope(scope)
+    }
+
+    /// Create a scalar owned by an explicitly observed entity incarnation.
+    pub fn create_scalar_value<K: Send + Sync + 'static>(
+        &mut self,
+        owner: &deferred_commands::EntityLifetime,
+        base: f64,
+    ) -> Result<value_modifiers::ScalarValueId<K>, String> {
+        self.permit(VALUES, true)?;
+        self.permit(ENTITIES, false)?;
+        self.world.create_scalar_value::<K>(owner, base)
+    }
+
+    pub fn scalar_value<K: Send + Sync + 'static>(
+        &self,
+        id: &value_modifiers::ScalarValueId<K>,
+    ) -> Result<Option<value_modifiers::ScalarValueObservation>, String> {
+        self.permit(VALUES, false)?;
+        self.world.scalar_value(id)
+    }
+
+    /// Read the cached resolved scalar without allocating inspection metadata.
+    pub fn resolved_scalar_value<K: Send + Sync + 'static>(
+        &self,
+        id: &value_modifiers::ScalarValueId<K>,
+    ) -> Result<Option<f64>, String> {
+        self.permit(VALUES, false)?;
+        self.world.resolved_scalar_value(id)
+    }
+
+    /// Updating an existing base does not borrow or replace its contribution set.
+    pub fn set_scalar_base<K: Send + Sync + 'static>(
+        &mut self,
+        id: &value_modifiers::ScalarValueId<K>,
+        base: f64,
+    ) -> Result<(), String> {
+        self.permit(VALUES, true)?;
+        self.world.set_scalar_base(id, base)
+    }
+
+    pub fn remove_scalar_value<K: Send + Sync + 'static>(
+        &mut self,
+        id: &value_modifiers::ScalarValueId<K>,
+    ) -> Result<bool, String> {
+        self.permit(VALUES, true)?;
+        self.world.remove_scalar_value(id)
+    }
+
+    /// Capture the scope's source owner separately from the value's target owner.
+    /// All permissions preflight before inspecting either binding or admitting work.
+    pub fn add_scoped_value_modifier<K: Send + Sync + 'static>(
+        &mut self,
+        id: &value_modifiers::ScalarValueId<K>,
+        scope: &scopes::ScopeId,
+        modifier: value_modifiers::ScalarModifier,
+    ) -> Result<value_modifiers::ValueModifierId, String> {
+        self.permit(VALUES, true)?;
+        self.permit(SCOPES, false)?;
+        self.permit(ENTITIES, false)?;
+        self.world.add_scoped_value_modifier(id, scope, modifier)
+    }
+
+    pub fn remove_value_modifier(
+        &mut self,
+        id: &value_modifiers::ValueModifierId,
+    ) -> Result<bool, String> {
+        self.permit(VALUES, true)?;
+        self.world.remove_value_modifier(id)
     }
 
     /// Authorizes a complete structural batch, including validation of the
@@ -493,6 +564,15 @@ pub(crate) fn validate(registry: &Registry, systems: &[RegisteredSystem]) -> Res
             return Err(format!("System {} exceeds 128 access declarations", d.name));
         }
         for name in d.reads.iter().chain(&d.writes) {
+            if name == VALUES {
+                if !value_modifiers::installed(registry) {
+                    return Err(format!(
+                        "System {} declares {VALUES} without ValueModifiersPlugin",
+                        d.name
+                    ));
+                }
+                continue;
+            }
             if name == SCOPES {
                 if !registry.resources.contains_key(scopes::OWNERSHIP_SCOPES) {
                     return Err(format!(

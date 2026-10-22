@@ -25,6 +25,14 @@ next accepted boundary, including paused calls. Explicit release waits for
 retained timer/job observations. This does not add game action policy or undo
 already applied effects.
 
+[Scoped scalar value modifiers](value-modifiers.md) keep typed bases separate from
+bounded additive, multiplicative and priority-override contributions. Explicit
+scope cancellation removes contributions without restoring stale base values;
+both source and target incarnations survive saves. Registered bounds and stable
+ordering define finite resolution. Games consume resolved values through their
+existing subsystem adapters; this does not introduce automatic component writes
+or a game-specific stat/effect framework.
+
 [Budgeted runtime jobs](runtime-jobs.md) add opt-in serial typed computations
 with captured input/progress, deterministic per-tick work quotas, a saved fair
 cursor, incarnation cancellation and next-boundary completion receipts. Producers

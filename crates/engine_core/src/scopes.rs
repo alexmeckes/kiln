@@ -220,6 +220,7 @@ fn cancel_set(world: &mut EngineWorld, ids: &BTreeSet<ScopeId>, reason: ScopeCan
     // All adapters are built-in bounded mutations; no game callbacks run here.
     time::cancel_scoped(world, ids, &reason);
     jobs::cancel_scoped(world, ids, &reason);
+    value_modifiers::cancel_scoped(world, ids, &reason);
     deferred_commands::cancel_scoped(world, ids, &reason);
     for cancel in world.registry.scope_message_cancellations.clone() {
         cancel(world, ids, &reason);
@@ -320,6 +321,7 @@ impl EngineWorld {
         }
         if time::has_scope_references(self, &ids)
             || jobs::has_scope_references(self, &ids)
+            || value_modifiers::has_scope_references(self, &ids)
             || deferred_commands::has_scope_references(self, &ids)
             || self
                 .registry

@@ -64,6 +64,7 @@ parent preserves a child's already recorded cancellation reason.
 | Message subscriptions | Scoped readers are removed and channel retention is pruned | Other readers and their pending publications remain intact |
 | Runtime jobs | Running and pending work becomes cancelled before successful publication | Already completed/cancelled receipts remain until acknowledged |
 | Deferred commands | Queued batches become cancelled receipts without executing | Already applied effects and terminal receipts remain unchanged |
+| Scalar modifiers | Contributions on any target are removed and resolved values recomputed | Current bases and unrelated contributions remain; no terminal acknowledgement |
 
 A scope owns subscriptions, not arbitrary published messages. Cancelling it does
 not retract messages from other readers. Likewise, cancellation does not undo a
@@ -141,3 +142,8 @@ The [recorded acceptance](ownership-scopes-acceptance.json) contains 118 focused
 integration tests plus 11 unit tests, all eight exact native/Wasm cases, and the
 existing motion fixture's complete-state compatibility check. It also records
 native/Wasm Clippy, matching CLI/web rebuilds and bounded storage cleanup.
+
+[Scoped scalar modifiers](value-modifiers.md) also attach to scopes. Cancellation
+removes their contributions immediately, preserving each target's current base
+and unrelated effects. These records require no terminal acknowledgement. Target
+entities may differ from the scope owner; both incarnations are checked.

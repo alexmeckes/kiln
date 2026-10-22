@@ -166,3 +166,14 @@ scoped job additionally requires `$scopes` read. `$scopes` write is explicitly a
 broad cancellation capability across the attached subsystems, not per-scope
 isolation. See [ownership scopes](ownership-scopes.md) for retained receipts,
 boundary ordering and checkpoint rules.
+
+## Scoped scalar values
+
+`$values` grants access to the opt-in scalar ledger. Read permission allows typed
+value inspection; write permission allows base updates, contribution/value
+removal and creation. Creating values additionally requires `$entities` read;
+adding scoped modifiers requires `$entities` and `$scopes` read. These operations
+retain type, scene and incarnation checks. `$scopes` write can cancel attached
+modifiers even without `$values` write, as part of its broad cancellation contract.
+Resolved values never grant component write authority; game consumers still need
+their ordinary subsystem access. See [value modifiers](value-modifiers.md).

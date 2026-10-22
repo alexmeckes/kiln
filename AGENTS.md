@@ -108,6 +108,14 @@ validates bindings without executing cleanup. Release closed subtrees only after
 retained timer/job references are acknowledged; IDs never recycle. Scope metadata
 must participate in adapter byte admission and checked access remains explicit.
 
+`docs/value-modifiers.md` defines typed scalar bases and scoped additive,
+multiplicative and priority-override contributions. Consumers explicitly read
+resolved values; never write subsystem-owned components implicitly. Pin target
+and source incarnations separately, remove scoped contributions synchronously,
+and settle expired targets only at accepted boundaries. Restore validates without
+cleanup. Preserve stable operation ordering, finite saturating arithmetic, catalog
+bounds and atomic failed admission; cancellation must not fail on numeric overflow.
+
 `docs/runtime-jobs.md` defines opt-in typed captured computations with deterministic
 work quotas and next-boundary receipts. Callbacks are pure bounded units, not
 preemptible threads. Preserve cursor, progress, revisions and incarnation owners;

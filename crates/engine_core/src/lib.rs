@@ -43,6 +43,7 @@ pub mod spatial_volumes;
 pub mod system_access;
 pub mod time;
 pub mod typed_queries;
+pub mod value_modifiers;
 pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
 pub const CORE_VERSION: &str = "generic-kernel-v3";
 mod extensions;
@@ -427,6 +428,7 @@ struct ResourceBinding {
 #[derive(Clone)]
 struct Registry {
     runtime_jobs: Option<jobs::JobRegistry>,
+    value_modifiers: Option<value_modifiers::ValueRegistry>,
     message_boundaries: Vec<MessageBoundary>,
     scope_message_cancellations: Vec<scopes::MessageCancellation>,
     scope_message_references: Vec<scopes::MessageReferences>,
@@ -472,6 +474,7 @@ impl EngineBuilder {
         let mut out = Self {
             registry: Registry {
                 runtime_jobs: None,
+                value_modifiers: None,
                 message_boundaries: vec![],
                 scope_message_cancellations: vec![],
                 scope_message_references: vec![],
@@ -1043,6 +1046,7 @@ fn catalog(
     }
     extensions::include_catalog(registry, &mut value);
     jobs::include_catalog(registry, &mut value);
+    value_modifiers::include_catalog(registry, &mut value);
     system_access::include_catalog(&mut value, systems, startup, reconcile);
     value
 }
@@ -2010,6 +2014,7 @@ impl Engine {
         })?;
         let gameplay_admitted = self.admit_player_input(&mut input)?;
         scopes::expire(&mut self.world);
+        value_modifiers::expire(&mut self.world);
         let domain_before = time::clock_samples(&self.world);
         if gameplay_admitted
             && self
@@ -2025,6 +2030,7 @@ impl Engine {
         // Deferred destruction must close action lifetimes before any job,
         // subscription or independent timer can publish at this boundary.
         scopes::expire(&mut self.world);
+        value_modifiers::expire(&mut self.world);
         if gameplay_admitted && jobs::execution_enabled(&self.registry) {
             profiling::observe_phase(&mut profiler, "runtime_jobs", || {
                 jobs::advance(&mut self.world)

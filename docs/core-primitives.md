@@ -342,3 +342,12 @@ runtime jobs and deferred commands under nested entity-owned action lifetimes.
 Cancellation closes only the selected subtree; other actions on the same entity
 continue. Prior firings and completed results remain observable, and complete
 scope/adapter bindings survive checkpoints without running cleanup on restore.
+
+## Temporary scalar contributions
+
+[Scoped value modifiers](value-modifiers.md) separate typed base values from
+ordered additions, multipliers and priority overrides. Contributions belong to
+ownership scopes; cancellation recomputes from the current base without undoing
+other effects. Consumers explicitly use the resolved scalar through their
+subsystem's existing authority. The bounded ledger and incarnation bindings
+restore exactly without reapplying gameplay effects.
