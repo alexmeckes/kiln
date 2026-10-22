@@ -37,6 +37,7 @@ carry scene ID, owner UUID/incarnation and sampled world center. Results establi
 overlap only: they do not provide contact points, penetration, sweep hits,
 nearest-volume ordering or physical response. For saved membership and typed
 enter/exit messages, install the separate [tracked overlap plugin](spatial-overlaps.md).
+For fast relative-translation crossings, use [swept triggers](swept-triggers.md).
 
 `index.overlap_entity(&owner_lifetime, filter, limit)` queries an existing
 volume's exact sampled geometry, including composed affine box shear. It excludes

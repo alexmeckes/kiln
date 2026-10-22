@@ -41,6 +41,8 @@ pub mod scopes;
 pub mod spatial;
 pub mod spatial_overlaps;
 pub mod spatial_volumes;
+pub(crate) mod swept_geometry;
+pub mod swept_triggers;
 pub mod system_access;
 pub mod time;
 pub mod typed_queries;
@@ -1683,6 +1685,7 @@ impl EngineWorld {
         self.validate_lifecycle()?;
         jobs::validate_world(self)?;
         spatial_overlaps::validate_world(self)?;
+        swept_triggers::validate_world(self)?;
         self.validate_relationships()?;
         self.validate_change_tracking()?;
         let scene = self.scene()?;

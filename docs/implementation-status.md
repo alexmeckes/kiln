@@ -86,6 +86,12 @@ already pending messages follow the existing delivery-boundary contract. Saves
 retain membership and pending delivery without resampling on load. Bounds reject
 excess membership or event backlog rather than dropping transitions.
 
+[Swept triggers](swept-triggers.md) detect relative translation crossings of sphere
+or upright capsule sources against moving sphere/affine-box volumes in XY/XYZ.
+Typed next-boundary interval observations, explicit teleport resets and saved
+sampled histories preserve continuation. Work/event overflow rejects atomically;
+rotation or shape changes use endpoint observations rather than rotational sweeps.
+
 [Runtime tweens](runtime-tweens.md) interpolate registered typed properties toward runtime-selected endpoints. Tickets own targets, release on completion/cancellation, pin incarnations, support gameplay or explicit domain clocks and preserve captured endpoints/progress in saves. Existing sequence/subsystem ownership remains enforced.
 
 [Procedural geometry](procedural-geometry.md) supplies bounded component-owned indexed triangle meshes, atomic replacement, source-hashed transient GPU caches and shared material/shadow/picking paths. [Vertex programs](vertex-programs.md) add bounded presentation deformation; [render textures](render-textures.md) expose secondary camera outputs as material base color through a one-way graph.

@@ -945,6 +945,60 @@ impl RetainedSpatialVolumeIndex {
     }
 }
 
+/// Complete validated geometry for saved continuous trigger observations.
+pub(crate) fn sample_swept_targets(
+    world: &EngineWorld,
+    dimensions: SpatialDimensions,
+) -> Result<
+    Vec<(
+        EntityLifetime,
+        crate::swept_geometry::SweptWorldShape,
+        u32,
+        bool,
+    )>,
+    String,
+> {
+    let mut targets = Vec::new();
+    for id in world.query::<SpatialVolume>() {
+        if targets.len() == MAX_SPATIAL_VOLUME_ENTRIES {
+            return Err("Swept target capacity exceeded".into());
+        }
+        let entry = sample_entry(world, &id, dimensions)?;
+        let shape = match entry.geometry {
+            Geometry::Sphere { center, radius } => {
+                crate::swept_geometry::SweptWorldShape::Sphere { center, radius }
+            }
+            Geometry::Box { center, edges } => {
+                crate::swept_geometry::SweptWorldShape::Box { center, edges }
+            }
+        };
+        targets.push((entry.owner, shape, entry.layers, entry.active));
+    }
+    targets.sort_by(|a, b| a.0.entity_id.cmp(&b.0.entity_id));
+    Ok(targets)
+}
+
+/// Reconstruct only a retained frame's shape, without consulting the live world.
+pub(crate) fn validate_swept_frame(
+    shape: &SpatialVolumeShape,
+    linear: [[f32; 3]; 3],
+    dimensions: SpatialDimensions,
+    retained: &crate::swept_geometry::SweptWorldShape,
+) -> Result<(), String> {
+    let expected = match geometry([0.; 3], shape, linear.map(|v| v.map(f64::from)), dimensions)? {
+        Geometry::Sphere { center, radius } => {
+            crate::swept_geometry::SweptWorldShape::Sphere { center, radius }
+        }
+        Geometry::Box { center, edges } => {
+            crate::swept_geometry::SweptWorldShape::Box { center, edges }
+        }
+    };
+    if !expected.same_frame(retained) {
+        return Err("Swept target geometry differs from saved authored frame".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod numerical_tests {
     use super::*;

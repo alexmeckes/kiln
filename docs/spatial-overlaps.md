@@ -61,7 +61,8 @@ activation only. An inherited inactive source always samples empty membership,
 even when the filter includes inactive targets. Visibility remains independent.
 XY and XYZ retain the existing volume geometry, frame validation and inclusive
 boundary rules. These are discrete overlap observations, not swept crossings,
-contact points, collision response or physics sensors.
+contact points, collision response or physics sensors. For fast relative-motion
+crossings, use the separate [swept trigger plugin](swept-triggers.md).
 
 Membership starts empty. `spatial_overlap_members(watch)` borrows the last
 completed sampled, UUID-sorted `&[EntityLifetime]`. It is historical between

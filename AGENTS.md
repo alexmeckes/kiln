@@ -147,6 +147,13 @@ advance a partial baseline. Cancelled/expired watches emit final exits at the ne
 successful gameplay sample. Global pause freezes sampling, not already queued
 message delivery at accepted boundaries.
 
+`docs/swept-triggers.md` defines bounded relative-translation sphere/capsule
+crossings against sampled volumes. Keep interval observations separate from
+tracked membership; stage complete event batches and histories atomically. Save
+source/target samples and explicit teleport resets; restore never resamples live
+geometry. Changed frames use endpoint observations, and presentation resets do
+not invalidate authoritative sweep history.
+
 ### Assets and characters
 
 `docs/asset-pipeline.md` defines stable source recipes, complete dependency observations and reviewed reimport. Runtime content hashes stay immutable. Keep generated baselines separate from authored overlays; arrays and ambiguous topology changes require explicit conflicts. Publish recipes and scenes through one mixed project transaction, using the original preparation hash.
