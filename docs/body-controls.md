@@ -29,16 +29,24 @@ angular velocity, sleeping state and target incarnation. It does not predict que
 commands. Physical velocities live in the solver; do not move dynamic bodies by
 writing transforms or using a character motor at the same time.
 
-Optional [motion settings](body-motion-settings.md) configure damping, world-axis
-locks, sleeping and CCD. Locked-axis `SetVelocity` requests reject atomically;
-forces and impulses respect the solver locks.
+## Choose a physics API
 
-Use [owned body influences](body-influences.md) when multiple producers must combine
-persistent forces or override a body's gravity. Their forces add to this queue's
-legacy base; `ClearForces` does not cancel independently owned contributions.
+The shared body APIs cover ordinary dynamic bodies in either dimension. Choose
+by intent; combining several is supported, but each owns a different part of state.
 
-Optional [mass properties](body-mass-properties.md) select the center of mass and
-rotational inertia used by center/point impulses, torque and persistent forces.
+| Intent | API or component | Important distinction |
+| --- | --- | --- |
+| Apply one impulse, set velocity or wake a body | `queue_body_command` | A saved ticket reports whether the solver accepted the request; acknowledge terminal receipts. |
+| Replace one persistent force/torque base | `SetForces` / `ClearForces` | Setters replace the base; repeated calls do not accumulate it. |
+| Combine forces from several producers or override gravity | [Owned influences](body-influences.md) | Independently pinned contributions add to the base; `ClearForces` does not cancel them. |
+| Select center of mass or rotational inertia | [Mass properties](body-mass-properties.md) | Optional authored values use body-local physical units; total mass remains on the rigid body. |
+| Set damping, axis locks, sleep policy or CCD | [Motion settings](body-motion-settings.md) | Locks constrain solver response; incompatible `SetVelocity` requests reject atomically. |
+| Exclude a specific body pair from collisions | [Collision exceptions](collision-exceptions.md) | Pair policy has incarnation ownership and explicit cancellation. |
+| Observe solved contacts and impulses | [Contact observations](physics-contacts.md) | Completed frames and notices are observations, not force commands. |
+
+Character controllers and platforms use their dedicated movement adapters;
+these dynamic-body APIs do not grant competing transform authority. See
+[2D physics](physics2d.md) and [3D capsule/root-motion bridge](character-root-motion.md).
 
 ## Timing and units
 

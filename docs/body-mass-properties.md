@@ -68,9 +68,8 @@ let properties = engine_physics::body_mass_properties(world, body_id)?;
 
 This read-only sample reports reconciled collider mass distribution before axis
 locks, world center and target incarnation. Pending callback edits are not sampled
-until reconciliation. Disabled bodies report their
-configured distribution with `enabled: false`, even though they do not participate
-in the solver. It is not a retained event or a live reference after later edits.
+until reconciliation. Disabled bodies report their configured distribution with
+`enabled: false`, even though they do not participate in the solver. It is not a retained event or a live reference after later edits.
 
 [Queued center/point impulses and torque](body-controls.md),
 [owned forces and gravity](body-influences.md) and the immediate 2D point-impulse
@@ -104,8 +103,9 @@ The small existing two-body setup checks center/offset impulses, world-center
 motion, torque response, rotated principal axes, automatic fallback, scale/mass
 rebuilds, pause, activation, sleep, replacement and exact saved continuation.
 Negative tests cover invalid tensors/frames, authority, atomic rejected edits and
-forged saves. The immediate XY helper agrees with queued impulses, and custom
-inertia respects locks. The verifier compares complete native/Node-Wasm snapshots
+forged saves. A parented-body test checks that custom units stay unscaled under
+composed transforms. The immediate XY helper agrees with queued impulses, and
+custom inertia respects locks. The verifier compares complete native/Node-Wasm snapshots
 and checkpoints using the shared SDK target, two Cargo jobs, pinned tools and a
 fresh evidence directory. It creates no game, private cache, window or GPU context.
 

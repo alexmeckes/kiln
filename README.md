@@ -14,7 +14,9 @@ player, the [native Rust desktop player](docs/native-player.md), an
 Agents author through structured CLI, MCP and HTTP operations: discover a
 contract, prepare an edit, test it, and publish with the original revision guards.
 Studio uses those same operations. Game rules live in game crates, separate from
-the engine.
+the engine. Exported games run without Studio, an engine service, an agent or
+model credentials. The [architecture guide](docs/agent-first-architecture.md)
+explains shared project operations and guarded edits.
 
 | Task | Start here |
 | --- | --- |
@@ -101,13 +103,6 @@ suspension/resume and saves on Android Emulator and iOS Simulator. Physical-phon
 execution and store distribution remain unverified. The latest [native macOS
 acceptance](docs/native-verification-closeout.json) also covers three-scene resource
 ownership, staged uploads, terrain/tile paging and packaged save/relaunch.
-
-## What we are building
-
-Exported games run without Studio, an engine service, an agent or model credentials.
-The [agent-first architecture](docs/agent-first-architecture.md) describes shared
-project operations, guarded edits and reproducible checks. Game crates own game
-rules; engine crates own reusable mechanisms.
 
 ## Run the bundled Studio
 
@@ -270,12 +265,9 @@ choosing an export. Domain guides describe operations, bounds and verification;
 | Gameplay | Typed Rust plugins, hierarchical state machines, behavior trees, sight/hearing memory with opt-in sight budgets and explicit freshness, and reusable character/interaction/objective recipes | [Behaviors](docs/behaviors.md) · [Perception](docs/perception.md) · [Sight budgets](docs/perception-budgeted.md) · [Recipes](#build-games-through-the-agent-interface) |
 | 2D | Sprites/clips, skeletal sprite meshes, animated tilemaps, swept motors, joints, moving platforms, weighted navigation with opt-in saved/budgeted searches and shared destination fields, platformer routes and lighting | [Skeletal sprites](docs/skeletal2d.md) · [Tilesets](docs/tilesets.md) · [Physics](docs/physics2d.md) · [Navigation](docs/navigation-expansion.md) · [Budgeted paths](docs/navigation2d-budgeted.md) · [Shared destinations](docs/navigation2d-shared.md) · [Lighting](docs/lighting2d.md) |
 | 3D | Rigid bodies, hull/compound colliders, capsule movement, joints/ropes, navigation/carriers, terrain, ragdolls and suspension vehicles | [Geometry](docs/physics3d-geometry.md) · [Joints](docs/physics-joints.md) · [Navigation](docs/navigation.md) · [Terrain](docs/terrain3d.md) · [Physical characters](docs/physical-characters.md) |
-| Body controls | Shared queued 2D/3D impulses, off-center impulses, torque, persistent forces, velocity and wake controls with saved lifetime-safe receipts | [Body controls](docs/body-controls.md) |
-| Owned body influences | Independent lifetime-pinned force/torque contributions and priority-based per-body gravity, with cancellation, sleep and exact saves | [Owned influences](docs/body-influences.md) |
-| Mass distribution | Optional 2D/3D centers of mass and principal inertia, effective inspection, safe updates and exact saves | [Mass properties](docs/body-mass-properties.md) |
-| Body motion | Optional 2D/3D damping, world-axis locks, sleep policy and CCD settings with in-place updates and exact saves | [Motion settings](docs/body-motion-settings.md) |
-| Collision exceptions | Lifetime-safe 2D/3D pair filtering for contacts, CCD, sensors and character sweeps, with bounded requests and exact saves | [Pair policy](docs/collision-exceptions.md) |
-| Physics observations | Opt-in 2D/3D contact witnesses, oriented normals, solver normal impulses, lifetime-safe saved frames and typed begin/persist/end notices | [Contact contract](docs/physics-contacts.md) |
+| Body forces | Shared 2D/3D queued impulses, torque, velocity/wake controls and persistent forces; independently owned force/gravity contributions | [Choose a physics API](docs/body-controls.md#choose-a-physics-api) · [Commands](docs/body-controls.md) · [Owned influences](docs/body-influences.md) |
+| Body properties | Automatic/custom center of mass and principal inertia, damping, world-axis locks, sleep policy and CCD | [Mass distribution](docs/body-mass-properties.md) · [Motion settings](docs/body-motion-settings.md) |
+| Collision policy and observations | Lifetime-safe pair exceptions, contact witnesses/normals, solver impulses and typed begin/persist/end notices | [Pair policy](docs/collision-exceptions.md) · [Contacts](docs/physics-contacts.md) |
 | Transform constraints | Ordinary-entity aim and weighted world-space position/rotation copying, optional damped position/rotation following, dependency ordering and lifetime-safe saved samples | [Constraints and authority](docs/transform-constraints.md) · [Linear/angular damping](docs/damping.md) |
 | Spatial paths | World-space XY/XYZ Bézier curves, cached distance sampling, saved follower intent and opt-in nonphysical translation | [Paths and movement ownership](docs/spatial-paths.md) |
 | Runtime animation | Owned property tweens with runtime endpoints, explicit replacement, domain clocks and saved continuation | [Tweens](docs/runtime-tweens.md) |

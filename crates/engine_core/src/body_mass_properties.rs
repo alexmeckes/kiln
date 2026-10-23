@@ -9,13 +9,18 @@ use serde_json::json;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BodyInertia {
+    /// Principal moments in kg·m²; XY uses only the Z moment.
     pub principal: [f32; 3],
+    /// Unit XYZW frame from principal axes to body-local axes.
     #[serde(default = "identity")]
     pub rotation: [f32; 4],
 }
+
 fn identity() -> [f32; 4] {
     [0., 0., 0., 1.]
 }
+
+/// Independent automatic or custom center/inertia; total mass stays on the body.
 #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BodyMassProperties<const D: u8> {
@@ -26,7 +31,9 @@ pub struct BodyMassProperties<const D: u8> {
     #[serde(default)]
     pub inertia: Option<BodyInertia>,
 }
+
 impl<const D: u8> BodyMassProperties<D> {
+    /// Validate dimensional restrictions and finite, conditioned mass distribution.
     pub fn validate(&self) -> Result<(), String> {
         if ![2, 3].contains(&D)
             || self.center_of_mass.is_some_and(|c| {
@@ -38,28 +45,37 @@ impl<const D: u8> BodyMassProperties<D> {
                     .into(),
             );
         }
-        if let Some(i) = &self.inertia {
+        if let Some(inertia) = &self.inertia {
             let moments = if D == 2 {
-                &i.principal[2..]
+                &inertia.principal[2..]
             } else {
-                &i.principal[..]
+                &inertia.principal[..]
             };
-            let norm: f32 = i.rotation.iter().map(|v| v * v).sum();
-            let min = moments.iter().copied().fold(f32::INFINITY, f32::min);
-            let max = moments.iter().copied().fold(0., f32::max);
-            if !moments
+            let frame_norm_squared: f32 = inertia.rotation.iter().map(|v| v * v).sum();
+            let minimum_moment = moments.iter().copied().fold(f32::INFINITY, f32::min);
+            let maximum_moment = moments.iter().copied().fold(0., f32::max);
+            let moments_out_of_bounds = !moments
                 .iter()
-                .all(|v| v.is_finite() && (0.000001..=1.0e12).contains(v))
-                || max / min > 1.0e6
-                || !i.rotation.iter().all(|v| v.is_finite())
-                || (norm - 1.).abs() > 0.0001
-                || (D == 2
-                    && (i.principal[0] != 0. || i.principal[1] != 0. || i.rotation != identity()))
-                || (D == 3
-                    && (0..3).any(|a| {
-                        i.principal[a] as f64
-                            > i.principal[(a + 1) % 3] as f64 + i.principal[(a + 2) % 3] as f64
-                    }))
+                .all(|v| v.is_finite() && (0.000001..=1.0e12).contains(v));
+            let ill_conditioned = maximum_moment / minimum_moment > 1.0e6;
+            let invalid_frame = !inertia.rotation.iter().all(|v| v.is_finite())
+                || (frame_norm_squared - 1.).abs() > 0.0001;
+            let invalid_planar_inertia = D == 2
+                && (inertia.principal[0] != 0.
+                    || inertia.principal[1] != 0.
+                    || inertia.rotation != identity());
+            // Compare authored f32 moments in f64 so the sum does not round first.
+            let violates_triangle_inequality = D == 3
+                && (0..3).any(|axis| {
+                    inertia.principal[axis] as f64
+                        > inertia.principal[(axis + 1) % 3] as f64
+                            + inertia.principal[(axis + 2) % 3] as f64
+                });
+            if moments_out_of_bounds
+                || ill_conditioned
+                || invalid_frame
+                || invalid_planar_inertia
+                || violates_triangle_inequality
             {
                 return Err("Inertia requires positive bounded well-conditioned moments, triangle inequalities and a unit principal frame; XY uses Z only and identity frame".into());
             }
@@ -67,6 +83,7 @@ impl<const D: u8> BodyMassProperties<D> {
         Ok(())
     }
 }
+
 /// Resolved physical properties before axis locks, plus the current body pose.
 /// Disabled bodies retain configured properties but do not participate in solving.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -79,34 +96,50 @@ pub struct BodyMassPropertiesSample {
     pub world_center_of_mass: [f32; 3],
     pub inertia: BodyInertia,
 }
+
 #[doc(hidden)]
 pub fn register<const D: u8>(
-    b: &mut EngineBuilder,
+    builder: &mut EngineBuilder,
     name: &'static str,
     body: &'static str,
     excluded: &'static [&'static str],
 ) -> Result<(), String> {
-    b.register_component::<BodyMassProperties<D>>(name,json!({
-        "requires":[body],"dimension":D,
-        "description":"Optional ordinary dynamic-body center of mass and rotational inertia. Null fields derive from collider geometry and total mass. Custom values use unscaled body-local meters and kg*m^2; edits preserve pose and velocities, wake changed bodies and retain exact save history.",
-        "fields":{"center_of_mass":"null or [f32;3] within +/-1000; XY requires Z=0", "inertia":"null or {principal:[f32;3],rotation:[f32;4]}; XY requires principal X/Y=0 and identity rotation"},
-        "inertia_limits":{"minimum":0.000001,"maximum":1.0e12,"max_condition_ratio":1.0e6,"triangle_inequalities_3d":true,"quaternion_norm_squared_tolerance":0.0001},
-        "automatic":"independent center and inertia fallback; center override does not translate the collider or apply a parallel-axis adjustment"
-    }),BodyMassProperties::<D>::validate)?;
-    b.model_registry_mut()
+    builder.register_component::<BodyMassProperties<D>>(
+        name,
+        json!({
+            "requires": [body],
+            "dimension": D,
+            "description": "Optional ordinary dynamic-body center of mass and rotational inertia. Null fields derive from collider geometry and total mass. Custom values use unscaled body-local meters and kg*m^2; edits preserve pose and velocities, wake changed bodies and retain exact save history.",
+            "fields": {
+                "center_of_mass": "null or [f32;3] within +/-1000; XY requires Z=0",
+                "inertia": "null or {principal:[f32;3],rotation:[f32;4]}; XY requires principal X/Y=0 and identity rotation"
+            },
+            "inertia_limits": {
+                "minimum": 0.000001,
+                "maximum": 1.0e12,
+                "max_condition_ratio": 1.0e6,
+                "triangle_inequalities_3d": true,
+                "quaternion_norm_squared_tolerance": 0.0001
+            },
+            "automatic": "independent center and inertia fallback; center override does not translate the collider or apply a parallel-axis adjustment"
+        }),
+        BodyMassProperties::<D>::validate,
+    )?;
+    builder
+        .model_registry_mut()
         .register_scene_validator(name, move |scene| {
             scene
                 .entities
                 .iter()
-                .filter_map(|(id, e)| {
-                    if !e.components.contains_key(name) {
+                .filter_map(|(id, entity)| {
+                    if !entity.components.contains_key(name) {
                         return None;
                     }
-                    let dynamic = e
+                    let dynamic = entity
                         .components
                         .get(body)
                         .is_some_and(|v| v.get("kind").is_none_or(|k| k == "dynamic"));
-                    (!dynamic || excluded.iter().any(|x| e.components.contains_key(*x))).then(
+                    (!dynamic || excluded.iter().any(|x| entity.components.contains_key(*x))).then(
                         || {
                             engine_model::Diagnostic::new(
                                 "body_mass_authority",
