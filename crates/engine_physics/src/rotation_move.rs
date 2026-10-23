@@ -54,7 +54,8 @@ pub(crate) fn plan(
         // Stable UUID order, then convex child order. Every admitted blocker is
         // considered even after a zero-time hit; exhaustion never means success.
         for (id, link) in &state.links {
-            if id == &path.body.entity_id
+            if (source.platform && link.character)
+                || id == &path.body.entity_id
                 || crate::relative_motion::pair_filter(state, &path.body.entity_id, id).is_some()
             {
                 continue;

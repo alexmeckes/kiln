@@ -73,6 +73,10 @@ existing single-step solver path is unchanged. Subdivision increases solver cost
 and can change dynamic contact resolution; this is an explicit opt-in primitive,
 not a throughput optimization or a continuous dynamic-body guarantee.
 
+For marked box supports, [platform moves](platform-moves.md) provide a separate
+centered, short-turn command with resolved character carry and push. Ordinary
+`MoveAndRotate` retains its exclusive ordinary-body authority.
+
 ## Receipts and saves
 
 An applied receipt's `motion.rotation` contains `RotationMoveResult`:

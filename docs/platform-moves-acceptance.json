@@ -1,0 +1,918 @@
+{
+  "passed": true,
+  "recorded_at": "2026-10-23T19:17:24.734052+00:00",
+  "scope": "Shared collision-aware 2D/3D platform commands, resolved capsule carry and swept pushes, blocked-motion receipts and saved continuation. CPU/runtime parity, not GPU/device or performance evidence.",
+  "base_commit": "a09a28d94a4a47e404dbf8e28ee81fe8bc4cbc24",
+  "source_sha256": {
+    "README.md": "f49f320506009e8b6a50524f6eeb9a556e1a388796e45920d4d001eabef41efe",
+    "crates/engine_core/src/kinematic_commands.rs": "846a603874ffd684e7704d569fb6b39a724fb5c63818e8a3da60cbe4afc8e4ce",
+    "crates/engine_physics/src/character.rs": "b425daacd36ba72a97012bb50fddecc8cb6886e112478eba08427b247889dd9b",
+    "crates/engine_physics/src/kinematic_commands.rs": "4b6addcecf71cb874474de53b49cc7df0ee9e77ed26fb9e2972f047727ed2ee4",
+    "crates/engine_physics/src/lib.rs": "2965f0267e4696a235f3bb3b478fe4c82b645c25b8936fbc4cb5452cc0dcaf0f",
+    "crates/engine_physics/src/platform_motion.rs": "a4e54d1aba8af3e1d33a595077e70a3891c9077c982d10c0247268a646b3f58b",
+    "crates/engine_physics/src/rotation_move.rs": "23a0a763c606ec38e6d806dda3434c03cf9d5ed3be7f268c404793acc3d741cb",
+    "crates/engine_physics2d/src/kinematic_commands.rs": "6e675b9ae2bb5b53e46a8e98bfc3211b1f72f60eb74a24dd57ec89c20c44bf6f",
+    "crates/engine_physics2d/src/lib.rs": "29d06fd910adc9b49885e620df88fa6c5ff01e23598cdae64f7242010f749e8b",
+    "crates/engine_physics2d/src/platform_motion.rs": "8f7388ee2ae3b0b7896116a4ba76d994fb49f9cae2b4862675b19f7cf48cb85e",
+    "crates/engine_physics2d/src/rotation_move.rs": "67928bef4d4dacb15e9c6233df280cd774aece140f7024f57c50609e3e529169",
+    "crates/engine_runtime/examples/platform_moves.rs": "c539e37b0a77eb73cc3c74c04b6794384734a2a1942887e72c32ccb373342d43",
+    "crates/engine_runtime/examples/support/platform_moves.rs": "2fa0a241285ec2f20f973ff8c24d262b5fec4ad89a80e791c47ff0e212a832ff",
+    "crates/engine_runtime/examples/verify_platform_moves.mjs": "43cf30915b50da626cf179a356cfaaa2e9eafdae4c98c815587e25e962243025",
+    "crates/engine_runtime/tests/platform_moves.rs": "c955afef4fc19ce94a65c3677102bf7918c0a38ecc1061d65eb602c9097f0a9e",
+    "docs/code-map.md": "6f49fea049fd4e6de859060cff121603a39008c26fec5f9b5aac2c7481b973f4",
+    "docs/engine-contracts.md": "a3efbe15bd38634ec2fb921fbf8c93be311207d560b221c5266fcb8f2e857a8c",
+    "docs/implementation-status.md": "571d403dea3e6acf6ba47905dd77b213145c5e9989489e3a82dc8f4da5c97739",
+    "docs/kinematic-commands.md": "098d3b84a625d164880cab141902d59dced4405f2e87b0917b36039fe90a33c7",
+    "docs/platform-moves.md": "44efeaf40d560feb5d8c64a548fb9fcfc7674a50a95a05e612bad041f8371e6b",
+    "docs/platforms2d.md": "64d92deffb8157ba08105f3292c9a5266fa8edcb3a3b8cbea9cc80599649f89b",
+    "docs/rotation-moves.md": "617837336bc6b9f75412fe80a18771c04d8cf482b179a97d5692889c08cb025f",
+    "scripts/README.md": "694bb20f28631875371d30aabb40e705b331f5d6b9b9d48a3edf932f046386a3"
+  },
+  "checks": [
+    {
+      "name": "format",
+      "command": [
+        "cargo",
+        "fmt",
+        "--all"
+      ],
+      "exit_code": 0,
+      "seconds": 4.55
+    },
+    {
+      "name": "runtime-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_runtime",
+        "--test",
+        "kinematic_commands",
+        "--test",
+        "kinematic_sweeps",
+        "--test",
+        "motion_test",
+        "--test",
+        "recovery_test",
+        "--test",
+        "slide_test",
+        "--test",
+        "relative_motion",
+        "--test",
+        "rotation_sweep",
+        "--test",
+        "rotation_move",
+        "--test",
+        "kinematic_batches",
+        "--test",
+        "platform_moves",
+        "--test",
+        "physics_material",
+        "--test",
+        "body_mass_properties",
+        "--test",
+        "body_influences",
+        "--test",
+        "body_controls",
+        "--test",
+        "body_motion",
+        "--test",
+        "collision_exceptions",
+        "--test",
+        "physics_contacts"
+      ],
+      "exit_code": 0,
+      "seconds": 39.02
+    },
+    {
+      "name": "physics3d-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_physics",
+        "--lib",
+        "--test",
+        "character",
+        "--test",
+        "character_motion",
+        "--test",
+        "platform_rotation",
+        "--test",
+        "navigation_advanced",
+        "--test",
+        "entity_lifecycle",
+        "--test",
+        "joints",
+        "--test",
+        "geometry_queries",
+        "--test",
+        "physical_characters",
+        "--test",
+        "ragdoll_expansion",
+        "--test",
+        "vehicle_expansion",
+        "--test",
+        "terrain"
+      ],
+      "exit_code": 0,
+      "seconds": 53.62
+    },
+    {
+      "name": "physics2d-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_physics2d",
+        "--lib",
+        "--test",
+        "physics2d",
+        "--test",
+        "top_down",
+        "--test",
+        "character_tiles",
+        "--test",
+        "tile_surfaces",
+        "--test",
+        "platform_regressions",
+        "--test",
+        "platforms",
+        "--test",
+        "carrier_motion",
+        "--test",
+        "platformer_navigation",
+        "--test",
+        "joints",
+        "--test",
+        "geometry_queries",
+        "--test",
+        "entity_lifecycle"
+      ],
+      "exit_code": 0,
+      "seconds": 49.84
+    },
+    {
+      "name": "clippy",
+      "command": [
+        "cargo",
+        "clippy",
+        "--locked",
+        "-p",
+        "engine_core",
+        "-p",
+        "engine_physics",
+        "-p",
+        "engine_physics2d",
+        "-p",
+        "engine_runtime",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "seconds": 28.68
+    },
+    {
+      "name": "platform-parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_platform_moves.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/platform-moves-20261023/platform-parity"
+      ],
+      "exit_code": 0,
+      "seconds": 133.09
+    },
+    {
+      "name": "legacy-carriers",
+      "command": [
+        "node",
+        "scripts/check-mechanism-expansion.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/platform-moves-20261023/legacy-carriers"
+      ],
+      "exit_code": 0,
+      "seconds": 274.93
+    },
+    {
+      "name": "yaw-carriers",
+      "command": [
+        "node",
+        "scripts/check-rotating-carrier.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/platform-moves-20261023/yaw-carriers"
+      ],
+      "exit_code": 0,
+      "seconds": 57.68
+    },
+    {
+      "name": "batch-parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_kinematic_batches.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/platform-moves-20261023/batch-parity"
+      ],
+      "exit_code": 0,
+      "seconds": 48.89
+    },
+    {
+      "name": "turn-parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_rotation_move.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/platform-moves-20261023/turn-parity"
+      ],
+      "exit_code": 0,
+      "seconds": 44.28
+    },
+    {
+      "name": "rotation-parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_rotation_sweep.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/platform-moves-20261023/rotation-parity"
+      ],
+      "exit_code": 0,
+      "seconds": 30.8
+    },
+    {
+      "name": "relative-parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_relative_motion.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/platform-moves-20261023/relative-parity"
+      ],
+      "exit_code": 0,
+      "seconds": 48.08
+    },
+    {
+      "name": "slide-parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_slide_test.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/platform-moves-20261023/slide-parity"
+      ],
+      "exit_code": 0,
+      "seconds": 42.37
+    },
+    {
+      "name": "recovery-parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_recovery_test.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/platform-moves-20261023/recovery-parity"
+      ],
+      "exit_code": 0,
+      "seconds": 33.73
+    },
+    {
+      "name": "motion-parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_motion_test.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/platform-moves-20261023/motion-parity"
+      ],
+      "exit_code": 0,
+      "seconds": 31.92
+    },
+    {
+      "name": "sweep-parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_kinematic_sweeps.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/platform-moves-20261023/sweep-parity"
+      ],
+      "exit_code": 0,
+      "seconds": 37.67
+    },
+    {
+      "name": "kinematic-parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_kinematic_commands.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/platform-moves-20261023/kinematic-parity"
+      ],
+      "exit_code": 0,
+      "seconds": 31.85
+    },
+    {
+      "name": "cli-build",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "-p",
+        "engine_cli"
+      ],
+      "exit_code": 0,
+      "seconds": 49.74
+    },
+    {
+      "name": "web-build",
+      "command": [
+        "bash",
+        "scripts/build-web.sh"
+      ],
+      "exit_code": 0,
+      "seconds": 83.71
+    },
+    {
+      "name": "format-check",
+      "command": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "seconds": 4.12
+    },
+    {
+      "name": "prettier",
+      "command": [
+        "node_modules/.bin/prettier",
+        "--check",
+        "crates/engine_runtime/examples/verify_platform_moves.mjs",
+        "crates/engine_runtime/examples/verify_kinematic_batches.mjs",
+        "crates/engine_runtime/examples/verify_rotation_move.mjs",
+        "crates/engine_runtime/examples/verify_rotation_sweep.mjs",
+        "crates/engine_runtime/examples/verify_relative_motion.mjs",
+        "crates/engine_runtime/examples/verify_kinematic_commands.mjs",
+        "crates/engine_runtime/examples/verify_kinematic_sweeps.mjs",
+        "crates/engine_runtime/examples/verify_motion_test.mjs",
+        "crates/engine_runtime/examples/verify_recovery_test.mjs",
+        "crates/engine_runtime/examples/verify_slide_test.mjs"
+      ],
+      "exit_code": 0,
+      "seconds": 0.14
+    },
+    {
+      "name": "runtime-final",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_runtime",
+        "--test",
+        "kinematic_commands",
+        "--test",
+        "kinematic_sweeps",
+        "--test",
+        "motion_test",
+        "--test",
+        "recovery_test",
+        "--test",
+        "slide_test",
+        "--test",
+        "relative_motion",
+        "--test",
+        "rotation_sweep",
+        "--test",
+        "rotation_move",
+        "--test",
+        "kinematic_batches",
+        "--test",
+        "platform_moves",
+        "--test",
+        "physics_material",
+        "--test",
+        "body_mass_properties",
+        "--test",
+        "body_influences",
+        "--test",
+        "body_controls",
+        "--test",
+        "body_motion",
+        "--test",
+        "collision_exceptions",
+        "--test",
+        "physics_contacts"
+      ],
+      "exit_code": 0,
+      "seconds": 44.31,
+      "reason": "Final source check after discovery authority wording and budget-exhaustion regression were completed."
+    }
+  ],
+  "unique_rust_tests": 313,
+  "test_counts": {
+    "runtime-tests-final.log": 91,
+    "physics3d-tests.log": 109,
+    "physics2d-tests.log": 113
+  },
+  "parity": {
+    "platform-parity": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm collision-aware platforms, clipped carry, ceiling obstructions, rotation, fast crossings, cancellation and save continuation. No game, GPU, device or performance claim.",
+      "trials": [
+        {
+          "dimension": 2,
+          "boundaries": 29
+        },
+        {
+          "dimension": 3,
+          "boundaries": 29
+        }
+      ],
+      "native_sha256": "114e80adea8e684d6eeaeb1a6675f4eae032888e32044502138835b4fc82c863",
+      "wasm_sha256": "8411589ba208b9e0ba555cb43de64e6dbd4fe70aaa946d7cc54d7d2b0db62171"
+    },
+    "batch-parity": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm coordinated kinematic batches, fast crossings, rotating doors, three members, bounded rejection, cancellation and save continuation. No game, GPU, device or performance claim.",
+      "trials": [
+        {
+          "dimension": 2,
+          "boundaries": 52
+        },
+        {
+          "dimension": 3,
+          "boundaries": 52
+        }
+      ],
+      "native_sha256": "fdb97dcbcdcb0937df35d1524c89274310024c6cd7b0889cd34dd79a2ce9bc80",
+      "wasm_sha256": "ccce934c29ef460720b5cde89fb836f1b7d47b9486aaa4661967a40be5e5a0a9"
+    },
+    "turn-parity": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm collision-aware kinematic turns, segmented execution, doors, full turns, pivots, compounds, cancellation and save continuation. No game, GPU, device or performance claim.",
+      "trials": [
+        {
+          "dimension": 2,
+          "boundaries": 49
+        },
+        {
+          "dimension": 3,
+          "boundaries": 49
+        }
+      ],
+      "native_sha256": "4970a55645e046ebf79c872c60313535e658c1743ed6fb97c8fb1bf48c85170f",
+      "wasm_sha256": "e153e40d0c46a78a6bdbcfa721c2938628a09d614435af5dc7e3f234d4115c0e"
+    },
+    "rotation-parity": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm rotation-aware two-body sweeps, doors, full turns, explicit pivots, compounds, filters and saved observation continuation. No game, GPU, device or performance claim.",
+      "trials": [
+        {
+          "dimension": 2,
+          "boundaries": 23
+        },
+        {
+          "dimension": 3,
+          "boundaries": 23
+        }
+      ],
+      "native_sha256": "4da1ceb6fd6a457e4845b9c68268e0a33becd400f177e5be0679c6c14b9d530e",
+      "wasm_sha256": "d1084598da48dc46757fe365f130ae0b55201f4fd8ac2c43e3acecdf28f17503"
+    },
+    "relative-parity": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm two-body relative translation queries, moving witnesses, compounds, filters, incarnation replacement and saved observation continuation. No game, GPU, device or performance claim.",
+      "trials": [
+        {
+          "dimension": 2,
+          "boundaries": 23
+        },
+        {
+          "dimension": 3,
+          "boundaries": 23
+        }
+      ],
+      "native_sha256": "232e9e3d1bf049b34d2fd3b749d26f653f2c38e2269b159282779717d4920636",
+      "wasm_sha256": "71686afadc117c5344eb51459d1d0a8865fd4da2d147c5dd9e09f58d27cdf955"
+    },
+    "slide-parity": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm sweep-and-slide: wall/corner/crease/compound queries, bounded residuals, queued execution, cancellation and save restoration. No game, GPU, device or performance claim.",
+      "trials": [
+        {
+          "dimension": 2,
+          "boundaries": 24
+        },
+        {
+          "dimension": 3,
+          "boundaries": 24
+        }
+      ],
+      "native_sha256": "d3bb39fa13a44f2d636b1fdc0808bd05d0545173639abf3b4b44cb66f2053660",
+      "wasm_sha256": "eb994fca5576ff4c1459b16e4acd456368a455bd44605c1d6149033bb93f6506"
+    },
+    "recovery-parity": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm read-only overlap recovery: contacts, bounded correction, unresolved tight spaces, compounds, filters, explicit application and save restoration. No game, GPU, device or performance claim.",
+      "trials": [
+        {
+          "dimension": 2,
+          "boundaries": 22
+        },
+        {
+          "dimension": 3,
+          "boundaries": 22
+        }
+      ],
+      "native_sha256": "cbe22892af32f6200faa11c4e8a9064cd8f3167951c3b7fd25b35ab070312e41",
+      "wasm_sha256": "d74c39a0e642ac226ae1d03501b1ab36aad7cbcdc586b17578384feb72fa298a"
+    },
+    "motion-parity": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm read-only body motion queries: hypothetical poses, chaining, admitted geometry, lifetime history and save restoration. No game, GPU, device or performance claim.",
+      "trials": [
+        {
+          "dimension": 2,
+          "boundaries": 10
+        },
+        {
+          "dimension": 3,
+          "boundaries": 10
+        }
+      ],
+      "native_sha256": "ca1dae5e4160c55c266e70854130f298750bacb4f519318432c0d993659ebc20",
+      "wasm_sha256": "ee4fd013844b589c198809513bbb25bbee3821d5e90e72717e114248d70c17b8"
+    },
+    "sweep-parity": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm kinematic sweeps: thin walls, filters, compounds, initial overlap, touching escape, lifetime history, pause and saved continuation. No game, GPU, device or performance claim.",
+      "trials": [
+        {
+          "dimension": 2,
+          "boundaries": 25
+        },
+        {
+          "dimension": 3,
+          "boundaries": 25
+        }
+      ],
+      "native_sha256": "380af62329d8e9da5f140491a5efb5e9f40ceea5e778793de10c4e6ae9572b38",
+      "wasm_sha256": "4b7393fd32b6df0e34123b7831ba1a3a9cb0c8baef8db706f0a1d4e0eda9a85f"
+    },
+    "kinematic-parity": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm kinematic commands: target versus teleport, dynamic pushing, rotation, pause, inactivity, cancellation, stale lifetimes and saved continuation. No game, GPU, device or performance claim.",
+      "trials": [
+        {
+          "dimension": 2,
+          "boundaries": 15
+        },
+        {
+          "dimension": 3,
+          "boundaries": 15
+        }
+      ],
+      "native_sha256": "8c9f34db5e480b6d15d89bbccc029671cc85f86bdea1086a9635b5f7862bd51d",
+      "wasm_sha256": "a3186e95b0fbd08faa926134c535a349535a4cb5a29efe3cb89eec2a7896908c"
+    }
+  },
+  "discovery": {
+    "passed": true,
+    "command": "target/debug/engine schema",
+    "contracts": {
+      "3": {
+        "cancellation": "whole_pending_batch",
+        "conflicts": "reject_pending_overlap",
+        "dimension": 3,
+        "external_obstacles": "stationary_reconciled_snapshot",
+        "function": "queue_kinematic_batch",
+        "max_batches": 16,
+        "max_members": 16,
+        "max_pair_tests": 65536,
+        "max_retained_members": 128,
+        "max_samples": 65536,
+        "max_solver_steps": 32,
+        "members": "incarnation_pinned_ordinary_kinematics",
+        "policy": "stop_all_at_earliest_pair_impact",
+        "restore": "validate_history_without_resampling",
+        "version": 1
+      },
+      "2": {
+        "cancellation": "whole_pending_batch",
+        "conflicts": "reject_pending_overlap",
+        "dimension": 2,
+        "external_obstacles": "stationary_reconciled_snapshot",
+        "function": "queue_kinematic_batch",
+        "max_batches": 16,
+        "max_members": 16,
+        "max_pair_tests": 65536,
+        "max_retained_members": 128,
+        "max_samples": 65536,
+        "max_solver_steps": 32,
+        "members": "incarnation_pinned_ordinary_kinematics",
+        "policy": "stop_all_at_earliest_pair_impact",
+        "restore": "validate_history_without_resampling",
+        "version": 1
+      }
+    },
+    "individual_commands": {
+      "3": {
+        "authority": "ordinary_kinematic_or_explicit_platform_move",
+        "batch_member_conflicts": "reject_while_pending",
+        "commands": [
+          "move_to",
+          "move_and_collide",
+          "move_and_slide",
+          "move_and_rotate",
+          "move_platform",
+          "teleport"
+        ],
+        "completion": "one_step_then_hold",
+        "coordinated_batches": "engine.physics.kinematic_batches@1",
+        "coordinates": "world_xyz_xy_z_zero",
+        "dimension": 3,
+        "max_commands": 128,
+        "motion_test": {
+          "authority": "query_only_no_velocity_or_movement_admission",
+          "function": "test_motion",
+          "pose": "explicit_world_origin_and_orientation_admitted_scale",
+          "request": "engine_core::motion_test::MotionTest",
+          "result": "engine_core::motion_test::MotionTestResult",
+          "source": "incarnation_pinned_nonsensor_convex_or_compound",
+          "state": "read_only_admitted_physics_snapshot"
+        },
+        "platform_move": {
+          "authority": "resting_marked_kinematic_box",
+          "axis": "+Y",
+          "batches": "ordinary_members_only",
+          "characters": "excluded_from_platform_plan_explicit_swept_carry_and_push",
+          "command": "MovePlatform",
+          "function": "queue_platform_move",
+          "max_angle": 0.19634954631328583,
+          "path": "single_resolved_com_segment_over_full_tick",
+          "pivot": "centered_com",
+          "rider_obstruction": "receipt_game_owned_policy"
+        },
+        "receipts": "explicit_acknowledgement",
+        "recovery_test": {
+          "clearance_meters": [
+            0,
+            1
+          ],
+          "correction": "explicit_translation_suggestion_not_swept_or_applied",
+          "function": "test_recovery",
+          "max_contacts": 64,
+          "max_distance_meters": 10,
+          "max_iterations": 16,
+          "max_pair_tests": 65536,
+          "overflow": "error_never_partial_success",
+          "request": "engine_core::recovery_test::RecoveryTest",
+          "result": "engine_core::recovery_test::RecoveryTestResult",
+          "state": "read_only_admitted_physics_snapshot",
+          "tolerance_meters": 1e-05
+        },
+        "relative_motion": {
+          "filters": "either_inactive_sensor_mutual_groups_or_pair_exception",
+          "function": "test_relative_motion",
+          "geometry": "convex_or_compound_both_bodies",
+          "max_pair_tests": 65536,
+          "overflow": "error_never_partial_success",
+          "request": "engine_core::relative_motion::RelativeMotionTest",
+          "response": "caller_owned_no_motion_applied",
+          "result": "engine_core::relative_motion::RelativeMotionResult",
+          "state": "read_only_admitted_physics_snapshot",
+          "trajectories": "two_explicit_fixed_orientation_translations_over_unit_interval"
+        },
+        "rotation_move": {
+          "blockers": "reconciled_stationary_snapshot",
+          "command": "MoveAndRotate",
+          "initial_contact": "stop_including_touch_or_tolerance",
+          "max_pair_tests": 65536,
+          "max_samples": 65536,
+          "max_solver_steps": 32,
+          "overflow": "reject_before_movement",
+          "path": "piecewise_linear_com_signed_short_turns",
+          "receipt": "retained_segments_and_winning_pair_observation",
+          "request": "engine_core::rotation_move::RotationMove",
+          "subdivision": "shared_angle_dependent_pi_over_16"
+        },
+        "rotation_sweep": {
+          "contact_tolerance_meters": 0.0001,
+          "function": "test_rotation_sweep",
+          "initial_contact": "stop_including_touch_or_tolerance",
+          "max_angle_radians": 6.2831854820251465,
+          "max_pair_tests": 65536,
+          "max_pivot_meters": 1000,
+          "max_samples": 65536,
+          "motion": "two_explicit_translating_pivots_with_fixed_world_axes",
+          "overflow": "error_never_partial_success",
+          "request": "engine_core::rotation_sweep::RotationSweep",
+          "response": "caller_owned",
+          "result": "engine_core::rotation_sweep::RotationSweepResult",
+          "state": "read_only_admitted_physics_snapshot"
+        },
+        "slide_test": {
+          "execution": "one_step_endpoint_target_not_piecewise_solver_impulses",
+          "function": "test_slide",
+          "max_slides": 16,
+          "penetration": "stop_without_recovery",
+          "remaining": "projected_unconsumed_displacement",
+          "request": "engine_core::slide_test::SlideTest",
+          "result": "engine_core::slide_test::SlideTestResult",
+          "state": "read_only_admitted_physics_snapshot",
+          "tolerance_meters": 1e-05
+        },
+        "sweep": {
+          "blockers": "reconciled_stationary_snapshot",
+          "filters": "source_collision_masks_pair_exclusions_enabled_nonsensors",
+          "geometry": "admitted_collider_convex_or_compound_fixed_orientation",
+          "hit_identity": "historical_entity_incarnation",
+          "margin": "backoff_along_displacement_0_to_1_meters",
+          "penetration": "stop_without_recovery",
+          "touching": "allow_tangential_or_separating_motion"
+        },
+        "timing": "next_positive_solver_step",
+        "version": 10
+      },
+      "2": {
+        "authority": "ordinary_kinematic_or_explicit_platform_move",
+        "batch_member_conflicts": "reject_while_pending",
+        "commands": [
+          "move_to",
+          "move_and_collide",
+          "move_and_slide",
+          "move_and_rotate",
+          "move_platform",
+          "teleport"
+        ],
+        "completion": "one_step_then_hold",
+        "coordinated_batches": "engine.physics2d.kinematic_batches@1",
+        "coordinates": "world_xyz_xy_z_zero",
+        "dimension": 2,
+        "max_commands": 128,
+        "motion_test": {
+          "authority": "query_only_no_velocity_or_movement_admission",
+          "function": "test_motion",
+          "pose": "explicit_world_origin_and_orientation_admitted_scale",
+          "request": "engine_core::motion_test::MotionTest",
+          "result": "engine_core::motion_test::MotionTestResult",
+          "source": "incarnation_pinned_nonsensor_convex_or_compound",
+          "state": "read_only_admitted_physics_snapshot"
+        },
+        "platform_move": {
+          "authority": "resting_marked_kinematic_box",
+          "axis": "+Z",
+          "batches": "ordinary_members_only",
+          "characters": "excluded_from_platform_plan_explicit_swept_carry_and_push",
+          "command": "MovePlatform",
+          "function": "queue_platform_move",
+          "max_angle": 0.19634954631328583,
+          "path": "single_resolved_com_segment_over_full_tick",
+          "pivot": "centered_com",
+          "rider_obstruction": "receipt_game_owned_policy"
+        },
+        "receipts": "explicit_acknowledgement",
+        "recovery_test": {
+          "clearance_meters": [
+            0,
+            1
+          ],
+          "correction": "explicit_translation_suggestion_not_swept_or_applied",
+          "function": "test_recovery",
+          "max_contacts": 64,
+          "max_distance_meters": 10,
+          "max_iterations": 16,
+          "max_pair_tests": 65536,
+          "overflow": "error_never_partial_success",
+          "request": "engine_core::recovery_test::RecoveryTest",
+          "result": "engine_core::recovery_test::RecoveryTestResult",
+          "state": "read_only_admitted_physics_snapshot",
+          "tolerance_meters": 1e-05
+        },
+        "relative_motion": {
+          "filters": "either_inactive_sensor_mutual_groups_or_pair_exception",
+          "function": "test_relative_motion",
+          "geometry": "convex_or_compound_both_bodies",
+          "max_pair_tests": 65536,
+          "overflow": "error_never_partial_success",
+          "request": "engine_core::relative_motion::RelativeMotionTest",
+          "response": "caller_owned_no_motion_applied",
+          "result": "engine_core::relative_motion::RelativeMotionResult",
+          "state": "read_only_admitted_physics_snapshot",
+          "trajectories": "two_explicit_fixed_orientation_translations_over_unit_interval"
+        },
+        "rotation_move": {
+          "blockers": "reconciled_stationary_snapshot",
+          "command": "MoveAndRotate",
+          "initial_contact": "stop_including_touch_or_tolerance",
+          "max_pair_tests": 65536,
+          "max_samples": 65536,
+          "max_solver_steps": 32,
+          "overflow": "reject_before_movement",
+          "path": "piecewise_linear_com_signed_short_turns",
+          "receipt": "retained_segments_and_winning_pair_observation",
+          "request": "engine_core::rotation_move::RotationMove",
+          "subdivision": "shared_angle_dependent_pi_over_16"
+        },
+        "rotation_sweep": {
+          "contact_tolerance_meters": 0.0001,
+          "function": "test_rotation_sweep",
+          "initial_contact": "stop_including_touch_or_tolerance",
+          "max_angle_radians": 6.2831854820251465,
+          "max_pair_tests": 65536,
+          "max_pivot_meters": 1000,
+          "max_samples": 65536,
+          "motion": "two_explicit_translating_pivots_with_fixed_world_axes",
+          "overflow": "error_never_partial_success",
+          "request": "engine_core::rotation_sweep::RotationSweep",
+          "response": "caller_owned",
+          "result": "engine_core::rotation_sweep::RotationSweepResult",
+          "state": "read_only_admitted_physics_snapshot"
+        },
+        "slide_test": {
+          "execution": "one_step_endpoint_target_not_piecewise_solver_impulses",
+          "function": "test_slide",
+          "max_slides": 16,
+          "penetration": "stop_without_recovery",
+          "remaining": "projected_unconsumed_displacement",
+          "request": "engine_core::slide_test::SlideTest",
+          "result": "engine_core::slide_test::SlideTestResult",
+          "state": "read_only_admitted_physics_snapshot",
+          "tolerance_meters": 1e-05
+        },
+        "sweep": {
+          "blockers": "reconciled_stationary_snapshot",
+          "filters": "source_collision_masks_pair_exclusions_enabled_nonsensors",
+          "geometry": "admitted_collider_convex_or_compound_fixed_orientation",
+          "hit_identity": "historical_entity_incarnation",
+          "margin": "backoff_along_displacement_0_to_1_meters",
+          "penetration": "stop_without_recovery",
+          "touching": "allow_tangential_or_separating_motion"
+        },
+        "timing": "next_positive_solver_step",
+        "version": 10
+      }
+    }
+  },
+  "documentation": {
+    "passed": true,
+    "checked_links": 714
+  },
+  "storage": {
+    "cache": "Existing repository target; no private cache or new game",
+    "before_rounded": {
+      "target": "26 GiB",
+      "test-results": "14 GiB",
+      "free": "226 GiB"
+    },
+    "after": [
+      "27G\ttarget",
+      " 14G\ttest-results"
+    ],
+    "cleanup_removed_files": 41,
+    "cleanup_removed_bytes": 2487387824,
+    "cleanup_sha256": "23a55120fb4a5b2b26d3f4f05e3b73d72ea9dde128c701c010fde8c14363fbe9"
+  },
+  "artifact_sha256": {
+    "target/debug/engine": "590c2cdd633171945931601aa8eb5e818ca7a57bd88257cc4fdf95b93d827bc5",
+    "web/pkg/engine_web_bg.wasm": "21bc85bfadd9335c92b07a17077725a452f64fd54070f5832118b02220a4797f"
+  },
+  "legacy_parity": {
+    "legacy-carriers": {
+      "passed": true,
+      "cases": [
+        {
+          "crate": "engine_physics",
+          "name": "rope_break",
+          "passed": true,
+          "wasm_sha256": "cfed3b78b3f9155684a7f19b0efbd916c2ed7d46c75a45a0f902f8ba0cb5e6be"
+        },
+        {
+          "crate": "engine_physics2d",
+          "name": "rope_break",
+          "passed": true,
+          "wasm_sha256": "e1ef76d4e54989f54f73a154aad04caf100ff5bf80239d972d503035d1f5932c"
+        },
+        {
+          "crate": "engine_physics2d",
+          "name": "carrier_motion",
+          "passed": true,
+          "wasm_sha256": "07fe08c775774e373e97e6f5ec4b6833c935aeb523616db1f14cb8bee29b25fe"
+        },
+        {
+          "crate": "engine_physics2d",
+          "name": "physics2d_demo",
+          "passed": true,
+          "wasm_sha256": "61dc91557b7ee8f111fc5e1a3067de5729576628cb5620ad5cc516ed02b6bf5f"
+        }
+      ],
+      "scope": "Exact native/Wasm rope slack/tension, break latches, repair and saved continuation in 2D/3D; rotating/fast carriers, ceiling obstruction and the full legacy2D physics fixture. No rendering claim."
+    },
+    "yaw-carriers": {
+      "passed": true,
+      "wasm_sha256": "74db78df445f00c5cd552cf9c2d348c271e3a31869ddee2cfe0b59ea5d6c092b",
+      "cases": [
+        "off_center_yaw",
+        "yaw_navigation"
+      ],
+      "scope": "Exact complete native/Wasm snapshots/checkpoints, off-center3D yaw support and rotating navigation traversal, saved continuation. No GPU claim."
+    }
+  },
+  "limits": [
+    "Resting marked kinematic solid boxes with centered COM/pivot. Single resolved COM segment over the whole tick; max turn pi/16, +Z XY or +Y 3D and existing dimensional platform speed limits.",
+    "Capsule controllers are excluded from platform planning, then handled by explicit swept carry/push. Other movers remain stationary planning samples. Ordinary batches still exclude marked platforms.",
+    "Blocked riders produce saved motor receipts; games own stopping, reversal and damage. One earliest additional platform push per capsule; no coupled crushing, arbitrary wedges or inherited jump momentum.",
+    "Legacy velocity platforms retain their API and behavior. 3D swept crossing pushes are opt-in through commanded platform motion.",
+    "Receipts retain historical request/paths/work and source incarnations; restore validates without resampling. Save compatibility follows catalog/simulation identity."
+  ],
+  "evidence_directory": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/platform-moves-20261023"
+}

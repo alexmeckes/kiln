@@ -31,7 +31,7 @@ mod rotation_sweep;
 mod slide_test;
 pub use body_controls::{add_body_influence, body_motion, queue_body_command};
 pub use kinematic_batches::queue_kinematic_batch;
-pub use kinematic_commands::queue_kinematic_command;
+pub use kinematic_commands::{queue_kinematic_command, queue_platform_move};
 pub use motion_test::test_motion;
 pub use recovery_test::test_recovery;
 pub use relative_motion::test_relative_motion;
@@ -68,6 +68,7 @@ pub use character_push::{
 };
 mod character_motion;
 mod platform;
+mod platform_motion;
 mod ragdoll;
 mod ragdoll_balance;
 mod ragdoll_fit;

@@ -355,6 +355,13 @@ impact geometry and angular progress survive saves. Other kinematic targets keep
 their full-tick trajectories; blockers remain stationary samples, and subdivision
 adds solver cost. No automatic dynamic prediction, carry or crush policy.
 
+[Platform commands](platform-moves.md) connect bounded collision-aware movement
+to marked 2D/3D box supports. Capsule carry and swept pushes consume the resolved
+path, with retained obstruction receipts and saved continuation. A blocked rider
+does not automatically stop its platform; game policy reads the receipts. The
+bridge requires resting authored velocity, a centered COM and bounded centered
+turns; ordinary batches still exclude platforms.
+
 [Coordinated kinematic batches](kinematic-batches.md) check 2..16 ordinary movers
 against each other over shared bounded COM segments and stop the entire batch at
 the earliest pair impact. Global work budgets and all-member endpoint checks reject

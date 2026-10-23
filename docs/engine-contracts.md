@@ -202,6 +202,12 @@ same short signed turns. Preserve winding; endpoint quaternions alone are not pa
 Reject incomplete plans before movement. Subdivision must preserve other kinematic
 targets over the full tick, accumulate joint peak loads and restore the fixed dt.
 Keep pending intent and historical segments/hits on saves; never resample on restore.
+`docs/platform-moves.md` bridges explicit marked-platform commands to resolved
+carry and swept pushes. Require resting authored velocity and a centered box/COM;
+retain a single clipped path over the full tick even when other commands subdivide.
+Exclude capsule controllers from platform planning, then sweep their carry/push
+against obstacles. A blocked rider produces receipts, not automatic platform stop
+or game damage. Never infer carry from teleports or requery receipts on restore.
 `docs/kinematic-batches.md` defines all-or-none coordinated ordinary movers. Capture
 member paths at one boundary, test member-relative trajectories and truncate every
 member at the shared earliest impact. Preflight complete work and endpoints before

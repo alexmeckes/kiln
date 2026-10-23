@@ -54,6 +54,10 @@ pub enum KinematicCommand {
     MoveAndRotate {
         request: crate::rotation_move::RotationMove,
     },
+    /// Collision-aware marked-platform motion; resolved velocity feeds character carry.
+    MovePlatform {
+        request: crate::rotation_move::RotationMove,
+    },
     /// Set this world pose before integration, with zero travel velocity.
     Teleport { pose: KinematicPose },
 }
@@ -64,13 +68,25 @@ impl KinematicCommand {
             Self::MoveTo { pose } | Self::Teleport { pose } => Some(pose),
             Self::MoveAndCollide { .. }
             | Self::MoveAndSlide { .. }
-            | Self::MoveAndRotate { .. } => None,
+            | Self::MoveAndRotate { .. }
+            | Self::MovePlatform { .. } => None,
         }
     }
     pub fn validate<const D: u8>(&self) -> Result<(), String> {
         match self {
             Self::MoveTo { pose } | Self::Teleport { pose } => pose.validate::<D>(),
             Self::MoveAndRotate { request } => request.validate::<D>(),
+            Self::MovePlatform { request } => {
+                request.validate::<D>()?;
+                let axis = if D == 2 { [0., 0., 1.] } else { [0., 1., 0.] };
+                if request.pivot != [0.; 3]
+                    || request.axis != axis
+                    || request.angle.abs() > std::f32::consts::PI / 16.
+                {
+                    return Err("Platform motion requires a centered pivot, +Z (XY) or +Y axis, and a turn at most pi/16".into());
+                }
+                Ok(())
+            }
             Self::MoveAndSlide {
                 displacement,
                 margin,
@@ -267,16 +283,26 @@ pub fn validate<const D: u8>(state: &KinematicCommands<D>) -> Result<(), String>
                 (_, None) => {}
             }
             match (&r.command, &m.rotation) {
-                (KinematicCommand::MoveAndRotate { request }, Some(rotation)) => {
+                (
+                    KinematicCommand::MoveAndRotate { request }
+                    | KinematicCommand::MovePlatform { request },
+                    Some(rotation),
+                ) => {
                     rotation.validate::<D>()?;
-                    if &rotation.request != request
+                    if (matches!(r.command, KinematicCommand::MovePlatform { .. })
+                        && (rotation.steps != 1 || rotation.local_com != [0.; 3]))
+                        || &rotation.request != request
                         || rotation.path.body != r.target
                         || !crate::rotation_move::same_pose(&rotation.end(), &m.end)
                     {
                         return Err("Kinematic command/rotation receipt mismatch".into());
                     }
                 }
-                (KinematicCommand::MoveAndRotate { .. }, None) | (_, Some(_)) => {
+                (
+                    KinematicCommand::MoveAndRotate { .. } | KinematicCommand::MovePlatform { .. },
+                    None,
+                )
+                | (_, Some(_)) => {
                     return Err("Kinematic command/rotation receipt mismatch".into());
                 }
                 (_, None) => {}
@@ -302,14 +328,22 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         .get_mut(kinematic_commands_name::<D>())
         .unwrap()
         .descriptor["kinematic_contract"] = serde_json::json!({
-        "version": 9, "dimension": D,
+        "version": 10, "dimension": D,
         "coordinated_batches": crate::kinematic_batches::kinematic_batches_name::<D>(),
         "batch_member_conflicts": "reject_while_pending",
-        "commands": ["move_to", "move_and_collide", "move_and_slide", "move_and_rotate", "teleport"],
+        "commands": ["move_to", "move_and_collide", "move_and_slide", "move_and_rotate", "move_platform", "teleport"],
         "max_commands": MAX_KINEMATIC_COMMANDS,
-        "timing": "next_positive_solver_step", "authority": "ordinary_kinematic_only",
+        "timing": "next_positive_solver_step", "authority": "ordinary_kinematic_or_explicit_platform_move",
         "coordinates": "world_xyz_xy_z_zero", "completion": "one_step_then_hold",
         "receipts": "explicit_acknowledgement",
+        "platform_move": {
+            "function": "queue_platform_move", "command": "MovePlatform",
+            "authority": "resting_marked_kinematic_box", "pivot": "centered_com",
+            "axis": if D == 2 { "+Z" } else { "+Y" }, "max_angle": std::f32::consts::PI / 16.,
+            "path": "single_resolved_com_segment_over_full_tick",
+            "characters": "excluded_from_platform_plan_explicit_swept_carry_and_push",
+            "rider_obstruction": "receipt_game_owned_policy", "batches": "ordinary_members_only"
+        },
         "rotation_move": {
             "command": "MoveAndRotate", "request": "engine_core::rotation_move::RotationMove",
             "max_solver_steps": 32, "subdivision": "shared_angle_dependent_pi_over_16", "path": "piecewise_linear_com_signed_short_turns",

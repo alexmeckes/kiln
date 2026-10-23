@@ -17,10 +17,24 @@ pub fn queue_kinematic_command(
     target: &EntityLifetime,
     command: KinematicCommand,
 ) -> Result<KinematicCommandId, String> {
-    if !eligible(world, &target.entity_id) {
-        return Err("Kinematic commands require an ordinary kinematic body; controller/platform authority is exclusive".into());
+    if !command_eligible(world, &target.entity_id, &command) {
+        return Err("Kinematic command requires matching ordinary-body or explicit platform authority; controllers remain exclusive".into());
     }
     enqueue::<2>(world, target, command)
+}
+pub fn queue_platform_move(
+    world: &mut EngineWorld,
+    target: &EntityLifetime,
+    request: engine_core::rotation_move::RotationMove,
+) -> Result<KinematicCommandId, String> {
+    queue_kinematic_command(world, target, KinematicCommand::MovePlatform { request })
+}
+fn command_eligible(world: &EngineWorld, id: &str, command: &KinematicCommand) -> bool {
+    if matches!(command, KinematicCommand::MovePlatform { .. }) {
+        crate::platform_motion::eligible(world, id)
+    } else {
+        eligible(world, id)
+    }
 }
 struct StepBody {
     record: usize,
@@ -28,6 +42,7 @@ struct StepBody {
     sweep: Option<KinematicSweep>,
     slide: Option<engine_core::slide_test::SlideTestResult>,
     rotation: Option<engine_core::rotation_move::RotationMoveResult>,
+    platform: bool,
 }
 pub(crate) struct StepCommands {
     pub controls: KinematicCommands<2>,
@@ -86,7 +101,7 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
             r.outcome = Some(KinematicOutcome::TargetExpired);
             continue;
         }
-        if !eligible(world, id) || !state.links.contains_key(id) {
+        if !command_eligible(world, id, &r.command) || !state.links.contains_key(id) {
             r.outcome = Some(KinematicOutcome::UnsupportedBody);
             continue;
         }
@@ -104,7 +119,9 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
                     ..Default::default()
                 })
             }
-            KinematicCommand::MoveAndRotate { .. } => *body.position(),
+            KinematicCommand::MoveAndRotate { .. } | KinematicCommand::MovePlatform { .. } => {
+                *body.position()
+            }
             KinematicCommand::MoveAndCollide { displacement, .. }
             | KinematicCommand::MoveAndSlide { displacement, .. } => {
                 let mut next = *body.position();
@@ -224,33 +241,38 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
                 continue;
             }
         }
+        let platform = matches!(r.command, KinematicCommand::MovePlatform { .. });
         let mut rotation = None;
-        if let KinematicCommand::MoveAndRotate { request } = &r.command {
+        if let KinematicCommand::MoveAndRotate { request }
+        | KinematicCommand::MovePlatform { request } = &r.command
+        {
             body.recompute_mass_properties_from_colliders(&state.world.colliders);
             let com = body.mass_properties().local_mprops.local_com;
+            if platform
+                && let Err(outcome) = crate::platform_motion::admit(world, id, &body, request, dt)
+            {
+                r.outcome = Some(outcome);
+                continue;
+            }
+            let steps = if platform { 1 } else { rotation_steps };
             let path = request.path(
                 r.target.clone(),
                 crate::rotation_move::observed(body.position()),
             );
-            let result = match crate::rotation_move::plan(
-                world,
-                path,
-                request,
-                [com.x, com.y, 0.],
-                rotation_steps,
-            ) {
-                Ok(result) => result,
-                Err(_) => {
-                    r.outcome = Some(KinematicOutcome::QueryFailed);
-                    continue;
-                }
-            };
+            let result =
+                match crate::rotation_move::plan(world, path, request, [com.x, com.y, 0.], steps) {
+                    Ok(result) => result,
+                    Err(_) => {
+                        r.outcome = Some(KinematicOutcome::QueryFailed);
+                        continue;
+                    }
+                };
             // Check every actual short solver path before publishing any body.
             let mut probe = body.clone();
             let mut failure = None;
             for segment in &result.segments {
                 let end = crate::rotation_move::backend(&segment.end());
-                if let Err(outcome) = check_endpoint(&mut probe, end, dt / rotation_steps as f32) {
+                if let Err(outcome) = check_endpoint(&mut probe, end, dt / steps as f32) {
                     failure = Some(outcome);
                     break;
                 }
@@ -270,6 +292,9 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
             body.set_position(next, true);
         }
         body.set_next_kinematic_position(next);
+        if platform {
+            crate::platform_motion::set_resolved_velocity(&mut body, next, dt);
+        }
         let id = id.clone();
         staged.insert(id.clone(), body);
         if let Some(previous) = plan.bodies.insert(
@@ -280,6 +305,7 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
                 sweep,
                 slide,
                 rotation,
+                platform,
             },
         ) {
             plan.controls.records[previous.record].outcome = Some(KinematicOutcome::Superseded);
@@ -340,9 +366,12 @@ pub(crate) fn step_solver(
     plan: &Option<StepCommands>,
     dt: f32,
 ) {
-    let rotating = plan
-        .as_ref()
-        .is_some_and(|p| p.batches.active() || p.bodies.values().any(|b| b.rotation.is_some()));
+    let rotating = plan.as_ref().is_some_and(|p| {
+        p.batches.active()
+            || p.bodies
+                .values()
+                .any(|b| !b.platform && b.rotation.is_some())
+    });
     let filter = crate::collision_exceptions::PairFilter::new(state);
     if !rotating {
         state.world.step_with_events(&filter, &());
@@ -353,6 +382,7 @@ pub(crate) fn step_solver(
         .unwrap()
         .bodies
         .values()
+        .filter(|b| !b.platform)
         .find_map(|b| b.rotation.as_ref().map(|r| r.steps))
         .unwrap_or_else(|| plan.as_ref().unwrap().batches.steps);
     let targets: Vec<_> = state
@@ -386,7 +416,9 @@ pub(crate) fn step_solver(
         if let Some(plan) = plan {
             plan.batches.target_slice(state, index);
             for (id, b) in &plan.bodies {
-                if let Some(rotation) = &b.rotation {
+                if !b.platform
+                    && let Some(rotation) = &b.rotation
+                {
                     let segment = &rotation.segments[index.min(rotation.segments.len() - 1)];
                     state.world.bodies[state.links[id].body]
                         .set_next_kinematic_position(crate::rotation_move::backend(&segment.end()));

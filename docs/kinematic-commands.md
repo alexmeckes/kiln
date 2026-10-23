@@ -43,6 +43,8 @@ Types-only plugins do not install the queue.
 - `MoveAndRotate { request }` collision-checks bounded signed-turn segments and executes
   them through at most 32 solver slices, preserving full winding. See [rotation moves](rotation-moves.md)
   for pivot approximation, global budgets, receipts and sampled-blocker limits.
+- `MovePlatform { request }` is the explicit marked-platform bridge. See
+  [platform moves](platform-moves.md) for bounded centered turns, resolved carry and swept pushes.
 - `Teleport { pose }` changes the world pose before integration and clears velocity.
   It does not generate velocity from the displacement or sweep the path. Contacts
   at the destination can still push overlapping bodies.
@@ -59,7 +61,8 @@ Ordinary 2D kinematics keep their velocity-driven behavior until a command takes
 control; ordinary 3D transform-driven kinematics also remain supported. A command
 wins over velocity/transform edits made before the same solver boundary. Afterward
 ordinary explicit edits can take over again. Character controllers, top-down motors,
-marked platforms, dynamic and fixed bodies reject submission. Authority is checked
+marked platforms, dynamic and fixed bodies reject ordinary command submission.
+`MovePlatform` instead requires explicit marked-platform authority and resting authored velocity. Authority is checked
 again at application. XY rotation-locked bodies reject a changed target rotation.
 
 For read-only prediction from a hypothetical pose, use [body motion tests](motion-tests.md).
