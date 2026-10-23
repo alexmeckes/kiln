@@ -108,6 +108,11 @@ unsafe interpolation; unresolved overlap or placement conflicts stay explicit.
 
 [GPU particles](gpu-particles.md) are an explicit compute-only visual path, separate from authoritative CPU particles: saved source pins, seeds and fixed-tick phases reconstruct looping local-space ballistic billboards. Native/WebGPU support is capability-gated; WebGL2 rejects it. This is not arbitrary compute scheduling or collision-driven gameplay. See [verification procedure and limits](runtime-rendering-verification.md).
 
+[Damped motion](damping.md) supplies bounded serializable scalar/vector critically
+damped state with response time and magnitude speed limits. Optional position
+constraints retain world velocity through pause and exact saves; explicit reset
+clears momentum. No angular solver, automatic teleport detection or force physics.
+
 [Transform constraints](transform-constraints.md) provide ordinary-entity aim and
 weighted world-space position/rotation copying with explicit offsets and axes.
 A bounded dependency graph includes hierarchy influence; complete outputs stage

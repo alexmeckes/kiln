@@ -301,10 +301,169 @@ fn lifetimes() -> Result<Value, String> {
     Ok(json!({"case":"source_target_lifetimes","samples":samples}))
 }
 
+fn damping_primitives() -> Result<Value, String> {
+    use engine_core::damping::{DampedScalar, DampedVector3, DampingSettings};
+    let settings = DampingSettings {
+        response_seconds: 2.,
+        max_speed: 1000.,
+    };
+    let oracle = DampedScalar::at(0.)?.step(1., 1., settings)?;
+    check(
+        (oracle.value - 0.264_241_13).abs() < 1e-7 && (oracle.velocity - 0.367_879_45).abs() < 1e-7,
+        "Independent damping oracle differs",
+    )?;
+    let mut scalar = DampedScalar::at(0.)?;
+    let mut vector = DampedVector3::at([0.; 3])?;
+    let mut samples = vec![];
+    for i in 0..24 {
+        let target = if i < 8 { 10. } else { -10. };
+        let dt = [0., 1. / 60., 0.5, 1.][i % 4];
+        let settings = DampingSettings {
+            response_seconds: 0.5,
+            max_speed: 3.,
+        };
+        let saved: DampedScalar =
+            serde_json::from_value(json!(scalar)).map_err(|e| e.to_string())?;
+        let saved_vector: DampedVector3 =
+            serde_json::from_value(json!(vector)).map_err(|e| e.to_string())?;
+        scalar = scalar.step(target, dt, settings)?;
+        vector = vector.step([target, -target, target], dt, settings)?;
+        check(
+            saved.step(target, dt, settings)? == scalar
+                && saved_vector.step([target, -target, target], dt, settings)? == vector,
+            "Primitive JSON continuation differs",
+        )?;
+        samples.push(json!({"scalar":scalar,"vector":vector}));
+    }
+    Ok(json!({"oracle":oracle,"samples":samples}))
+}
+
+fn damped_motion() -> Result<Value, String> {
+    use engine_core::damping::DampingSettings;
+    let mut run = builder()?.build(scene(), 29)?;
+    let mut samples = vec![];
+    edit(&mut run, |world| {
+        let constraint = world.get_mut::<TransformConstraint>(COPY).unwrap();
+        constraint.weight = 1.;
+        constraint.position.as_mut().unwrap().damping = Some(DampingSettings {
+            response_seconds: 0.5,
+            max_speed: 100.,
+        });
+        reset_transform_constraint(world, COPY)
+    })?;
+    record(
+        &run,
+        "damping reset holds pose with zero velocity",
+        &mut samples,
+    )?;
+    step(&mut run)?;
+    let position = run.world().world_transform(COPY)?.translation;
+    check(
+        position[0] < 10. && position[0] > 8. && position[1] > 0. && position[1] < 2.,
+        "Damped parent conversion did not partially approach target",
+    )?;
+    check(
+        state(&run, COPY).damping.as_ref().unwrap().output_velocity[0] < 0.,
+        "Damping did not retain world velocity",
+    )?;
+    record(&run, "first damped parented sample", &mut samples)?;
+    for i in 0..24 {
+        edit(&mut run, |world| {
+            world.get_mut::<Transform>(TARGET).unwrap().translation =
+                [if i < 12 { 6. - i as f32 * 0.1 } else { 20. }, 2., 0.];
+            Ok(())
+        })?;
+        step(&mut run)?;
+    }
+    record(&run, "moving target reversed", &mut samples)?;
+    let held = state(&run, COPY).clone();
+    run.set_player_paused(true)?;
+    step(&mut run)?;
+    check(
+        state(&run, COPY) == &held,
+        "Pause advanced damping momentum",
+    )?;
+    record(&run, "paused damping", &mut samples)?;
+    run.set_player_paused(false)?;
+    edit(&mut run, |world| world.set_entity_active(PARENT, false))?;
+    step(&mut run)?;
+    check(
+        state(&run, COPY) == &held,
+        "Inactive hierarchy advanced damping momentum",
+    )?;
+    record(&run, "inactive damping", &mut samples)?;
+    edit(&mut run, |world| world.set_entity_active(PARENT, true))?;
+    step(&mut run)?;
+    record(&run, "resumed damping", &mut samples)?;
+    // A zero-time teleport preserves history; reset explicitly clears momentum.
+    edit(&mut run, |world| {
+        world.get_mut::<Transform>(COPY).unwrap().translation = [-2., 1., 0.];
+        Ok(())
+    })?;
+    record(&run, "pending owner teleport", &mut samples)?;
+    edit(&mut run, |world| reset_transform_constraint(world, COPY))?;
+    check(
+        state(&run, COPY).damping.as_ref().unwrap().output_velocity == [0.; 3]
+            && transform(&run, COPY).translation == [-2., 1., 0.],
+        "Teleport reset moved owner or retained velocity",
+    )?;
+    record(&run, "teleport reset", &mut samples)?;
+    step(&mut run)?;
+    let target = run.world().scene()?.entities[TARGET].clone();
+    let held = state(&run, COPY).clone();
+    edit(&mut run, |world| {
+        world.apply_entity_batch(EntityBatch {
+            despawn: [TARGET.into()].into(),
+            ..Default::default()
+        })?;
+        Ok(())
+    })?;
+    record(&run, "damped target deletion pending", &mut samples)?;
+    step(&mut run)?;
+    check(
+        state(&run, COPY).status == TransformConstraintStatus::TargetExpired
+            && state(&run, COPY).damping == held.damping,
+        "Expiry changed retained damping history",
+    )?;
+    record(&run, "damped target expired", &mut samples)?;
+    edit(&mut run, |world| world.spawn(TARGET, target))?;
+    step(&mut run)?;
+    check(
+        state(&run, COPY).status == TransformConstraintStatus::TargetExpired,
+        "Damping rebound same UUID",
+    )?;
+    record(&run, "damped target recreated", &mut samples)?;
+    edit(&mut run, |world| reset_transform_constraint(world, COPY))?;
+    record(&run, "damped target rebind reset", &mut samples)?;
+    step(&mut run)?;
+    record(&run, "damped target resumed", &mut samples)?;
+    edit(&mut run, |world| {
+        world
+            .get_mut::<TransformConstraint>(COPY)
+            .unwrap()
+            .position
+            .as_mut()
+            .unwrap()
+            .damping
+            .as_mut()
+            .unwrap()
+            .response_seconds = 1.;
+        Ok(())
+    })?;
+    record(&run, "pending damping settings change", &mut samples)?;
+    step(&mut run)?;
+    check(
+        state(&run, COPY).status == TransformConstraintStatus::SourceChanged,
+        "Damping settings silently rebound",
+    )?;
+    record(&run, "damping settings latched", &mut samples)?;
+    Ok(json!({"case":"damped_motion","samples":samples}))
+}
+
 pub fn run() -> Result<Value, String> {
     Ok(
         json!({"passed":true,"catalog":builder()?.build(scene(),29)?.catalog(),
-        "trials":[geometry()?,lifetimes()?],
-        "assertions":["independent world/local transform oracles","explicit aim axes and up","copy offsets and partial weight","dependent solved target","inherited inactivity and global pause","coincident and collinear stability","source edit historical pending state","target incarnation expiry and explicit reset","twice JSON static restore at every observation","complete next-boundary continued checkpoints"]}),
+        "primitives":damping_primitives()?,"trials":[geometry()?,lifetimes()?,damped_motion()?],
+        "assertions":["independent world/local transform oracles","explicit aim axes and up","copy offsets and partial weight","dependent solved target","inherited inactivity and global pause","coincident and collinear stability","source edit historical pending state","target incarnation expiry and explicit reset","twice JSON static restore at every observation","complete next-boundary continued checkpoints","critically damped scalar/vector oracle and speed limits","saved momentum through moving targets, pause, teleport and lifetime reset"]}),
     )
 }

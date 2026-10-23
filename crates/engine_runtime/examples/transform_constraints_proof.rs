@@ -11,6 +11,7 @@ const TARGET: &str = "94000000-0000-4000-8000-000000000001";
 const TURRET: &str = "94000000-0000-4000-8000-000000000002";
 const BARREL: &str = "94000000-0000-4000-8000-000000000003";
 const FOLLOW: &str = "94000000-0000-4000-8000-000000000004";
+const DAMPED: &str = "94000000-0000-4000-8000-000000000006";
 const CAMERA: &str = "94000000-0000-4000-8000-000000000005";
 const STATE: &str = "engine.transform_constraint_state@1";
 
@@ -66,10 +67,19 @@ fn scene() -> Result<Scene, String> {
             "position":{"offset":[0.,1.2,2.]},"rotation":{"kind":"copy","offset":[0.,0.,0.,1.]}
         }),
     );
+    let mut damped = entity(
+        "Damped position follower",
+        [0., 2.4, 2.],
+        [0.5; 3],
+        [0.9, 0.2, 0.9],
+    );
+    damped.components.insert("engine.transform_constraint@1".into(), json!({
+        "target":TARGET,"position":{"offset":[0.,2.4,2.],"damping":{"response_seconds":0.5,"max_speed":20.}}
+    }));
     serde_json::from_value(json!({
         "schema_version":1,"id":"94000000-0000-4000-8000-000000000000","label":"Ordinary transform constraints",
         "entities":{
-            TARGET:target,TURRET:turret,BARREL:barrel,FOLLOW:follow,
+            TARGET:target,TURRET:turret,BARREL:barrel,FOLLOW:follow,DAMPED:damped,
             CAMERA:{"label":"Fixed proof camera","parent":null,"components":{
                 "engine.follow_camera@1":{"target":TURRET,"offset":[0.,0.,-1.],"projection":"orthographic","ortho_height":12.,"distance":18.,"yaw":0.,"pitch":1.2}
             }}
@@ -79,14 +89,15 @@ fn scene() -> Result<Scene, String> {
 
 fn observation(simulation: &Simulation) -> Result<Value, String> {
     let checkpoint = simulation.try_checkpoint()?;
-    let transforms = [TARGET, TURRET, BARREL, FOLLOW]
+    let transforms = [TARGET, TURRET, BARREL, FOLLOW, DAMPED]
         .into_iter()
         .filter(|id| simulation.engine().world().contains(id))
         .map(|id| Ok((id, simulation.engine().world().world_transform(id)?)))
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     Ok(json!({"transforms":transforms,"states":{
         TURRET:checkpoint.scene.entities[TURRET].components[STATE],
-        FOLLOW:checkpoint.scene.entities[FOLLOW].components[STATE]
+        FOLLOW:checkpoint.scene.entities[FOLLOW].components[STATE],
+        DAMPED:checkpoint.scene.entities[DAMPED].components[STATE]
     }}))
 }
 
@@ -147,6 +158,9 @@ fn execute() -> Result<Value, String> {
     check_geometry(&simulation)?;
     phases.insert("moving", phase(&simulation, &source)?);
     phases.insert("paused", phase(&simulation, &source)?);
+    let mut reversed = Simulation::from_checkpoint(source.clone(), simulation.try_checkpoint()?)?;
+    reversed.engine_mut().advance(40, InputState::default())?;
+    phases.insert("reversed", phase(&reversed, &source)?);
     let held =
         simulation.try_checkpoint()?.scene.entities[TURRET].components["engine.transform3d@1"]
             .clone();
@@ -184,13 +198,20 @@ fn execute() -> Result<Value, String> {
     phases.insert("recreated", phase(&simulation, &source)?);
     *simulation.engine_mut() = simulation.engine().edited_candidate(|world| {
         reset_transform_constraint(world, TURRET)?;
-        reset_transform_constraint(world, FOLLOW)
+        reset_transform_constraint(world, FOLLOW)?;
+        reset_transform_constraint(world, DAMPED)
     })?;
+    let reset_state = simulation.try_checkpoint()?;
+    if reset_state.scene.entities[DAMPED].components[STATE]["damping"]["output_velocity"]
+        != json!([0., 0., 0.])
+    {
+        return Err("Damped rebind retained velocity".into());
+    }
     simulation.engine_mut().step(InputState::default())?;
     check_geometry(&simulation)?;
     phases.insert("reset", phase(&simulation, &source)?);
     Ok(
-        json!({"scene":source,"ids":{"target":TARGET,"turret":TURRET,"barrel":BARREL,"follow":FOLLOW},"phases":phases}),
+        json!({"scene":source,"ids":{"target":TARGET,"turret":TURRET,"barrel":BARREL,"follow":FOLLOW,"damped":DAMPED},"phases":phases}),
     )
 }
 

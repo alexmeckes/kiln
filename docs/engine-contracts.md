@@ -161,6 +161,12 @@ Keep the base pose separate from solved poses when changing playback or crossfad
 
 ## Movement, animation and rendering
 
+`docs/damping.md` defines pure captured scalar/vector critical damping and the
+opt-in position constraint adapter. Preserve world velocity and captured duration
+in saves; reset explicitly after teleports or source/lifetime changes. Restore
+replays saved samples without resampling, and stage momentum with the complete
+constraint graph. Core math never claims subsystem ownership or writes physics.
+
 `docs/transform-constraints.md` defines ordinary nonphysical aim and world-space
 position/rotation copying. Stage the complete dependency graph before publishing;
 keep channel ownership exclusive even when disabled. Pin owner/target incarnations

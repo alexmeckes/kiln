@@ -74,3 +74,39 @@ fn target_motion_is_observed_after_completed_solver_in_both_plugin_orders() {
         }
     }
 }
+
+#[test]
+fn damped_visual_uses_completed_physical_target_and_restores_momentum() {
+    for features_first in [false, true] {
+        let mut source = scene();
+        source
+            .entities
+            .get_mut(VISUAL)
+            .unwrap()
+            .components
+            .get_mut(TRANSFORM_CONSTRAINT)
+            .unwrap()["position"]["damping"] = json!({"response_seconds":0.5,"max_speed":100});
+        let mut run = builder(features_first).build(source.clone(), 29).unwrap();
+        run.step(InputState::default()).unwrap();
+        let position = run.world().get::<Transform>(VISUAL).unwrap().translation;
+        assert!(
+            position[0] > 0.002 && position[0] < 0.0023,
+            "follower must damp toward this tick's physical x=1 target: {position:?}"
+        );
+        let state = run.world().get::<TransformConstraintState>(VISUAL).unwrap();
+        assert_eq!(
+            state.target_world.translation,
+            run.world().get::<Transform>(TARGET).unwrap().translation
+        );
+        assert!(state.damping.as_ref().unwrap().output_velocity[0] > 0.);
+        let wire = serde_json::to_string(&run.checkpoint().unwrap()).unwrap();
+        let mut restored = builder(features_first)
+            .restore_checkpoint(source, serde_json::from_str(&wire).unwrap())
+            .unwrap();
+        for _ in 0..4 {
+            run.step(InputState::default()).unwrap();
+            restored.step(InputState::default()).unwrap();
+            assert_eq!(run.checkpoint().unwrap(), restored.checkpoint().unwrap());
+        }
+    }
+}

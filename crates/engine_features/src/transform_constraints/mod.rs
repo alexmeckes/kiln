@@ -11,6 +11,7 @@ pub(crate) use validation::owns;
 use validation::{scene_check, validate, validate_state, world_matrix};
 
 use crate::sequence_targets::SequenceTargetRegistry;
+use engine_core::damping::DampingSettings;
 use engine_core::deferred_commands::EntityLifetime;
 use engine_core::{Component, EngineBuilder, EngineWorld, TickContext, Transform};
 use engine_model::{Diagnostic, Scene};
@@ -38,6 +39,9 @@ pub struct CopyPosition {
     /// Offset in world meters, independent of target rotation and scale.
     #[serde(default)]
     pub offset: [f32; 3],
+    /// Optional critically damped world-position following; requires weight one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damping: Option<DampingSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -79,6 +83,15 @@ pub enum TransformConstraintStatus {
     DegenerateAim,
 }
 
+/// Captured world-space momentum for replay without reading a live target.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransformDampingSample {
+    pub dt: f32,
+    pub input_velocity: [f32; 3],
+    pub output_velocity: [f32; 3],
+}
+
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransformConstraintState {
@@ -92,6 +105,8 @@ pub struct TransformConstraintState {
     pub parent_world: Transform,
     pub target_world: Transform,
     pub output_local: Transform,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damping: Option<TransformDampingSample>,
     /// False at initialization/reset; these operations never move the owner.
     pub applied: bool,
     pub status: TransformConstraintStatus,
@@ -103,12 +118,12 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "retain_entity_references_on_delete":true,
         "description":"Ordinary nonphysical entity world-space copy position and/or aim/copy rotation. Owns declared channels even disabled/weight zero; preserves local scale. All config edits require explicit reset. Topological complete staged sampling after movement/animation, before cameras/trails. Target incarnation expiry latches; never silently rebinds. No expression graph or physical movement.",
         "limits":{"constraints":MAX_TRANSFORM_CONSTRAINTS},
-        "fields":{"target":{"type":"string","format":"uuid"},"enabled":{"type":"boolean","default":true},"weight":{"type":"number","minimum":0,"maximum":1,"default":1},"position":"optional {offset:world meters [x,y,z],default zero}","rotation":"optional {kind:aim,local_forward:unit xyz,local_up:orthogonal unit xyz,world_up:unit xyz} or {kind:copy,offset:normalized XYZW default identity}; at least one channel"}
+        "fields":{"target":{"type":"string","format":"uuid"},"enabled":{"type":"boolean","default":true},"weight":{"type":"number","minimum":0,"maximum":1,"default":1},"position":{"offset":"world meters [x,y,z], default zero","damping":{"optional":true,"requires_weight":1,"response_seconds":{"minimum":0.001,"maximum":60},"max_speed":{"minimum":0.001,"maximum":100000},"description":"Critically damped position with saved world velocity. Response defines omega=2/seconds; speed caps analytic displacement/dt and velocity magnitude. Explicit reset clears momentum."}},"rotation":"optional {kind:aim,local_forward:unit xyz,local_up:orthogonal unit xyz,world_up:unit xyz} or {kind:copy,offset:normalized XYZW default identity}; at least one channel"}
     }),validate)?;
     builder.register_component::<TransformConstraintState>(TRANSFORM_CONSTRAINT_STATE,json!({
         "scope":"runtime","requires":[TRANSFORM_CONSTRAINT,TRANSFORM],
         "description":"Historical owner/target incarnation pins, immutable source config and captured local/world input frames, exact local output, sampled tick/status. Replay validates captures without resampling live transforms or rewriting later edits. Initial/reset state is unapplied.",
-        "fields":{"owner":"entity lifetime","target":"entity lifetime","sampled":"TransformConstraint","sampled_tick":"tick","input_local":"Transform","owner_world":"Transform","parent_world":"Transform","target_world":"Transform","output_local":"Transform","applied":"boolean","status":{"enum":["ready","source_changed","target_expired","degenerate_aim"]}}
+        "fields":{"owner":"entity lifetime","target":"entity lifetime","sampled":"TransformConstraint","sampled_tick":"tick","input_local":"Transform","owner_world":"Transform","parent_world":"Transform","target_world":"Transform","output_local":"Transform","damping":"optional captured {dt,input_velocity:world xyz,output_velocity:world xyz}; required exactly when sampled.position.damping exists","applied":"boolean","status":{"enum":["ready","source_changed","target_expired","degenerate_aim"]}}
     }),validate_state)?;
     let descriptors = builder
         .extension::<SequenceTargetRegistry>()
@@ -166,6 +181,11 @@ fn new_state(world: &EngineWorld, id: &str) -> Result<TransformConstraintState, 
         sampled_tick: world.tick(),
         owner_world: decompose(world.world_matrix(id)?)?,
         target_world: decompose(world.world_matrix(&c.target)?)?,
+        damping: c
+            .position
+            .as_ref()
+            .and_then(|p| p.damping)
+            .map(|_| TransformDampingSample::default()),
         sampled: c,
         input_local: input_local.clone(),
         parent_world,
@@ -176,7 +196,8 @@ fn new_state(world: &EngineWorld, id: &str) -> Result<TransformConstraintState, 
     validate_state(&state)?;
     Ok(state)
 }
-/// Explicitly adopts current configuration and target incarnation without moving.
+/// Adopts current configuration/target and clears damping velocity without moving.
+/// Use after teleporting the owner when prior world-space momentum should be discarded.
 /// Call before features.transform_constraints; failed reset preserves prior state.
 pub fn reset_transform_constraint(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     scene_order(world)?;
@@ -250,7 +271,14 @@ pub(crate) fn update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), S
             s.owner_world = decompose(matrix(&s.parent_world) * matrix(&s.input_local))?;
             s.target_world = decompose(world_matrix(&scene, &c.target, &outputs)?)?;
             s.sampled_tick = ctx.tick;
-            let (output, degenerate) = solve(&s)?;
+            if let Some(damping) = &mut s.damping {
+                damping.input_velocity = damping.output_velocity;
+                damping.dt = ctx.dt;
+            }
+            let (output, degenerate, velocity) = solve(&s)?;
+            if let Some(damping) = &mut s.damping {
+                damping.output_velocity = velocity.ok_or("Missing solved damping velocity")?;
+            }
             s.output_local = output.clone();
             s.applied = true;
             s.status = if degenerate {

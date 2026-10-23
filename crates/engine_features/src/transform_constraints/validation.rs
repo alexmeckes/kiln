@@ -6,7 +6,7 @@ use super::{
     TransformConstraintStatus,
 };
 use crate::sequence_targets::SequenceTargetDescriptor;
-use engine_core::{MAX_TICK, Transform};
+use engine_core::{MAX_TICK, TICK_HZ, Transform, damping::DampedVector3};
 use engine_model::Scene;
 use glam::{Mat4, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +40,12 @@ pub(super) fn validate(c: &TransformConstraint) -> Result<(), String> {
     {
         return Err("Copy position requires finite world offsets within +/-100000".into());
     }
+    if let Some(settings) = c.position.as_ref().and_then(|p| p.damping) {
+        settings.validate()?;
+        if c.weight != 1. {
+            return Err("Damped position requires constraint weight one".into());
+        }
+    }
     match &c.rotation {
         Some(TransformConstraintRotation::Aim {
             local_forward,
@@ -71,6 +77,33 @@ pub(super) fn validate_state(s: &TransformConstraintState) -> Result<(), String>
     if s.target.entity_id != s.sampled.target || s.sampled_tick > MAX_TICK {
         return Err("Constraint sampled target or tick differs from its binding".into());
     }
+    let damped = s
+        .sampled
+        .position
+        .as_ref()
+        .is_some_and(|p| p.damping.is_some());
+    if damped != s.damping.is_some() {
+        return Err("Constraint damping sample must match its captured configuration".into());
+    }
+    if let Some(sample) = &s.damping {
+        for velocity in [sample.input_velocity, sample.output_velocity] {
+            DampedVector3 {
+                value: [0.; 3],
+                velocity,
+            }
+            .validate()?;
+        }
+        if s.applied {
+            if sample.dt != 1. / TICK_HZ as f32 {
+                return Err("Applied damping sample requires one fixed gameplay tick".into());
+            }
+        } else if sample.dt != 0.
+            || sample.input_velocity != [0.; 3]
+            || sample.output_velocity != [0.; 3]
+        {
+            return Err("Unapplied damping sample requires zero time and momentum".into());
+        }
+    }
     bounded(&s.input_local, true)?;
     bounded(&s.output_local, true)?;
     for t in [&s.owner_world, &s.parent_world, &s.target_world] {
@@ -85,7 +118,13 @@ pub(super) fn validate_state(s: &TransformConstraintState) -> Result<(), String>
         );
     }
     if s.applied {
-        let (output, degenerate) = solve(s)?;
+        if !s.sampled.enabled || s.sampled.weight == 0. {
+            return Err("Applied constraint sample requires enabled nonzero weight".into());
+        }
+        let (output, degenerate, velocity) = solve(s)?;
+        if velocity != s.damping.as_ref().map(|sample| sample.output_velocity) {
+            return Err("Constraint damping velocity differs from captured solve".into());
+        }
         if output != s.output_local
             || (!matches!(
                 s.status,

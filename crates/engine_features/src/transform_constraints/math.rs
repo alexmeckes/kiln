@@ -1,6 +1,6 @@
 //! Pure frame math shared by live sampling and saved-state validation.
 use super::{TransformConstraintRotation, TransformConstraintState};
-use engine_core::Transform;
+use engine_core::{Transform, damping::DampedVector3};
 use glam::{Mat3, Mat4, Quat, Vec3};
 
 pub(super) fn unit(v: [f32; 3]) -> bool {
@@ -54,17 +54,34 @@ pub(super) fn decompose(m: Mat4) -> Result<Transform, String> {
 }
 
 /// Solve only captured frames. Used identically by sampling and restore validation.
-pub(super) fn solve(s: &TransformConstraintState) -> Result<(Transform, bool), String> {
+pub(super) fn solve(
+    s: &TransformConstraintState,
+) -> Result<(Transform, bool, Option<[f32; 3]>), String> {
     let c = &s.sampled;
     if !c.enabled || c.weight == 0. {
-        return Ok((s.input_local.clone(), false));
+        return Ok((s.input_local.clone(), false, None));
     }
     let mut desired = s.owner_world.clone();
+    let mut velocity = None;
     if let Some(p) = &c.position {
         let target = Vec3::from_array(s.target_world.translation) + Vec3::from_array(p.offset);
-        desired.translation = Vec3::from_array(s.owner_world.translation)
-            .lerp(target, c.weight)
-            .to_array();
+        desired.translation = if let Some(settings) = p.damping {
+            let sample = s
+                .damping
+                .as_ref()
+                .ok_or("Missing captured damping sample")?;
+            let next = DampedVector3 {
+                value: s.owner_world.translation,
+                velocity: sample.input_velocity,
+            }
+            .step(target.to_array(), sample.dt, settings)?;
+            velocity = Some(next.velocity);
+            next.value
+        } else {
+            Vec3::from_array(s.owner_world.translation)
+                .lerp(target, c.weight)
+                .to_array()
+        };
     }
     let mut degenerate = false;
     if let Some(kind) = &c.rotation {
@@ -127,5 +144,5 @@ pub(super) fn solve(s: &TransformConstraintState) -> Result<(Transform, bool), S
                 .into(),
         );
     }
-    Ok((output, degenerate))
+    Ok((output, degenerate, velocity))
 }

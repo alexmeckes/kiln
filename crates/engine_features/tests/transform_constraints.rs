@@ -34,7 +34,7 @@ fn reject(source: Scene, expected: &str) {
 fn complete_native_wasm_fixture_has_independent_geometry_and_exact_json_continuation() {
     let result = fixture::run().unwrap();
     assert_eq!(result["passed"], true);
-    assert_eq!(result["trials"].as_array().unwrap().len(), 2);
+    assert_eq!(result["trials"].as_array().unwrap().len(), 3);
 }
 
 #[test]
@@ -692,4 +692,157 @@ fn queued_target_deletion_restores_pending_work_and_applies_before_constraint_ex
         );
         assert_eq!(fixture::transform(&run, fixture::COPY), &retained);
     }
+}
+
+fn damped_scene() -> Scene {
+    let mut source = fixture::scene();
+    let constraint = source
+        .entities
+        .get_mut(fixture::COPY)
+        .unwrap()
+        .components
+        .get_mut(TRANSFORM_CONSTRAINT)
+        .unwrap();
+    constraint["weight"] = json!(1);
+    constraint["position"]["damping"] = json!({"response_seconds":0.5,"max_speed":100});
+    source
+}
+
+#[test]
+fn damped_settings_reject_invalid_bounds_and_ambiguous_weight() {
+    for (field, value) in [
+        ("response_seconds", json!(0)),
+        ("response_seconds", json!(61)),
+        ("max_speed", json!(-1)),
+        ("max_speed", json!(100001)),
+    ] {
+        let mut source = damped_scene();
+        source
+            .entities
+            .get_mut(fixture::COPY)
+            .unwrap()
+            .components
+            .get_mut(TRANSFORM_CONSTRAINT)
+            .unwrap()["position"]["damping"][field] = value;
+        assert!(fixture::builder().unwrap().build(source, 29).is_err());
+    }
+    let mut source = damped_scene();
+    source
+        .entities
+        .get_mut(fixture::COPY)
+        .unwrap()
+        .components
+        .get_mut(TRANSFORM_CONSTRAINT)
+        .unwrap()["weight"] = json!(0.5);
+    assert!(fixture::builder().unwrap().build(source, 29).is_err());
+}
+
+#[test]
+fn damping_restore_rejects_missing_forged_momentum_and_time() {
+    let source = damped_scene();
+    let mut run = fixture::builder()
+        .unwrap()
+        .build(source.clone(), 29)
+        .unwrap();
+    run.step(InputState::default()).unwrap();
+    let original = run.checkpoint().unwrap();
+    for (path, value) in [
+        ("/damping", serde_json::Value::Null),
+        ("/damping/dt", json!(0)),
+        ("/damping/dt", json!(1. / 30.)),
+        ("/damping/input_velocity", json!([1, 2, 3])),
+        ("/damping/output_velocity", json!([1, 2, 3])),
+        ("/damping/output_velocity", json!([100001, 0, 0])),
+    ] {
+        let mut bad = original.clone();
+        let state = bad
+            .scene
+            .entities
+            .get_mut(fixture::COPY)
+            .unwrap()
+            .components
+            .get_mut(TRANSFORM_CONSTRAINT_STATE)
+            .unwrap();
+        *state.pointer_mut(path).unwrap() = value;
+        checksum(&mut bad);
+        assert!(
+            fixture::builder()
+                .unwrap()
+                .restore_checkpoint(source.clone(), bad)
+                .is_err(),
+            "accepted forged {path}"
+        );
+    }
+    let mut bad = original.clone();
+    bad.scene
+        .entities
+        .get_mut(fixture::COPY)
+        .unwrap()
+        .components
+        .get_mut(TRANSFORM_CONSTRAINT_STATE)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("damping");
+    checksum(&mut bad);
+    assert!(
+        fixture::builder()
+            .unwrap()
+            .restore_checkpoint(source, bad)
+            .is_err()
+    );
+    assert_eq!(run.checkpoint().unwrap(), original);
+}
+
+#[test]
+fn disabled_damping_preserves_zero_momentum_and_rejects_forged_reset_state() {
+    let mut source = damped_scene();
+    source
+        .entities
+        .get_mut(fixture::COPY)
+        .unwrap()
+        .components
+        .get_mut(TRANSFORM_CONSTRAINT)
+        .unwrap()["enabled"] = json!(false);
+    let mut run = fixture::builder()
+        .unwrap()
+        .build(source.clone(), 29)
+        .unwrap();
+    let held = fixture::state(&run, fixture::COPY).clone();
+    run.advance(3, InputState::default()).unwrap();
+    assert_eq!(fixture::state(&run, fixture::COPY), &held);
+    assert_eq!(held.damping.unwrap().output_velocity, [0.; 3]);
+    let mut bad = run.checkpoint().unwrap();
+    bad.scene
+        .entities
+        .get_mut(fixture::COPY)
+        .unwrap()
+        .components
+        .get_mut(TRANSFORM_CONSTRAINT_STATE)
+        .unwrap()["damping"]["input_velocity"] = json!([1, 0, 0]);
+    checksum(&mut bad);
+    assert!(
+        fixture::builder()
+            .unwrap()
+            .restore_checkpoint(source, bad)
+            .is_err()
+    );
+}
+
+#[test]
+fn failed_later_output_cannot_publish_earlier_damping_momentum() {
+    let mut source = damped_scene();
+    source
+        .entities
+        .get_mut(fixture::CHAIN)
+        .unwrap()
+        .components
+        .get_mut(TRANSFORM_CONSTRAINT)
+        .unwrap()["position"]["offset"] = json!([100000, 0, 0]);
+    let mut run = fixture::builder().unwrap().build(source, 29).unwrap();
+    let before = fixture::state(&run, fixture::COPY).clone();
+    let position = fixture::transform(&run, fixture::COPY).clone();
+    assert!(run.step(InputState::default()).is_err());
+    assert_eq!(fixture::state(&run, fixture::COPY), &before);
+    assert_eq!(fixture::transform(&run, fixture::COPY), &position);
 }
