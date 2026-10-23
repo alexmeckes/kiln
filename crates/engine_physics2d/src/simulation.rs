@@ -382,8 +382,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         state.world.gravity = Vector::from_array(gravity);
         state.world.integration_parameters.dt = context.dt;
         crate::joints_backend::begin_step(state);
-        let filter = crate::collision_exceptions::PairFilter::new(state);
-        state.world.step_with_events(&filter, &());
+        crate::kinematic_commands::step_solver(state, &kinematics, context.dt);
         crate::body_controls::clear_transient(state, &forced);
         crate::kinematic_commands::finish(state, &mut kinematics);
         let (contacts, sensors) = state::pairs(state);

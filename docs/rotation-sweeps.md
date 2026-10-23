@@ -95,6 +95,7 @@ permit separating/tangential initial touch. Sweeps do not recover penetration.
   admitted collider capacity limits.
 
 These are bounded numerical observations, not reservations or solver execution.
+For bounded collision-aware execution, use [rotation moves](rotation-moves.md).
 Existing [kinematic commands](kinematic-commands.md), [slide queries](slide-tests.md)
 and fixed-orientation [relative sweeps](relative-motion.md) retain their contracts.
 

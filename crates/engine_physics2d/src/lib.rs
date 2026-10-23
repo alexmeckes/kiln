@@ -17,6 +17,7 @@ mod kinematic_sweep;
 mod motion_test;
 mod recovery_test;
 mod relative_motion;
+mod rotation_move;
 mod rotation_sweep;
 mod slide_test;
 pub use body_controls::{add_body_influence, body_motion, queue_body_command};

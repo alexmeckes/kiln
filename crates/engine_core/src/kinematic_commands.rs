@@ -50,6 +50,10 @@ pub enum KinematicCommand {
         margin: f32,
         max_slides: u8,
     },
+    /// Collision-aware piecewise turn, preserving winding through bounded solver steps.
+    MoveAndRotate {
+        request: crate::rotation_move::RotationMove,
+    },
     /// Set this world pose before integration, with zero travel velocity.
     Teleport { pose: KinematicPose },
 }
@@ -58,12 +62,15 @@ impl KinematicCommand {
     pub fn pose(&self) -> Option<&KinematicPose> {
         match self {
             Self::MoveTo { pose } | Self::Teleport { pose } => Some(pose),
-            Self::MoveAndCollide { .. } | Self::MoveAndSlide { .. } => None,
+            Self::MoveAndCollide { .. }
+            | Self::MoveAndSlide { .. }
+            | Self::MoveAndRotate { .. } => None,
         }
     }
     pub fn validate<const D: u8>(&self) -> Result<(), String> {
         match self {
             Self::MoveTo { pose } | Self::Teleport { pose } => pose.validate::<D>(),
+            Self::MoveAndRotate { request } => request.validate::<D>(),
             Self::MoveAndSlide {
                 displacement,
                 margin,
@@ -163,6 +170,8 @@ pub struct KinematicMotion {
     /// Pre-integration geometric plan, distinct from solved motion and impulses.
     #[serde(default)]
     pub slide: Option<crate::slide_test::SlideTestResult>,
+    #[serde(default)]
+    pub rotation: Option<crate::rotation_move::RotationMoveResult>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -257,6 +266,21 @@ pub fn validate<const D: u8>(state: &KinematicCommands<D>) -> Result<(), String>
                 }
                 (_, None) => {}
             }
+            match (&r.command, &m.rotation) {
+                (KinematicCommand::MoveAndRotate { request }, Some(rotation)) => {
+                    rotation.validate::<D>()?;
+                    if &rotation.request != request
+                        || rotation.path.body != r.target
+                        || !crate::rotation_move::same_pose(&rotation.end(), &m.end)
+                    {
+                        return Err("Kinematic command/rotation receipt mismatch".into());
+                    }
+                }
+                (KinematicCommand::MoveAndRotate { .. }, None) | (_, Some(_)) => {
+                    return Err("Kinematic command/rotation receipt mismatch".into());
+                }
+                (_, None) => {}
+            }
             if matches!(r.command, KinematicCommand::Teleport { .. })
                 && (m.linear != [0.; 3] || m.angular != [0.; 3])
             {
@@ -278,12 +302,19 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         .get_mut(kinematic_commands_name::<D>())
         .unwrap()
         .descriptor["kinematic_contract"] = serde_json::json!({
-        "version": 7, "dimension": D,
-        "commands": ["move_to", "move_and_collide", "move_and_slide", "teleport"],
+        "version": 8, "dimension": D,
+        "commands": ["move_to", "move_and_collide", "move_and_slide", "move_and_rotate", "teleport"],
         "max_commands": MAX_KINEMATIC_COMMANDS,
         "timing": "next_positive_solver_step", "authority": "ordinary_kinematic_only",
         "coordinates": "world_xyz_xy_z_zero", "completion": "one_step_then_hold",
         "receipts": "explicit_acknowledgement",
+        "rotation_move": {
+            "command": "MoveAndRotate", "request": "engine_core::rotation_move::RotationMove",
+            "max_solver_steps": 32, "subdivision": "shared_angle_dependent_pi_over_16", "path": "piecewise_linear_com_signed_short_turns",
+            "blockers": "reconciled_stationary_snapshot", "max_pair_tests": 65536, "max_samples": 65536,
+            "receipt": "retained_segments_and_winning_pair_observation",
+            "initial_contact": "stop_including_touch_or_tolerance", "overflow": "reject_before_movement"
+        },
         "rotation_sweep": {
             "function": "test_rotation_sweep",
             "request": "engine_core::rotation_sweep::RotationSweep",
@@ -352,6 +383,11 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         validate(s)?;
         for r in &s.records {
             w.validate_entity_lifetime_history(&r.target)?;
+            if let Some(rotation) = r.motion.as_ref().and_then(|m| m.rotation.as_ref())
+                && let Some(hit) = &rotation.hit
+            {
+                hit.validate_history::<D>(w)?;
+            }
             if let Some(slide) = r.motion.as_ref().and_then(|m| m.slide.as_ref()) {
                 for segment in &slide.segments {
                     if let Some(hit) = &segment.motion.hit {

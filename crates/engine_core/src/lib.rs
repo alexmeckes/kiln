@@ -40,6 +40,7 @@ pub mod motion_test;
 pub mod physics_material;
 pub mod recovery_test;
 pub mod relative_motion;
+pub mod rotation_move;
 pub mod rotation_sweep;
 pub mod slide_test;
 pub use hierarchy::HierarchyStats;

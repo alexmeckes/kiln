@@ -900,3 +900,11 @@ body-query fixture and shared target with two Cargo jobs. Requires pinned
 Rust/Wasm tools, wasm-bindgen 0.2.129 and 12 GiB free. Retains compressed traces,
 bindings and artifact hashes in a fresh directory. No game or device check.
 See [rotation-aware sweeps](../docs/rotation-sweeps.md).
+
+`node crates/engine_runtime/examples/verify_rotation_move.mjs NEW_DIRECTORY`
+compares complete native-dev/release-Node-Wasm collision-aware kinematic turns
+using the existing body-query fixture. Covers pivots, full winding, compound gaps,
+translation plus rotation, bounded failures, cancellation and saved continuation.
+Uses the root SDK target with two Cargo jobs and checks 12 GiB free first; output
+contains compressed snapshots/checkpoints, binding and report. No new game,
+private cache, device or performance claim. See [rotation moves](../docs/rotation-moves.md).

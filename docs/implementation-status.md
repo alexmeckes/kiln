@@ -347,6 +347,14 @@ and historical hit identity. Queries never reconcile live edits, consume command
 or grant movement authority. Source incarnation checks reject expired/unreconciled
 replacements. Repeated queries preserve complete snapshots/checkpoints.
 
+[Collision-aware rotation commands](rotation-moves.md) add explicit `MoveAndRotate`
+for ordinary 2D/3D kinematics. Angle-dependent bounded solver segments preserve signed
+turns and approximate off-center pivot arcs using the actual COM paths checked by
+rotation sweeps. Global planning budgets reject before movement. Retained segments,
+impact geometry and angular progress survive saves. Other kinematic targets keep
+their full-tick trajectories; blockers remain stationary samples, and subdivision
+adds solver cost. No automatic dynamic prediction, carry or crush policy.
+
 [Rotation-aware sweeps](rotation-sweeps.md) query two explicitly translating pivots
 and signed fixed-world-axis turns, including a complete revolution. Shared 2D/3D
 convex/compound results retain conservative proximity candidates, both impact poses

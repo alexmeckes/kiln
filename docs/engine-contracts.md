@@ -196,6 +196,12 @@ body pose. Preserve admitted scale/offsets and sampled filters; never reconcile 
 edits, consume commands or grant movement authority during a query. Validate the
 source incarnation against both the world and admitted backend. Historical results
 do not become reservations or live references and are not refreshed on restore.
+`docs/rotation-moves.md` defines opt-in collision-aware kinematic turns. Plan
+bounded COM segments against one reconciled stationary snapshot, then execute the
+same short signed turns. Preserve winding; endpoint quaternions alone are not paths.
+Reject incomplete plans before movement. Subdivision must preserve other kinematic
+targets over the full tick, accumulate joint peak loads and restore the fixed dt.
+Keep pending intent and historical segments/hits on saves; never resample on restore.
 `docs/rotation-sweeps.md` defines explicit translating pivots and signed world-axis
 turns. Preserve full winding and admitted convex children; bound the complete arc,
 not only endpoint shapes. Count complete child pairs and all contact samples;

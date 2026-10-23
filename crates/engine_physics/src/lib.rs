@@ -25,6 +25,7 @@ mod kinematic_sweep;
 mod motion_test;
 mod recovery_test;
 mod relative_motion;
+mod rotation_move;
 mod rotation_sweep;
 mod slide_test;
 pub use body_controls::{add_body_influence, body_motion, queue_body_command};
@@ -1159,8 +1160,7 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         physics.world.gravity = Vector::from_array(gravity);
         physics.world.integration_parameters.dt = context.dt;
         joints_backend::begin_step(physics);
-        let filter = collision_exceptions::PairFilter::new(physics);
-        physics.world.step_with_events(&filter, &());
+        kinematic_commands::step_solver(physics, &kinematics, context.dt);
         body_controls::clear_transient(physics, &forced);
         kinematic_commands::finish(physics, &mut kinematics);
         let reverse: BTreeMap<_, _> = physics

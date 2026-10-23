@@ -40,13 +40,17 @@ Types-only plugins do not install the queue.
   sliding and applies its endpoint. The complete geometric plan is retained in
   `KinematicMotion.slide`; inspect its status even when the command is `Applied`.
   See [shared slide tests](slide-tests.md) for limits and solver-path semantics.
+- `MoveAndRotate { request }` collision-checks bounded signed-turn segments and executes
+  them through at most 32 solver slices, preserving full winding. See [rotation moves](rotation-moves.md)
+  for pivot approximation, global budgets, receipts and sampled-blocker limits.
 - `Teleport { pose }` changes the world pose before integration and clears velocity.
   It does not generate velocity from the displacement or sweep the path. Contacts
   at the destination can still push overlapping bodies.
 - All commands preserve scale and collider allocation. XY positions/displacements require Z=0
   and rotations require X=Y=0; the body's existing visual depth is preserved.
   Absolute pose rotations are normalized XYZW world quaternions. Target rotation uses the solver's
-  shortest angular displacement; it cannot encode extra revolutions.
+  shortest angular displacement; it cannot encode extra revolutions. `MoveAndRotate`
+  instead retains an explicit signed turn and checks each short solver segment.
 - `MoveTo` remains prescribed: obstacles do not stop it. `MoveAndCollide` supplies
   translation-only stopping; it does not sweep rotation or add automatic rider
   carry. Existing CCD/contact behavior still applies.
