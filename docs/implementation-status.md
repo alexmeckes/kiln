@@ -347,6 +347,14 @@ and historical hit identity. Queries never reconcile live edits, consume command
 or grant movement authority. Source incarnation checks reject expired/unreconciled
 replacements. Repeated queries preserve complete snapshots/checkpoints.
 
+[Rotation-aware sweeps](rotation-sweeps.md) query two explicitly translating pivots
+and signed fixed-world-axis turns, including a complete revolution. Shared 2D/3D
+convex/compound results retain conservative proximity candidates, both impact poses
+and world witnesses. Complete child-pair and contact-sample budgets are explicit;
+exhaustion or numerical stalls fail instead of returning partial clearance. Initial
+touch stops conservatively. Saved observations retain old incarnations without
+resampling. The primitive is read-only and applies no collision response.
+
 [Relative-motion queries](relative-motion.md) sweep two explicit fixed-orientation
 translation paths over a common unit interval. Shared 2D/3D results retain both
 impact poses, world witnesses/normals, compound child indices and incarnation pins.

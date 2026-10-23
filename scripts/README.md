@@ -892,3 +892,11 @@ save continuation. It uses the existing fixture, shared target and two Cargo job
 Requires pinned Rust/Wasm, wasm-bindgen 0.2.129 and 12 GiB free; writes compressed
 traces, bindings and artifact hashes to a fresh directory. No game or device check.
 See [relative motion](../docs/relative-motion.md).
+
+`node crates/engine_runtime/examples/verify_rotation_sweep.mjs NEW_DIRECTORY`
+compares complete native-dev/release-Node-Wasm rotating-door, compound-gap,
+translating-pivot, filter and historical-save observations. Uses the existing
+body-query fixture and shared target with two Cargo jobs. Requires pinned
+Rust/Wasm tools, wasm-bindgen 0.2.129 and 12 GiB free. Retains compressed traces,
+bindings and artifact hashes in a fresh directory. No game or device check.
+See [rotation-aware sweeps](../docs/rotation-sweeps.md).

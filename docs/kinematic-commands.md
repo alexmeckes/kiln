@@ -188,3 +188,7 @@ escape, real compound geometry/gaps, composed parent scale, filtering, edited
 blockers, historical hits, cancellation, pause and saved continuation.
 The [sweep acceptance record](kinematic-sweeps-acceptance.json) also reruns the
 original kinematic native/Wasm fixture against the extended command contract.
+
+For two explicit paths that also rotate, use [rotation-aware sweeps](rotation-sweeps.md).
+They are a separate read-only pair query with conservative proximity/touch handling
+and explicit work limits; they do not change this API's movement semantics.

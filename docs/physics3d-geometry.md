@@ -100,7 +100,7 @@ world-space `query_point`, outward collider normal and `started_overlapping`.
 Touching counts as overlap; initial overlap returns distance zero even when
 moving away. Nearest equal-distance hits resolve by UUID. Overlaps return one
 UUID per body, sorted by UUID, with `total_matches` and explicit `truncated`.
-There is no rotational sweep; the supplied orientation stays fixed. Bounds and
+These free-shape casts keep the supplied orientation fixed. Bounds and
 unsupported/nonconvergent geometry fail explicitly. Legacy `sphere_cast` remains
 a compatible camera wrapper; legacy `ray_cast` retains its existing signature.
 
@@ -167,3 +167,7 @@ existing character and marked platform movement retain exclusive authority.
 
 Use [body motion tests](motion-tests.md) to predict travel with an existing body's
 admitted collider from a hypothetical world pose without stepping or mutating state.
+
+For two explicit paths that also rotate, use [rotation-aware sweeps](rotation-sweeps.md).
+They are a separate read-only pair query with conservative proximity/touch handling
+and explicit work limits; they do not change this API's movement semantics.

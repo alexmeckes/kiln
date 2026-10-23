@@ -278,12 +278,24 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         .get_mut(kinematic_commands_name::<D>())
         .unwrap()
         .descriptor["kinematic_contract"] = serde_json::json!({
-        "version": 6, "dimension": D,
+        "version": 7, "dimension": D,
         "commands": ["move_to", "move_and_collide", "move_and_slide", "teleport"],
         "max_commands": MAX_KINEMATIC_COMMANDS,
         "timing": "next_positive_solver_step", "authority": "ordinary_kinematic_only",
         "coordinates": "world_xyz_xy_z_zero", "completion": "one_step_then_hold",
         "receipts": "explicit_acknowledgement",
+        "rotation_sweep": {
+            "function": "test_rotation_sweep",
+            "request": "engine_core::rotation_sweep::RotationSweep",
+            "result": "engine_core::rotation_sweep::RotationSweepResult",
+            "state": "read_only_admitted_physics_snapshot",
+            "motion": "two_explicit_translating_pivots_with_fixed_world_axes",
+            "max_angle_radians": std::f32::consts::TAU, "max_pivot_meters": 1000,
+            "max_pair_tests": 65536, "max_samples": 65536,
+            "contact_tolerance_meters": 0.0001,
+            "initial_contact": "stop_including_touch_or_tolerance",
+            "overflow": "error_never_partial_success", "response": "caller_owned"
+        },
         "relative_motion": {
             "function": "test_relative_motion",
             "request": "engine_core::relative_motion::RelativeMotionTest",

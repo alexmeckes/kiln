@@ -22,19 +22,7 @@ pub fn test_relative_motion(
     let b = &state.links[&request.b.body.entity_id];
     let ca = &state.world.colliders[a.collider];
     let cb = &state.world.colliders[b.collider];
-    let filtered = if !a.enabled || !b.enabled {
-        Some(RelativeMotionFilter::Inactive)
-    } else if ca.is_sensor() || cb.is_sensor() {
-        Some(RelativeMotionFilter::Sensor)
-    } else if !ca.collision_groups().test(cb.collision_groups()) {
-        Some(RelativeMotionFilter::CollisionGroups)
-    } else if crate::collision_exceptions::excluded_colliders(state, &request.a.body.entity_id)
-        .contains(&b.collider.into_raw_parts())
-    {
-        Some(RelativeMotionFilter::Exception)
-    } else {
-        None
-    };
+    let filtered = pair_filter(state, &request.a.body.entity_id, &request.b.body.entity_id);
     let mut result = RelativeMotionResult {
         request: request.clone(),
         filtered,
@@ -165,4 +153,29 @@ fn vector(v: [f32; 3]) -> Vector {
 }
 fn coords(v: Vector) -> [f32; 3] {
     [v.x, v.y, 0.]
+}
+
+pub(crate) fn pair_filter(
+    state: &crate::state::PhysicsState,
+    a: &str,
+    b: &str,
+) -> Option<RelativeMotionFilter> {
+    let owner = a;
+    let a = &state.links[a];
+    let b = &state.links[b];
+    let ca = &state.world.colliders[a.collider];
+    let cb = &state.world.colliders[b.collider];
+    if !a.enabled || !b.enabled {
+        Some(RelativeMotionFilter::Inactive)
+    } else if ca.is_sensor() || cb.is_sensor() {
+        Some(RelativeMotionFilter::Sensor)
+    } else if !ca.collision_groups().test(cb.collision_groups()) {
+        Some(RelativeMotionFilter::CollisionGroups)
+    } else if crate::collision_exceptions::excluded_colliders(state, owner)
+        .contains(&b.collider.into_raw_parts())
+    {
+        Some(RelativeMotionFilter::Exception)
+    } else {
+        None
+    }
 }

@@ -196,6 +196,12 @@ body pose. Preserve admitted scale/offsets and sampled filters; never reconcile 
 edits, consume commands or grant movement authority during a query. Validate the
 source incarnation against both the world and admitted backend. Historical results
 do not become reservations or live references and are not refreshed on restore.
+`docs/rotation-sweeps.md` defines explicit translating pivots and signed world-axis
+turns. Preserve full winding and admitted convex children; bound the complete arc,
+not only endpoint shapes. Count complete child pairs and all contact samples;
+exhaustion or lost numerical progress fails without a partial result. Proximity
+candidates expose signed separation and tolerance. Initial contact stops, including
+separating motion. Saved paths/poses validate historically without resampling.
 `docs/relative-motion.md` defines two explicit fixed-orientation body paths over
 a common normalized interval. Validate both live/admitted incarnation pins before
 symmetric filtering. Preserve admitted geometry and transform both witnesses at
