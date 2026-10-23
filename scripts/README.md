@@ -884,3 +884,11 @@ It reuses the existing body-query fixture and SDK target with two Cargo jobs;
 requires pinned Rust/Wasm tools, wasm-bindgen 0.2.129 and 12 GiB free. It retains
 compressed full traces, module bindings and artifact hashes in the fresh directory.
 No new game, GPU or device proof. See [slide tests](../docs/slide-tests.md).
+
+`node crates/engine_runtime/examples/verify_relative_motion.mjs NEW_DIRECTORY`
+compares complete native-dev/release-Node-Wasm two-body translation queries:
+moving crossings and witnesses, compound gaps, filters, replacement history and
+save continuation. It uses the existing fixture, shared target and two Cargo jobs.
+Requires pinned Rust/Wasm, wasm-bindgen 0.2.129 and 12 GiB free; writes compressed
+traces, bindings and artifact hashes to a fresh directory. No game or device check.
+See [relative motion](../docs/relative-motion.md).

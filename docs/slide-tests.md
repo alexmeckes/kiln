@@ -25,6 +25,10 @@ Existing capsule/platformer and top-down circle motors retain their movement,
 gravity, floor, step, snap and carry policies. This general primitive supplies
 geometric sliding for custom movement; it does not infer character policy.
 
+For two explicitly moving bodies, use [relative-motion queries](relative-motion.md).
+They report pair impact geometry without changing this API's stationary-blocker
+sampling or applying a collision response.
+
 ## Geometry and resolution
 
 Each segment calls the same admitted-geometry [motion test](motion-tests.md).

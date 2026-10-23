@@ -196,6 +196,12 @@ body pose. Preserve admitted scale/offsets and sampled filters; never reconcile 
 edits, consume commands or grant movement authority during a query. Validate the
 source incarnation against both the world and admitted backend. Historical results
 do not become reservations or live references and are not refreshed on restore.
+`docs/relative-motion.md` defines two explicit fixed-orientation body paths over
+a common normalized interval. Validate both live/admitted incarnation pins before
+symmetric filtering. Preserve admitted geometry and transform both witnesses at
+impact. Count complete child-pair work even after an early hit; overflow is an
+error, never a partial earliest result. Saved observations validate historical
+identities without resampling or repinning. The query never applies a response.
 `docs/slide-tests.md` defines bounded retained-plane sweep-and-slide queries and
 queued kinematic endpoint execution. Keep original remainder distinct from projected
 remaining motion, preserve ordered segment/history observations, and distinguish touch

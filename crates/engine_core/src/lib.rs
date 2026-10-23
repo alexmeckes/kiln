@@ -39,6 +39,7 @@ pub mod kinematic_commands;
 pub mod motion_test;
 pub mod physics_material;
 pub mod recovery_test;
+pub mod relative_motion;
 pub mod slide_test;
 pub use hierarchy::HierarchyStats;
 pub mod input_contexts;

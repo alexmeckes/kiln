@@ -29,6 +29,10 @@ execute ordinary kinematic movement, submit a separate
 [`MoveAndCollide`](kinematic-commands.md) command. For a freely specified convex
 shape without an existing body, use the dimensional `shape_cast` query instead.
 
+For two explicitly moving bodies, use [relative-motion queries](relative-motion.md).
+They report pair impact geometry without changing this API's stationary-blocker
+sampling or applying a collision response.
+
 ## Geometry and filtering
 
 `from` supplies the hypothetical **body origin and orientation**, not a collider

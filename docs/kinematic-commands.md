@@ -61,6 +61,10 @@ again at application. XY rotation-locked bodies reject a changed target rotation
 For read-only prediction from a hypothetical pose, use [body motion tests](motion-tests.md).
 They share the sweep calculation without queuing or executing movement.
 
+For two explicitly moving bodies, use [relative-motion queries](relative-motion.md).
+They report pair impact geometry without changing this API's stationary-blocker
+sampling or applying a collision response.
+
 ## Collision-aware translation
 
 ```rust

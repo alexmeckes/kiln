@@ -278,12 +278,23 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         .get_mut(kinematic_commands_name::<D>())
         .unwrap()
         .descriptor["kinematic_contract"] = serde_json::json!({
-        "version": 5, "dimension": D,
+        "version": 6, "dimension": D,
         "commands": ["move_to", "move_and_collide", "move_and_slide", "teleport"],
         "max_commands": MAX_KINEMATIC_COMMANDS,
         "timing": "next_positive_solver_step", "authority": "ordinary_kinematic_only",
         "coordinates": "world_xyz_xy_z_zero", "completion": "one_step_then_hold",
         "receipts": "explicit_acknowledgement",
+        "relative_motion": {
+            "function": "test_relative_motion",
+            "request": "engine_core::relative_motion::RelativeMotionTest",
+            "result": "engine_core::relative_motion::RelativeMotionResult",
+            "state": "read_only_admitted_physics_snapshot",
+            "trajectories": "two_explicit_fixed_orientation_translations_over_unit_interval",
+            "geometry": "convex_or_compound_both_bodies",
+            "filters": "either_inactive_sensor_mutual_groups_or_pair_exception",
+            "max_pair_tests": 65536, "overflow": "error_never_partial_success",
+            "response": "caller_owned_no_motion_applied"
+        },
         "slide_test": {
             "function": "test_slide", "request": "engine_core::slide_test::SlideTest",
             "result": "engine_core::slide_test::SlideTestResult",

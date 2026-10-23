@@ -347,6 +347,14 @@ and historical hit identity. Queries never reconcile live edits, consume command
 or grant movement authority. Source incarnation checks reject expired/unreconciled
 replacements. Repeated queries preserve complete snapshots/checkpoints.
 
+[Relative-motion queries](relative-motion.md) sweep two explicit fixed-orientation
+translation paths over a common unit interval. Shared 2D/3D results retain both
+impact poses, world witnesses/normals, compound child indices and incarnation pins.
+Symmetric activation/sensor/group/exception filtering is explicit; complete child
+work is bounded and errors never return a partial hit. Saved observations survive
+replacement without resampling. This read-only pair primitive leaves collision
+response to callers and does not change stationary-world command execution.
+
 [Slide tests](slide-tests.md) add shared bounded 2D/3D sweep-and-slide planning
 and explicit `MoveAndSlide` commands for ordinary kinematics. Retained contact planes
 resolve wall/corner/crease residuals; ordered segments, limits and unresolved status
