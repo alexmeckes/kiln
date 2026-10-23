@@ -29,6 +29,10 @@ angular velocity, sleeping state and target incarnation. It does not predict que
 commands. Physical velocities live in the solver; do not move dynamic bodies by
 writing transforms or using a character motor at the same time.
 
+Optional [motion settings](body-motion-settings.md) configure damping, world-axis
+locks, sleeping and CCD. Locked-axis `SetVelocity` requests reject atomically;
+forces and impulses respect the solver locks.
+
 ## Timing and units
 
 Commands run in submission order after body/collider reconciliation inside the

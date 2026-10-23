@@ -23,6 +23,7 @@ pub(crate) struct BodyLink {
     pub body: RigidBodyHandle,
     pub collider: ColliderHandle,
     pub config: RigidBody2d,
+    pub motion_settings: Option<crate::BodyMotionSettings2d>,
     pub collider_config: Collider2d,
     /// World scale/depth used by the collider and presentation conversion.
     pub world_template: Transform,
@@ -147,6 +148,11 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             .colliders
             .get(link.collider)
             .ok_or("2D physics missing collider handle")?;
+        crate::motion_settings::validate_backend(
+            body,
+            link.motion_settings.as_ref(),
+            &link.config,
+        )?;
         validate_body(&link.config)?;
         validate_collider(&link.collider_config)?;
         geometry::validate_shape(&link.collider_config, &link.world_template)?;
@@ -296,10 +302,7 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                     &link.config,
                     link.character.is_some() || link.top_down.is_some(),
                 )
-            || body.locked_axes() != locked_axes(&link.config)
             || body.gravity_scale() != link.config.gravity_scale
-            || body.linear_damping() != 0.
-            || body.angular_damping() != 0.
             || body.dominance_group() != 0
             || body.additional_solver_iterations() != 0
             || body.soft_ccd_prediction() != 0.
@@ -313,7 +316,6 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                     MassProperties::default()
                 }
             || body.is_enabled() != link.enabled
-            || !body.is_ccd_enabled()
             || body.colliders() != [link.collider]
             || collider.parent() != Some(link.body)
             || collider.position_wrt_parent() != Some(&Pose::IDENTITY)
@@ -376,6 +378,7 @@ fn one_way_tile_exists(state: &PhysicsState, entity: &str, cell: [u32; 2]) -> bo
 }
 
 pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
+    crate::motion_settings::validate_world(world)?;
     crate::joints_backend::validate_restored(world)?;
     let state = world
         .resource::<PhysicsState>()
@@ -409,6 +412,7 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         }
         if world.is_entity_active(&id) != link.enabled
             || world.entity_generation(&id) != Some(link.generation)
+            || world.get::<crate::BodyMotionSettings2d>(&id) != link.motion_settings.as_ref()
             || world.get::<RigidBody2d>(&id) != Some(&link.config)
             || world.get::<Collider2d>(&id) != Some(&link.collider_config)
             || world.get::<Transform>(&id) != Some(&link.last_local)

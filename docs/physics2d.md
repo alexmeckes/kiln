@@ -10,6 +10,8 @@ lifetime-aware notifications, see [structured contacts](physics-contacts.md).
 
 For queued forces, torque, center/off-center impulses, velocity and wake controls
 on ordinary dynamic bodies, see [shared body controls](body-controls.md).
+Configure damping, axis locks, sleep and CCD through optional
+[body motion settings](body-motion-settings.md).
 
 ## Authoring and coordinates
 

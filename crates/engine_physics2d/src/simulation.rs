@@ -8,6 +8,7 @@ use rapier2d::prelude::*;
 use std::collections::BTreeSet;
 
 fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
+    crate::motion_settings::validate_world(world)?;
     crate::joints::validate_world(world)?;
     let body_ids = world.query::<RigidBody2d>();
     let characters = world.query::<CharacterController2d>();
@@ -216,6 +217,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     body,
                     collider: handle,
                     config,
+                    motion_settings: None,
                     collider_config: collider,
                     world_template: transform,
                     last_local: local,
@@ -259,6 +261,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             link.world_template = transform;
         }
     }
+    crate::motion_settings::reconcile(world)?;
     apply_activation(world);
     Ok(())
 }

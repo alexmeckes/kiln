@@ -91,6 +91,13 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Vec<RigidBodyHan
                     body.apply_torque_impulse(impulse[2], true)
                 }
                 BodyCommand::SetVelocity { linear, angular } => {
+                    let settings = link.motion_settings.clone().unwrap_or_default();
+                    if (0..3).any(|i| {
+                        (settings.lock_translation[i] && linear[i] != 0.)
+                            || (settings.lock_rotation[i] && angular[i] != 0.)
+                    }) {
+                        return Err(BodyCommandOutcome::UnsupportedBody);
+                    }
                     if link.config.lock_rotation && angular[2] != 0. {
                         return Err(BodyCommandOutcome::UnsupportedBody);
                     }

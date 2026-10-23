@@ -187,6 +187,12 @@ accumulate. Stage body mutations before publication, preserve rejected commands'
 preimages, and clear backend accumulators after each step. Inactive/global-paused
 bodies defer intent. Restore validates historical pins without executing cleanup.
 
+`docs/body-motion-settings.md` defines optional dynamic-body damping, world-axis
+locks, sleep policy and CCD. Preserve legacy defaults and union the 2D rotation
+lock. Reconcile effective edits in place, project locked motion and retain tiny
+solver roundoff on unchanged settings. No-op edits must not reset sleeping history.
+Restore compares authored/cached/backend settings without executing setters.
+
 `docs/physics-contacts.md` defines opt-in completed 2D/3D solver contact frames.
 Keep historical witnesses and incarnations through zero-time edits and restore.
 Read solved cluster manifolds for impulses; mark merged subshape provenance and

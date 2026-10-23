@@ -338,6 +338,14 @@ solver state without applying forces twice. Ordinary dynamic bodies are supporte
 kinematic/controller adapters retain their own authority. Existing immediate 2D
 helpers remain available.
 
+[Body motion settings](body-motion-settings.md) optionally configure 2D/3D linear
+and angular damping, world-axis translation/rotation locks, sleep policy and CCD.
+Defaults retain existing behavior. Effective settings changes update dynamic bodies
+in place; unchanged settings preserve solver/sleep history. Saved backend values
+must agree with authored and cached settings. Controller/kinematic/fixed ownership
+is excluded, and CCD remains a bounded solver capability rather than a guarantee
+for arbitrary fast or sensor crossings.
+
 [Structured contact observations](physics-contacts.md) optionally expose bounded
 completed 2D/3D solver witnesses, canonical normals and measured normal impulses.
 Typed next-boundary begin/persist/end notices preserve independent readers and

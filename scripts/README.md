@@ -803,3 +803,12 @@ replacement and save continuation. Independent mass/inertia checks verify the
 physical effect. It uses two build jobs, the shared SDK target and compressed
 traces; it requires 12 GiB free. No game, private Cargo cache or device is created.
 See [the contract](../docs/body-controls.md).
+
+### Rigid-body motion settings
+
+`node crates/engine_runtime/examples/verify_body_motion.mjs NEW_DIRECTORY`
+compares complete native-dev/release-Node-Wasm 2D/3D damping, axis locks,
+sleep/wake, activation, pause, CCD crossings and saved continuation. It checks
+that settings edits retain solver handles. Uses two build jobs, the shared SDK
+cache, compressed traces and a 12 GiB free-space guard. No new game or device
+is created. See [the contract](../docs/body-motion-settings.md).

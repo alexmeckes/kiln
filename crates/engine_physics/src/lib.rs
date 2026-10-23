@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod motion_settings;
+pub use motion_settings::{BODY_MOTION_SETTINGS, BodyMotionSettings3d};
 mod body_controls;
 pub use body_controls::{body_motion, queue_body_command};
 mod contacts;
@@ -183,6 +185,7 @@ struct BodyLink {
     body: RigidBodyHandle,
     collider: ColliderHandle,
     config: RigidBody,
+    motion_settings: Option<BodyMotionSettings3d>,
     collider_config: Collider,
     mesh_config: Option<TriMeshCollider>,
     terrain_config: Option<engine_model::TerrainDefinition>,
@@ -363,6 +366,7 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
                     .into(),
             );
         }
+        motion_settings::validate_backend(body, link.motion_settings.as_ref())?;
         validate_body(&link.config)?;
         validate_collider(&link.collider_config)?;
         if link.platform {
@@ -425,6 +429,7 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
 pub struct PhysicsTypesPlugin;
 impl Plugin for PhysicsTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        motion_settings::register(builder)?;
         builder.register_component::<RigidBody>(
             RIGID_BODY,
             json!({
@@ -554,6 +559,7 @@ impl Plugin for PhysicsPlugin {
             initialize,
         )?;
         let mut step_descriptor = SystemDescriptor::new("physics.step")
+            .reads(BODY_MOTION_SETTINGS)
             .writes(engine_core::body_controls::body_controls_name::<3>())
             .reads(PHYSICS_SETTINGS)
             .reads(COLLIDER)
@@ -627,6 +633,7 @@ impl Plugin for PhysicsPlugin {
     }
 }
 fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
+    motion_settings::validate_world(world)?;
     vehicle::validate_restored(world)?;
     vehicle::validate_world(world)?;
     geometry::validate_world(world)?;
@@ -664,6 +671,7 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
                 &physical_world_transform(transform, parent)?,
                 &link.last_transform,
             )
+            || world.get::<BodyMotionSettings3d>(&id) != link.motion_settings.as_ref()
             || body != &link.config
             || collider != &link.collider_config
             || world.get::<TriMeshCollider>(&id) != link.mesh_config.as_ref()
@@ -804,6 +812,7 @@ enum ReconcileIntent {
 }
 
 fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), String> {
+    motion_settings::validate_world(world)?;
     vehicle::validate_world(world)?;
     geometry::validate_world(world)?;
     character::validate_world(world)?;
@@ -973,6 +982,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                     body,
                     collider: collider_handle,
                     config,
+                    motion_settings: None,
                     collider_config: collider,
                     mesh_config: mesh,
                     terrain_config: terrain,
@@ -1028,6 +1038,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
             link.parent_matrix = parent;
         }
     }
+    motion_settings::reconcile(world)?;
     apply_activation(world);
     joints_backend::reconcile(world)
 }

@@ -3,6 +3,8 @@
 #[cfg(test)]
 extern crate self as engine_physics2d;
 mod audio;
+mod motion_settings;
+pub use motion_settings::{BODY_MOTION_SETTINGS, BodyMotionSettings2d};
 mod body_controls;
 pub use body_controls::{body_motion, queue_body_command};
 mod contacts;
@@ -53,6 +55,7 @@ pub struct Physics2dTypesPlugin;
 impl Plugin for Physics2dTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         types::register(builder)?;
+        motion_settings::register(builder)?;
         joints::register(builder)?;
         character::register(builder)?;
         top_down::register(builder)?;
@@ -120,6 +123,7 @@ impl Plugin for Physics2dPlugin {
             simulation::initialize,
         )?;
         let mut step_descriptor = SystemDescriptor::new("physics2d.step")
+            .reads(BODY_MOTION_SETTINGS)
             .writes(engine_core::body_controls::body_controls_name::<2>())
             .reads(PHYSICS_JOINT2D)
             .writes(JOINT_STATE2D)
