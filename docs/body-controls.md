@@ -37,6 +37,9 @@ Use [owned body influences](body-influences.md) when multiple producers must com
 persistent forces or override a body's gravity. Their forces add to this queue's
 legacy base; `ClearForces` does not cancel independently owned contributions.
 
+Optional [mass properties](body-mass-properties.md) select the center of mass and
+rotational inertia used by center/point impulses, torque and persistent forces.
+
 ## Timing and units
 
 Commands run in submission order after body/collider reconciliation inside the

@@ -26,6 +26,7 @@ pub mod activation;
 pub mod atomic_commands;
 pub mod body_controls;
 pub mod body_influences;
+pub mod body_mass_properties;
 pub mod body_motion_settings;
 pub mod change_tracking;
 pub mod collision_exceptions;

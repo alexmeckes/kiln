@@ -813,6 +813,15 @@ sleep and saved continuation. Requires the pinned Rust/Wasm and wasm-bindgen too
 and at least 12 GiB free disk. Uses the shared SDK target, two Cargo jobs and a fresh
 evidence directory; no private cache or game. See [the contract](../docs/body-influences.md).
 
+### Body mass distribution
+
+`node crates/engine_runtime/examples/verify_body_mass_properties.mjs NEW_DIRECTORY`
+compares complete native/Wasm mass-distribution fixtures: center/point impulses,
+principal inertia frames, shape/mass edits, pause, inactivity, sleep, replacement
+and exact save continuation. Requires pinned Rust/Wasm/wasm-bindgen tools and
+12 GiB free; uses the shared SDK target and two jobs. No game or private cache.
+See [the contract](../docs/body-mass-properties.md).
+
 ### Rigid-body motion settings
 
 `node crates/engine_runtime/examples/verify_body_motion.mjs NEW_DIRECTORY`

@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod mass_properties;
+pub use mass_properties::{BODY_MASS_PROPERTIES, BodyMassProperties3d, body_mass_properties};
 mod motion_settings;
 pub use motion_settings::{BODY_MOTION_SETTINGS, BodyMotionSettings3d};
 mod collision_exceptions;
@@ -188,6 +190,7 @@ struct BodyLink {
     collider: ColliderHandle,
     config: RigidBody,
     motion_settings: Option<BodyMotionSettings3d>,
+    mass_properties: Option<BodyMassProperties3d>,
     collider_config: Collider,
     mesh_config: Option<TriMeshCollider>,
     terrain_config: Option<engine_model::TerrainDefinition>,
@@ -374,6 +377,23 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
             );
         }
         motion_settings::validate_backend(body, link.motion_settings.as_ref())?;
+        let expected_mass = mass_properties::resolve(
+            collider.shared_shape(),
+            link.config.mass,
+            link.mass_properties.as_ref(),
+        )?;
+        if collider.mass_properties() != expected_mass
+            || body.mass_properties().additional_local_mprops.is_some()
+            || body.mass_properties().local_mprops
+                != if link.enabled {
+                    expected_mass
+                } else {
+                    MassProperties::default()
+                }
+        {
+            return Err("Body mass properties disagree with solver checkpoint".into());
+        }
+
         validate_body(&link.config)?;
         validate_collider(&link.collider_config)?;
         if link.platform {
@@ -437,6 +457,7 @@ pub struct PhysicsTypesPlugin;
 impl Plugin for PhysicsTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         motion_settings::register(builder)?;
+        mass_properties::register(builder)?;
         builder.register_component::<RigidBody>(
             RIGID_BODY,
             json!({
@@ -553,6 +574,7 @@ impl Plugin for PhysicsPlugin {
         )?;
         builder.add_startup_system(
             SystemDescriptor::new("physics.initialize")
+                .reads(BODY_MASS_PROPERTIES)
                 .reads(RIGID_BODY)
                 .reads(COLLIDER)
                 .reads(TRIMESH_COLLIDER)
@@ -570,6 +592,7 @@ impl Plugin for PhysicsPlugin {
         )?;
         let mut step_descriptor = SystemDescriptor::new("physics.step")
             .reads(BODY_MOTION_SETTINGS)
+            .reads(BODY_MASS_PROPERTIES)
             .writes(engine_core::body_controls::body_controls_name::<3>())
             .writes(engine_core::body_influences::body_influences_name::<3>())
             .reads(PHYSICS_SETTINGS)
@@ -647,6 +670,7 @@ impl Plugin for PhysicsPlugin {
 }
 fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
     motion_settings::validate_world(world)?;
+    mass_properties::validate_world(world)?;
     vehicle::validate_restored(world)?;
     vehicle::validate_world(world)?;
     geometry::validate_world(world)?;
@@ -685,6 +709,7 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
                 &link.last_transform,
             )
             || world.get::<BodyMotionSettings3d>(&id) != link.motion_settings.as_ref()
+            || world.get::<BodyMassProperties3d>(&id) != link.mass_properties.as_ref()
             || body != &link.config
             || collider != &link.collider_config
             || world.get::<TriMeshCollider>(&id) != link.mesh_config.as_ref()
@@ -826,6 +851,7 @@ enum ReconcileIntent {
 
 fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), String> {
     motion_settings::validate_world(world)?;
+    mass_properties::validate_world(world)?;
     vehicle::validate_world(world)?;
     geometry::validate_world(world)?;
     character::validate_world(world)?;
@@ -996,6 +1022,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                     collider: collider_handle,
                     config,
                     motion_settings: None,
+                    mass_properties: None,
                     collider_config: collider,
                     mesh_config: mesh,
                     terrain_config: terrain,
@@ -1052,6 +1079,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
         }
     }
     motion_settings::reconcile(world)?;
+    mass_properties::reconcile(world)?;
     collision_exceptions::reconcile(world)?;
     apply_activation(world);
     joints_backend::reconcile(world)

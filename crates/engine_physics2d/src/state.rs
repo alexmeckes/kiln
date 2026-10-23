@@ -24,6 +24,7 @@ pub(crate) struct BodyLink {
     pub collider: ColliderHandle,
     pub config: RigidBody2d,
     pub motion_settings: Option<crate::BodyMotionSettings2d>,
+    pub mass_properties: Option<crate::BodyMassProperties2d>,
     pub collider_config: Collider2d,
     /// World scale/depth used by the collider and presentation conversion.
     pub world_template: Transform,
@@ -284,13 +285,25 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                 );
             }
         }
-        let expected = geometry::collision_shape(
+        let mut expected = geometry::collision_shape(
             &link.collider_config,
             &link.world_template,
             link.tiles.as_ref(),
         )?
         .mass(link.config.mass)
         .build();
+        let expected_mass = crate::mass_properties::resolve(
+            expected.shared_shape(),
+            link.config.mass,
+            link.mass_properties.as_ref(),
+        )?;
+        if link
+            .mass_properties
+            .as_ref()
+            .is_some_and(|s| *s != crate::BodyMassProperties2d::default())
+        {
+            expected.set_mass_properties(expected_mass);
+        }
         let same_shape = postcard::to_allocvec(expected.shared_shape())
             .map_err(|e| e.to_string())?
             == postcard::to_allocvec(collider.shared_shape()).map_err(|e| e.to_string())?;
@@ -347,7 +360,7 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                 )
         {
             return Err(format!(
-                "2D physics checkpoint backend disagrees with authored state: entity={id}, enabled={}, body_enabled={}, collider_enabled={}, mass_matches={}, pose_matches={}",
+                "2D physics checkpoint backend disagrees with authored state: entity={id}, enabled={}, body_enabled={}, collider_enabled={}, mass_matches={}, pose_matches={}, local_pose_matches={}, collider_mass_matches={}, additional_mass={}",
                 link.enabled,
                 body.is_enabled(),
                 collider.is_enabled(),
@@ -357,7 +370,15 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                     } else {
                         MassProperties::default()
                     },
-                collider.position() == body.position()
+                collider.position() == body.position(),
+                link.last_local
+                    == geometry::local_from_pose(
+                        body.position(),
+                        &link.world_template,
+                        link.parent_matrix
+                    ),
+                collider.mass_properties() == expected.mass_properties(),
+                body.mass_properties().additional_local_mprops.is_some()
             ));
         }
     }
@@ -383,6 +404,7 @@ fn one_way_tile_exists(state: &PhysicsState, entity: &str, cell: [u32; 2]) -> bo
 
 pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
     crate::motion_settings::validate_world(world)?;
+    crate::mass_properties::validate_world(world)?;
     crate::joints_backend::validate_restored(world)?;
     let state = world
         .resource::<PhysicsState>()
@@ -417,6 +439,7 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         if world.is_entity_active(&id) != link.enabled
             || world.entity_generation(&id) != Some(link.generation)
             || world.get::<crate::BodyMotionSettings2d>(&id) != link.motion_settings.as_ref()
+            || world.get::<crate::BodyMassProperties2d>(&id) != link.mass_properties.as_ref()
             || world.get::<RigidBody2d>(&id) != Some(&link.config)
             || world.get::<Collider2d>(&id) != Some(&link.collider_config)
             || world.get::<Transform>(&id) != Some(&link.last_local)

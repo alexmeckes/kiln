@@ -345,6 +345,13 @@ inspection and exact saves are shared. Constant contributions allow sleeping;
 changed intent wakes at the solver boundary. Spatial areas and force-at-point game
 policy remain explicit consumers of existing primitives.
 
+[Mass distribution](body-mass-properties.md) supports independent automatic/custom
+centers of mass and rotational inertia in 2D/3D, including oriented principal axes.
+Read-only inspection exposes resolved physical values; edits preserve pose and
+velocities while waking effective changes. Collider rebuilds reapply overrides,
+point impulses use the selected center, and saves validate authored/cache/backend
+agreement. Custom values use physical units independent of visual scale.
+
 [Body motion settings](body-motion-settings.md) optionally configure 2D/3D linear
 and angular damping, world-axis translation/rotation locks, sleep policy and CCD.
 Defaults retain existing behavior. Effective settings changes update dynamic bodies

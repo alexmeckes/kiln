@@ -194,6 +194,13 @@ sampled state through pause and restore. Inactivity suspends; expiry removes at 
 next sample. Restore authored backend gravity scale and clear transient forces
 before saves; constant contributions must allow sleep.
 
+`docs/body-mass-properties.md` defines optional body-local centers and principal
+inertia. Derive omitted values from the complete scaled collider and total mass;
+custom physical units do not scale with visuals. Keep geometry centered, reconcile
+in place before integration, preserve pose/velocities, and retain exact no-op sleep
+history. Restore verifies authored/cache/backend agreement without setters. Point
+impulses and forces share these properties; locks remain solver authority.
+
 `docs/body-motion-settings.md` defines optional dynamic-body damping, world-axis
 locks, sleep policy and CCD. Preserve legacy defaults and union the 2D rotation
 lock. Reconcile effective edits in place, project locked motion and retain tiny
