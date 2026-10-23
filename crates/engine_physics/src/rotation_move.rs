@@ -76,6 +76,7 @@ pub(crate) fn plan(
                 angle: 0.,
             };
             let query = RotationSweep {
+                initial_contact: InitialContact::AllowSeparation,
                 a: segment.clone(),
                 b: blocker,
                 max_pair_tests: remaining_pairs,

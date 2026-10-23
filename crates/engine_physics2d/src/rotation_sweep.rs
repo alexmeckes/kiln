@@ -10,7 +10,7 @@ use rapier2d::{
 };
 
 /// Read admitted geometry and policy without reconciling, executing or reserving motion.
-/// Touching/within-tolerance pairs stop at zero even when separating. The caller owns response.
+/// Initial contact follows the explicit stop or certified-separation policy.
 pub fn test_rotation_sweep(
     world: &EngineWorld,
     request: &RotationSweep,
@@ -87,6 +87,73 @@ pub fn test_rotation_sweep(
                     return Err("Rotation sweep lost conservative numerical progress".into());
                 }
                 if h.dist <= ROTATION_SWEEP_TOLERANCE {
+                    if h.dist >= 0.
+                        && request.initial_contact == InitialContact::AllowSeparation
+                        && fraction < 1.
+                        && (request.a.displacement != [0.; 3]
+                            || request.b.displacement != [0.; 3]
+                            || request.a.angle != 0.
+                            || request.b.angle != 0.)
+                    {
+                        let normal =
+                            glam::DVec3::from_array(coords(h.normal1).map(f64::from)).normalize();
+                        let origin = (glam::Vec3::from_array(pose_a.translation)
+                            + glam::Quat::from_array(pose_a.rotation).normalize()
+                                * glam::Vec3::from_array(request.a.pivot))
+                        .as_dvec3();
+                        let plane_speed = normal.dot(
+                            (glam::Vec3::from_array(request.a.displacement).as_dvec3()
+                                + glam::Vec3::from_array(request.b.displacement).as_dvec3())
+                                * 0.5,
+                        );
+                        if let (Some(sa), Some(sb)) = (
+                            crate::contact_separation::support(
+                                &request.a,
+                                a.local,
+                                a.shape,
+                                fraction,
+                                normal,
+                                origin,
+                                plane_speed,
+                            ),
+                            crate::contact_separation::support(
+                                &request.b,
+                                b.local,
+                                b.shape,
+                                fraction,
+                                normal,
+                                origin,
+                                plane_speed,
+                            ),
+                        ) && let Some(span) = engine_core::contact_separation::certified_prefix(
+                            &sa,
+                            &sb,
+                            1. - fraction,
+                            [
+                                normal
+                                    .dot(glam::Vec3::from_array(request.b.displacement).as_dvec3())
+                                    - plane_speed,
+                                0.,
+                                normal
+                                    .dot(glam::Vec3::from_array(request.a.displacement).as_dvec3())
+                                    - plane_speed,
+                            ],
+                            &mut result.samples,
+                            request.max_samples,
+                        )? {
+                            let mut next = (fraction + span).min(1.);
+                            if next - fraction > span {
+                                next = next.next_down();
+                            }
+                            if next == 1. {
+                                break;
+                            }
+                            if next > fraction {
+                                fraction = next;
+                                continue;
+                            }
+                        }
+                    }
                     let hit = RotationSweepHit {
                         fraction,
                         pose_a,

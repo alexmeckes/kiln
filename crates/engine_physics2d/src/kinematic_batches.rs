@@ -283,6 +283,7 @@ fn solve(
                 let observation = crate::test_rotation_sweep(
                     w,
                     &RotationSweep {
+                        initial_contact: InitialContact::AllowSeparation,
                         a: a.clone(),
                         b,
                         max_pair_tests: remaining_pairs,

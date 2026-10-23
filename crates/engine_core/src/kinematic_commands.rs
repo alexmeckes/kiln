@@ -58,6 +58,13 @@ pub enum KinematicCommand {
     MovePlatform {
         request: crate::rotation_move::RotationMove,
     },
+    /// Explicit bounded correction from the current boundary. Only a completely
+    /// satisfied recovery is published, as a zero-velocity placement.
+    Recover {
+        clearance: f32,
+        max_distance: f32,
+        max_iterations: u8,
+    },
     /// Set this world pose before integration, with zero travel velocity.
     Teleport { pose: KinematicPose },
 }
@@ -69,13 +76,28 @@ impl KinematicCommand {
             Self::MoveAndCollide { .. }
             | Self::MoveAndSlide { .. }
             | Self::MoveAndRotate { .. }
-            | Self::MovePlatform { .. } => None,
+            | Self::MovePlatform { .. }
+            | Self::Recover { .. } => None,
         }
     }
     pub fn validate<const D: u8>(&self) -> Result<(), String> {
         match self {
             Self::MoveTo { pose } | Self::Teleport { pose } => pose.validate::<D>(),
             Self::MoveAndRotate { request } => request.validate::<D>(),
+            Self::Recover {
+                clearance,
+                max_distance,
+                max_iterations,
+            } => crate::recovery_test::RecoveryTest {
+                from: KinematicPose {
+                    translation: [0.; 3],
+                    rotation: [0., 0., 0., 1.],
+                },
+                clearance: *clearance,
+                max_distance: *max_distance,
+                max_iterations: *max_iterations,
+            }
+            .validate::<D>(),
             Self::MovePlatform { request } => {
                 request.validate::<D>()?;
                 let axis = if D == 2 { [0., 0., 1.] } else { [0., 1., 0.] };
@@ -134,6 +156,7 @@ pub enum KinematicOutcome {
     VelocityOutOfRange,
     PoseOutOfRange,
     QueryFailed,
+    RecoveryUnresolved,
     Superseded,
 }
 fn vector<const D: u8>(value: &[f32; 3], bound: f32) -> bool {
@@ -197,6 +220,9 @@ pub struct KinematicRecord {
     pub command: KinematicCommand,
     pub outcome: Option<KinematicOutcome>,
     pub motion: Option<KinematicMotion>,
+    /// Complete historical recovery observation, including an unresolved attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<crate::recovery_test::RecoveryTestResult>,
 }
 #[doc(hidden)]
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -222,6 +248,50 @@ pub fn validate<const D: u8>(state: &KinematicCommands<D>) -> Result<(), String>
         last = r.id.0;
         if (r.outcome == Some(KinematicOutcome::Applied)) != r.motion.is_some() {
             return Err("Kinematic receipt/motion mismatch".into());
+        }
+        match (&r.command, &r.recovery) {
+            (
+                KinematicCommand::Recover {
+                    clearance,
+                    max_distance,
+                    max_iterations,
+                },
+                Some(result),
+            ) => {
+                let request = crate::recovery_test::RecoveryTest {
+                    from: result.from.clone(),
+                    clearance: *clearance,
+                    max_distance: *max_distance,
+                    max_iterations: *max_iterations,
+                };
+                result.validate::<D>(&request)?;
+                if result.target != r.target
+                    || (result.unresolved
+                        && r.outcome != Some(KinematicOutcome::RecoveryUnresolved))
+                    || (!result.unresolved
+                        && !matches!(
+                            r.outcome,
+                            Some(KinematicOutcome::Applied | KinematicOutcome::Superseded)
+                        ))
+                    || r.motion.as_ref().is_some_and(|m| {
+                        !crate::rotation_move::same_pose(&m.end, &result.end)
+                            || m.linear != [0.; 3]
+                            || m.angular != [0.; 3]
+                    })
+                {
+                    return Err("Kinematic recovery receipt mismatch".into());
+                }
+            }
+            (_, Some(_)) => return Err("Recovery observation on another command".into()),
+            (KinematicCommand::Recover { .. }, None)
+                if r.outcome == Some(KinematicOutcome::Applied) =>
+            {
+                return Err("Missing recovery observation".into());
+            }
+            (_, None) if r.outcome == Some(KinematicOutcome::RecoveryUnresolved) => {
+                return Err("Missing unresolved recovery".into());
+            }
+            _ => {}
         }
         if let Some(m) = &r.motion {
             m.end.validate::<D>()?;
@@ -328,14 +398,15 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         .get_mut(kinematic_commands_name::<D>())
         .unwrap()
         .descriptor["kinematic_contract"] = serde_json::json!({
-        "version": 10, "dimension": D,
+        "version": 11, "dimension": D,
         "coordinated_batches": crate::kinematic_batches::kinematic_batches_name::<D>(),
         "batch_member_conflicts": "reject_while_pending",
-        "commands": ["move_to", "move_and_collide", "move_and_slide", "move_and_rotate", "move_platform", "teleport"],
+        "commands": ["move_to", "move_and_collide", "move_and_slide", "move_and_rotate", "move_platform", "recover", "teleport"],
         "max_commands": MAX_KINEMATIC_COMMANDS,
         "timing": "next_positive_solver_step", "authority": "ordinary_kinematic_or_explicit_platform_move",
         "coordinates": "world_xyz_xy_z_zero", "completion": "one_step_then_hold",
         "receipts": "explicit_acknowledgement",
+        "recovery_command": {"command":"Recover","authority":"ordinary_kinematic_or_resting_platform","publication":"satisfied_only_zero_velocity_placement","unresolved":"receipt_without_motion","implicit":false},
         "platform_move": {
             "function": "queue_platform_move", "command": "MovePlatform",
             "authority": "resting_marked_kinematic_box", "pivot": "centered_com",
@@ -349,10 +420,13 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
             "max_solver_steps": 32, "subdivision": "shared_angle_dependent_pi_over_16", "path": "piecewise_linear_com_signed_short_turns",
             "blockers": "reconciled_stationary_snapshot", "max_pair_tests": 65536, "max_samples": 65536,
             "receipt": "retained_segments_and_winning_pair_observation",
-            "initial_contact": "stop_including_touch_or_tolerance", "overflow": "reject_before_movement"
+            "initial_contact": "certified_separation_or_stop", "overflow": "reject_before_movement"
         },
         "rotation_sweep": {
             "function": "test_rotation_sweep",
+            "initial_contact":"stop_by_default_or_certified_separation",
+            "movement_initial_contact":"certified_separation",
+            "work":"contact_samples_and_support_point_extrema_share_max_samples",
             "request": "engine_core::rotation_sweep::RotationSweep",
             "result": "engine_core::rotation_sweep::RotationSweepResult",
             "state": "read_only_admitted_physics_snapshot",
@@ -360,7 +434,6 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
             "max_angle_radians": std::f32::consts::TAU, "max_pivot_meters": 1000,
             "max_pair_tests": 65536, "max_samples": 65536,
             "contact_tolerance_meters": 0.0001,
-            "initial_contact": "stop_including_touch_or_tolerance",
             "overflow": "error_never_partial_success", "response": "caller_owned"
         },
         "relative_motion": {
@@ -419,6 +492,15 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         validate(s)?;
         for r in &s.records {
             w.validate_entity_lifetime_history(&r.target)?;
+            if let Some(recovery) = &r.recovery {
+                for c in recovery
+                    .initial_contacts
+                    .iter()
+                    .chain(&recovery.remaining_contacts)
+                {
+                    w.validate_entity_lifetime_history(&c.collider)?;
+                }
+            }
             if let Some(rotation) = r.motion.as_ref().and_then(|m| m.rotation.as_ref())
                 && let Some(hit) = &rotation.hit
             {
@@ -474,6 +556,7 @@ pub fn enqueue<const D: u8>(
         command,
         outcome: None,
         motion: None,
+        recovery: None,
     });
     validate(&next)?;
     *w.resource_mut::<KinematicCommands<D>>().unwrap() = next;

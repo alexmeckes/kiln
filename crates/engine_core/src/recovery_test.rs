@@ -99,3 +99,47 @@ pub struct RecoveryTestResult {
     pub distance_used: f32,
     pub pair_tests: u32,
 }
+
+impl RecoveryTestResult {
+    /// Validate retained structure and budgets without refreshing its geometry.
+    pub fn validate<const D: u8>(&self, request: &RecoveryTest) -> Result<(), String> {
+        request.validate::<D>()?;
+        self.from.validate::<D>()?;
+        self.end.validate::<D>()?;
+        if self.from != request.from
+            || self.end.rotation != self.from.rotation
+            || self.correction
+                != std::array::from_fn(|i| self.end.translation[i] - self.from.translation[i])
+            || !self.distance_used.is_finite()
+            || self.distance_used < 0.
+            || self.distance_used > request.max_distance
+            || glam::Vec3::from_array(self.correction).length()
+                > self.distance_used + RECOVERY_TOLERANCE
+            || self.iterations > request.max_iterations
+            || self.pair_tests > MAX_RECOVERY_PAIR_TESTS
+            || self.initial_contacts.len() > MAX_RECOVERY_CONTACTS
+            || self.remaining_contacts.len() > MAX_RECOVERY_CONTACTS
+            || self.unresolved != (self.status != RecoveryStatus::Satisfied)
+            || self.unresolved
+                == self
+                    .remaining_contacts
+                    .iter()
+                    .all(|c| request.clearance - c.separation <= RECOVERY_TOLERANCE)
+            || (self.iterations == 0
+                && (self.distance_used != 0.
+                    || self.from != self.end
+                    || self.initial_contacts != self.remaining_contacts))
+        {
+            return Err("Invalid retained recovery observation".into());
+        }
+        for contacts in [&self.initial_contacts, &self.remaining_contacts] {
+            for c in contacts {
+                c.validate::<D>()?;
+                if c.collider == self.target {
+                    return Err("Recovery cannot contact its own body".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}

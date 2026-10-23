@@ -51,9 +51,10 @@ are stationary samples taken before queued targets publish; use [kinematic batch
 when multiple prescribed movers need coordinated execution. Other queued motion
 and subsequent dynamic movement are not predicted or reserved.
 
-A hit truncates the segment and holds for the remaining slices. Initial overlap,
-touching or separation within the query's **0.0001 m tolerance** stops immediately,
-even when moving away. There is no implicit recovery, sliding, rider carry or
+A hit truncates the segment and holds for the remaining slices. Strict initial penetration stops immediately. Nonpenetrating contact within the query's
+**0.0001 m tolerance** uses [certified separation](contact-motion.md), allowing
+bounded movement away or along a surface without skipping later re-entry.
+There is no implicit recovery, sliding, rider carry or
 crush policy. A proximity hit is conservative, not an exact mathematical impact.
 
 The complete plan, local transforms and every segment's velocity limits are

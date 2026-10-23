@@ -28,7 +28,9 @@ if !recovery.unresolved {
 
 Use this for spawn placement checks, explicit correction after a teleport, or
 custom motor recovery. Ordinary kinematics can apply an accepted result through
-a separate [`Teleport`](kinematic-commands.md) command. Dynamic bodies and
+a separate [`Teleport`](kinematic-commands.md) command. Prefer the explicit
+[`Recover` command](contact-motion.md) when correction should be recomputed from
+the execution boundary and applied only if fully satisfied. Dynamic bodies and
 character/platform adapters retain their existing movement authority. Queries
 on their geometry do not bypass that authority. Recheck the scene and identities
 if anything changes before application.

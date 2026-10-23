@@ -63,6 +63,7 @@ pub fn request(w: &EngineWorld) -> RotationSweep {
         }
     };
     RotationSweep {
+        initial_contact: InitialContact::Stop,
         a: path(sweeps::PUSHER, std::f32::consts::FRAC_PI_2),
         b: path(sweeps::WALL, 0.),
         max_pair_tests: MAX_ROTATION_PAIR_TESTS,

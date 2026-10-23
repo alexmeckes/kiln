@@ -31,6 +31,8 @@ pub fn queue_platform_move(
 fn command_eligible(world: &EngineWorld, id: &str, command: &KinematicCommand) -> bool {
     if matches!(command, KinematicCommand::MovePlatform { .. }) {
         crate::platform_motion::eligible(world, id)
+    } else if matches!(command, KinematicCommand::Recover { .. }) {
+        eligible(world, id) || crate::platform_motion::eligible(world, id)
     } else {
         eligible(world, id)
     }
@@ -118,9 +120,9 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
                     ..Default::default()
                 })
             }
-            KinematicCommand::MoveAndRotate { .. } | KinematicCommand::MovePlatform { .. } => {
-                *body.position()
-            }
+            KinematicCommand::MoveAndRotate { .. }
+            | KinematicCommand::MovePlatform { .. }
+            | KinematicCommand::Recover { .. } => *body.position(),
             KinematicCommand::MoveAndCollide { displacement, .. }
             | KinematicCommand::MoveAndSlide { displacement, .. } => {
                 let mut next = *body.position();
@@ -132,7 +134,10 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
             r.outcome = Some(KinematicOutcome::PoseOutOfRange);
             continue;
         }
-        let teleport = matches!(r.command, KinematicCommand::Teleport { .. });
+        let teleport = matches!(
+            r.command,
+            KinematicCommand::Teleport { .. } | KinematicCommand::Recover { .. }
+        );
         let check_endpoint = |body: &mut rapier3d::prelude::RigidBody,
                               next: Pose,
                               step_dt: f32|
@@ -170,6 +175,37 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
         if let Err(outcome) = check_endpoint(&mut body, next, dt) {
             r.outcome = Some(outcome);
             continue;
+        }
+        if let KinematicCommand::Recover {
+            clearance,
+            max_distance,
+            max_iterations,
+        } = &r.command
+        {
+            let request = engine_core::recovery_test::RecoveryTest {
+                from: crate::rotation_move::observed(body.position()),
+                clearance: *clearance,
+                max_distance: *max_distance,
+                max_iterations: *max_iterations,
+            };
+            let result = match crate::test_recovery(world, &r.target, &request) {
+                Ok(result) => result,
+                Err(_) => {
+                    r.outcome = Some(KinematicOutcome::QueryFailed);
+                    continue;
+                }
+            };
+            if result.unresolved {
+                r.recovery = Some(result);
+                r.outcome = Some(KinematicOutcome::RecoveryUnresolved);
+                continue;
+            }
+            next.translation = Vector::from_array(result.end.translation);
+            if let Err(outcome) = check_endpoint(&mut body, next, dt) {
+                r.outcome = Some(outcome);
+                continue;
+            }
+            r.recovery = Some(result);
         }
         let mut sweep = None;
         if let KinematicCommand::MoveAndCollide {

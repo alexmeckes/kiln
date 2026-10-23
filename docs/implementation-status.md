@@ -355,6 +355,12 @@ impact geometry and angular progress survive saves. Other kinematic targets keep
 their full-tick trajectories; blockers remain stationary samples, and subdivision
 adds solver cost. No automatic dynamic prediction, carry or crush policy.
 
+[Contact-aware movement](contact-motion.md) now allows certified separating and
+tangential contact for turns, platforms and coordinated batches while retaining
+later re-entry detection. Raw queries keep a conservative default. Explicit bounded
+`Recover` applies only fully satisfied zero-velocity placement; unresolved receipts
+publish no correction. Automatic/coupled recovery remains outside the contract.
+
 [Platform commands](platform-moves.md) connect bounded collision-aware movement
 to marked 2D/3D box supports. Capsule carry and swept pushes consume the resolved
 path, with retained obstruction receipts and saved continuation. A blocked rider

@@ -176,7 +176,8 @@ impl KinematicBatchResult {
                     .find(|m| m.path.body.entity_id == path.body.entity_id)
                     .map(|m| &m.segments.last().unwrap().path)
             };
-            if hit.hit.as_ref().is_none_or(|h| h.fraction != fraction)
+            if hit.request.initial_contact != crate::rotation_sweep::InitialContact::AllowSeparation
+                || hit.hit.as_ref().is_none_or(|h| h.fraction != fraction)
                 || member_path(&hit.request.a) != Some(&hit.request.a)
                 || hit.pair_tests > self.pair_tests
                 || hit.samples > self.samples
@@ -233,7 +234,10 @@ pub fn validate<const D: u8>(queue: &KinematicBatches<D>) -> Result<(), String> 
         if r.id.0 <= last
             || r.id.0 > queue.serial
             || (r.outcome == Some(KinematicOutcome::Applied)) != r.result.is_some()
-            || r.outcome == Some(KinematicOutcome::Superseded)
+            || matches!(
+                r.outcome,
+                Some(KinematicOutcome::Superseded | KinematicOutcome::RecoveryUnresolved)
+            )
         {
             return Err("Invalid batch ticket or receipt".into());
         }
@@ -283,9 +287,9 @@ pub fn register<const D: u8>(b: &mut EngineBuilder) -> Result<(), String> {
         .get_mut(kinematic_batches_name::<D>())
         .unwrap()
         .descriptor["kinematic_batch_contract"] = serde_json::json!({
-        "version":1,"dimension":D,"function":"queue_kinematic_batch","max_batches":16,"max_members":16,
+        "version":2,"dimension":D,"function":"queue_kinematic_batch","max_batches":16,"max_members":16,
         "max_retained_members":128,"max_solver_steps":32,"max_pair_tests":65536,"max_samples":65536,
-        "policy":"stop_all_at_earliest_pair_impact","members":"incarnation_pinned_ordinary_kinematics",
+        "policy":"stop_all_at_earliest_pair_impact","initial_contact":"certified_separation_or_stop","members":"incarnation_pinned_ordinary_kinematics",
         "external_obstacles":"stationary_reconciled_snapshot","conflicts":"reject_pending_overlap",
         "cancellation":"whole_pending_batch","restore":"validate_history_without_resampling"});
     b.add_restore_validator(|w| {

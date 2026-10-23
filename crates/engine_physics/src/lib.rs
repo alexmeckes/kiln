@@ -67,6 +67,7 @@ pub use character_push::{
     CharacterPushState,
 };
 mod character_motion;
+mod contact_separation;
 mod platform;
 mod platform_motion;
 mod ragdoll;

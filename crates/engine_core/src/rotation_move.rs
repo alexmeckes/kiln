@@ -174,7 +174,8 @@ impl RotationMoveResult {
         if let Some(hit) = &self.hit {
             hit.validate::<D>()?;
             let last = self.segments.last().unwrap();
-            if hit.hit.as_ref().is_none_or(|h| h.fraction != last.fraction)
+            if hit.request.initial_contact != InitialContact::AllowSeparation
+                || hit.hit.as_ref().is_none_or(|h| h.fraction != last.fraction)
                 || hit.request.a != last.path
                 || hit.request.b.angle != 0.
                 || hit.request.b.displacement != [0.; 3]

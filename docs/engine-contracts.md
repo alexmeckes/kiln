@@ -515,3 +515,11 @@ Exclude consumers from producer views and release draw bindings before retiring
 target allocations. `docs/gpu-particles.md` defines compute-only visual effects:
 saved source/phase inputs are authoritative, GPU buffers never enter saves and
 unsupported devices reject rather than choosing a silent fallback.
+
+`docs/contact-motion.md` defines certified separating contact for turns, platforms
+and batches, with raw sweeps conservative by default. A complete support-plane
+interval certificate is required before skipping contact; retain later re-entry
+checks and charge support extrema to the shared budget. Strict penetration never
+auto-recovers. Explicit `Recover` uses current boundary geometry, publishes only a
+satisfied zero-velocity placement, and retains unresolved results without movement.
+Restore validates historical contacts and outcomes without rerunning recovery.

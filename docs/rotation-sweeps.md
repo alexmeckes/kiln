@@ -23,6 +23,7 @@ let door = RotatingBodyPath {
 // Construct a second RotatingBodyPath from the other body's explicit world pose.
 // A stationary path has zero displacement and angle, and still supplies a unit axis.
 let result = engine_physics::test_rotation_sweep(world, &RotationSweep {
+    initial_contact: InitialContact::Stop,
     a: door,
     b: obstacle_path,
     max_pair_tests: MAX_ROTATION_PAIR_TESTS,
@@ -77,14 +78,17 @@ Normals point outward from their respective shapes. A tolerance candidate may
 stop a near miss; the query does not promise an exact mathematical time of impact
 or a clearance margin on a `None` result. Floating-point geometry limits apply.
 
-Initial overlap, touching and within-tolerance proximity all stop at fraction zero,
-including separating motion. `penetrating` means strict negative separation at
-zero. This conservative policy differs from translation-only motion queries that
-permit separating/tangential initial touch. Sweeps do not recover penetration.
+`InitialContact::Stop` (the serde default) stops on initial overlap, touching and
+within-tolerance proximity. `InitialContact::AllowSeparation` can advance through
+nonpenetrating contact only after certifying a separating plane over the complete
+interval; it never excludes a pair from later re-entry tests. See
+[contact-aware movement](contact-motion.md) for geometry, work bounds and limits.
+`penetrating` means strict negative separation at zero. Sweeps do not recover
+penetration; the explicit `Recover` movement command is separate.
 
 - `max_pair_tests`: 1..65,536, counting **every** child pair, including broadphase
   misses. Both child lists must be completely considered even after a zero-time hit.
-- `max_samples`: 1..65,536 total convex contact queries across all pairs. It is not
+- `max_samples`: 1..65,536 total contact queries and support-point extrema evaluations across all pairs. It is not
   a per-child allowance. Broadphase misses use no contact samples.
 - Exhausted budgets, unsupported geometry, nonfinite calculations or stalled/lost
   conservative numerical progress return an error. They never return a partial

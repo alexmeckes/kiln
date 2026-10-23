@@ -65,8 +65,9 @@ admission retain existing limits.
 Planning uses the existing [rotation sweeps](rotation-sweeps.md) on a single
 linear-COM/short-turn path. The earliest impact clips translation and rotation
 together; the resolved path runs over the **whole fixed tick**. Ordinary turn or
-batch subdivision preserves this path over the same elapsed time. Initial contact
-or proximity within 0.0001 m stops conservatively, even when separating.
+batch subdivision preserves this path over the same elapsed time. Nonpenetrating contact
+uses [certified separation](contact-motion.md), so a clipped platform can reverse
+away. Strict overlap stops; explicit `Recover` placement does not carry riders.
 
 Capsule character controllers are excluded from the platform's obstacle search,
 so an attached rider does not stop its own carrier. Other bodies use ordinary

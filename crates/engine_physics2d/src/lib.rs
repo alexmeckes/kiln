@@ -33,6 +33,7 @@ mod contacts;
 pub use contacts::Physics2dContactsPlugin;
 mod behavior_interaction;
 mod character;
+mod contact_separation;
 mod geometry;
 mod joints;
 mod joints_backend;

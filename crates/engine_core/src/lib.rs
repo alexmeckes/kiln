@@ -31,6 +31,8 @@ pub mod body_motion_settings;
 pub mod change_tracking;
 pub mod collision_exceptions;
 pub mod contact_observations;
+#[doc(hidden)]
+pub mod contact_separation;
 pub mod damping;
 pub mod deferred_commands;
 mod entity_lifecycle;

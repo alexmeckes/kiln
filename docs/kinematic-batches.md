@@ -65,8 +65,10 @@ sensors and pair exceptions use the existing symmetric filtering rules.
 
 The earliest complete pair observation determines a shared fraction for the slice.
 Every member executes that fraction, then holds for the rest of the tick. Ties use
-stable member UUID, obstacle UUID and convex-child order. Initial overlap, touching
-or proximity within **0.0001 m** stops immediately, including separating motion.
+stable member UUID, obstacle UUID and convex-child order. Strict initial overlap
+stops immediately. Nonpenetrating contact/proximity within **0.0001 m** uses
+[certified separation](contact-motion.md), including touching members moving apart
+or together along a surface.
 There is no implicit recovery, sliding, priority winner, rider carry or crush policy.
 
 All pair queries and every member's local-transform/velocity checks finish before

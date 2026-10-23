@@ -87,13 +87,24 @@ impl RotatingBodyPath {
         Ok(())
     }
 }
+/// Raw queries retain conservative stop-on-touch unless explicitly requested.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InitialContact {
+    #[default]
+    Stop,
+    /// Advance only across an interval certified by a separating support plane.
+    AllowSeparation,
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RotationSweep {
+    #[serde(default)]
+    pub initial_contact: InitialContact,
     pub a: RotatingBodyPath,
     pub b: RotatingBodyPath,
     pub max_pair_tests: u32,
-    /// Total contact samples across all child pairs, not per child.
+    /// Contact queries plus support-point extrema across all pairs, not per child.
     pub max_samples: u32,
 }
 impl RotationSweep {

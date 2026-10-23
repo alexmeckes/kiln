@@ -2,8 +2,9 @@
 
 `PhysicsPlugin` and `Physics2dPlugin` install a shared, bounded queue for ordinary
 kinematic bodies. Use it for prescribed doors, obstacles and machinery. Existing
-character and marked platform adapters retain exclusive authority; this API does
-not replace their sweep, support or carry policies.
+character adapters retain exclusive authority. Explicit marked-platform moves and
+recovery use the same queue through their documented authority checks; ordinary
+commands do not replace platform support or carry policies.
 
 ```rust
 use engine_core::kinematic_commands::{KinematicCommand, KinematicPose};
@@ -202,3 +203,12 @@ original kinematic native/Wasm fixture against the extended command contract.
 For two explicit paths that also rotate, use [rotation-aware sweeps](rotation-sweeps.md).
 They are a separate read-only pair query with conservative proximity/touch handling
 and explicit work limits; they do not change this API's movement semantics.
+
+## Contact reversal and explicit recovery
+
+[Contact-aware movement](contact-motion.md) defines certified separating contact for
+turns, platforms and coordinated batches. `KinematicCommand::Recover` explicitly
+resolves the current boundary's overlap through the bounded recovery query. Only
+a satisfied correction publishes, as zero-velocity placement. Unresolved attempts
+retain a `RecoveryUnresolved` receipt without movement; no normal move recovers
+implicitly. Controllers/dynamic bodies and pending batch members remain excluded.
