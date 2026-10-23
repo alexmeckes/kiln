@@ -196,6 +196,11 @@ body pose. Preserve admitted scale/offsets and sampled filters; never reconcile 
 edits, consume commands or grant movement authority during a query. Validate the
 source incarnation against both the world and admitted backend. Historical results
 do not become reservations or live references and are not refreshed on restore.
+`docs/recovery-tests.md` adds explicit bounded translation suggestions with complete
+initial/final contact samples. Preserve compound children and stable ordering;
+resample the final pose before claiming clearance. Contact/work overflow is an
+error, not partial success. Bound actual cumulative correction length, retain
+unresolved outcomes, and never apply suggestions implicitly or promise a swept path.
 
 `docs/body-controls.md` defines shared queued 2D/3D dynamic-body intent. Apply
 commands after reconciliation and before integration; pins, pending commands,

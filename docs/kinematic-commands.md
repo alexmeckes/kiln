@@ -96,7 +96,8 @@ two simultaneously moving bodies. Relative-motion and rotational sweeps remain
 outside this contract.
 
 Initial penetration stops with zero travel, including when requesting motion out
-of the overlap. There is no hidden depenetration. Mere touching permits tangential
+of the overlap. There is no hidden depenetration. [Recovery tests](recovery-tests.md) can suggest
+an explicit correction without applying it. Mere touching permits tangential
 or separating movement; motion into the contact stops at zero. A zero displacement
 can still report an initial contact. Compound obstacles retain their concave gaps,
 including a wall attached to a floor the mover is touching.

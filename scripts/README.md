@@ -870,3 +870,10 @@ and restored/replaced identities. Pair it with `verify_kinematic_sweeps.mjs` for
 prediction-versus-execution coverage. Both reuse the shared root cache, require
 12 GiB free and create a fresh evidence directory. No game or device check. See
 [the motion test contract](../docs/motion-tests.md).
+
+`node crates/engine_runtime/examples/verify_recovery_test.mjs NEW_DIRECTORY` compares
+complete native-dev/release-Node-Wasm overlap recovery results and unchanged state.
+It covers corners, compounds, tight spaces, budgets, filters, explicit application
+and restore/replacement. It reuses the root target, requires 12 GiB free and creates
+a fresh evidence directory. No game or device check. See
+[recovery tests](../docs/recovery-tests.md).

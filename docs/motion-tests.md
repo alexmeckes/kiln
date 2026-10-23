@@ -47,6 +47,10 @@ There is no automatic sliding, depenetration, rotational sweep, carrier policy o
 relative-motion prediction. `margin` backs off along displacement; it does not
 inflate shapes or establish clearance on every side.
 
+Use [recovery tests](recovery-tests.md) for an explicit overlap-separation suggestion
+with multiple shape-pair contacts and unresolved status. Motion tests never invoke
+recovery implicitly.
+
 ## Which state is queried
 
 The query reads the **most recently reconciled physics state**. Direct component

@@ -229,12 +229,23 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         .get_mut(kinematic_commands_name::<D>())
         .unwrap()
         .descriptor["kinematic_contract"] = serde_json::json!({
-        "version": 3, "dimension": D,
+        "version": 4, "dimension": D,
         "commands": ["move_to", "move_and_collide", "teleport"],
         "max_commands": MAX_KINEMATIC_COMMANDS,
         "timing": "next_positive_solver_step", "authority": "ordinary_kinematic_only",
         "coordinates": "world_xyz_xy_z_zero", "completion": "one_step_then_hold",
         "receipts": "explicit_acknowledgement",
+        "recovery_test": {
+            "function": "test_recovery",
+            "request": "engine_core::recovery_test::RecoveryTest",
+            "result": "engine_core::recovery_test::RecoveryTestResult",
+            "state": "read_only_admitted_physics_snapshot",
+            "correction": "explicit_translation_suggestion_not_swept_or_applied",
+            "max_contacts": 64, "max_iterations": 16, "max_pair_tests": 65536,
+            "clearance_meters": [0, 1], "max_distance_meters": 10,
+            "tolerance_meters": 0.00001,
+            "overflow": "error_never_partial_success"
+        },
         "motion_test": {
             "function": "test_motion",
             "request": "engine_core::motion_test::MotionTest",

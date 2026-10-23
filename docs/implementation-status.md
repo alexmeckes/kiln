@@ -347,6 +347,12 @@ and historical hit identity. Queries never reconcile live edits, consume command
 or grant movement authority. Source incarnation checks reject expired/unreconciled
 replacements. Repeated queries preserve complete snapshots/checkpoints.
 
+[Recovery tests](recovery-tests.md) add explicit read-only 2D/3D separation
+suggestions with initial/final closest contacts per shape pair, compound-part
+identity, bounded correction paths and unresolved status. Every final pose is
+resampled; capacity failures cannot return partial success. Application remains
+explicit, and existing motion/sweep queries do not recover implicitly.
+
 [Rigid-body controls](body-controls.md) provide shared queued 2D/3D center and
 point impulses, angular impulses, velocity replacement, persistent force/torque
 replacement, clear and wake. Commands pin incarnations and retain receipts until

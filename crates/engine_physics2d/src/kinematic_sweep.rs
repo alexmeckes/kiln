@@ -41,27 +41,7 @@ fn sweep(
 ) -> Result<Option<KinematicHit>, KinematicOutcome> {
     let source = &state.links[owner];
     let collider = &state.world.colliders[source.collider];
-    if collider.is_sensor() {
-        return Err(KinematicOutcome::UnsupportedBody);
-    }
-    let start = from
-        * *collider
-            .position_wrt_parent()
-            .ok_or(KinematicOutcome::QueryFailed)?;
-    // Use backend shapes, including their admitted scale and compound child
-    // transforms. Casting each convex child avoids compound/compound limitations.
-    let parts: Vec<(Pose, &dyn Shape)> = if let Some(compound) = collider.shape().as_compound() {
-        compound
-            .shapes()
-            .iter()
-            .map(|(local, shape)| (start * *local, shape.as_ref()))
-            .collect()
-    } else {
-        vec![(start, collider.shape())]
-    };
-    if parts.iter().any(|(_, shape)| !shape.is_convex()) {
-        return Err(KinematicOutcome::UnsupportedBody);
-    }
+    let parts = source_parts(collider, from)?;
     let parts: Vec<_> = parts
         .into_iter()
         .map(|(pose, shape)| {
@@ -167,4 +147,36 @@ fn sweep(
         }
     }
     Ok(nearest)
+}
+
+pub(crate) fn source_parts(
+    collider: &Collider,
+    from: Pose,
+) -> Result<Vec<(Pose, &dyn Shape)>, KinematicOutcome> {
+    if collider.is_sensor() {
+        return Err(KinematicOutcome::UnsupportedBody);
+    }
+    let start = from
+        * *collider
+            .position_wrt_parent()
+            .ok_or(KinematicOutcome::QueryFailed)?;
+    // Use backend shapes, including their admitted scale and compound child
+    // transforms. Casting each convex child avoids compound/compound limitations.
+    let parts = shape_parts(collider.shape(), start);
+    if parts.iter().any(|(_, shape)| !shape.is_convex()) {
+        return Err(KinematicOutcome::UnsupportedBody);
+    }
+    Ok(parts)
+}
+/// Preserve admitted child geometry and order, without turning compound gaps into solids.
+pub(crate) fn shape_parts(shape: &dyn Shape, pose: Pose) -> Vec<(Pose, &dyn Shape)> {
+    if let Some(compound) = shape.as_compound() {
+        compound
+            .shapes()
+            .iter()
+            .map(|(local, shape)| (pose * *local, shape.as_ref()))
+            .collect()
+    } else {
+        vec![(pose, shape)]
+    }
 }

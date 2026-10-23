@@ -19,19 +19,7 @@ pub fn test_motion(
     request: &MotionTest,
 ) -> Result<MotionTestResult, String> {
     request.validate::<3>()?;
-    if world.entity_lifetime(&target.entity_id).as_ref() != Some(target) {
-        return Err("Motion test target incarnation expired".into());
-    }
-    let state = world
-        .resource::<crate::PhysicsState>()
-        .ok_or("Missing physics solver")?;
-    let link = state
-        .links
-        .get(&target.entity_id)
-        .ok_or("Motion test target has no admitted collider")?;
-    if link.generation != target.generation {
-        return Err("Motion test target has not been reconciled".into());
-    }
+    let state = admitted_state(world, target)?;
     let from = crate::pose(&Transform {
         translation: request.from.translation,
         rotation: request.from.rotation,
@@ -58,4 +46,25 @@ pub fn test_motion(
         remainder: std::array::from_fn(|i| request.displacement[i] - travel[i]),
         hit,
     })
+}
+
+/// Validate both live and admitted source identities without reconciling.
+pub(crate) fn admitted_state<'a>(
+    world: &'a EngineWorld,
+    target: &EntityLifetime,
+) -> Result<&'a crate::PhysicsState, String> {
+    if world.entity_lifetime(&target.entity_id).as_ref() != Some(target) {
+        return Err("Physics query target incarnation expired".into());
+    }
+    let state = world
+        .resource::<crate::PhysicsState>()
+        .ok_or("Missing physics solver")?;
+    let link = state
+        .links
+        .get(&target.entity_id)
+        .ok_or("Physics query target has no admitted collider")?;
+    if link.generation != target.generation {
+        return Err("Physics query target has not been reconciled".into());
+    }
+    Ok(state)
 }
