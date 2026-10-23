@@ -1,0 +1,1210 @@
+{
+  "format": "engine-warm-edit-feedback-acceptance-v1",
+  "passed": true,
+  "date": "2026-10-21",
+  "sdk_base_commit": "830eec9dc53d352c5b7d959c7041040e9f421d20",
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "outcome": {
+    "production_change": "Studio boot reuses its first observed project response and embedded assets; ordinary refresh still obtains current observations. Rust compact identity experiment was discarded and all four Rust files restored.",
+    "project_requests_before_after": [
+      2,
+      1
+    ],
+    "separate_asset_list_requests_before_after": [
+      1,
+      0
+    ],
+    "schema_requests_before_after": [
+      1,
+      1
+    ],
+    "scene_requests_before_after": [
+      1,
+      1
+    ],
+    "end_to_end_time_improvement_established": false,
+    "boot_wall_time_improvement_established": false,
+    "timing_scope": "Observed frame submission only; correctness/work reduction passes are not a latency threshold. All timings, including slower candidate samples, are retained."
+  },
+  "tested_source_sha256": {
+    "web/app.js": "3773bb7e52874f5adf7807590b8aa28cbaa02998b30cf5441b8f05224f6eb18a",
+    "scripts/check-studio-progress.mjs": "4bdebe56f6b15d919f856040498a058d326e2d68ebcdd82b42bbba40e9a7d60f",
+    "scripts/check-serve-workflow.py": "0cc807e3b812e01bb54f48eb77ad32f6b27446f0ea1ae1dc5382200c4b6472c9",
+    "scripts/check-serve-workflow-browser.mjs": "f762f5ba52f994789724819b10b5d3254eae93fa7e0727515a3b332ae804504a"
+  },
+  "final_cli_sha256": "875866ec2608d5f55372f7184551f4fc1a04d2d3cda7b20e7f4145f8d4ab4915",
+  "raw_evidence_root": "test-results/warm-edit-feedback-20261021",
+  "raw_evidence_sha256": {
+    "baseline/report.json": "9e7079ade3e5636a683716e3edb470b85876addf2696114ded54c373a48869ff",
+    "baseline/dev-browser/report.json": "7c1d455c6afa4fa42d395f40f025e294ddec3003b49dfc9c94dedd9df7b1f828",
+    "baseline/attribution.json": "34b23f1f5af3c7651faecd510ff397737bb1701fe1701053f7ea41409584a316",
+    "baseline/environment-observations.json": "e4363a797a4bccff5e61cd3dc784b646913997d50b042c8bcbf60c06a838a707",
+    "baseline/repeated-identity-probe.json": "73e888e554075340fb9d3f42b43011d17c6816708468a54705d0c9986dbeaf96",
+    "candidate/report.json": "78b585d80e94becb54ffed96178617d142e438894c80bd87953e62b39635775d",
+    "candidate/dev-browser/report.json": "e0496a8624bafbf0f04a28348b2c49ac63455af0599bdf8e29412ca6cfcf8008",
+    "candidate/attribution.json": "14b6b0f388a1aefe2802d58bd7c6d34ccf95d390b8655314a485066dea101b01",
+    "candidate/simulation/report.json": "4b27e93fb71dd956c6ae2d7b6208da64be49e61467f165a7833718816eb5583e",
+    "final/report.json": "d923e7a38a8c169a7e811e513f930828919f5d2aedc04417dca7049cee173c95",
+    "final/dev-browser/report.json": "2a6ea33d241ce5c861b365e76591c619293ebdf97fa92881216d71da3cd8a7d0",
+    "final/attribution.json": "457caf336aae7c487f17e49c75427dbe8f4fdbd776b11dbfd51306a1c5a21925",
+    "final/simulation/report.json": "d2e0bdf403ca72a200bbbb87e080bc7a6c1175bf4b98a6ca20a89ef61b00d38d",
+    "final/source-hashes.json": "04e888c53980e5082fef6bac2d3cd0434b178842f274db4cd64cab000cc81932",
+    "boot-profile/report.json": "61dcbaaa5963d714c9348df339b999ca5ed323c1af77e728f20c6a06c6a35e14",
+    "boot-profile/browser-report.json": "6c17727d5d063c585bbf32b0f6bc1581a69207c075ff6d5811f8d0d01351dd9d",
+    "boot-profile/attribution.json": "e1a96b1f1c6433452c4faeb3bc990946a668da9a8dadb1074ea4568ec296b25c",
+    "boot-abba/report.json": "6a366d549146962dd3f46db8e519c0e86845c76b3bcfbcf5cc22951f71fe64ff",
+    "boot-abba/profile.mjs": "c2741fb5d57b5617a8e44bd1fde927dfa5c154e160a5e100b5e41cf82615ba78",
+    "boot-abba/run.py": "c08a43d39c2fedd4f5bdc7b0da2d32a3349e3146dd42f4114aa8602aee4fb5da",
+    "boot-abba/storage-cleanup.json": "a321e3dc6d70754f99147246bf599200117704997c25abcc31d57e195c5ec9ab",
+    "probes/alternating-warm-identity-cpu.json": "6c9acb33a8a4fec4675a539bdf57c0f343c213a57ba7e0d0e81ad594efd0d354",
+    "probes/baseline-copy.json": "c71a2ae340ceff18ab0b0be6d2650875e996ee35953c81175ef34d9b2462fe4b",
+    "probes/before-web-copy.json": "ed7a129237fa69d575ad6e3f1ed581309a701c83c3954e6788b558759f6405f2",
+    "probes/before-web-removal.json": "cd3838fc6f6f4f0399f170a651f920732a167febe6c112ac9b490d321de72319",
+    "boot-abba/post-docs-status.json": "d8a7aabebd87e6d872840dddec1b0c6f0bf91f5d0b018891aa187b00200d8adb"
+  },
+  "warm_trials": {
+    "baseline": {
+      "accepted_production": false,
+      "discarded_compact_experiment": false,
+      "functional_passed": true,
+      "first_frame_observation_seconds": [
+        20.825112083,
+        20.333656041,
+        21.754279707999995
+      ],
+      "summary": {
+        "observed_seconds": {
+          "median": 20.825112083,
+          "minimum": 20.333656041,
+          "maximum": 21.754279707999995
+        },
+        "slowest_browser_first_submission_seconds": {
+          "median": 20.802378173828124,
+          "minimum": 20.3052626953125,
+          "maximum": 21.7336064453125
+        },
+        "edit_to_build_entry_seconds": {
+          "median": 1.66792529296875,
+          "minimum": 0.66605322265625,
+          "maximum": 1.70094775390625
+        },
+        "edit_to_service_ready_seconds": {
+          "median": 14.620984130859375,
+          "minimum": 13.66919873046875,
+          "maximum": 15.413943603515625
+        },
+        "service_ready_to_slowest_first_submission_seconds": {
+          "median": 6.319662841796875,
+          "minimum": 6.1813940429687495,
+          "maximum": 6.63606396484375
+        },
+        "native_identity_extension_beyond_bindgen_seconds": {
+          "median": 1.2425109863281243,
+          "minimum": 0.8903081054687512,
+          "maximum": 1.819688964843749
+        }
+      },
+      "phase_medians_seconds": {
+        "build_lock": 0.000319541,
+        "dependency_resolution": 0.656613,
+        "source_observation": 0.540587458,
+        "retained_artifact_verification": 0.661207666,
+        "wasm_build": 2.761245584,
+        "package_copy_web": 0.0057645,
+        "native_build": 3.677285541,
+        "package_bindgen": 4.380272084,
+        "application_identity": 1.974086083,
+        "package_join": 0.00013075,
+        "package_payloads": 0.510408,
+        "package_source_guard": 0.397820834,
+        "package_verify": 0.500302208,
+        "bindgen_and_staging": 7.46661575
+      },
+      "machine": {
+        "available_post_samples": {
+          "observed_at_unix_ns": 1792589909248541000,
+          "platform": "macOS-26.6.2-arm64-arm-64bit",
+          "logical_cpus": 18,
+          "load_average_1_5_15m": [
+            16.3857421875,
+            28.43896484375,
+            29.587890625
+          ],
+          "scope": "Snapshot after three timed baseline samples; initial load was not recorded. Unrelated OS load uncontrolled."
+        }
+      },
+      "private_target_after_cleanup": false,
+      "source_multiplier_range": [
+        30,
+        35
+      ]
+    },
+    "candidate": {
+      "accepted_production": false,
+      "discarded_compact_experiment": true,
+      "functional_passed": true,
+      "first_frame_observation_seconds": [
+        32.87217016699999,
+        27.935302292,
+        23.034536708
+      ],
+      "summary": {
+        "observed_seconds": {
+          "median": 27.935302292,
+          "minimum": 23.034536708,
+          "maximum": 32.87217016699999
+        },
+        "slowest_browser_first_submission_seconds": {
+          "median": 27.9058916015625,
+          "minimum": 22.975334716796876,
+          "maximum": 32.7907998046875
+        },
+        "edit_to_build_entry_seconds": {
+          "median": 1.934094482421875,
+          "minimum": 1.297890869140625,
+          "maximum": 2.45186376953125
+        },
+        "edit_to_service_ready_seconds": {
+          "median": 21.298991455078124,
+          "minimum": 14.795978759765624,
+          "maximum": 24.093748779296874
+        },
+        "service_ready_to_slowest_first_submission_seconds": {
+          "median": 8.179355957031252,
+          "minimum": 6.606900146484378,
+          "maximum": 8.697051025390628
+        },
+        "native_identity_extension_beyond_bindgen_seconds": {
+          "median": 1.7267749023437489,
+          "minimum": 1.6006479492187502,
+          "maximum": 1.7861770019531242
+        }
+      },
+      "phase_medians_seconds": {
+        "build_lock": 0.000708541,
+        "dependency_resolution": 0.537182791,
+        "source_observation": 0.832400792,
+        "retained_artifact_verification": 0.930907041,
+        "wasm_build": 4.913546084,
+        "package_copy_web": 0.008220708,
+        "native_build": 3.300493416,
+        "package_bindgen": 4.60333575,
+        "application_identity": 2.381503542,
+        "package_join": 7.975e-05,
+        "package_payloads": 0.949952,
+        "package_source_guard": 0.650344708,
+        "package_verify": 0.827686833,
+        "bindgen_and_staging": 9.355866417
+      },
+      "machine": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "logical_cpus": 18,
+        "load_average_before_1_5_15m": [
+          77.4013671875,
+          54.5908203125,
+          39.94091796875
+        ],
+        "load_average_after_1_5_15m": [
+          72.87060546875,
+          67.87451171875,
+          51.30615234375
+        ]
+      },
+      "private_target_after_cleanup": false,
+      "source_multiplier_range": [
+        35,
+        40
+      ],
+      "sample_load_averages": [
+        {
+          "before_1_5_15m": [
+            75.115234375,
+            63.24462890625,
+            46.12109375
+          ],
+          "after_1_5_15m": [
+            69.22607421875,
+            62.98828125,
+            46.7109375
+          ]
+        },
+        {
+          "before_1_5_15m": [
+            69.22607421875,
+            62.98828125,
+            46.7109375
+          ],
+          "after_1_5_15m": [
+            73.64013671875,
+            64.4677734375,
+            47.7998046875
+          ]
+        },
+        {
+          "before_1_5_15m": [
+            73.64013671875,
+            64.4677734375,
+            47.7998046875
+          ],
+          "after_1_5_15m": [
+            81.00146484375,
+            66.7919921875,
+            49.11181640625
+          ]
+        }
+      ]
+    },
+    "final": {
+      "accepted_production": true,
+      "discarded_compact_experiment": false,
+      "functional_passed": true,
+      "first_frame_observation_seconds": [
+        33.223840708000004,
+        27.379770042000004,
+        31.349783500000004
+      ],
+      "summary": {
+        "observed_seconds": {
+          "median": 31.349783500000004,
+          "minimum": 27.379770042000004,
+          "maximum": 33.223840708000004
+        },
+        "slowest_browser_first_submission_seconds": {
+          "median": 31.335744384765626,
+          "minimum": 27.331726806640624,
+          "maximum": 33.169330078125
+        },
+        "edit_to_build_entry_seconds": {
+          "median": 1.396967041015625,
+          "minimum": 1.335580322265625,
+          "maximum": 2.66194970703125
+        },
+        "edit_to_service_ready_seconds": {
+          "median": 23.854689453125,
+          "minimum": 21.12341259765625,
+          "maximum": 25.828444091796875
+        },
+        "service_ready_to_slowest_first_submission_seconds": {
+          "median": 7.340885986328125,
+          "minimum": 6.208314208984373,
+          "maximum": 7.4810549316406245
+        },
+        "native_identity_extension_beyond_bindgen_seconds": {
+          "median": 1.584390136718751,
+          "minimum": 1.3748659667968717,
+          "maximum": 5.058202880859374
+        }
+      },
+      "phase_medians_seconds": {
+        "build_lock": 0.00043475,
+        "dependency_resolution": 0.686930292,
+        "source_observation": 0.7217165,
+        "retained_artifact_verification": 1.02804225,
+        "wasm_build": 4.325217792,
+        "package_copy_web": 0.0094345,
+        "package_bindgen": 6.410558708,
+        "native_build": 5.691807833,
+        "application_identity": 2.147786125,
+        "package_join": 0.000139625,
+        "package_payloads": 1.15109375,
+        "package_source_guard": 1.148215958,
+        "package_verify": 1.164612625,
+        "bindgen_and_staging": 12.655989958
+      },
+      "machine": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "logical_cpus": 18,
+        "load_average_before_1_5_15m": [
+          63.48095703125,
+          64.634765625,
+          58.23779296875
+        ],
+        "load_average_after_1_5_15m": [
+          72.00341796875,
+          63.65087890625,
+          65.458984375
+        ]
+      },
+      "private_target_after_cleanup": false,
+      "source_multiplier_range": [
+        40,
+        45
+      ],
+      "sample_load_averages": [
+        {
+          "before_1_5_15m": [
+            42.759765625,
+            68.3310546875,
+            67.83203125
+          ],
+          "after_1_5_15m": [
+            39.58984375,
+            64.7578125,
+            66.5517578125
+          ]
+        },
+        {
+          "before_1_5_15m": [
+            39.58984375,
+            64.7578125,
+            66.5517578125
+          ],
+          "after_1_5_15m": [
+            36.52099609375,
+            61.634765625,
+            65.35791015625
+          ]
+        },
+        {
+          "before_1_5_15m": [
+            36.52099609375,
+            61.634765625,
+            65.35791015625
+          ],
+          "after_1_5_15m": [
+            43.0107421875,
+            60.41015625,
+            64.75732421875
+          ]
+        }
+      ]
+    }
+  },
+  "boot_attribution": {
+    "format": "engine-studio-boot-attribution-v1",
+    "passed": true,
+    "samples": [
+      {
+        "repeat": 0,
+        "backend": "webgl",
+        "navigation_to_observed_frame_seconds": 3.5005153329999996,
+        "first_project_ms": 1049.2000000476837,
+        "duplicate_project_ms": 887.8999999761581,
+        "all_project_ms": 1937.1000000238419,
+        "frame_submission_ms": 3436.9000000953674,
+        "load_average_before_1_5_15m": [
+          101.59912109375,
+          81.8369140625,
+          59.08154296875
+        ]
+      },
+      {
+        "repeat": 0,
+        "backend": "webgpu",
+        "navigation_to_observed_frame_seconds": 2.794625499999999,
+        "first_project_ms": 951.3000000715256,
+        "duplicate_project_ms": 678.6000000238419,
+        "all_project_ms": 1629.9000000953674,
+        "frame_submission_ms": 2737.100000023842,
+        "load_average_before_1_5_15m": [
+          98.5078125,
+          81.52392578125,
+          59.1044921875
+        ]
+      },
+      {
+        "repeat": 1,
+        "backend": "webgl",
+        "navigation_to_observed_frame_seconds": 2.8040129579999995,
+        "first_project_ms": 799.5,
+        "duplicate_project_ms": 666.1000000238419,
+        "all_project_ms": 1465.6000000238419,
+        "frame_submission_ms": 2760.8000000715256,
+        "load_average_before_1_5_15m": [
+          96.224609375,
+          81.33251953125,
+          59.16796875
+        ]
+      },
+      {
+        "repeat": 1,
+        "backend": "webgpu",
+        "navigation_to_observed_frame_seconds": 2.424142416999999,
+        "first_project_ms": 698.2999999523163,
+        "duplicate_project_ms": 674.4000000953674,
+        "all_project_ms": 1372.7000000476837,
+        "frame_submission_ms": 2390.1999999284744,
+        "load_average_before_1_5_15m": [
+          96.224609375,
+          81.33251953125,
+          59.16796875
+        ]
+      },
+      {
+        "repeat": 2,
+        "backend": "webgl",
+        "navigation_to_observed_frame_seconds": 3.102775540999999,
+        "first_project_ms": 817.5999999046326,
+        "duplicate_project_ms": 801.3000000715256,
+        "all_project_ms": 1618.8999999761581,
+        "frame_submission_ms": 3049.6999999284744,
+        "load_average_before_1_5_15m": [
+          90.68115234375,
+          80.43017578125,
+          58.97900390625
+        ]
+      },
+      {
+        "repeat": 2,
+        "backend": "webgpu",
+        "navigation_to_observed_frame_seconds": 2.9392243750000016,
+        "first_project_ms": 829.6999999284744,
+        "duplicate_project_ms": 815.5,
+        "all_project_ms": 1645.1999999284744,
+        "frame_submission_ms": 2898.100000023842,
+        "load_average_before_1_5_15m": [
+          88.54443359375,
+          80.1572265625,
+          59.00830078125
+        ]
+      }
+    ],
+    "medians": {
+      "navigation_to_observed_frame_seconds": 2.8716186665000007,
+      "first_project_ms": 823.6499999165535,
+      "duplicate_project_ms": 739.9500000476837,
+      "all_project_ms": 1624.4000000357628,
+      "frame_submission_ms": 2829.4500000476837
+    }
+  },
+  "controlled_boot_comparison": {
+    "order": [
+      "before",
+      "after",
+      "after",
+      "before"
+    ],
+    "contexts_per_backend_per_condition": 4,
+    "public_builds": [
+      {
+        "index": 0,
+        "variant": "before",
+        "build_id": "8e25e31232684bf1ff8630e7418f047938caaacb55261452e155efb6bf25edab",
+        "artifact_actions": {
+          "native": "reused",
+          "wasm": "reused",
+          "web": "packaged"
+        },
+        "parent_only_shutdown_seconds": 0.14326420799999795,
+        "empty_group": true,
+        "port_closed": true,
+        "fallback_group_cleanup": false
+      },
+      {
+        "index": 1,
+        "variant": "after",
+        "build_id": "dff0bde5ec8e167e3b843e0f08ab32cda7ebc1cf3e5a9418f26798f827dbbc35",
+        "artifact_actions": {
+          "native": "reused",
+          "wasm": "reused",
+          "web": "packaged"
+        },
+        "parent_only_shutdown_seconds": 0.6341764999999953,
+        "empty_group": true,
+        "port_closed": true,
+        "fallback_group_cleanup": false
+      },
+      {
+        "index": 2,
+        "variant": "after",
+        "build_id": "dff0bde5ec8e167e3b843e0f08ab32cda7ebc1cf3e5a9418f26798f827dbbc35",
+        "artifact_actions": {
+          "native": "reused",
+          "wasm": "reused",
+          "web": "reused"
+        },
+        "parent_only_shutdown_seconds": 0.48420308400000067,
+        "empty_group": true,
+        "port_closed": true,
+        "fallback_group_cleanup": false
+      },
+      {
+        "index": 3,
+        "variant": "before",
+        "build_id": "8e25e31232684bf1ff8630e7418f047938caaacb55261452e155efb6bf25edab",
+        "artifact_actions": {
+          "native": "reused",
+          "wasm": "reused",
+          "web": "packaged"
+        },
+        "parent_only_shutdown_seconds": 0.16148945800000547,
+        "empty_group": true,
+        "port_closed": true,
+        "fallback_group_cleanup": false
+      }
+    ],
+    "samples": [
+      {
+        "block": 0,
+        "variant": "before",
+        "backend": "webgl",
+        "repeat": 0,
+        "navigation_to_observed_frame_seconds": 4.699740665999999,
+        "browser_first_submission_seconds": 4.626800000071525,
+        "renderer": "Gl",
+        "project_requests": 2,
+        "asset_list_requests": 1,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          1466.8999999761581,
+          1228.3000000715256
+        ],
+        "load_average_before_1_5_15m": [
+          72.73974609375,
+          68.64794921875,
+          67.3876953125
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 0,
+        "variant": "before",
+        "backend": "webgpu",
+        "repeat": 0,
+        "navigation_to_observed_frame_seconds": 3.45140275,
+        "browser_first_submission_seconds": 3.3907999999523164,
+        "renderer": "BrowserWebGpu",
+        "project_requests": 2,
+        "asset_list_requests": 1,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          1191,
+          960.6000000238419
+        ],
+        "load_average_before_1_5_15m": [
+          75.08251953125,
+          69.201171875,
+          67.59033203125
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 0,
+        "variant": "before",
+        "backend": "webgl",
+        "repeat": 1,
+        "navigation_to_observed_frame_seconds": 4.030283374999999,
+        "browser_first_submission_seconds": 3.9796999999284743,
+        "renderer": "Gl",
+        "project_requests": 2,
+        "asset_list_requests": 1,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          1466.2999999523163,
+          896.7999999523163
+        ],
+        "load_average_before_1_5_15m": [
+          76.27685546875,
+          69.54638671875,
+          67.72119140625
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 0,
+        "variant": "before",
+        "backend": "webgpu",
+        "repeat": 1,
+        "navigation_to_observed_frame_seconds": 3.2904161249999997,
+        "browser_first_submission_seconds": 3.2253999999761582,
+        "renderer": "BrowserWebGpu",
+        "project_requests": 2,
+        "asset_list_requests": 1,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          1000.8999999761581,
+          1003.2000000476837
+        ],
+        "load_average_before_1_5_15m": [
+          74.49267578125,
+          69.2880859375,
+          67.640625
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 1,
+        "variant": "after",
+        "backend": "webgl",
+        "repeat": 0,
+        "navigation_to_observed_frame_seconds": 6.521495708000001,
+        "browser_first_submission_seconds": 6.410100000023842,
+        "renderer": "Gl",
+        "project_requests": 1,
+        "asset_list_requests": 0,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          3436
+        ],
+        "load_average_before_1_5_15m": [
+          66.45947265625,
+          67.84326171875,
+          67.16796875
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 1,
+        "variant": "after",
+        "backend": "webgpu",
+        "repeat": 0,
+        "navigation_to_observed_frame_seconds": 7.499264832999999,
+        "browser_first_submission_seconds": 7.424300000071526,
+        "renderer": "BrowserWebGpu",
+        "project_requests": 1,
+        "asset_list_requests": 0,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          3399.100000023842
+        ],
+        "load_average_before_1_5_15m": [
+          64.34033203125,
+          67.380859375,
+          67.00830078125
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 1,
+        "variant": "after",
+        "backend": "webgl",
+        "repeat": 1,
+        "navigation_to_observed_frame_seconds": 6.5062971670000005,
+        "browser_first_submission_seconds": 6.411099999904633,
+        "renderer": "Gl",
+        "project_requests": 1,
+        "asset_list_requests": 0,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          3332.2999999523163
+        ],
+        "load_average_before_1_5_15m": [
+          64.6337890625,
+          67.3369140625,
+          66.99609375
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 1,
+        "variant": "after",
+        "backend": "webgpu",
+        "repeat": 1,
+        "navigation_to_observed_frame_seconds": 4.7941545,
+        "browser_first_submission_seconds": 4.746099999904633,
+        "renderer": "BrowserWebGpu",
+        "project_requests": 1,
+        "asset_list_requests": 0,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          2401.600000023842
+        ],
+        "load_average_before_1_5_15m": [
+          63.0146484375,
+          66.9111328125,
+          66.849609375
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 2,
+        "variant": "after",
+        "backend": "webgl",
+        "repeat": 0,
+        "navigation_to_observed_frame_seconds": 2.4980650420000003,
+        "browser_first_submission_seconds": 2.4267999999523164,
+        "renderer": "Gl",
+        "project_requests": 1,
+        "asset_list_requests": 0,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          1016.8999999761581
+        ],
+        "load_average_before_1_5_15m": [
+          57.90380859375,
+          65.5048828125,
+          66.3466796875
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 2,
+        "variant": "after",
+        "backend": "webgpu",
+        "repeat": 0,
+        "navigation_to_observed_frame_seconds": 2.235724625,
+        "browser_first_submission_seconds": 2.1926999999284744,
+        "renderer": "BrowserWebGpu",
+        "project_requests": 1,
+        "asset_list_requests": 0,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          1053.8000000715256
+        ],
+        "load_average_before_1_5_15m": [
+          57.90380859375,
+          65.5048828125,
+          66.3466796875
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 2,
+        "variant": "after",
+        "backend": "webgl",
+        "repeat": 1,
+        "navigation_to_observed_frame_seconds": 3.094630666000001,
+        "browser_first_submission_seconds": 3.038,
+        "renderer": "Gl",
+        "project_requests": 1,
+        "asset_list_requests": 0,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          1398.8999999761581
+        ],
+        "load_average_before_1_5_15m": [
+          55.7490234375,
+          64.931640625,
+          66.13916015625
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 2,
+        "variant": "after",
+        "backend": "webgpu",
+        "repeat": 1,
+        "navigation_to_observed_frame_seconds": 2.6406396669999994,
+        "browser_first_submission_seconds": 2.578600000023842,
+        "renderer": "BrowserWebGpu",
+        "project_requests": 1,
+        "asset_list_requests": 0,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          1017.5
+        ],
+        "load_average_before_1_5_15m": [
+          54.88818359375,
+          64.6005859375,
+          66.01513671875
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 3,
+        "variant": "before",
+        "backend": "webgl",
+        "repeat": 0,
+        "navigation_to_observed_frame_seconds": 3.3608885419999996,
+        "browser_first_submission_seconds": 3.3053999999761583,
+        "renderer": "Gl",
+        "project_requests": 2,
+        "asset_list_requests": 1,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          941.2999999523163,
+          845
+        ],
+        "load_average_before_1_5_15m": [
+          55.82080078125,
+          64.4814453125,
+          65.9560546875
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 3,
+        "variant": "before",
+        "backend": "webgpu",
+        "repeat": 0,
+        "navigation_to_observed_frame_seconds": 2.666397209,
+        "browser_first_submission_seconds": 2.622899999976158,
+        "renderer": "BrowserWebGpu",
+        "project_requests": 2,
+        "asset_list_requests": 1,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          807.2999999523163,
+          812.5
+        ],
+        "load_average_before_1_5_15m": [
+          56.1552734375,
+          64.40673828125,
+          65.9208984375
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 3,
+        "variant": "before",
+        "backend": "webgl",
+        "repeat": 1,
+        "navigation_to_observed_frame_seconds": 3.189217833,
+        "browser_first_submission_seconds": 3.131,
+        "renderer": "Gl",
+        "project_requests": 2,
+        "asset_list_requests": 1,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          827.5,
+          834.7999999523163
+        ],
+        "load_average_before_1_5_15m": [
+          55.7421875,
+          64.18408203125,
+          65.8330078125
+        ],
+        "page_errors": [],
+        "asset_error": false
+      },
+      {
+        "block": 3,
+        "variant": "before",
+        "backend": "webgpu",
+        "repeat": 1,
+        "navigation_to_observed_frame_seconds": 2.815183083,
+        "browser_first_submission_seconds": 2.771399999976158,
+        "renderer": "BrowserWebGpu",
+        "project_requests": 2,
+        "asset_list_requests": 1,
+        "schema_requests": 1,
+        "scene_requests": 1,
+        "project_request_durations_ms": [
+          833.3999999761581,
+          804.6999999284744
+        ],
+        "load_average_before_1_5_15m": [
+          55.7421875,
+          64.18408203125,
+          65.8330078125
+        ],
+        "page_errors": [],
+        "asset_error": false
+      }
+    ],
+    "summary": {
+      "before": {
+        "median_seconds": 3.3256523335,
+        "minimum_seconds": 2.666397209,
+        "maximum_seconds": 4.699740665999999,
+        "backend_medians_seconds": {
+          "webgl": 3.6955859584999993,
+          "webgpu": 3.0527996039999996
+        }
+      },
+      "after": {
+        "median_seconds": 3.944392583000001,
+        "minimum_seconds": 2.235724625,
+        "maximum_seconds": 7.499264832999999,
+        "backend_medians_seconds": {
+          "webgl": 4.800463916500001,
+          "webgpu": 3.7173970835
+        }
+      }
+    },
+    "native_wasm_sha256": {
+      "native": "fc85800015974acf5edb0954dcaba5c0bae26fe99b0b043325f9a82befe8ed2d",
+      "wasm": "6139282779c18029b0d01011f86df173950c4d5f293222841b764c2f9d98bdda"
+    },
+    "identities": {
+      "simulation": "82f2a3c7e0f8294b43ccdb5bdbbbe7597ecbe91416d226fe35cb24774e4ac043",
+      "authoring": "6a535adc24d62d5049c49e5376a0352a1b5c74051b0c81e641c0e1dacd4ca3cf"
+    },
+    "source_sha256": {
+      "before": "e279b456338a45df0f85edd64adc08d050046ff678368dbf29e3cd0910bcdbd3",
+      "after": "3773bb7e52874f5adf7807590b8aa28cbaa02998b30cf5441b8f05224f6eb18a"
+    },
+    "source_restored": true,
+    "selected_final_build_id": "dff0bde5ec8e167e3b843e0f08ab32cda7ebc1cf3e5a9418f26798f827dbbc35",
+    "target_absent": true
+  },
+  "limits": [
+    "Three sequential warm samples per trial; numeric counter multipliers differ with identical expression shape. No matching machine-load claim; initial compiler preparations excluded.",
+    "Baseline used the same concurrent/no-extra-poll timing algorithm before safety-only ownership/daemon/partial-report/load-field updates; helper bytes were not identical across trials.",
+    "Final proof source-copied the same existing counter into final/project after the discarded trial cache was removed. At most one task-owned private target existed concurrently; this was not a new game.",
+    "Warm trials use public dev; the separate public serve proof is the ABBA boot comparison and earlier lifecycle acceptance. No watcher behavior is claimed for serve.",
+    "The compact Rust experiment skipped fallible derived authoring preparation and showed no warm-loop gain; it was reverted and is not accepted production behavior.",
+    "Uncontrolled load and unrelated geometry builds were observed. Identical after-code ABBA blocks varied substantially; no end-to-end or boot wall-time gain is established.",
+    "Native/Wasm payloads and simulation/authoring identities were identical for every ABBA source variant; only exact root app.js bytes changed. All generated payloads were produced by public builds.",
+    "Submissions do not establish GPU completion, display latency, physical input or audible output. Counter checks are smoke tolerances; exact full state/save continuation is verified separately."
+  ],
+  "exact_simulation": {
+    "passed": true,
+    "scope": "Exact final native/Wasm snapshots, native and Wasm JSON save continuation, and native-save import in Wasm. No numeric tolerance or removed fields; no GPU claim.",
+    "build_id": "dff0bde5ec8e167e3b843e0f08ab32cda7ebc1cf3e5a9418f26798f827dbbc35",
+    "case_count": 1,
+    "suite_id": "e46c0d0977fa46369f638a4054c90fee6526ea59e800d39a4be29d4d275b4280",
+    "native_sha256": "fc85800015974acf5edb0954dcaba5c0bae26fe99b0b043325f9a82befe8ed2d",
+    "wasm_sha256": "6139282779c18029b0d01011f86df173950c4d5f293222841b764c2f9d98bdda"
+  },
+  "final_dev_recovery": {
+    "stages": [
+      {
+        "label": "initial",
+        "build_id": "d580f3a98d676b1e6a6eb263bf5cf46f5eff953a963c1d4c3e2e286bdefbb9a4",
+        "backends": [
+          {
+            "backend": "webgl",
+            "counter": 40,
+            "loaded_build_id": "d580f3a98d676b1e6a6eb263bf5cf46f5eff953a963c1d4c3e2e286bdefbb9a4",
+            "simulation_identity": "b134d40cdce2d26678d2b9a2bad51299813a75ac1d20335edd7adafef5797feb",
+            "submitted_frames": 20,
+            "page_errors": []
+          },
+          {
+            "backend": "webgpu",
+            "counter": 40,
+            "loaded_build_id": "d580f3a98d676b1e6a6eb263bf5cf46f5eff953a963c1d4c3e2e286bdefbb9a4",
+            "simulation_identity": "b134d40cdce2d26678d2b9a2bad51299813a75ac1d20335edd7adafef5797feb",
+            "submitted_frames": 239,
+            "page_errors": []
+          }
+        ]
+      },
+      {
+        "label": "warm-1",
+        "build_id": "a60f76d9ebeef03ccb6bbca9afd1501c21c382b243ae1bb84ab6f4579b81cb2e",
+        "backends": [
+          {
+            "backend": "webgl",
+            "counter": 41.000038146972656,
+            "loaded_build_id": "a60f76d9ebeef03ccb6bbca9afd1501c21c382b243ae1bb84ab6f4579b81cb2e",
+            "simulation_identity": "228fc5f30f0bca11242806d8dee00075cfc4c781daa9b8f8402277d1e1789ad3",
+            "submitted_frames": 112,
+            "page_errors": []
+          },
+          {
+            "backend": "webgpu",
+            "counter": 41.000038146972656,
+            "loaded_build_id": "a60f76d9ebeef03ccb6bbca9afd1501c21c382b243ae1bb84ab6f4579b81cb2e",
+            "simulation_identity": "228fc5f30f0bca11242806d8dee00075cfc4c781daa9b8f8402277d1e1789ad3",
+            "submitted_frames": 159,
+            "page_errors": []
+          }
+        ]
+      },
+      {
+        "label": "warm-2",
+        "build_id": "fe3ea6117a13a9704814dc0e7b49c9431eea9fe22cc4810d8ad692a2c888f661",
+        "backends": [
+          {
+            "backend": "webgl",
+            "counter": 42.00002670288086,
+            "loaded_build_id": "fe3ea6117a13a9704814dc0e7b49c9431eea9fe22cc4810d8ad692a2c888f661",
+            "simulation_identity": "bef3a25469c62d111913dba20c1ad67b92ef1421c082dcf38e01636c6acd7db1",
+            "submitted_frames": 89,
+            "page_errors": []
+          },
+          {
+            "backend": "webgpu",
+            "counter": 42.00002670288086,
+            "loaded_build_id": "fe3ea6117a13a9704814dc0e7b49c9431eea9fe22cc4810d8ad692a2c888f661",
+            "simulation_identity": "bef3a25469c62d111913dba20c1ad67b92ef1421c082dcf38e01636c6acd7db1",
+            "submitted_frames": 155,
+            "page_errors": []
+          }
+        ]
+      },
+      {
+        "label": "warm-3",
+        "build_id": "b33e1df700b31d732e04ce0368c987ad54a2193536243f2a701fece79879d03e",
+        "backends": [
+          {
+            "backend": "webgl",
+            "counter": 43.000022888183594,
+            "loaded_build_id": "b33e1df700b31d732e04ce0368c987ad54a2193536243f2a701fece79879d03e",
+            "simulation_identity": "48d66a37704d60b797c62fc0e1878ef10b78ed8e762598c2268d4aa2a092bf06",
+            "submitted_frames": 87,
+            "page_errors": []
+          },
+          {
+            "backend": "webgpu",
+            "counter": 43.000022888183594,
+            "loaded_build_id": "b33e1df700b31d732e04ce0368c987ad54a2193536243f2a701fece79879d03e",
+            "simulation_identity": "48d66a37704d60b797c62fc0e1878ef10b78ed8e762598c2268d4aa2a092bf06",
+            "submitted_frames": 123,
+            "page_errors": []
+          }
+        ]
+      },
+      {
+        "label": "edited",
+        "build_id": "c1a2d862dc87c783819a2aaf5eadc9923037788f2ba241f871679d819b029f9d",
+        "backends": [
+          {
+            "backend": "webgl",
+            "counter": 44.0000114440918,
+            "loaded_build_id": "c1a2d862dc87c783819a2aaf5eadc9923037788f2ba241f871679d819b029f9d",
+            "simulation_identity": "8d447a806cd91582ce5874bc1fb0385c45a38d13294008eadcf7c73783aa6dc0",
+            "submitted_frames": 21,
+            "page_errors": []
+          },
+          {
+            "backend": "webgpu",
+            "counter": 44.0000114440918,
+            "loaded_build_id": "c1a2d862dc87c783819a2aaf5eadc9923037788f2ba241f871679d819b029f9d",
+            "simulation_identity": "8d447a806cd91582ce5874bc1fb0385c45a38d13294008eadcf7c73783aa6dc0",
+            "submitted_frames": 64,
+            "page_errors": []
+          }
+        ]
+      },
+      {
+        "label": "compiler-failure",
+        "build_id": "c1a2d862dc87c783819a2aaf5eadc9923037788f2ba241f871679d819b029f9d",
+        "backends": [
+          {
+            "backend": "webgl",
+            "counter": 87.9999008178711,
+            "loaded_build_id": "c1a2d862dc87c783819a2aaf5eadc9923037788f2ba241f871679d819b029f9d",
+            "simulation_identity": "8d447a806cd91582ce5874bc1fb0385c45a38d13294008eadcf7c73783aa6dc0",
+            "submitted_frames": 484,
+            "page_errors": []
+          },
+          {
+            "backend": "webgpu",
+            "counter": 87.9999008178711,
+            "loaded_build_id": "c1a2d862dc87c783819a2aaf5eadc9923037788f2ba241f871679d819b029f9d",
+            "simulation_identity": "8d447a806cd91582ce5874bc1fb0385c45a38d13294008eadcf7c73783aa6dc0",
+            "submitted_frames": 545,
+            "page_errors": []
+          }
+        ]
+      },
+      {
+        "label": "recovered",
+        "build_id": "dff0bde5ec8e167e3b843e0f08ab32cda7ebc1cf3e5a9418f26798f827dbbc35",
+        "backends": [
+          {
+            "backend": "webgl",
+            "counter": 45.000003814697266,
+            "loaded_build_id": "dff0bde5ec8e167e3b843e0f08ab32cda7ebc1cf3e5a9418f26798f827dbbc35",
+            "simulation_identity": "82f2a3c7e0f8294b43ccdb5bdbbbe7597ecbe91416d226fe35cb24774e4ac043",
+            "submitted_frames": 14,
+            "page_errors": []
+          },
+          {
+            "backend": "webgpu",
+            "counter": 45.000003814697266,
+            "loaded_build_id": "dff0bde5ec8e167e3b843e0f08ab32cda7ebc1cf3e5a9418f26798f827dbbc35",
+            "simulation_identity": "82f2a3c7e0f8294b43ccdb5bdbbbe7597ecbe91416d226fe35cb24774e4ac043",
+            "submitted_frames": 72,
+            "page_errors": []
+          }
+        ]
+      }
+    ],
+    "parent_shutdown": {
+      "signal": "SIGKILL",
+      "signal_scope": "wrapper PID only; no process-group signal before observation",
+      "shutdown_seconds": 0.20157158300003175,
+      "parent_only_shutdown_passed": true,
+      "port_closed": true,
+      "fallback_group_cleanup": false,
+      "after_parent_signal": []
+    }
+  },
+  "storage": {
+    "private_caches_concurrent_maximum": 1,
+    "peak_measured_private_target_bytes": 6837010432,
+    "final_proof_cleanup": {
+      "project": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/warm-edit-feedback-20261021/final/project",
+      "apply": true,
+      "remove": [
+        {
+          "path": ".engine/target",
+          "allocated_bytes": 5258190848
+        },
+        {
+          "path": ".engine/builds/a60f76d9ebeef03ccb6bbca9afd1501c21c382b243ae1bb84ab6f4579b81cb2e",
+          "allocated_bytes": 112934912
+        },
+        {
+          "path": ".engine/builds/b33e1df700b31d732e04ce0368c987ad54a2193536243f2a701fece79879d03e",
+          "allocated_bytes": 112934912
+        },
+        {
+          "path": ".engine/builds/d580f3a98d676b1e6a6eb263bf5cf46f5eff953a963c1d4c3e2e286bdefbb9a4",
+          "allocated_bytes": 112934912
+        },
+        {
+          "path": ".engine/builds/fe3ea6117a13a9704814dc0e7b49c9431eea9fe22cc4810d8ad692a2c888f661",
+          "allocated_bytes": 112934912
+        }
+      ],
+      "retained_builds": [
+        "c1a2d862dc87c783819a2aaf5eadc9923037788f2ba241f871679d819b029f9d",
+        "dff0bde5ec8e167e3b843e0f08ab32cda7ebc1cf3e5a9418f26798f827dbbc35"
+      ],
+      "warnings": [],
+      "estimated_reclaim_bytes": 5709930496,
+      "removed": [
+        ".engine/target",
+        ".engine/builds/a60f76d9ebeef03ccb6bbca9afd1501c21c382b243ae1bb84ab6f4579b81cb2e",
+        ".engine/builds/b33e1df700b31d732e04ce0368c987ad54a2193536243f2a701fece79879d03e",
+        ".engine/builds/d580f3a98d676b1e6a6eb263bf5cf46f5eff953a963c1d4c3e2e286bdefbb9a4",
+        ".engine/builds/fe3ea6117a13a9704814dc0e7b49c9431eea9fe22cc4810d8ad692a2c888f661"
+      ]
+    },
+    "post_abba_cleanup": {
+      "project": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/warm-edit-feedback-20261021/final/project",
+      "apply": true,
+      "remove": [
+        {
+          "path": ".engine/builds/c1a2d862dc87c783819a2aaf5eadc9923037788f2ba241f871679d819b029f9d",
+          "allocated_bytes": 112934912
+        }
+      ],
+      "retained_builds": [
+        "8e25e31232684bf1ff8630e7418f047938caaacb55261452e155efb6bf25edab",
+        "dff0bde5ec8e167e3b843e0f08ab32cda7ebc1cf3e5a9418f26798f827dbbc35"
+      ],
+      "warnings": [],
+      "estimated_reclaim_bytes": 112934912,
+      "removed": [
+        ".engine/builds/c1a2d862dc87c783819a2aaf5eadc9923037788f2ba241f871679d819b029f9d"
+      ]
+    },
+    "baseline_target_absent": true,
+    "final_target_absent": true,
+    "unused_static_copy_removed": true,
+    "existing_user_caches_cleaned": false
+  },
+  "repeat_commands": [
+    "cargo build -p engine_cli --locked",
+    "python3 scripts/check-serve-workflow.py --fixture EXISTING_COUNTER_FIXTURE --warm-samples 3 --keep-build-cache --output NEW_BASELINE",
+    "python3 scripts/check-serve-workflow.py --existing-project NEW_BASELINE/project --warm-samples 3 --output NEW_CANDIDATE",
+    "node scripts/verify-simulation.mjs --project COPIED_PROJECT --build FINAL_BUILD_STATUS.json --suite SUITE.json --output NEW_SIMULATION",
+    "Historical controlled ABBA runner is retained at test-results/warm-edit-feedback-20261021/boot-abba/run.py; it is pinned to reviewed source hashes and local fixture paths, and is not a general project mutation command."
+  ],
+  "final_selected_fresh_after_docs": true
+}

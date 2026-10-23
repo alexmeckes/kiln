@@ -18,6 +18,9 @@ A visible entity selects its program using `engine.surface@1`:
 ```
 
 The entity must also contain a supported mesh, primitive, sprite or tilemap.
+Optional [vertex programs](vertex-programs.md) share the same source, typed
+parameters and publication workflow, with enforced conservative displacement bounds.
+
 Parameter values are numbers or vectors of two to four numbers. They must match
 the names and types declared by the program; unspecified parameters use defaults.
 Project admission validates these bindings before a scene is published.

@@ -239,6 +239,101 @@ let checks = 0;
   assert.equal(f.call("profiler.report().lifecycle['load.first_draw_submission'].failures"), 1);
   checks++;
 }
+// Boot reuses its complete project observation while explicit refreshes keep
+// reading current metadata. Scene publication guards come from the scene read.
+{
+  const requests = [];
+  const elements = new Map();
+  let sceneRenders = 0,
+    assetRenders = 0;
+  const initialProject = {
+    name: 'Observed project',
+    entry_scene: 'scenes/main.scene.json',
+    scenes: [{ path: 'scenes/main.scene.json' }, { path: 'scenes/selected.scene.json' }],
+    assets: [{ asset_id: 'embedded-asset', label: 'Embedded catalog' }],
+  };
+  let projectResponse = initialProject;
+  const observedScene = {
+    scene: { id: 'observed-scene', entities: {} },
+    document_revision: 'original-scene-revision',
+    validation_catalog: 'original-scene-catalog',
+  };
+  const pending = { request_id: 'original-pending-request' };
+  const state = { connected: false, assets: new Map(), pending, sourceDirty: true };
+  const context = vm.createContext({
+    state,
+    query: new URLSearchParams('scene=scenes/selected.scene.json'),
+    scenePath: (path) => `/api/scene?path=${encodeURIComponent(path)}`,
+    record() {},
+    renderScenes() {
+      sceneRenders++;
+    },
+    renderAssets() {
+      assetRenders++;
+    },
+    api: async (path) => {
+      requests.push(path);
+      if (path === '/api/project') return projectResponse;
+      if (path === '/api/schema')
+        return { schema: { selected: true }, validation_catalog: 'schema-catalog' };
+      if (path === '/api/assets') return { assets: [{ id: 'refreshed-asset' }] };
+      if (path === '/api/scene?path=scenes%2Fselected.scene.json') return observedScene;
+      throw new Error(`Unexpected discovery request: ${path}`);
+    },
+    $: (id) => {
+      if (!elements.has(id)) elements.set(id, {});
+      return elements.get(id);
+    },
+  });
+  const refreshStart = source.indexOf('async function refreshProject(');
+  const refreshEnd = source.indexOf('function renderScenes()', refreshStart);
+  vm.runInContext(source.slice(refreshStart, refreshEnd), context);
+  const bootStart = source.indexOf('async function boot()');
+  const discoveryStart = source.indexOf('let loadedScene;', bootStart);
+  const discoveryEnd = source.indexOf('if (!loadedScene)', discoveryStart);
+  assert(refreshStart >= 0 && refreshEnd > refreshStart);
+  assert(discoveryStart > bootStart && discoveryEnd > discoveryStart);
+  const loaded = await vm.runInContext(
+    `(async () => { ${source.slice(discoveryStart, discoveryEnd)} return loadedScene; })()`,
+    context,
+  );
+  assert.deepEqual(requests, [
+    '/api/project',
+    '/api/schema',
+    '/api/scene?path=scenes%2Fselected.scene.json',
+  ]);
+  assert.equal(loaded, observedScene.scene);
+  assert.equal(state.project, initialProject);
+  assert.equal(state.path, 'scenes/selected.scene.json');
+  assert.equal(state.revision, observedScene.document_revision);
+  assert.equal(state.catalog, observedScene.validation_catalog);
+  assert.equal(state.assets.get('embedded-asset'), initialProject.assets[0]);
+  assert.equal(sceneRenders, 1);
+  assert.equal(assetRenders, 1);
+  assert.equal(state.pending, pending);
+  assert.equal(state.sourceDirty, true);
+
+  projectResponse = { ...initialProject, name: 'Fresh project' };
+  requests.length = 0;
+  await vm.runInContext('refreshProject()', context);
+  assert.deepEqual(requests, ['/api/project', '/api/assets']);
+  assert.equal(state.project, projectResponse);
+  assert(state.assets.has('refreshed-asset'));
+  assert.equal(state.revision, observedScene.document_revision);
+  assert.equal(state.catalog, observedScene.validation_catalog);
+  assert.equal(state.pending, pending);
+  assert.equal(state.sourceDirty, true);
+  context.projectWithoutAssets = { name: 'Observation without embedded assets', scenes: [] };
+  requests.length = 0;
+  await vm.runInContext('refreshProject(projectWithoutAssets)', context);
+  assert.deepEqual(requests, ['/api/assets']);
+  assert.equal(state.project, context.projectWithoutAssets);
+  state.connected = false;
+  requests.length = 0;
+  await vm.runInContext('refreshProject()', context);
+  assert.deepEqual(requests, []);
+  checks++;
+}
 // A compatible renderer/editor publication still needs a Studio reload. The
 // executing script's stamp remains authoritative across polling and dirty edits.
 {

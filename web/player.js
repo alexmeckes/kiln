@@ -194,7 +194,7 @@ function pollPauseGamepad() {
   const controls = playerControls();
   if (!controls || !host.sampleGamepads) return;
   const mapped = JSON.parse(
-    simulation.map_input(JSON.stringify({ gamepads: host.sampleGamepads() })),
+    simulation.map_input(JSON.stringify({ gamepads: host.sampleGamepads(simulation) })),
   );
   const held = (mapped.actions[controls.pause_action] || 0) > 0;
   if (held && !pauseGamepadHeld) controlAction(controls.pause_action, 1);
@@ -669,6 +669,11 @@ new ResizeObserver(() => {
   window.enginePlayer = Object.freeze({
     ready,
     uiState: () => host.uiState(),
+    controllers: () => host.controllerState(),
+    claimController: (slot, player) => host.claimController(slot, player),
+    releaseController: (slot) => host.releaseController(slot),
+    inputPreferences: () => structuredClone(host.inputPreferences),
+    setInputPreferences: (preferences) => host.setInputPreferences(preferences),
     progress: () => ({
       frames,
       tick: simulation?.current_tick?.() ?? tick,
@@ -762,6 +767,7 @@ async function boot() {
   marks.wasm_ready = performance.now();
   [scene, manifest] = await Promise.all([scenePromise, manifestPromise]);
   desktopStorage = createDesktopStorage();
+  host.configureInputPreferences(desktopStorage?.appId || manifest.app_id || location.pathname);
   saves = new SaveSlots(
     desktopStorage ? `desktop:${desktopStorage.appId}` : `standalone:${location.pathname}`,
     scene.format === 'engine-world' ? `world:${scene.root_scene}` : scene.id,

@@ -1,6 +1,14 @@
 //! Bounded producer-owned sight/hearing observations. Game policy consumes the
 //! previous completed frame; device audio and diagnostic events are not inputs.
+mod budgeted;
 mod runtime;
+mod targets;
+pub use budgeted::{
+    MAX_PERCEPTION_SIGHT_AGE, MAX_PERCEPTION_SIGHT_BUDGET, MIN_PERCEPTION_SIGHT_BUDGET,
+    PERCEPTION_BUDGETED_SIGHT, PerceptionBudgetObservation, PerceptionBudgetedPlugin,
+    PerceptionSightObservation, inspect_perception_budget, perception_sight_observation,
+    register_perception_budgeted_behaviors,
+};
 mod validation;
 use engine_core::{Component, EngineBuilder, EngineWorld, Plugin, SystemDescriptor};
 pub use runtime::{emit_perception_sound, inspect_perception, perception_observation};

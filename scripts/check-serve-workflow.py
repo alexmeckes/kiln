@@ -9,10 +9,12 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
@@ -40,6 +42,39 @@ def available_port():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         return sock.getsockname()[1]
+
+
+def record_service_stderr(stream, log, timing_path, errors):
+    """Timestamp existing progress messages without polling the project service."""
+    try:
+        with timing_path.open('w') as timing:
+            for line in stream:
+                observed = {'observed_at_unix_ns': time.time_ns(), 'line': line.rstrip('\n')}
+                try:
+                    observed['event'] = json.loads(line)
+                except ValueError:
+                    pass
+                log.write(line)
+                log.flush()
+                timing.write(json.dumps(observed) + '\n')
+                timing.flush()
+    except (OSError, ValueError, UnicodeError) as error:
+        errors.append(str(error))
+
+
+def require_owned_project(project):
+    """Resume only a copied proof with a successful, explicitly retained cache."""
+    marker = json.loads((project / '.engine/serve-workflow-owner.json').read_text())
+    first_run.require(marker.get('format') == 'engine-serve-workflow-owner-v1',
+                      'Missing owned-proof marker')
+    prior = json.loads(Path(marker['report']).read_text())
+    first_run.require(prior.get('format') == 'engine-serve-workflow-v1'
+                      and prior.get('passed') is True
+                      and prior.get('fixture') is not None
+                      and Path(prior.get('project', '')).resolve() == project
+                      and prior.get('storage_cleanup', {}).get('skipped', '').startswith(
+                          'Explicit --keep-build-cache'),
+                      'Existing project must be this helper\'s successful retained source copy')
 
 
 def wait_ready(process, url, timeout=120):
@@ -82,29 +117,56 @@ def stop_parent(process, row, signum):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--fixture', type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--fixture', type=Path)
+    source.add_argument('--existing-project', type=Path,
+                        help='Reuse this task-owned copied fixture/cache for a before/after comparison')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--engine', type=Path, default=ROOT / 'target/debug/engine')
     parser.add_argument('--keep-build-cache', action='store_true')
+    parser.add_argument('--warm-samples', type=int, default=0,
+                        help='Measure 1–10 warm dev edits before the ordinary failure/recovery checks')
     args = parser.parse_args()
     first_run.require(os.name == 'posix', 'This process-lifecycle proof currently requires POSIX ps/signals')
+    first_run.require(0 <= args.warm_samples <= 10, '--warm-samples must be 0–10')
     output, engine = args.output.resolve(), args.engine.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    project = output / 'project'
+    project = args.existing_project.resolve() if args.existing_project else output / 'project'
     report = {'format': 'engine-serve-workflow-v1', 'passed': False,
-              'engine_sha256': first_run.sha(engine), 'fixture': str(args.fixture.resolve()),
-              'scope': 'Public serve launch and parent-only shutdown; public dev code watch, real Chrome WebGL/WebGPU submissions, failed compilation retains the live last-good factory, then recovery. No GPU completion, physical input, audio or arbitrary plugin descendant claim.',
+              'engine_sha256': first_run.sha(engine),
+              'fixture': str(args.fixture.resolve()) if args.fixture else None,
+              'project': str(project), 'warm_samples': args.warm_samples,
+              'machine': {'platform': platform.platform(), 'logical_cpus': os.cpu_count(),
+                          'load_average_before_1_5_15m': list(os.getloadavg())},
+              'scope': ('Public dev warm edits and parent-only shutdown; ' if args.warm_samples else
+                        'Public serve launch and parent-only shutdown; public dev code watch; ')
+                       + 'real Chrome WebGL/WebGPU submissions, failed compilation retains the live last-good factory, then recovery. No GPU completion, physical input, audio or arbitrary plugin descendant claim.',
               'commands': [], 'services': []}
     environment = dict(os.environ)
     environment.pop('ENGINE_BUILD_CACHE_SOURCE', None)
     service = None
+    cleanup_authorized = False
+    recorder = None
+    recorder_errors = []
     handles = []
     def interrupted(_signum, _frame):
         raise KeyboardInterrupt('Serve workflow cancelled')
     signal.signal(signal.SIGTERM, interrupted)
     try:
         require_build_space(output)
-        first_run.copy_fixture(args.fixture.resolve(), project)
+        if args.fixture:
+            first_run.copy_fixture(args.fixture.resolve(), project)
+            cleanup_authorized = True
+            (project / '.engine').mkdir(exist_ok=True)
+            first_run.save(project / '.engine/serve-workflow-owner.json',
+                           {'format': 'engine-serve-workflow-owner-v1',
+                            'report': str(output / 'report.json')})
+        else:
+            require_owned_project(project)
+            cleanup_authorized = True
+            first_run.require((project / 'engine.toml').is_file()
+                              and (project / '.engine/target').is_dir(),
+                              'Use the retained copied fixture/private target from this comparison')
         source = (project / 'game/src/lib.rs').read_text()
         match = first_run.re.search(r'counter\.speed \* (?:(\d+)\.0 \* )?context\.input', source)
         first_run.require(match is not None, 'Expected existing counter expression')
@@ -121,7 +183,7 @@ def main():
         first_run.require(built.get('ok'), 'Initial build envelope failed')
         report['initial_build'] = built['result']
         report['private_target_bytes_before_workflow'] = allocated_bytes(project / '.engine/target')
-        for mode in ('serve', 'dev'):
+        for mode in (('dev',) if args.warm_samples else ('serve', 'dev')):
             port = available_port()
             url = f'http://127.0.0.1:{port}'
             command = [engine, mode, '--project', project, '--port', port]
@@ -133,7 +195,14 @@ def main():
             stderr = (output / f'{mode}.stderr.log').open('w')
             handles.extend((stdout, stderr))
             service = subprocess.Popen(list(map(str, command)), cwd=ROOT, env=environment,
-                                       start_new_session=True, stdout=stdout, stderr=stderr)
+                                       start_new_session=True, stdout=stdout,
+                                       stderr=subprocess.PIPE if args.warm_samples else stderr,
+                                       text=bool(args.warm_samples))
+            if args.warm_samples:
+                recorder = threading.Thread(target=record_service_stderr,
+                                            args=(service.stderr, stderr, output / 'dev-timings.jsonl',
+                                                  recorder_errors), daemon=True)
+                recorder.start()
             row['wrapper_pid'] = service.pid
             row['ready_status'] = wait_ready(service, url)
             row['ready_processes'] = processes(service.pid)
@@ -141,7 +210,10 @@ def main():
                                   for p in row['ready_processes']), 'No directly watched compiled service observed')
             browser_command = ['node', ROOT / 'scripts/check-serve-workflow-browser.mjs', '--url', url,
                                '--project', project, '--output', output / f'{mode}-browser',
-                               '--mode', mode, '--multiplier', multiplier]
+                               '--mode', 'warm' if args.warm_samples else mode,
+                               '--multiplier', multiplier]
+            if args.warm_samples:
+                browser_command.extend(['--samples', args.warm_samples])
             with (output / f'{mode}-browser.stdout.log').open('w') as browser_out, (output / f'{mode}-browser.stderr.log').open('w') as browser_err:
                 result = first_run.desktop.run_owned(browser_command, 900, env=environment,
                                                      stdout=browser_out, stderr=browser_err)
@@ -149,6 +221,11 @@ def main():
             row['browser'] = json.loads((output / f'{mode}-browser/report.json').read_text())
             # Distinct parent-only termination routes; neither signals the child/group.
             stop_parent(service, row, signal.SIGTERM if mode == 'serve' else signal.SIGKILL)
+            if recorder:
+                recorder.join(timeout=5)
+                first_run.require(not recorder.is_alive(), 'Service diagnostic recorder did not stop')
+                first_run.require(not recorder_errors, f'Diagnostic capture failed: {recorder_errors}')
+                recorder = None
             service = None
             first_run.save(output / 'report.json', report)
         report['private_target_bytes_after_workflow'] = allocated_bytes(project / '.engine/target')
@@ -172,11 +249,21 @@ def main():
                 report['services'][-1]['after_fallback_cleanup'] = processes(service.pid)
             except (OSError, subprocess.SubprocessError) as error:
                 report['services'][-1]['cleanup_error'] = str(error)
+        if recorder:
+            recorder.join(timeout=5)
+            if recorder.is_alive():
+                recorder_errors.append('Diagnostic recorder remained alive after bounded teardown')
+        if recorder_errors:
+            report['diagnostic_capture_errors'] = recorder_errors
+            report['passed'] = False
         for handle in handles:
             handle.close()
-        report['storage_cleanup'] = finish_proof(project, keep_cache=args.keep_build_cache)
+        report['storage_cleanup'] = (finish_proof(project, keep_cache=args.keep_build_cache)
+                                     if cleanup_authorized else
+                                     {'skipped': 'Project ownership was not admitted; no cleanup attempted'})
         if 'cleanup_failed' in report['storage_cleanup']:
             report['passed'] = False
+        report['machine']['load_average_after_1_5_15m'] = list(os.getloadavg())
         first_run.save(output / 'report.json', report)
     print(json.dumps({'passed': report['passed'], 'report': str(output / 'report.json')}))
     return 0 if report['passed'] else 1

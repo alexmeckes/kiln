@@ -1,0 +1,66 @@
+// Compare complete geometry declarations, composed presentation, checkpoints and continuation.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import { mkdirSync, writeFileSync } from 'node:fs';
+
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const run = (program, args, capture = false) =>
+  execFileSync(program, args, {
+    cwd: root,
+    encoding: 'utf8',
+    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
+  });
+const native = JSON.parse(
+  run(
+    'cargo',
+    ['run', '--locked', '--quiet', '-p', 'engine_core', '--example', 'procedural_geometry'],
+    true,
+  ),
+);
+run('cargo', [
+  'build',
+  '--locked',
+  '-p',
+  'engine_core',
+  '--example',
+  'procedural_geometry',
+  '--target',
+  'wasm32-unknown-unknown',
+  '--release',
+]);
+run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
+  'target/wasm32-unknown-unknown/release/examples/procedural_geometry.wasm',
+  '--target',
+  'nodejs',
+  '--out-dir',
+  'target/procedural_geometry-node',
+]);
+const require = createRequire(import.meta.url);
+const wasm = JSON.parse(
+  require(
+    resolve(root, 'target/procedural_geometry-node/procedural_geometry.js'),
+  ).run_procedural_geometry(),
+);
+assert.equal(native.ok, true, JSON.stringify(native));
+assert.deepEqual(wasm, native);
+assert.equal(native.result.checkpoint_roundtrip, true);
+assert.equal(native.result.continued.tick, 10);
+assert.notDeepEqual(native.result.presentation, native.result.continued_presentation);
+const report = {
+  ok: true,
+  comparison:
+    'Complete native/Wasm procedural geometry presentation, geometry updates, saved checkpoint and uninterrupted/restored continuation',
+  checkpoint_roundtrip: true,
+  state_hash: native.result.continued.state_hash,
+};
+mkdirSync(resolve(root, 'target'), { recursive: true });
+writeFileSync(resolve(root, 'target/procedural_geometry-native.json'), JSON.stringify(native));
+writeFileSync(resolve(root, 'target/procedural_geometry-wasm.json'), JSON.stringify(wasm));
+writeFileSync(
+  resolve(root, 'target/procedural_geometry-conformance.json'),
+  JSON.stringify(report, null, 2) + '\n',
+);
+console.log(JSON.stringify(report, null, 2));

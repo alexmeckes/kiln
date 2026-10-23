@@ -47,15 +47,19 @@ impl Plugin for PhysicsCameraPlugin {
                 .writes(CAMERA_OBSTRUCTION_STATE),
             update,
         )?;
-        builder.add_system(
-            SystemDescriptor::new("physics.camera_obstruction")
-                .after("physics.step")
-                .after("features.follow_camera")
-                .reads(FOLLOW_CAMERA)
-                .reads(FOLLOW_CAMERA_STATE)
-                .writes(CAMERA_OBSTRUCTION_STATE),
-            update,
-        )?;
+        let mut obstruction = SystemDescriptor::new("physics.camera_obstruction")
+            .after("physics.step")
+            .after("features.follow_camera")
+            .reads(FOLLOW_CAMERA)
+            .reads(FOLLOW_CAMERA_STATE)
+            .writes(CAMERA_OBSTRUCTION_STATE);
+        if systems
+            .iter()
+            .any(|system| system["name"] == "features.camera_composition")
+        {
+            obstruction = obstruction.before("features.camera_composition");
+        }
+        builder.add_system(obstruction, update)?;
         builder.add_restore_validator(validate_world);
         Ok(())
     }

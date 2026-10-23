@@ -276,13 +276,15 @@ function scenePath(path) {
   return `/api/scene?path=${encodeURIComponent(path)}`;
 }
 // Project discovery and content-addressed asset loading.
-async function refreshProject() {
+async function refreshProject(observedProject = null) {
   if (!state.connected) return;
-  state.project = await api('/api/project');
+  // Boot can use its just-observed project and embedded assets. Ordinary
+  // refreshes still request their current project and asset observations.
+  state.project = observedProject ?? (await api('/api/project'));
   $('project-name').textContent = state.project.name || 'Local project';
   renderScenes();
   try {
-    const result = await api('/api/assets');
+    const result = observedProject?.assets ?? (await api('/api/assets'));
     for (const asset of Array.isArray(result) ? result : result.assets || [])
       state.assets.set(asset.asset_id || asset.id, asset);
     renderAssets();
@@ -3306,7 +3308,7 @@ async function boot() {
         const catalog = await api('/api/schema');
         state.schema = catalog.schema || catalog;
         state.catalog = catalog.validation_catalog;
-        await refreshProject();
+        await refreshProject(state.project);
         const preferred =
           state.project.scenes.find((s) => s.path === query.get('scene')) ||
           state.project.scenes.find((s) => s.path === state.project.entry_scene) ||

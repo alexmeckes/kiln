@@ -1,0 +1,153 @@
+{
+  "date": "2026-10-22",
+  "base_commit": "3b882ae6c4613c5a9c3d763d2683ccfc8769b80c",
+  "scope": "Reusable bounded world-space XY/XYZ cubic paths, cached distance sampling, checkpointed follower intent and explicit nonphysical root translation adapter. No new game or private compiler cache.",
+  "implementation": {
+    "path_limit": 32,
+    "follower_limit": 128,
+    "scene_sampled_edge_limit": 65536,
+    "points_per_path": [
+      2,
+      128
+    ],
+    "subdivisions_per_segment": [
+      4,
+      128
+    ],
+    "sampling": "Uniform cubic parameter subdivision, f64 polyline length accumulation, binary-search distance interpolation; zero edges skipped; libm sqrt/fmod.",
+    "lifetime": "Saved owner/path incarnations, geometry hash, progress and historical position/tangent; changed/expired sources latch until explicit reset.",
+    "cache": "Source/table maps are serde-skipped derived data, reconstructed after restore; regular source validation does not allocate/rebuild arc tables.",
+    "authority": "Sampler writes intent only. Opt-in root translation adapter preflights physical/rig/animation/sequence conflicts, intervening source edits, control hull/sample bounds; preserves rotation and scale."
+  },
+  "checks": {
+    "focused_tests_passed": 76,
+    "unit_tests": 14,
+    "integration_tests": 62,
+    "native_clippy": "cargo clippy -p engine_features --all-targets --locked -- -D warnings",
+    "wasm_clippy": "cargo clippy -p engine_features --example spatial_paths --target wasm32-unknown-unknown --locked -- -D warnings",
+    "parity": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm spatial path intent, nonphysical translation, pause, lifetime and saved continuation. No game, browser/device, rendering or performance claim.",
+      "trials": [
+        {
+          "case": "motion",
+          "boundaries": 9
+        },
+        {
+          "case": "source_lifetimes",
+          "boundaries": 8
+        }
+      ],
+      "assertions": [
+        "xy_xyz_distance_sampling",
+        "intent_only_does_not_move_transform",
+        "explicit_root_transform_preserves_rotation_scale",
+        "clamp_reverse_loop_zero_speed",
+        "local_global_inherited_activation_pause",
+        "every_boundary_complete_json_restore_twice",
+        "complete_next_boundary_restored_continuation",
+        "prior_time_checkpoint_static_restore",
+        "source_edit_zero_time_preserves_sample",
+        "source_changed_latches_until_reset",
+        "invalid_reset_preserves_complete_state",
+        "path_uuid_reuse_does_not_retarget",
+        "follower_uuid_reuse_pins_owner"
+      ],
+      "native_sha256": "45630a6a16154a5d7e9d49bea572e0d48b83542175c5c32169ee04973244972f",
+      "wasm_sha256": "d961c31a7f1dfaee8d62702e7ecdd664916f7046ac7527207e1c487657aea8b6"
+    },
+    "production_builds": [
+      "cargo build -p engine_cli --locked",
+      "scripts/build-web.sh (release, WebGPU+WebGL2)"
+    ],
+    "built_catalog_parity": {
+      "passed": true,
+      "scope": "Current CLI physics scenario catalog equals rebuilt production web Wasm catalog in Node; no renderer/device initialization.",
+      "catalog_component_count": 160
+    },
+    "discovery_catalog_revision": "99b0327c5297b24ba01fe81c7ebb4fae65fa99cfa13debd2481a3d1e31e6cb47",
+    "existing_physics_scenario_assertions": 5,
+    "verifier_negative_controls": {
+      "passed": true,
+      "rejected": [
+        "missing_trial",
+        "short_trace",
+        "missing_checkpoint",
+        "failed_result"
+      ]
+    }
+  },
+  "limits": [
+    "Polyline approximation: subdivision controls geometric/tangent accuracy",
+    "World-space geometry; source entity hierarchy/transforms are not applied",
+    "No automatic orientation/banking, parent-relative adapter or physics-path follower",
+    "Physical consumers explicitly submit sampled intent to existing movement APIs; game policy owns collision/progress decisions",
+    "Root translation adapter conservatively requires all control points including unused handles within +/-100000",
+    "Historical samples structurally validated without authenticating unavailable past geometry",
+    "Ordinary gameplay/global pause plus local playing state; no per-follower time-domain selector",
+    "Native dev / release Node-Wasm simulation and save parity; no new GPU, physical-device or performance claim"
+  ],
+  "storage": {
+    "baseline_target_kib": 15835784,
+    "baseline_test_results_kib": 12361940,
+    "after": {
+      "target_kib": 16061220,
+      "test-results_kib": 12376916,
+      "test-results/spatial-paths-20261022_kib": 14976,
+      "free_bytes": 393000275968
+    },
+    "cleanup": {
+      "removed_files": 7,
+      "estimated_reclaimed_allocated_bytes": 427409408,
+      "paths": [
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/sequence-88f10b17daf49a08",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/engine_features-95e45a0508a1661a",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/prefab_composition-b65ed56a9e31e37e",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/spatial_paths-da0cc2e61b5dbbea",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/sprite_animation-ea44cf3df1c3e3b4",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/features-fda8b1134b612961",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/deps/paths_transform-fdfb1e4f0c698764"
+      ],
+      "retained": "Current CLI, SDK dependency caches, current examples/Wasm, authored sources and compressed evidence."
+    },
+    "private_targets_created": 0
+  },
+  "source_sha256": {
+    "AGENTS.md": "f2f83f66016aba547c9194f74f83ea2415716a5905016417186cf22d40eedd9a",
+    "README.md": "cf827bfdcdaa83a53c68938587af3fdbcfdf1e751fba15fa1f9cf13e049ad063",
+    "crates/engine_features/src/lib.rs": "875f3b37346978484859bd051ad39c0907a9b72acc7f871980b39fc2811f1246",
+    "crates/engine_features/src/paths/geometry.rs": "399b3d07e97efd9d494ef5975b22f752fdfcbfced966be1fd6ae161ba84f32ef",
+    "crates/engine_features/src/paths/mod.rs": "64bd3b3ef3be5826df25687e6b952470aa8a28e5830cdc9321422bf9895b0a2f",
+    "crates/engine_features/src/paths/transform.rs": "c05a516e249d0003a3ddf6fc1c23d5724c2f6d21cb24948ee5395328d4a4f424",
+    "crates/engine_features/examples/spatial_paths.rs": "b8bd1778443bca0cda04962470dce6a8d2c7d9f66d1744611914b16398a52952",
+    "crates/engine_features/examples/support/spatial_paths.rs": "73fa150c383d0b0350e0cebcbf72c6cf0bc2bc48c05d9b4a427bf72dd6a02ea3",
+    "crates/engine_features/tests/spatial_paths.rs": "1dd77f8540427451d992da33e94bc892060bfcdfcfc4d027c6a464186ae44780",
+    "crates/engine_features/tests/paths_transform.rs": "47c2650e3eae5638baee698d643464fda2dcbf20bb2e6bd77dfeb6d120ce1ed3",
+    "docs/code-map.md": "f9e2866ecff1c9891f1ce9a92d115a93be97e2509a2c2cd82c0f750aabdcce55",
+    "docs/implementation-status.md": "6e538b204eaa58367d8cde7283f96d3638b3cadca1041d2c2f0ac7b42c20b840",
+    "docs/spatial-paths.md": "d70d732e0eb484fa265234ea71e6d6afaf9967cd6dbe579da15b1add6eacbccb",
+    "scripts/README.md": "43c99d464c957878489a4ad5bac8587ed1f9a652be30fe9d4e5e50638681826d",
+    "scripts/check-spatial-paths.mjs": "9188c2c07798c320beb5f4bc88d305c0a2d5e92c0bc5ad6fd53c770cf12ebcc4"
+  },
+  "artifact_sha256": {
+    "target/debug/engine": "23e213c5d04eb969393f3c0a22121a17a492a487ecb5d1aa091b19b5713771bc",
+    "web/pkg/engine_web.js": "ad5af22004b74c9a401e8fc5a08c082c898bc38db7432d1bdb085d13d9b29d1e",
+    "web/pkg/engine_web_bg.wasm": "4345d0afab397e33979e47c1df8178ad76025d8213d6f317e0c8e0ffa5373d59"
+  },
+  "evidence_directory": "test-results/spatial-paths-20261022",
+  "evidence_sha256": {
+    "final-tests.log": "e9ad25a848ffdb091c1bfeb016525e26347f469608c2a907d87184684aa6b896",
+    "clippy-native.log": "80942a978a390c28c4ec8db5b1c3b265d6355f2172f0dca63b9e62800ba21333",
+    "clippy-wasm.log": "ddc89cc12233d06ae8c1c609aee7a9f3ad54e7bbb6c61aab0e1f0567d2b8e36c",
+    "build-cli.log": "b90d68f995c3067b006b0656f5be70bc9466e9e294c79158480d7a7da7e72563",
+    "build-web.log": "e30d12007af46a1c0ec720093ef74dc56fa4409774a3513fd998110772678673",
+    "parity/report.json": "4d1cf1fc012265f03b9bb01137d8650d7278760338eb7717e003a115f97a3a6c",
+    "parity/native.json.gz": "075e4ce444f9abd79b01913bc986c5699dd78b48914226b7c50efad41e4f5aff",
+    "parity/wasm.json.gz": "0dadc10a8a6d719a161204761c865c944e1b4689162aa2ed738504aa89e7eeda",
+    "discover.json": "6a286836f49876cadbcfee51329216c4d4d6074f8fb554f9358b52f2f8238438",
+    "physics-scenario.json": "1ad83c12ddbbb4e488f5abab6d2b24daf505232a47a3203228950e79fa95b856",
+    "built-catalog-parity.json": "ece2fa8281a522bd4205670f60af5c1c8972023bae8ee1286065ece15001b8e8",
+    "verifier-negative-controls.json": "4180c7e4667f1bd0318bea020ce5dd0bad4d4748610cfd4df8d9bea58f7ab1d4",
+    "storage-cleanup.json": "8e9751c7b6d2de888f0b60dcc3f49e7b64f54f8649c14d90a913bff4b10458bd"
+  }
+}

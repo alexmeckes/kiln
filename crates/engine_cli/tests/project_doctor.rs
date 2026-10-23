@@ -155,7 +155,7 @@ fn native_target_admits_shared_typed_widgets() {
 }
 
 #[test]
-fn native_target_keeps_unsupported_gamepad_source_addresses() {
+fn controller_admission_uses_selected_target_and_keeps_mobile_source_addresses() {
     let dir = tempfile::tempdir().unwrap();
     let project = Project::open(dir.path()).unwrap();
     write(
@@ -165,16 +165,29 @@ fn native_target_keeps_unsupported_gamepad_source_addresses() {
             json!({"engine.input_map@1":{"bindings":[{"kind":"gamepad_button","gamepad":0,"button":0,"action":"fire"}]}}),
         ),
     );
-    let native = project
-        .doctor(serde_json::from_value(json!({"target":"macos","backend":"native"})).unwrap())
-        .unwrap();
-    let finding = findings(&native)
-        .iter()
-        .find(|f| f["code"] == "native_capability")
-        .unwrap();
-    assert_eq!(finding["component"], "engine.input_map@1");
-    assert_eq!(finding["entity"], ENTITY);
-    assert_eq!(native["passed"], false);
+    for target in ["macos", "windows"] {
+        let native = project
+            .doctor(serde_json::from_value(json!({"target":target,"backend":"native"})).unwrap())
+            .unwrap();
+        assert!(
+            findings(&native)
+                .iter()
+                .all(|f| f["code"] != "native_capability"),
+            "{native}"
+        );
+    }
+    for target in ["android", "ios"] {
+        let native = project
+            .doctor(serde_json::from_value(json!({"target":target,"backend":"native"})).unwrap())
+            .unwrap();
+        let finding = findings(&native)
+            .iter()
+            .find(|f| f["code"] == "native_capability")
+            .unwrap();
+        assert_eq!(finding["component"], "engine.input_map@1");
+        assert_eq!(finding["entity"], ENTITY);
+        assert_eq!(native["passed"], false);
+    }
 }
 
 #[test]

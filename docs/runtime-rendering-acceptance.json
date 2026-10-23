@@ -1,0 +1,96 @@
+{
+  "date": "2026-10-22",
+  "base_commit": "f92ae7177baa92c5100373e8f55a0e6b32635c3c",
+  "scope": [
+    "runtime property tweens",
+    "bounded procedural triangle meshes",
+    "portable bounded static vertex deformation",
+    "one-way camera material textures",
+    "compute-driven visual particles"
+  ],
+  "passed": true,
+  "cpu": {
+    "focused_tests": 96,
+    "renderer_tests": 82,
+    "host_checks": 42,
+    "final_native_wasm_parity": [
+      {
+        "name": "geometry",
+        "exit_code": 0
+      },
+      {
+        "name": "tweens",
+        "exit_code": 0
+      },
+      {
+        "name": "gpu",
+        "exit_code": 0
+      }
+    ],
+    "tween_frames": 10,
+    "logs": "test-results/runtime-rendering-20261022"
+  },
+  "gpu": {
+    "native": {
+      "backend": "Metal",
+      "adapter": "Apple M5 Pro",
+      "cases": 9,
+      "save_restore_pixels": "exact same device/backend",
+      "rejected_candidates_preserved_pixels": 2,
+      "cancellation_and_supersession": true
+    },
+    "webgpu": {
+      "cases_rendered": 9,
+      "component_catalog_matches_native_cli": true
+    },
+    "webgl2": {
+      "cases_rendered": 7,
+      "unsupported_compute_admissions_rejected": 2,
+      "component_catalog_matches_native_cli": true
+    },
+    "native_browser_inputs_identical": true
+  },
+  "builds": {
+    "native_cli_sha256": "fdb1d8932af17951591905ea3f69bca40557fabd1684773cd91aefbee97b7f69",
+    "web_wasm_sha256": "176c3ea4e20342292bdcd176acc83f7cf8320ceb6f24e49f113003a9d0b9ba02",
+    "native_gpu_fixture_sha256": "9ca5435182556b8955ccff0593970dbb7b1f6ac72acd44d16962ff3e6fe339d2",
+    "clippy": [
+      "core affected targets",
+      "features affected targets",
+      "renderer native all targets",
+      "renderer Wasm WebGL library",
+      "native GPU fixture"
+    ]
+  },
+  "storage": {
+    "shared_sdk_target_only": true,
+    "new_game": false,
+    "new_private_cargo_targets": 0,
+    "removed_idle_test_executables": 14,
+    "removed_bytes": 394866288,
+    "retained_target_kib": 17039760,
+    "task_evidence_kib": 2196
+  },
+  "formatting": {
+    "rust_fmt": true,
+    "changed_javascript_prettier": true,
+    "repository_wide": "Fails on eight pre-existing scripts; no unrelated formatting changes",
+    "existing_failures": [
+      "scripts/check-atomic-commands.mjs",
+      "scripts/check-atomic-components.mjs",
+      "scripts/check-atomic-read-guards.mjs",
+      "scripts/check-navigation2d-shared.mjs",
+      "scripts/check-ownership-scopes.mjs",
+      "scripts/check-perception-budgeted.mjs",
+      "scripts/check-spatial-paths.mjs",
+      "scripts/check-value-modifiers.mjs"
+    ]
+  },
+  "limitations": [
+    "GPU particles are analytic untextured local-space ballistic loops, not arbitrary compute or gameplay collision; no per-particle alpha sorting; WebGL2 rejects them.",
+    "Vertex deformation supports static imported/procedural meshes and primitives; skin/morph, terrain and 2D combinations reject. Picking and collision use original geometry.",
+    "View textures supply mesh/primitive base color; consumers are absent from secondary views. No recursive feedback or DOM UI texture integration.",
+    "Procedural meshes require explicit normals/UV0 and do not generate collision.",
+    "Same-device pixels checked; no cross-GPU exact-pixel, mobile export, throughput or performance superiority claim."
+  ]
+}

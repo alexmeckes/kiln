@@ -843,6 +843,7 @@ fn external_chunk_assets_validate_prepare_export_and_run_through_scenarios() {
         "playtest-panel.js",
         "playtest.css",
         "game-host.js",
+        "controller-device.js",
         "game-host-audio.js",
         "audio-reverb.js",
         "audio-stretch.js",

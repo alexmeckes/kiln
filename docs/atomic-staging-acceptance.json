@@ -1,0 +1,635 @@
+{
+  "passed": true,
+  "recorded_at": "2026-10-22T09:50:43.986045+00:00",
+  "parent_commit": "12805dcf761aec7e06d024850b48a7346419c7be",
+  "scope": "Measured small atomic runtime batches across 32/256/1024/4096 entities. Stack UUID formatting, shared diagnostic path buffer and parentless hierarchy shortcut reduce model validation allocations without skipping validators or changing complete staging/publication. No game, browser GPU, device or FPS claim.",
+  "host": "macOS-26.6.2-arm64-arm-64bit",
+  "benchmark": {
+    "methodology": {
+      "allocations": "Native system allocator; const thread-local counters active only on the measuring thread. Successful alloc/alloc_zeroed/realloc calls and their full requested sizes; realloc calls also reported separately. Not live/peak/resident bytes. Monotonic totals and deltas support inclusive parents without resetting children; measurement bookkeeping/report allocations excluded. Instrumentation has nonzero overhead and is identical before/after.",
+      "fixture": "Same catalog and initial checkpoint; Transform + scalar on every entity, shallow groups of eight, change tracking enabled, same fixed seed. Only scalar replacements; no spawn/despawn or physical backend.",
+      "limits": "Ignored native cfg(test) only. Requires explicit output file; default full matrix is two warmup pairs and three alternating-order trials of two measured pairs per cell. No shipping instrumentation, public API, feature or wall-time gameplay budget.",
+      "oracle": "Every measured pair compares complete final checkpoints and records their canonical SHA256; complete expected scene checked per arm. First measured pair per cell additionally restores pending work, matches its first result, then compares three subsequent ticks. No callbacks or validation logic are duplicated for timing.",
+      "phases": "Durations/counters are inclusive within each named span. prepare_entity_batch includes its disjoint child stages; never sum it with children. World/default-resource setup, entity decoding and initial hierarchy rebuild are separate leaf spans. Candidate reference validation and canonical replacement comparison are separate leaf spans. Scene encoding and model validation also include ordinary final-step world validation. Commit includes relationship preflight, old ECS disposal, hierarchy detach/attach and journal/presentation invalidation.",
+      "timers": "Actual typed/whole capture, actual defer_atomic_batch admission, actual complete Engine::step. World reconstruction, setup/input, checkpointing, hashes, expected-scene and restoration oracles are outside timers."
+    },
+    "runs_per_executable": 3,
+    "measured_pairs_per_executable": 216,
+    "run_order": [
+      "baseline-1.json",
+      "candidate-1.json",
+      "candidate-2.json",
+      "baseline-2.json",
+      "baseline-3.json",
+      "candidate-3.json"
+    ],
+    "executables": {
+      "candidate": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/release/deps/engine_core-006015eb7e32caa3",
+        "sha256": "09fda545f3b844d75f0981cdf924ce40cda37047f8d9bf9e68bb165d067d966c"
+      },
+      "baseline": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/atomic-staging-20261022/baseline-executable",
+        "sha256": "45cce8fca045661e4a2d0b8bd9e6d941b41bad3fd7faee7933942213e8be0721"
+      }
+    },
+    "complete_checkpoint_hashes_equal": true,
+    "measurements": [
+      {
+        "entities": 32,
+        "edits": 1,
+        "typed_component": {
+          "capture": {
+            "before_ms": 0.0028545,
+            "after_ms": 0.0030625,
+            "before_allocation_calls": 40,
+            "after_allocation_calls": 40,
+            "before_requested_bytes": 6926,
+            "after_requested_bytes": 6926
+          },
+          "admission": {
+            "before_ms": 0.088,
+            "after_ms": 0.081208,
+            "before_allocation_calls": 1307,
+            "after_allocation_calls": 1061,
+            "before_requested_bytes": 180154,
+            "after_requested_bytes": 166946
+          },
+          "complete_step": {
+            "before_ms": 0.166479,
+            "after_ms": 0.1544585,
+            "before_allocation_calls": 2485,
+            "after_allocation_calls": 1993,
+            "before_requested_bytes": 429344,
+            "after_requested_bytes": 402928
+          }
+        }
+      },
+      {
+        "entities": 32,
+        "edits": 8,
+        "typed_component": {
+          "capture": {
+            "before_ms": 0.0139165,
+            "after_ms": 0.015729,
+            "before_allocation_calls": 314,
+            "after_allocation_calls": 314,
+            "before_requested_bytes": 53008,
+            "after_requested_bytes": 53008
+          },
+          "admission": {
+            "before_ms": 0.1154375,
+            "after_ms": 0.1207505,
+            "before_allocation_calls": 1903,
+            "after_allocation_calls": 1657,
+            "before_requested_bytes": 293484,
+            "after_requested_bytes": 280276
+          },
+          "complete_step": {
+            "before_ms": 0.2253955,
+            "after_ms": 0.233271,
+            "before_allocation_calls": 3475,
+            "after_allocation_calls": 2983,
+            "before_requested_bytes": 594618,
+            "after_requested_bytes": 568202
+          }
+        }
+      },
+      {
+        "entities": 32,
+        "edits": 32,
+        "typed_component": {
+          "capture": {
+            "before_ms": 0.0540625,
+            "after_ms": 0.056,
+            "before_allocation_calls": 1252,
+            "after_allocation_calls": 1252,
+            "before_requested_bytes": 213472,
+            "after_requested_bytes": 213472
+          },
+          "admission": {
+            "before_ms": 0.2319585,
+            "after_ms": 0.227521,
+            "before_allocation_calls": 3955,
+            "after_allocation_calls": 3709,
+            "before_requested_bytes": 702813,
+            "after_requested_bytes": 689605
+          },
+          "complete_step": {
+            "before_ms": 0.465688,
+            "after_ms": 0.455979,
+            "before_allocation_calls": 7225,
+            "after_allocation_calls": 6733,
+            "before_requested_bytes": 1232459,
+            "after_requested_bytes": 1206043
+          }
+        }
+      },
+      {
+        "entities": 256,
+        "edits": 1,
+        "typed_component": {
+          "capture": {
+            "before_ms": 0.0033955,
+            "after_ms": 0.00375,
+            "before_allocation_calls": 40,
+            "after_allocation_calls": 40,
+            "before_requested_bytes": 6926,
+            "after_requested_bytes": 6926
+          },
+          "admission": {
+            "before_ms": 0.54675,
+            "after_ms": 0.500791,
+            "before_allocation_calls": 8042,
+            "after_allocation_calls": 6060,
+            "before_requested_bytes": 1089455,
+            "after_requested_bytes": 983007
+          },
+          "complete_step": {
+            "before_ms": 1.07375,
+            "after_ms": 0.9580625,
+            "before_allocation_calls": 15909,
+            "after_allocation_calls": 11945,
+            "before_requested_bytes": 2931015,
+            "after_requested_bytes": 2718119
+          }
+        }
+      },
+      {
+        "entities": 256,
+        "edits": 8,
+        "typed_component": {
+          "capture": {
+            "before_ms": 0.015521,
+            "after_ms": 0.016688,
+            "before_allocation_calls": 314,
+            "after_allocation_calls": 314,
+            "before_requested_bytes": 53008,
+            "after_requested_bytes": 53008
+          },
+          "admission": {
+            "before_ms": 0.585,
+            "after_ms": 0.5313335,
+            "before_allocation_calls": 8638,
+            "after_allocation_calls": 6656,
+            "before_requested_bytes": 1202785,
+            "after_requested_bytes": 1096337
+          },
+          "complete_step": {
+            "before_ms": 1.1381875,
+            "after_ms": 1.03,
+            "before_allocation_calls": 16899,
+            "after_allocation_calls": 12935,
+            "before_requested_bytes": 3096289,
+            "after_requested_bytes": 2883393
+          }
+        }
+      },
+      {
+        "entities": 256,
+        "edits": 32,
+        "typed_component": {
+          "capture": {
+            "before_ms": 0.055229,
+            "after_ms": 0.0571875,
+            "before_allocation_calls": 1252,
+            "after_allocation_calls": 1252,
+            "before_requested_bytes": 213472,
+            "after_requested_bytes": 213472
+          },
+          "admission": {
+            "before_ms": 0.710625,
+            "after_ms": 0.662646,
+            "before_allocation_calls": 10690,
+            "after_allocation_calls": 8708,
+            "before_requested_bytes": 1612114,
+            "after_requested_bytes": 1505666
+          },
+          "complete_step": {
+            "before_ms": 1.3963955,
+            "after_ms": 1.2902505,
+            "before_allocation_calls": 20652,
+            "after_allocation_calls": 16688,
+            "before_requested_bytes": 3736642,
+            "after_requested_bytes": 3523746
+          }
+        }
+      },
+      {
+        "entities": 1024,
+        "edits": 1,
+        "typed_component": {
+          "capture": {
+            "before_ms": 0.0062085,
+            "after_ms": 0.00575,
+            "before_allocation_calls": 40,
+            "after_allocation_calls": 40,
+            "before_requested_bytes": 6926,
+            "after_requested_bytes": 6926
+          },
+          "admission": {
+            "before_ms": 2.2432915,
+            "after_ms": 2.007687,
+            "before_allocation_calls": 31031,
+            "after_allocation_calls": 23097,
+            "before_requested_bytes": 4210072,
+            "after_requested_bytes": 3783944
+          },
+          "complete_step": {
+            "before_ms": 4.407896,
+            "after_ms": 3.895604,
+            "before_allocation_calls": 61816,
+            "after_allocation_calls": 45948,
+            "before_requested_bytes": 11511250,
+            "after_requested_bytes": 10658994
+          }
+        }
+      },
+      {
+        "entities": 1024,
+        "edits": 8,
+        "typed_component": {
+          "capture": {
+            "before_ms": 0.0189165,
+            "after_ms": 0.018854,
+            "before_allocation_calls": 314,
+            "after_allocation_calls": 314,
+            "before_requested_bytes": 53008,
+            "after_requested_bytes": 53008
+          },
+          "admission": {
+            "before_ms": 2.269854,
+            "after_ms": 2.080146,
+            "before_allocation_calls": 31627,
+            "after_allocation_calls": 23693,
+            "before_requested_bytes": 4323402,
+            "after_requested_bytes": 3897274
+          },
+          "complete_step": {
+            "before_ms": 4.4698335,
+            "after_ms": 4.006083,
+            "before_allocation_calls": 62806,
+            "after_allocation_calls": 46938,
+            "before_requested_bytes": 11676524,
+            "after_requested_bytes": 10824268
+          }
+        }
+      },
+      {
+        "entities": 1024,
+        "edits": 32,
+        "typed_component": {
+          "capture": {
+            "before_ms": 0.0582915,
+            "after_ms": 0.06,
+            "before_allocation_calls": 1252,
+            "after_allocation_calls": 1252,
+            "before_requested_bytes": 213472,
+            "after_requested_bytes": 213472
+          },
+          "admission": {
+            "before_ms": 2.4269375,
+            "after_ms": 2.1985835,
+            "before_allocation_calls": 33679,
+            "after_allocation_calls": 25745,
+            "before_requested_bytes": 4732731,
+            "after_requested_bytes": 4306603
+          },
+          "complete_step": {
+            "before_ms": 4.6997085,
+            "after_ms": 4.365375,
+            "before_allocation_calls": 66559,
+            "after_allocation_calls": 50691,
+            "before_requested_bytes": 12316877,
+            "after_requested_bytes": 11464621
+          }
+        }
+      },
+      {
+        "entities": 4096,
+        "edits": 1,
+        "typed_component": {
+          "capture": {
+            "before_ms": 0.0098125,
+            "after_ms": 0.0100835,
+            "before_allocation_calls": 40,
+            "after_allocation_calls": 40,
+            "before_requested_bytes": 6926,
+            "after_requested_bytes": 6926
+          },
+          "admission": {
+            "before_ms": 10.040521,
+            "after_ms": 9.3007085,
+            "before_allocation_calls": 122890,
+            "after_allocation_calls": 91148,
+            "before_requested_bytes": 16680568,
+            "after_requested_bytes": 14975720
+          },
+          "complete_step": {
+            "before_ms": 19.889208,
+            "after_ms": 18.1319585,
+            "before_allocation_calls": 245323,
+            "after_allocation_calls": 181839,
+            "before_requested_bytes": 45817618,
+            "after_requested_bytes": 42407922
+          }
+        }
+      },
+      {
+        "entities": 4096,
+        "edits": 8,
+        "typed_component": {
+          "capture": {
+            "before_ms": 0.023,
+            "after_ms": 0.0223955,
+            "before_allocation_calls": 314,
+            "after_allocation_calls": 314,
+            "before_requested_bytes": 53008,
+            "after_requested_bytes": 53008
+          },
+          "admission": {
+            "before_ms": 10.0191875,
+            "after_ms": 9.084146,
+            "before_allocation_calls": 123486,
+            "after_allocation_calls": 91744,
+            "before_requested_bytes": 16793898,
+            "after_requested_bytes": 15089050
+          },
+          "complete_step": {
+            "before_ms": 20.2725415,
+            "after_ms": 18.257708,
+            "before_allocation_calls": 246313,
+            "after_allocation_calls": 182829,
+            "before_requested_bytes": 45982892,
+            "after_requested_bytes": 42573196
+          }
+        }
+      },
+      {
+        "entities": 4096,
+        "edits": 32,
+        "typed_component": {
+          "capture": {
+            "before_ms": 0.063104,
+            "after_ms": 0.063771,
+            "before_allocation_calls": 1252,
+            "after_allocation_calls": 1252,
+            "before_requested_bytes": 213472,
+            "after_requested_bytes": 213472
+          },
+          "admission": {
+            "before_ms": 10.3545415,
+            "after_ms": 9.3817295,
+            "before_allocation_calls": 125538,
+            "after_allocation_calls": 93796,
+            "before_requested_bytes": 17203227,
+            "after_requested_bytes": 15498379
+          },
+          "complete_step": {
+            "before_ms": 20.254688,
+            "after_ms": 18.4034375,
+            "before_allocation_calls": 250066,
+            "after_allocation_calls": 186582,
+            "before_requested_bytes": 46623245,
+            "after_requested_bytes": 43213549
+          }
+        }
+      }
+    ],
+    "admission_phase_attribution_4096_entities_one_edit": {
+      "baseline": {
+        "candidate_reference_validation": {
+          "elapsed_ns": 687604,
+          "allocation_calls": 0,
+          "requested_allocation_bytes": 0
+        },
+        "commit_inclusive": {
+          "elapsed_ns": 0,
+          "allocation_calls": 0,
+          "requested_allocation_bytes": 0
+        },
+        "entity_decoding": {
+          "elapsed_ns": 2116812,
+          "allocation_calls": 9086,
+          "requested_allocation_bytes": 2280497
+        },
+        "hierarchy_setup": {
+          "elapsed_ns": 329063,
+          "allocation_calls": 7764,
+          "requested_allocation_bytes": 448160
+        },
+        "model_validation": {
+          "elapsed_ns": 5083937.5,
+          "allocation_calls": 44218,
+          "requested_allocation_bytes": 3442670
+        },
+        "prepare_entity_batch_inclusive": {
+          "elapsed_ns": 9774813,
+          "allocation_calls": 122809,
+          "requested_allocation_bytes": 16662644
+        },
+        "replacement_comparison": {
+          "elapsed_ns": 8458,
+          "allocation_calls": 14,
+          "requested_allocation_bytes": 2400
+        },
+        "scene_encoding": {
+          "elapsed_ns": 1534020.5,
+          "allocation_calls": 61614,
+          "requested_allocation_bytes": 10464639
+        },
+        "world_default_resource_setup": {
+          "elapsed_ns": 17333,
+          "allocation_calls": 94,
+          "requested_allocation_bytes": 19874
+        }
+      },
+      "candidate": {
+        "candidate_reference_validation": {
+          "elapsed_ns": 716666.5,
+          "allocation_calls": 0,
+          "requested_allocation_bytes": 0
+        },
+        "commit_inclusive": {
+          "elapsed_ns": 0,
+          "allocation_calls": 0,
+          "requested_allocation_bytes": 0
+        },
+        "entity_decoding": {
+          "elapsed_ns": 2154687.5,
+          "allocation_calls": 9086,
+          "requested_allocation_bytes": 2280497
+        },
+        "hierarchy_setup": {
+          "elapsed_ns": 339666.5,
+          "allocation_calls": 7764,
+          "requested_allocation_bytes": 448160
+        },
+        "model_validation": {
+          "elapsed_ns": 4252291.5,
+          "allocation_calls": 12476,
+          "requested_allocation_bytes": 1737822
+        },
+        "prepare_entity_batch_inclusive": {
+          "elapsed_ns": 9033042,
+          "allocation_calls": 91067,
+          "requested_allocation_bytes": 14957796
+        },
+        "replacement_comparison": {
+          "elapsed_ns": 8374.5,
+          "allocation_calls": 14,
+          "requested_allocation_bytes": 2400
+        },
+        "scene_encoding": {
+          "elapsed_ns": 1554646,
+          "allocation_calls": 61614,
+          "requested_allocation_bytes": 10464639
+        },
+        "world_default_resource_setup": {
+          "elapsed_ns": 19083.5,
+          "allocation_calls": 94,
+          "requested_allocation_bytes": 19874
+        }
+      }
+    },
+    "post_measurement_source_review": {
+      "passed": true,
+      "measured_benchmark_sha256": "9f33a64bbc54982d9214b347e5b05fc43097176f945c32b7446dedb60292c998",
+      "final_benchmark_sha256": "60d3699681b2d4eec663bc9dbbcfe11b97936ac9774b9e4dc0f9cd11503887cf",
+      "only_post_measurement_change": "Function-local Clippy allowance for the ignored test runtime debug-build guard; exact bytes otherwise match the measured baseline and candidate harness. No measured code or runtime behavior changed."
+    },
+    "stronger_report_revalidation": {
+      "passed": true,
+      "reports": 6,
+      "complete_checkpoint_hashes_per_report": 72,
+      "executable_and_benchmark_source_unchanged": true
+    }
+  },
+  "validation": {
+    "tests": {
+      "model": 72,
+      "focused": 52,
+      "regressions": 143,
+      "unit-tests": 29
+    },
+    "report_negative_control_tests": 3,
+    "checks_passed": [
+      "model",
+      "focused",
+      "regressions",
+      "unit-tests",
+      "clippy-native",
+      "clippy-wasm",
+      "parity",
+      "components-parity",
+      "atomic-parity",
+      "motion-parity",
+      "cli-build",
+      "web-build",
+      "format",
+      "script-syntax",
+      "report-controls",
+      "diff-check",
+      "cli-help",
+      "comparison"
+    ],
+    "differential_model_tests": 5,
+    "read_guard_parity": {
+      "passed": true,
+      "scope": "Exact every-boundary native dev/Node-Wasm release atomic resource/component read guards with mixed effects and unrelated movement, durable receipts and complete JSON-restored continuation. Shared SDK targets; no game, device or performance claim.",
+      "browser_transport_trace": "browser-transport.json.gz",
+      "browser_transport": {
+        "passed": true,
+        "original_checksum_preserved": true,
+        "integral_float_and_signed_zero_representation_changed": true,
+        "continuation_boundaries": 2
+      },
+      "native_trace": "native.json.gz",
+      "wasm_trace": "wasm.json.gz",
+      "assertions": [
+        "mixed_success_preserves_guarded_and_unrelated_data",
+        "guard_may_read_entity_replaced_by_same_batch",
+        "changed_resource_rejects_after_stale_save",
+        "changed_component_rejects_after_stale_save",
+        "absence_and_present_null_are_distinct",
+        "target_incarnation_cannot_alias",
+        "pause_and_scope_cancellation_preserve_sibling",
+        "guard_only_has_no_domain_writes",
+        "typed_effects_are_exactly_once",
+        "every_boundary_complete_json_restored_continuation"
+      ],
+      "metrics": {
+        "cases": 8,
+        "continuation_boundaries_per_case": 6
+      },
+      "native_sha256": "c34d67d0539c817eafaf4e7afaf0bb09243c8fbfe17737b04f752c114b889b1d",
+      "wasm_sha256": "17bb99829913ab1cc894f0e951817001095e6d42cfc71e335b377d63d532c440"
+    },
+    "components_parity": {
+      "passed": true,
+      "metrics": {
+        "cases": 8,
+        "continuation_boundaries_per_case": 8
+      },
+      "browser_transport": {
+        "passed": true,
+        "original_checksum_preserved": true,
+        "integral_float_and_signed_zero_representation_changed": true,
+        "continuation_boundaries": 2
+      }
+    },
+    "atomic_parity": {
+      "passed": true,
+      "cases": 8
+    },
+    "default_motion": {
+      "ok": true,
+      "comparison": "entire parsed native and Wasm result, including complete checkpoints, selected per-system traces, catalog, scene, resources, presentation and checkpoint roundtrip",
+      "tick": 120,
+      "state_hash": "db530fd0d42ea91843701e64073381a994db3743e6c03c65aee4672a1acb5687",
+      "checkpoint_roundtrip": true,
+      "watched_checkpoint_equal": true
+    },
+    "corrections": "Broad model tests exposed an obsolete assertion that capsule is unsupported. Corrected to assert valid capsule and reject an unknown shape; the independent old/new loop test confirms unchanged behavior. Test-only benchmark runtime debug guard has a local Clippy allowance."
+  },
+  "storage": {
+    "cargo_jobs": 2,
+    "target_policy": "Shared SDK target, no private target/new game; compressed fixture traces. One preserved baseline executable removed after measurement.",
+    "removed_generated_files": 38,
+    "estimated_reclaimed_allocated_bytes": 498003968,
+    "retained": "Current CLI, SDK dependency caches, current examples/Wasm, authored sources and compressed evidence.",
+    "initial_allocated_kib": {
+      "target": 15799112,
+      "test-results": 12334600
+    },
+    "final_allocated_kib": {
+      "target": 15805440,
+      "test-results": 12351788,
+      "test-results/atomic-staging-20261022": 17188
+    },
+    "retained_cli_help": "passed"
+  },
+  "source_sha256": {
+    "crates/engine_core/src/lib.rs": "4a3eeaf073023479e4c260e1c69d8ec055592331d9aa468d28ac7b1ccf94b09a",
+    "crates/engine_core/src/entity_lifecycle.rs": "ef36c2b0b4ec95fce558351c7b3af97ffa521f27df40b1c9a2abb818814c40ed",
+    "crates/engine_core/src/entity_lifecycle/staging_bench.rs": "60d3699681b2d4eec663bc9dbbcfe11b97936ac9774b9e4dc0f9cd11503887cf",
+    "crates/engine_model/src/lib.rs": "fc615afe50c349a4d46240b0b3097689276b7543d13c56d4658381d09e909e0d",
+    "crates/engine_model/src/validation_equivalence.rs": "0b417dc1dd3d27a84147a59f2a12102c9b6be1dff360f2f92f9015f7cba27650",
+    "scripts/check-atomic-staging.py": "80f994db5fc495c57483e7beaf2390d2d6bb3ae675cf9b20e1b1d84932861161",
+    "scripts/check-atomic-staging-report.py": "1bb2440c2f30b2a3151f1a7adc37e3268f1526b93321c5bfcfdb109495f502b0"
+  },
+  "local_evidence": "test-results/atomic-staging-20261022",
+  "evidence_sha256": {
+    "baseline-source.json": "f02571253058c1a08bd39fe4743b24dd336d53fbaebec18247ad301c53e01238",
+    "comparison/report.json": "f5167a9057b743d6104d84406e9c998e5492cea0d5df5858ffdbf739c601f6b1",
+    "report-revalidation.json": "9ade203d392febd51b335224535ed61ae1d12e2bed9bcd86d55c7ae8deaeeef9",
+    "benchmark-source-review.json": "cbabd9c9754323a6ab58590bbe28b2f89e5659935d5ff8318da6a09e9c46ba07",
+    "storage-cleanup.json": "fb6eb7f122b4b8647c040225107dd19d56cc86aa75bdb8e571b4fa290403f84f",
+    "comparison/baseline-1.json": "7a52a0970ee2911cb6f1456f3c316ba831f52ae43b929dae8a3a1d7d4f2423e5",
+    "comparison/candidate-1.json": "65720dd9512dfb3247692cd584cb309fcb30871e6a9ace0eefb7d189db83a8c7",
+    "comparison/candidate-2.json": "ec69fa51e97004c9f0d291cc64d89560f707fe9f0ef7be6723a3dfb43ae2be11",
+    "comparison/baseline-2.json": "c18038496ca0069479eb3b84be2ee4a406f1b4af99c528bcb366cf41621cf263",
+    "comparison/baseline-3.json": "0cbeadb6d5343c7d0027fa7ac3bacdfd3b5c177d9be9704587ecb95a7ae325ac",
+    "comparison/candidate-3.json": "550a24cf81b6369346050531558642795ddbafca8f2495d76bc021a40b1ef37c"
+  }
+}

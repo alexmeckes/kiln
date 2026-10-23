@@ -58,6 +58,7 @@ fn image_dependencies_ship_even_for_dormant_probes_and_missing_assets_reject_ato
         "playtest-panel.js",
         "playtest.css",
         "game-host.js",
+        "controller-device.js",
         "game-host-audio.js",
         "audio-reverb.js",
         "audio-stretch.js",

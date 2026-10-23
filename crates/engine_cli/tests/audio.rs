@@ -376,6 +376,7 @@ fn dormant_cue_variants_are_in_export_manifest_and_verified_payload() {
         "playtest-panel.js",
         "playtest.css",
         "game-host.js",
+        "controller-device.js",
         "game-host-audio.js",
         "audio-reverb.js",
         "audio-stretch.js",

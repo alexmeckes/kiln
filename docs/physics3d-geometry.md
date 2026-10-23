@@ -52,6 +52,11 @@ then run geometric tests; they do not use Rapier's broad phase. This also keeps
 queries available immediately after admitted zero-time edits and restoration,
 without advancing or rebuilding the solver.
 
+`ray_intersects(world, &RayQuery3d)` shares the exact admission, filters and
+solid-origin predicate of `filtered_ray_cast`, but returns a boolean and stops
+at the first hit. It is suitable for occlusion and reads reconciled collider poses
+without requiring another solver step or broad-phase update.
+
 Prefer these filtered APIs for gameplay: sensors are excluded by default, and
 `excluded_entities` should explicitly include the querying character when a
 self-hit is unwanted. Collision group membership and filter masks are explicit.
@@ -70,7 +75,14 @@ named serializable request/result types:
 - `RayQuery3d`: origin, direction, distance and equivalent filter fields.
 
 Queries inspect completed physics geometry, including tick zero. They do not
-step, mutate caches, or change checkpoints. Directions normalize; distances are
+step, mutate caches, or change checkpoints. Zero-time authored kinematic pose
+edits publish the body and collider pose immediately without advancing the
+solver; saves preserve that pose. Movement submitted before a normal physics
+step still uses the kinematic next-position path and produces velocity. Use the
+filtered queries above for geometry after zero-time edits; the legacy `ray_cast`
+broadphase catches up on the next solver step.
+
+Directions normalize; distances are
 world meters. Filters explicitly include sensors, membership/filter masks and at
 most 64 existing entity UUID exclusions. Unknown exclusions fail in the new
 APIs. Exclusions name individual entities, not descendants.

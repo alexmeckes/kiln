@@ -166,3 +166,48 @@ fn runtime_debug_draw_is_explicit_persistent_and_checkpointed() {
             .is_empty()
     );
 }
+
+#[test]
+fn view_textures_validate_sources_and_restore_without_device_handles() {
+    let id = "e1000000-0000-4000-8000-000000000001";
+    let mut source = scene();
+    let components = &mut source.entities.get_mut(id).unwrap().components;
+    components.insert("engine.view_texture@1".into(), json!({"view":"portrait"}));
+    components.insert(
+        "engine.render_pipeline@1".into(),
+        json!({"views":[{
+            "id":"portrait", "size":[64,64], "camera":{}, "rect":[0,0,1,1], "opacity":0
+        }]}),
+    );
+    let engine = EngineBuilder::new().build(source.clone(), 17).unwrap();
+    assert_eq!(
+        engine.presentation()[0].view_texture.as_ref().unwrap().view,
+        "portrait"
+    );
+    let restored = engine
+        .restored_candidate(engine.checkpoint().unwrap())
+        .unwrap();
+    assert_eq!(restored.presentation(), engine.presentation());
+    source
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .components
+        .insert("engine.view_texture@1".into(), json!({"view":"missing"}));
+    assert!(
+        source
+            .validate_with_registry(&engine_model::builtin_registry())
+            .iter()
+            .any(|d| d.code == "view_texture_source")
+    );
+    source.entities.get_mut(id).unwrap().components.insert(
+        "engine.material@1".into(),
+        json!({"color":[1,1,1],"roughness":0.5,"metallic":0,"color_texture":"a".repeat(64)}),
+    );
+    assert!(
+        source
+            .validate_with_registry(&engine_model::builtin_registry())
+            .iter()
+            .any(|d| d.code == "view_texture_conflict")
+    );
+}

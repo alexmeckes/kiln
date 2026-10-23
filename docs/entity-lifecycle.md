@@ -32,6 +32,12 @@ operations for persistent scene-file edits.
 
 ## Deferred commands and lifetime ownership
 
+Checked systems use the same queue through the explicit `$commands` capability;
+see [checked structural access](system-access.md). They can collect an
+`EntityBatch` while visiting [typed component rows](typed-queries.md), then enqueue
+it after the row borrow ends. Queue access does not authorize immediate mutation.
+
+
 Install `engine_core::deferred_commands::DeferredCommandsPlugin` with
 `EngineBuilder::add_plugin`. The kernel publishes its boundary in the runtime
 catalog and flushes once **after pause input admission, before all scheduled
@@ -123,7 +129,7 @@ and overlapping selectors resolve each concrete field once. The walker bounds
 selector depth, traversal and reference count. Declare live bindings explicitly;
 do not declare historical provenance strings as live bindings.
 
-The checked batch rejects any surviving declared reference into its removal set.
+By default, the checked batch rejects a surviving declared reference into its removal set.
 Repair those fields explicitly through `replace`, or include their owners in the
 removed subtree. It never guesses which references to null or which unrelated
 owners to delete. Component/domain validators still define other missing-target
@@ -134,6 +140,16 @@ UUID-looking strings, resource fields, queued requests or historical observation
 
 `ComponentRegistry::entity_references` exposes the same bounded walker for custom
 authoring/inspection. It describes declared edges, not ownership policy.
+
+A registered component whose runtime deliberately handles target expiry may opt
+in with descriptor metadata `retain_entity_references_on_delete: true`. This
+applies to that component's declared references only. Absent, malformed or false
+metadata retains the default protection. Checked deletion preserves the referring
+component unchanged and still validates the complete candidate; it does not
+invent cleanup or bypass the component's missing-target rules. Reference discovery,
+prefab remapping and incarnation guards for new deferred work remain unchanged.
+[Transform constraints](transform-constraints.md) use this policy to hold their
+historical sample until expiry is observed, including after save/load.
 
 ## Runtime prefab instantiation
 
@@ -216,3 +232,14 @@ and malformed saved queues. This is simulation evidence, not a browser/GPU claim
 
 [Recorded acceptance](deferred-commands-acceptance.json) retains source/report hashes,
 the 25 focused checks, both conformance results and build-storage maintenance.
+
+For one nested action lifetime shared with other subsystem work, use the explicit
+[ownership-scope adapters](ownership-scopes.md). Cancellation preserves prior
+observations and completed effects; each subsystem retains its existing bounds.
+
+## Mixed atomic commands
+
+For one queued operation that combines structural edits with typed resource
+compare/exchange and message publication, see [atomic runtime batches](atomic-commands.md).
+It reuses this queue, owner guards, ticket ordering and receipts while adding
+explicit opt-in adapters and complete preflight before publication.

@@ -8,6 +8,7 @@ use engine_runtime::{Checkpoint, InputFrame, Simulation};
 use wasm_bindgen::prelude::*;
 
 mod chunk_pages;
+mod controllers;
 mod game_host;
 mod navigation;
 mod network;
@@ -70,6 +71,7 @@ pub fn preview_trails_json(
 #[wasm_bindgen]
 pub struct WasmSimulation {
     runtime: BrowserRuntime,
+    controllers: controllers::ControllerHost,
     scene_json: String,
     seed: u64,
     editor_mode: bool,
@@ -151,6 +153,7 @@ impl WasmSimulation {
             page_guard: None,
             network: None,
             visual_overrides: None,
+            controllers: Default::default(),
         })
     }
 
@@ -175,6 +178,7 @@ impl WasmSimulation {
             page_guard: None,
             network: None,
             visual_overrides: None,
+            controllers: Default::default(),
         })
     }
 
@@ -201,6 +205,7 @@ impl WasmSimulation {
             page_guard: None,
             network: None,
             visual_overrides: None,
+            controllers: Default::default(),
         })
     }
 
@@ -219,6 +224,7 @@ impl WasmSimulation {
             page_guard: None,
             network: None,
             visual_overrides: None,
+            controllers: Default::default(),
         })
     }
 
@@ -246,6 +252,7 @@ impl WasmSimulation {
             page_guard: None,
             network: None,
             visual_overrides: None,
+            controllers: Default::default(),
         })
     }
 
@@ -266,6 +273,7 @@ impl WasmSimulation {
             page_guard: None,
             network: None,
             visual_overrides: None,
+            controllers: Default::default(),
         })
     }
 
@@ -285,6 +293,7 @@ impl WasmSimulation {
             page_guard: None,
             network: None,
             visual_overrides: None,
+            controllers: Default::default(),
         })
     }
 
@@ -497,14 +506,17 @@ impl WasmSimulation {
         if sample_json.len() > 64 * 1024 {
             return Err(error("Input sample exceeds 64 KiB"));
         }
-        let sample: engine_features::InputSample =
+        let mut sample: engine_features::InputSample =
             serde_json::from_str(sample_json).map_err(error)?;
-        let world = self.simulation().engine().world();
-        let maps: Vec<_> = world
-            .query::<engine_features::InputMap>()
-            .iter()
-            .filter_map(|id| world.get::<engine_features::InputMap>(id).cloned())
-            .collect();
+        if self.controllers.managed {
+            sample.gamepads = self.controllers.slots.samples();
+            sample.player_gamepads = self.controllers.slots.player_samples();
+        }
+        let (maps, _) = engine_features::input::apply_input_preferences(
+            &self.input_maps(),
+            &self.controllers.preferences,
+        )
+        .map_err(error)?;
         serde_json::to_string(&engine_features::map_inputs(&maps, &sample).map_err(error)?)
             .map_err(error)
     }
@@ -598,6 +610,7 @@ impl WasmSimulation {
             page_guard: None,
             network: None,
             visual_overrides: None,
+            controllers: Default::default(),
         })
     }
 
@@ -609,6 +622,7 @@ impl WasmSimulation {
             return Err(error("Activation requires a prepared destination"));
         };
         session.activate(*prepared).map_err(error)?;
+        self.reset_controller_capture();
         self.snap_presentation();
         Ok(())
     }
@@ -667,6 +681,7 @@ impl WasmSimulation {
             page_guard: None,
             network: None,
             visual_overrides: None,
+            controllers: Default::default(),
         };
         candidate.profiler.enabled = self.profiler.enabled;
         candidate.presentation.set_enabled(
@@ -690,6 +705,7 @@ impl WasmSimulation {
                 .map_err(error),
             BrowserRuntime::Prepared(_) => Err(error("A prepared scene is read-only")),
         }?;
+        self.reset_controller_capture();
         self.snap_presentation();
         Ok(())
     }
@@ -877,6 +893,7 @@ impl WasmSimulation {
             BrowserRuntime::Scene(simulation) => simulation.restore(checkpoint).map_err(error),
             _ => Err(error("A prepared scene is read-only")),
         }?;
+        self.reset_controller_capture();
         self.snap_presentation();
         Ok(())
     }
@@ -889,6 +906,7 @@ impl WasmSimulation {
         let candidate = Self::construct(json, self.seed, self.editor_mode)?;
         self.runtime = candidate;
         self.scene_json = json.to_owned();
+        self.reset_controller_capture();
         self.snap_presentation();
         Ok(())
     }
@@ -899,6 +917,7 @@ impl WasmSimulation {
             return Err(error("A prepared scene is read-only"));
         }
         self.runtime = Self::construct(&self.scene_json, self.seed, self.editor_mode)?;
+        self.reset_controller_capture();
         self.snap_presentation();
         Ok(())
     }

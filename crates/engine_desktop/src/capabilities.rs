@@ -39,6 +39,19 @@ pub fn audio_scene_diagnostics(
     }
     let mut check = |asset: &str, ticks: Option<u32>, path: String| {
         // Missing/malformed assets are diagnosed by the shared asset validator.
+        if metadata.get(asset).is_some_and(|info| {
+            info.codec == "stream"
+                && ticks.map_or(info.frames < u64::from(info.sample_rate), |value| {
+                    value < 60
+                })
+        }) {
+            diagnostics.push(Diagnostic::new(
+                "native_audio_duration",
+                path,
+                "Native stream authored duration must be at least one second",
+            ));
+            return;
+        }
         if let Some(info) = metadata.get(asset)
             && let Err(message) = audio_duration_end(
                 info.frames,
@@ -87,14 +100,24 @@ pub fn audio_scene_diagnostics(
 }
 
 pub fn input_map(map: &InputMap) -> Result<(), String> {
+    input_map_with_gamepads(map, !cfg!(any(target_os = "android", target_os = "ios")))
+}
+
+/// Inspect the selected export target, independently of the machine running doctor.
+pub fn input_map_with_gamepads(map: &InputMap, gamepads: bool) -> Result<(), String> {
     engine_features::validate_input_map(map)?;
-    if map.bindings.iter().any(|binding| {
-        matches!(
-            binding,
-            InputBinding::GamepadButton { .. } | InputBinding::GamepadAxis { .. }
-        )
-    }) {
-        return Err("Native input does not yet support gamepad bindings".into());
+    if !gamepads
+        && map.bindings.iter().any(|binding| {
+            matches!(
+                binding,
+                InputBinding::GamepadButton { .. }
+                    | InputBinding::GamepadAxis { .. }
+                    | InputBinding::GamepadPlayerButton { .. }
+                    | InputBinding::GamepadPlayerAxis { .. }
+            )
+        })
+    {
+        return Err("Mobile input does not support gamepad bindings".into());
     }
     Ok(())
 }
@@ -109,21 +132,64 @@ pub fn embedded_fonts() -> Result<(), String> {
     Ok(())
 }
 pub fn audio_cue(name: &str, cue: &SoundCue) -> Result<(), String> {
+    audio_cue_for_target(
+        name,
+        cue,
+        cfg!(any(target_os = "android", target_os = "ios")),
+    )
+}
+
+/// Inspect authored audio for an explicit export target, independent of the host.
+pub fn audio_cue_for_target(name: &str, cue: &SoundCue, mobile: bool) -> Result<(), String> {
+    cue.dsp.validate()?;
     if cue.speed.is_some()
-        || cue.dsp != AudioDsp::default()
-        || cue.spatial.as_ref().is_some_and(|spatial| {
-            spatial.room_mask != 0 || spatial.occlusion_mask != 0 || spatial.physics.is_some()
-        })
+        || cue.dsp.reverb.is_some()
+        || cue
+            .spatial
+            .as_ref()
+            .is_some_and(|spatial| spatial.room_mask != 0)
+        || (mobile
+            && (cue.dsp != AudioDsp::default()
+                || cue.spatial.as_ref().is_some_and(|spatial| {
+                    spatial.occlusion_mask != 0 || spatial.physics.is_some()
+                })))
     {
         return Err(format!(
-            "Native audio cue {name:?} requires unsupported independent speed, DSP, room or occlusion processing"
+            "Native audio cue {name:?} requires unsupported independent speed, reverb or room processing (mobile also excludes DSP and occlusion)"
         ));
     }
     Ok(())
 }
+/// Offline duration metadata. Streams reserve PCM dynamically for each live
+/// logical/device window (including candidate and callback snapshots), under the
+/// adapter's 128 MiB cap. A static declaration is not a residency guarantee.
+pub fn audio_metadata(
+    bytes: &[u8],
+    mobile: bool,
+) -> Result<engine_assets::audio::AudioInfo, String> {
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
+        if mobile {
+            return Err("Mobile audio does not yet support segmented stream manifests".into());
+        }
+        let manifest =
+            engine_assets::audio::AudioStream::parse(bytes).map_err(|error| error.message)?;
+        return Ok(engine_assets::audio::AudioInfo {
+            codec: "stream".into(),
+            sample_rate: manifest.sample_rate,
+            channels: manifest.channels,
+            frames: manifest.frames(),
+            decoded_bytes: 0,
+        });
+    }
+    engine_assets::audio::inspect_audio(bytes).map_err(|error| error.message)
+}
+
 pub fn audio_bytes(bytes: &[u8]) -> Result<(), String> {
     if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
-        return Err("Native audio does not yet support segmented stream manifests".into());
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            return Err("Mobile audio does not yet support segmented stream manifests".into());
+        }
+        engine_assets::audio::AudioStream::parse(bytes).map_err(|error| error.message)?;
     }
     Ok(())
 }
@@ -131,13 +197,35 @@ pub fn audio_bytes(bytes: &[u8]) -> Result<(), String> {
 /// Retain entity and component addresses instead of turning a whole scene into
 /// a single error string. Structural/typed scene validation must run first.
 pub fn scene_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
+    scene_diagnostics_for_target(scene, cfg!(any(target_os = "android", target_os = "ios")))
+}
+
+/// Offline target admission; device availability is checked separately at launch.
+pub fn scene_diagnostics_with_gamepads(scene: &Scene, gamepads: bool) -> Vec<Diagnostic> {
+    scene_diagnostics_with_capabilities(
+        scene,
+        gamepads,
+        cfg!(any(target_os = "android", target_os = "ios")),
+    )
+}
+
+/// Target-specific input and audio admission, including dormant cue declarations.
+pub fn scene_diagnostics_for_target(scene: &Scene, mobile: bool) -> Vec<Diagnostic> {
+    scene_diagnostics_with_capabilities(scene, !mobile, mobile)
+}
+
+fn scene_diagnostics_with_capabilities(
+    scene: &Scene,
+    gamepads: bool,
+    mobile: bool,
+) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     for (id, entity) in &scene.entities {
         for (name, value) in &entity.components {
             let result = match name.as_str() {
                 engine_features::INPUT_MAP => serde_json::from_value::<InputMap>(value.clone())
                     .map_err(|e| e.to_string())
-                    .and_then(|map| input_map(&map)),
+                    .and_then(|map| input_map_with_gamepads(&map, gamepads)),
                 engine_features::UI_WIDGET => {
                     serde_json::from_value::<engine_features::UiWidget>(value.clone())
                         .map_err(|e| e.to_string())
@@ -151,7 +239,7 @@ pub fn scene_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
                         .map_err(|e| e.to_string())
                         .and_then(|mixer| {
                             for (cue_name, cue) in &mixer.cues {
-                                audio_cue(cue_name, cue)?;
+                                audio_cue_for_target(cue_name, cue, mobile)?;
                             }
                             Ok(())
                         })

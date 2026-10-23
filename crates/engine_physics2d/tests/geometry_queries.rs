@@ -433,3 +433,169 @@ fn compound_primitive_parts_and_polygons_follow_scaled_rotated_anchors() {
         .unwrap();
     assert_eq!(run.checkpoint().unwrap(), restored.checkpoint().unwrap());
 }
+
+#[test]
+fn boolean_rays_preserve_filters_geometry_and_zero_time_restoration() {
+    let mut source = scene();
+    source.entities.clear();
+    source.entities.insert(
+        FLOOR.into(),
+        entity([4., 0., 0.], Collider2d::default(), BodyKind2d::Fixed),
+    );
+    let mut build = builder().unwrap();
+    build
+        .add_plugin(engine_core::activation::ActivationPlugin)
+        .unwrap();
+    let mut run = build.build(source, 19).unwrap();
+    let query = RayQuery2d {
+        origin: [0., 0.],
+        direction: [1., 0.],
+        max_distance: 10.,
+        ..Default::default()
+    };
+    let assert_hit = |run: &engine_core::Engine, query: &RayQuery2d, expected| {
+        assert_eq!(ray_intersects(run.world(), query).unwrap(), expected);
+        assert_eq!(ray_cast(run.world(), query).unwrap().is_some(), expected);
+    };
+    assert_hit(&run, &query, true);
+    assert_hit(
+        &run,
+        &RayQuery2d {
+            origin: [4., 0.],
+            max_distance: 0.,
+            ..query.clone()
+        },
+        true,
+    );
+    assert_hit(
+        &run,
+        &RayQuery2d {
+            origin: [0., 0.5],
+            ..query.clone()
+        },
+        true,
+    );
+    assert_hit(
+        &run,
+        &RayQuery2d {
+            origin: [0., 0.501],
+            ..query.clone()
+        },
+        false,
+    );
+    assert_hit(
+        &run,
+        &RayQuery2d {
+            max_distance: 3.49,
+            ..query.clone()
+        },
+        false,
+    );
+    assert_hit(
+        &run,
+        &RayQuery2d {
+            excluded_entities: vec![FLOOR.into()],
+            ..query.clone()
+        },
+        false,
+    );
+    assert_hit(
+        &run,
+        &RayQuery2d {
+            filter: 0,
+            ..query.clone()
+        },
+        false,
+    );
+    assert_hit(
+        &run,
+        &RayQuery2d {
+            memberships: 0,
+            ..query.clone()
+        },
+        false,
+    );
+    // The first collider would hit, but a malformed query must still fail before traversal.
+    for bad in [
+        RayQuery2d {
+            direction: [0.; 2],
+            ..query.clone()
+        },
+        RayQuery2d {
+            origin: [f32::NAN; 2],
+            ..query.clone()
+        },
+        RayQuery2d {
+            max_distance: -1.,
+            ..query.clone()
+        },
+        RayQuery2d {
+            excluded_entities: vec!["missing".into()],
+            ..query.clone()
+        },
+        RayQuery2d {
+            excluded_entities: vec![FLOOR.into(); 65],
+            ..query.clone()
+        },
+    ] {
+        assert_eq!(
+            ray_intersects(run.world(), &bad).unwrap_err(),
+            ray_cast(run.world(), &bad).unwrap_err()
+        );
+    }
+    run = run
+        .edited_candidate(|w| {
+            w.get_mut::<Collider2d>(FLOOR).unwrap().sensor = true;
+            Ok(())
+        })
+        .unwrap();
+    assert_hit(&run, &query, false);
+    let sensors = RayQuery2d {
+        include_sensors: true,
+        ..query.clone()
+    };
+    assert_hit(&run, &sensors, true);
+    run = run
+        .edited_candidate(|w| w.set_entity_active(FLOOR, false))
+        .unwrap();
+    assert_hit(&run, &sensors, false);
+    run = run
+        .edited_candidate(|w| {
+            w.set_entity_active(FLOOR, true)?;
+            w.get_mut::<Transform>(FLOOR).unwrap().translation[1] = 4.;
+            Ok(())
+        })
+        .unwrap();
+    // No physical step: stale broad-phase poses must not leak through an optimized query.
+    assert_hit(&run, &sensors, false);
+    let restored = run.restored_candidate(run.checkpoint().unwrap()).unwrap();
+    assert_hit(&restored, &sensors, false);
+    assert_eq!(run.checkpoint().unwrap(), restored.checkpoint().unwrap());
+}
+
+#[test]
+fn boolean_and_nearest_rays_agree_across_compound_and_convex_fixture() {
+    let mut run = builder().unwrap().build(scene(), 29).unwrap();
+    for _ in 0..3 {
+        let before = run.checkpoint().unwrap();
+        for x in -6..=12 {
+            for y in [-0.5, 0., 1., 3., 4.5, 8.] {
+                for direction in [[1., 0.], [0., -1.], [1., 0.3]] {
+                    let query = RayQuery2d {
+                        origin: [x as f32, y],
+                        direction,
+                        max_distance: 20.,
+                        include_sensors: true,
+                        ..Default::default()
+                    };
+                    assert_eq!(
+                        ray_intersects(run.world(), &query).unwrap(),
+                        ray_cast(run.world(), &query).unwrap().is_some()
+                    );
+                }
+            }
+        }
+        assert_eq!(before, run.checkpoint().unwrap());
+        run.step(InputState::default()).unwrap();
+    }
+}

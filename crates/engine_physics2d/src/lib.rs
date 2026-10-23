@@ -35,7 +35,7 @@ pub use platformer_navigation::*;
 pub use queries::{
     MAX_OVERLAP_RESULTS2D, MAX_QUERY_EXCLUSIONS2D, OverlapQuery2d, OverlapResult2d, QueryFilter2d,
     RayHit2d, RayQuery2d, ShapeCastQuery2d, ShapeHit2d, ShapeQuery2d, overlap, ray_cast,
-    shape_cast,
+    ray_intersects, shape_cast,
 };
 pub use simulation::{apply_impulse, apply_impulse_at_point, set_velocity};
 pub use tiles::*;
@@ -158,6 +158,17 @@ impl Plugin for Physics2dPlugin {
             .is_some_and(|s| s.iter().any(|s| s["name"] == "features.particles"))
         {
             step_descriptor = step_descriptor.before("features.particles");
+        }
+        // Ordinary constraints sample completed movement, in either plugin order.
+        if builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|systems| {
+                systems
+                    .iter()
+                    .any(|system| system["name"] == "features.transform_constraints")
+            })
+        {
+            step_descriptor = step_descriptor.before("features.transform_constraints");
         }
         builder.add_system(step_descriptor, simulation::step)?;
         let reconcile_descriptor = SystemDescriptor::new("physics2d.reconcile")

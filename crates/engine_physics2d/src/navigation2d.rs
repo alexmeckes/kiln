@@ -20,6 +20,16 @@ pub use dynamic::{
     NAVIGATION_CARVING2D, NAVIGATION_OBSTACLE2D, NavigationCarvedGrid2d, NavigationCarving2d,
     NavigationObstacle2d, NavigationObstacleSample2d,
 };
+#[path = "navigation2d_budgeted.rs"]
+mod budgeted;
+pub use budgeted::{MAX_NAVIGATION_ADMISSIONS_PER_TICK2D, PhysicsNavigationBudgeted2dPlugin};
+#[path = "navigation2d_shared.rs"]
+mod shared;
+pub use shared::{
+    MAX_NAVIGATION_SHARED_EXTRACTIONS_PER_TICK2D, MAX_NAVIGATION_SHARED_FIELDS2D,
+    NAVIGATION_SHARED_PLANNING2D, NavigationSharedObservation2d, PhysicsNavigationShared2dPlugin,
+    inspect_navigation_shared2d,
+};
 #[path = "navigation2d_cache.rs"]
 mod cache;
 #[path = "navigation2d_ownership.rs"]
@@ -78,6 +88,7 @@ pub enum NavigationStatus2d {
     Idle,
     Disabled,
     Following,
+    Pending,
     Arrived,
     Unreachable,
     Blocked,
@@ -100,6 +111,9 @@ pub enum NavigationReason2d {
     InitialOverlap,
     ReplanLimit,
     SourceChanged,
+    Planning,
+    QueueCapacity,
+    AdmissionBudget,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,7 +188,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "scope":"runtime", "requires":[NAVIGATION_AGENT2D],
         "description":"Typed request identity, route, cursor, bounded retries, sampled source/geometry/policy and completed motor receipt. Historical grid/hit identities do not declare live ownership. Restore recomputes retained routes and submitted intent.",
         "fields":{
-            "request":"kind/revision/sampled_revision/submitted_tick", "status":"idle|disabled|following|arrived|unreachable|blocked",
+            "request":"kind/revision/sampled_revision/submitted_tick", "status":"idle|disabled|pending|following|arrived|unreachable|blocked",
             "reason":"typed NavigationReason2d", "route":"NavigationRouteResult2d or null",
             "waypoint":"next waypoint index", "planned_tick":"planning clock or null", "replan_count":"0..16",
             "blocked_ticks":"0..3600", "sample":"NavigationSample2d or null", "last_motion":"TopDownReceipt2d or null"
@@ -304,6 +318,13 @@ fn set_destination(
     });
     state.request.revision = revision;
     state.request.submitted_tick = Some(world.tick());
+    budgeted::cancel(world, id)?;
+    shared::cancel(world, id)?;
+    if state.status == NavigationStatus2d::Pending {
+        state.status = NavigationStatus2d::Idle;
+        state.reason = NavigationReason2d::SourceChanged;
+        state.planned_tick = None;
+    }
     world.insert(id, agent)?;
     world.insert(id, state)?;
     // A queued old one-tick request must not survive cancellation before follow.
@@ -337,7 +358,8 @@ pub fn inspect_navigation2d_request(
         .ok_or("Navigation2D state missing")?;
     let (_, profile, controller) = runtime::geometry(world, id, agent)?;
     let prepared = cache::observed_preparation(world, agent, profile)?;
-    let pending = state.reason == NavigationReason2d::SourceChanged
+    let pending = state.status == NavigationStatus2d::Pending
+        || state.reason == NavigationReason2d::SourceChanged
         || state.request.revision != state.request.sampled_revision
         || state.sample.as_ref().is_none_or(|sample| {
             sample.crowd.as_ref().map(|s| &s.policy) != world.get::<NavigationCrowd2d>(id)

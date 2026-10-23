@@ -238,6 +238,7 @@ impl Fixture {
             "playtest-panel.js",
             "playtest.css",
             "game-host.js",
+            "controller-device.js",
             "game-host-audio.js",
             "audio-reverb.js",
             "audio-stretch.js",

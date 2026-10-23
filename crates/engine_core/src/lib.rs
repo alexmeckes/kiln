@@ -23,15 +23,31 @@ pub const TICK_HZ: u32 = 60;
 pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub mod activation;
+pub mod atomic_commands;
+pub mod change_tracking;
+pub mod damping;
 pub mod deferred_commands;
 mod entity_lifecycle;
+mod hierarchy;
+pub use hierarchy::HierarchyStats;
 pub mod input_contexts;
+pub mod jobs;
 pub mod messages;
 pub mod processing;
 pub mod queries;
 pub mod random;
+pub mod relationships;
 pub mod reparent;
+pub mod scopes;
+pub mod spatial;
+pub mod spatial_overlaps;
+pub mod spatial_volumes;
+pub(crate) mod swept_geometry;
+pub mod swept_triggers;
+pub mod system_access;
 pub mod time;
+pub mod typed_queries;
+pub mod value_modifiers;
 pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
 pub const CORE_VERSION: &str = "generic-kernel-v3";
 mod extensions;
@@ -40,12 +56,16 @@ pub use player_controls::{PlayerControlsState, PlayerPause};
 mod lighting2d;
 mod material;
 pub use lighting2d::{Light2d, Light2dEnvironment, Light2dOccluder, Light2dReceiver};
+pub mod gpu_particles;
+pub use gpu_particles::{GpuParticleEmitter, GpuParticleState};
+pub mod procedural_geometry;
+pub use procedural_geometry::{PROCEDURAL_MESH, ProceduralMesh, ProceduralVertex};
 mod morph;
 pub use morph::{MAX_MORPH_TARGETS, MORPH_WEIGHTS, MorphWeights};
 mod presentation2d;
 mod render_extensions;
 pub use material::{AlphaMode, Light, LightKind, Material, RenderLight, RenderMaterialFeatures};
-pub use render_extensions::{RenderPipeline, Surface};
+pub use render_extensions::{RenderPipeline, Surface, ViewTexture};
 pub mod dormancy;
 pub use dormancy::ClockFields;
 pub mod profiling;
@@ -175,6 +195,12 @@ pub struct RenderEntity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub procedural_mesh: Option<ProceduralMesh>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_particle_emitter: Option<engine_model::gpu_particles::GpuParticleEmitter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_particle_state: Option<engine_model::gpu_particles::GpuParticleState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terrain: Option<engine_model::TerrainDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_lighting: Option<engine_model::EnvironmentLighting>,
@@ -208,6 +234,8 @@ pub struct RenderEntity {
     pub surface: Option<engine_model::SurfaceDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render_pipeline: Option<engine_model::RenderPipeline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_texture: Option<engine_model::ViewTexture>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<RenderLight>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -389,6 +417,7 @@ pub trait Plugin {
 #[derive(Clone)]
 struct ComponentBinding {
     ty: TypeId,
+    normalize: fn(Value) -> Result<Value, String>,
     insert: fn(&mut EcsWorld, Entity, Value) -> Result<(), String>,
     encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
 }
@@ -415,7 +444,12 @@ struct ResourceBinding {
 }
 #[derive(Clone)]
 struct Registry {
+    atomic_commands: Option<atomic_commands::AtomicRegistry>,
+    runtime_jobs: Option<jobs::JobRegistry>,
+    value_modifiers: Option<value_modifiers::ValueRegistry>,
     message_boundaries: Vec<MessageBoundary>,
+    scope_message_cancellations: Vec<scopes::MessageCancellation>,
+    scope_message_references: Vec<scopes::MessageReferences>,
     application_identity: Option<String>,
     model: ComponentRegistry,
     components: BTreeMap<String, ComponentBinding>,
@@ -434,7 +468,7 @@ struct Registry {
 #[derive(Clone)]
 struct RegisteredSystem {
     descriptor: SystemDescriptor,
-    run: SystemFn,
+    run: system_access::SystemRunner,
 }
 
 #[derive(Clone)]
@@ -457,7 +491,12 @@ impl EngineBuilder {
     pub fn new() -> Self {
         let mut out = Self {
             registry: Registry {
+                atomic_commands: None,
+                runtime_jobs: None,
+                value_modifiers: None,
                 message_boundaries: vec![],
+                scope_message_cancellations: vec![],
+                scope_message_references: vec![],
                 application_identity: None,
                 model: engine_model::builtin_registry(),
                 components: BTreeMap::new(),
@@ -502,6 +541,7 @@ impl EngineBuilder {
             .unwrap();
         skin::register(&mut out).expect("builtin skin registration");
         sprite_skin2d::register(&mut out).expect("builtin sprite skin registration");
+        procedural_geometry::register(&mut out).expect("builtin procedural geometry registration");
         morph::register(&mut out).expect("builtin morph registration");
         out.bind_component::<Material>("engine.material@1").unwrap();
         out.bind_component::<Light>("engine.light@1").unwrap();
@@ -514,6 +554,8 @@ impl EngineBuilder {
         out.bind_component::<Light2dOccluder>(engine_model::LIGHT2D_OCCLUDER)
             .unwrap();
         out.bind_component::<Surface>("engine.surface@1").unwrap();
+        out.bind_component::<ViewTexture>(engine_model::VIEW_TEXTURE)
+            .unwrap();
         out.bind_component::<RenderPipeline>("engine.render_pipeline@1")
             .unwrap();
         out.bind_component::<Lod>("engine.lod@1").unwrap();
@@ -541,6 +583,10 @@ impl EngineBuilder {
             name.into(),
             ComponentBinding {
                 ty: TypeId::of::<T>(),
+                normalize: |value| {
+                    let value: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
+                    serde_json::to_value(value).map_err(|e| e.to_string())
+                },
                 insert: |world, entity, value| {
                     let v: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
                     world.entity_mut(entity).insert(v);
@@ -725,7 +771,10 @@ impl EngineBuilder {
         {
             return Err(format!("Duplicate system {}", descriptor.name));
         }
-        self.systems.push(RegisteredSystem { descriptor, run });
+        self.systems.push(RegisteredSystem {
+            descriptor,
+            run: system_access::SystemRunner::Trusted(run),
+        });
         Ok(self)
     }
     pub fn add_startup_system(
@@ -740,7 +789,10 @@ impl EngineBuilder {
         {
             return Err(format!("Duplicate startup system {}", descriptor.name));
         }
-        self.startup.push(RegisteredSystem { descriptor, run });
+        self.startup.push(RegisteredSystem {
+            descriptor,
+            run: system_access::SystemRunner::Trusted(run),
+        });
         Ok(self)
     }
     /// Reconcile entity membership after an isolated candidate edit. These
@@ -758,7 +810,10 @@ impl EngineBuilder {
         {
             return Err(format!("Duplicate reconcile system {}", descriptor.name));
         }
-        self.reconcile.push(RegisteredSystem { descriptor, run });
+        self.reconcile.push(RegisteredSystem {
+            descriptor,
+            run: system_access::SystemRunner::Trusted(run),
+        });
         Ok(self)
     }
     /// Register a named, versioned read-only presentation projection. Modifiers run
@@ -823,6 +878,7 @@ impl EngineBuilder {
     pub fn authoring_catalog(&self) -> Value {
         let mut catalog = self.registry.model.catalog();
         extensions::include_catalog(&self.registry, &mut catalog);
+        jobs::include_catalog(&self.registry, &mut catalog);
         if let Some(identity) = &self.authoring_identity {
             catalog["authoring_identity"] = json!(identity);
         }
@@ -830,6 +886,7 @@ impl EngineBuilder {
     }
     /// Keep the registered data contract but execute no gameplay in an authoring world.
     pub fn for_preview(mut self) -> Self {
+        jobs::disable_execution(&mut self.registry);
         self.systems.clear();
         self.startup.clear();
         self.reconcile.clear();
@@ -908,7 +965,8 @@ impl EngineBuilder {
             input: InputState::default(),
         };
         for system in startup {
-            (system.run)(&mut engine.world, &context)
+            system
+                .invoke(&mut engine.world, &context)
                 .map_err(|e| format!("Startup {}: {e}", system.descriptor.name))?;
         }
         engine.world.validate()?;
@@ -946,6 +1004,9 @@ impl EngineBuilder {
         let systems = ordered(self.systems)?;
         let startup = ordered(self.startup)?;
         let reconcile = ordered(self.reconcile)?;
+        for stage in [&systems, &startup, &reconcile] {
+            system_access::validate(&self.registry, stage)?;
+        }
         let catalog = catalog(&self.registry, &systems, &startup, &reconcile);
         let fingerprint = hash(&catalog)?;
         let registry = Arc::new(self.registry);
@@ -991,9 +1052,9 @@ fn catalog(
         "resources": registry.resources.iter()
             .map(|(n, b)| (n.clone(), b.descriptor.clone()))
             .collect::<BTreeMap<_, _>>(),
-        "systems": systems.iter().map(|s| &s.descriptor).collect::<Vec<_>>(),
-        "startup": startup.iter().map(|s| &s.descriptor).collect::<Vec<_>>(),
-        "reconcile": reconcile.iter().map(|s| &s.descriptor).collect::<Vec<_>>()
+        "systems": systems.iter().map(system_access::descriptor).collect::<Vec<_>>(),
+        "startup": startup.iter().map(system_access::descriptor).collect::<Vec<_>>(),
+        "reconcile": reconcile.iter().map(system_access::descriptor).collect::<Vec<_>>()
     });
     if registry
         .resources
@@ -1010,6 +1071,10 @@ fn catalog(
         value["progress"] = progress.descriptor();
     }
     extensions::include_catalog(registry, &mut value);
+    jobs::include_catalog(registry, &mut value);
+    value_modifiers::include_catalog(registry, &mut value);
+    atomic_commands::include_catalog(registry, &mut value);
+    system_access::include_catalog(&mut value, systems, startup, reconcile);
     value
 }
 fn ordered(systems: Vec<RegisteredSystem>) -> Result<Vec<RegisteredSystem>, String> {
@@ -1072,6 +1137,9 @@ struct EntityMeta {
     entity: Entity,
 }
 pub struct EngineWorld {
+    pub(crate) derived_identity: Arc<()>,
+    hierarchy: std::sync::Mutex<hierarchy::Hierarchy>,
+    typed_query_cache: typed_queries::QueryCache,
     ecs: EcsWorld,
     entities: BTreeMap<String, EntityMeta>,
     resources: BTreeMap<String, Box<dyn Any + Send + Sync>>,
@@ -1091,11 +1159,24 @@ pub struct EngineWorld {
 }
 impl EngineWorld {
     fn from_scene(scene: Scene, seed: u64, registry: Arc<Registry>) -> Result<Self, String> {
-        let errors = scene.validate_with_registry(&registry.model);
+        let errors = {
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            let _staging_phase = entity_lifecycle::staging_bench::enter(
+                entity_lifecycle::staging_bench::Phase::ModelValidation,
+            );
+            scene.validate_with_registry(&registry.model)
+        };
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let staging_setup = entity_lifecycle::staging_bench::enter(
+            entity_lifecycle::staging_bench::Phase::WorldSetup,
+        );
         let mut world = Self {
+            derived_identity: Arc::new(()),
+            hierarchy: hierarchy::new_hierarchy(),
+            typed_query_cache: typed_queries::QueryCache::default(),
             ecs: EcsWorld::new(),
             entities: BTreeMap::new(),
             resources: registry
@@ -1115,13 +1196,29 @@ impl EngineWorld {
             presentation_reset_epoch: 0,
             presentation_entity_versions: BTreeMap::new(),
         };
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        drop(staging_setup);
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let staging_decode = entity_lifecycle::staging_bench::enter(
+            entity_lifecycle::staging_bench::Phase::EntityDecoding,
+        );
         for (id, entity) in scene.entities {
             world.insert_entity(&id, entity)?;
         }
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        drop(staging_decode);
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _staging_hierarchy = entity_lifecycle::staging_bench::enter(
+            entity_lifecycle::staging_bench::Phase::HierarchySetup,
+        );
+        world.rebuild_hierarchy();
         Ok(world)
     }
     fn insert_entity(&mut self, id: &str, definition: EntityDef) -> Result<(), String> {
-        let entity = self.ecs.spawn_empty().id();
+        let entity = self
+            .ecs
+            .spawn(typed_queries::RuntimeEntityId(Arc::from(id)))
+            .id();
         let inserted = (|| {
             for (name, value) in definition.components {
                 let binding = self
@@ -1246,6 +1343,25 @@ impl EngineWorld {
     pub fn get_mut<T: Component<Mutability = Mutable>>(&mut self, id: &str) -> Option<&mut T> {
         self.ecs.components().get_id(TypeId::of::<T>())?;
         let entity = self.entities.get(id)?.entity;
+        if self.change_tracking_enabled() || Self::is_hierarchy_component::<T>() {
+            self.ecs.get::<T>(entity)?;
+            self.invalidate_hierarchy_component::<T>(id);
+        }
+        if self.change_tracking_enabled()
+            && let Some(name) = self
+                .registry
+                .component_names_by_type
+                .get(&TypeId::of::<T>())
+                .cloned()
+        {
+            self.record_component_change(
+                id,
+                &name,
+                change_tracking::ChangeKind::ComponentChanged {
+                    component: name.clone(),
+                },
+            );
+        }
         self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())
     }
     /// Read one registered resource without serializing unrelated resources or physics buffers.
@@ -1299,6 +1415,11 @@ impl EngineWorld {
             .registry
             .resource_names_by_type
             .get(&TypeId::of::<T>())?;
+        if self.change_tracking_enabled() {
+            let name = name.clone();
+            self.record_resource_change(&name);
+            return self.resources.get_mut(&name)?.downcast_mut();
+        }
         self.resources.get_mut(name)?.downcast_mut()
     }
     pub fn tick(&self) -> u64 {
@@ -1323,7 +1444,23 @@ impl EngineWorld {
             return Err(serde_json::to_string(&errors).unwrap());
         }
         let entity = self.entities.get(id).ok_or("Unknown entity")?.entity;
+        let tracked_change = self
+            .change_tracking_enabled()
+            .then(|| (name.clone(), self.ecs.get::<T>(entity).is_some()));
         self.ecs.entity_mut(entity).insert(value);
+        self.invalidate_hierarchy_component::<T>(id);
+        if let Some((name, existed)) = tracked_change {
+            let change = if existed {
+                change_tracking::ChangeKind::ComponentChanged {
+                    component: name.clone(),
+                }
+            } else {
+                change_tracking::ChangeKind::ComponentAdded {
+                    component: name.clone(),
+                }
+            };
+            self.record_component_change(id, &name, change);
+        }
         Ok(())
     }
     /// Remove one registered typed component without despawning its entity.
@@ -1343,7 +1480,20 @@ impl EngineWorld {
         if self.ecs.get::<T>(entity).is_none() {
             return Ok(false);
         }
+        let tracked_name = self
+            .change_tracking_enabled()
+            .then(|| self.registry.component_names_by_type[&TypeId::of::<T>()].clone());
         self.ecs.entity_mut(entity).remove::<T>();
+        self.invalidate_hierarchy_component::<T>(id);
+        if let Some(name) = tracked_name {
+            self.record_component_change(
+                id,
+                &name,
+                change_tracking::ChangeKind::ComponentRemoved {
+                    component: name.clone(),
+                },
+            );
+        }
         self.mark_presentation_structure_change([id.to_owned()]);
         Ok(true)
     }
@@ -1388,7 +1538,11 @@ impl EngineWorld {
             inserted.push(id);
         }
         if let Some(generation) = generation {
+            self.attach_hierarchy(inserted.iter().cloned());
             self.record_spawn(&inserted, generation);
+            for id in &inserted {
+                self.record_entity_added(id);
+            }
             // Invalidate only after commit: a failed batch must retain the live
             // world's history. IDs alone cannot detect same-tick replacements.
             self.mark_presentation_structure_change(inserted);
@@ -1401,11 +1555,17 @@ impl EngineWorld {
             return Err("Unknown entity".into());
         }
         let removed = self.subtree_ids(&BTreeSet::from([id.to_owned()]));
+        let relationship_deletion = self.prepare_relationship_deletion(&removed)?;
+        for id in &removed {
+            self.record_entity_removed(id);
+        }
+        self.detach_hierarchy(removed.iter().cloned());
         self.record_despawn(&removed);
         for id in &removed {
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
         }
+        self.commit_relationship_deletion(relationship_deletion);
         self.mark_presentation_structure_change(std::iter::empty());
         Ok(removed.into_iter().collect())
     }
@@ -1421,9 +1581,12 @@ impl EngineWorld {
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
-        let meta = self.entities.get_mut(id).unwrap();
-        if meta.parent.as_deref() != parent {
-            meta.parent = parent.map(str::to_owned);
+        if self.parent(id) != parent {
+            self.detach_hierarchy([id.to_owned()]);
+            self.entities.get_mut(id).unwrap().parent = parent.map(str::to_owned);
+            self.attach_hierarchy([id.to_owned()]);
+            self.record_entity_change(id, change_tracking::ChangeKind::ParentChanged);
+            self.invalidate_world_transform(id);
             // An away-and-back reparent in one tick also breaks pose continuity.
             self.mark_presentation_structure_change([id.to_owned()]);
         }
@@ -1453,6 +1616,10 @@ impl EngineWorld {
         &self.events
     }
     pub fn scene(&self) -> Result<Scene, String> {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _staging_phase = entity_lifecycle::staging_bench::enter(
+            entity_lifecycle::staging_bench::Phase::SceneEncoding,
+        );
         let mut entities = BTreeMap::new();
         // Resolve codecs against actual ECS membership once per archetype, for
         // this immutable call only. Keeping registry order preserves error order.
@@ -1517,8 +1684,19 @@ impl EngineWorld {
     }
     pub fn validate(&self) -> Result<(), String> {
         self.validate_lifecycle()?;
+        jobs::validate_world(self)?;
+        spatial_overlaps::validate_world(self)?;
+        swept_triggers::validate_world(self)?;
+        self.validate_relationships()?;
+        self.validate_change_tracking()?;
         let scene = self.scene()?;
-        let errors = scene.validate_with_registry(&self.registry.model);
+        let errors = {
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            let _staging_phase = entity_lifecycle::staging_bench::enter(
+                entity_lifecycle::staging_bench::Phase::ModelValidation,
+            );
+            scene.validate_with_registry(&self.registry.model)
+        };
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
@@ -1529,29 +1707,7 @@ impl EngineWorld {
         Ok(())
     }
     pub fn world_matrix(&self, id: &str) -> Result<Mat4, String> {
-        let mut chain = vec![];
-        let mut current = Some(id);
-        let mut seen = BTreeSet::new();
-        while let Some(id) = current {
-            if !seen.insert(id) {
-                return Err("Hierarchy cycle".into());
-            }
-            let meta = self.entities.get(id).ok_or("Unknown parent entity")?;
-            chain.push(self.ecs.get::<Transform>(meta.entity));
-            current = meta.parent.as_deref();
-        }
-        let mut matrix = Mat4::IDENTITY;
-        for t in chain.into_iter().rev().flatten() {
-            matrix *= Mat4::from_scale_rotation_translation(
-                Vec3::from_array(t.scale),
-                Quat::from_array(t.rotation),
-                Vec3::from_array(t.translation),
-            );
-        }
-        if !matrix.is_finite() {
-            return Err(format!("Entity {id} has a non-finite world matrix"));
-        }
-        Ok(matrix)
+        self.cached_world_matrix(id)
     }
     /// Decomposed world transform for inspection. Use world_matrix for exact geometry.
     /// These values also appear in serialized presentation, so the workspace
@@ -1601,6 +1757,9 @@ impl EngineWorld {
                     role: presentation.role,
                     active: presentation.active,
                     mesh_id: entity.get::<Mesh>().map(|m| m.asset.clone()),
+                    procedural_mesh: entity.get::<ProceduralMesh>().cloned(),
+                    gpu_particle_emitter: entity.get::<GpuParticleEmitter>().map(|v| v.0.clone()),
+                    gpu_particle_state: entity.get::<GpuParticleState>().map(|v| v.0.clone()),
                     terrain: entity.get::<Terrain>().map(|t| t.0.clone()),
                     decal: entity.get::<Decal>().map(|t| t.0.clone()),
                     environment_lighting: entity.get::<EnvironmentLighting>().map(|t| t.0.clone()),
@@ -1617,6 +1776,7 @@ impl EngineWorld {
                     color_texture: material.and_then(|m| m.color_texture.clone()),
                     material_features: material.and_then(Material::features),
                     surface: entity.get::<Surface>().map(|surface| surface.0.clone()),
+                    view_texture: entity.get::<ViewTexture>().map(|binding| binding.0.clone()),
                     render_pipeline: entity
                         .get::<RenderPipeline>()
                         .map(|pipeline| pipeline.0.clone()),
@@ -1758,7 +1918,8 @@ impl Engine {
             validate_wire_numbers(&value)?;
             let resource = (binding.decode)(value)?;
             (binding.validate)(resource.as_ref())?;
-            candidate.world.resources.insert(name, resource);
+            candidate.world.resources.insert(name.clone(), resource);
+            candidate.world.record_resource_change(&name);
         }
         edit(&mut candidate.world)?;
         candidate.world.validate()?;
@@ -1768,7 +1929,8 @@ impl Engine {
             input: InputState::default(),
         };
         for system in &candidate.reconcile {
-            (system.run)(&mut candidate.world, &context)
+            system
+                .invoke(&mut candidate.world, &context)
                 .map_err(|e| format!("Reconcile {}: {e}", system.descriptor.name))?;
         }
         candidate.world.validate()?;
@@ -1827,6 +1989,17 @@ impl Engine {
         })();
         match validated {
             Ok(presentation) => {
+                for name in previous.keys() {
+                    self.world.record_resource_change(name);
+                }
+                // A valid replacement can rewind journal history or change live
+                // incarnations without a component mutation. External derived
+                // observations must establish a new baseline after publication.
+                if previous.contains_key(change_tracking::CHANGE_TRACKING)
+                    || previous.contains_key(ENTITY_LIFECYCLE)
+                {
+                    self.world.mark_presentation_discontinuity();
+                }
                 self.presentation = presentation;
                 Ok(())
             }
@@ -1904,6 +2077,8 @@ impl Engine {
             Ok(())
         })?;
         let gameplay_admitted = self.admit_player_input(&mut input)?;
+        scopes::expire(&mut self.world);
+        value_modifiers::expire(&mut self.world);
         let domain_before = time::clock_samples(&self.world);
         if gameplay_admitted
             && self
@@ -1913,6 +2088,16 @@ impl Engine {
         {
             profiling::observe_phase(&mut profiler, "deferred_commands", || {
                 deferred_commands::flush(&mut self.world)
+            })
+            .inspect_err(|error| self.fault = Some(error.clone()))?;
+        }
+        // Deferred destruction must close action lifetimes before any job,
+        // subscription or independent timer can publish at this boundary.
+        scopes::expire(&mut self.world);
+        value_modifiers::expire(&mut self.world);
+        if gameplay_admitted && jobs::execution_enabled(&self.registry) {
+            profiling::observe_phase(&mut profiler, "runtime_jobs", || {
+                jobs::advance(&mut self.world)
             })
             .inspect_err(|error| self.fault = Some(error.clone()))?;
         }
@@ -1953,7 +2138,7 @@ impl Engine {
                 .filter(|_| sampling)
                 .map(|config| system_watch::sample(&self.world, config));
             let result = profiling::observe_system(&mut profiler, &system.descriptor.name, || {
-                (system.run)(&mut self.world, &context)
+                system.invoke(&mut self.world, &context)
             });
             if let Some(trace) = &mut trace {
                 let watched = before.map(|before| {

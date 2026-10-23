@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "id": "dd100000-0000-4000-8000-000000000000",
+  "label": "GPU particle clock",
+  "entities": {
+    "dd100000-0000-4000-8000-000000000001": {
+      "label": "Emitter",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "engine.gpu_particle_emitter@1": {
+          "count": 512,
+          "lifetime_ticks": 120,
+          "seed": 42,
+          "position_extent": [
+            0.5,
+            0.1,
+            0.5
+          ],
+          "velocity_min": [
+            -0.3,
+            1,
+            -0.3
+          ],
+          "velocity_max": [
+            0.3,
+            2,
+            0.3
+          ],
+          "acceleration": [
+            0,
+            -1,
+            0
+          ],
+          "size": 0.08,
+          "color": [
+            1,
+            0.4,
+            0.1,
+            0.8
+          ],
+          "additive": true,
+          "playing": true
+        }
+      }
+    }
+  }
+}

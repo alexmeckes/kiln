@@ -1,0 +1,111 @@
+{
+  "date": "2026-10-22",
+  "passed": true,
+  "base_commit": "c182c039b1ae5a3af0b90252f1301a1f5d8e7f88",
+  "scope": "Ordinary nonphysical aim and weighted position/rotation copying, hierarchy-aware staged dependencies, incarnation-bound expiry/reset and captured save restoration. No new game. Native simulation and actual browser rendering; no native-device, mobile or performance claim.",
+  "conformance": {
+    "passed": true,
+    "scope": "Complete native-dev/release-Node-Wasm ordinary transform constraints, independent geometry, pause, degeneration, lifetimes and saved continuation. No game, browser/device, rendering or performance claim.",
+    "trials": [
+      {
+        "case": "geometry_pause_degeneracy",
+        "boundaries": 8
+      },
+      {
+        "case": "source_target_lifetimes",
+        "boundaries": 8
+      }
+    ],
+    "assertions": [
+      "independent world/local transform oracles",
+      "explicit aim axes and up",
+      "copy offsets and partial weight",
+      "dependent solved target",
+      "inherited inactivity and global pause",
+      "coincident and collinear stability",
+      "source edit historical pending state",
+      "target incarnation expiry and explicit reset",
+      "twice JSON static restore at every observation",
+      "complete next-boundary continued checkpoints"
+    ],
+    "native_sha256": "797829ac4f13567f18431173c4ec6944e885c493df6a74253e7ce3d4cc74deb5",
+    "wasm_sha256": "10cbc9d73fdc66f2893b59db67e8371dde87870472c594ddb36b1a617a8ae431",
+    "command": "CARGO_BUILD_JOBS=2 node crates/engine_features/examples/verify_transform_constraints.mjs NEW_DIRECTORY",
+    "raw_evidence": "test-results/transform-constraints-20261022/parity-v2"
+  },
+  "browser": {
+    "passed": true,
+    "command": "CARGO_BUILD_JOBS=2 node scripts/check-transform-constraints-browser.mjs --output NEW_DIRECTORY",
+    "raw_evidence": "test-results/transform-constraints-20261022/browser-v2",
+    "backends": [
+      "webgpu",
+      "webgl"
+    ],
+    "phases": [
+      "initial",
+      "moving",
+      "paused",
+      "expired",
+      "recreated",
+      "reset"
+    ],
+    "coverage": [
+      "Complete stock native/Wasm next/future checkpoints and saved continuation for each phase.",
+      "Draws do not mutate checkpoints; host suspension preserves exact moving/paused pixels. Engine pause separately verified in shared fixture.",
+      "Visible turret crop changes with target movement and explicit reset.",
+      "Inspected WebGPU initial/moving and WebGL reset full captures: visible turret follows target direction and follower changes location/orientation."
+    ],
+    "web_wasm_sha256": "c4060f850ca6cd0118dcc854f3807ebd89182f6922516423f913b7f3570eb610",
+    "native_proof_sha256": "5e89ca6374fce610acd20756cb4a7887e737da0ac9c8a924ee2fb65874ac0ed7"
+  },
+  "validation": {
+    "rust_tests": 93,
+    "counts_by_log": {
+      "reference-tests.log": 3,
+      "core-lifecycle-tests.log": 37,
+      "features-v2.log": 42,
+      "physics-v2.log": 2,
+      "ragdoll-v2.log": 9
+    },
+    "clippy": "engine_model, engine_core, engine_features, engine_physics, engine_physics2d and engine_runtime --all-targets --locked -- -D warnings passed.",
+    "host_checks": 43,
+    "builds": "Matching native CLI and release WebGPU/WebGL2 Wasm rebuilt; CLI schema exposes both contracts and explicit retention metadata; retained CLI help passed after cleanup.",
+    "static_checks": "Rustfmt, scoped JavaScript Prettier/syntax, edited documentation links and diff whitespace passed.",
+    "agents": "Three Sol agents implemented runtime, public native/Wasm fixture and browser proof; parent reviewed integration, bounds, history, evidence and storage."
+  },
+  "integration_fix": {
+    "discovered": "First stock browser proof could not delete its target through EntityBatch because generic declared-reference protection rejected it.",
+    "fixed": "Explicit retain_entity_references_on_delete:true descriptor policy permits retained target history for constraints. Defaults and malformed policies remain protected; full candidate validation, reference enumeration/prefab remapping and new deferred-work incarnation guards remain unchanged.",
+    "verified": "Model/core positive and negative tests, public batched deletion in native/Wasm fixture and browser, plus saved pending deferred deletion with complete continuation.",
+    "initial_failure_log": "test-results/transform-constraints-20261022/browser.log"
+  },
+  "formatting_baseline": {
+    "status": "Repository format check reports the same eight unchanged JavaScript files; changed files pass.",
+    "unchanged_files": [
+      "scripts/check-atomic-commands.mjs",
+      "scripts/check-atomic-components.mjs",
+      "scripts/check-atomic-read-guards.mjs",
+      "scripts/check-navigation2d-shared.mjs",
+      "scripts/check-ownership-scopes.mjs",
+      "scripts/check-perception-budgeted.mjs",
+      "scripts/check-spatial-paths.mjs",
+      "scripts/check-value-modifiers.mjs"
+    ]
+  },
+  "storage": {
+    "shared_target_before_bytes": 21573795840,
+    "shared_target_after_bytes": 21999452160,
+    "evidence_allocated_bytes": 33140736,
+    "removed_test_executables": 12,
+    "removed_allocated_bytes": 665645056,
+    "free_bytes_after": 335991463936,
+    "policy": "No private target or cargo clean. Only 12 exact completed test executables removed after lsof and inode/size/mtime checks; shared dependencies, CLI and examples retained. Other geometry-workspace builds untouched.",
+    "cleanup_record": "test-results/transform-constraints-20261022/storage-cleanup.json"
+  },
+  "limits": [
+    "At most 128 constraints; owned translation/rotation channels exclude competing writers and physical descendants.",
+    "Rotation control requires representable positive uniformly scaled parent frames; local scale remains unowned.",
+    "All config changes and target incarnation expiry require explicit reset; singular aim direction retains rotation with a diagnostic status.",
+    "No expression graph, physical-joint solver, native-device rendering or mobile acceptance."
+  ]
+}

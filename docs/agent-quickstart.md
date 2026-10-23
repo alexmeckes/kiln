@@ -1,6 +1,20 @@
 # Agent quickstart
 
-The CLI, MCP server, and browser Studio share project operations and the durable scene transaction layer. Discover schemas before editing; inspect the runtime catalog for systems, resources and logical actions. Address entities by stable UUID and components by versioned name. The [code map](code-map.md) identifies the implementation and verification path for each contract.
+The CLI, MCP server, and browser Studio share project operations and durable scene
+transactions. Address entities by stable UUID and components by registered,
+versioned name. Discover the selected application's contracts before editing.
+
+| Your task | First step |
+| --- | --- |
+| Create a game | Follow the [independent-project setup](../README.md#create-an-independent-game), then return here |
+| Edit or repair a game | [Select the application](#find-the-right-application), inspect its source and discover only the contracts you need |
+| Change the engine | Read [AGENTS.md](../AGENTS.md), then use the [code map](code-map.md#where-to-make-a-change) for the owner, contract and focused checks |
+
+Use [implementation status](implementation-status.md) to distinguish implemented
+features from [design proposals](design.md). A historical acceptance record is
+evidence for its recorded source and host. For engine changes, read the relevant
+[domain invariants](engine-contracts.md) and guide, then run affected checks;
+reading or running every guide is unnecessary.
 
 For the first edit:
 
@@ -48,8 +62,9 @@ use full output for replay. See [scenario feedback](scenario-feedback.md).
   runs the complete workflow, including UI checks at three viewport sizes.
   Add `--mode iteration` during development to run the dev build, tests, authored
   UI and native/Wasm parity/save checks without release export or a browser.
-  Iteration success reports `full_acceptance:false`; full acceptance requires
-  the default full mode and both browser backends.
+  Iteration success reports `full_acceptance:false`; full acceptance uses the
+  default full mode for the selected target. Web requires both browser backends;
+  `--target macos` requires native package/device checks on the current Mac.
   Configure a project browser hook and explicit UI allowances in `verification.json`;
   see [verification](game-verification.md). Every invocation needs a fresh output.
 
@@ -76,15 +91,20 @@ for measured results and limits.
 
 ## Find the right application
 
-These are exact CLI shapes. `schema` uses the working directory; `inspect` also
-supports an explicit project. Set `ENGINE` to the absolute executable path and
-`PROJECT` to the absolute game directory:
+Set `ENGINE` to the absolute executable path and `PROJECT` to the absolute game
+directory. Start with operations that do not build implicitly:
 
 ```sh
 "$ENGINE" build-status --project "$PROJECT"
+"$ENGINE" inspect --source-only --project "$PROJECT" scenes/main.scene.json
+```
+
+Use focused discovery below for exact contracts. When you need the full project
+or schema inventory, these commands may compile a missing or stale application:
+
+```sh
 "$ENGINE" project --project "$PROJECT"
 (cd "$PROJECT" && "$ENGINE" schema)
-"$ENGINE" inspect --source-only --project "$PROJECT" scenes/main.scene.json
 ```
 
 `schema` selects the custom application only when the current directory itself contains `engine.toml`; it does not search parent directories. `inspect SCENE` without `--project` resolves the existing scene and searches its ancestors for the nearest manifest. `inspect --source-only --project ROOT SCENE` returns authored content and guards without startup or an implicit build. Outside a manifest project, these commands use the bundled runtime. MCP/HTTP operations use the project root supplied when their service starts.
@@ -103,6 +123,12 @@ later pages. [Focused discovery](discovery.md) defines identities, bounds and
 exact JSON-pointer lookups.
 
 Keep temporary request JSON in `.engine/scratch/` inside the game project, and generated logs or evidence in `.engine/evidence/`. These output directories are excluded from build and content scans; large reports in ordinary directories add work to Studio reload polling. Keep game source, reusable helpers, authored scenes and regression tests in their normal project directories so they remain discoverable.
+
+Before editing an unfamiliar checkout, inspect `git status --short` and preserve
+existing changes. Choose the scene from the project manifest or project response;
+`scenes/main.scene.json` above is an example path. Keep the original observation's
+document/catalog guards until publication. If source changes, reconsider the
+candidate instead of substituting newer guards into the old request.
 
 ## Connect through MCP
 
@@ -397,6 +423,10 @@ Service capture is currently Unix-only. Other platforms report `details.capture_
 For characters, discover `engine_character` or the `character_schema` returned by `engine schema`, then use `engine character --project ROOT --request REQUEST.json`. MCP wraps the same request as `{"request": {...}}`. `inspect` reports source nodes, skins, clips and rest-pose bounds; `prepare` returns an entity fragment without writing a scene. Merge it using the destination's observed guards in one `engine_apply` transaction. The [character guide](characters.md) contains the complete request shapes and limits.
 
 For runtime spawning and destruction, read [entity lifecycle](entity-lifecycle.md): expand a prefab read-only, publish its complete fragment, and repair incoming references atomically when removing it.
+
+For a small Rust gameplay composition, start with the [timed switch and gate](timed-gate-trial.md).
+It combines shared input edges, timers, cancellation scopes, guarded deferred
+component changes and saves, including the cleanup needed for repeated use.
 
 `engine prefab OP --project ROOT --request REQUEST.json` and MCP `engine_prefab_OP` expose `list`, `put`, `capture`, `instantiate` and `rebase`. HTTP uses `GET /api/prefabs` for listing and `POST /api/prefabs/OP` for mutations. CLI listing needs no `--request` file. List returns source paths, IDs, revisions and full templates. Every mutation requires a unique `request_id`; retry the same uncertain request unchanged.
 

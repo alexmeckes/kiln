@@ -65,6 +65,7 @@ fn public_simplification_and_guarded_lod_publication_validate_dormant_assets() {
         "playtest-panel.js",
         "playtest.css",
         "game-host.js",
+        "controller-device.js",
         "game-host-audio.js",
         "audio-reverb.js",
         "audio-stretch.js",

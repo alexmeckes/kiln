@@ -80,28 +80,43 @@ pub(super) fn state(s: &PerceptionState) -> Result<(), String> {
     memories(&s.previous)?;
     memories(&s.memories)?;
     if let Some(f) = &s.frame {
-        position(f.origin)?;
-        if !Vec3::from_array(f.forward).is_finite()
-            || (Vec3::from_array(f.forward).length_squared() - 1.).abs() > 0.0001
-            || f.sight.len() > 128
-            || f.sounds.len() > 64
-            || f.sight.windows(2).any(|s| s[0].target >= s[1].target)
-            || f.sounds.windows(2).any(|s| s[0].serial >= s[1].serial)
-        {
-            return Err("Invalid bounded perception frame".into());
-        }
-        for p in &f.sight {
-            position(p.position)?;
-            if !uuid(&p.target) {
-                return Err("Invalid sight UUID".into());
-            }
-        }
+        sample_frame(f)?;
         for e in &f.sounds {
-            sound(e)?;
             if e.delivery_tick != s.sampled_tick {
                 return Err("Sound sample tick mismatch".into());
             }
         }
+    }
+    Ok(())
+}
+pub(super) fn sample_frame(f: &PerceptionFrame) -> Result<(), String> {
+    position(f.origin)?;
+    if !Vec3::from_array(f.forward).is_finite()
+        || (Vec3::from_array(f.forward).length_squared() - 1.).abs() > 0.0001
+        || f.sight.len() > 128
+        || f.sounds.len() > 64
+        || f.sight.windows(2).any(|s| s[0].target >= s[1].target)
+        || f.sounds.windows(2).any(|s| s[0].serial >= s[1].serial)
+    {
+        return Err("Invalid bounded perception frame".into());
+    }
+    for p in &f.sight {
+        position(p.position)?;
+        if !uuid(&p.target) {
+            return Err("Invalid sight UUID".into());
+        }
+    }
+    for sound in &f.sounds {
+        self::sound(sound)?;
+    }
+    Ok(())
+}
+pub(super) fn sight_source(source: &Perception, frame: &PerceptionFrame) -> Result<(), String> {
+    if source.dimension == PerceptionDimension::Xy && frame.forward[2] != 0. {
+        return Err("XY perception direction must be planar".into());
+    }
+    if !source.occlusion && frame.sight.iter().any(|s| s.blocked) {
+        return Err("Unoccluded sight cannot retain blocked rays".into());
     }
     Ok(())
 }
@@ -123,12 +138,7 @@ pub(super) fn pair(source: &Perception, s: &PerceptionState) -> Result<(), Strin
                 return Err("Prior memory inconsistent with source".into());
             }
         }
-        if source.dimension == PerceptionDimension::Xy && frame.forward[2] != 0. {
-            return Err("XY perception direction must be planar".into());
-        }
-        if !source.occlusion && frame.sight.iter().any(|s| s.blocked) {
-            return Err("Unoccluded sight cannot retain blocked rays".into());
-        }
+        sight_source(source, frame)?;
         let (memories, selected) = runtime::resolve(source, &s.previous, frame);
         if memories != s.memories || selected != s.selected {
             return Err("Perception replay disagrees with memory/selection".into());
@@ -193,7 +203,7 @@ pub(super) fn world(w: &EngineWorld) -> Result<(), String> {
             return Err("Missing perception state".into());
         }
     }
-    Ok(())
+    super::budgeted::restored(w)
 }
 
 // Source admission and runtime validation use the same composed frame contract.

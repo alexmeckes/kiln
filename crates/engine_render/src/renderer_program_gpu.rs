@@ -123,7 +123,7 @@ pub(super) fn prepare(
         "texture_bindings": compiled.texture_bindings,
         "stats": compiled.stats,
         "shader_stages": ["mesh", "shadow", "sprite"],
-        "vertex_deformation": false,
+        "vertex_deformation": source.vertex.is_some(),
     }).to_string();
     Program {
         oit: hdr.then(|| super::oit::Pair {

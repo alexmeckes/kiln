@@ -208,7 +208,93 @@ trim a non-integral final tick explicitly. The helper requires a fresh output
 folder and never publishes scene edits. Studio auditions use the same stream
 scheduler and cancellation rules in their isolated device graph.
 
+### Native desktop streaming
+
+The native desktop player accepts the same immutable version 1 stream manifests
+and supported chunk codecs. Package verification checks every segment, including
+dormant ones, against its hash, frame count, rate and channel count. Playback
+retains manifest metadata and a moving decoded PCM window instead of decoding the
+entire track into resident memory. Up to 128 manifests and 16 streamed voices
+share the existing 64-voice/128 MiB decoded-reservation limits with clips. Each
+voice requests two seconds of device-time lookahead at its resolved pitch, plus
+bounded interpolation and phase-drift coverage. Android and iOS continue to reject
+streams.
+
+The shared resource ledger owns segment reads and background decoding. Initial
+playback and prepared world/save candidates admit their complete initial windows
+before publication. Newly introduced synchronized music layers wait for every
+layer's complete window before becoming audible together at their current logical
+phases. Already-running layers continue during ordinary lookahead misses. Ordinary lookahead has a separate host owner: a delayed chunk
+produces silence and an underrun diagnostic without pausing simulation. Cancelled
+workers keep reservations until settlement; late completions cannot revive a
+released owner. Shared chunks remain pinned while another voice or candidate uses
+them. Device callback snapshots retain immutable PCM, with no callback file I/O,
+decoding or allocation.
+
+The device follows resolved pitch, gain and loop duration. Linear interpolation
+crosses chunk and authored loop boundaries; pause silences output, and restoration
+rebuilds device playback from the saved logical source phase. Worker jobs, device
+buffers and callback counters are not checkpoint data. Native PCM is not promised
+to match Web Audio samples or device timing exactly.
+
+Native diagnostics expose stream voices, buffered segments/bytes, segment
+crossings and underrun frames alongside the shared audio cache reservation and
+resource-ledger budgets. Target checks validate stream dependencies and duration;
+runtime admission remains responsible for simultaneous voice/window capacity.
+Independent speed, reverb and rooms remain unsupported on native. Filters,
+compression and resolved occlusion are supported as described below.
+
+```sh
+python3 scripts/check-native-audio-stream.py --output test-results/native-audio-stream-new
+```
+
+This uses the existing SDK fixture and caches, exercises a loop and pause/save/load
+with real CPAL callbacks, relaunches from disk and compares complete native/Wasm
+state. It also rejects a corrupt dormant segment. It requires an unlocked desktop
+and audio output device; callback samples do not prove audible speaker output.
+[Recorded acceptance](native-audio-stream-acceptance.json) pins the tested source
+and native/Wasm artifacts, including synchronized layers sharing segment PCM.
+
 Automatic beat detection and sample-accurate simulation/device lock remain outside this contract. Bounded pitch, occlusion and DSP are described below.
+
+### Native desktop DSP
+
+Native desktop applies each cue's resolved gain, high-pass, low-pass and compressor
+in that order, followed by spatial downmix, distance attenuation and equal-power
+panning. The shared acoustic-box and completed-physics resolver supplies occlusion
+gain and cutoff; the device neither repeats visibility queries nor feeds results
+back into simulation. A resolved occlusion cutoff may fall below the authored
+high-pass cutoff. This is valid even though authored filter limits must be ordered.
+
+Filter coefficients are prepared on the host at the device sample rate (8–192 kHz),
+with cutoffs capped at 0.499 times that rate. Low/high-pass filters use Q=1
+(Web Audio Q=0 dB). The stereo-linked peak compressor has a soft knee and
+exponential attack/release, including explicit zero-time settings. It uses unity
+makeup gain; Web Audio's compressor has automatic makeup and different envelope
+behavior, so matching authored intent does not promise matching PCM or loudness.
+
+The bounded callback performs no allocation, decoding or coefficient preparation.
+A missing stream chunk outputs silence while zero input advances the device DSP
+history. Filter/envelope history survives ordinary host updates and stream segment changes;
+parameter changes, pause/resume, phase correction and graph replacement reset it.
+Loads and world activation rebuild device graphs from saved logical phase. Device
+history is never saved. Independent speed, convolution reverb and room processing
+remain rejected, including dormant cues. Android/iOS still reject DSP and occlusion;
+offline target checks use the selected target, independently of the build host.
+
+```sh
+python3 scripts/check-native-audio-dsp.py --output test-results/native-audio-dsp-new
+node scripts/check-audio-expansion.mjs test-results/audio-occlusion-new
+```
+
+The first check measures production filter/compressor output and 64-voice mixer
+CPU cost using the release profile and existing export target cache, then exercises
+real CPAL/GPU playback, pause, save/load, disk relaunch
+and exact native/Wasm state continuation using the existing fixture. The second
+checks moving acoustic boxes and 2D/3D physics occlusion with saved continuation.
+An unlocked macOS desktop and output device are required for the device check.
+Timing is a host-specific observation, not an audio latency guarantee. See the
+[acceptance record](native-audio-dsp-acceptance.json) for measured scope and limits.
 
 ## Examples and verification
 

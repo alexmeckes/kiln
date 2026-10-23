@@ -1,4 +1,4 @@
-use engine_model::{ComponentRegistry, EntityDef};
+use engine_model::{ComponentRegistry, EntityDef, EntityReference};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 #[test]
@@ -57,4 +57,56 @@ fn oversized_or_malformed_selectors_fail_with_bounded_diagnostics() {
         components: BTreeMap::from([("test.refs@1".into(), json!({"x":vec![Value::Null;65537]}))]),
     };
     assert!(r.entity_references(&e).is_err());
+}
+
+#[test]
+fn retain_on_delete_is_explicit_and_never_removes_declared_edges() {
+    for policy in [
+        None,
+        Some(json!(false)),
+        Some(json!("true")),
+        Some(json!(1)),
+        Some(Value::Null),
+        Some(json!({"enabled":true})),
+        Some(json!(true)),
+    ] {
+        let allowed = policy.as_ref() == Some(&json!(true));
+        let mut descriptor = json!({"entity_references":["/bindings/*/target"]});
+        if let Some(policy) = policy {
+            descriptor["retain_entity_references_on_delete"] = policy;
+        }
+        let mut registry = ComponentRegistry::new();
+        registry
+            .register_raw("test.refs@1", descriptor, |_, _| vec![])
+            .unwrap();
+        let entity = EntityDef {
+            label: "Retained binding".into(),
+            parent: None,
+            components: BTreeMap::from([(
+                "test.refs@1".into(),
+                json!({"bindings":[{"target":"A"},{"target":"B"}]}),
+            )]),
+        };
+        let references = registry.entity_references(&entity).unwrap();
+        assert_eq!(
+            references.len(),
+            2,
+            "Deletion policy must preserve wildcard reference enumeration/remapping"
+        );
+        assert_eq!(references[0].pointer, "/bindings/0/target");
+        assert_eq!(references[1].entity_id, "B");
+        for reference in references {
+            assert_eq!(
+                registry.retain_entity_reference_on_delete(&reference),
+                allowed
+            );
+        }
+        assert!(
+            !registry.retain_entity_reference_on_delete(&EntityReference {
+                component: "test.unregistered@1".into(),
+                pointer: "/target".into(),
+                entity_id: "A".into(),
+            })
+        );
+    }
 }

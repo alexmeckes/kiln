@@ -136,7 +136,15 @@ pub struct MaterialProgram {
     pub parameters: BTreeMap<String, ProgramParameter>,
     #[serde(default)]
     pub textures: BTreeMap<String, ProgramTexture>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertex: Option<VertexProgram>,
     pub source: String,
+}
+/// Conservative mesh-local displacement radius, enforced by the generated hook.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VertexProgram {
+    pub max_displacement: f32,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProgramParameterBinding {
@@ -256,6 +264,17 @@ impl MaterialProgram {
                 "material_program_format",
                 "/format",
                 "Expected engine-material-program version 1",
+            ));
+        }
+        if self.vertex.as_ref().is_some_and(|v| {
+            !v.max_displacement.is_finite()
+                || v.max_displacement <= 0.
+                || v.max_displacement > 10000.
+        }) {
+            errors.push(MaterialProgramDiagnostic::new(
+                "vertex_bounds",
+                "/vertex/max_displacement",
+                "Expected finite displacement radius in (0,10000]",
             ));
         }
         if self.label.len() > 96 || self.label.chars().any(char::is_control) {

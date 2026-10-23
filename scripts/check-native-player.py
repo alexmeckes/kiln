@@ -29,6 +29,10 @@ FIXTURE_SOURCES = (
     'scripts/check-native-player.py',
     'Cargo.lock',
     'crates/engine_desktop/src/native/offscreen.rs',
+    'crates/engine_desktop/src/native/window.rs',
+    'crates/engine_desktop/src/native_gamepad.rs',
+    'crates/engine_desktop/src/native_input.rs',
+    'crates/engine_features/src/input/controllers.rs',
     'crates/engine_render/src/renderer_capture.rs',
 )
 
@@ -192,9 +196,12 @@ def prepare_fixture(output, artifacts):
 
 
 def initial_script():
+    # Explicit focus avoids inheriting an ambient startup Focused(false) event.
+    # This uses the shipped focus adapter; actual OS grabs remain required below.
     # First neutral sample acknowledges initial capture reset. Quick pointer
     # ownership, pause, saved input history and a post-load fresh key are explicit.
     return [
+        {'op': 'focus', 'focused': True},
         {'op': 'step'},
         {'op': 'pointer', 'x': 630, 'y': 270},
         {'op': 'wheel', 'delta': [0, -1], 'lines': True},
@@ -223,6 +230,7 @@ def initial_script():
         {'op': 'step'},
         # The fixture explicitly opts into relative capture. These primary clicks
         # run through the same OS-grab adapter as live window events.
+        {'op': 'focus', 'focused': True},
         {'op': 'pointer', 'x': 790, 'y': 440},
         {'op': 'button', 'down': True}, {'op': 'button', 'down': False},
         {'op': 'step'},
@@ -230,22 +238,50 @@ def initial_script():
         {'op': 'step'},
         {'op': 'save'},
         {'op': 'relative_motion', 'delta': [80, 40]}, {'op': 'step'},
+        {'op': 'focus', 'focused': True},
         {'op': 'button', 'down': True}, {'op': 'button', 'down': False},
         {'op': 'step'},
         {'op': 'relative_motion', 'delta': [10, 0]},
         {'op': 'pause', 'paused': True}, {'op': 'step'},
         {'op': 'pause', 'paused': False}, {'op': 'step'},
+        {'op': 'focus', 'focused': True},
         {'op': 'pointer', 'x': 790, 'y': 440},
         {'op': 'button', 'down': True}, {'op': 'button', 'down': False},
         {'op': 'step'},
         {'op': 'focus', 'focused': False},
         {'op': 'relative_motion', 'delta': [10, 0]}, {'op': 'step'},
         {'op': 'focus', 'focused': True}, {'op': 'step'},
+    ] + controller_script()
+
+
+def controller_script():
+    """Inject standard device observations through the native adapter, not actions."""
+    def pad(held=False, connected=True):
+        return {'op': 'gamepad', 'slot': 0, 'connected': connected,
+                'buttons': [0, 0, int(held)], 'axes': [int(held), 0, 0, 0]}
+    return [
+        pad(), {'op': 'gamepad_claim', 'slot': 0, 'player': 0},
+        pad(), {'op': 'step'},
+        pad(True), {'op': 'step'}, {'op': 'step'},
+        pad(connected=False), {'op': 'step'},
+        pad(True), {'op': 'step'},
+        pad(), {'op': 'step'},
+        pad(True), {'op': 'step'},
+        {'op': 'gamepad_claim', 'slot': 0, 'player': 0},
+        pad(), {'op': 'step'},
+        pad(True), {'op': 'step'},
+        {'op': 'focus', 'focused': False}, {'op': 'step'},
+        {'op': 'focus', 'focused': True}, {'op': 'step'},
+        pad(True), {'op': 'step'},
+        pad(), {'op': 'step'},
+        pad(True), {'op': 'step'},
+        pad(), {'op': 'step'},
     ]
 
 
 def relaunch_script():
     return [
+        {'op': 'focus', 'focused': True},
         {'op': 'load'},
         {'op': 'step'},
         {'op': 'pause', 'paused': False},
@@ -327,6 +363,12 @@ def check_native_behavior(native):
           'Captured relative motion must map exactly once')
     check(all(value == 0 for value in look[-7:]),
           'Release must discard pending relative motion and prevent reacquisition')
+    controller_steps = [item for item in trace if item['operation']['op'] == 'step'][-15:]
+    expected = [0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
+    for action in ['move', 'pad_fire']:
+        actual = [item['operation']['input']['actions'].get(action, 0)
+                  for item in controller_steps]
+        check(actual == expected, f'Native controller {action}: {actual} != {expected}')
 
 
 
@@ -553,6 +595,8 @@ def execute_proof(output, skip_build, report):
         storage_relaunch=True,
         corrupt_package_rejected=True,
         complete_traces=True,
+        controller_device_injection=True,
+        physical_controller_tested=False,
     )
 
 

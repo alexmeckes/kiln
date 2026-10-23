@@ -1,0 +1,146 @@
+{
+  "passed": true,
+  "recorded_at": "2026-10-22T03:03:27.733393+00:00",
+  "parent_commit": "ab9b4ec2915d7dde4c16dfdf008c9b865a965fd4",
+  "scope": "Bounded nested entity-incarnation ownership scopes with timer, subscription, runtime-job and deferred-command adapters. Exact CPU native/Node-Wasm continuation; no game, GPU/device or performance claim.",
+  "host": "macOS-26.6.2-arm64-arm-64bit",
+  "bounds": {
+    "retained_scopes": 128,
+    "depth_including_root": 16
+  },
+  "validation": {
+    "focused_integration_tests": 118,
+    "unit_tests": 11,
+    "native_all_target_clippy": "passed, engine_core, warnings denied",
+    "wasm_library_clippy": "passed, engine_core, warnings denied",
+    "format": "passed",
+    "script_syntax": "passed",
+    "native_cli": "rebuilt",
+    "shipped_webgpu_webgl2": "rebuilt",
+    "default_motion": {
+      "ok": true,
+      "comparison": "entire parsed native and Wasm result, including complete checkpoints, selected per-system traces, catalog, scene, resources, presentation and checkpoint roundtrip",
+      "tick": 120,
+      "state_hash": "db530fd0d42ea91843701e64073381a994db3743e6c03c65aee4672a1acb5687",
+      "checkpoint_roundtrip": true,
+      "watched_checkpoint_equal": true
+    },
+    "ownership_parity": {
+      "passed": true,
+      "scope": "Exact every-boundary native dev/Node-Wasm release ownership scopes, timer/job/message/deferred-command composition and complete JSON-restored continuation. Shared SDK targets; no game, device or performance claim.",
+      "native_trace": "native.json.gz",
+      "wasm_trace": "wasm.json.gz",
+      "assertions": [
+        "two_actions_same_actor",
+        "recursive_child_cancellation",
+        "sibling_and_unscoped_isolation",
+        "timer_firings_retained",
+        "pending_job_cancel_before_publication",
+        "message_reader_isolation",
+        "scoped_spawn_suppression",
+        "same_uuid_new_incarnation",
+        "stale_owner_restore_waits_for_boundary",
+        "paused_expiry_before_independent_time",
+        "scope_capacity_depth_and_stale_admission_atomicity",
+        "cancel_idempotency",
+        "release_requires_terminal_ack",
+        "every_boundary_exact_complete_json_restore"
+      ],
+      "metrics": [
+        {
+          "complete_restored_continuation": true,
+          "continuation_ticks": 8,
+          "kind": "action_cancel",
+          "released_after_ack": true,
+          "retained_cancelled_firings": 0
+        },
+        {
+          "complete_restored_continuation": true,
+          "continuation_ticks": 8,
+          "kind": "child_cancel",
+          "released_after_ack": true,
+          "retained_cancelled_firings": 0
+        },
+        {
+          "complete_restored_continuation": true,
+          "continuation_ticks": 8,
+          "kind": "accrued_firing",
+          "released_after_ack": true,
+          "retained_cancelled_firings": 1
+        },
+        {
+          "complete_restored_continuation": true,
+          "continuation_ticks": 8,
+          "kind": "pending_completion",
+          "released_after_ack": true,
+          "retained_cancelled_firings": 2
+        },
+        {
+          "complete_restored_continuation": true,
+          "continuation_ticks": 8,
+          "kind": "owner_reuse",
+          "released_after_ack": true,
+          "retained_cancelled_firings": 0
+        },
+        {
+          "complete_restored_continuation": true,
+          "continuation_ticks": 8,
+          "kind": "paused_expiry",
+          "released_after_ack": true,
+          "retained_cancelled_firings": 0
+        },
+        {
+          "complete_restored_continuation": true,
+          "continuation_ticks": 8,
+          "kind": "queued_spawns",
+          "released_after_ack": true,
+          "retained_cancelled_firings": 0
+        },
+        {
+          "complete_restored_continuation": true,
+          "continuation_ticks": 8,
+          "kind": "capacity_release",
+          "released_after_ack": true,
+          "retained_cancelled_firings": 0
+        }
+      ],
+      "native_sha256": "07924322b951588c63321ed7a701b079e9b9455366f4a73884700f06bb7cfd7f",
+      "wasm_sha256": "23125a1f97d45ddda3dbcf1e32767fd53344dd28747a3e7f03bff036add4ed71"
+    }
+  },
+  "review_regressions": [
+    "Scoped job reservations include decimal growth of the reservation field itself.",
+    "Scoped message subscriber metadata is included before byte-limit admission; rejected admission preserves state.",
+    "Owner destruction inside a deferred flush suppresses later scoped work and settles expiry before other producers."
+  ],
+  "storage": {
+    "cargo_jobs": 2,
+    "target_policy": "Reused SDK target, no private target or new game. Complete new traces compressed.",
+    "removed_generated_files": 13,
+    "estimated_reclaimed_allocated_bytes": 211296256,
+    "retained": "Current CLI, SDK dependency caches, current examples/Wasm, authored sources and compressed evidence.",
+    "final_allocated_kib": {
+      "target": 15580784,
+      "test-results": 12293668,
+      "test-results/ownership-scopes-20261022": 3720
+    },
+    "retained_cli_help": "passed"
+  },
+  "source_sha256": {
+    "crates/engine_core/src/scopes.rs": "13d7baedfa5541cb199a05753f73fda569b42845115ec24b10ebdec3abffadb0",
+    "crates/engine_core/src/lib.rs": "4ce44c597e52ce57051b0f2e19a35d004198ff8ba00dcb68064d545ccd0c3c96",
+    "crates/engine_core/src/time.rs": "ff6c360d051670f6fd4a5ec6b166c87617b66f7229ce7d37c87f6a9c829d7550",
+    "crates/engine_core/src/messages.rs": "ff48d54e8ccfee12bc91e5d18c0b2e352cad0e408c0d649fc302bf3a2dd03b08",
+    "crates/engine_core/src/jobs.rs": "253da754de8198e21ec147b4fcfe2ef3e1f6aa3f687716bf2ce358e86ef6b973",
+    "crates/engine_core/src/deferred_commands.rs": "c290f3e8e2b1e9cd641d91bcb82f7b2517ccf35973b418b858d171c0dae6a41f",
+    "crates/engine_core/src/system_access.rs": "d025744563a38cfc459c576dfe0cf59982049b3239b851b18689259ab1462b69",
+    "crates/engine_core/tests/ownership_scopes.rs": "b36cbab3271504ce5ad21f8e3b9c861eb333590bdb0e335ecc0b947cc283c015",
+    "crates/engine_core/tests/ownership_scope_adapters.rs": "7768cda2491796f638bde7c55152da63c30ea4090f96dfffe2611ef56f1f4ea0",
+    "crates/engine_core/tests/ownership_scope_jobs.rs": "a4bf4ad81d9c8ab0773506f010d04a1e4a565d63e403ed84c2becea885105d51",
+    "crates/engine_core/tests/ownership_scopes_fixture.rs": "d2d747589607aafa91f7bb76b4fc531ab638354f1f154b8628f0fa59be41accd",
+    "crates/engine_core/examples/ownership_scopes.rs": "475310481cd49abcddbee0a647d9a499270e484f5b5dccd1e8119c517ad67fcf",
+    "crates/engine_core/examples/support/ownership_scopes.rs": "58a46bb105d3b1549fcf8c3a89c923947de57a7460fda5f8885bae88c7c2633c",
+    "scripts/check-ownership-scopes.mjs": "c0f2c77ee826f19cfe85145659db5f76bd7dc52a9b01be2828d359979215f498"
+  },
+  "local_evidence": "test-results/ownership-scopes-20261022"
+}

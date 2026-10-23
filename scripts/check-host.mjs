@@ -11,6 +11,7 @@ const hostChecks = [
   'check-editor-recovery.mjs',
   'check-studio-controls.mjs',
   'check-game-host.mjs',
+  'check-controller-device.mjs',
   'check-network-host.mjs',
   'check-network-view-runtime.mjs',
   'check-game-host-ui.mjs',

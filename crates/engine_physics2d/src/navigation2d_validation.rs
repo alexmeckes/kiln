@@ -100,6 +100,14 @@ pub(super) fn state(value: &NavigationAgentState2d) -> Result<(), String> {
                 | NavigationReason2d::NoDestination
                 | NavigationReason2d::SourceChanged
         ),
+        NavigationStatus2d::Pending => {
+            matches!(
+                value.reason,
+                NavigationReason2d::Planning
+                    | NavigationReason2d::QueueCapacity
+                    | NavigationReason2d::AdmissionBudget
+            ) && value.route.is_none()
+        }
         NavigationStatus2d::Disabled => value.reason == NavigationReason2d::Disabled,
         NavigationStatus2d::Following => value.reason == NavigationReason2d::Following,
         NavigationStatus2d::Arrived => value.reason == NavigationReason2d::Arrived,
@@ -220,6 +228,7 @@ pub(super) fn scene(scene: &Scene) -> Vec<Diagnostic> {
 }
 
 pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
+    shared::restored(world)?;
     let ids = world.query::<NavigationAgent2d>();
     let ownership = world
         .resource::<ownership::Navigation2dOwnership>()
@@ -264,20 +273,26 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
                 );
             }
             if cache.and_then(|c| c.routes.get(&id)) != Some(route)
-                && prepared.route(route.query.start, route.query.goal, route.query.max_cost)?
-                    != *route
+                && !match shared::validate_route(world, &id, route)? {
+                    Some(valid) => valid,
+                    None => {
+                        prepared.route(route.query.start, route.query.goal, route.query.max_cost)?
+                            == *route
+                    }
+                }
             {
                 return Err("Navigation2D restored route differs from canonical routing".into());
             }
         }
         let Some(sample) = &current.sample else {
-            if current.admitted_tick != world.tick()
-                || *current
-                    != (NavigationAgentState2d {
-                        admitted_tick: current.admitted_tick,
-                        request: request.clone(),
-                        ..Default::default()
-                    })
+            // An inherited inactive follower may remain unsampled across many
+            // gameplay ticks and can be re-enabled through a zero-time edit.
+            if *current
+                != (NavigationAgentState2d {
+                    admitted_tick: current.admitted_tick,
+                    request: request.clone(),
+                    ..Default::default()
+                })
             {
                 return Err("Navigation2D state has incomplete pre-first-tick history".into());
             }
@@ -334,6 +349,7 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
             return Err("Navigation2D following outcome contradicts its overlap receipt".into());
         }
     }
+    budgeted::restored(world)?;
     // Ensure even unused authored grids retain the same bounded source validation.
     for id in world.query::<NavigationGrid2d>() {
         engine_features::validate_navigation_source2d(

@@ -1,6 +1,6 @@
 use super::*;
 use engine_core::{Engine, EngineBuilder, InputState};
-use engine_features::{AUDIO_MIXER, AUDIO_SOURCE, FeaturesPlugin};
+use engine_features::{AUDIO_MIXER, AUDIO_SOURCE, AudioDsp, FeaturesPlugin};
 use engine_model::{EntityDef, Scene};
 use serde_json::json;
 
@@ -26,6 +26,7 @@ fn wav(samples: &[i16], channels: u16) -> Vec<u8> {
 
 fn clip() -> Arc<Clip> {
     Arc::new(Clip {
+        stream: None,
         samples: vec![0., 0.25, 0.5, 0.75],
         sample_rate: 8000,
         channels: 1,
@@ -36,8 +37,13 @@ fn clip() -> Arc<Clip> {
 
 fn intent(key: &str, position: f64) -> VoiceIntent {
     VoiceIntent {
+        input_gain: 1.,
+        dsp: super::dsp::PreparedDsp::default(),
         key: key.into(),
+        music_group: None,
+        window_ready: true,
         clip: clip(),
+        segments: Vec::new(),
         position,
         end: 4.,
         rate: 1.,
@@ -115,11 +121,11 @@ fn immutable_asset_and_capacity_failures_do_not_publish_cache_entries() {
 }
 
 #[test]
-fn segmented_streams_are_explicitly_rejected() {
+fn malformed_stream_manifests_are_rejected_before_admission() {
     let bytes = br#"{"format":"engine-audio-stream","version":1}"#;
     let id = format!("{:x}", Sha256::digest(bytes));
     let error = insert_clip(&mut BTreeMap::new(), &mut 0, &id, bytes).unwrap_err();
-    assert!(error.contains("segmented stream"));
+    assert!(error.contains("missing field"));
 }
 
 #[test]
@@ -370,7 +376,7 @@ fn dormant_unsupported_cues_fail_candidate_admission() {
             "label":"Mixer", "parent":null, "components":{(AUDIO_MIXER): {
                 "buses":{"master":{}}, "cues":{"unused": {
                     "bus":"master", "variants":[{"asset":id,"duration_ticks":60}],
-                    "dsp":{"low_pass_hz":1000}
+                    "dsp":{"reverb":{}}
                 }}
             }}
         }}
@@ -406,7 +412,8 @@ fn music_group_projects_shared_resolved_gains_and_source_phase_together() {
     let prepared = prepare(&clips, engine.world(), 1. / 60., false).unwrap();
     assert_eq!(prepared.voices.len(), 2);
     for (native, shared) in prepared.voices.iter().zip(&resolved.voices) {
-        assert_eq!(native.gain, [shared.gain; 2]);
+        assert_eq!(native.gain, [1.; 2]);
+        assert_eq!(native.input_gain, shared.gain);
         assert_eq!(native.rate, f64::from(shared.pitch_q8) / 256.);
         assert_eq!(
             native.position,
@@ -414,5 +421,340 @@ fn music_group_projects_shared_resolved_gains_and_source_phase_together() {
         );
     }
     assert_eq!(prepared.voices[0].position, prepared.voices[1].position);
+    let first = prepared.voices[0].position.floor() as usize;
+    let fraction = (prepared.voices[0].position - first as f64) as f32;
+    let clip = &prepared.voices[0].clip;
+    let sample = clip.samples[first] + (clip.samples[first + 1] - clip.samples[first]) * fraction;
+    let expected = sample * resolved.voices.iter().map(|v| v.gain).sum::<f32>();
+    let mut device = Mixer::default();
+    device.apply(prepared);
+    assert_eq!(device.next_frame(8000), [expected; 2]);
+
     assert_eq!(engine.checkpoint().unwrap(), snapshot);
+}
+
+#[test]
+fn stream_metadata_enforces_authored_duration_and_stream_voice_capacity() {
+    let manifest = serde_json::to_vec(&json!({
+        "format":"engine-audio-stream", "version":1, "sample_rate":8000, "channels":1,
+        "segments":[{"asset":"a".repeat(64),"frames":8000}]
+    }))
+    .unwrap();
+    let id = format!("{:x}", Sha256::digest(&manifest));
+    let mut assets = NativeAudioAssets::default();
+    assets.insert_metadata_asset(&id, &manifest).unwrap();
+    let mut engine = source_engine(&id, 16);
+    engine.step(InputState::default()).unwrap();
+    assert!(assets.validate_world(engine.world(), 1. / 60.).is_ok());
+    assert!(
+        assets
+            .validate_world(engine.world(), 1. / 120.)
+            .unwrap_err()
+            .contains("one authored second")
+    );
+    let required = assets.required_assets(engine.world(), 1. / 60.).unwrap();
+    assert!(required.contains(&"a".repeat(64)));
+    let mut excessive = source_engine(&id, 17);
+    excessive.step(InputState::default()).unwrap();
+    assert!(
+        assets
+            .validate_world(excessive.world(), 1. / 60.)
+            .unwrap_err()
+            .contains("16 streamed voices")
+    );
+}
+
+#[test]
+fn new_music_group_waits_for_all_windows_but_rolling_music_keeps_playing() {
+    let group = |first_ready, second_ready, generation| {
+        let mut first = intent(&format!("music:{generation}:first"), 0.);
+        first.music_group = Some(format!("score:{generation}"));
+        first.window_ready = first_ready;
+        let mut second = intent(&format!("music:{generation}:second"), 0.);
+        second.music_group = first.music_group.clone();
+        second.window_ready = second_ready;
+        PreparedAudio {
+            voices: vec![first, second],
+        }
+    };
+    let mut mixer = Mixer::default();
+    mixer.apply(group(true, false, 1));
+    assert_eq!(mixer.len(), 0);
+    mixer.apply(group(true, true, 1));
+    assert_eq!(mixer.len(), 2);
+    mixer.apply(group(false, false, 1));
+    assert_eq!(mixer.len(), 2);
+    // A true logical restart has new voice keys and needs a complete group again.
+    mixer.apply(group(true, false, 2));
+    assert_eq!(mixer.len(), 0);
+    mixer.apply(group(true, true, 2));
+    assert_eq!(mixer.len(), 2);
+}
+
+#[test]
+fn dsp_history_survives_updates_but_resets_on_pause_parameters_and_seek() {
+    let config = dsp::PreparedDsp::new(
+        &AudioDsp {
+            low_pass_hz: Some(500.),
+            ..Default::default()
+        },
+        8000,
+    );
+    let make = |position| {
+        let mut voice = intent("filtered", position);
+        voice.looped = true;
+        voice.dsp = config.clone();
+        voice
+    };
+    let mut continuous = Mixer::default();
+    let mut updated = Mixer::default();
+    continuous.apply(frame(make(0.)));
+    updated.apply(frame(make(0.)));
+    for _ in 0..25 {
+        assert_eq!(continuous.next_frame(8000), updated.next_frame(8000));
+    }
+    updated.apply(frame(make(1.)));
+    for _ in 0..25 {
+        assert_eq!(continuous.next_frame(8000), updated.next_frame(8000));
+    }
+    let mut paused = make(0.);
+    paused.paused = true;
+    updated.apply(frame(paused));
+    assert_eq!(updated.next_frame(8000), [0.; 2]);
+    updated.apply(frame(make(0.)));
+    let mut fresh = Mixer::default();
+    fresh.apply(frame(make(0.)));
+    assert_eq!(updated.next_frame(8000), fresh.next_frame(8000));
+    let mut changed = make(0.);
+    changed.dsp = dsp::PreparedDsp::default();
+    updated.apply(frame(changed));
+    // Parameters publish immediately and do not retain a filter's ringing.
+    assert_eq!(updated.next_frame(8000), [0.25; 2]);
+    updated.clear();
+    updated.apply(frame(make(0.)));
+    fresh.clear();
+    fresh.apply(frame(make(0.)));
+    assert_eq!(updated.next_frame(8000), fresh.next_frame(8000));
+}
+
+#[test]
+fn dsp_stream_segment_boundary_matches_contiguous_pcm() {
+    let config = dsp::PreparedDsp::new(
+        &AudioDsp {
+            high_pass_hz: Some(500.),
+            ..Default::default()
+        },
+        8000,
+    );
+    let mut contiguous = intent("clip", 0.);
+    contiguous.dsp = config.clone();
+    let mut streamed = intent("stream", 0.);
+    streamed.dsp = config;
+    let mut stream_clip = Clip {
+        samples: vec![],
+        stream: None,
+        sample_rate: 8000,
+        channels: 1,
+        frames: 4,
+        reserved_bytes: 0,
+    };
+    // The manifest only selects segmented sample lookup here; duration admission
+    // is separately exercised by complete native stream tests.
+    stream_clip.stream = Some(engine_assets::audio::AudioStream::parse(br#"{"format":"engine-audio-stream","version":1,"sample_rate":8000,"channels":1,"segments":[{"asset":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","frames":8000}]}"#).unwrap());
+    streamed.clip = Arc::new(stream_clip);
+    streamed.segments = vec![
+        mixer::SegmentPcm {
+            id: "a".into(),
+            start: 0,
+            clip: Arc::new(Clip {
+                samples: vec![0., 0.25],
+                stream: None,
+                sample_rate: 8000,
+                channels: 1,
+                frames: 2,
+                reserved_bytes: 8,
+            }),
+        },
+        mixer::SegmentPcm {
+            id: "b".into(),
+            start: 2,
+            clip: Arc::new(Clip {
+                samples: vec![0.5, 0.75],
+                stream: None,
+                sample_rate: 8000,
+                channels: 1,
+                frames: 2,
+                reserved_bytes: 8,
+            }),
+        },
+    ];
+    let mut a = Mixer::default();
+    let mut b = Mixer::default();
+    a.apply(frame(contiguous));
+    b.apply(frame(streamed));
+    for _ in 0..8 {
+        assert_eq!(a.next_frame(16000), b.next_frame(16000));
+    }
+}
+
+#[test]
+fn dsp_drift_seek_discards_history() {
+    let make = |position| {
+        let mut voice = intent("seek", position);
+        voice.clip = Arc::new(Clip {
+            samples: vec![0.25; 4000],
+            stream: None,
+            sample_rate: 8000,
+            channels: 1,
+            frames: 4000,
+            reserved_bytes: 16000,
+        });
+        voice.end = 4000.;
+        voice.dsp = dsp::PreparedDsp::new(
+            &AudioDsp {
+                low_pass_hz: Some(500.),
+                ..Default::default()
+            },
+            8000,
+        );
+        voice
+    };
+    let mut running = Mixer::default();
+    running.apply(frame(make(0.)));
+    for _ in 0..100 {
+        running.next_frame(8000);
+    }
+    running.apply(frame(make(2000.)));
+    let mut fresh = Mixer::default();
+    fresh.apply(frame(make(2000.)));
+    assert_eq!(running.next_frame(8000), fresh.next_frame(8000));
+}
+
+#[test]
+fn resolved_occlusion_gain_and_crossed_cutoffs_feed_device_dsp_once() {
+    use engine_features::{AUDIO_LISTENER, AUDIO_OCCLUDER, AudioPlayOptions, play_cue};
+    const MIXER: &str = "ca000000-0000-4000-8000-000000000001";
+    const BOX: &str = "ca000000-0000-4000-8000-000000000003";
+    let (id, clips) = asset_cache();
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder
+        .add_startup_system(
+            engine_core::SystemDescriptor::new("fixture.play_occluded")
+                .after("features.initialize"),
+            |world, _| {
+                play_cue(
+                    world,
+                    MIXER,
+                    "tone",
+                    AudioPlayOptions {
+                        position: Some([4., 0., 0.]),
+                        ..Default::default()
+                    },
+                )
+                .map(|_| ())
+            },
+        )
+        .unwrap();
+    let scene: Scene = serde_json::from_value(json!({"schema_version":1,"id":"ca000000-0000-4000-8000-000000000000","label":"Occlusion","entities":{
+        (MIXER):{"label":"Mixer","parent":null,"components":{(AUDIO_MIXER):{"buses":{"master":{}},"cues":{"tone":{"bus":"master","gain":[0.5,0.5],"variants":[{"asset":id,"duration_ticks":60}],"dsp":{"high_pass_hz":1000,"low_pass_hz":3000},"spatial":{"min_distance":1,"max_distance":100,"occlusion_mask":1}}}}}},
+        "ca000000-0000-4000-8000-000000000002":{"label":"Listener","parent":null,"components":{(AUDIO_LISTENER):{},(engine_model::TRANSFORM):{"translation":[-4,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}}},
+        (BOX):{"label":"Box","parent":null,"components":{(AUDIO_OCCLUDER):{"size":[1,4,4],"gain":0.25,"low_pass_hz":200},(engine_model::TRANSFORM):{"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}}}
+    }})).unwrap();
+    let engine = builder.build(scene, 1).unwrap();
+    let clear = engine
+        .edited_candidate(|world| {
+            world
+                .get_mut::<engine_core::Transform>(BOX)
+                .unwrap()
+                .translation[1] = 10.;
+            Ok(())
+        })
+        .unwrap();
+    let blocked_mix = extract_audio_mix(engine.world()).unwrap().unwrap();
+    assert_eq!(blocked_mix.voices[0].gain, 0.125);
+    assert_eq!(blocked_mix.voices[0].dsp.low_pass_hz, Some(200.));
+    let blocked = prepare_at_rate(&clips, engine.world(), 1. / 60., false, 8000).unwrap();
+    let unblocked = prepare_at_rate(&clips, clear.world(), 1. / 60., false, 8000).unwrap();
+    assert_ne!(blocked.voices[0].dsp, unblocked.voices[0].dsp);
+    assert_eq!(blocked.voices[0].input_gain, 0.125);
+    assert_eq!(unblocked.voices[0].input_gain, 0.5);
+    assert_eq!(blocked.voices[0].gain, unblocked.voices[0].gain);
+    let pan = blocked.voices[0].gain;
+    let config = dsp::PreparedDsp::new(&blocked_mix.voices[0].dsp, 8000);
+    let mut expected_dsp = dsp::State::default();
+    let mut device = Mixer::default();
+    device.apply(blocked);
+    for sample in clips.values().next().unwrap().samples.iter().take(100) {
+        let expected = expected_dsp.process(&config, [sample * 0.125; 2]);
+        assert_eq!(
+            device.next_frame(8000),
+            [expected[0] * pan[0], expected[1] * pan[1]]
+        );
+    }
+}
+
+#[test]
+fn stream_underrun_silences_ringing_but_advances_dsp_before_recovery() {
+    let make = |available: bool| {
+        let mut voice = intent("recover", 0.);
+        voice.clip = Arc::new(Clip {
+            samples:vec![],
+            stream:Some(engine_assets::audio::AudioStream::parse(br#"{"format":"engine-audio-stream","version":1,"sample_rate":8000,"channels":1,"segments":[{"asset":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","frames":8000}]}"#).unwrap()),
+            sample_rate:8000,channels:1,frames:8000,reserved_bytes:0,
+        });
+        voice.end = 8000.;
+        voice.dsp = dsp::PreparedDsp::new(
+            &AudioDsp {
+                low_pass_hz: Some(500.),
+                compressor: Some(engine_features::AudioCompressor {
+                    threshold_db: -20.,
+                    ratio: 4.,
+                    attack: 0.,
+                    release: 0.01,
+                    knee_db: 0.,
+                }),
+                ..Default::default()
+            },
+            8000,
+        );
+        if available {
+            voice.segments.push(mixer::SegmentPcm {
+                id: "pcm".into(),
+                start: 0,
+                clip: Arc::new(Clip {
+                    samples: vec![0.5; 8000],
+                    stream: None,
+                    sample_rate: 8000,
+                    channels: 1,
+                    frames: 8000,
+                    reserved_bytes: 32000,
+                }),
+            });
+        }
+        voice
+    };
+    let config = make(true).dsp;
+    let mut expected = dsp::State::default();
+    let mut frozen = dsp::State::default();
+    let mut device = Mixer::default();
+    device.apply(frame(make(true)));
+    for _ in 0..32 {
+        assert_eq!(device.next_frame(8000), expected.process(&config, [0.5; 2]));
+        frozen.process(&config, [0.5; 2]);
+    }
+    device.apply(frame(make(false)));
+    let first_ringing = expected.process(&config, [0.; 2]);
+    assert!(first_ringing[0].abs() > 0.001);
+    assert_eq!(device.next_frame(8000), [0.; 2]);
+    for _ in 1..400 {
+        expected.process(&config, [0.; 2]);
+        assert_eq!(device.next_frame(8000), [0.; 2]);
+    }
+    assert_eq!(device.positions().next().unwrap().1, 432.);
+    assert_eq!(device.underrun_frames, 400);
+    device.apply(frame(make(true)));
+    let recovered = device.next_frame(8000);
+    assert_eq!(recovered, expected.process(&config, [0.5; 2]));
+    assert_ne!(recovered, frozen.process(&config, [0.5; 2]));
 }

@@ -31,6 +31,11 @@ js-sys.workspace = true
 web-sys = { workspace = true, features = ["HtmlCanvasElement", "console"] }
 
 [dev-dependencies]
+pollster = "=0.4.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
 naga = { version = "=30.0.1", features = ["wgsl-in", "glsl-out"] }
+
+[[example]]
+name = "runtime_rendering"
+required-features = ["native"]

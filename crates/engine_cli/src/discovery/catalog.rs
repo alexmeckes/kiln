@@ -212,6 +212,23 @@ mod tests {
     }
 
     #[test]
+    fn checked_callback_contract_survives_focused_discovery() {
+        let mut builder = engine_core::EngineBuilder::new();
+        builder
+            .add_checked_system(
+                engine_core::SystemDescriptor::new("fixture.checked").reads("engine.transform3d@1"),
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        let runtime = builder.catalog();
+        let catalog = observe(runtime.clone()).unwrap();
+        let entry = &catalog.entries[&(DiscoveryKind::System, "fixture.checked".into())];
+        assert_eq!(entry.descriptor, runtime["systems"][0]);
+        assert_eq!(entry.descriptor["access_enforcement"], "checked");
+        assert_eq!(entry.descriptor["reads"], json!(["engine.transform3d@1"]));
+    }
+
+    #[test]
     fn moved_descriptors_and_borrowed_identity_preserve_the_legacy_envelope() {
         let runtime = runtime();
         let operation = json!({"type":"object","properties":{"operation":{"const":"inspect"}}});

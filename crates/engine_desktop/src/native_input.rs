@@ -7,6 +7,11 @@ use std::collections::BTreeSet;
 #[derive(Default)]
 pub struct NativeInput {
     physical: InputSample,
+    preferences: engine_features::InputPreferences,
+    pad_barriers: [bool; 8],
+    player_pad_barriers: [bool; 8],
+    pending_gamepads: Vec<engine_features::GamepadSample>,
+    pending_player_gamepads: Vec<engine_features::GamepadSample>,
     pending_keys: BTreeSet<String>,
     pending_buttons: BTreeSet<u8>,
     reset_pending: bool,
@@ -14,8 +19,7 @@ pub struct NativeInput {
 }
 
 impl NativeInput {
-    /// The initial native device adapter has keyboard and pointer input. Reject
-    /// gamepad-only content explicitly instead of shipping silently dead controls.
+    /// Validate authored maps against the target's supported device contracts.
     pub fn validate(world: &EngineWorld) -> Result<(), String> {
         for id in world.query::<InputMap>() {
             let map = world.get::<InputMap>(&id).ok_or("Input map disappeared")?;
@@ -100,9 +104,69 @@ impl NativeInput {
     /// edits must be cancelled separately by NativeUi::clear_input.
     pub fn reset(&mut self) {
         self.physical = InputSample::default();
+        self.pad_barriers = [true; 8];
+        self.player_pad_barriers = [true; 8];
+        self.pending_gamepads.clear();
+        self.pending_player_gamepads.clear();
         self.pending_keys.clear();
         self.pending_buttons.clear();
         self.reset_pending = true;
+    }
+
+    pub fn clear_controllers(&mut self) {
+        self.physical.gamepads.clear();
+        self.physical.player_gamepads.clear();
+        self.pending_gamepads.clear();
+        self.pending_player_gamepads.clear();
+    }
+    pub fn player_gamepads(
+        &mut self,
+        samples: Vec<engine_features::GamepadSample>,
+    ) -> Result<(), String> {
+        map_inputs(
+            &[],
+            &InputSample {
+                player_gamepads: samples.clone(),
+                ..Default::default()
+            },
+        )?;
+        let samples = barrier_pads(samples, &mut self.player_pad_barriers);
+        latch_pads(&mut self.pending_player_gamepads, &samples);
+        self.physical.player_gamepads = samples;
+        Ok(())
+    }
+
+    pub fn gamepads(&mut self, samples: Vec<engine_features::GamepadSample>) -> Result<(), String> {
+        map_inputs(
+            &[],
+            &InputSample {
+                gamepads: samples.clone(),
+                ..Default::default()
+            },
+        )?;
+        let samples = barrier_pads(samples, &mut self.pad_barriers);
+        latch_pads(&mut self.pending_gamepads, &samples);
+        self.physical.gamepads = samples;
+        Ok(())
+    }
+
+    pub fn preferences(&self) -> &engine_features::InputPreferences {
+        &self.preferences
+    }
+    pub fn rebind(
+        &mut self,
+        world: &EngineWorld,
+        preferences: engine_features::InputPreferences,
+    ) -> Result<Vec<engine_features::BindingConflict>, String> {
+        let maps: Vec<_> = world
+            .query::<InputMap>()
+            .iter()
+            .filter_map(|id| world.get::<InputMap>(id).cloned())
+            .collect();
+        let (_, conflicts) = engine_features::apply_input_preferences(&maps, &preferences)?;
+        self.reset();
+        self.preferences = preferences;
+        Ok(conflicts)
     }
 
     /// Publish UI focus changes at the device event boundary, before accepting
@@ -112,6 +176,9 @@ impl NativeInput {
         if self.keyboard_captured != captured {
             self.physical.keys.clear();
             self.pending_keys.clear();
+            self.clear_controllers();
+            self.pad_barriers = [true; 8];
+            self.player_pad_barriers = [true; 8];
             // A global reset message would suppress the authored UI action that
             // entered focus. Release only physical keyboard ownership here.
             self.keyboard_captured = captured;
@@ -136,6 +203,13 @@ impl NativeInput {
             .iter()
             .filter_map(|id| world.get::<InputMap>(id).cloned())
             .collect();
+        let (maps, _) = engine_features::apply_input_preferences(&maps, &self.preferences)?;
+        latch_pads(&mut physical.gamepads, &self.pending_gamepads);
+        latch_pads(&mut physical.player_gamepads, &self.pending_player_gamepads);
+        if keyboard_captured {
+            physical.gamepads.clear();
+            physical.player_gamepads.clear();
+        }
         let mut input = map_inputs(&maps, &physical)?;
         for (action, value) in ui.actions {
             let combined = input.actions.entry(action).or_default();
@@ -148,10 +222,45 @@ impl NativeInput {
         input.validate()?;
         self.pending_keys.clear();
         self.pending_buttons.clear();
+        self.pending_gamepads.clear();
+        self.pending_player_gamepads.clear();
         self.physical.mouse_delta = [0.; 2];
         self.physical.wheel = 0.;
         self.reset_pending = false;
         Ok(input)
+    }
+}
+
+fn barrier_pads(
+    mut samples: Vec<engine_features::GamepadSample>,
+    barriers: &mut [bool; 8],
+) -> Vec<engine_features::GamepadSample> {
+    for (sample, blocked) in samples.iter_mut().zip(barriers) {
+        if *blocked {
+            *blocked = !sample.buttons.iter().all(|v| *v <= 0.01)
+                || !sample.axes.iter().all(|v| v.abs() <= 0.1);
+            *sample = Default::default();
+        }
+    }
+    samples
+}
+
+// Retain button presses between fixed samples, including down/up in one host turn.
+fn latch_pads(
+    target: &mut Vec<engine_features::GamepadSample>,
+    samples: &[engine_features::GamepadSample],
+) {
+    if target.len() < samples.len() {
+        target.resize_with(samples.len(), Default::default);
+    }
+    for (target, source) in target.iter_mut().zip(samples) {
+        if target.buttons.len() < source.buttons.len() {
+            target.buttons.resize(source.buttons.len(), 0.);
+        }
+        for (target, source) in target.buttons.iter_mut().zip(&source.buttons) {
+            *target = target.max(*source);
+        }
+        target.axes = source.axes.clone();
     }
 }
 
@@ -161,6 +270,116 @@ mod tests {
     use engine_core::EngineBuilder;
     use engine_features::{FeaturesPlugin, INPUT_MAP};
     use serde_json::json;
+
+    #[test]
+    fn held_controllers_survive_multiple_fixed_samples_and_short_presses_deliver_once() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder.register_action("fire", "Fire", 0., 1.).unwrap();
+        builder.register_action("move", "Move", -1., 1.).unwrap();
+        let engine = builder.build(serde_json::from_value(json!({"schema_version":1,"id":"d1000000-0000-4000-8000-000000000001","label":"Controller fixture","entities":{
+            "d1000000-0000-4000-8000-000000000002":{"label":"Input","parent":null,"components":{
+                INPUT_MAP:{"bindings":[{"kind":"gamepad_button","gamepad":0,"button":0,"action":"fire"},{"kind":"gamepad_axis","gamepad":0,"axis":0,"action":"move","deadzone":0.,"scale":1.}]}
+            }}
+        }})).unwrap(), 1).unwrap();
+        let mut input = NativeInput::default();
+        let pad = |button, axis| {
+            vec![engine_features::GamepadSample {
+                buttons: vec![button],
+                axes: vec![axis],
+            }]
+        };
+        input.gamepads(pad(1., 0.5)).unwrap();
+        for _ in 0..3 {
+            let mapped = input
+                .sample(engine.world(), Default::default(), false)
+                .unwrap();
+            assert_eq!(mapped.actions["fire"], 1.);
+            assert_eq!(mapped.actions["move"], 0.5);
+        }
+        input.gamepads(pad(0., 0.)).unwrap();
+        assert_eq!(
+            input
+                .sample(engine.world(), Default::default(), false)
+                .unwrap()
+                .actions["fire"],
+            0.
+        );
+        input.gamepads(pad(1., 0.)).unwrap();
+        input.gamepads(pad(0., 0.)).unwrap();
+        assert_eq!(
+            input
+                .sample(engine.world(), Default::default(), false)
+                .unwrap()
+                .actions["fire"],
+            1.
+        );
+        assert_eq!(
+            input
+                .sample(engine.world(), Default::default(), false)
+                .unwrap()
+                .actions["fire"],
+            0.
+        );
+    }
+
+    #[test]
+    fn controller_capture_exit_requires_neutral_before_held_button_can_map() {
+        let mut input = NativeInput::default();
+        let pad = |value| {
+            vec![engine_features::GamepadSample {
+                buttons: vec![value],
+                axes: vec![],
+            }]
+        };
+        input.set_keyboard_captured(true);
+        input.set_keyboard_captured(false);
+        input.gamepads(pad(1.)).unwrap();
+        assert!(input.physical.gamepads[0].buttons.is_empty());
+        input.gamepads(pad(1.)).unwrap();
+        assert!(input.physical.gamepads[0].buttons.is_empty());
+        input.gamepads(pad(0.)).unwrap();
+        input.gamepads(pad(1.)).unwrap();
+        assert_eq!(input.physical.gamepads[0].buttons, vec![1.]);
+    }
+
+    #[test]
+    fn controller_press_is_retained_until_one_sample_and_disconnect_clears_it() {
+        let mut input = NativeInput::default();
+        let pad = |value| {
+            vec![engine_features::GamepadSample {
+                buttons: vec![value],
+                axes: vec![],
+            }]
+        };
+        input.gamepads(pad(1.)).unwrap();
+        input.gamepads(pad(0.)).unwrap();
+        assert_eq!(input.pending_gamepads[0].buttons[0], 1.);
+        let engine = engine();
+        input
+            .sample(engine.world(), InputState::default(), false)
+            .unwrap();
+        assert!(input.pending_gamepads.is_empty());
+        input.gamepads(pad(1.)).unwrap();
+        input.clear_controllers();
+        assert!(input.pending_gamepads.is_empty());
+        assert!(input.physical.gamepads.is_empty());
+    }
+
+    #[test]
+    fn controller_sample_invalid_update_is_atomic() {
+        let mut input = NativeInput::default();
+        assert!(
+            input
+                .gamepads(vec![engine_features::GamepadSample {
+                    buttons: vec![f32::NAN],
+                    axes: vec![]
+                }])
+                .is_err()
+        );
+        assert!(input.physical.gamepads.is_empty());
+        assert!(input.pending_gamepads.is_empty());
+    }
 
     #[test]
     fn pointer_ray_rejects_invalid_updates_and_reset_releases_it() {

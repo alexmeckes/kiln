@@ -75,18 +75,24 @@ pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
         if let Some(state) = world.get::<PerceptionState>(&id) {
             validation::pair(source, state)?;
         } else {
-            let state = PerceptionState {
-                source_hash: engine_core::canonical_hash(source)?,
-                sampled_tick: world.tick(),
-                frame: None,
-                previous: vec![],
-                memories: vec![],
-                selected: None,
-            };
+            let state = empty_state(world, &id)?;
             world.insert(&id, state)?;
         }
     }
-    Ok(())
+    super::budgeted::synchronize(world)
+}
+pub(super) fn empty_state(world: &EngineWorld, id: &str) -> Result<PerceptionState, String> {
+    let source = world
+        .get::<Perception>(id)
+        .ok_or("Missing perception source")?;
+    Ok(PerceptionState {
+        source_hash: engine_core::canonical_hash(source)?,
+        sampled_tick: world.tick(),
+        frame: None,
+        previous: vec![],
+        memories: vec![],
+        selected: None,
+    })
 }
 pub(super) fn planar(mut v: Vec3, dimension: PerceptionDimension) -> Vec3 {
     if dimension == PerceptionDimension::Xy {
@@ -195,50 +201,52 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         .filter(|s| s.delivery_tick <= context.tick)
         .cloned()
         .collect();
+    let ids = world.query::<Perception>();
+    let mut targets = super::targets::capture_targets(world)?;
+    let mut pass = super::budgeted::plan(world, &ids, targets.len())?;
     let mut updates = vec![];
-    for id in world.query::<Perception>() {
+    for id in ids {
         let source = world.get::<Perception>(&id).unwrap();
         let (origin, forward) = validation::frame(world.world_matrix(&id)?, source)?;
         let origin = Vec3::from_array(origin);
         let forward = Vec3::from_array(forward);
         let query = validation::provider(world, source)?;
         let mut sight = vec![];
-        for target in world.query::<PerceptionTarget>() {
-            let declaration = world.get::<PerceptionTarget>(&target).unwrap();
-            if target == id || !declaration.enabled || declaration.groups & source.target_mask == 0
-            {
-                continue;
+        if pass.as_ref().is_none_or(|p| p.samples(&id)) {
+            for target in &mut targets {
+                if target.id == id || !target.enabled || target.groups & source.target_mask == 0 {
+                    continue;
+                }
+                let position = Vec3::from_array(target.position()?);
+                let delta = planar(position - origin, source.dimension);
+                let distance = delta.length();
+                let in_cone = distance <= source.range
+                    && (distance < 1e-6 || delta.dot(forward) >= distance * source.cone_cos);
+                let blocked = if in_cone
+                    && distance > 0.0002
+                    && let Some(query) = query
+                {
+                    query(
+                        world,
+                        &PerceptionRay {
+                            origin: (planar(origin, source.dimension) + delta / distance * 0.0001)
+                                .to_array(),
+                            direction: (delta / distance).to_array(),
+                            max_distance: distance - 0.0002,
+                            memberships: source.memberships,
+                            filter: source.filter,
+                            excluded_entities: vec![id.clone(), target.id.clone()],
+                        },
+                    )?
+                } else {
+                    false
+                };
+                sight.push(PerceptionSightSample {
+                    target: target.id.clone(),
+                    position: position.to_array(),
+                    blocked,
+                });
             }
-            let position = world.world_matrix(&target)?.transform_point3(Vec3::ZERO);
-            validation::position(position.to_array())?;
-            let delta = planar(position - origin, source.dimension);
-            let distance = delta.length();
-            let in_cone = distance <= source.range
-                && (distance < 1e-6 || delta.dot(forward) >= distance * source.cone_cos);
-            let blocked = if in_cone
-                && distance > 0.0002
-                && let Some(query) = query
-            {
-                query(
-                    world,
-                    &PerceptionRay {
-                        origin: (planar(origin, source.dimension) + delta / distance * 0.0001)
-                            .to_array(),
-                        direction: (delta / distance).to_array(),
-                        max_distance: distance - 0.0002,
-                        memberships: source.memberships,
-                        filter: source.filter,
-                        excluded_entities: vec![id.clone(), target.clone()],
-                    },
-                )?
-            } else {
-                false
-            };
-            sight.push(PerceptionSightSample {
-                target,
-                position: position.to_array(),
-                blocked,
-            });
         }
         sight.sort_by(|a, b| a.target.cmp(&b.target));
         let frame = PerceptionFrame {
@@ -247,6 +255,9 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             sight,
             sounds: sounds.iter().filter(|s| s.source != id).cloned().collect(),
         };
+        if let Some(pass) = &mut pass {
+            pass.record(&id, context.tick, &frame);
+        }
         let previous = world.get::<PerceptionState>(&id).unwrap().memories.clone();
         let (memories, selected) = resolve(source, &previous, &frame);
         let state = PerceptionState {
@@ -263,6 +274,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     for (id, state) in updates {
         world.insert(&id, state)?;
     }
+    super::budgeted::commit(world, pass)?;
     world
         .resource_mut::<PerceptionSounds>()
         .unwrap()

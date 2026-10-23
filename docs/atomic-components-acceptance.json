@@ -1,0 +1,341 @@
+{
+  "passed": true,
+  "recorded_at": "2026-10-22T09:11:01.134982+00:00",
+  "parent_commit": "136255c1f3aef2d17c910920b9e58b19f12ffc0a",
+  "scope": "Typed component insert/replace/remove with exact presence/value guards, preserved unrelated edits, mixed atomic commit and complete native/Node-Wasm saved continuation. Actual JavaScript numeric normalization retains the original checkpoint checksum. No game, sparse ECS staging, GPU/device or FPS claim.",
+  "host": "macOS-26.6.2-arm64-arm-64bit",
+  "validation": {
+    "tests": {
+      "focused": 34,
+      "regressions": 124,
+      "unit-tests": 26
+    },
+    "checks_passed": [
+      "focused",
+      "regressions",
+      "unit-tests",
+      "clippy-native",
+      "clippy-wasm",
+      "parity",
+      "atomic-parity",
+      "benchmark-build",
+      "benchmark",
+      "motion-parity",
+      "cli-build",
+      "web-build",
+      "format",
+      "script-syntax",
+      "diff-check"
+    ],
+    "component_parity": {
+      "passed": true,
+      "scope": "Exact every-boundary native dev/Node-Wasm release component-specific atomic insert/replace/remove with unrelated movement, durable receipts and complete JSON-restored continuation. Shared SDK targets; no game, device or performance claim.",
+      "browser_transport_trace": "browser-transport.json.gz",
+      "browser_transport": {
+        "passed": true,
+        "original_checksum_preserved": true,
+        "integral_float_and_signed_zero_representation_changed": true,
+        "continuation_boundaries": 2
+      },
+      "native_trace": "native.json.gz",
+      "wasm_trace": "wasm.json.gz",
+      "assertions": [
+        "component_cas_preserves_independent_movement",
+        "same_component_competing_batch_rejects",
+        "insert_requires_absence",
+        "remove_requires_presence",
+        "mixed_failure_preserves_all_domain_effects",
+        "owner_and_target_incarnations_pin_commands",
+        "scope_cancellation_preserves_sibling",
+        "pause_pending_and_terminal_restore",
+        "exactly_once_spawn_and_message",
+        "complete_every_boundary_json_restored_continuation"
+      ],
+      "metrics": {
+        "cases": 8,
+        "continuation_boundaries_per_case": 8
+      },
+      "native_sha256": "6ffacc2fc865c6c80b1af9a9bb9e5899b1a8e263ce23cf1d6315d04d1f8992bd",
+      "wasm_sha256": "299a83ba789dc0dd18762c219a2a591d91b414abd3d36751a0b7d80a73bf321c"
+    },
+    "existing_atomic_parity": {
+      "passed": true,
+      "cases": 8
+    },
+    "default_motion": {
+      "ok": true,
+      "comparison": "entire parsed native and Wasm result, including complete checkpoints, selected per-system traces, catalog, scene, resources, presentation and checkpoint roundtrip",
+      "tick": 120,
+      "state_hash": "db530fd0d42ea91843701e64073381a994db3743e6c03c65aee4672a1acb5687",
+      "checkpoint_roundtrip": true,
+      "watched_checkpoint_equal": true
+    }
+  },
+  "benchmark": {
+    "scope": "Release native same-process five alternating-order trials. Both arms use the same catalog, baseline and successful final scene. Capture/build includes UUID construction and caller whole-definition construction (known two-component fixture, preserving current Transform) or typed component observations. Admission includes private candidate staging and queue insertion. Complete Engine::step includes flush staging, commit and ordinary validation/presentation. Allocator counters are cumulative calls/requested bytes inside each named timer, not resident memory; construction, cloning/reconciliation, oracle/hash checks and output are outside. Full-scene candidate staging remains in both paths; no touched-component proportionality, game FPS or speedup claim. Complete checkpoint equality is reported separately because operation journal metadata may differ.",
+    "warmup_pairs_per_size": 2,
+    "trials_per_size": 5,
+    "pairs_per_trial": 8,
+    "complete_checkpoints_equal_all_80_pairs": true,
+    "summary": [
+      {
+        "entities": 32,
+        "touched_entities": 32,
+        "median_of_five_trial_means_per_batch": {
+          "whole_entity": {
+            "capture_build": {
+              "elapsed_ms": 0.034474,
+              "allocation_calls": 713,
+              "requested_allocation_bytes": 122368
+            },
+            "admission_staging": {
+              "elapsed_ms": 0.55756775,
+              "allocation_calls": 4242,
+              "requested_allocation_bytes": 800014
+            },
+            "complete_engine_step": {
+              "elapsed_ms": 0.62893725,
+              "allocation_calls": 4891,
+              "requested_allocation_bytes": 957573
+            },
+            "total_measured": {
+              "elapsed_ms": 1.2208643750000001,
+              "allocation_calls": 9846,
+              "requested_allocation_bytes": 1879955
+            }
+          },
+          "component_patch": {
+            "capture_build": {
+              "elapsed_ms": 0.093885625,
+              "allocation_calls": 1252,
+              "requested_allocation_bytes": 213472
+            },
+            "admission_staging": {
+              "elapsed_ms": 0.48753675,
+              "allocation_calls": 3691,
+              "requested_allocation_bytes": 688282
+            },
+            "complete_engine_step": {
+              "elapsed_ms": 0.600947875,
+              "allocation_calls": 4761,
+              "requested_allocation_bytes": 925993
+            },
+            "total_measured": {
+              "elapsed_ms": 1.201745,
+              "allocation_calls": 9704,
+              "requested_allocation_bytes": 1827747
+            }
+          }
+        }
+      },
+      {
+        "entities": 256,
+        "touched_entities": 32,
+        "median_of_five_trial_means_per_batch": {
+          "whole_entity": {
+            "capture_build": {
+              "elapsed_ms": 0.04041125,
+              "allocation_calls": 713,
+              "requested_allocation_bytes": 122368
+            },
+            "admission_staging": {
+              "elapsed_ms": 1.4902605,
+              "allocation_calls": 9769,
+              "requested_allocation_bytes": 1646910
+            },
+            "complete_engine_step": {
+              "elapsed_ms": 2.764062375,
+              "allocation_calls": 16325,
+              "requested_allocation_bytes": 3363605
+            },
+            "total_measured": {
+              "elapsed_ms": 4.2924845000000005,
+              "allocation_calls": 26807,
+              "requested_allocation_bytes": 5132883
+            }
+          },
+          "component_patch": {
+            "capture_build": {
+              "elapsed_ms": 0.10073937499999999,
+              "allocation_calls": 1252,
+              "requested_allocation_bytes": 213472
+            },
+            "admission_staging": {
+              "elapsed_ms": 1.45930725,
+              "allocation_calls": 9218,
+              "requested_allocation_bytes": 1535178
+            },
+            "complete_engine_step": {
+              "elapsed_ms": 2.698354125,
+              "allocation_calls": 16195,
+              "requested_allocation_bytes": 3332025
+            },
+            "total_measured": {
+              "elapsed_ms": 4.141906375,
+              "allocation_calls": 26665,
+              "requested_allocation_bytes": 5080675
+            }
+          }
+        }
+      }
+    ],
+    "raw_local_report": "test-results/atomic-components-20261022/benchmark.json",
+    "normalization_optimization": {
+      "scope": "Direct serde normalization for explicitly opted-in plain components; any component hook or required-component metadata retains detached ECS insertion/encode. Complete candidate validation and commit unchanged. Sequential host timings are observational, not FPS guarantees.",
+      "before_source": {
+        "crates/engine_core/src/atomic_commands/components.rs": "fae8b9c122a66c96d430b9f0ab1819dead7882e21f8dfaee49eb361a0445adef",
+        "crates/engine_core/src/lib.rs": "b2f8d7829ff5f13389f6e6bd95e9fd9e2927f82c95993f8cdf423fd9fdd30020",
+        "crates/engine_core/examples/atomic_components_bench.rs": "ab6be5a94f2cac273bd4a778510d66b45e8db4914717ff0ae213554d5ff8d0cd",
+        "crates/engine_core/examples/support/atomic_components.rs": "21732647ad8c4d38613ade1b4f69e54aaa47f2652d324f98b59f64a2cd41ba06",
+        "target/release/examples/atomic_components_bench": "ac89ec426a83168ef561315401906103213c054180213116056819423c035aeb"
+      },
+      "comparison": [
+        {
+          "entities": 32,
+          "touched_entities": 32,
+          "stages": {
+            "capture_build": {
+              "before": {
+                "elapsed_ms": 0.66275,
+                "allocation_calls": 11620,
+                "requested_allocation_bytes": 2109568
+              },
+              "after": {
+                "elapsed_ms": 0.093885625,
+                "allocation_calls": 1252,
+                "requested_allocation_bytes": 213472
+              },
+              "reduction_percent": {
+                "elapsed_ms": 85.83393059222935,
+                "allocation_calls": 89.22547332185886,
+                "requested_allocation_bytes": 89.8807717978278
+              }
+            },
+            "admission_staging": {
+              "before": {
+                "elapsed_ms": 0.79666675,
+                "allocation_calls": 10603,
+                "requested_allocation_bytes": 1952346
+              },
+              "after": {
+                "elapsed_ms": 0.48753675,
+                "allocation_calls": 3691,
+                "requested_allocation_bytes": 688282
+              },
+              "reduction_percent": {
+                "elapsed_ms": 38.80292481140953,
+                "allocation_calls": 65.189097425257,
+                "requested_allocation_bytes": 64.74590057295173
+              }
+            },
+            "complete_engine_step": {
+              "before": {
+                "elapsed_ms": 0.992411375,
+                "allocation_calls": 11673,
+                "requested_allocation_bytes": 2190057
+              },
+              "after": {
+                "elapsed_ms": 0.600947875,
+                "allocation_calls": 4761,
+                "requested_allocation_bytes": 925993
+              },
+              "reduction_percent": {
+                "elapsed_ms": 39.44568853818306,
+                "allocation_calls": 59.21356977640709,
+                "requested_allocation_bytes": 57.71831509408203
+              }
+            }
+          }
+        },
+        {
+          "entities": 256,
+          "touched_entities": 32,
+          "stages": {
+            "capture_build": {
+              "before": {
+                "elapsed_ms": 0.678646,
+                "allocation_calls": 11620,
+                "requested_allocation_bytes": 2109568
+              },
+              "after": {
+                "elapsed_ms": 0.10073937499999999,
+                "allocation_calls": 1252,
+                "requested_allocation_bytes": 213472
+              },
+              "reduction_percent": {
+                "elapsed_ms": 85.15582866472357,
+                "allocation_calls": 89.22547332185886,
+                "requested_allocation_bytes": 89.8807717978278
+              }
+            },
+            "admission_staging": {
+              "before": {
+                "elapsed_ms": 1.575635375,
+                "allocation_calls": 16130,
+                "requested_allocation_bytes": 2799242
+              },
+              "after": {
+                "elapsed_ms": 1.45930725,
+                "allocation_calls": 9218,
+                "requested_allocation_bytes": 1535178
+              },
+              "reduction_percent": {
+                "elapsed_ms": 7.382934328952862,
+                "allocation_calls": 42.85182889026659,
+                "requested_allocation_bytes": 45.15736760165788
+              }
+            },
+            "complete_engine_step": {
+              "before": {
+                "elapsed_ms": 2.6164168749999996,
+                "allocation_calls": 23107,
+                "requested_allocation_bytes": 4596089
+              },
+              "after": {
+                "elapsed_ms": 2.698354125,
+                "allocation_calls": 16195,
+                "requested_allocation_bytes": 3332025
+              },
+              "reduction_percent": {
+                "elapsed_ms": -3.1316588263481604,
+                "allocation_calls": 29.913013372571086,
+                "requested_allocation_bytes": 27.50303573320708
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "storage": {
+    "cargo_jobs": 2,
+    "target_policy": "Shared SDK target, no private target or new game. Compressed traces.",
+    "removed_generated_files": 19,
+    "estimated_reclaimed_allocated_bytes": 332476416,
+    "retained": "Current CLI, SDK dependency caches, current examples/Wasm, authored sources and compressed evidence.",
+    "initial_allocated_kib": {
+      "target": 15677772,
+      "test-results": 12307960
+    },
+    "final_allocated_kib": {
+      "target": 15754656,
+      "test-results": 12323100,
+      "test-results/atomic-components-20261022": 15140
+    },
+    "retained_cli_help": "passed"
+  },
+  "source_sha256": {
+    "crates/engine_core/src/atomic_commands.rs": "bc6a64460bc3a93b7e152f0354ea08782985b4263aad365bcd00aecb8b05df54",
+    "crates/engine_core/src/atomic_commands/components.rs": "746274a9b7083061b8c73e72e6a74bcba7875f868fba4e2be28cc0d1c370a671",
+    "crates/engine_core/src/deferred_commands.rs": "f9ac0756650c989a36cb925b4645cb1679abd8d72529a7305ed4e4c1d1e1c88c",
+    "crates/engine_core/src/system_access.rs": "3f8a584b8e2b83f930a6bba5a19b43f75825841cb1435b2b4c856c7fbb5d6acf",
+    "crates/engine_core/examples/atomic_components.rs": "c48e64defdb878ec4c5e08a746bfd9d9deef73333612ca877f48a4fe87dde6ca",
+    "crates/engine_core/examples/atomic_components_bench.rs": "ab6be5a94f2cac273bd4a778510d66b45e8db4914717ff0ae213554d5ff8d0cd",
+    "crates/engine_core/examples/support/atomic_components.rs": "21732647ad8c4d38613ade1b4f69e54aaa47f2652d324f98b59f64a2cd41ba06",
+    "crates/engine_core/tests/atomic_components.rs": "e966c9f5a35a67ba29e103428764a0f5048a47797d9ebc55f2665167ec84264d",
+    "crates/engine_core/tests/atomic_components_fixture.rs": "54def3a4cfcfc99db35b442a3d8705818657ce4f9833d1b311a3b61f2b86ccca",
+    "scripts/check-atomic-components.mjs": "d5f135e1fb5f3da45ceffa5df96ff8cc06983b437560ee092be3723ada82bb27",
+    "crates/engine_core/src/lib.rs": "a475bda2582efe817210d6e47e57d9a59d43eb2efffb360b59407d25dc1f904f"
+  },
+  "local_evidence": "test-results/atomic-components-20261022"
+}

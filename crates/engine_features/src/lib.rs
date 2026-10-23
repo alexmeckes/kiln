@@ -9,11 +9,14 @@ pub mod audio_mixer;
 pub mod behavior;
 pub mod behavior_animation;
 pub mod camera;
+pub mod camera_composition;
+pub mod camera_composition_obstruction;
 pub mod chunked_tiles;
 pub use chunked_tiles::*;
 mod dormancy;
 pub mod foot_plant;
 pub mod full_body_ik;
+pub mod gpu_particles;
 pub mod grid;
 pub mod ik;
 pub use full_body_ik::*;
@@ -36,6 +39,7 @@ pub use navigation_mesh_prepare::{
 pub mod motion_warp;
 pub mod navigation_prepare;
 pub mod particles;
+pub mod paths;
 pub mod perception;
 pub use perception::*;
 pub mod prefab;
@@ -43,6 +47,7 @@ pub mod rig;
 pub mod root_motion;
 pub use motion_warp::*;
 pub mod background;
+pub mod runtime_tweens;
 pub mod scene_layers;
 pub mod sequence;
 pub mod sequence_preview;
@@ -52,6 +57,7 @@ pub mod terrain;
 pub mod tile_animation;
 pub mod tiles;
 pub mod trails;
+pub mod transform_constraints;
 pub mod ui;
 pub mod ui_control;
 pub mod ui_layout;
@@ -77,6 +83,8 @@ pub use audio_mixer::*;
 pub use behavior::*;
 pub use behavior_animation::*;
 pub use camera::*;
+pub use camera_composition::*;
+pub use camera_composition_obstruction::*;
 use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
 use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration, Diagnostic, Scene};
 pub use foot_plant::*;
@@ -89,10 +97,12 @@ pub use navigation::*;
 pub use navigation_prepare::*;
 pub use navigation2d::*;
 pub use particles::*;
+pub use paths::*;
 pub use pose_constraints::*;
 pub use prefab::*;
 pub use rig::*;
 pub use root_motion::*;
+pub use runtime_tweens::*;
 pub use scene_layers::*;
 pub use sequence::*;
 use serde_json::{Value, json};
@@ -100,6 +110,7 @@ pub use sprite_animation::*;
 pub use tile_animation::*;
 pub use tiles::*;
 pub use trails::*;
+pub use transform_constraints::*;
 pub use ui::*;
 pub use ui_control::*;
 pub use ui_layout::*;
@@ -373,6 +384,16 @@ fn descriptor(name: &str) -> Value {
                                     "min": "finite world minimum [-10000,10000]",
                                     "max": "finite world maximum greater than minimum; normalized to [-1,1]"
                                 },
+                                "gamepad_player_button": {
+                                    "player": "explicit claimed player 0..7",
+                                    "button": "0..31",
+                                    "action": "registered action"
+                                },
+                                "gamepad_player_axis": {
+                                    "player": "explicit claimed player 0..7",
+                                    "axis": "0..15", "action": "registered action",
+                                    "deadzone": "[0,0.95]", "scale": "[-1,1]"
+                                },
                                 "gamepad_button": {
                                     "gamepad": "0..7",
                                     "button": "0..31",
@@ -411,6 +432,7 @@ impl Plugin for FeaturesTypesPlugin {
         camera::register(builder)?;
         navigation::register(builder)?;
         particles::register(builder)?;
+        gpu_particles::register(builder)?;
         trails::register(builder)?;
         sprite_animation::register(builder)?;
         behavior_animation::register(builder)?;
@@ -532,6 +554,9 @@ impl Plugin for FeaturesTypesPlugin {
             .register_scene_validator("engine.features.dependencies@1", validate_scene)?;
         sequence_targets::register_sequence_targets(builder)?;
         sequence::register(builder)?;
+        runtime_tweens::register(builder)?;
+        paths::register(builder)?;
+        transform_constraints::register(builder)?;
         behavior::register(builder)?;
         dormancy::register(builder)?;
         Ok(())
@@ -628,12 +653,16 @@ pub struct FeaturesPlugin;
 impl Plugin for FeaturesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         builder.add_plugin(FeaturesTypesPlugin)?;
+        runtime_tweens::install(builder)?;
         chunked_tiles::install(builder)?;
         terrain::stream::install(builder)?;
         background::install(builder)?;
         builder.add_startup_system(
             SystemDescriptor::new("features.initialize")
                 .writes(ANIMATION_OBSERVATIONS)
+                .writes(PATH_FOLLOWER_STATE)
+                .writes(TRANSFORM_CONSTRAINT_STATE)
+                .writes("engine.path_cache@1")
                 .writes(ANIMATION_STATE)
                 .writes(PARTICLE_STATE)
                 .writes(TRAIL_STATE)
@@ -663,6 +692,25 @@ impl Plugin for FeaturesPlugin {
         if physics {
             animation = animation.before("physics.step");
         }
+        builder.add_system(
+            SystemDescriptor::new("features.paths")
+                .reads(SPATIAL_PATH)
+                .reads(PATH_FOLLOWER)
+                .writes(PATH_FOLLOWER_STATE)
+                .writes("engine.path_cache@1"),
+            paths::update,
+        )?;
+        builder.add_system(
+            SystemDescriptor::new("features.path_transform")
+                .after("features.paths")
+                .before("features.animation")
+                .before("features.follow_camera")
+                .before("features.trails")
+                .reads(PATH_FOLLOWER_STATE)
+                .reads(PATH_TRANSFORM)
+                .writes("engine.transform3d@1"),
+            paths::transform::update,
+        )?;
         builder.add_system(animation, animation::update)?;
         let mut sequencing = SystemDescriptor::new("features.sequence")
             .before("features.animation")
@@ -774,6 +822,28 @@ impl Plugin for FeaturesPlugin {
             camera = camera.after("physics.step");
         }
         builder.add_system(camera, camera::update)?;
+        let mut constraints = SystemDescriptor::new("features.transform_constraints")
+            .after("features.animation")
+            .after("features.animation_blend")
+            .after("features.rig")
+            .after("features.sequence")
+            .after("features.tweens")
+            .after("features.path_transform")
+            .before("features.follow_camera")
+            .before("features.trails")
+            .before("features.particles")
+            .reads(TRANSFORM_CONSTRAINT)
+            .writes(TRANSFORM_CONSTRAINT_STATE)
+            .writes("engine.transform3d@1");
+        for step in ["physics.step", "physics2d.step"] {
+            if builder.catalog()["systems"]
+                .as_array()
+                .is_some_and(|systems| systems.iter().any(|s| s["name"] == step))
+            {
+                constraints = constraints.after(step);
+            }
+        }
+        builder.add_system(constraints, transform_constraints::update)?;
         builder.add_system(
             SystemDescriptor::new("features.audio")
                 .reads(AUDIO_SOURCE)
@@ -821,6 +891,13 @@ impl Plugin for FeaturesPlugin {
             particles = particles.after("physics2d.step");
         }
         builder.add_system(particles, particles::update)?;
+        builder.add_system(
+            SystemDescriptor::new("features.gpu_particles")
+                .after("features.particles")
+                .reads(engine_model::gpu_particles::GPU_PARTICLE_EMITTER)
+                .writes(engine_model::gpu_particles::GPU_PARTICLE_STATE),
+            gpu_particles::update,
+        )?;
         // Trail history observes completed pose and movement. Reciprocal edges
         // in each physics plugin cover the opposite plugin installation order.
         let mut trails = SystemDescriptor::new("features.trails")
@@ -854,6 +931,9 @@ impl Plugin for FeaturesPlugin {
         )?;
         builder.add_reconcile_system(
             SystemDescriptor::new("features.reconcile")
+                .writes(PATH_FOLLOWER_STATE)
+                .writes(TRANSFORM_CONSTRAINT_STATE)
+                .writes("engine.path_cache@1")
                 .writes(ANIMATION_OBSERVATIONS)
                 .writes(RIG_STATE)
                 .writes(ANIMATION_BLEND_STATE)
@@ -882,9 +962,12 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
 }
 
 fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    paths::validate_world(world)?;
+    transform_constraints::validate_world(world)?;
     chunked_tiles::validate_world(world)?;
     terrain::stream::validate_world(world)?;
     sequence::validate_world(world)?;
+    runtime_tweens::validate_world(world)?;
     animation::validate_world(world)?;
     morph_animation::validate_world(world)?;
     rig::validate_world(world)?;
@@ -898,6 +981,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     audio::validate_world(world)?;
     audio_mixer::validate_world(world)?;
     particles::validate_world(world)?;
+    gpu_particles::validate_world(world)?;
     trails::validate_world(world)?;
     sprite_animation::validate_world(world)?;
     tile_animation::validate_world(world)?;
@@ -912,6 +996,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
 /// clocks/poses. New entities acquire the same initial state as fresh startup;
 /// their one-time sprite entry events are part of successful admission.
 fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    paths::initialize(world)?;
     ui_widgets::initialize(world)?;
     ui_locale::initialize(world)?;
     ui::validate_actions(world)?;
@@ -924,10 +1009,12 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
     animation_controller::initialize(world)?;
     motion_warp::initialize(world)?;
     sequence::initialize(world, context)?;
+    transform_constraints::initialize(world)?;
     camera::initialize(world, context)?;
     audio::initialize(world, context)?;
     audio_mixer::initialize(world, context)?;
     particles::initialize(world, context)?;
+    gpu_particles::initialize(world, context)?;
     trails::initialize(world, context)?;
     sprite_animation::initialize(world, context)?;
     tile_animation::initialize(world, context)?;
@@ -953,4 +1040,15 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod controller_schema_tests {
+    #[test]
+    fn descriptor_exposes_explicit_player_bindings() {
+        let text = super::descriptor("engine.input_map@1").to_string();
+        assert!(text.contains("gamepad_player_button"));
+        assert!(text.contains("gamepad_player_axis"));
+        assert!(text.contains("explicit claimed player 0..7"));
+    }
 }

@@ -1,0 +1,136 @@
+{
+  "date": "2026-10-22",
+  "passed": true,
+  "scope": "Native desktop segmented audio streaming; same SDK fixture, no new game",
+  "source_sha256": {
+    "crates/engine_runtime/examples/support/native_player.rs": "d16ad3017f83ac4e01d496878848683a6a6d9b43ce9902d153f35ac39ac2e963",
+    "crates/engine_runtime/examples/native_player.rs": "89c485ac99eb38b390be2e46f3d89de6140e23390696d3f8296a62d279df0f93",
+    "crates/engine_desktop/examples/native_fixture.rs": "2bf19bd9d1693b187ab0e268c7f2eeb777b614708a352d475f85e39e2bee72ee",
+    "scripts/check-native-player.py": "98778f8799adae23033a7c4765a51917812137925459b81c1c2e0988761835d7",
+    "Cargo.lock": "f8c3d3ee970d69018cddab3d13a7b6633c1f2f6b021cd0351b22187e660a0541",
+    "crates/engine_desktop/src/native/offscreen.rs": "6e11181ee95ec16ec82a05c7d2cc72616e17bd550cbe8c038781f7678797e9b9",
+    "crates/engine_desktop/src/native/window.rs": "2be3221c13a919a51babb5bd1afbafd99482e78b52fc10f2f66e516a978c070d",
+    "crates/engine_desktop/src/native_gamepad.rs": "689890edb287e8c5e4f2f6d0e28cc824be1e362ad80a258ba271bc91353c665d",
+    "crates/engine_desktop/src/native_input.rs": "de96236285b2e70ea9e093de77bdea3497c678435a2050055ba2bd2e24333828",
+    "crates/engine_features/src/input/controllers.rs": "caa0950018670422958d61b8a93795889abfd2fe608926207a5c204a66f7cc42",
+    "crates/engine_render/src/renderer_capture.rs": "15a9f561d906ed5775370368da5a03815a4f74317da958119a00650aa612663e",
+    "scripts/check-native-audio-stream.py": "cd158ef6c0c4e08db61e27f8262256bb694224bc5d5d1d33f6099aa97f03c1ce",
+    "crates/engine_desktop/src/native_audio.rs": "378381a17fa8ec97c526b1c69899f0cac13b1da1b83d6dc80f65003e8120e646",
+    "crates/engine_desktop/src/native/resources.rs": "40429054746edd079c1a3834d427b4bb5df83788ce8db7cc58fb84f0710c3ec1",
+    "crates/engine_desktop/src/native/admission.rs": "907e341a4e47f816b574b110213d75ac95092142a78b2b8d4cea99a3606f50b5",
+    "crates/engine_desktop/src/capabilities.rs": "73c0ebfc1b01846da555c1bf61d96eee771b80e53008f5763a4b27dd3b36fe46",
+    "crates/engine_desktop/src/native_audio/decode.rs": "965fa473b1121038125b6e10fac7b1e240e1c1e0123b0033091a90b3e0966933",
+    "crates/engine_desktop/src/native_audio/mixer.rs": "90bc1e283fb1e86ff8627c90bcc8d4dba6929ae2b58f36b21ad70b255326472e",
+    "crates/engine_desktop/src/native_audio/streaming.rs": "dabe04b918c54e405000142c845959920a0a6aa91542c224ae4e9e31a4ccf699",
+    "crates/engine_desktop/src/native_audio/tests.rs": "c72480841b14552ee2a84520dad6e7024b12a67522d5854b5ba562e651168aa9"
+  },
+  "artifacts": {
+    "native_player": {
+      "path": "target/debug/examples/native_fixture",
+      "bytes": 149643904,
+      "sha256": "484d3930d961cf8581d97d1c25bbcac5d49246100196166e2c6d31e54795732d"
+    },
+    "native_replay": {
+      "path": "target/debug/examples/native_player",
+      "bytes": 85695936,
+      "sha256": "f565f46b32b46a60de9af109f1768549523e0f28d2d5edbc50622c98d72c2361"
+    },
+    "wasm_source": {
+      "path": "target/wasm32-unknown-unknown/release/examples/native_player.wasm",
+      "bytes": 19581275,
+      "sha256": "b0273bbf8b0b44b77c0648e43dcadccf3670fbe20692b54cba5889b4a80a5e5f"
+    },
+    "wasm_bound": {
+      "path": "test-results/native-stream-20261022/music-final/pkg/native_player_bg.wasm",
+      "bytes": 20155051,
+      "sha256": "e329719313665d41aef58c4af21a8457ae1023a060028e17bd2162490f3739f6"
+    }
+  },
+  "verification": {
+    "native_library_tests": 94,
+    "target_diagnostic_tests": 4,
+    "clippy": [
+      "desktop native+shell all-targets",
+      "desktop no-default-features all-targets"
+    ],
+    "format_check": true,
+    "native_stream": {
+      "passed": true,
+      "voices": 3,
+      "shared_segments": 8,
+      "peak_buffered_segments": 4,
+      "peak_buffered_pcm_bytes": 384000,
+      "stream_underrun_frames": 0,
+      "segment_crossings": 72,
+      "callback_contentions": 3,
+      "native_presented_frames": 518,
+      "paused_silence": true,
+      "disk_save_load_relaunch": true,
+      "exact_native_wasm_states": 809,
+      "corrupt_dormant_segment_rejected": true
+    },
+    "unit_scope": [
+      "fractional segment and authored-loop interpolation",
+      "backward circular phase drift window",
+      "silent underrun and logical resume/reset",
+      "minimum duration and stream voice cap",
+      "new music group atomic admission; rolling groups keep playing",
+      "capacity-gated retry; permanent error retained",
+      "cancelled late resource completion and shared pin retention",
+      "whitespace manifest and immutable hash validation"
+    ],
+    "public_native_export": {
+      "passed": true,
+      "executable_sha256": "639ae59a40d5314d3b906736e5463c35a49b16e341a2715d8cbac75eb3a953d8",
+      "checks": [
+        "public export produces a native package",
+        "receipt hashes account for every delivered file",
+        "existing output is never replaced",
+        "moved application verifies all packaged content",
+        "actual native Rust player presents the shared renderer on the OS GPU backend",
+        "native quick save survives process exit and relaunch from the moved package",
+        "load restores the exact complete paused checkpoint, snapshot and session",
+        "a third process resumes exactly one tick without overwriting the source save",
+        "corrupt packaged content is rejected before gameplay"
+      ],
+      "target": "macos",
+      "architecture": "arm64"
+    },
+    "existing_native_player_regression": {
+      "passed": true,
+      "build_mode": "--skip-build uses exact native fixture built by preceding streaming acceptance",
+      "same_native_artifact": true,
+      "scope": "ordinary clip playback, input/UI/controller injection, offscreen capture, disk save/relaunch and exact Wasm replay"
+    }
+  },
+  "evidence": {
+    "stream_report": "test-results/native-stream-20261022/music-final/report.json",
+    "native_tests": "test-results/native-stream-20261022/native-tests.log",
+    "doctor_tests": "test-results/native-stream-20261022/doctor-tests.log",
+    "native_export_report": "test-results/native-stream-20261022/export-final/report.json",
+    "native_player_regression": "test-results/native-stream-20261022/native-regression/report.json"
+  },
+  "limitations": [
+    "macOS native GPU/CPAL callbacks; no Windows device execution or audible-speaker claim",
+    "Scripted focus, pause and input observations; no physical focus-event acceptance",
+    "Exact authoritative native/Wasm states do not imply equal device samples or zero callback contention",
+    "Android/iOS streaming, independent speed, DSP, rooms and occlusion remain unsupported",
+    "Complete package validation remains synchronous; PCM playback windows decode in background"
+  ],
+  "storage": {
+    "independent_game_cache_created": false,
+    "sdk_cache_reused": true,
+    "unused_test_executables_removed": 2,
+    "allocated_bytes_reclaimed": 309653504,
+    "retained": "Reports, exports, saves, current CLI and reusable SDK dependencies",
+    "cleanup_report": "test-results/native-stream-20261022/storage-cleanup.json",
+    "export_cleanup": {
+      "project": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/native-stream-20261022/export-final/project",
+      "apply": false,
+      "remove": [],
+      "retained_builds": [],
+      "warnings": [],
+      "estimated_reclaim_bytes": 0
+    }
+  }
+}

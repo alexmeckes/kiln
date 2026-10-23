@@ -1,5 +1,7 @@
 //! Atomic structural batches and checkpointed entity incarnation identity.
 use super::*;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod staging_bench;
 pub const ENTITY_LIFECYCLE: &str = "engine.entity_lifecycle@1";
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,40 +85,6 @@ impl EngineWorld {
         }
         Ok(())
     }
-    /// Close original hierarchy roots once for both direct and atomic removal.
-    /// No index survives this immutable observation. Leaf/empty groups avoid
-    /// allocating an adjacency map; deep reverse-UUID chains avoid repeated scans.
-    pub(crate) fn subtree_ids(&self, roots: &BTreeSet<String>) -> BTreeSet<String> {
-        if roots.is_empty()
-            || !self.entities.values().any(|meta| {
-                meta.parent
-                    .as_ref()
-                    .is_some_and(|parent| roots.contains(parent))
-            })
-        {
-            return roots.clone();
-        }
-        let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for (child, meta) in &self.entities {
-            if let Some(parent) = &meta.parent {
-                children
-                    .entry(parent.as_str())
-                    .or_default()
-                    .push(child.as_str());
-            }
-        }
-        let mut removed = BTreeSet::new();
-        let mut pending: Vec<_> = roots.iter().map(String::as_str).collect();
-        while let Some(next) = pending.pop() {
-            if removed.insert(next.to_owned())
-                && let Some(descendants) = children.get(next)
-            {
-                pending.extend(descendants.iter().copied());
-            }
-        }
-        removed
-    }
-
     /// Validate and decode the complete final scene before committing structural
     /// edits. Surviving declared references into removed subtrees must be repaired
     /// explicitly in `replace`, never silently nulled or heuristically cascaded.
@@ -130,6 +98,8 @@ impl EngineWorld {
         &mut self,
         prepared: PreparedEntityBatch,
     ) -> Result<Vec<String>, String> {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _staging_phase = staging_bench::enter(staging_bench::Phase::Commit);
         let PreparedEntityBatch {
             staged,
             removed,
@@ -140,11 +110,70 @@ impl EngineWorld {
         if removed.is_empty() && spawned.is_empty() && presentation_changed.is_empty() {
             return Ok(vec![]);
         }
+        let relationship_deletion = self.prepare_relationship_deletion(&removed)?;
+        // Capture only membership metadata for changed survivors. Never encode
+        // unrelated entity values to maintain the incremental journal.
+        let tracked_before: BTreeMap<_, _> = if self.change_tracking_enabled() {
+            presentation_changed
+                .iter()
+                .filter(|id| self.contains(id))
+                .map(|id| {
+                    (
+                        id.clone(),
+                        (
+                            self.parent(id).map(str::to_owned),
+                            self.tracked_component_names(id),
+                        ),
+                    )
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        for id in &removed {
+            self.record_entity_removed(id);
+        }
+        self.detach_hierarchy(removed.iter().chain(&presentation_changed).cloned());
         self.ecs = staged.ecs;
         self.entities = staged.entities;
+        self.attach_hierarchy(presentation_changed.iter().cloned());
+        self.commit_relationship_deletion(relationship_deletion);
         self.record_despawn(&removed);
         if let Some(g) = generation {
             self.record_spawn(&spawned, g);
+        }
+        for id in &spawned {
+            self.record_entity_added(id);
+        }
+        for (id, (parent, before)) in tracked_before {
+            use change_tracking::ChangeKind;
+            self.record_entity_change(&id, ChangeKind::EntityChanged);
+            let after = self.tracked_component_names(&id);
+            for name in before.difference(&after) {
+                self.record_component_change(
+                    &id,
+                    name,
+                    ChangeKind::ComponentRemoved {
+                        component: name.clone(),
+                    },
+                );
+            }
+            for name in &after {
+                let change = if before.contains(name) {
+                    ChangeKind::ComponentChanged {
+                        component: name.clone(),
+                    }
+                } else {
+                    ChangeKind::ComponentAdded {
+                        component: name.clone(),
+                    }
+                };
+                self.record_component_change(&id, name, change);
+            }
+            if parent.as_deref() != self.parent(&id) {
+                self.record_entity_change(&id, ChangeKind::ParentChanged);
+                self.invalidate_world_transform(&id);
+            }
         }
         self.mark_presentation_structure_change(presentation_changed);
         Ok(removed.into_iter().collect())
@@ -153,6 +182,8 @@ impl EngineWorld {
         &self,
         batch: EntityBatch,
     ) -> Result<PreparedEntityBatch, String> {
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _staging_phase = staging_bench::enter(staging_bench::Phase::Preparation);
         if batch.spawn.len() + batch.replace.len() + batch.despawn.len()
             > engine_model::MAX_ENTITIES
             || serde_json::to_vec(&batch).map_err(|e| e.to_string())?.len()
@@ -165,6 +196,7 @@ impl EngineWorld {
             return Err("Unknown despawn root".into());
         }
         let removed = self.subtree_ids(&batch.despawn);
+        self.prepare_relationship_deletion(&removed)?;
         if batch
             .replace
             .keys()
@@ -189,6 +221,8 @@ impl EngineWorld {
         candidate.entities.extend(batch.replace);
         let spawned: Vec<_> = batch.spawn.keys().cloned().collect();
         candidate.entities.extend(batch.spawn);
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let staging_references = staging_bench::enter(staging_bench::Phase::ReferenceValidation);
         for (owner, e) in &candidate.entities {
             for reference in self
                 .registry
@@ -196,7 +230,12 @@ impl EngineWorld {
                 .entity_references(e)
                 .map_err(|e| serde_json::to_string(&e).unwrap())?
             {
-                if removed.contains(&reference.entity_id) {
+                if removed.contains(&reference.entity_id)
+                    && !self
+                        .registry
+                        .model
+                        .retain_entity_reference_on_delete(&reference)
+                {
                     return Err(format!(
                         "Surviving reference from {owner} component {} at {} to removed entity {}; repair explicitly in the batch",
                         reference.component, reference.pointer, reference.entity_id
@@ -204,6 +243,8 @@ impl EngineWorld {
                 }
             }
         }
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        drop(staging_references);
         let generation = if spawned.is_empty() {
             None
         } else {
@@ -216,6 +257,8 @@ impl EngineWorld {
         // JSON (1 and 1.0, or explicit/default fields, may decode identically).
         // The original complete scene was already encoded during preparation;
         // only replaced entities need another encode after private decoding.
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let staging_comparison = staging_bench::enter(staging_bench::Phase::ReplacementComparison);
         let mut presentation_changed = spawned.clone();
         for (id, before) in replaced_before {
             let meta = &staged.entities[&id];
@@ -234,6 +277,8 @@ impl EngineWorld {
                 presentation_changed.push(id);
             }
         }
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        drop(staging_comparison);
         Ok(PreparedEntityBatch {
             staged,
             removed,

@@ -71,6 +71,7 @@ impl WasmSimulation {
             page_guard: None,
             network: None,
             visual_overrides: None,
+            controllers: Default::default(),
         };
         candidate.profiler.enabled = self.profiler.enabled;
         candidate.presentation.set_enabled(

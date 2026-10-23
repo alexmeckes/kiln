@@ -319,7 +319,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         if world.get::<FollowCameraState>(&id).is_none() {
             world.insert(&id, initial_state(world, &camera)?)?;
         }
-        if !camera.enabled {
+        if !camera.enabled && !crate::camera_composition::selected_camera_provider(world, &id) {
             continue;
         }
         let desired = desired_target(world, &camera)?;
@@ -343,36 +343,51 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
 /// Resolve the enabled camera for rendering or camera-relative game controls.
 /// This reads the same checkpointed state on native and Wasm. It does not tick.
 pub fn follow_camera_view(world: &EngineWorld) -> Result<Option<FollowCameraView>, String> {
+    if let Some(view) = crate::camera_composition_obstruction::resolved_composed_camera_view(world)
+    {
+        return Ok(Some(view.clone()));
+    }
+    if let Some(view) = crate::camera_composition::composed_camera_view(world) {
+        return Ok(Some(view.clone()));
+    }
+    base_follow_camera_view(world)
+}
+pub fn base_follow_camera_view(world: &EngineWorld) -> Result<Option<FollowCameraView>, String> {
     for id in world.query::<FollowCamera>() {
-        let camera = world.get::<FollowCamera>(&id).unwrap();
-        if !camera.enabled {
-            continue;
+        if world.get::<FollowCamera>(&id).unwrap().enabled {
+            return follow_camera_view_for_entity(world, &id);
         }
-        let state = match world.get::<FollowCameraState>(&id) {
-            Some(state) => state.clone(),
-            None => initial_state(world, camera)?,
-        };
-        return Ok(Some(FollowCameraView {
-            target: state.target_position,
-            yaw: state.yaw,
-            pitch: state.pitch,
-            distance: if camera.obstruction.is_some() {
-                world
-                    .get::<CameraObstructionState>(&id)
-                    // Authoring previews execute no startup/physics systems.
-                    // Playing worlds validate that the bridge is installed.
-                    .map_or(camera.distance, |state| state.distance)
-            } else {
-                camera.distance
-            },
-            fov_y: camera.fov_y,
-            projection: camera.projection,
-            ortho_height: camera.ortho_height,
-            near: camera.near,
-            far: camera.far,
-        }));
     }
     Ok(None)
+}
+pub fn follow_camera_view_for_entity(
+    world: &EngineWorld,
+    id: &str,
+) -> Result<Option<FollowCameraView>, String> {
+    let Some(camera) = world.get::<FollowCamera>(id) else {
+        return Ok(None);
+    };
+    let state = match world.get::<FollowCameraState>(id) {
+        Some(state) => state.clone(),
+        None => initial_state(world, camera)?,
+    };
+    Ok(Some(FollowCameraView {
+        target: state.target_position,
+        yaw: state.yaw,
+        pitch: state.pitch,
+        distance: if camera.obstruction.is_some() {
+            world
+                .get::<CameraObstructionState>(id)
+                .map_or(camera.distance, |state| state.distance)
+        } else {
+            camera.distance
+        },
+        fov_y: camera.fov_y,
+        projection: camera.projection,
+        ortho_height: camera.ortho_height,
+        near: camera.near,
+        far: camera.far,
+    }))
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     for id in world.query::<FollowCamera>() {

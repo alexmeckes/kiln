@@ -258,9 +258,11 @@ pub(super) fn binding_reaches(binding: &InputBinding, positive: bool) -> bool {
                 *value < 0.
             }
         }
-        InputBinding::GamepadButton { .. } => positive,
+        InputBinding::GamepadButton { .. } | InputBinding::GamepadPlayerButton { .. } => positive,
         InputBinding::MouseAxis { sensitivity, .. } => *sensitivity != 0.,
-        InputBinding::GamepadAxis { scale, .. } => *scale != 0.,
+        InputBinding::GamepadAxis { scale, .. } | InputBinding::GamepadPlayerAxis { scale, .. } => {
+            *scale != 0.
+        }
         InputBinding::PointerAxis { .. } | InputBinding::PointerPlaneAxis { .. } => true,
     }
 }

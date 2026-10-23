@@ -47,6 +47,18 @@ pub enum InputBinding {
         min: f32,
         max: f32,
     },
+    GamepadPlayerButton {
+        player: u8,
+        button: u8,
+        action: String,
+    },
+    GamepadPlayerAxis {
+        player: u8,
+        axis: u8,
+        action: String,
+        deadzone: f32,
+        scale: f32,
+    },
     GamepadButton {
         gamepad: u8,
         button: u8,
@@ -76,7 +88,9 @@ impl InputBinding {
             | Self::PointerAxis { action, .. }
             | Self::PointerPlaneAxis { action, .. }
             | Self::GamepadButton { action, .. }
-            | Self::GamepadAxis { action, .. } => action,
+            | Self::GamepadAxis { action, .. }
+            | Self::GamepadPlayerButton { action, .. }
+            | Self::GamepadPlayerAxis { action, .. } => action,
         }
     }
 }
@@ -90,6 +104,7 @@ pub struct InputSample {
     pub pointer_world: Option<[f32; 2]>,
     pub pointer_ray: Option<PointerRay>,
     pub gamepads: Vec<GamepadSample>,
+    pub player_gamepads: Vec<GamepadSample>,
 }
 /// Device-observed world ray. It is recorded as input, never inferred during replay.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -202,6 +217,16 @@ pub fn validate_input_map(map: &InputMap) -> Result<(), String> {
                     && finite(*max, -10000., 10000.)
                     && max > min
             }
+            InputBinding::GamepadPlayerButton { player, button, .. } => *player < 8 && *button < 32,
+            InputBinding::GamepadPlayerAxis {
+                player,
+                axis,
+                deadzone,
+                scale,
+                ..
+            } => {
+                *player < 8 && *axis < 16 && finite(*deadzone, 0., 0.95) && finite(*scale, -1., 1.)
+            }
             InputBinding::GamepadButton {
                 gamepad, button, ..
             } => *gamepad < 8 && *button < 32,
@@ -231,6 +256,7 @@ fn validate_sample(sample: &InputSample) -> Result<(), String> {
         || sample.keys.iter().any(|s| s.len() > 64)
         || sample.mouse_buttons.iter().any(|b| *b >= 8)
         || sample.gamepads.len() > 8
+        || sample.player_gamepads.len() > 8
         || sample
             .pointer_world
             .is_some_and(|point| point.iter().any(|value| !finite(*value, -10000., 10000.)))
@@ -239,12 +265,16 @@ fn validate_sample(sample: &InputSample) -> Result<(), String> {
             .iter()
             .all(|n| finite(*n, -10000., 10000.))
         || !finite(sample.wheel, -10000., 10000.)
-        || sample.gamepads.iter().any(|p| {
-            p.buttons.len() > 32
-                || p.axes.len() > 16
-                || p.buttons.iter().any(|n| !finite(*n, 0., 1.))
-                || p.axes.iter().any(|n| !finite(*n, -1., 1.))
-        })
+        || sample
+            .gamepads
+            .iter()
+            .chain(&sample.player_gamepads)
+            .any(|p| {
+                p.buttons.len() > 32
+                    || p.axes.len() > 16
+                    || p.buttons.iter().any(|n| !finite(*n, 0., 1.))
+                    || p.axes.iter().any(|n| !finite(*n, -1., 1.))
+            })
     {
         return Err(
             "Input sample exceeds bounded device state or contains nonfinite values".into(),
@@ -321,6 +351,31 @@ pub fn map_inputs(maps: &[InputMap], sample: &InputSample) -> Result<InputState,
                         None => 0.,
                     }
                 }
+                InputBinding::GamepadPlayerButton { player, button, .. } => sample
+                    .player_gamepads
+                    .get(*player as usize)
+                    .and_then(|p| p.buttons.get(*button as usize))
+                    .copied()
+                    .unwrap_or(0.),
+                InputBinding::GamepadPlayerAxis {
+                    player,
+                    axis,
+                    deadzone,
+                    scale,
+                    ..
+                } => {
+                    let raw = sample
+                        .player_gamepads
+                        .get(*player as usize)
+                        .and_then(|p| p.axes.get(*axis as usize))
+                        .copied()
+                        .unwrap_or(0.);
+                    if raw.abs() <= *deadzone {
+                        0.
+                    } else {
+                        raw.signum() * (raw.abs() - deadzone) / (1. - deadzone) * scale
+                    }
+                }
                 InputBinding::GamepadButton {
                     gamepad, button, ..
                 } => sample
@@ -362,3 +417,6 @@ pub fn map_inputs(maps: &[InputMap], sample: &InputSample) -> Result<InputState,
     input.validate()?;
     Ok(input)
 }
+
+mod controllers;
+pub use controllers::*;

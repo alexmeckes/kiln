@@ -286,6 +286,11 @@ Queries work immediately after initialization and do not mutate the solver. They
 read completed physics geometry; invoke after `physics2d.step` when querying the
 result of controls made during that tick.
 
+`ray_intersects(world, &RayQuery2d)` returns a boolean with the same admission,
+filters and solid-origin geometry as `ray_cast`, stopping at the first hit. Use
+it for occlusion when no nearest-hit receipt is needed. It reads completed poses
+directly, including reconciled zero-time edits, without rebuilding a broad phase.
+
 `RayQuery2d` accepts `origin`, `direction`, `max_distance`, `include_sensors`,
 `memberships`, `filter` and up to 64 `excluded_entities`. Sensors are excluded by
 default; exclusions must name existing entities. Origin/distance are bounded to

@@ -87,6 +87,46 @@ impl SaveStore {
         })
     }
 
+    /// Device preferences are separate from checkpoint/progress records and their budgets.
+    #[cfg(feature = "player")]
+    pub fn input_preferences(&self) -> Result<Option<engine_features::InputPreferences>> {
+        reject_symlinks(&self.root)?;
+        let path = self
+            .root
+            .join(format!("input-{}.settings", digest(self.prefix.as_bytes())));
+        if !path.try_exists().map_err(|e| e.to_string())? {
+            return Ok(None);
+        }
+        let bytes = read_regular(&path, 128 * 1024)?;
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| format!("Invalid input preferences: {e}"))
+    }
+
+    #[cfg(feature = "player")]
+    pub fn put_input_preferences(
+        &self,
+        preferences: &engine_features::InputPreferences,
+    ) -> Result<()> {
+        reject_symlinks(&self.root)?;
+        let bytes = serde_json::to_vec(preferences).map_err(|e| e.to_string())?;
+        if bytes.len() > 128 * 1024 {
+            return Err("Input preferences exceed byte bound".into());
+        }
+        let path = self
+            .root
+            .join(format!("input-{}.settings", digest(self.prefix.as_bytes())));
+        if fs::symlink_metadata(&path).is_ok() {
+            reject_symlinks(&path)?;
+        }
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(&self.root).map_err(|e| e.to_string())?;
+        temporary.write_all(&bytes).map_err(|e| e.to_string())?;
+        temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+        temporary.persist(path).map_err(|e| e.error.to_string())?;
+        Ok(())
+    }
+
     pub fn execute(&self, request: StorageRequest) -> Result<Value> {
         reject_symlinks(&self.root)?;
         let lock_path = self.root.join(".lock");
@@ -436,6 +476,48 @@ mod tests {
         let root = fs::canonicalize(temp.path()).unwrap().join("saves");
         let store = SaveStore::open(&root, "com.example.game").unwrap();
         (temp, store)
+    }
+
+    #[cfg(feature = "player")]
+    #[test]
+    fn input_preferences_survive_reopen_without_entering_save_slots() {
+        let (_directory, store) = store();
+        assert!(store.input_preferences().unwrap().is_none());
+        let preferences = engine_features::InputPreferences::default();
+        store.put_input_preferences(&preferences).unwrap();
+        let reopened = SaveStore::open(&store.root, "com.example.game").unwrap();
+        assert_eq!(
+            serde_json::to_value(reopened.input_preferences().unwrap().unwrap()).unwrap(),
+            serde_json::to_value(preferences).unwrap()
+        );
+        assert_eq!(reopened.execute(StorageRequest::GetAll).unwrap(), json!([]));
+    }
+
+    #[cfg(feature = "player")]
+    #[test]
+    fn input_preferences_are_isolated_for_apps_sharing_a_data_directory() {
+        let (_directory, first) = store();
+        let second = SaveStore::open(&first.root, "com.example.other").unwrap();
+        first
+            .put_input_preferences(&engine_features::InputPreferences::default())
+            .unwrap();
+        assert!(first.input_preferences().unwrap().is_some());
+        assert!(second.input_preferences().unwrap().is_none());
+        second
+            .put_input_preferences(&engine_features::InputPreferences::default())
+            .unwrap();
+        assert!(second.input_preferences().unwrap().is_some());
+        let preference_files = fs::read_dir(&first.root)
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|extension| extension == "settings")
+            })
+            .count();
+        assert_eq!(preference_files, 2);
     }
 
     fn progress_item(version: u32, data: Value) -> Value {

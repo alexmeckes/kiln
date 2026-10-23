@@ -1704,3 +1704,78 @@ These are dev CPU measurements, not a guarantee of 60 FPS on a target device.
 ```sh
 cargo run -p engine_physics --example navigation_crowd --locked -- --benchmark
 ```
+
+
+## Shared hierarchy and retained spatial propagation — 2026-10-21
+
+World matrix and inherited-activation reads now share transient per-world caches.
+Committed hierarchy changes maintain parent/child indexes; component writes dirty
+only their affected lane and subtree. Retained spatial samples consume new journal
+records and refit changed BVH branches. Unchanged samples recompute no points;
+structural membership changes rebuild topology while retaining unaffected points.
+
+The release `hierarchy_spatial --bench` fixture runs five alternating paired trials
+for each of two 512-entity workloads. Each trial has 40 boundaries, alternating
+stationary frames with movement of one root. Depth 1 moves one entity; depth 16
+moves one 16-entity tree. The following are medians of trial totals, in milliseconds:
+
+| Depth | Full spatial sample | Retained refresh | Public-API traversal oracle | Cached hierarchy reads |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 16.640 | 0.305 | 10.471 | 6.208 |
+| 16 | 29.894 | 0.927 | 114.127 | 6.516 |
+
+Both spatial arms use the current shared hierarchy cache. Their measured refresh
+cost fell about 98% and 97% respectively in these local workloads. The hierarchy
+oracle preserves the old arithmetic but uses public typed/ID lookups in place of
+private metadata access; its timings are a reference comparison, not an exact
+old-binary speedup. The benchmark excludes stepping, validation, query evaluation,
+rendering and initial cache admission. Builds had stopped; other machine load was
+not controlled. These measurements do not establish whole-frame or GPU gains.
+
+Deterministic work assertions passed independently of timing: unchanged boundaries
+recomputed zero matrices or points; moving a root recomputed exactly 1 or 16,
+without activation recomputation or spatial topology rebuild. Across 40 boundaries,
+the depth-16 case refreshed 320 points, compared with 20,480 for full sampling.
+Queries were compared exactly outside the timers. Separate conformance compares
+bitwise matrices, complete native/Wasm state and four continuation ticks at each
+of eight JSON save points, including activation, reparenting and UUID reuse.
+
+Reproduce using the commands in [the core contract](core-primitives.md), after
+compilation finishes. [Recorded acceptance](hierarchy-spatial-acceptance.json)
+retains all ten timing trials, source/build hashes, limits and storage inventory.
+No game or private compiler cache was created; the shared SDK target grew from
+about 12.2 to 12.6 GiB and was retained for active engine development.
+
+## Typed component selection — 2026-10-21
+
+The release `query_bench` fixture compares four equivalent read-only selections:
+the existing UUID-allocating `query<Velocity>()` path, the existing borrowed
+`iter_pair<Velocity, Transform>()` with the sparse component first, a retained typed
+query, and a world-cached typed query suitable for ordinary scheduled callbacks.
+All compute identical results with required, optional and excluded components.
+
+Five alternating-order trials each query 512 entities for 100 boundaries after
+warming the query caches. Counts below are per complete 100-boundary trial:
+
+| Path | Selection candidates | Allocation calls | Requested allocation bytes |
+| --- | ---: | ---: | ---: |
+| Existing UUID query | 51,200 | 6,900 | 528,000 |
+| Existing borrowed iterator | 51,200 | 0 | 0 |
+| Retained typed query | 4,800 | 0 | 0 |
+| World-cached typed query | 4,800 | 0 | 0 |
+
+The typed paths select 48 matching rows per boundary rather than scanning all 512
+UUIDs, a 90.625% reduction in selection candidates. This is not a count of every
+internal lookup: selected rows still require sorting and row access. Warm typed
+reads retain scratch capacity and borrow UUID strings. Changed-only reads and
+mutable queries retain their journal work and are not covered by these allocation
+figures. Initial world construction, cache creation, stepping, validation, rendering
+and teardown are excluded.
+
+All counts and equality checks passed. This task's builds had stopped before
+sampling, but another repository was compiling. Raw timings are retained as
+uncontrolled observations, not accepted latency or whole-game/FPS improvements.
+The allocator instrumentation also contributes to timed allocation paths.
+[Acceptance evidence](typed-queries-acceptance.json) includes every trial,
+pre-implementation legacy baseline, source/binary hashes, exact native/Wasm save
+continuation and storage inventory. Reproduce using [the core contract's commands](core-primitives.md#typed-rows-and-checked-structural-commands).

@@ -201,3 +201,100 @@ fn ordinary_kinematic_bodies_report_fixed_sensor_contacts_and_restore_them() {
         1
     );
 }
+
+#[test]
+fn zero_time_kinematic_pose_edit_restores_and_preserves_ordinary_step_velocity() {
+    fn builder() -> EngineBuilder {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        builder
+            .register_action("move", "Move kinematic body", 0., 1.)
+            .unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("fixture.kinematic_move").before("physics.step"),
+                |world, context| {
+                    if context.input.action("move") > 0. {
+                        world.get_mut::<Transform>(BODY).unwrap().translation[0] += 3. * context.dt;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        builder
+    }
+    let mut source = scene();
+    source.entities.get_mut(BODY).unwrap().components.insert(
+        RIGID_BODY.into(),
+        json!(RigidBody {
+            kind: "kinematic".into(),
+            ..Default::default()
+        }),
+    );
+    let movement = InputState {
+        actions: [("move".into(), 1.)].into(),
+        ..Default::default()
+    };
+    let mut engine = builder().build(source.clone(), 31).unwrap();
+    engine.step(movement.clone()).unwrap();
+    assert!((engine.world().get::<RigidBody>(BODY).unwrap().velocity[0] - 3.).abs() < 0.0001);
+
+    // This pose must be complete immediately, including the collider and next
+    // kinematic pose, while the solver clock remains unchanged.
+    let tick = engine.tick();
+    let edited_pose = Transform {
+        translation: [5., 2., 0.],
+        rotation: glam::Quat::from_rotation_y(0.5).to_array(),
+        ..Default::default()
+    };
+    engine = engine
+        .edited_candidate(|world| {
+            *world.get_mut::<Transform>(BODY).unwrap() = edited_pose.clone();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(engine.tick(), tick);
+    assert_eq!(engine.world().get::<Transform>(BODY).unwrap(), &edited_pose);
+    // Current filtered queries inspect reconciled collider poses directly;
+    // the legacy ray adapter's broadphase is refreshed by the next solver step.
+    let ray = |origin| RayQuery3d {
+        origin,
+        direction: [0., 0., 1.],
+        max_distance: 10.,
+        ..Default::default()
+    };
+    assert_eq!(
+        filtered_ray_cast(engine.world(), &ray([5., 2., -5.]))
+            .unwrap()
+            .unwrap()
+            .entity_id,
+        BODY,
+        "zero-time publication must move physical query geometry immediately",
+    );
+    assert!(
+        filtered_ray_cast(engine.world(), &ray([0.05, 0., -5.]))
+            .unwrap()
+            .is_none()
+    );
+    let checkpoint = engine.checkpoint().unwrap();
+    let checkpoint = serde_json::from_str(&serde_json::to_string(&checkpoint).unwrap()).unwrap();
+    let mut restored = builder().restore_checkpoint(source, checkpoint).unwrap();
+    assert_eq!(engine.checkpoint().unwrap(), restored.checkpoint().unwrap());
+    assert_eq!(engine.snapshot().unwrap(), restored.snapshot().unwrap());
+    for input in [
+        InputState::default(),
+        movement.clone(),
+        movement,
+        InputState::default(),
+    ] {
+        engine.step(input.clone()).unwrap();
+        restored.step(input.clone()).unwrap();
+        assert_eq!(engine.checkpoint().unwrap(), restored.checkpoint().unwrap());
+        assert_eq!(engine.snapshot().unwrap(), restored.snapshot().unwrap());
+        let expected_velocity = if input.action("move") > 0. { 3. } else { 0. };
+        assert!(
+            (engine.world().get::<RigidBody>(BODY).unwrap().velocity[0] - expected_velocity).abs()
+                < 0.0001
+        );
+    }
+}

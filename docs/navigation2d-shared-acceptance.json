@@ -1,0 +1,169 @@
+{
+  "feature": "Opt-in shared Navigation2D destination fields",
+  "recorded_at_utc": "2026-10-21T23:44:48.770349+00:00",
+  "source_parent_commit": "c774fe4899bb3d6bd3d64df58f96dc46653605ef",
+  "source_files_sha256": {
+    "crates/engine_features/src/navigation2d/destination_field.rs": "5d1cd12567674f17468ba9dc15e6925ce46cdc4662d7a6b19e8b1d9b19902a31",
+    "crates/engine_features/src/navigation2d/destination_field/validation.rs": "33ffc09ad2760f5083c69c0aabb78dae7bda3b319a2d6a3f957b3f2bc1d9005d",
+    "crates/engine_features/src/navigation2d/job.rs": "15876f377da90364f6a1f246603a3250dafebad4cdf44575a109d7507055a902",
+    "crates/engine_features/src/navigation2d/job/packed.rs": "eb72939c41da8ac932c375be82a65a0dc4ceb567df9e194f6e29c5eefb89c3f8",
+    "crates/engine_features/src/navigation2d/mod.rs": "5c1e21376f6dc70881979f21143881037ab09d539a7966592a82f156b8fc17d5",
+    "crates/engine_features/tests/navigation2d_destination_field.rs": "bcf81bbe21acf264c9bbb16d8ef3b153e075561fdf16349c40ee045fd52c6dc5",
+    "crates/engine_physics2d/examples/navigation2d_shared_bench.rs": "a658db0154b975446d4e9406a8840420edd869f83fa4cc5c7a166162a25a7b31",
+    "crates/engine_physics2d/examples/navigation2d_shared_demo.rs": "1231512ae6de7bbc4c154e45590f3e8e1e678c2c5b9d0dd407741d8a3fe8d7ba",
+    "crates/engine_physics2d/examples/support/navigation2d_shared.rs": "dbd4c6948de675d79581f0ff984b0f780328caad3784d4ef82cf89da6288087f",
+    "crates/engine_physics2d/src/navigation2d.rs": "416889a4397c3f749fda7490a521fa04c26c055355de30c441f0d5b83d814cf4",
+    "crates/engine_physics2d/src/navigation2d_budgeted.rs": "66af84871ddbf3aa6ed4f45fc0ed76c7a5b5ab9a4a36a19834e1cbf413d2d8fc",
+    "crates/engine_physics2d/src/navigation2d_ownership.rs": "06a8c1538e58030306ec29efeee894bbfb6262c32d8d2ce87a2737f23d190c2c",
+    "crates/engine_physics2d/src/navigation2d_runtime.rs": "503b8f45b8cabf09f8974e69bb7f5181fb5eec597e7d4d28ece9bc6e2402579c",
+    "crates/engine_physics2d/src/navigation2d_shared.rs": "1872a5df9cbe6e277f4727beab5ac9f8090476813d30e7f8e8fa91f1ac72236b",
+    "crates/engine_physics2d/src/navigation2d_validation.rs": "cbe08067270b50a61923a9617a4a4138b6e58620046bf6cb3c5e8c80bde1f072",
+    "crates/engine_physics2d/tests/navigation2d_shared.rs": "f120bb1852d120c3eac94f870f0a52560b191140348556d3135e37010b6379ef",
+    "crates/engine_physics2d/tests/navigation2d_shared_fixture.rs": "20ddeb7202b061d1fc2c8421f0d6aed5675d1834bba41a4490f40300dcfd45a5",
+    "scripts/check-navigation2d-shared.mjs": "bba188dfbb555d57487c363b0dcb221c316a06f2031bce58557d6184632c3181"
+  },
+  "verification": {
+    "passed": true,
+    "tests": {
+      "pure-final": 14,
+      "physics-final": 38
+    },
+    "shared_native_wasm": {
+      "passed": true,
+      "cases": 13,
+      "continuation_ticks_per_case": 96,
+      "assertions": [
+        "same_goal_one_field",
+        "weighted_optimal_cost_status",
+        "exact_endpoints",
+        "stopped_pending_intent",
+        "submitted_running_ready_saves",
+        "pause_no_work",
+        "cancel_one_subscriber",
+        "remove_first_subscriber_others_continue",
+        "changed_map_replacement",
+        "goal_map_profile_separation",
+        "queue_pressure_stopped_waiter",
+        "unreachable",
+        "real_rapier_arrival",
+        "more_than_eight_unrelated_fields_evict",
+        "served_route_provenance_restore",
+        "every_tick_complete_native_wasm_state",
+        "every_tick_exact_restored_continuation",
+        "zero_delta_no_work",
+        "acknowledged_queue_empty"
+      ]
+    },
+    "individual_native_wasm": {
+      "passed": true,
+      "cases": 9,
+      "continuation_ticks_per_case": 240
+    },
+    "clippy": "Native all targets and Wasm libraries: engine_features, engine_physics2d; warnings denied",
+    "format_script_syntax": "passed",
+    "native_cli_and_shipped_web_rebuilt": true,
+    "small_benchmark_matrix_cases": 6,
+    "scope": "CPU simulation and complete solver checkpoints only; no GPU/device/FPS claim."
+  },
+  "benchmark": {
+    "size": [
+      128,
+      128
+    ],
+    "followers": 64,
+    "work_units_per_tick": 16,
+    "paired_trials_per_pattern": 3,
+    "medians": {
+      "shared": {
+        "synchronous": {
+          "peak_tick_ms": 84.265375,
+          "planning_ticks": 1,
+          "completed_job_count": 0,
+          "search_work_units": 0,
+          "all_ready_checkpoint_bytes": 649112,
+          "all_ready_restore_ms": 233.22625,
+          "matched_horizon_total_tick_ms": 5841.370592
+        },
+        "individual": {
+          "peak_tick_ms": 48.593167,
+          "planning_ticks": 262,
+          "completed_job_count": 64,
+          "search_work_units": 4160,
+          "all_ready_checkpoint_bytes": 652830,
+          "all_ready_restore_ms": 198.57304200000002,
+          "matched_horizon_total_tick_ms": 6095.567123000003
+        },
+        "shared": {
+          "peak_tick_ms": 26.38525,
+          "planning_ticks": 21,
+          "completed_job_count": 1,
+          "search_work_units": 64,
+          "all_ready_checkpoint_bytes": 815359,
+          "all_ready_restore_ms": 365.041167,
+          "matched_horizon_total_tick_ms": 5477.922371999997
+        }
+      },
+      "unrelated": {
+        "synchronous": {
+          "peak_tick_ms": 54.505458,
+          "planning_ticks": 1,
+          "completed_job_count": 0,
+          "search_work_units": 0,
+          "all_ready_checkpoint_bytes": 513861,
+          "all_ready_restore_ms": 188.14049999999997,
+          "matched_horizon_total_tick_ms": 5450.515033
+        },
+        "individual": {
+          "peak_tick_ms": 29.283292,
+          "planning_ticks": 175,
+          "completed_job_count": 64,
+          "search_work_units": 2753,
+          "all_ready_checkpoint_bytes": 517799,
+          "all_ready_restore_ms": 178.575209,
+          "matched_horizon_total_tick_ms": 7106.165545000004
+        },
+        "shared": {
+          "peak_tick_ms": 46.499959,
+          "planning_ticks": 265,
+          "completed_job_count": 64,
+          "search_work_units": 4096,
+          "all_ready_checkpoint_bytes": 1602898,
+          "all_ready_restore_ms": 590.538125,
+          "matched_horizon_total_tick_ms": 7888.468118
+        }
+      }
+    },
+    "build": {
+      "binary_sha256": "2bdaf1e303dcf0dfe423b36b841183fc82d65e0b6df477d97a0db6b394967512",
+      "host": "macOS-26.6.2-arm64-arm-64bit",
+      "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+      "notes": "Measured before semantics-preserving Clippy cleanup: packed helper module visibility/import, Option match and iterator syntax. Concurrent unrelated workspace builds observed on host."
+    },
+    "limitations": [
+      "Shared route ties may differ from the legacy planner, including path-length limit outcomes.",
+      "Unrelated destinations do more search work and incur greater readiness and restore cost.",
+      "Shared work quotas bound algorithmic operations, not complete frame time.",
+      "Movement starts at different ticks, so matched horizons measure complete workloads, not isolated search."
+    ]
+  },
+  "storage": {
+    "removed_test_executables": 6,
+    "removed_allocated_bytes": 336920576,
+    "retained_cli_help_passed": true,
+    "retained": "Current CLI, examples, shipped Wasm and warm dependencies; no Cargo clean or private targets.",
+    "sdk_target_allocated_bytes": 14363926528,
+    "new_evidence_approx_bytes": 45621248,
+    "shared_checkpoint_trace_gzip_bytes": 5077229
+  },
+  "artifacts_root": "test-results/shared-navigation2d-20261021",
+  "artifacts": [
+    "shared.json",
+    "unrelated.json",
+    "small-matrix.json",
+    "parity/report.json",
+    "parity/native.json.gz",
+    "parity/wasm.json.gz",
+    "legacy-parity/report.json",
+    "storage-cleanup.json"
+  ]
+}

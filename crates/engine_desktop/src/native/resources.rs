@@ -2,7 +2,7 @@
 //! state. Tickets retain their reservations until joined, even after cancellation.
 use crate::{
     Result, VerifiedPackage,
-    native_audio::{NativeAudio, PreparedClip},
+    native_audio::{NativeAudio, NativeAudioAssets, PreparedClip},
 };
 use engine_assets::resource_loading::{Budget, Request, ResourceLedger, Ticket};
 use engine_core::Engine;
@@ -41,6 +41,9 @@ pub(super) struct Resources {
     package: Arc<VerifiedPackage>,
     assets: BTreeMap<String, Asset>,
     dependencies: BTreeMap<String, BTreeSet<String>>,
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    audio_metadata: NativeAudioAssets,
+    audio_reservations: BTreeMap<String, u64>,
     pub ledger: ResourceLedger,
     pub ui_images: BTreeMap<String, Arc<crate::native_ui::NativeUiImage>>,
     jobs: Vec<Job>,
@@ -51,6 +54,7 @@ pub(super) struct Resources {
     pub max_transfer_ms: f64,
     pub cancelled_uploads: u64,
     retained: BTreeSet<String>,
+    reported_audio_failures: BTreeSet<String>,
     pub max_upload_ms: f64,
     pub loads: BTreeMap<String, u64>,
 }
@@ -63,7 +67,23 @@ impl Resources {
         }
         let mut assets = BTreeMap::new();
         let mut dependencies = BTreeMap::new();
+        let mut audio_metadata = NativeAudioAssets::default();
+        let mut audio_reservations = BTreeMap::new();
         for asset in entries {
+            if asset.kind == "audio" {
+                let bytes = package.read_payload(&asset.path)?;
+                crate::capabilities::audio_bytes(&bytes)?;
+                audio_metadata.insert_metadata_asset(&asset.asset_id, &bytes)?;
+                let reserved =
+                    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
+                        bytes.len() as u64
+                    } else {
+                        engine_assets::audio::inspect_audio(&bytes)
+                            .map_err(|error| error.message)?
+                            .decoded_bytes
+                    };
+                audio_reservations.insert(asset.asset_id.clone(), reserved);
+            }
             if asset.kind == "material_program" {
                 let bytes = package.read_payload(&asset.path)?;
                 let program =
@@ -81,6 +101,8 @@ impl Resources {
             package: Arc::new(package),
             assets,
             dependencies,
+            audio_metadata,
+            audio_reservations,
             ledger: ResourceLedger::new(Budget {
                 encoded: 64 * 1024 * 1024,
                 decoded: 512 * 1024 * 1024,
@@ -95,6 +117,7 @@ impl Resources {
             max_transfer_ms: 0.,
             cancelled_uploads: 0,
             retained: BTreeSet::new(),
+            reported_audio_failures: BTreeSet::new(),
             max_upload_ms: 0.,
             loads: BTreeMap::new(),
         })
@@ -109,7 +132,7 @@ impl Resources {
         let decoded = match asset.kind.as_str() {
             "mesh" => 256 * 1024 * 1024,
             "texture" => 64 * 1024 * 1024,
-            "audio" => 128 * 1024 * 1024,
+            "audio" => self.audio_reservations[id],
             "material_program" => 1024 * 1024,
             _ => return Err("Unsupported native resource kind".into()),
         };
@@ -153,6 +176,53 @@ impl Resources {
             let owned = self.ledger.ids(owner);
             for entry in self.ledger.status().entries {
                 if owned.contains(&entry.id) && entry.phase == "failed" {
+                    self.ledger.retry(&entry.id)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Add the first bounded stream window to a candidate's admission pins.
+    #[cfg(feature = "native")]
+    pub fn own_initial_audio(&mut self, owner: &str, engine: &Engine) -> Result<()> {
+        let mut ids = self.ledger.ids(owner);
+        ids.extend(
+            self.audio_metadata
+                .required_assets(engine.world(), 1. / 60.)?,
+        );
+        self.own_ids(owner, ids, 0)
+    }
+    /// Callback phase can lag simulation phase. Pin both windows until the
+    /// callback has moved on; cancellation settles workers before reclaiming bytes.
+    #[cfg(feature = "native")]
+    pub fn own_audio(&mut self, engine: &Engine, audio: &NativeAudio) -> Result<()> {
+        let mut ids = self
+            .audio_metadata
+            .required_assets(engine.world(), 1. / 60.)?;
+        ids.extend(audio.callback_assets()?);
+        self.own_ids("audio-output", ids, 0)?;
+        self.ledger.trim();
+        self.cancel_unowned();
+        // A decoder may finish while an old callback snapshot still occupies
+        // the audio budget. Retry only capacity failures after actual residency
+        // plus every already queued/in-flight audio reservation leaves room.
+        // Charging each retry immediately prevents competing retries from
+        // repeatedly decoding into the same available capacity.
+        let entries = self.ledger.status().entries;
+        let mut available = (crate::native_audio::MAX_NATIVE_AUDIO_BYTES as u64)
+            .saturating_sub(audio.resident_bytes()? as u64);
+        for entry in &entries {
+            if self.assets[&entry.id].kind == "audio"
+                && matches!(entry.phase, "queued" | "loading" | "cancelling")
+            {
+                available = available.saturating_sub(self.request(&entry.id)?.decoded);
+            }
+        }
+        let wanted = self.ledger.ids("audio-output");
+        for entry in entries {
+            if wanted.contains(&entry.id) && self.assets[&entry.id].kind == "audio" {
+                let decoded = self.request(&entry.id)?.decoded;
+                if reserve_audio_retry(entry.error.as_deref(), decoded, &mut available) {
                     self.ledger.retry(&entry.id)?;
                 }
             }
@@ -317,6 +387,14 @@ impl Resources {
                 } as u64,
             )
         });
+        if let Err(error) = &result
+            && kind == "audio"
+            && self.reported_audio_failures.insert(id.clone())
+        {
+            eprintln!(
+                "Native audio resource {id} failed: {error}; output remains silent until an available playback window"
+            );
+        }
         self.ledger.settle(&ticket, result)?;
         // Failed admission can have populated a partial cache. Reconcile even
         // when the set of successfully retained IDs has not changed.
@@ -401,6 +479,16 @@ impl Resources {
         Ok(())
     }
 }
+/// Only an explicit capacity rejection is recoverable without new content.
+#[cfg(any(feature = "native", test))]
+fn reserve_audio_retry(error: Option<&str>, decoded: u64, available: &mut u64) -> bool {
+    if error != Some(crate::native_audio::AUDIO_CAPACITY_ERROR) || decoded > *available {
+        return false;
+    }
+    *available -= decoded;
+    true
+}
+
 fn declared_assets(engine: &Engine) -> Result<BTreeSet<String>> {
     let mut ids = BTreeSet::new();
     for entity in engine.world().scene()?.entities.values() {
@@ -540,6 +628,67 @@ pub(super) fn admit_offscreen(
 #[cfg(test)]
 mod registry_tests {
     use super::*;
+    #[test]
+    fn audio_retry_waits_for_capacity_and_charges_competing_work() {
+        let capacity_error = Some(crate::native_audio::AUDIO_CAPACITY_ERROR);
+        let mut available = 0;
+        assert!(!reserve_audio_retry(capacity_error, 16, &mut available));
+        available = 16; // Prior callback snapshot has now retired.
+        assert!(!reserve_audio_retry(
+            Some("Resource content changed"),
+            16,
+            &mut available
+        ));
+        assert_eq!(available, 16);
+        assert!(reserve_audio_retry(capacity_error, 16, &mut available));
+        assert_eq!(available, 0);
+        assert!(!reserve_audio_retry(capacity_error, 16, &mut available));
+        // Queued/in-flight work keeps its charge until settlement; a second
+        // candidate cannot use the same capacity on the following host turn.
+        let resident = 0_u64;
+        let queued = 16_u64;
+        available = 16_u64.saturating_sub(resident).saturating_sub(queued);
+        assert!(!reserve_audio_retry(capacity_error, 16, &mut available));
+    }
+    #[test]
+    fn rolling_stream_pins_cancel_late_decode_without_losing_shared_chunks() {
+        let mut ledger = ResourceLedger::new(Budget {
+            encoded: 64,
+            decoded: 128,
+            concurrent: 2,
+        })
+        .unwrap();
+        let chunk = |digit: &str| Request {
+            id: digit.repeat(64),
+            encoded: 8,
+            decoded: 16,
+        };
+        let first = chunk("a");
+        let shared = chunk("b");
+        ledger
+            .own("audio-output", vec![first.clone(), shared.clone()], 0)
+            .unwrap();
+        ledger.own("candidate", vec![shared.clone()], 0).unwrap();
+        let obsolete = ledger.reserve_next().unwrap().unwrap();
+        let retained = ledger.reserve_next().unwrap().unwrap();
+        assert_eq!(obsolete.request.id, first.id);
+        ledger.own("audio-output", vec![shared.clone()], 0).unwrap();
+        assert!(ledger.cancelled(&obsolete));
+        assert!(!ledger.cancelled(&retained));
+        // A successful decode arriving after cancellation cannot resurrect PCM.
+        ledger.settle(&obsolete, Ok((0, 16))).unwrap();
+        ledger.settle(&retained, Ok((0, 16))).unwrap();
+        ledger.trim();
+        assert_eq!(ledger.retained(), BTreeSet::from([shared.id.clone()]));
+        ledger.release("audio-output");
+        ledger.trim();
+        assert!(ledger.ready("candidate"));
+        ledger.release("candidate");
+        ledger.trim();
+        assert!(ledger.retained().is_empty());
+        assert_eq!(ledger.status().resident_decoded, 0);
+        assert_eq!(ledger.status().reserved_decoded, 0);
+    }
     #[test]
     fn runtime_only_components_do_not_get_validated_against_authoring_types() {
         let simulation = engine_runtime::Simulation::from_json(

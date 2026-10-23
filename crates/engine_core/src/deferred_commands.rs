@@ -50,6 +50,10 @@ pub struct DeferredReceipt {
 #[serde(deny_unknown_fields)]
 struct PendingCommand {
     owner: EntityLifetime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<crate::scopes::ScopeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    atomic: Option<crate::atomic_commands::AtomicPayload>,
     batch: EntityBatch,
     /// Live endpoints observed during enqueue, including the removal closure.
     guards: BTreeMap<String, u64>,
@@ -108,6 +112,9 @@ fn validate_queue(queue: &DeferredCommands) -> Result<(), String> {
         return Err("Invalid deferred command capacity or ticket identity".into());
     }
     for command in queue.pending.values() {
+        if let Some(atomic) = &command.atomic {
+            crate::atomic_commands::validate_shape(atomic, &command.batch, &command.removed)?;
+        }
         if !valid_lifetime(&command.owner)
             || command.guards.len() > engine_model::MAX_ENTITIES
             || command
@@ -180,6 +187,29 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
         .unwrap()
         .serial;
     for command in queue.pending.values() {
+        if let Some(atomic) = &command.atomic {
+            crate::atomic_commands::validate_payload(
+                world,
+                atomic,
+                &command.batch,
+                &command.removed,
+            )?;
+            crate::atomic_commands::validate_component_guards(atomic, &command.guards)?;
+            if crate::atomic_commands::component_endpoints(world, atomic, &command.batch)?
+                .iter()
+                .any(|id| !command.guards.contains_key(id))
+            {
+                return Err(
+                    "Atomic component endpoint is missing its captured incarnation guard".into(),
+                );
+            }
+        }
+        if let Some(scope) = &command.scope {
+            crate::scopes::validate_scope_binding(world, scope, &command.owner)?;
+            if !crate::scopes::scope_is_active(world, scope) {
+                return Err("Pending deferred command belongs to a closed ownership scope".into());
+            }
+        }
         for (id, entity) in command
             .batch
             .spawn
@@ -220,6 +250,21 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
 }
 
 impl EngineWorld {
+    /// Validate incarnation provenance without requiring that its entity is live.
+    /// Restore uses this to retain expired work until its next accepted boundary.
+    pub fn validate_entity_lifetime_history(&self, owner: &EntityLifetime) -> Result<(), String> {
+        if !valid_lifetime(owner)
+            || owner.generation
+                > self
+                    .resource::<entity_lifecycle::EntityLifecycle>()
+                    .unwrap()
+                    .serial
+        {
+            return Err("Invalid entity lifetime history".into());
+        }
+        Ok(())
+    }
+
     pub fn entity_lifetime(&self, id: &str) -> Option<EntityLifetime> {
         self.entity_generation(id).map(|generation| EntityLifetime {
             entity_id: id.into(),
@@ -234,6 +279,33 @@ impl EngineWorld {
         &mut self,
         owner: &EntityLifetime,
         batch: EntityBatch,
+    ) -> Result<DeferredCommandId, String> {
+        self.defer_entity_batch_with_scope(owner, batch, None)
+    }
+    /// Queue structural work under the exact captured owner of a live scope.
+    /// Scope metadata participates in the complete admission byte envelope.
+    pub fn defer_scoped_entity_batch(
+        &mut self,
+        scope: &crate::scopes::ScopeId,
+        batch: EntityBatch,
+    ) -> Result<DeferredCommandId, String> {
+        let owner = crate::scopes::require_live_scope(self, scope)?;
+        self.defer_entity_batch_with_scope(&owner, batch, Some(scope))
+    }
+    fn defer_entity_batch_with_scope(
+        &mut self,
+        owner: &EntityLifetime,
+        batch: EntityBatch,
+        scope: Option<&crate::scopes::ScopeId>,
+    ) -> Result<DeferredCommandId, String> {
+        self.defer_entity_batch_with_atomic(owner, batch, scope, None)
+    }
+    pub(crate) fn defer_entity_batch_with_atomic(
+        &mut self,
+        owner: &EntityLifetime,
+        batch: EntityBatch,
+        scope: Option<&crate::scopes::ScopeId>,
+        mut atomic: Option<crate::atomic_commands::AtomicPayload>,
     ) -> Result<DeferredCommandId, String> {
         let queue = self
             .resource::<DeferredCommands>()
@@ -252,9 +324,20 @@ impl EngineWorld {
                 .filter(|id| *id <= MAX_TICK)
                 .ok_or("Deferred ticket serial exhausted")?,
         );
-        let prepared = self.prepare_entity_batch(batch.clone())?;
+        let removed = if let Some(payload) = &atomic {
+            crate::atomic_commands::prepare_entities(self, &batch, payload)?
+                .map(|prepared| prepared.removed)
+                .unwrap_or_default()
+        } else {
+            self.prepare_entity_batch(batch.clone())?.removed
+        };
         let mut endpoints = batch_endpoints(self, &batch)?;
-        endpoints.extend(prepared.removed.iter().cloned());
+        endpoints.extend(removed.iter().cloned());
+        if let Some(payload) = &atomic {
+            endpoints.extend(crate::atomic_commands::component_endpoints(
+                self, payload, &batch,
+            )?);
+        }
         let guards = endpoints
             .into_iter()
             .map(|id| {
@@ -263,15 +346,20 @@ impl EngineWorld {
                     .ok_or("Deferred endpoint is not live".to_owned())
             })
             .collect::<Result<_, _>>()?;
+        if let Some(payload) = &mut atomic {
+            crate::atomic_commands::capture_sources(self, payload, &batch, &removed)?;
+        }
         let mut candidate = queue.clone();
         candidate.serial = id.0;
         candidate.pending.insert(
             id,
             PendingCommand {
                 owner,
+                scope: scope.cloned(),
+                atomic,
                 batch,
                 guards,
-                removed: prepared.removed,
+                removed,
             },
         );
         validate_queue(&candidate)?;
@@ -365,15 +453,19 @@ pub(crate) fn flush(world: &mut EngineWorld) -> Result<(), String> {
             } else {
                 // Revalidate the complete removal closure and final candidate. Newly
                 // attached children are never swept into a previously queued removal.
-                let result = world
-                    .prepare_entity_batch(command.batch)
-                    .and_then(|prepared| {
-                        if prepared.removed != command.removed {
-                            Err("Deferred destruction subtree changed".into())
-                        } else {
-                            world.commit_entity_batch(prepared).map(|_| ())
-                        }
-                    });
+                let result = if let Some(atomic) = command.atomic {
+                    crate::atomic_commands::apply(world, command.batch, atomic, &command.removed)
+                } else {
+                    world
+                        .prepare_entity_batch(command.batch)
+                        .and_then(|prepared| {
+                            if prepared.removed != command.removed {
+                                Err("Deferred destruction subtree changed".into())
+                            } else {
+                                world.commit_entity_batch(prepared).map(|_| ())
+                            }
+                        })
+                };
                 match result {
                     Ok(()) => DeferredOutcome::Applied,
                     Err(mut error) => {
@@ -400,4 +492,60 @@ pub(crate) fn flush(world: &mut EngineWorld) -> Result<(), String> {
             );
     }
     Ok(())
+}
+
+/// Cancel queued structural effects synchronously. Durable receipts keep owner
+/// provenance but no scope reference, matching ordinary receipt semantics.
+pub(crate) fn cancel_scoped(
+    world: &mut EngineWorld,
+    scopes: &BTreeSet<crate::scopes::ScopeId>,
+    reason: &crate::scopes::ScopeCancellation,
+) {
+    let Some(queue) = world.resource_mut::<DeferredCommands>() else {
+        return;
+    };
+    let ids: Vec<_> = queue
+        .pending
+        .iter()
+        .filter(|(_, command)| {
+            command
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scopes.contains(scope))
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        let command = queue.pending.remove(&id).unwrap();
+        queue.receipts.insert(
+            id,
+            DeferredReceipt {
+                id,
+                owner: command.owner,
+                outcome: DeferredOutcome::Cancelled {
+                    reason: match reason {
+                        crate::scopes::ScopeCancellation::OwnerExpired => {
+                            DeferredCancellation::OwnerExpired
+                        }
+                        crate::scopes::ScopeCancellation::Explicit => {
+                            DeferredCancellation::Explicit
+                        }
+                    },
+                },
+            },
+        );
+    }
+}
+pub(crate) fn has_scope_references(
+    world: &EngineWorld,
+    scopes: &BTreeSet<crate::scopes::ScopeId>,
+) -> bool {
+    world.resource::<DeferredCommands>().is_some_and(|queue| {
+        queue.pending.values().any(|command| {
+            command
+                .scope
+                .as_ref()
+                .is_some_and(|scope| scopes.contains(scope))
+        })
+    })
 }

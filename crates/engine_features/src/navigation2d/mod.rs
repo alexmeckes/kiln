@@ -5,10 +5,22 @@ use engine_core::{Component, EngineBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+mod destination_field;
+mod job;
 mod prepare;
 mod query;
 mod schema;
 mod validation;
+pub use destination_field::{
+    NAVIGATION_DESTINATION_FIELD_JOB_WORK2D, NAVIGATION_DESTINATION_FIELD_JOB2D,
+    NavigationDestinationField2d, NavigationDestinationFieldJob2d,
+    NavigationDestinationFieldJobInput2d, NavigationDestinationFieldJobProgress2d,
+    ValidatedNavigationDestinationField2d, navigation_destination_field_job2d_descriptor,
+};
+pub use job::{
+    NAVIGATION_ROUTE_JOB_WORK2D, NAVIGATION_ROUTE_JOB2D, NavigationRouteJob2d,
+    NavigationRouteJobInput2d, NavigationRouteJobProgress2d, navigation_route_job2d_descriptor,
+};
 pub use prepare::{PreparedNavigation2d, prepare_navigation_grid2d};
 pub use schema::{
     navigation_excluded_cells_schema, navigation_grid2d_schema, navigation_profile2d_schema,

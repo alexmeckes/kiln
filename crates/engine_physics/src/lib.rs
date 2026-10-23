@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod behavior_interaction;
 mod behavior_navigation;
 mod camera;
+mod camera_composition;
 pub use behavior_interaction::{
     PHYSICS_INTERACTION_FRAME, PhysicsBehaviorPlugin, PhysicsBehaviorTypesPlugin,
     PhysicsInteractionFrame, inspect_physics_interactions, register_physics_behaviors,
@@ -84,6 +85,7 @@ mod perception;
 mod queries;
 mod root_motion;
 pub use camera::PhysicsCameraPlugin;
+pub use camera_composition::PhysicsCameraCompositionPlugin;
 pub use character::{CHARACTER_CONTROLLER, CHARACTER_MOTOR, CharacterController, CharacterMotor};
 pub use character_motion::{
     CHARACTER_MOTION, CharacterMotion, CharacterMotionReceipt, CharacterMotionRequest,
@@ -107,7 +109,7 @@ pub use navigation::{
 pub use queries::{
     MAX_OVERLAP_RESULTS3D, MAX_QUERY_EXCLUSIONS3D, OverlapQuery3d, OverlapResult3d, QueryFilter3d,
     RayHit3d, RayQuery3d, ShapeCastQuery3d, ShapeHit3d, ShapeQuery3d, SphereHit, filtered_ray_cast,
-    overlap, shape_cast, sphere_cast,
+    overlap, ray_intersects, shape_cast, sphere_cast,
 };
 pub use root_motion::{
     CHARACTER_ROOT_MOTION, CHARACTER_ROOT_MOTION_STATE, CharacterRootMotion,
@@ -587,6 +589,17 @@ impl Plugin for PhysicsPlugin {
         {
             step_descriptor = step_descriptor.before("features.particles");
         }
+        // Ordinary constraints sample completed movement, in either plugin order.
+        if builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|systems| {
+                systems
+                    .iter()
+                    .any(|system| system["name"] == "features.transform_constraints")
+            })
+        {
+            step_descriptor = step_descriptor.before("features.transform_constraints");
+        }
         builder.add_system(step_descriptor, step)?;
         builder.add_reconcile_system(
             SystemDescriptor::new("physics.reconcile")
@@ -774,7 +787,15 @@ fn observed_physical_transform(
     }
 }
 
-fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
+#[derive(Clone, Copy)]
+enum ReconcileIntent {
+    /// Authored edits publish complete poses without advancing the solver.
+    ImmediatePose,
+    /// Ordinary kinematic movement keeps its next-step velocity/contact semantics.
+    PrepareStep,
+}
+
+fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), String> {
     vehicle::validate_world(world)?;
     geometry::validate_world(world)?;
     character::validate_world(world)?;
@@ -969,9 +990,16 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             {
                 let body = &mut physics.world.bodies[link.body];
                 if transform != link.last_transform {
-                    if config.kind == "kinematic" && !character && !platform_ids.contains(&id) {
+                    if matches!(intent, ReconcileIntent::PrepareStep)
+                        && config.kind == "kinematic"
+                        && !character
+                        && !platform_ids.contains(&id)
+                    {
                         body.set_next_kinematic_position(pose(&transform));
                     } else {
+                        // Rapier updates both current and next poses here. A
+                        // zero-time edit must not leave a queued destination
+                        // behind a cache that already describes the new pose.
                         body.set_position(pose(&transform), true);
                     }
                 }
@@ -1000,7 +1028,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
 fn reconcile_layers(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     vehicle::initialize(world)?;
     character_push::initialize(world)?;
-    reconcile(world)?;
+    reconcile(world, ReconcileIntent::ImmediatePose)?;
     let physics = world
         .resource_mut::<PhysicsState>()
         .ok_or("Missing physics state")?;
@@ -1020,11 +1048,11 @@ fn reconcile_layers(world: &mut EngineWorld, _: &TickContext) -> Result<(), Stri
 fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     vehicle::initialize(world)?;
     character_push::initialize(world)?;
-    reconcile(world)?;
+    reconcile(world, ReconcileIntent::ImmediatePose)?;
     joints_backend::publish_status(world)
 }
 fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    reconcile(world)?;
+    reconcile(world, ReconcileIntent::PrepareStep)?;
     ragdoll_balance::apply(world, context)?;
     vehicle::apply(world, context)?;
     let motion = character::step(world, context)?;

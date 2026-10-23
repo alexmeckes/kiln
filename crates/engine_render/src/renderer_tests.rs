@@ -1906,3 +1906,41 @@ fn debug_geometry_respects_composed_frames_depth_and_complete_capacity() {
         vec![entity.debug_draw.as_ref().unwrap().circles[0].clone(); 16];
     assert!(debug::extract(&vec![entity; 9]).is_err());
 }
+
+#[test]
+fn vertex_program_assembles_identical_color_and_shadow_deformation() {
+    let document = serde_json::json!({
+        "format":"engine-material-program", "version":1,
+        "vertex":{"max_displacement":0.5},
+        "parameters":{"amount":{"type":"float","default":0.25}},
+        "source":"fn vertex_effect(input: VertexInput) -> VertexOutput { var result = vertex_default(input); result.position.y += param_amount() * sin(input.time_seconds + input.position.x); return result; } fn material_effect(input: MaterialInput) -> MaterialOutput { return material_default(input); }"
+    });
+    let program =
+        engine_assets::MaterialProgram::parse(&serde_json::to_vec(&document).unwrap()).unwrap();
+    let shader = program_shader::mesh(&program.compile().unwrap().wgsl);
+    validate_shader(&shader);
+    assert_eq!(
+        shader
+            .matches("let deformed = _engine_vertex_deform(")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn gpu_particle_shader_has_valid_compute_and_billboard_entrypoints() {
+    let module = naga::front::wgsl::parse_str(include_str!("gpu_particles.wgsl")).unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap();
+    let entrypoints: Vec<_> = module
+        .entry_points
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert_eq!(entrypoints, ["simulate", "vertex", "fragment"]);
+    assert_eq!(module.entry_points[0].workgroup_size, [64, 1, 1]);
+}

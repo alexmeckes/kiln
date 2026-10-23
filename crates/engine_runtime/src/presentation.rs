@@ -36,6 +36,9 @@ struct PoseFrame {
     sprite_skins: BTreeMap<String, SpriteSkin2d>,
     owners: BTreeMap<String, String>,
     camera_id: Option<String>,
+    camera_override: bool,
+    camera_protected: bool,
+    camera_cut: u64,
     camera: Option<FollowCameraView>,
 }
 
@@ -104,8 +107,34 @@ impl PoseFrame {
                 })
                 .collect(),
             camera_id,
+            camera_override: engine_features::camera_composition_observation(world).is_some_and(
+                |state| state.output.is_some() && (state.active.is_some() || state.blend.is_some()),
+            ),
+            camera_cut: engine_features::camera_composition_cut(world),
+            camera_protected: engine_features::camera_composition_obstruction_active(world),
             camera: follow_camera_view(world).ok().flatten(),
         }
+    }
+
+    /// Override views carry their own cut generation because overrides may have
+    /// no scene entity or live target. Base views keep the full hierarchy guards.
+    fn camera_continuous(&self, other: &Self) -> bool {
+        if self.camera_cut != other.camera_cut {
+            return false;
+        }
+        if self.camera_override || other.camera_override {
+            return true;
+        }
+        self.camera_id == other.camera_id
+            && self.camera_target == other.camera_target
+            && other
+                .camera_id
+                .as_ref()
+                .is_some_and(|id| self.continuous(other, id))
+            && other
+                .camera_target
+                .as_ref()
+                .is_some_and(|id| self.continuous(other, id))
     }
 
     fn compatible(&self, other: &Self) -> bool {
@@ -491,22 +520,24 @@ impl PresentationHistory {
 
     pub fn camera(&self, engine: &Engine, alpha: f32) -> Result<Option<FollowCameraView>, String> {
         checked_alpha(alpha)?;
+        // A completed physics sweep protects one sampled ray, not the curve between
+        // two views. Keep that resolved view for every render alpha, without doing
+        // physics work during drawing. This also covers a newly enabled receipt
+        // when an edit has invalidated the ordinary interpolation bracket.
+        if engine_features::camera_composition_obstruction_active(engine.world()) {
+            return follow_camera_view(engine.world());
+        }
         let Some((previous, current)) = self.pair(engine, alpha) else {
             return follow_camera_view(engine.world());
         };
+        // Disabling protection must not blend the prior corrected frame back into
+        // the first unprotected view. Ordinary interpolation resumes next tick.
+        if previous.camera_protected || current.camera_protected {
+            return follow_camera_view(engine.world());
+        }
         Ok(match (&previous.camera, &current.camera) {
             (Some(a), Some(b))
-                if a.projection == b.projection
-                    && previous.camera_id == current.camera_id
-                    && previous.camera_target == current.camera_target
-                    && current
-                        .camera_id
-                        .as_ref()
-                        .is_some_and(|id| previous.continuous(current, id))
-                    && current
-                        .camera_target
-                        .as_ref()
-                        .is_some_and(|id| previous.continuous(current, id)) =>
+                if a.projection == b.projection && previous.camera_continuous(current) =>
             {
                 Some(FollowCameraView {
                     target: Vec3::from_array(a.target)
@@ -514,8 +545,13 @@ impl PresentationHistory {
                         .to_array(),
                     yaw: a.yaw + shortest_angle(b.yaw - a.yaw) * alpha,
                     pitch: lerp(a.pitch, b.pitch, alpha),
-                    // Never interpolate beyond the latest admitted obstruction length.
-                    distance: lerp(a.distance, b.distance, alpha).min(b.distance),
+                    // Base views never interpolate beyond admitted obstruction. Explicit
+                    // composition distances follow their captured blend endpoints.
+                    distance: if previous.camera_override || current.camera_override {
+                        lerp(a.distance, b.distance, alpha)
+                    } else {
+                        lerp(a.distance, b.distance, alpha).min(b.distance)
+                    },
                     fov_y: lerp(a.fov_y, b.fov_y, alpha),
                     projection: b.projection,
                     ortho_height: lerp(a.ortho_height, b.ortho_height, alpha),
@@ -716,6 +752,9 @@ mod tests {
             sprite_skins: BTreeMap::new(),
             owners: BTreeMap::new(),
             camera_id: None,
+            camera_override: false,
+            camera_protected: false,
+            camera_cut: 0,
             camera: None,
         }
     }
@@ -871,6 +910,320 @@ mod tests {
         assert!(checked_alpha(-0.1).is_err());
         assert!(checked_alpha(1.).is_ok());
     }
+    #[test]
+    fn composed_camera_continuity_uses_cut_generation_without_live_target() {
+        let mut previous = frame(1, &[]);
+        let mut current = frame(2, &[]);
+        assert!(!previous.camera_continuous(&current));
+        current.camera_override = true;
+        assert!(previous.camera_continuous(&current));
+        previous.camera_override = true;
+        current.camera_override = false;
+        assert!(previous.camera_continuous(&current));
+        current.camera_cut = 1;
+        assert!(!previous.camera_continuous(&current));
+    }
+
+    #[test]
+    fn final_camera_protection_holds_completed_view_across_activation_disable_restore_and_cuts() {
+        use engine_core::{EngineBuilder, InputState, SystemDescriptor};
+        use engine_features::{
+            CameraCompositionObstructionConfig, CameraCompositionPlugin, CameraOverrideRequest,
+            CameraSource, FeaturesPlugin, FollowCameraProjection,
+            camera_composition_obstruction_active, configure_camera_composition_obstruction,
+            request_camera_override,
+        };
+        use engine_model::{EntityDef, Scene};
+        use engine_physics::{
+            PhysicsCameraCompositionPlugin, PhysicsCameraPlugin, PhysicsPlugin, RigidBody,
+        };
+        use serde_json::json;
+        const TARGET: &str = "24000000-0000-4000-8000-000000000001";
+        const CAMERA: &str = "24000000-0000-4000-8000-000000000002";
+        const WALL: &str = "24000000-0000-4000-8000-000000000003";
+        let entity = |components| EntityDef {
+            label: "Camera fixture".into(),
+            parent: None,
+            components,
+        };
+        let scene = Scene {
+            schema_version: 1,
+            id: "24000000-0000-4000-8000-000000000000".into(),
+            label: "Final camera presentation".into(),
+            entities: [
+                (
+                    TARGET.into(),
+                    entity([("engine.transform3d@1".into(), json!(Transform::default()))].into()),
+                ),
+                (
+                    CAMERA.into(),
+                    entity(
+                        [(
+                            "engine.follow_camera@1".into(),
+                            json!(FollowCamera {
+                                target: TARGET.into(),
+                                offset: [0.; 3],
+                                pitch: 0.,
+                                distance: 7.,
+                                follow_factor: 1.,
+                                ..Default::default()
+                            }),
+                        )]
+                        .into(),
+                    ),
+                ),
+                (
+                    WALL.into(),
+                    entity(
+                        [
+                            (
+                                "engine.transform3d@1".into(),
+                                json!(Transform {
+                                    translation: [0., 0., 3.],
+                                    scale: [8., 8., 1.],
+                                    ..Default::default()
+                                }),
+                            ),
+                            (
+                                "engine.rigid_body@1".into(),
+                                json!(RigidBody {
+                                    kind: "fixed".into(),
+                                    ..Default::default()
+                                }),
+                            ),
+                            (
+                                "engine.collider@1".into(),
+                                json!({"shape":"box","sensor":false}),
+                            ),
+                        ]
+                        .into(),
+                    ),
+                ),
+            ]
+            .into(),
+        };
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder.add_plugin(CameraCompositionPlugin).unwrap();
+        builder.add_plugin(PhysicsCameraPlugin).unwrap();
+        builder.add_plugin(PhysicsCameraCompositionPlugin).unwrap();
+        for action in ["protect", "disable", "cut"] {
+            builder
+                .register_action(action, "Presentation fixture control", 0., 1.)
+                .unwrap();
+        }
+        builder
+            .add_system(
+                SystemDescriptor::new("presentation_fixture.move").before("features.follow_camera"),
+                |world, context| {
+                    world.get_mut::<Transform>(TARGET).unwrap().translation[0] += 0.25;
+                    if context.input.action("protect") > 0. || context.input.action("cut") > 0. {
+                        configure_camera_composition_obstruction(
+                            world,
+                            Some(CameraCompositionObstructionConfig::default()),
+                        )?;
+                    }
+                    if context.input.action("cut") > 0. {
+                        let mut view = follow_camera_view(world)?.unwrap();
+                        view.target = [10., 0., 0.];
+                        view.projection = FollowCameraProjection::Orthographic;
+                        request_camera_override(
+                            world,
+                            CameraOverrideRequest {
+                                owner: world.entity_lifetime(TARGET).unwrap(),
+                                source: CameraSource::View { view },
+                                priority: 10,
+                                blend_ticks: 0,
+                            },
+                        )?;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        // A policy change after sampling is a real saved pending state. This
+        // leaves an adjacent protected/unprotected presentation bracket intact.
+        builder
+            .add_system(
+                SystemDescriptor::new("presentation_fixture.disable")
+                    .after("physics.camera_composition_obstruction"),
+                |world, context| {
+                    if context.input.action("disable") > 0. {
+                        configure_camera_composition_obstruction(world, None)?;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let mut engine = builder.build(scene, 1).unwrap();
+        let mut history = PresentationHistory::default();
+        history.set_enabled(true, &engine);
+        let input = |action: &str| InputState {
+            actions: [(action.into(), 1.)].into(),
+            ..Default::default()
+        };
+        let assert_completed = |history: &PresentationHistory, engine: &Engine| {
+            let before = engine.checkpoint().unwrap();
+            let view = follow_camera_view(engine.world()).unwrap();
+            for alpha in [0., 0.5, 1.] {
+                assert_eq!(history.camera(engine, alpha).unwrap(), view);
+                history.sample(engine, alpha, true).unwrap();
+            }
+            assert_eq!(
+                engine.checkpoint().unwrap(),
+                before,
+                "Presentation must be read-only"
+            );
+        };
+        engine.step(input("protect")).unwrap();
+        history.observe(&engine);
+        assert!(camera_composition_obstruction_active(engine.world()));
+        assert!(
+            follow_camera_view(engine.world())
+                .unwrap()
+                .unwrap()
+                .distance
+                < 7.
+        );
+        assert_completed(&history, &engine);
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        assert_completed(&history, &engine);
+        engine.step(input("disable")).unwrap();
+        history.observe(&engine);
+        assert!(camera_composition_obstruction_active(engine.world()));
+        assert_completed(&history, &engine);
+        let pending = engine.checkpoint().unwrap();
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        assert!(!camera_composition_obstruction_active(engine.world()));
+        assert!(history.pair(&engine, 0.).unwrap().0.camera_protected);
+        assert_completed(&history, &engine);
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        let a = history.camera(&engine, 0.).unwrap().unwrap();
+        let b = history.camera(&engine, 1.).unwrap().unwrap();
+        assert_ne!(
+            a.target, b.target,
+            "Ordinary interpolation resumes after the disabled bracket"
+        );
+        assert_eq!(
+            history.camera(&engine, 0.5).unwrap().unwrap().target[0],
+            (a.target[0] + b.target[0]) * 0.5
+        );
+        engine.restore(pending).unwrap();
+        history.snap(&engine);
+        assert_completed(&history, &engine);
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        assert_completed(&history, &engine);
+        engine.step(input("cut")).unwrap();
+        history.observe(&engine);
+        assert_completed(&history, &engine);
+        assert_eq!(
+            follow_camera_view(engine.world())
+                .unwrap()
+                .unwrap()
+                .projection,
+            FollowCameraProjection::Orthographic
+        );
+    }
+
+    #[test]
+    fn impulse_only_camera_snaps_when_base_target_is_recreated() {
+        use engine_core::{EngineBuilder, InputState, SystemDescriptor};
+        use engine_features::{
+            CameraCompositionPlugin, CameraImpulseRequest, FeaturesPlugin, FollowCamera,
+            add_camera_impulse,
+        };
+        use engine_model::{EntityDef, Scene};
+        const TARGET: &str = "23000000-0000-4000-8000-000000000001";
+        const CAMERA: &str = "23000000-0000-4000-8000-000000000002";
+        fn target(x: f32) -> EntityDef {
+            EntityDef {
+                label: "Target".into(),
+                parent: None,
+                components: BTreeMap::from([(
+                    "engine.transform3d@1".into(),
+                    serde_json::json!(Transform {
+                        translation: [x, 0., 0.],
+                        ..Transform::default()
+                    }),
+                )]),
+            }
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "23000000-0000-4000-8000-000000000003".into(),
+            label: "Impulse continuity".into(),
+            entities: BTreeMap::from([
+                (TARGET.into(), target(0.)),
+                (
+                    CAMERA.into(),
+                    EntityDef {
+                        label: "Camera".into(),
+                        parent: None,
+                        components: BTreeMap::from([(
+                            "engine.follow_camera@1".into(),
+                            serde_json::json!(FollowCamera {
+                                target: TARGET.into(),
+                                follow_factor: 1.,
+                                ..FollowCamera::default()
+                            }),
+                        )]),
+                    },
+                ),
+            ]),
+        };
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder.add_plugin(CameraCompositionPlugin).unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("replace_camera_target").before("features.follow_camera"),
+                |world, _| {
+                    if world.tick() == 1 {
+                        world.despawn(TARGET)?;
+                        world.spawn(TARGET, target(40.))?;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let mut engine = builder.build(scene, 1).unwrap();
+        let owner = engine.world().entity_lifetime(CAMERA).unwrap();
+        engine = engine
+            .edited_candidate(|world| {
+                add_camera_impulse(
+                    world,
+                    CameraImpulseRequest {
+                        owner,
+                        translation: [1., 0., 0.],
+                        yaw: 0.,
+                        pitch: 0.,
+                        duration_ticks: 10,
+                        wave: engine_features::CameraImpulseWave::Decay,
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let mut history = PresentationHistory::default();
+        history.set_enabled(true, &engine);
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        let previous = PoseFrame::capture(&engine);
+        assert!(!previous.camera_override);
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        let current = PoseFrame::capture(&engine);
+        assert!(!current.camera_override);
+        assert!(!previous.camera_continuous(&current));
+        let exact = follow_camera_view(engine.world()).unwrap();
+        assert_eq!(history.camera(&engine, 0.5).unwrap(), exact);
+    }
+
     #[test]
     fn camera_yaw_crosses_wrap_on_short_arc() {
         let a = std::f32::consts::PI - 0.1;

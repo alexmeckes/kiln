@@ -37,6 +37,8 @@ pub fn release_navigation2d(world: &mut EngineWorld, id: &str) -> Result<(), Str
     if world.resource::<Navigation2dOwnership>().is_none() {
         return Err("PhysicsNavigation2dPlugin is required for release".into());
     }
+    budgeted::cancel(world, id)?;
+    shared::release(world, id)?;
     stop(world, id)?;
     world.remove_component::<NavigationAgentState2d>(id)?;
     world.remove_component::<NavigationAgent2d>(id)?;
@@ -74,7 +76,11 @@ fn synchronize(world: &mut EngineWorld, startup: bool) -> Result<(), String> {
         let agent = world.get::<NavigationAgent2d>(id).unwrap();
         runtime::geometry(world, id, agent)?;
         if world.get::<NavigationAgentState2d>(id).is_none() {
-            if old.contains(id) && !startup {
+            if old.contains(id)
+                && !startup
+                && !budgeted::owner_replaced(world, id)
+                && !shared::owner_replaced(world, id)
+            {
                 return Err(
                     "Navigation2D runtime state was removed without releasing ownership".into(),
                 );
@@ -103,12 +109,16 @@ pub(super) fn before_follow(world: &mut EngineWorld) -> Result<(), String> {
 pub(super) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     synchronize(world, true)?;
     cache::refresh(world)?;
-    invalidate_changed_routes(world)
+    invalidate_changed_routes(world)?;
+    budgeted::synchronize(world)?;
+    shared::synchronize(world)
 }
 pub(super) fn reconcile(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     synchronize(world, false)?;
     cache::refresh(world)?;
-    invalidate_changed_routes(world)
+    invalidate_changed_routes(world)?;
+    budgeted::synchronize(world)?;
+    shared::synchronize(world)
 }
 pub(super) fn invalidate_changed_routes(world: &mut EngineWorld) -> Result<(), String> {
     for id in world.query::<NavigationAgent2d>() {

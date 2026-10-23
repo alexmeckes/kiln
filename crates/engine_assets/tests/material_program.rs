@@ -246,3 +246,45 @@ fn immutable_program_bounds_apply_to_direct_compile_and_parse() {
     value["textures"] = json!({"noise":{"asset":"A".repeat(64)}});
     assert_eq!(parse(value).unwrap_err()[0].code, "material_texture");
 }
+
+#[test]
+fn vertex_contract_is_explicit_bounded_and_portable() {
+    let source = format!(
+        "{IDENTITY}\nfn vertex_effect(input: VertexInput) -> VertexOutput {{ var output = vertex_default(input); output.position.y += sin(input.time_seconds + input.position.x) * param_amount(); return output; }}"
+    );
+    let mut value = document(&source);
+    value["parameters"] = json!({"amount":{"type":"float","default":0.25}});
+    assert!(
+        parse(value.clone()).is_err(),
+        "hook requires conservative bounds"
+    );
+    value["vertex"] = json!({"max_displacement":0.5});
+    let program = parse(value.clone()).unwrap();
+    assert!(
+        program
+            .compile()
+            .unwrap()
+            .wgsl
+            .contains("_engine_vertex_radius")
+    );
+    value["vertex"]["max_displacement"] = json!(0);
+    assert!(parse(value.clone()).is_err());
+    value["vertex"] = json!({"max_displacement":0.5});
+    value["source"] = json!(IDENTITY);
+    assert!(parse(value).is_err(), "bounds require matching hook");
+}
+
+#[test]
+fn vertex_program_rejects_texture_reads_even_through_helpers() {
+    let mut value = document(&format!(
+        "{IDENTITY}\nfn hidden(uv: vec2<f32>) -> vec3<f32> {{ return sample_noise(uv).xyz; }} fn vertex_effect(input: VertexInput) -> VertexOutput {{ return VertexOutput(input.position + hidden(input.uv), input.normal); }}"
+    ));
+    value["vertex"] = json!({"max_displacement":1});
+    value["textures"] = json!({"noise":{"asset":"a".repeat(64),"role":"data"}});
+    assert!(
+        parse(value)
+            .unwrap_err()
+            .iter()
+            .any(|e| e.code == "vertex_texture_contract")
+    );
+}
