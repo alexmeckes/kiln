@@ -405,6 +405,7 @@ bypass the project journal. Native checks do not establish browser rendering.
 ## Explicit kinematic targets
 
 Ordinary kinematic bodies support the shared [kinematic command queue](kinematic-commands.md)
-for one-step world-pose movement and teleport. Commands are saved, incarnation-pinned
+for one-step world-pose movement, fixed-orientation collider sweeps and teleport.
+Commands are saved, incarnation-pinned
 and report actual solver motion. They hold at the endpoint after one accepted step;
 existing character and marked platform movement retain exclusive authority.

@@ -185,7 +185,12 @@ ordinary kinematic bodies. Resolve from the reconciled pose; the last valid targ
 wins without intermediate movement. Preserve pins, pending work and historical
 receipts on restore. Stage before mutation, sample solved motion before holding,
 and restore temporary solver body types before publication. Character/platform
-ownership stays exclusive; commands do not imply collision-resolving movement.
+ownership stays exclusive. `MoveAndCollide` sweeps admitted convex/compound geometry
+against reconciled stationary blocker samples; source masks, exceptions and activity
+apply. Initial penetration stops without recovery; tangential/separating touch can
+escape. Preserve endpoint-derived travel, remainder and historical hit incarnations.
+Do not query live obstacles on restore, predict other queued motion or silently add
+sliding/rotational sweeps. Narrow-phase failures reject without partial movement.
 
 `docs/body-controls.md` defines shared queued 2D/3D dynamic-body intent. Apply
 commands after reconciliation and before integration; pins, pending commands,

@@ -41,13 +41,39 @@ impl KinematicPose {
 pub enum KinematicCommand {
     /// Reach this world pose at the end of the next accepted solver step.
     MoveTo { pose: KinematicPose },
+    /// Sweep the current collider without rotation. Margin backs off along the
+    /// displacement, in world meters; overlap at the start stops immediately.
+    MoveAndCollide { displacement: [f32; 3], margin: f32 },
     /// Set this world pose before integration, with zero travel velocity.
     Teleport { pose: KinematicPose },
 }
 impl KinematicCommand {
-    pub fn pose(&self) -> &KinematicPose {
+    /// Absolute target when present; relative sweeps resolve from the next boundary.
+    pub fn pose(&self) -> Option<&KinematicPose> {
         match self {
-            Self::MoveTo { pose } | Self::Teleport { pose } => pose,
+            Self::MoveTo { pose } | Self::Teleport { pose } => Some(pose),
+            Self::MoveAndCollide { .. } => None,
+        }
+    }
+    pub fn validate<const D: u8>(&self) -> Result<(), String> {
+        match self {
+            Self::MoveTo { pose } | Self::Teleport { pose } => pose.validate::<D>(),
+            Self::MoveAndCollide {
+                displacement,
+                margin,
+            } => {
+                if ![2, 3].contains(&D)
+                    || !vector::<D>(displacement, 100000.)
+                    || !margin.is_finite()
+                    || !(0. ..=1.).contains(margin)
+                {
+                    return Err(
+                        "Kinematic sweep requires bounded dimensional displacement and margin 0..1"
+                            .into(),
+                    );
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -63,7 +89,47 @@ pub enum KinematicOutcome {
     UnsupportedBody,
     VelocityOutOfRange,
     PoseOutOfRange,
+    QueryFailed,
     Superseded,
+}
+fn vector<const D: u8>(value: &[f32; 3], bound: f32) -> bool {
+    value.iter().all(|v| v.is_finite() && v.abs() <= bound) && (D != 2 || value[2] == 0.)
+}
+/// Historical collision observation, never a live reference to follow after a save.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KinematicHit {
+    pub collider: EntityLifetime,
+    /// Fraction of the original requested displacement at geometric impact.
+    pub fraction: f32,
+    /// World-space point on the blocking collider and its outward unit normal.
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub started_overlapping: bool,
+}
+impl KinematicHit {
+    #[doc(hidden)]
+    pub fn validate<const D: u8>(&self) -> Result<(), String> {
+        let norm: f32 = self.normal.iter().map(|v| v * v).sum();
+        if !self.fraction.is_finite()
+            || !(0. ..=1.).contains(&self.fraction)
+            || !vector::<D>(&self.point, 1_000_000_000.)
+            || !vector::<D>(&self.normal, 1.001)
+            || (norm - 1.).abs() > 0.001
+            || (self.started_overlapping && self.fraction != 0.)
+        {
+            return Err("Invalid kinematic collision observation".into());
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KinematicSweep {
+    pub start: [f32; 3],
+    pub travel: [f32; 3],
+    pub remainder: [f32; 3],
+    pub hit: Option<KinematicHit>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,6 +138,7 @@ pub struct KinematicMotion {
     /// Solver velocity during this step; the command holds at its endpoint afterwards.
     pub linear: [f32; 3],
     pub angular: [f32; 3],
+    pub sweep: Option<KinematicSweep>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,7 +166,7 @@ pub fn validate<const D: u8>(state: &KinematicCommands<D>) -> Result<(), String>
     }
     let mut last = 0;
     for r in &state.records {
-        r.command.pose().validate::<D>()?;
+        r.command.validate::<D>()?;
         if r.id.0 <= last || r.id.0 > state.serial {
             return Err("Invalid kinematic command sequence".into());
         }
@@ -114,6 +181,33 @@ pub fn validate<const D: u8>(state: &KinematicCommands<D>) -> Result<(), String>
                 angular: m.angular,
             }
             .validate::<D>()?;
+            match (&r.command, &m.sweep) {
+                (KinematicCommand::MoveAndCollide { displacement, .. }, Some(sweep)) => {
+                    if !vector::<D>(&sweep.start, 100000.)
+                        || !vector::<D>(&sweep.travel, 100000.)
+                        || !vector::<D>(&sweep.remainder, 100000.)
+                        || (0..3).any(|i| {
+                            sweep.travel[i] != m.end.translation[i] - sweep.start[i]
+                                || sweep.remainder[i] != displacement[i] - sweep.travel[i]
+                        })
+                    {
+                        return Err(
+                            "Kinematic sweep travel/remainder disagrees with sampled endpoint"
+                                .into(),
+                        );
+                    }
+                    if let Some(hit) = &sweep.hit {
+                        hit.validate::<D>()?;
+                        if hit.collider.entity_id == r.target.entity_id {
+                            return Err("Kinematic sweep cannot hit itself".into());
+                        }
+                    }
+                }
+                (KinematicCommand::MoveAndCollide { .. }, None) | (_, Some(_)) => {
+                    return Err("Kinematic command/sweep receipt mismatch".into());
+                }
+                (_, None) => {}
+            }
             if matches!(r.command, KinematicCommand::Teleport { .. })
                 && (m.linear != [0.; 3] || m.angular != [0.; 3])
             {
@@ -134,7 +228,23 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         .resources
         .get_mut(kinematic_commands_name::<D>())
         .unwrap()
-        .descriptor["kinematic_contract"] = serde_json::json!({"version":1,"dimension":D,"commands":["move_to","teleport"],"max_commands":MAX_KINEMATIC_COMMANDS,"timing":"next_positive_solver_step","authority":"ordinary_kinematic_only","coordinates":"world_xyz_xy_z_zero","completion":"one_step_then_hold","receipts":"explicit_acknowledgement"});
+        .descriptor["kinematic_contract"] = serde_json::json!({
+        "version": 2, "dimension": D,
+        "commands": ["move_to", "move_and_collide", "teleport"],
+        "max_commands": MAX_KINEMATIC_COMMANDS,
+        "timing": "next_positive_solver_step", "authority": "ordinary_kinematic_only",
+        "coordinates": "world_xyz_xy_z_zero", "completion": "one_step_then_hold",
+        "receipts": "explicit_acknowledgement",
+        "sweep": {
+            "geometry": "admitted_collider_convex_or_compound_fixed_orientation",
+            "blockers": "reconciled_stationary_snapshot",
+            "filters": "source_collision_masks_pair_exclusions_enabled_nonsensors",
+            "margin": "backoff_along_displacement_0_to_1_meters",
+            "penetration": "stop_without_recovery",
+            "touching": "allow_tangential_or_separating_motion",
+            "hit_identity": "historical_entity_incarnation"
+        }
+    });
     b.add_restore_validator(|w| {
         let s = w
             .resource::<KinematicCommands<D>>()
@@ -142,6 +252,14 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         validate(s)?;
         for r in &s.records {
             w.validate_entity_lifetime_history(&r.target)?;
+            if let Some(hit) = r
+                .motion
+                .as_ref()
+                .and_then(|m| m.sweep.as_ref())
+                .and_then(|s| s.hit.as_ref())
+            {
+                w.validate_entity_lifetime_history(&hit.collider)?;
+            }
         }
         Ok(())
     });
@@ -153,7 +271,7 @@ pub fn enqueue<const D: u8>(
     target: &EntityLifetime,
     command: KinematicCommand,
 ) -> Result<KinematicCommandId, String> {
-    command.pose().validate::<D>()?;
+    command.validate::<D>()?;
     if w.entity_lifetime(&target.entity_id).as_ref() != Some(target) {
         return Err("Kinematic target incarnation expired".into());
     }

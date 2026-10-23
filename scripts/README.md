@@ -857,3 +857,8 @@ rotation, lifetimes, pause and saved continuation. Requires the pinned Rust/Wasm
 and wasm-bindgen tools and 12 GiB free. Uses the root Cargo cache with two jobs;
 writes compressed observations, bindings and a report to a fresh evidence directory.
 It creates no game. See [the contract](../docs/kinematic-commands.md).
+
+`node crates/engine_runtime/examples/verify_kinematic_sweeps.mjs NEW_DIRECTORY`
+uses the same prerequisites/cache discipline for exact thin-wall, overlap/touch,
+compound, filter, parented-body and saved-hit conformance. It writes compressed
+native/Wasm observations, Node bindings and a report; no game or device claim.

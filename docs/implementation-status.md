@@ -334,8 +334,11 @@ recorded in [performance evidence](performance.md).
 movement and teleport for ordinary 2D/3D kinematics. Bounded incarnation-pinned
 queues retain pending work and solved motion receipts across pause and saves;
 cancellation, supersession and authority changes are explicit. Target motion can
-push dynamic bodies and then holds; it does not add collision-resolving movement,
-rotational sweeps or platform carry policy.
+push dynamic bodies and then holds. `MoveAndCollide` additionally sweeps the admitted
+collider at fixed orientation and returns actual travel, remainder and historical
+hit identity/geometry. It respects masks, exclusions and activation, handles compound
+gaps and uses reconciled stationary blocker samples. There is no automatic sliding,
+depenetration, relative-motion prediction, rotational sweep or platform carry policy.
 
 [Rigid-body controls](body-controls.md) provide shared queued 2D/3D center and
 point impulses, angular impulses, velocity replacement, persistent force/torque

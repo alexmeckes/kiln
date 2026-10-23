@@ -36,7 +36,7 @@ Choose by intent and body authority; each API owns a different part of state.
 
 | Intent | API or component | Important distinction |
 | --- | --- | --- |
-| Move or teleport an ordinary kinematic body | [Kinematic commands](kinematic-commands.md) | One-step targets generate travel velocity; teleport does not. Both hold afterward. |
+| Move or teleport an ordinary kinematic body | [Kinematic commands](kinematic-commands.md) | Targets prescribe motion; `MoveAndCollide` stops at a sampled blocker; teleport has no travel velocity. All hold afterward. |
 | Apply one impulse, set velocity or wake a body | `queue_body_command` | A saved ticket reports whether the solver accepted the request; acknowledge terminal receipts. |
 | Replace one persistent force/torque base | `SetForces` / `ClearForces` | Setters replace the base; repeated calls do not accumulate it. |
 | Combine forces from several producers or override gravity | [Owned influences](body-influences.md) | Independently pinned contributions add to the base; `ClearForces` does not cancel them. |

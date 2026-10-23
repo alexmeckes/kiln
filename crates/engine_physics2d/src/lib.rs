@@ -13,6 +13,7 @@ mod collision_exceptions;
 pub use collision_exceptions::add_collision_exception;
 mod body_controls;
 mod kinematic_commands;
+mod kinematic_sweep;
 pub use body_controls::{add_body_influence, body_motion, queue_body_command};
 pub use kinematic_commands::queue_kinematic_command;
 mod contacts;
