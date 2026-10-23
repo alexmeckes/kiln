@@ -125,6 +125,9 @@ work quotas and next-boundary receipts. Callbacks are pure bounded units, not
 preemptible threads. Preserve cursor, progress, revisions and incarnation owners;
 reserve terminal metadata capacity and acknowledge receipts explicitly. Producers
 replace changed inputs; never silently resample live dependencies on restore.
+Opt-in native parallel steps use captured data only, join at the boundary and
+admit results in deterministic order. Worker counts are transient; Wasm retains
+the serial algorithm. Never dispatch ordinary systems using this capability.
 `docs/spatial-volumes.md` defines collider-free sphere/affine-box overlaps and
 retained transient indexes. Reject ill-conditioned composed geometry, use AABBs
 only for broadphase, and keep historical hits separate from live references.

@@ -1,4 +1,4 @@
-//! Deterministic, serial, explicitly budgeted computations. A work unit is one
+//! Deterministic, explicitly budgeted captured computations. A work unit is one
 //! trusted pure callback, not a hard time limit or an operating-system task.
 use super::*;
 use crate::deferred_commands::EntityLifetime;
@@ -437,6 +437,7 @@ struct RuntimeJobs {
 struct JobBinding {
     ty: TypeId,
     descriptor: Value,
+    parallel: bool,
     validate: fn(&Record) -> Result<(), String>,
     step: fn(&CachedPayload, &CachedPayload) -> Result<WireStep, String>,
 }
@@ -449,6 +450,7 @@ pub(crate) struct JobRegistry {
     limits: JobLimits,
     bindings: BTreeMap<String, JobBinding>,
     execute: bool,
+    worker_limit: usize,
 }
 
 #[derive(Default)]
@@ -475,6 +477,7 @@ impl Plugin for RuntimeJobsPlugin {
             limits: self.limits.clone(),
             bindings: BTreeMap::new(),
             execute: true,
+            worker_limit: 1,
         });
         Ok(())
     }
@@ -582,6 +585,40 @@ fn step_typed<J: RuntimeJob>(
     }
 }
 impl EngineBuilder {
+    /// Set the maximum number of concurrent captured job callbacks (1..=8).
+    /// This host execution setting does not affect the catalog or saved state.
+    /// Wasm always executes callbacks on the simulation thread.
+    pub fn set_job_worker_limit(&mut self, workers: usize) -> Result<&mut Self, String> {
+        if !(1..=8).contains(&workers) {
+            return Err("Runtime job worker limit must be 1..=8".into());
+        }
+        self.registry
+            .runtime_jobs
+            .as_mut()
+            .ok_or("Install RuntimeJobsPlugin first")?
+            .worker_limit = workers;
+        Ok(self)
+    }
+
+    /// Opt a pure captured job into concurrent execution with other opted-in jobs.
+    /// The same purity and bounded-unit contract applies on every platform.
+    pub fn register_parallel_job<J: RuntimeJob>(
+        &mut self,
+        name: &str,
+        descriptor: Value,
+    ) -> Result<&mut Self, String> {
+        self.register_job::<J>(name, descriptor)?;
+        self.registry
+            .runtime_jobs
+            .as_mut()
+            .unwrap()
+            .bindings
+            .get_mut(name)
+            .unwrap()
+            .parallel = true;
+        Ok(self)
+    }
+
     /// Register immutable typed callback code; no job callback executes here.
     pub fn register_job<J: RuntimeJob>(
         &mut self,
@@ -620,6 +657,7 @@ impl EngineBuilder {
             JobBinding {
                 ty: TypeId::of::<J>(),
                 descriptor,
+                parallel: false,
                 validate: validate_typed::<J>,
                 step: step_typed::<J>,
             },
@@ -1155,7 +1193,99 @@ pub(crate) fn disable_execution(registry: &mut Registry) {
         jobs.execute = false;
     }
 }
+type CapturedStep = (
+    fn(&CachedPayload, &CachedPayload) -> Result<WireStep, String>,
+    CachedPayload,
+    CachedPayload,
+);
+
+fn execute_step((step, input, progress): CapturedStep) -> Result<WireStep, String> {
+    // A panic is a failed boundary, never a detached worker or partial queue.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(&input, &progress)))
+        .unwrap_or_else(|_| Err("captured callback panicked".into()))
+}
+
+fn execute_steps(work: Vec<CapturedStep>) -> Vec<Result<WireStep, String>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if work.len() > 1 {
+        return std::thread::scope(|scope| {
+            let handles: Vec<_> = work
+                .into_iter()
+                .map(|unit| {
+                    std::thread::Builder::new().spawn_scoped(scope, move || execute_step(unit))
+                })
+                .collect();
+            // Join every callback before inspecting outcomes. Preserve selection
+            // order even when callbacks finish or fail in a different order.
+            handles
+                .into_iter()
+                .map(|handle| match handle {
+                    Ok(handle) => handle
+                        .join()
+                        .unwrap_or_else(|_| Err("captured worker panicked".into())),
+                    Err(_) => Err("could not spawn captured job worker".into()),
+                })
+                .collect()
+        });
+    }
+    work.into_iter().map(execute_step).collect()
+}
+
+fn next_ticket(eligible: &BTreeSet<u64>, cursor: u64) -> u64 {
+    *eligible
+        .range((
+            std::ops::Bound::Excluded(cursor),
+            std::ops::Bound::Unbounded,
+        ))
+        .next()
+        .or_else(|| eligible.first())
+        .expect("work selection requires a nonempty eligible set")
+}
+
+fn merge_step(
+    candidate: &mut RuntimeJobs,
+    eligible: &mut BTreeSet<u64>,
+    registry: &JobRegistry,
+    ticket: u64,
+    tick: u64,
+    result: Result<WireStep, String>,
+) -> Result<(), String> {
+    let record = candidate.entries.get_mut(&ticket).unwrap();
+    let binding = &registry.bindings[&record.kind];
+    let next = result.map_err(|error| format!("Runtime job {} step: {error}", record.kind))?;
+    record.progress = next.progress;
+    record.validated_payload = Arc::default();
+    record.work_units = record
+        .work_units
+        .checked_add(1)
+        .filter(|units| *units <= MAX_TICK)
+        .ok_or("Runtime job work counter exhausted")?;
+    if let Some(output) = next.output {
+        record.state = State::Pending {
+            ready_tick: tick
+                .checked_add(1)
+                .filter(|tick| *tick <= MAX_TICK)
+                .ok_or("Runtime job completion tick exhausted")?,
+            output,
+        };
+        eligible.remove(&ticket);
+    }
+    validate_record(record, &registry.limits, binding)?;
+    candidate.cursor = ticket;
+    // Validate each logical result in serial order. Later pure callbacks in a
+    // parallel wave may already have computed speculative results; none become
+    // authoritative unless the entire boundary is admitted.
+    validate_capacity(candidate, &registry.limits)
+}
+
 pub(crate) fn advance(world: &mut EngineWorld) -> Result<(), String> {
+    // Validators and custom serde are trusted callback code too. A native
+    // unwinding panic must quarantine through the same boundary error path.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| advance_candidate(world)))
+        .unwrap_or_else(|_| Err("Runtime job boundary callback panicked".into()))
+}
+
+fn advance_candidate(world: &mut EngineWorld) -> Result<(), String> {
     validate_world(world)?;
     let registry = world.registry.runtime_jobs.as_ref().unwrap();
     if world.resource::<RuntimeJobs>().unwrap().entries.is_empty() {
@@ -1199,44 +1329,77 @@ pub(crate) fn advance(world: &mut EngineWorld) -> Result<(), String> {
         })
         .map(|(id, _)| *id)
         .collect();
-    for _ in 0..registry.limits.work_units_per_tick {
-        let Some(ticket) = eligible
-            .range((
-                std::ops::Bound::Excluded(candidate.cursor),
-                std::ops::Bound::Unbounded,
-            ))
-            .next()
-            .or_else(|| eligible.first())
-            .copied()
-        else {
-            break;
-        };
-        let record = candidate.entries.get_mut(&ticket).unwrap();
+    let mut remaining = registry.limits.work_units_per_tick;
+    while remaining > 0 && !eligible.is_empty() {
+        let first = next_ticket(&eligible, candidate.cursor);
+        let record = &candidate.entries[&first];
         let binding = &registry.bindings[&record.kind];
-        let next = (binding.step)(&record.input, &record.progress)
-            .map_err(|error| format!("Runtime job {} step: {error}", record.kind))?;
-        record.progress = next.progress;
-        record.validated_payload = Arc::default();
-        record.work_units = record
-            .work_units
-            .checked_add(1)
-            .filter(|units| *units <= MAX_TICK)
-            .ok_or("Runtime job work counter exhausted")?;
-        if let Some(output) = next.output {
-            record.state = State::Pending {
-                ready_tick: world
-                    .tick
-                    .checked_add(1)
-                    .filter(|tick| *tick <= MAX_TICK)
-                    .ok_or("Runtime job completion tick exhausted")?,
-                output,
-            };
-            eligible.remove(&ticket);
+        let wave_limit = registry
+            .worker_limit
+            .min(remaining as usize)
+            .min(eligible.len());
+        let can_parallel = wave_limit > 1 && binding.parallel && {
+            let second = next_ticket(&eligible, first);
+            registry.bindings[&candidate.entries[&second].kind].parallel
+        };
+        if !can_parallel {
+            // Preserve the legacy single-unit dispatch path without allocating
+            // wave vectors, including a parallel unit before a serial barrier.
+            let result =
+                execute_step((binding.step, record.input.clone(), record.progress.clone()));
+            merge_step(
+                &mut candidate,
+                &mut eligible,
+                registry,
+                first,
+                world.tick,
+                result,
+            )?;
+            remaining -= 1;
+            continue;
         }
-        validate_record(record, &registry.limits, binding)?;
-        candidate.cursor = ticket;
-        // Enforce total capacity before another callback can observe the next unit.
-        validate_capacity(&candidate, &registry.limits)?;
+        // A wave is a prefix of the serial round-robin schedule with no repeated
+        // ticket. Continuations depend on the preceding unit, so stop at wrap.
+        let mut tickets = Vec::new();
+        let mut cursor = candidate.cursor;
+        while tickets.len() < wave_limit {
+            let ticket = next_ticket(&eligible, cursor);
+            if tickets.contains(&ticket) {
+                break;
+            }
+            let record = &candidate.entries[&ticket];
+            if !registry.bindings[&record.kind].parallel {
+                if tickets.is_empty() {
+                    tickets.push(ticket);
+                }
+                break;
+            }
+            tickets.push(ticket);
+            cursor = ticket;
+        }
+        let work: Vec<_> = tickets
+            .iter()
+            .map(|ticket| {
+                let record = &candidate.entries[ticket];
+                (
+                    registry.bindings[&record.kind].step,
+                    record.input.clone(),
+                    record.progress.clone(),
+                )
+            })
+            .collect();
+        let results = execute_steps(work);
+        for (ticket, result) in tickets.into_iter().zip(results) {
+            remaining -= 1;
+            merge_step(
+                &mut candidate,
+                &mut eligible,
+                registry,
+                ticket,
+                world.tick,
+                result,
+            )?;
+        }
     }
     // Publication/cancellation metadata is covered by the active reservation,
     // and is still rechecked before committing the complete boundary candidate.
@@ -1256,6 +1419,15 @@ pub(crate) fn include_catalog(registry: &Registry, catalog: &mut Value) {
             "owner":"entity_incarnation_and_inherited_activation","scope":"scene",
             "types":jobs.bindings.iter().map(|(name,binding)| (name.clone(),binding.descriptor.clone())).collect::<BTreeMap<_,_>>()
         });
+        let parallel: Vec<_> = jobs
+            .bindings
+            .iter()
+            .filter(|(_, binding)| binding.parallel)
+            .map(|(name, _)| name)
+            .collect();
+        if !parallel.is_empty() {
+            catalog["runtime_jobs"]["parallel_types"] = json!(parallel);
+        }
     }
 }
 
@@ -1486,6 +1658,7 @@ mod payload_cache_tests {
         let binding = JobBinding {
             ty: TypeId::of::<()>(),
             descriptor: json!({}),
+            parallel: false,
             validate,
             step: unused_step,
         };
@@ -1569,6 +1742,7 @@ mod payload_cache_tests {
         let binding = JobBinding {
             ty: TypeId::of::<Probe>(),
             descriptor: json!({}),
+            parallel: false,
             validate: validate_typed::<Probe>,
             step: step_typed::<Probe>,
         };
