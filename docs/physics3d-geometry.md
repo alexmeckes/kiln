@@ -7,6 +7,9 @@ never silently changes a body's collision shape.
 For opt-in completed solver points, normals, measured normal impulses and reliable
 lifetime-aware notifications, see [structured contacts](physics-contacts.md).
 
+For queued forces, torque, center/off-center impulses, velocity and wake controls
+on ordinary dynamic bodies, see [shared body controls](body-controls.md).
+
 ## Authored geometry
 
 `engine.collider@1` retains its existing `{shape, sensor}` format. Set `shape` to

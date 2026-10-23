@@ -8,6 +8,9 @@ fixed 60 Hz tick. This is Rapier **2D**, not a constrained 3D simulation.
 For opt-in completed solver points, normals, measured normal impulses and reliable
 lifetime-aware notifications, see [structured contacts](physics-contacts.md).
 
+For queued forces, torque, center/off-center impulses, velocity and wake controls
+on ordinary dynamic bodies, see [shared body controls](body-controls.md).
+
 ## Authoring and coordinates
 
 Sprites and physical bodies share `engine.transform3d@1`: X points right, Y points

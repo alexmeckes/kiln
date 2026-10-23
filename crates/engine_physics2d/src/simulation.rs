@@ -346,6 +346,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
     let gravity = validated_gravity(world)?;
     reconcile(world)?;
     crate::joints_backend::reconcile(world)?;
+    let forced = crate::body_controls::apply(world, context.dt)?;
     crate::character::step(world, context)?;
     crate::top_down::step(world, context)?;
     let mut events = Vec::new();
@@ -355,6 +356,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         state.world.integration_parameters.dt = context.dt;
         crate::joints_backend::begin_step(state);
         state.world.step();
+        crate::body_controls::clear_transient(state, &forced);
         let (contacts, sensors) = state::pairs(state);
         for pair in contacts.difference(&state.contacts) {
             events.push(("physics2d.collision.started", pair.clone()));

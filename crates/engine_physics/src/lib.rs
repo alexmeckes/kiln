@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod body_controls;
+pub use body_controls::{body_motion, queue_body_command};
 mod contacts;
 pub use contacts::PhysicsContactsPlugin;
 mod behavior_interaction;
@@ -343,6 +345,8 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
             || !body.rotation().is_finite()
             || !body.linvel().is_finite()
             || !body.angvel().is_finite()
+            || body.user_force() != Vector::ZERO
+            || body.user_torque() != Vector::ZERO
             || !collider.translation().is_finite()
             || !collider.rotation().is_finite()
         {
@@ -519,6 +523,7 @@ pub struct PhysicsPlugin;
 impl Plugin for PhysicsPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         PhysicsTypesPlugin.build(builder)?;
+        engine_core::body_controls::register_body_controls::<3>(builder)?;
         audio::register(builder)?;
         perception::register(builder)?;
         particles::register(builder)?;
@@ -549,6 +554,7 @@ impl Plugin for PhysicsPlugin {
             initialize,
         )?;
         let mut step_descriptor = SystemDescriptor::new("physics.step")
+            .writes(engine_core::body_controls::body_controls_name::<3>())
             .reads(PHYSICS_SETTINGS)
             .reads(COLLIDER)
             .reads(TRIMESH_COLLIDER)
@@ -1055,6 +1061,7 @@ fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
 }
 fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     reconcile(world, ReconcileIntent::PrepareStep)?;
+    let forced = body_controls::apply(world, context.dt)?;
     ragdoll_balance::apply(world, context)?;
     vehicle::apply(world, context)?;
     let motion = character::step(world, context)?;
@@ -1069,6 +1076,7 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         physics.world.integration_parameters.dt = context.dt;
         joints_backend::begin_step(physics);
         physics.world.step();
+        body_controls::clear_transient(physics, &forced);
         let reverse: BTreeMap<_, _> = physics
             .links
             .iter()

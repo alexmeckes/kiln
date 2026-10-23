@@ -24,6 +24,7 @@ pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub mod activation;
 pub mod atomic_commands;
+pub mod body_controls;
 pub mod change_tracking;
 pub mod contact_observations;
 pub mod damping;

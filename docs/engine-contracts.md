@@ -180,6 +180,13 @@ reset. Restore validates captured frames without resampling live transforms or
 rewriting later edits. Physical movement and skeletal joints retain their own
 subsystem authority.
 
+`docs/body-controls.md` defines shared queued 2D/3D dynamic-body intent. Apply
+commands after reconciliation and before integration; pins, pending commands,
+receipts and persistent forces survive saves. Force setters replace rather than
+accumulate. Stage body mutations before publication, preserve rejected commands'
+preimages, and clear backend accumulators after each step. Inactive/global-paused
+bodies defer intent. Restore validates historical pins without executing cleanup.
+
 `docs/physics-contacts.md` defines opt-in completed 2D/3D solver contact frames.
 Keep historical witnesses and incarnations through zero-time edits and restore.
 Read solved cluster manifolds for impulses; mark merged subshape provenance and

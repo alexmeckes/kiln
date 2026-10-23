@@ -793,3 +793,13 @@ pause, independent notification readers and saved continuation. It needs the
 pinned Rust/Wasm toolchain, wasm-bindgen and Node, checks for 12 GiB free, reuses
 the SDK target and writes compressed evidence to a fresh directory. No new game,
 private Cargo cache or device is created. See [the contract](../docs/physics-contacts.md).
+
+### Shared rigid-body controls
+
+`node crates/engine_runtime/examples/verify_body_controls.mjs NEW_DIRECTORY`
+compares complete native-dev/release-Node-Wasm 2D/3D states for impulses,
+persistent forces, torque, velocity, wake, pause, cancellation, incarnation
+replacement and save continuation. Independent mass/inertia checks verify the
+physical effect. It uses two build jobs, the shared SDK target and compressed
+traces; it requires 12 GiB free. No game, private Cargo cache or device is created.
+See [the contract](../docs/body-controls.md).
