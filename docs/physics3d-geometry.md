@@ -156,3 +156,10 @@ native/Wasm geometry, snapshots and solver-checkpoint continuation. The fixture
 is engine-only and contains no game rules. Retained evidence lives under
 `target/geometry3d-conformance`; it does not establish GPU behavior, decomposition,
 rotational casts or unlimited cooking capacity.
+
+## Explicit kinematic targets
+
+Ordinary kinematic bodies support the shared [kinematic command queue](kinematic-commands.md)
+for one-step world-pose movement and teleport. Commands are saved, incarnation-pinned
+and report actual solver motion. They hold at the endpoint after one accepted step;
+existing character and marked platform movement retain exclusive authority.

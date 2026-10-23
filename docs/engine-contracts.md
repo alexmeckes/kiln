@@ -180,6 +180,13 @@ reset. Restore validates captured frames without resampling live transforms or
 rewriting later edits. Physical movement and skeletal joints retain their own
 subsystem authority.
 
+`docs/kinematic-commands.md` defines one-step target motion versus teleport for
+ordinary kinematic bodies. Resolve from the reconciled pose; the last valid target
+wins without intermediate movement. Preserve pins, pending work and historical
+receipts on restore. Stage before mutation, sample solved motion before holding,
+and restore temporary solver body types before publication. Character/platform
+ownership stays exclusive; commands do not imply collision-resolving movement.
+
 `docs/body-controls.md` defines shared queued 2D/3D dynamic-body intent. Apply
 commands after reconciliation and before integration; pins, pending commands,
 receipts and persistent forces survive saves. Force setters replace rather than

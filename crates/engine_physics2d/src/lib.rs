@@ -12,7 +12,9 @@ pub use motion_settings::{BODY_MOTION_SETTINGS, BodyMotionSettings2d};
 mod collision_exceptions;
 pub use collision_exceptions::add_collision_exception;
 mod body_controls;
+mod kinematic_commands;
 pub use body_controls::{add_body_influence, body_motion, queue_body_command};
+pub use kinematic_commands::queue_kinematic_command;
 mod contacts;
 pub use contacts::Physics2dContactsPlugin;
 mod behavior_interaction;
@@ -84,6 +86,7 @@ impl Plugin for Physics2dPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         Physics2dTypesPlugin.build(builder)?;
         engine_core::body_controls::register_body_controls::<2>(builder)?;
+        engine_core::kinematic_commands::register_kinematic_commands::<2>(builder)?;
         engine_core::body_influences::register_body_influences::<2>(builder)?;
         engine_core::collision_exceptions::register_collision_exceptions::<2>(builder)?;
         audio::register(builder)?;
@@ -140,6 +143,7 @@ impl Plugin for Physics2dPlugin {
             .reads(BODY_MASS_PROPERTIES)
             .reads(PHYSICS_MATERIAL)
             .writes(engine_core::body_controls::body_controls_name::<2>())
+            .writes(engine_core::kinematic_commands::kinematic_commands_name::<2>())
             .writes(engine_core::body_influences::body_influences_name::<2>())
             .reads(PHYSICS_JOINT2D)
             .writes(JOINT_STATE2D)

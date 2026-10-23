@@ -848,3 +848,12 @@ combination rules, runtime edits, sleep and saved continuation. It uses the SDK
 `target`, two Cargo jobs, pinned wasm-bindgen and a fresh evidence directory with
 at least 12 GiB free. No game, private cache or GPU/device check is created.
 See [the material contract](../docs/physics-materials.md).
+
+### Kinematic command conformance
+
+`node crates/engine_runtime/examples/verify_kinematic_commands.mjs NEW_DIRECTORY`
+checks exact native-dev/release Node-Wasm target motion, teleport, dynamic pushing,
+rotation, lifetimes, pause and saved continuation. Requires the pinned Rust/Wasm
+and wasm-bindgen tools and 12 GiB free. Uses the root Cargo cache with two jobs;
+writes compressed observations, bindings and a report to a fresh evidence directory.
+It creates no game. See [the contract](../docs/kinematic-commands.md).

@@ -373,6 +373,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
     reconcile(world)?;
     crate::joints_backend::reconcile(world)?;
     let forced = crate::body_controls::apply(world, context.dt)?;
+    let mut kinematics = crate::kinematic_commands::apply(world, context.dt)?;
     crate::character::step(world, context)?;
     crate::top_down::step(world, context)?;
     let mut events = Vec::new();
@@ -384,6 +385,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         let filter = crate::collision_exceptions::PairFilter::new(state);
         state.world.step_with_events(&filter, &());
         crate::body_controls::clear_transient(state, &forced);
+        crate::kinematic_commands::finish(state, &mut kinematics);
         let (contacts, sensors) = state::pairs(state);
         for pair in contacts.difference(&state.contacts) {
             events.push(("physics2d.collision.started", pair.clone()));
@@ -399,6 +401,11 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         }
         state.contacts = contacts;
         state.sensors = sensors;
+    }
+    if let Some(plan) = kinematics {
+        *world
+            .resource_mut::<engine_core::kinematic_commands::KinematicCommands<2>>()
+            .unwrap() = plan.controls;
     }
     crate::joints_backend::complete(world)?;
     crate::top_down::complete(world)?;

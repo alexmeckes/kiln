@@ -20,7 +20,9 @@ pub use motion_settings::{BODY_MOTION_SETTINGS, BodyMotionSettings3d};
 mod collision_exceptions;
 pub use collision_exceptions::add_collision_exception;
 mod body_controls;
+mod kinematic_commands;
 pub use body_controls::{add_body_influence, body_motion, queue_body_command};
+pub use kinematic_commands::queue_kinematic_command;
 mod contacts;
 pub use contacts::PhysicsContactsPlugin;
 mod behavior_interaction;
@@ -567,6 +569,7 @@ impl Plugin for PhysicsPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         PhysicsTypesPlugin.build(builder)?;
         engine_core::body_controls::register_body_controls::<3>(builder)?;
+        engine_core::kinematic_commands::register_kinematic_commands::<3>(builder)?;
         engine_core::body_influences::register_body_influences::<3>(builder)?;
         engine_core::collision_exceptions::register_collision_exceptions::<3>(builder)?;
         audio::register(builder)?;
@@ -606,6 +609,7 @@ impl Plugin for PhysicsPlugin {
             .reads(BODY_MASS_PROPERTIES)
             .reads(PHYSICS_MATERIAL)
             .writes(engine_core::body_controls::body_controls_name::<3>())
+            .writes(engine_core::kinematic_commands::kinematic_commands_name::<3>())
             .writes(engine_core::body_influences::body_influences_name::<3>())
             .reads(PHYSICS_SETTINGS)
             .reads(COLLIDER)
@@ -1130,6 +1134,7 @@ fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
 fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     reconcile(world, ReconcileIntent::PrepareStep)?;
     let forced = body_controls::apply(world, context.dt)?;
+    let mut kinematics = kinematic_commands::apply(world, context.dt)?;
     ragdoll_balance::apply(world, context)?;
     vehicle::apply(world, context)?;
     let motion = character::step(world, context)?;
@@ -1146,6 +1151,7 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         let filter = collision_exceptions::PairFilter::new(physics);
         physics.world.step_with_events(&filter, &());
         body_controls::clear_transient(physics, &forced);
+        kinematic_commands::finish(physics, &mut kinematics);
         let reverse: BTreeMap<_, _> = physics
             .links
             .iter()
@@ -1194,6 +1200,11 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
             link.last_local = physical_local_transform(&link.last_transform, link.parent_matrix);
             updates.push((id.clone(), link.last_local.clone(), link.config.clone()));
         }
+    }
+    if let Some(plan) = kinematics {
+        *world
+            .resource_mut::<engine_core::kinematic_commands::KinematicCommands<3>>()
+            .unwrap() = plan.controls;
     }
     for (id, transform, config) in updates {
         // Fixed/sleeping bodies commonly publish exactly the previous value.

@@ -401,3 +401,10 @@ cargo run -p engine_physics2d --example physics2d_demo -- --scene
 Publish that draft through guarded `Project` authoring operations, adding sprite
 assets and a camera as needed. The generator intentionally does not write files or
 bypass the project journal. Native checks do not establish browser rendering.
+
+## Explicit kinematic targets
+
+Ordinary kinematic bodies support the shared [kinematic command queue](kinematic-commands.md)
+for one-step world-pose movement and teleport. Commands are saved, incarnation-pinned
+and report actual solver motion. They hold at the endpoint after one accepted step;
+existing character and marked platform movement retain exclusive authority.

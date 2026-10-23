@@ -330,6 +330,13 @@ recorded in [performance evidence](performance.md).
 
 `engine_physics` integrates Rapier 0.36 with fixed/dynamic/kinematic bodies, rotated box/sphere colliders, gravity, mass, friction, restitution, CCD, contacts, sensors and ray queries. Capsule controllers add swept planar movement, grounded jumps, gravity, slopes, autosteps, snap and ceiling response. Bounded indexed triangle meshes support fixed collision geometry. Sensor events describe tick-end overlaps; sufficiently fast crossings of thin sensors can be missed. Checkpoints retain solver state. Bodies may be children of nonphysical prefab anchors with positive uniform composed scale and no shear. Physics updates local transforms from world poses and validates the cached relationship on restore.
 
+[Kinematic commands](kinematic-commands.md) provide shared one-step world-pose
+movement and teleport for ordinary 2D/3D kinematics. Bounded incarnation-pinned
+queues retain pending work and solved motion receipts across pause and saves;
+cancellation, supersession and authority changes are explicit. Target motion can
+push dynamic bodies and then holds; it does not add collision-resolving movement,
+rotational sweeps or platform carry policy.
+
 [Rigid-body controls](body-controls.md) provide shared queued 2D/3D center and
 point impulses, angular impulses, velocity replacement, persistent force/torque
 replacement, clear and wake. Commands pin incarnations and retain receipts until
