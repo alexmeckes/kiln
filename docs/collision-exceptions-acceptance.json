@@ -1,0 +1,385 @@
+{
+  "date": "2026-10-22",
+  "base_commit": "7c0cfe4d0707ae8a17194aed2c3df1b0187a382c",
+  "passed": true,
+  "scope": "Bounded 2D/3D physical pair exceptions with incarnation pins, requested/applied policy, CCD, sensor and character filtering. No game, vendor patch, GPU, device or performance claim.",
+  "conformance": {
+    "passed": true,
+    "scope": "Complete native-dev/release-Node-Wasm pair filtering: CCD, sensors, 2D/3D capsules, 2D top-down sweeps, removal, incarnation expiry, pause and saved continuation. No game, GPU, device or performance claim.",
+    "trials": [
+      {
+        "dimension": 2,
+        "kind": "ccd_lifetime",
+        "boundaries": 8
+      },
+      {
+        "dimension": 3,
+        "kind": "ccd_lifetime",
+        "boundaries": 8
+      },
+      {
+        "dimension": 2,
+        "kind": "sensor",
+        "boundaries": 4
+      },
+      {
+        "dimension": 3,
+        "kind": "sensor",
+        "boundaries": 4
+      },
+      {
+        "dimension": 2,
+        "kind": "capsule",
+        "boundaries": 3
+      },
+      {
+        "dimension": 3,
+        "kind": "capsule",
+        "boundaries": 3
+      },
+      {
+        "dimension": 2,
+        "kind": "top_down",
+        "boundaries": 3
+      },
+      {
+        "dimension": 2,
+        "kind": "support_carry",
+        "boundaries": 3
+      },
+      {
+        "dimension": 3,
+        "kind": "support_carry",
+        "boundaries": 3
+      },
+      {
+        "dimension": 2,
+        "kind": "one_way_tiles",
+        "boundaries": 3
+      }
+    ],
+    "native_sha256": "46f4d79f66dce738a58351840c96e5cd20cedb095376f103d0d1db6e1bfbc52c",
+    "wasm_sha256": "d0f298dfdde19c50d79e903c63144bf9c75bb6eea24270a319af2c76cab2bb47"
+  },
+  "recorded_boundaries": 42,
+  "tests": {
+    "runtime-tests": 10,
+    "physics3d-tests": 70,
+    "physics2d-tests": 73
+  },
+  "test_total": 153,
+  "checks": [
+    {
+      "name": "runtime-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_runtime",
+        "--test",
+        "collision_exceptions",
+        "--test",
+        "body_controls",
+        "--test",
+        "body_motion",
+        "--test",
+        "physics_contacts"
+      ],
+      "exit_code": 0,
+      "seconds": 9.66
+    },
+    {
+      "name": "physics3d-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_physics",
+        "--lib",
+        "--test",
+        "character",
+        "--test",
+        "character_motion",
+        "--test",
+        "platform_rotation",
+        "--test",
+        "entity_lifecycle",
+        "--test",
+        "joints"
+      ],
+      "exit_code": 0,
+      "seconds": 46.62
+    },
+    {
+      "name": "physics2d-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_physics2d",
+        "--lib",
+        "--test",
+        "physics2d",
+        "--test",
+        "top_down",
+        "--test",
+        "character_tiles",
+        "--test",
+        "tile_surfaces",
+        "--test",
+        "platform_regressions",
+        "--test",
+        "joints"
+      ],
+      "exit_code": 0,
+      "seconds": 114.51
+    },
+    {
+      "name": "clippy",
+      "command": [
+        "cargo",
+        "clippy",
+        "--locked",
+        "-p",
+        "engine_core",
+        "-p",
+        "engine_physics",
+        "-p",
+        "engine_physics2d",
+        "-p",
+        "engine_runtime",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "seconds": 75.05
+    },
+    {
+      "name": "fmt",
+      "command": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "seconds": 12.56
+    },
+    {
+      "name": "cli-build",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "-p",
+        "engine_cli"
+      ],
+      "exit_code": 0,
+      "seconds": 151.27
+    },
+    {
+      "name": "web-build",
+      "command": [
+        "bash",
+        "scripts/build-web.sh"
+      ],
+      "exit_code": 0,
+      "seconds": 136.5
+    }
+  ],
+  "discovery": {
+    "passed": true,
+    "command": [
+      "target/debug/engine",
+      "schema"
+    ],
+    "contracts": [
+      {
+        "path": "/result/runtime_catalog/resources/engine.physics.collision_exceptions@1",
+        "contract": {
+          "affects": [
+            "solver_contacts",
+            "ccd",
+            "sensor_intersections",
+            "character_sweeps_and_support"
+          ],
+          "application": "next_physics_reconciliation_including_zero_time_edits",
+          "dimension": 3,
+          "duplicates": "idempotent",
+          "endpoints": "unordered_entity_incarnations",
+          "max_pairs": 128,
+          "queries": "geometric_queries_unchanged",
+          "removal": "explicit_or_endpoint_expiry",
+          "version": 1
+        }
+      },
+      {
+        "path": "/result/runtime_catalog/resources/engine.physics2d.collision_exceptions@1",
+        "contract": {
+          "affects": [
+            "solver_contacts",
+            "ccd",
+            "sensor_intersections",
+            "character_sweeps_and_support"
+          ],
+          "application": "next_physics_reconciliation_including_zero_time_edits",
+          "dimension": 2,
+          "duplicates": "idempotent",
+          "endpoints": "unordered_entity_incarnations",
+          "max_pairs": 128,
+          "queries": "geometric_queries_unchanged",
+          "removal": "explicit_or_endpoint_expiry",
+          "version": 1
+        }
+      }
+    ]
+  },
+  "evidence_directory": "test-results/collision-exceptions-20261022",
+  "source_sha256": {
+    "crates/engine_core/src/collision_exceptions.rs": "1e376da278059348493a57ef7e57a84150f7c5b17b47fb574d48094a31317980",
+    "crates/engine_core/src/lib.rs": "0e625fa7374708678ca7f1fcd200e9bb530bbc01c6690f1b79f8f1f1b835afc8",
+    "crates/engine_physics/src/collision_exceptions.rs": "d193b491edb0443629b5de6e5a8395dbfa78fcbc2a85fdcc6fdbc44695130d66",
+    "crates/engine_physics/src/lib.rs": "de3304c09348d35c362e077d6f0466ee45e33d850e0b72e7de733e6d865cdb10",
+    "crates/engine_physics/src/character.rs": "76c807605866f75a1d37cd67c910a343afa23c86fc0b2386cded66085cb38773",
+    "crates/engine_physics2d/src/collision_exceptions.rs": "a7a5a7bcb254b73de757844e651ab14ce220631719d98b2061d314cc4bff36dd",
+    "crates/engine_physics2d/src/lib.rs": "bb562d0b48046ac039c8979f9c02909b5a5d0ccb776741ed551499545668782c",
+    "crates/engine_physics2d/src/state.rs": "1d42404e23e9d025ca6fa0637578e674f594d1ee6e47d5bffb8378844a153b6b",
+    "crates/engine_physics2d/src/simulation.rs": "fa792785bec8e2afd43537598676da3d050d255fcad7b06307f9e213e803ff90",
+    "crates/engine_physics2d/src/character_queries.rs": "9bd68a29d53272cc3ea6eb72e8a720e80bdfa027ec5f62200ae31fb7547a1a54",
+    "crates/engine_physics2d/src/character_motion.rs": "0d3860f111152d679dd152fac7297b037a81623313b0e7c00394800b5e2664fa",
+    "crates/engine_physics2d/src/top_down_motion.rs": "bcc53cd54e66486fe17059a42b89bbcbb7c91177436172e4216eb7dd4dbad057",
+    "crates/engine_runtime/examples/collision_exceptions.rs": "ec4bbbc5afad7bf7ba3fe21ce3a81ab0676aa1ccf131432a25dec7c1931ddefa",
+    "crates/engine_runtime/examples/support/collision_exceptions.rs": "72c77021a1b77eafd3c2a042bc03b4dd9496751b8e0d56c3e231a3222d02e819",
+    "crates/engine_runtime/examples/verify_collision_exceptions.mjs": "83ad4cb4432ffb2b0372fa7346f929374540c1cf5f8c3c4740ec339eac53feaa",
+    "crates/engine_runtime/tests/collision_exceptions.rs": "081a37d430d614f96aac3a641cab9269930bc77e6e255ae3905e60cd774b0272"
+  },
+  "bundled_builds": {
+    "native_cli": true,
+    "web_release_webgpu_webgl": true,
+    "retained_cli_help": true,
+    "cli_sha256": "104adf2c1968893891cb6967c555a4f9680933ca2b4f9904bef73f3e194dc6df",
+    "web_wasm_sha256": "9d9a8426e0776f6b187833beed6bf4c8ae96eb2d7218e858f7c4d05bd10a01bb",
+    "running_project_services": 0
+  },
+  "storage": {
+    "passed": true,
+    "scope": "Completed test executables from this task only; preserve shared dependencies, CLI/Wasm and fixture executables. Remove superseded first parity bindings while retaining its compressed traces and report.",
+    "removed": [
+      {
+        "path": "target/debug/deps/body_controls-134c2ae802bea24a",
+        "bytes": 59674720,
+        "allocated_bytes": 59678720,
+        "sha256": "d2df9c50c9f97f0ee730463a50ab015562d3d4f9c562321cc80051936272c2f3"
+      },
+      {
+        "path": "target/debug/deps/body_motion-7c903c11cffa37b8",
+        "bytes": 59591312,
+        "allocated_bytes": 59592704,
+        "sha256": "4fd86385f0aa1f7f16c6e0deaf20bb4de5cf81b8b8965f6131308c6f43645e48"
+      },
+      {
+        "path": "target/debug/deps/character-a248473390ef0a01",
+        "bytes": 40504952,
+        "allocated_bytes": 40505344,
+        "sha256": "0a595e810194dd94a2ec9173c6b09bc92cbf2285404651ae099005808775c3a3"
+      },
+      {
+        "path": "target/debug/deps/character_motion-d9c8aac7aade3f71",
+        "bytes": 40415168,
+        "allocated_bytes": 40415232,
+        "sha256": "bb9e293c7b746f0cb5856dbbeae217104a09977c29ee66ecab2046bb74cac205"
+      },
+      {
+        "path": "target/debug/deps/character_tiles-4b73d97758d9e33b",
+        "bytes": 36997424,
+        "allocated_bytes": 36999168,
+        "sha256": "9ffaadacaf1c858f84b274cc4290101b745cdbf7c71bc6be9b9b305c6c9bd6d0"
+      },
+      {
+        "path": "target/debug/deps/collision_exceptions-238c472808206046",
+        "bytes": 59757544,
+        "allocated_bytes": 59760640,
+        "sha256": "9759b1c1ba4276f72fd9d011fca8b0dee38c2e880f932fac7dab0367ae356350"
+      },
+      {
+        "path": "target/debug/deps/engine_physics-50f9a1fc07cf516b",
+        "bytes": 37798912,
+        "allocated_bytes": 37801984,
+        "sha256": "183e47824a2da63fb807fdf03121eb604c5f5234c942c3cd87225faa5b76465e"
+      },
+      {
+        "path": "target/debug/deps/engine_physics2d-9aa59a2595f6f8d0",
+        "bytes": 34501088,
+        "allocated_bytes": 34504704,
+        "sha256": "2084b0e5bb830d6b3051820f3aba3a6af5bf48622d1765b20a0d4a4ad9128cac"
+      },
+      {
+        "path": "target/debug/deps/entity_lifecycle-ac44fd062b290881",
+        "bytes": 40277216,
+        "allocated_bytes": 40280064,
+        "sha256": "819f8e8b121c4af5fd7671760a87081b41d9c1a04d9509e9fb44df36b198bfc7"
+      },
+      {
+        "path": "target/debug/deps/joints-b1a4fec3ddef4ebd",
+        "bytes": 81744168,
+        "allocated_bytes": 81747968,
+        "sha256": "83df3c815bf09b50f006c86d814bd9b5d04c4ea5a1b311af29447fea7b0a190f"
+      },
+      {
+        "path": "target/debug/deps/joints-bd35bab9b11320a4",
+        "bytes": 84529096,
+        "allocated_bytes": 84529152,
+        "sha256": "5861d1797bf7e7a42d309b57e7daeda378610515c56fbefbcb0df5b84d227332"
+      },
+      {
+        "path": "target/debug/deps/physics2d-48f57ea94bcf4814",
+        "bytes": 81361096,
+        "allocated_bytes": 81362944,
+        "sha256": "0501d4c033674e9b3124cde44054a7a091b63798301e9695e9f2aa9badb7dff8"
+      },
+      {
+        "path": "target/debug/deps/physics_contacts-0408b4e2a98754a1",
+        "bytes": 61901120,
+        "allocated_bytes": 61902848,
+        "sha256": "1527c627aab781482974cb75d6566f36f7a2011481dd65267a17ecdbfafff8c7"
+      },
+      {
+        "path": "target/debug/deps/platform_regressions-544bd8019e313b9a",
+        "bytes": 36539576,
+        "allocated_bytes": 36540416,
+        "sha256": "dba7ce084e3b11feb1f66014ddbbfb0eef109a7f29230f30a9909884387033da"
+      },
+      {
+        "path": "target/debug/deps/platform_rotation-1d2b6a6a9dc82d7c",
+        "bytes": 90005504,
+        "allocated_bytes": 90005504,
+        "sha256": "4af0855cbba193c35ca9ad73c3c7ef6e63deb23767b9cc672e280d82e32d4c2f"
+      },
+      {
+        "path": "target/debug/deps/tile_surfaces-f6a87ad997530549",
+        "bytes": 37228512,
+        "allocated_bytes": 37228544,
+        "sha256": "0d3b4179b68367032798cf94273d5d00c175e1ee815902316cb8063e4f5d9cd3"
+      },
+      {
+        "path": "target/debug/deps/top_down-9e9e37c0fa8d2ba8",
+        "bytes": 37648920,
+        "allocated_bytes": 37650432,
+        "sha256": "cec8906ec95b76e3ec757b9bbd8929e13eee12ecbea1d47d7f9ce4e4c5e061dc"
+      }
+    ],
+    "superseded_bindings": {
+      "path": "test-results/collision-exceptions-20261022/parity/pkg",
+      "bytes": 13834039,
+      "reason": "Superseded initial fixture bindings; initial compressed traces/report and final bindings retained."
+    },
+    "removed_bytes": 934310367,
+    "sdk_target_rounded_size": "24G"
+  }
+}

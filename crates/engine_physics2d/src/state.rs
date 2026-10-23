@@ -39,6 +39,7 @@ pub(crate) struct BodyLink {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PhysicsState {
+    pub collision_exceptions: Vec<engine_core::collision_exceptions::CollisionException>,
     backend: String,
     #[serde(with = "world_bytes")]
     pub world: PhysicsWorld,
@@ -50,6 +51,7 @@ pub(crate) struct PhysicsState {
 impl Default for PhysicsState {
     fn default() -> Self {
         Self {
+            collision_exceptions: Vec::new(),
             backend: BACKEND.into(),
             world: PhysicsWorld::default(),
             links: BTreeMap::new(),
@@ -63,6 +65,7 @@ impl Clone for PhysicsState {
     fn clone(&self) -> Self {
         let bytes = postcard::to_allocvec(&self.world).expect("serializable Rapier2d state");
         Self {
+            collision_exceptions: self.collision_exceptions.clone(),
             backend: self.backend.clone(),
             world: postcard::from_bytes(&bytes).expect("valid internal Rapier2d state"),
             links: self.links.clone(),
@@ -120,6 +123,7 @@ pub(crate) fn locked_axes(config: &RigidBody2d) -> LockedAxes {
     }
 }
 pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
+    crate::collision_exceptions::validate_applied(state)?;
     if state.backend != BACKEND
         || state.links.len() > MAX_BODIES2D
         || state.world.bodies.len() != state.links.len()
@@ -327,7 +331,7 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             || collider.contact_skin() != expected.contact_skin()
             || collider.friction_combine_rule() != expected.friction_combine_rule()
             || collider.restitution_combine_rule() != expected.restitution_combine_rule()
-            || collider.active_hooks() != expected.active_hooks()
+            || collider.active_hooks() != crate::collision_exceptions::active_hooks_for(state, id)
             || collider.active_events() != expected.active_events()
             || collider.contact_force_event_threshold() != expected.contact_force_event_threshold()
             || collider.is_sensor() != link.collider_config.sensor

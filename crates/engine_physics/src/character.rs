@@ -375,10 +375,14 @@ pub(super) fn step(
             motor.requested_carry = [0.; 3];
             motor.applied_carry = [0.; 3];
             motor.carry_blocked = false;
+            let pair_exclusions = crate::collision_exceptions::excluded_colliders(physics, &id);
+            let pair_exclusions = &pair_exclusions;
             let mut push_collisions = Vec::new();
             let mut push_velocity = Vector::ZERO;
             let (translation, normal, ceiling, jumped) = {
-                let not_blocked = move |h, _: &rapier3d::prelude::Collider| Some(h) != excluded;
+                let not_blocked = move |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
+                    Some(h) != excluded && !pair_exclusions.contains(&h.into_raw_parts())
+                };
                 let queries = QueryPipeline {
                     dispatcher: physics.world.narrow_phase.query_dispatcher(),
                     bvh: &query_bvh,
@@ -446,8 +450,10 @@ pub(super) fn step(
                         Vector::from_array(platform_link.config.velocity) * context.dt
                     };
                     motor.requested_carry = requested.to_array();
-                    let not_support = move |h, _: &rapier3d::prelude::Collider| {
-                        h != support_handle && Some(h) != excluded
+                    let not_support = move |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
+                        h != support_handle
+                            && Some(h) != excluded
+                            && !pair_exclusions.contains(&h.into_raw_parts())
                     };
                     let carry_queries = QueryPipeline {
                         filter: queries.filter.predicate(&not_support),
@@ -482,7 +488,9 @@ pub(super) fn step(
                     }
                     position = Pose::from_translation(carry) * position;
                 }
-                let not_blocked_end = |h, _: &rapier3d::prelude::Collider| Some(h) != excluded;
+                let not_blocked_end = |h: ColliderHandle, _: &rapier3d::prelude::Collider| {
+                    Some(h) != excluded && !pair_exclusions.contains(&h.into_raw_parts())
+                };
                 let queries = QueryPipeline {
                     bvh: end_geometry.as_ref().map_or(&query_bvh, |(_, bvh)| bvh),
                     colliders: end_geometry

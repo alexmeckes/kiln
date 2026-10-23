@@ -27,6 +27,7 @@ pub mod atomic_commands;
 pub mod body_controls;
 pub mod body_motion_settings;
 pub mod change_tracking;
+pub mod collision_exceptions;
 pub mod contact_observations;
 pub mod damping;
 pub mod deferred_commands;

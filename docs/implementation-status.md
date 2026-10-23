@@ -346,6 +346,13 @@ must agree with authored and cached settings. Controller/kinematic/fixed ownersh
 is excluded, and CCD remains a bounded solver capability rather than a guarantee
 for arbitrary fast or sensor crossings.
 
+[Pairwise collision exceptions](collision-exceptions.md) now provide bounded
+2D/3D incarnation-pinned pairs, explicit removal and endpoint cleanup. They filter
+solver contacts, CCD, sensor intersections and character movement/support; generic
+geometric queries retain explicit exclusions. Requested and applied policy remain
+separate through exact save restoration. Native/Wasm fixtures cover crossings,
+replacement, sensors, sleep, pause and capsule/top-down movement.
+
 [Structured contact observations](physics-contacts.md) optionally expose bounded
 completed 2D/3D solver witnesses, canonical normals and measured normal impulses.
 Typed next-boundary begin/persist/end notices preserve independent readers and

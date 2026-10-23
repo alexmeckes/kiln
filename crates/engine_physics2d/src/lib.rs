@@ -5,6 +5,8 @@ extern crate self as engine_physics2d;
 mod audio;
 mod motion_settings;
 pub use motion_settings::{BODY_MOTION_SETTINGS, BodyMotionSettings2d};
+mod collision_exceptions;
+pub use collision_exceptions::add_collision_exception;
 mod body_controls;
 pub use body_controls::{body_motion, queue_body_command};
 mod contacts;
@@ -76,6 +78,7 @@ impl Plugin for Physics2dPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         Physics2dTypesPlugin.build(builder)?;
         engine_core::body_controls::register_body_controls::<2>(builder)?;
+        engine_core::collision_exceptions::register_collision_exceptions::<2>(builder)?;
         audio::register(builder)?;
         perception::register(builder)?;
         particles::register(builder)?;
@@ -113,6 +116,7 @@ impl Plugin for Physics2dPlugin {
             .reads(PHYSICS2D_SETTINGS)
             .writes(RIGID_BODY2D)
             .writes("engine.transform3d@1")
+            .writes(engine_core::collision_exceptions::collision_exceptions_name::<2>())
             .writes(PHYSICS2D_STATE);
         builder.add_startup_system(
             if chunks {
@@ -137,6 +141,7 @@ impl Plugin for Physics2dPlugin {
             .reads(PHYSICS2D_SETTINGS)
             .writes(RIGID_BODY2D)
             .writes("engine.transform3d@1")
+            .writes(engine_core::collision_exceptions::collision_exceptions_name::<2>())
             .writes(PHYSICS2D_STATE);
         if builder.catalog()["systems"]
             .as_array()
@@ -187,6 +192,7 @@ impl Plugin for Physics2dPlugin {
             .reads(TILE_COLLIDER2D)
             .reads(PHYSICS_JOINT2D)
             .writes(JOINT_STATE2D)
+            .writes(engine_core::collision_exceptions::collision_exceptions_name::<2>())
             .writes(PHYSICS2D_STATE);
         builder.add_reconcile_system(
             if chunks {

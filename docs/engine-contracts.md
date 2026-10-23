@@ -193,6 +193,13 @@ lock. Reconcile effective edits in place, project locked motion and retain tiny
 solver roundoff on unchanged settings. No-op edits must not reset sleeping history.
 Restore compares authored/cached/backend settings without executing setters.
 
+`docs/collision-exceptions.md` defines bounded incarnation-pinned physical pairs.
+Keep requested and reconciled policy separate through saves; restore never applies
+pending changes. Reconcile before character/solver motion, invalidate changed
+filtering and wake affected bodies. Filter CCD, sensors, character support and
+scratch tile surfaces consistently; generic geometry queries remain explicit.
+Never repin an expired endpoint or let an old removal affect a new incarnation.
+
 `docs/physics-contacts.md` defines opt-in completed 2D/3D solver contact frames.
 Keep historical witnesses and incarnations through zero-time edits and restore.
 Read solved cluster manifolds for impulses; mark merged subshape provenance and

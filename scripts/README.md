@@ -812,3 +812,12 @@ sleep/wake, activation, pause, CCD crossings and saved continuation. It checks
 that settings edits retain solver handles. Uses two build jobs, the shared SDK
 cache, compressed traces and a 12 GiB free-space guard. No new game or device
 is created. See [the contract](../docs/body-motion-settings.md).
+
+### Pairwise collision exceptions
+
+`node crates/engine_runtime/examples/verify_collision_exceptions.mjs NEW_DIRECTORY`
+compares complete native-dev/release-Node-Wasm pair filtering for CCD, sensors,
+sleep, capsule/top-down sweeps, removal, incarnation replacement, pause and save
+continuation. Geometric queries retain their own filters. Uses two build jobs,
+the shared SDK cache, compressed traces and a 12 GiB free-space guard. No game,
+private Cargo cache or device is created. See [the contract](../docs/collision-exceptions.md).

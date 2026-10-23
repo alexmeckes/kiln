@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod motion_settings;
 pub use motion_settings::{BODY_MOTION_SETTINGS, BodyMotionSettings3d};
+mod collision_exceptions;
+pub use collision_exceptions::add_collision_exception;
 mod body_controls;
 pub use body_controls::{body_motion, queue_body_command};
 mod contacts;
@@ -204,6 +206,7 @@ struct BodyLink {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PhysicsState {
+    collision_exceptions: Vec<engine_core::collision_exceptions::CollisionException>,
     backend: String,
     #[serde(with = "world_bytes")]
     world: PhysicsWorld,
@@ -215,6 +218,7 @@ struct PhysicsState {
 impl Default for PhysicsState {
     fn default() -> Self {
         Self {
+            collision_exceptions: Vec::new(),
             backend: BACKEND.into(),
             world: PhysicsWorld::default(),
             links: BTreeMap::new(),
@@ -229,6 +233,7 @@ impl Clone for PhysicsState {
         // The builder clones its validated initial resource when creating worlds.
         let bytes = postcard::to_allocvec(&self.world).expect("serializable Rapier world");
         Self {
+            collision_exceptions: self.collision_exceptions.clone(),
             backend: self.backend.clone(),
             world: postcard::from_bytes(&bytes).expect("valid internal Rapier bytes"),
             links: self.links.clone(),
@@ -302,6 +307,7 @@ fn validate_settings(value: &PhysicsSettings) -> Result<(), String> {
     }
 }
 fn validate_state(value: &PhysicsState) -> Result<(), String> {
+    collision_exceptions::validate_applied(value)?;
     if value.backend != BACKEND
         || value.links.len() > MAX_BODIES
         || value.world.bodies.len() != value.links.len()
@@ -311,7 +317,7 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
     }
     let mut bodies = BTreeSet::new();
     let mut colliders = BTreeSet::new();
-    for link in value.links.values() {
+    for (id, link) in &value.links {
         if let Some(receipt) = &link.motion_receipt {
             character_motion::validate_receipt(receipt)?;
             if !link.character
@@ -336,7 +342,8 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
             .colliders
             .get(link.collider)
             .ok_or("Missing physics collider handle")?;
-        if body.is_enabled() != link.enabled
+        if collider.active_hooks() != collision_exceptions::active_hooks_for(value, id)
+            || body.is_enabled() != link.enabled
             || collider.is_enabled() != link.enabled
             || collider.parent() != Some(link.body)
             // Every authored body owns one centered collider. Rapier serializes the
@@ -529,6 +536,7 @@ impl Plugin for PhysicsPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         PhysicsTypesPlugin.build(builder)?;
         engine_core::body_controls::register_body_controls::<3>(builder)?;
+        engine_core::collision_exceptions::register_collision_exceptions::<3>(builder)?;
         audio::register(builder)?;
         perception::register(builder)?;
         particles::register(builder)?;
@@ -555,6 +563,7 @@ impl Plugin for PhysicsPlugin {
                 .reads(CHARACTER_MOTION)
                 .reads(PHYSICS_JOINT)
                 .writes(JOINT_STATE)
+                .writes(engine_core::collision_exceptions::collision_exceptions_name::<3>())
                 .writes(PHYSICS_STATE),
             initialize,
         )?;
@@ -574,6 +583,7 @@ impl Plugin for PhysicsPlugin {
             .writes(CHARACTER_MOTION)
             .writes(RIGID_BODY)
             .writes("engine.transform3d@1")
+            .writes(engine_core::collision_exceptions::collision_exceptions_name::<3>())
             .writes(PHYSICS_STATE);
         if builder.catalog()["systems"]
             .as_array()
@@ -625,6 +635,7 @@ impl Plugin for PhysicsPlugin {
                 .reads(COLLISION_GROUPS)
                 .reads(PHYSICS_JOINT)
                 .writes(JOINT_STATE)
+                .writes(engine_core::collision_exceptions::collision_exceptions_name::<3>())
                 .writes(PHYSICS_STATE),
             reconcile_layers,
         )?;
@@ -1039,6 +1050,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
         }
     }
     motion_settings::reconcile(world)?;
+    collision_exceptions::reconcile(world)?;
     apply_activation(world);
     joints_backend::reconcile(world)
 }
@@ -1086,7 +1098,8 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         physics.world.gravity = Vector::from_array(gravity);
         physics.world.integration_parameters.dt = context.dt;
         joints_backend::begin_step(physics);
-        physics.world.step();
+        let filter = collision_exceptions::PairFilter::new(physics);
+        physics.world.step_with_events(&filter, &());
         body_controls::clear_transient(physics, &forced);
         let reverse: BTreeMap<_, _> = physics
             .links

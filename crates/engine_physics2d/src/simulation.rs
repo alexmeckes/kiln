@@ -262,6 +262,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         }
     }
     crate::motion_settings::reconcile(world)?;
+    crate::collision_exceptions::reconcile(world)?;
     apply_activation(world);
     Ok(())
 }
@@ -358,7 +359,8 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         state.world.gravity = Vector::from_array(gravity);
         state.world.integration_parameters.dt = context.dt;
         crate::joints_backend::begin_step(state);
-        state.world.step();
+        let filter = crate::collision_exceptions::PairFilter::new(state);
+        state.world.step_with_events(&filter, &());
         crate::body_controls::clear_transient(state, &forced);
         let (contacts, sensors) = state::pairs(state);
         for pair in contacts.difference(&state.contacts) {
