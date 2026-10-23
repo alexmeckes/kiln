@@ -1,6 +1,9 @@
 //! Pure frame math shared by live sampling and saved-state validation.
 use super::{TransformConstraintRotation, TransformConstraintState};
-use engine_core::{Transform, damping::DampedVector3};
+use engine_core::{
+    Transform,
+    damping::{DampedRotation, DampedVector3},
+};
 use glam::{Mat3, Mat4, Quat, Vec3};
 
 pub(super) fn unit(v: [f32; 3]) -> bool {
@@ -53,13 +56,23 @@ pub(super) fn decompose(m: Mat4) -> Result<Transform, String> {
     Ok(pose)
 }
 
+pub(super) struct SolvedConstraint {
+    pub output: Transform,
+    pub degenerate: bool,
+    pub velocity: Option<[f32; 3]>,
+    pub angular_velocity: Option<[f32; 3]>,
+}
+
 /// Solve only captured frames. Used identically by sampling and restore validation.
-pub(super) fn solve(
-    s: &TransformConstraintState,
-) -> Result<(Transform, bool, Option<[f32; 3]>), String> {
+pub(super) fn solve(s: &TransformConstraintState) -> Result<SolvedConstraint, String> {
     let c = &s.sampled;
     if !c.enabled || c.weight == 0. {
-        return Ok((s.input_local.clone(), false, None));
+        return Ok(SolvedConstraint {
+            output: s.input_local.clone(),
+            degenerate: false,
+            velocity: None,
+            angular_velocity: None,
+        });
     }
     let mut desired = s.owner_world.clone();
     let mut velocity = None;
@@ -84,16 +97,21 @@ pub(super) fn solve(
         };
     }
     let mut degenerate = false;
+    let mut angular_velocity = s
+        .angular_damping
+        .as_ref()
+        .map(|sample| sample.input_velocity);
     if let Some(kind) = &c.rotation {
         let current = Quat::from_array(s.owner_world.rotation);
         let target = match kind {
-            TransformConstraintRotation::Copy { offset } => Some(
+            TransformConstraintRotation::Copy { offset, .. } => Some(
                 (Quat::from_array(s.target_world.rotation) * Quat::from_array(*offset)).normalize(),
             ),
             TransformConstraintRotation::Aim {
                 local_forward,
                 local_up,
                 world_up,
+                ..
             } => {
                 let direction = Vec3::from_array(s.target_world.translation)
                     - Vec3::from_array(desired.translation);
@@ -116,7 +134,19 @@ pub(super) fn solve(
             }
         };
         if let Some(target) = target {
-            desired.rotation = if c.weight == 1. {
+            desired.rotation = if let Some(settings) = kind.damping() {
+                let sample = s
+                    .angular_damping
+                    .as_ref()
+                    .ok_or("Missing captured angular damping sample")?;
+                let next = DampedRotation {
+                    rotation: current.to_array(),
+                    angular_velocity: sample.input_velocity,
+                }
+                .step(target.to_array(), sample.dt, settings)?;
+                angular_velocity = Some(next.angular_velocity);
+                Quat::from_array(next.rotation)
+            } else if c.weight == 1. {
                 target
             } else {
                 current.slerp(target, c.weight).normalize()
@@ -144,5 +174,10 @@ pub(super) fn solve(
                 .into(),
         );
     }
-    Ok((output, degenerate, velocity))
+    Ok(SolvedConstraint {
+        output,
+        degenerate,
+        velocity,
+        angular_velocity,
+    })
 }

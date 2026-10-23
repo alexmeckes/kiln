@@ -34,7 +34,7 @@ fn reject(source: Scene, expected: &str) {
 fn complete_native_wasm_fixture_has_independent_geometry_and_exact_json_continuation() {
     let result = fixture::run().unwrap();
     assert_eq!(result["passed"], true);
-    assert_eq!(result["trials"].as_array().unwrap().len(), 3);
+    assert_eq!(result["trials"].as_array().unwrap().len(), 4);
 }
 
 #[test]
@@ -705,6 +705,7 @@ fn damped_scene() -> Scene {
         .unwrap();
     constraint["weight"] = json!(1);
     constraint["position"]["damping"] = json!({"response_seconds":0.5,"max_speed":100});
+    constraint["rotation"]["damping"] = json!({"response_seconds":0.5,"max_angular_speed":4});
     source
 }
 
@@ -747,6 +748,12 @@ fn damping_restore_rejects_missing_forged_momentum_and_time() {
     run.step(InputState::default()).unwrap();
     let original = run.checkpoint().unwrap();
     for (path, value) in [
+        ("/angular_damping", serde_json::Value::Null),
+        ("/angular_damping/dt", json!(0)),
+        ("/angular_damping/dt", json!(1. / 30.)),
+        ("/angular_damping/input_velocity", json!([1, 2, 3])),
+        ("/angular_damping/output_velocity", json!([1, 2, 3])),
+        ("/angular_damping/output_velocity", json!([100001, 0, 0])),
         ("/damping", serde_json::Value::Null),
         ("/damping/dt", json!(0)),
         ("/damping/dt", json!(1. / 30.)),
@@ -812,6 +819,7 @@ fn disabled_damping_preserves_zero_momentum_and_rejects_forged_reset_state() {
     run.advance(3, InputState::default()).unwrap();
     assert_eq!(fixture::state(&run, fixture::COPY), &held);
     assert_eq!(held.damping.unwrap().output_velocity, [0.; 3]);
+    assert_eq!(held.angular_damping.unwrap().output_velocity, [0.; 3]);
     let mut bad = run.checkpoint().unwrap();
     bad.scene
         .entities
@@ -845,4 +853,69 @@ fn failed_later_output_cannot_publish_earlier_damping_momentum() {
     assert!(run.step(InputState::default()).is_err());
     assert_eq!(fixture::state(&run, fixture::COPY), &before);
     assert_eq!(fixture::transform(&run, fixture::COPY), &position);
+}
+
+#[test]
+fn angular_settings_and_unapplied_angular_history_reject_invalid_admission() {
+    for (field, value) in [
+        ("response_seconds", json!(0)),
+        ("response_seconds", json!(61)),
+        ("max_angular_speed", json!(0)),
+        ("max_angular_speed", json!(100001)),
+    ] {
+        let mut source = damped_scene();
+        source
+            .entities
+            .get_mut(fixture::COPY)
+            .unwrap()
+            .components
+            .get_mut(TRANSFORM_CONSTRAINT)
+            .unwrap()["rotation"]["damping"][field] = value;
+        assert!(fixture::builder().unwrap().build(source, 29).is_err());
+    }
+    let source = damped_scene();
+    let run = fixture::builder()
+        .unwrap()
+        .build(source.clone(), 29)
+        .unwrap();
+    for path in [
+        "/angular_damping/input_velocity",
+        "/angular_damping/output_velocity",
+    ] {
+        let mut bad = run.checkpoint().unwrap();
+        *bad.scene
+            .entities
+            .get_mut(fixture::COPY)
+            .unwrap()
+            .components
+            .get_mut(TRANSFORM_CONSTRAINT_STATE)
+            .unwrap()
+            .pointer_mut(path)
+            .unwrap() = json!([0, 1, 0]);
+        checksum(&mut bad);
+        assert!(
+            fixture::builder()
+                .unwrap()
+                .restore_checkpoint(source.clone(), bad)
+                .is_err()
+        );
+    }
+    let mut bad = run.checkpoint().unwrap();
+    bad.scene
+        .entities
+        .get_mut(fixture::COPY)
+        .unwrap()
+        .components
+        .get_mut(TRANSFORM_CONSTRAINT_STATE)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("angular_damping");
+    checksum(&mut bad);
+    assert!(
+        fixture::builder()
+            .unwrap()
+            .restore_checkpoint(source, bad)
+            .is_err()
+    );
 }

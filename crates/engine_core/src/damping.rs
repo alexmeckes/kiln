@@ -2,6 +2,9 @@
 //! Pure values: callers own clocks, lifetimes, resets and checkpoint storage.
 use serde::{Deserialize, Serialize};
 
+mod angular;
+pub use angular::{AngularDampingSettings, DampedAngle, DampedRotation};
+
 pub const MAX_DAMPING_VALUE: f32 = 100_000.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

@@ -42,7 +42,7 @@ try {
   assert.equal(native.result.passed, true);
   assert.deepEqual(
     native.result.trials.map((t) => t.case),
-    ['geometry_pause_degeneracy', 'source_target_lifetimes', 'damped_motion'],
+    ['geometry_pause_degeneracy', 'source_target_lifetimes', 'damped_motion', 'angular_motion'],
   );
   for (const trial of native.result.trials) {
     assert(trial.samples.length >= 8, 'Require complete motion and lifecycle traces');

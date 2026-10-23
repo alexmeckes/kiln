@@ -46,11 +46,18 @@ pub(super) fn validate(c: &TransformConstraint) -> Result<(), String> {
             return Err("Damped position requires constraint weight one".into());
         }
     }
+    if let Some(settings) = c.rotation.as_ref().and_then(|r| r.damping()) {
+        settings.validate()?;
+        if c.weight != 1. {
+            return Err("Damped rotation requires constraint weight one".into());
+        }
+    }
     match &c.rotation {
         Some(TransformConstraintRotation::Aim {
             local_forward,
             local_up,
             world_up,
+            ..
         }) if !unit(*local_forward)
             || !unit(*local_up)
             || !unit(*world_up)
@@ -61,7 +68,7 @@ pub(super) fn validate(c: &TransformConstraint) -> Result<(), String> {
         {
             Err("Aim requires orthogonal unit local forward/up and a unit world up".into())
         }
-        Some(TransformConstraintRotation::Copy { offset }) if !rotation(*offset) => {
+        Some(TransformConstraintRotation::Copy { offset, .. }) if !rotation(*offset) => {
             Err("Copy rotation offset must be a normalized XYZW quaternion".into())
         }
         _ => Ok(()),
@@ -85,7 +92,18 @@ pub(super) fn validate_state(s: &TransformConstraintState) -> Result<(), String>
     if damped != s.damping.is_some() {
         return Err("Constraint damping sample must match its captured configuration".into());
     }
-    if let Some(sample) = &s.damping {
+    if s.sampled
+        .rotation
+        .as_ref()
+        .and_then(|r| r.damping())
+        .is_some()
+        != s.angular_damping.is_some()
+    {
+        return Err(
+            "Constraint angular damping sample must match its captured configuration".into(),
+        );
+    }
+    for sample in [&s.damping, &s.angular_damping].into_iter().flatten() {
         for velocity in [sample.input_velocity, sample.output_velocity] {
             DampedVector3 {
                 value: [0.; 3],
@@ -121,15 +139,20 @@ pub(super) fn validate_state(s: &TransformConstraintState) -> Result<(), String>
         if !s.sampled.enabled || s.sampled.weight == 0. {
             return Err("Applied constraint sample requires enabled nonzero weight".into());
         }
-        let (output, degenerate, velocity) = solve(s)?;
-        if velocity != s.damping.as_ref().map(|sample| sample.output_velocity) {
+        let solved = solve(s)?;
+        if solved.velocity != s.damping.as_ref().map(|sample| sample.output_velocity)
+            || solved.angular_velocity
+                != s.angular_damping
+                    .as_ref()
+                    .map(|sample| sample.output_velocity)
+        {
             return Err("Constraint damping velocity differs from captured solve".into());
         }
-        if output != s.output_local
+        if solved.output != s.output_local
             || (!matches!(
                 s.status,
                 TransformConstraintStatus::SourceChanged | TransformConstraintStatus::TargetExpired
-            ) && degenerate != (s.status == TransformConstraintStatus::DegenerateAim))
+            ) && solved.degenerate != (s.status == TransformConstraintStatus::DegenerateAim))
         {
             return Err("Constraint output differs from replay of its captured inputs".into());
         }

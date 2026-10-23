@@ -45,7 +45,7 @@ fn scene() -> Result<Scene, String> {
     let mut turret = entity("Aim turret", [0., 0., 0.], [1.; 3], [0.95, 0.6, 0.1]);
     turret.components.insert("engine.transform_constraint@1".into(), json!({
         "target":TARGET,"enabled":true,"weight":1.,
-        "rotation":{"kind":"aim","local_forward":[0.,0.,-1.],"local_up":[0.,1.,0.],"world_up":[0.,1.,0.]}
+        "rotation":{"kind":"aim","local_forward":[0.,0.,-1.],"local_up":[0.,1.,0.],"world_up":[0.,1.,0.],"damping":{"response_seconds":0.25,"max_angular_speed":4.}}
     }));
     let mut barrel = entity(
         "Visible aim barrel",
@@ -68,13 +68,14 @@ fn scene() -> Result<Scene, String> {
         }),
     );
     let mut damped = entity(
-        "Damped position follower",
+        "Damped position and rotation follower",
         [0., 2.4, 2.],
-        [0.5; 3],
+        [0.3, 0.5, 1.1],
         [0.9, 0.2, 0.9],
     );
     damped.components.insert("engine.transform_constraint@1".into(), json!({
-        "target":TARGET,"position":{"offset":[0.,2.4,2.],"damping":{"response_seconds":0.5,"max_speed":20.}}
+        "target":TARGET,"position":{"offset":[0.,2.4,2.],"damping":{"response_seconds":0.5,"max_speed":20.}},
+        "rotation":{"kind":"copy","damping":{"response_seconds":0.35,"max_angular_speed":4.}}
     }));
     serde_json::from_value(json!({
         "schema_version":1,"id":"94000000-0000-4000-8000-000000000000","label":"Ordinary transform constraints",
@@ -94,11 +95,16 @@ fn observation(simulation: &Simulation) -> Result<Value, String> {
         .filter(|id| simulation.engine().world().contains(id))
         .map(|id| Ok((id, simulation.engine().world().world_transform(id)?)))
         .collect::<Result<BTreeMap<_, _>, String>>()?;
-    Ok(json!({"transforms":transforms,"states":{
-        TURRET:checkpoint.scene.entities[TURRET].components[STATE],
-        FOLLOW:checkpoint.scene.entities[FOLLOW].components[STATE],
-        DAMPED:checkpoint.scene.entities[DAMPED].components[STATE]
-    }}))
+    let barrel = simulation.engine().world().world_transform(BARREL)?;
+    let barrel_probe = Vec3::from_array(barrel.translation)
+        + Quat::from_array(barrel.rotation) * Vec3::new(0., 0., -0.35 * barrel.scale[2]);
+    Ok(
+        json!({"transforms":transforms,"barrel_probe":barrel_probe.to_array(),"states":{
+            TURRET:checkpoint.scene.entities[TURRET].components[STATE],
+            FOLLOW:checkpoint.scene.entities[FOLLOW].components[STATE],
+            DAMPED:checkpoint.scene.entities[DAMPED].components[STATE]
+        }}),
+    )
 }
 
 fn check_geometry(simulation: &Simulation) -> Result<(), String> {
@@ -109,8 +115,14 @@ fn check_geometry(simulation: &Simulation) -> Result<(), String> {
     let direction =
         (Vec3::from_array(target.translation) - Vec3::from_array(turret.translation)).normalize();
     let forward = Quat::from_array(turret.rotation) * Vec3::NEG_Z;
-    if forward.dot(direction) < 0.99999 {
-        return Err("Native aim output does not point at the moving target".into());
+    if forward.dot(direction) > 0.99999 {
+        return Err("Damped aim unexpectedly snapped to the moving target".into());
+    }
+    let state = world
+        .get::<engine_features::TransformConstraintState>(TURRET)
+        .unwrap();
+    if state.angular_damping.as_ref().unwrap().output_velocity == [0.; 3] {
+        return Err("Damped aim did not retain angular momentum".into());
     }
     if Quat::from_array(follow.rotation)
         .dot(Quat::from_array(target.rotation))
@@ -206,6 +218,13 @@ fn execute() -> Result<Value, String> {
         != json!([0., 0., 0.])
     {
         return Err("Damped rebind retained velocity".into());
+    }
+    for id in [TURRET, DAMPED] {
+        if reset_state.scene.entities[id].components[STATE]["angular_damping"]["output_velocity"]
+            != json!([0., 0., 0.])
+        {
+            return Err("Angular rebind retained momentum".into());
+        }
     }
     simulation.engine_mut().step(InputState::default())?;
     check_geometry(&simulation)?;

@@ -161,11 +161,16 @@ Keep the base pose separate from solved poses when changing playback or crossfad
 
 ## Movement, animation and rendering
 
-`docs/damping.md` defines pure captured scalar/vector critical damping and the
-opt-in position constraint adapter. Preserve world velocity and captured duration
+`docs/damping.md` defines pure scalar/vector critical damping, wrapped angle and
+quaternion response, and opt-in position/rotation constraint adapters. Preserve
+world velocity and captured duration
 in saves; reset explicitly after teleports or source/lifetime changes. Restore
 replays saved samples without resampling, and stage momentum with the complete
 constraint graph. Core math never claims subsystem ownership or writes physics.
+Angular samples store world-space radians/second; quaternion error damping is a
+per-sample tangent approximation with canonical half-turn/sign rules. Degenerate
+aim holds rotation and momentum. Restore replays captured angular inputs, while
+explicit reset clears both linear and angular velocity without moving the owner.
 
 `docs/transform-constraints.md` defines ordinary nonphysical aim and world-space
 position/rotation copying. Stage the complete dependency graph before publishing;

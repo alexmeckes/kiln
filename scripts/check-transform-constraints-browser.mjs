@@ -101,6 +101,17 @@ try {
       'Damped follower must lag the live target',
     );
   }
+  for (const phase of ['initial', 'moving', 'reversed', 'reset']) {
+    for (const id of [turret, damped]) {
+      const sample = state(phase, id).angular_damping;
+      assert.equal(sample.dt, Math.fround(1 / 60));
+      assert.ok(Math.hypot(...sample.output_velocity) > 0, 'Angular momentum must be saved');
+      assert.ok(Math.hypot(...sample.output_velocity) <= 4.00001, 'Angular speed must be bounded');
+    }
+  }
+  assert.ok(state('initial', turret).angular_damping.output_velocity[1] < 0);
+  assert.ok(state('moving', turret).angular_damping.output_velocity[1] > 0);
+  assert.ok(state('reversed', turret).angular_damping.output_velocity[1] < 0);
   assert.ok(state('moving', damped).damping.output_velocity[0] < 0);
   assert.ok(state('reversed', damped).damping.output_velocity[0] > 0);
   await writeFile(resolve(output, 'native-proof.json'), JSON.stringify(proof) + '\n');
@@ -177,36 +188,64 @@ try {
         );
         const pointDamped = result.projected_damped;
         assert.ok(pointDamped && pointDamped.every(Number.isFinite));
-        const visibleDamping = await page.evaluate(async (encoded) => {
-          const image = new Image();
-          const loaded = new Promise((resolve, reject) => {
-            image.onload = resolve;
-            image.onerror = reject;
-          });
-          image.src = `data:image/png;base64,${encoded}`;
-          await loaded;
-          const canvas = document.createElement('canvas');
-          canvas.width = image.width;
-          canvas.height = image.height;
-          const context = canvas.getContext('2d');
-          context.drawImage(image, 0, 0);
-          const data = context.getImageData(0, 0, image.width, image.height).data;
-          let count = 0,
-            x = 0,
-            y = 0;
-          // The fixture's only magenta object is the damped follower.
-          for (let i = 0; i < data.length; i += 4) {
-            const r = data[i];
-            const g = data[i + 1];
-            const b = data[i + 2];
-            if (r > 100 && b > 100 && g < r * 0.8 && g < b * 0.8) {
-              count++;
-              x += (i / 4) % image.width;
-              y += Math.floor(i / 4 / image.width);
+        const visibleDamping = await page.evaluate(
+          async ({ encoded, barrel }) => {
+            const image = new Image();
+            const loaded = new Promise((resolve, reject) => {
+              image.onload = resolve;
+              image.onerror = reject;
+            });
+            image.src = `data:image/png;base64,${encoded}`;
+            await loaded;
+            const canvas = document.createElement('canvas');
+            canvas.width = image.width;
+            canvas.height = image.height;
+            const context = canvas.getContext('2d');
+            context.drawImage(image, 0, 0);
+            const data = context.getImageData(0, 0, image.width, image.height).data;
+            let count = 0,
+              x = 0,
+              y = 0;
+            // The fixture's only magenta object is the damped follower.
+            for (let i = 0; i < data.length; i += 4) {
+              const r = data[i];
+              const g = data[i + 1];
+              const b = data[i + 2];
+              if (r > 100 && b > 100 && g < r * 0.8 && g < b * 0.8) {
+                count++;
+                x += (i / 4) % image.width;
+                y += Math.floor(i / 4 / image.width);
+              }
             }
-          }
-          return { count, x: x / count, y: y / count };
-        }, pixels.get(phase).toString('base64'));
+            let barrelPixels = 0;
+            for (
+              let y = Math.floor(barrel[1] * 360 - 3);
+              y <= Math.ceil(barrel[1] * 360 + 3);
+              y++
+            ) {
+              for (
+                let x = Math.floor(barrel[0] * 640 - 3);
+                x <= Math.ceil(barrel[0] * 640 + 3);
+                x++
+              ) {
+                if (x < 0 || x >= image.width || y < 0 || y >= image.height) continue;
+                const i = (y * image.width + x) * 4;
+                if (
+                  data[i] > 100 &&
+                  data[i + 1] > 80 &&
+                  data[i + 2] < Math.min(data[i], data[i + 1]) * 0.65
+                )
+                  barrelPixels++;
+              }
+            }
+            return { count, x: x / count, y: y / count, barrelPixels };
+          },
+          { encoded: pixels.get(phase).toString('base64'), barrel: result.projected_barrel },
+        );
+        assert.ok(
+          visibleDamping.barrelPixels >= 8,
+          'Barrel pixels must agree with the projected damped orientation',
+        );
         assert.ok(visibleDamping.count >= 20, 'Damped follower must have visible magenta pixels');
         assert.ok(
           Math.hypot(

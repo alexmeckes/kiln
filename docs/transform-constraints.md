@@ -41,9 +41,12 @@ it is not a time-based speed or spring. Aim uses the owner position after any
 position copy. Local scale and unowned channels remain unchanged.
 
 Optional `position.damping` adds [critically damped position following](damping.md)
-with saved world velocity, a response time and speed cap. It requires weight one;
-rotation keeps the existing behavior. Reset clears momentum without moving the
-owner. Pause and target expiry preserve historical damping samples.
+with saved world velocity, a response time and speed cap. Optional
+`rotation.damping` adds angular response to aim or copy, using
+`{response_seconds:0.25,max_angular_speed:4}` in radians/second. Either requires
+weight one. Reset clears linear/angular momentum without moving the owner. Pause
+and target expiry preserve historical samples. Degenerate damped aim holds both
+orientation and angular momentum until its direction is valid again.
 
 Discover `engine.transform_constraint@1` and `engine.transform_constraint_state@1`
 through the normal [focused catalog](discovery.md). Persist authored components
@@ -120,7 +123,8 @@ node crates/engine_features/examples/verify_transform_constraints.mjs NEW_DIRECT
 The small fixture checks independent aim/follow geometry, parent conversion,
 dependency ordering, pause, source edits, target deletion/recreation/reset and
 complete native/Wasm checkpoint continuation. Damping adds scalar/vector oracles,
-retained momentum, target reversals, teleport resets and forged velocity/time
+retained linear/angular momentum, wrapped angles, sign-equivalent quaternions,
+target reversals, teleport resets and forged velocity/time
 rejection. Integration tests reject malformed
 state and competing authority. Physics tests cover both plugin install orders.
 

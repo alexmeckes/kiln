@@ -1,7 +1,8 @@
 # Damped motion
 
-`engine_core::damping` provides serializable `DampedScalar`, `DampedVector3` and
-`DampingSettings` values. Games can use them for follower intent, camera lag,
+`engine_core::damping` provides serializable `DampedScalar`, `DampedVector3`,
+`DampedAngle` and `DampedRotation` values, with `DampingSettings` or
+`AngularDampingSettings`. Games can use them for follower intent, camera lag,
 recoil recovery or UI values. They do not install a system, acquire transform
 ownership or write physics. Store the state in a registered component/resource
 when its continuation must survive a save. Call the value's `validate()` from
@@ -23,7 +24,7 @@ for a target held constant over that sample. `response_seconds` defines natural
 frequency `omega = 2 / response_seconds`; it is not a deadline. Velocity survives
 retargeting, so a reversing target can initially move away from the follower's
 current velocity. Existing momentum can carry a value past the target. There is
-no underdamped oscillation mode or quaternion/angle solver.
+no underdamped oscillation mode. Angular motion uses the separate contracts below.
 
 The analytic displacement magnitude is capped to `max_speed * dt`; outgoing
 velocity magnitude is capped separately to `max_speed`. Vector limits apply to
@@ -60,8 +61,8 @@ Opt in through `engine.transform_constraint@1`:
 
 Discover the component for its bounds and runtime state contract. Persist authored
 changes through the usual guarded operations. Damping requires weight one to
-avoid mixing a per-tick blend with velocity integration; rotation, if selected,
-retains the existing aim/copy behavior. Omitting damping preserves legacy weighted
+avoid mixing a per-tick blend with velocity integration. Rotation retains its
+existing aim/copy behavior unless `rotation.damping` is also supplied. Omitting damping preserves legacy weighted
 position copying. All [transform authority and frame bounds](transform-constraints.md#ownership-and-ordering)
 still apply, including physical descendants and competing writers. The target
 plus offset must fit the damping coordinate bounds.
@@ -89,13 +90,95 @@ rewrites later zero-time edits. Missing damping records, forged outputs and
 non-fixed-tick durations reject. Complete graph staging includes momentum, so a
 later failing constraint cannot publish earlier velocity changes.
 
+## Angular motion
+
+Use `DampedAngle` for a wrapped 2D heading and `DampedRotation` for a normalized
+XYZW quaternion. `AngularDampingSettings` uses `response_seconds` (0.001–60) and
+`max_angular_speed` (0.001–100,000 **radians/second**). Sample duration is 0–1 second;
+zero time validates everything and returns the original state exactly. Like the
+linear primitive, these values install no systems and acquire no ownership.
+
+```rust
+use engine_core::damping::{AngularDampingSettings, DampedRotation};
+
+let settings = AngularDampingSettings {
+    response_seconds: 0.25,
+    max_angular_speed: 4.0,
+};
+let mut turn = DampedRotation::at(current_world_rotation)?;
+turn = turn.step(target_world_rotation, ctx.dt, settings)?;
+// Consume turn.rotation through the subsystem that owns rotation.
+```
+
+`DampedAngle::at(radians)` wraps a finite bounded angle and clears velocity.
+Saved `angle` is in `(-PI, PI]`; the interval and period use `f32::PI`, and an
+exact half-turn chooses positive PI. Targets and reset inputs may contain
+multiple turns within ±100,000 radians; whole turns are not retained. The
+shortest wrapped error drives the same scalar response. Existing angular momentum
+can continue away from a reversing target or carry past it.
+
+`DampedRotation` stores `rotation` and **world-space** `angular_velocity` as an
+axis vector in radians/second, not Euler rates. Inputs must be finite unit
+quaternions (squared-length tolerance 0.0001); reset and positive-time results
+normalize them. The solver takes the shortest world rotation error
+`target * inverse(current)`, damps that rotation vector for one sample, then
+left-multiplies the resulting turn. Saved velocity stays in world coordinates,
+including through parent changes. It does not rotate with the owner or parent.
+
+Equivalent `q` and `-q` inputs produce identical positive-time results. Canonical
+quaternions choose positive W; at exactly W=0, the first nonzero X/Y/Z component
+is positive. This defines the axis at the ambiguous 180° boundary. Quaternion
+components may flip sign across that boundary while the represented orientation
+remains continuous. Near 180°, the shortest target direction can change sides;
+there is no history-based choice of a longer route.
+
+The quaternion update is a **per-sample rotation-vector approximation** using the
+critical response. It agrees with scalar damping for a fixed axis, but it is not
+an exact finite-time solution for general changing-axis rotation, nor invariant
+under time subdivision. Caps bound sampled turn magnitude / dt and outgoing
+angular-velocity magnitude separately. Very large caps/durations may permit
+multiple turns in one sample; the quaternion retains orientation, not turn count.
+Velocity components remain finite within ±100,000. No physical torque, inertia
+tensor, angular limits or automatic teleport detection is implied.
+
+### Angular transform constraints
+
+Both aim and copy accept optional `rotation.damping`:
+
+```json
+{
+  "target": "ba8a0000-0000-4000-8000-000000000001",
+  "rotation": {
+    "kind": "copy",
+    "offset": [0, 0, 0, 1],
+    "damping": { "response_seconds": 0.25, "max_angular_speed": 4.0 }
+  }
+}
+```
+
+This requires weight one and the existing rotation-authority rules, including a
+uniformly scaled composed parent. Aim computes its desired direction after any
+position update, then damps toward that orientation. Coincident targets and
+collinear aim/up frames keep both orientation and angular momentum; a valid
+later sample resumes from that retained momentum.
+
+`angular_damping` in the runtime state captures fixed sample duration and world
+input/output velocities, independently of positional `damping`. Pause/inactivity,
+source-change latches and target destruction/recreation retain both. Explicit
+`reset_transform_constraint` clears both velocities without moving or rotating
+the owner. Restore validates captured pose and momentum without reading current
+targets. Complete graph staging includes angular state; a later failed constraint
+cannot publish an earlier angular update. Omitted settings preserve legacy
+weighted rotation copying/aiming.
+
 ## Verification
 
 The [recorded acceptance](damping-acceptance.json) identifies the tested build,
-coverage and retained evidence; it does not establish later builds.
+coverage and retained evidence for linear motion. The [angular acceptance](angular-damping-acceptance.json)
+records angle/quaternion and constraint checks; neither establishes later builds.
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo test -p engine_core --test damping --locked
+CARGO_BUILD_JOBS=2 cargo test -p engine_core --test damping --test angular_damping --locked
 CARGO_BUILD_JOBS=2 cargo test -p engine_features --test transform_constraints --locked
 node crates/engine_features/examples/verify_transform_constraints.mjs NEW_DIRECTORY
 ```
@@ -104,6 +187,8 @@ The extended existing fixture checks a closed-form scalar oracle, vector caps,
 moving/reversing targets, parent conversion, pause/inactivity, teleport/reset,
 source changes, deletion/recreation and repeated JSON save continuation. The
 native/Wasm helper compares all primitive samples and complete runtime states.
+Angular checks cover ±180° crossings, sign-equivalent quaternions, fixed-axis
+oracles, changing-axis saved continuation, reversal, degenerate aim and reset.
 Both physics crates' `transform_constraints` tests additionally check damped
 followers against the completed solver in both plugin installation orders.
 After matching CLI/Wasm builds, run

@@ -302,7 +302,10 @@ fn lifetimes() -> Result<Value, String> {
 }
 
 fn damping_primitives() -> Result<Value, String> {
-    use engine_core::damping::{DampedScalar, DampedVector3, DampingSettings};
+    use engine_core::damping::{
+        AngularDampingSettings, DampedAngle, DampedRotation, DampedScalar, DampedVector3,
+        DampingSettings,
+    };
     let settings = DampingSettings {
         response_seconds: 2.,
         max_speed: 1000.,
@@ -315,6 +318,8 @@ fn damping_primitives() -> Result<Value, String> {
     let mut scalar = DampedScalar::at(0.)?;
     let mut vector = DampedVector3::at([0.; 3])?;
     let mut samples = vec![];
+    let mut angle = DampedAngle::at(179_f32.to_radians())?;
+    let mut rotation = DampedRotation::at(Quat::from_rotation_z(179_f32.to_radians()).to_array())?;
     for i in 0..24 {
         let target = if i < 8 { 10. } else { -10. };
         let dt = [0., 1. / 60., 0.5, 1.][i % 4];
@@ -333,13 +338,38 @@ fn damping_primitives() -> Result<Value, String> {
                 && saved_vector.step([target, -target, target], dt, settings)? == vector,
             "Primitive JSON continuation differs",
         )?;
-        samples.push(json!({"scalar":scalar,"vector":vector}));
+        let angular_settings = AngularDampingSettings {
+            response_seconds: 0.5,
+            max_angular_speed: 2.,
+        };
+        let target_angle = if i < 8 { -179_f32.to_radians() } else { 1. };
+        let target_rotation = (Quat::from_rotation_z(target_angle)
+            * Quat::from_rotation_x(i as f32 * 0.1))
+        .to_array();
+        let saved_angle: DampedAngle =
+            serde_json::from_str(&serde_json::to_string(&angle).unwrap()).unwrap();
+        let saved_rotation: DampedRotation =
+            serde_json::from_str(&serde_json::to_string(&rotation).unwrap()).unwrap();
+        angle = angle.step(target_angle, dt, angular_settings)?;
+        rotation = rotation.step(target_rotation, dt, angular_settings)?;
+        check(
+            saved_angle.step(target_angle, dt, angular_settings)? == angle
+                && saved_rotation.step(target_rotation, dt, angular_settings)? == rotation,
+            "Angular JSON continuation differs",
+        )?;
+        if dt > 0. {
+            check(
+                saved_rotation.step(target_rotation.map(|v| -v), dt, angular_settings)? == rotation,
+                "Equivalent quaternion target changed angular sample",
+            )?;
+        }
+        samples.push(json!({"scalar":scalar,"vector":vector,"angle":angle,"rotation":rotation}));
     }
     Ok(json!({"oracle":oracle,"samples":samples}))
 }
 
 fn damped_motion() -> Result<Value, String> {
-    use engine_core::damping::DampingSettings;
+    use engine_core::damping::{AngularDampingSettings, DampingSettings};
     let mut run = builder()?.build(scene(), 29)?;
     let mut samples = vec![];
     edit(&mut run, |world| {
@@ -349,6 +379,14 @@ fn damped_motion() -> Result<Value, String> {
             response_seconds: 0.5,
             max_speed: 100.,
         });
+        if let Some(TransformConstraintRotation::Copy { damping, .. }) = &mut constraint.rotation {
+            *damping = Some(AngularDampingSettings {
+                response_seconds: 0.5,
+                max_angular_speed: 4.,
+            });
+        }
+        world.get_mut::<Transform>(PARENT).unwrap().rotation =
+            Quat::from_rotation_y(0.4).to_array();
         reset_transform_constraint(world, COPY)
     })?;
     record(
@@ -365,6 +403,15 @@ fn damped_motion() -> Result<Value, String> {
     check(
         state(&run, COPY).damping.as_ref().unwrap().output_velocity[0] < 0.,
         "Damping did not retain world velocity",
+    )?;
+    check(
+        state(&run, COPY)
+            .angular_damping
+            .as_ref()
+            .unwrap()
+            .output_velocity[2]
+            > 0.,
+        "Rotation did not retain world angular velocity",
     )?;
     record(&run, "first damped parented sample", &mut samples)?;
     for i in 0..24 {
@@ -404,6 +451,12 @@ fn damped_motion() -> Result<Value, String> {
     edit(&mut run, |world| reset_transform_constraint(world, COPY))?;
     check(
         state(&run, COPY).damping.as_ref().unwrap().output_velocity == [0.; 3]
+            && state(&run, COPY)
+                .angular_damping
+                .as_ref()
+                .unwrap()
+                .output_velocity
+                == [0.; 3]
             && transform(&run, COPY).translation == [-2., 1., 0.],
         "Teleport reset moved owner or retained velocity",
     )?;
@@ -422,7 +475,8 @@ fn damped_motion() -> Result<Value, String> {
     step(&mut run)?;
     check(
         state(&run, COPY).status == TransformConstraintStatus::TargetExpired
-            && state(&run, COPY).damping == held.damping,
+            && state(&run, COPY).damping == held.damping
+            && state(&run, COPY).angular_damping == held.angular_damping,
         "Expiry changed retained damping history",
     )?;
     record(&run, "damped target expired", &mut samples)?;
@@ -460,10 +514,129 @@ fn damped_motion() -> Result<Value, String> {
     Ok(json!({"case":"damped_motion","samples":samples}))
 }
 
+fn angular_motion() -> Result<Value, String> {
+    use engine_core::damping::AngularDampingSettings;
+    let mut run = builder()?.build(scene(), 29)?;
+    let mut samples = vec![];
+    edit(&mut run, |world| {
+        let constraint = world.get_mut::<TransformConstraint>(AIM).unwrap();
+        if let Some(TransformConstraintRotation::Aim { damping, .. }) = &mut constraint.rotation {
+            *damping = Some(AngularDampingSettings {
+                response_seconds: 0.2,
+                max_angular_speed: 4.,
+            });
+        }
+        reset_transform_constraint(world, AIM)
+    })?;
+    record(&run, "angular reset holds orientation", &mut samples)?;
+    step(&mut run)?;
+    let forward = Quat::from_array(transform(&run, AIM).rotation) * Vec3::X;
+    check(
+        forward.x > 0.9 && forward.z > 0. && forward.z < 0.1,
+        "Damped aim must partially turn toward +Z",
+    )?;
+    check(
+        state(&run, AIM)
+            .angular_damping
+            .as_ref()
+            .unwrap()
+            .output_velocity[1]
+            < 0.,
+        "Aim angular velocity must use world-Y turn",
+    )?;
+    record(&run, "first partial angular solve", &mut samples)?;
+    for _ in 0..60 {
+        step(&mut run)?;
+    }
+    let forward = Quat::from_array(transform(&run, AIM).rotation) * Vec3::X;
+    check(
+        forward.z > 0.999,
+        "Damped aim failed to settle toward fixed target",
+    )?;
+    record(&run, "settled aim", &mut samples)?;
+    edit(&mut run, |world| {
+        world.get_mut::<Transform>(AIM_TARGET).unwrap().translation = [4., 0., 0.];
+        Ok(())
+    })?;
+    for _ in 0..4 {
+        step(&mut run)?;
+    }
+    check(
+        state(&run, AIM)
+            .angular_damping
+            .as_ref()
+            .unwrap()
+            .output_velocity[1]
+            > 0.,
+        "Aim failed to reverse angular velocity",
+    )?;
+    record(&run, "reversed aim", &mut samples)?;
+    let held = state(&run, AIM).angular_damping.clone();
+    let orientation = transform(&run, AIM).rotation;
+    edit(&mut run, |world| {
+        world.get_mut::<Transform>(AIM_TARGET).unwrap().translation = [0.; 3];
+        Ok(())
+    })?;
+    step(&mut run)?;
+    check(
+        state(&run, AIM).status == TransformConstraintStatus::DegenerateAim
+            && transform(&run, AIM).rotation == orientation
+            && state(&run, AIM)
+                .angular_damping
+                .as_ref()
+                .unwrap()
+                .output_velocity
+                == held.unwrap().output_velocity,
+        "Degenerate aim must hold orientation and momentum",
+    )?;
+    record(&run, "coincident damped aim", &mut samples)?;
+    edit(&mut run, |world| {
+        world.get_mut::<Transform>(AIM_TARGET).unwrap().translation = [0., 4., 0.];
+        Ok(())
+    })?;
+    step(&mut run)?;
+    check(
+        transform(&run, AIM).rotation == orientation,
+        "Collinear damped aim moved",
+    )?;
+    record(&run, "collinear damped aim", &mut samples)?;
+    edit(&mut run, |world| {
+        world.get_mut::<Transform>(AIM_TARGET).unwrap().translation = [4., 0., 0.];
+        Ok(())
+    })?;
+    step(&mut run)?;
+    check(
+        state(&run, AIM).status == TransformConstraintStatus::Ready,
+        "Damped aim failed to recover",
+    )?;
+    record(&run, "damped aim recovered", &mut samples)?;
+    edit(&mut run, |world| {
+        world.get_mut::<Transform>(AIM).unwrap().rotation = Quat::from_rotation_z(0.8).to_array();
+        Ok(())
+    })?;
+    record(&run, "pending orientation teleport", &mut samples)?;
+    let teleported = transform(&run, AIM).rotation;
+    edit(&mut run, |world| reset_transform_constraint(world, AIM))?;
+    check(
+        transform(&run, AIM).rotation == teleported
+            && state(&run, AIM)
+                .angular_damping
+                .as_ref()
+                .unwrap()
+                .output_velocity
+                == [0.; 3],
+        "Angular reset moved owner or kept velocity",
+    )?;
+    record(&run, "explicit angular teleport reset", &mut samples)?;
+    step(&mut run)?;
+    record(&run, "angular teleport continuation", &mut samples)?;
+    Ok(json!({"case":"angular_motion","samples":samples}))
+}
+
 pub fn run() -> Result<Value, String> {
     Ok(
         json!({"passed":true,"catalog":builder()?.build(scene(),29)?.catalog(),
-        "primitives":damping_primitives()?,"trials":[geometry()?,lifetimes()?,damped_motion()?],
-        "assertions":["independent world/local transform oracles","explicit aim axes and up","copy offsets and partial weight","dependent solved target","inherited inactivity and global pause","coincident and collinear stability","source edit historical pending state","target incarnation expiry and explicit reset","twice JSON static restore at every observation","complete next-boundary continued checkpoints","critically damped scalar/vector oracle and speed limits","saved momentum through moving targets, pause, teleport and lifetime reset"]}),
+        "primitives":damping_primitives()?,"trials":[geometry()?,lifetimes()?,damped_motion()?,angular_motion()?],
+        "assertions":["independent world/local transform oracles","explicit aim axes and up","copy offsets and partial weight","dependent solved target","inherited inactivity and global pause","coincident and collinear stability","source edit historical pending state","target incarnation expiry and explicit reset","twice JSON static restore at every observation","complete next-boundary continued checkpoints","critically damped scalar/vector oracle and speed limits","saved momentum through moving targets, pause, teleport and lifetime reset","wrapped angles and equivalent quaternion signs","angular response, reversal, degenerate aim and teleport continuation"]}),
     )
 }

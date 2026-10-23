@@ -45,6 +45,9 @@ window.captureTransformConstraints = async (phase) => {
     const projected = JSON.parse(renderer.project_world_points(JSON.stringify([turret])))[0];
     const damped = expected.observation.transforms[proof.ids.damped].translation;
     const projectedDamped = JSON.parse(renderer.project_world_points(JSON.stringify([damped])))[0];
+    const projectedBarrel = JSON.parse(
+      renderer.project_world_points(JSON.stringify([expected.observation.barrel_probe])),
+    )[0];
     if (phase === 'paused') {
       // Host suspension deliberately makes no fixed-tick calls.
       for (let frame = 0; frame < 8; frame++) {
@@ -78,6 +81,7 @@ window.captureTransformConstraints = async (phase) => {
       observation: expected.observation,
       projected_turret: projected,
       projected_damped: projectedDamped,
+      projected_barrel: projectedBarrel,
       next_tick: expected.next.tick,
       continuation_tick: expected.continuation.tick,
       draw_readonly: true,

@@ -110,3 +110,46 @@ fn damped_visual_uses_completed_physical_target_and_restores_momentum() {
         }
     }
 }
+
+#[test]
+fn angular_follow_reads_completed_physical_rotation_in_both_plugin_orders() {
+    for features_first in [false, true] {
+        let mut source = scene();
+        source
+            .entities
+            .get_mut(TARGET)
+            .unwrap()
+            .components
+            .get_mut(RIGID_BODY2D)
+            .unwrap()["angular_velocity"] = json!(6.);
+        source
+            .entities
+            .get_mut(VISUAL)
+            .unwrap()
+            .components
+            .get_mut(TRANSFORM_CONSTRAINT)
+            .unwrap()["rotation"] = json!({
+            "kind":"copy","damping":{"response_seconds":0.5,"max_angular_speed":4.}
+        });
+        let mut run = builder(features_first).build(source.clone(), 29).unwrap();
+        run.step(InputState::default()).unwrap();
+        let target = run.world().get::<Transform>(TARGET).unwrap().rotation;
+        let visual = run.world().get::<Transform>(VISUAL).unwrap().rotation;
+        assert!(target[2] > 0.04, "physical target must rotate this tick");
+        assert!(
+            visual[2] > 0. && visual[2] < target[2],
+            "visual must damp toward completed rotation"
+        );
+        let sampled = run.world().get::<TransformConstraintState>(VISUAL).unwrap();
+        assert!(sampled.angular_damping.as_ref().unwrap().output_velocity[2] > 0.);
+        let wire = serde_json::to_string(&run.checkpoint().unwrap()).unwrap();
+        let mut restored = builder(features_first)
+            .restore_checkpoint(source, serde_json::from_str(&wire).unwrap())
+            .unwrap();
+        for _ in 0..4 {
+            run.step(InputState::default()).unwrap();
+            restored.step(InputState::default()).unwrap();
+            assert_eq!(run.checkpoint().unwrap(), restored.checkpoint().unwrap());
+        }
+    }
+}
