@@ -35,6 +35,7 @@ pub mod damping;
 pub mod deferred_commands;
 mod entity_lifecycle;
 mod hierarchy;
+pub mod physics_material;
 pub use hierarchy::HierarchyStats;
 pub mod input_contexts;
 pub mod jobs;

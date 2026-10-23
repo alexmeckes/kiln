@@ -39,6 +39,7 @@ by intent; combining several is supported, but each owns a different part of sta
 | Apply one impulse, set velocity or wake a body | `queue_body_command` | A saved ticket reports whether the solver accepted the request; acknowledge terminal receipts. |
 | Replace one persistent force/torque base | `SetForces` / `ClearForces` | Setters replace the base; repeated calls do not accumulate it. |
 | Combine forces from several producers or override gravity | [Owned influences](body-influences.md) | Independently pinned contributions add to the base; `ClearForces` does not cancel them. |
+| Set surface friction, bounce or their combination rules | [Physics materials](physics-materials.md) | Optional collider-wide overrides preserve existing defaults; material-only edits update in place. |
 | Select center of mass or rotational inertia | [Mass properties](body-mass-properties.md) | Optional authored values use body-local physical units; total mass remains on the rigid body. |
 | Set damping, axis locks, sleep policy or CCD | [Motion settings](body-motion-settings.md) | Locks constrain solver response; incompatible `SetVelocity` requests reject atomically. |
 | Exclude a specific body pair from collisions | [Collision exceptions](collision-exceptions.md) | Pair policy has incarnation ownership and explicit cancellation. |

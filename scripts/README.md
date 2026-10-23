@@ -839,3 +839,12 @@ sleep, capsule/top-down sweeps, removal, incarnation replacement, pause and save
 continuation. Geometric queries retain their own filters. Uses two build jobs,
 the shared SDK cache, compressed traces and a 12 GiB free-space guard. No game,
 private Cargo cache or device is created. See [the contract](../docs/collision-exceptions.md).
+
+### Physics materials
+
+`node crates/engine_runtime/examples/verify_physics_material.mjs NEW_DIRECTORY`
+compares complete native/Node-Wasm floor-and-box traces for friction, bounce,
+combination rules, runtime edits, sleep and saved continuation. It uses the SDK
+`target`, two Cargo jobs, pinned wasm-bindgen and a fresh evidence directory with
+at least 12 GiB free. No game, private cache or GPU/device check is created.
+See [the material contract](../docs/physics-materials.md).

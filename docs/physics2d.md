@@ -133,9 +133,13 @@ instead of `set_velocity`. Off-center impulses and joints use the explicit
 contracts in [2D mechanisms](joints2d.md).
 
 An authored pose change teleports the body. A kinematic body's velocity is then
-integrated by Rapier and can push dynamic bodies. Shape, mass, material, filtering
+integrated by Rapier and can push dynamic bodies. Shape, mass, filtering
 or authority changes replace the backend allocation while retaining the supplied
-linear/angular velocities. Unchanged configuration retains contact/sleeping state.
+linear/angular velocities. [Material-only edits](physics-materials.md) update in
+place, including legacy friction/restitution fields. Unchanged configuration retains
+contact/sleeping state. Rebuilding a collider discards its old backend contact and
+sensor pairs, including at zero time; the new allocation discovers pairs on its
+next physics step.
 Spawn, despawn, reparent and settings changes are reconciled before the solver step.
 All these operations must be complete before `physics2d.step`: editing physical
 state afterward fails the completed-world consistency check rather than creating

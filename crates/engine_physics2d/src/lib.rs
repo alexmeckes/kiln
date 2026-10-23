@@ -3,6 +3,8 @@
 #[cfg(test)]
 extern crate self as engine_physics2d;
 mod audio;
+mod material;
+pub use material::{PHYSICS_MATERIAL, PhysicsMaterial2d, physics_material};
 mod mass_properties;
 pub use mass_properties::{BODY_MASS_PROPERTIES, BodyMassProperties2d, body_mass_properties};
 mod motion_settings;
@@ -61,6 +63,7 @@ impl Plugin for Physics2dTypesPlugin {
         types::register(builder)?;
         motion_settings::register(builder)?;
         mass_properties::register(builder)?;
+        material::register(builder)?;
         joints::register(builder)?;
         character::register(builder)?;
         top_down::register(builder)?;
@@ -109,6 +112,7 @@ impl Plugin for Physics2dPlugin {
             });
         let initialize_descriptor = SystemDescriptor::new("physics2d.initialize")
             .reads(BODY_MASS_PROPERTIES)
+            .reads(PHYSICS_MATERIAL)
             .reads(PHYSICS_JOINT2D)
             .writes(JOINT_STATE2D)
             .reads(COLLIDER2D)
@@ -134,6 +138,7 @@ impl Plugin for Physics2dPlugin {
         let mut step_descriptor = SystemDescriptor::new("physics2d.step")
             .reads(BODY_MOTION_SETTINGS)
             .reads(BODY_MASS_PROPERTIES)
+            .reads(PHYSICS_MATERIAL)
             .writes(engine_core::body_controls::body_controls_name::<2>())
             .writes(engine_core::body_influences::body_influences_name::<2>())
             .reads(PHYSICS_JOINT2D)

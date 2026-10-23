@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     crate::motion_settings::validate_world(world)?;
     crate::mass_properties::validate_world(world)?;
+    crate::material::validate_world(world)?;
     crate::joints::validate_world(world)?;
     let body_ids = world.query::<RigidBody2d>();
     let characters = world.query::<CharacterController2d>();
@@ -173,7 +174,12 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 || l.config.mass != config.mass
                 || l.config.gravity_scale != config.gravity_scale
                 || l.config.lock_rotation != config.lock_rotation
-                || l.collider_config != collider
+                || l.collider_config.shape != collider.shape
+                || l.collider_config.vertices != collider.vertices
+                || l.collider_config.parts != collider.parts
+                || l.collider_config.sensor != collider.sensor
+                || l.collider_config.memberships != collider.memberships
+                || l.collider_config.filter != collider.filter
                 || l.tiles != tiles
                 || l.platform != platform
                 || l.character.is_some() != character.is_some()
@@ -196,6 +202,11 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 .unwrap_or_else(|| geometry::pose(&transform));
             if let Some(old) = state.links.remove(&id) {
                 state.world.remove_body(old.body);
+                // Removing a collider drops its backend contact/intersection pairs.
+                // Keep the legacy pair cache consistent at zero time as well; the
+                // replacement allocation discovers fresh pairs on the next step.
+                state.contacts.retain(|(a, b)| a != &id && b != &id);
+                state.sensors.retain(|(a, b)| a != &id && b != &id);
             }
             let body = RigidBodyBuilder::new(state::body_kind(
                 &config,
@@ -225,6 +236,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     config,
                     motion_settings: None,
                     mass_properties: None,
+                    physics_material: None,
                     collider_config: collider,
                     world_template: transform,
                     last_local: local,
@@ -263,6 +275,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             link.top_down = top_down;
             link.top_down_motor = top_down_motor;
             link.config = config;
+            link.collider_config = collider;
             link.last_local = local;
             link.parent_matrix = parent;
             link.world_template = transform;
@@ -270,6 +283,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     }
     crate::motion_settings::reconcile(world)?;
     crate::mass_properties::reconcile(world)?;
+    crate::material::reconcile(world)?;
     crate::collision_exceptions::reconcile(world)?;
     apply_activation(world);
     Ok(())

@@ -41,7 +41,7 @@ Part/query shape variants are `box` (`size`), `sphere` (`radius`), `capsule`
 (`radius`, total `height`), and `hull` (`vertices`). Primitive dimensions are
 0.001–1000 meters; capsule height must be at least twice its radius. Compounds
 require positive uniform world scale to prevent rotated parts from shearing.
-Each compound remains one physical body with one material, sensor and group
+Each compound remains one physical body with one [physical material](physics-materials.md), sensor and group
 policy; gaps remain empty and overlapping parts contribute to mass properties.
 At most 32,768 authored hull points exist in one physics world, alongside the
 existing body and triangle budgets.

@@ -194,6 +194,13 @@ sampled state through pause and restore. Inactivity suspends; expiry removes at 
 next sample. Restore authored backend gravity scale and clear transient forces
 before saves; constant contributions must allow sleep.
 
+`docs/physics-materials.md` defines optional collider-wide friction/restitution
+and combination rules. Preserve independent legacy fallback and fixed precedence.
+Material-only edits retain allocations; invalidate cached/recycled contacts only on
+effective change. No-op and masked legacy edits preserve solver/sleep history.
+Restore validates authored/cache/backend values without setters or contact sampling.
+Character motor policy and per-part materials remain separate.
+
 `docs/body-mass-properties.md` defines optional body-local centers and principal
 inertia. Derive omitted values from the complete scaled collider and total mass;
 custom physical units do not scale with visuals. Keep geometry centered, reconcile

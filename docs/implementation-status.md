@@ -345,6 +345,13 @@ inspection and exact saves are shared. Constant contributions allow sleeping;
 changed intent wakes at the solver boundary. Spatial areas and force-at-point game
 policy remain explicit consumers of existing primitives.
 
+[Physics materials](physics-materials.md) add optional collider-wide 2D/3D friction
+and restitution overrides with explicit average/min/multiply/max combination.
+Independent fallback preserves legacy values. Material-only edits update in place,
+refresh cached contacts and preserve no-op sleep history. Inspection and saves
+retain resolved values and incarnation ownership; per-part materials and character
+motor friction policy are outside this contract.
+
 [Mass distribution](body-mass-properties.md) supports independent automatic/custom
 centers of mass and rotational inertia in 2D/3D, including oriented principal axes.
 Read-only inspection exposes resolved physical values; edits preserve pose and

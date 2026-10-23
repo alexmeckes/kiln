@@ -1,0 +1,176 @@
+//! Reconcile material edits without reallocating physical bodies or colliders.
+use engine_core::{
+    EngineBuilder, EngineWorld,
+    deferred_commands::EntityLifetime,
+    physics_material::{MaterialCombineRule, PhysicsMaterialSample},
+};
+use rapier2d::prelude::*;
+use std::collections::BTreeMap;
+
+pub type PhysicsMaterial2d = engine_core::physics_material::PhysicsMaterial<2>;
+pub const PHYSICS_MATERIAL: &str = "engine.physics_material2d@1";
+pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    engine_core::physics_material::register::<2>(
+        builder,
+        PHYSICS_MATERIAL,
+        crate::RIGID_BODY2D,
+        crate::COLLIDER2D,
+    )
+}
+pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    for id in world.query::<PhysicsMaterial2d>() {
+        world.get::<PhysicsMaterial2d>(&id).unwrap().validate()?;
+        if world.get::<crate::RigidBody2d>(&id).is_none()
+            || world.get::<crate::Collider2d>(&id).is_none()
+        {
+            return Err(
+                "Physics material requires a body and collider in the selected dimension".into(),
+            );
+        }
+    }
+    Ok(())
+}
+fn backend_rule(rule: MaterialCombineRule) -> CoefficientCombineRule {
+    match rule {
+        MaterialCombineRule::Average => CoefficientCombineRule::Average,
+        MaterialCombineRule::Min => CoefficientCombineRule::Min,
+        MaterialCombineRule::Multiply => CoefficientCombineRule::Multiply,
+        MaterialCombineRule::Max => CoefficientCombineRule::Max,
+    }
+}
+fn public_rule(rule: CoefficientCombineRule) -> Result<MaterialCombineRule, String> {
+    match rule {
+        CoefficientCombineRule::Average => Ok(MaterialCombineRule::Average),
+        CoefficientCombineRule::Min => Ok(MaterialCombineRule::Min),
+        CoefficientCombineRule::Multiply => Ok(MaterialCombineRule::Multiply),
+        CoefficientCombineRule::Max => Ok(MaterialCombineRule::Max),
+        _ => Err("Unsupported physics material combine rule in solver".into()),
+    }
+}
+fn resolved(
+    friction: f32,
+    restitution: f32,
+    material: Option<&PhysicsMaterial2d>,
+) -> (f32, f32, CoefficientCombineRule, CoefficientCombineRule) {
+    let material = material.cloned().unwrap_or_default();
+    (
+        material.friction.unwrap_or(friction),
+        material.restitution.unwrap_or(restitution),
+        backend_rule(material.friction_combine),
+        backend_rule(material.restitution_combine),
+    )
+}
+fn matches(
+    collider: &Collider,
+    values: (f32, f32, CoefficientCombineRule, CoefficientCombineRule),
+) -> bool {
+    collider.friction() == values.0
+        && collider.restitution() == values.1
+        && collider.friction_combine_rule() == values.2
+        && collider.restitution_combine_rule() == values.3
+}
+pub(crate) fn validate_backend(
+    collider: &Collider,
+    friction: f32,
+    restitution: f32,
+    material: Option<&PhysicsMaterial2d>,
+) -> Result<(), String> {
+    if let Some(material) = material {
+        material.validate()?;
+    }
+    if !matches(collider, resolved(friction, restitution, material)) {
+        return Err("Physics material disagrees with solver checkpoint".into());
+    }
+    Ok(())
+}
+/// Inspect resolved values before contact-pair combination; never samples pending edits.
+pub fn physics_material(world: &EngineWorld, id: &str) -> Result<PhysicsMaterialSample, String> {
+    let state = world
+        .resource::<crate::state::PhysicsState>()
+        .ok_or("Missing dimensional physics solver")?;
+    let link = state.links.get(id).ok_or("Unknown physical body")?;
+    let collider = &state.world.colliders[link.collider];
+    Ok(PhysicsMaterialSample {
+        target: EntityLifetime {
+            entity_id: id.into(),
+            generation: link.generation,
+        },
+        enabled: link.enabled,
+        friction: collider.friction(),
+        restitution: collider.restitution(),
+        friction_combine: public_rule(collider.friction_combine_rule())?,
+        restitution_combine: public_rule(collider.restitution_combine_rule())?,
+    })
+}
+pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
+    let desired: BTreeMap<_, _> = world
+        .query::<PhysicsMaterial2d>()
+        .into_iter()
+        .map(|id| {
+            let material = world.get::<PhysicsMaterial2d>(&id).unwrap().clone();
+            (id, material)
+        })
+        .collect();
+    let state = world.resource_mut::<crate::state::PhysicsState>().unwrap();
+    for (id, link) in &mut state.links {
+        let material = desired.get(id);
+        let values = resolved(
+            link.collider_config.friction,
+            link.collider_config.restitution,
+            material,
+        );
+        // Avoid even mutable backend access on no-op or fully masked legacy edits.
+        if !matches(&state.world.colliders[link.collider], values) {
+            let collider = &mut state.world.colliders[link.collider];
+            collider.set_friction(values.0);
+            collider.set_restitution(values.1);
+            collider.set_friction_combine_rule(values.2);
+            collider.set_restitution_combine_rule(values.3);
+            // Material setters do not dirty narrow phase. Mark groups dirty without
+            // changing final filtering: refresh cached/recycled contacts and wake
+            // resting contact partners on the next physics step, even for fixed floors.
+            let groups = collider.collision_groups();
+            collider.set_collision_groups(InteractionGroups::new(
+                !groups.memberships,
+                groups.filter,
+                InteractionTestMode::And,
+            ));
+            collider.set_collision_groups(groups);
+            state.world.bodies[link.body].wake_up(true);
+        }
+        link.physics_material = material.cloned();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn supported_rule_pairs_have_declared_symmetric_precedence() {
+        let rules = [
+            MaterialCombineRule::Average,
+            MaterialCombineRule::Min,
+            MaterialCombineRule::Multiply,
+            MaterialCombineRule::Max,
+        ];
+        for (a, ra) in rules.iter().enumerate() {
+            for (b, rb) in rules.iter().enumerate() {
+                let expected = match a.max(b) {
+                    0 => 0.5,
+                    1 => 0.2,
+                    2 => 0.2 * 0.8,
+                    _ => 0.8,
+                };
+                assert_eq!(
+                    CoefficientCombineRule::combine(0.2, 0.8, backend_rule(*ra), backend_rule(*rb)),
+                    expected
+                );
+                assert_eq!(
+                    CoefficientCombineRule::combine(0.8, 0.2, backend_rule(*rb), backend_rule(*ra)),
+                    expected
+                );
+            }
+        }
+    }
+}
