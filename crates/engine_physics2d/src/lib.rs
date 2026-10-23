@@ -8,7 +8,7 @@ pub use motion_settings::{BODY_MOTION_SETTINGS, BodyMotionSettings2d};
 mod collision_exceptions;
 pub use collision_exceptions::add_collision_exception;
 mod body_controls;
-pub use body_controls::{body_motion, queue_body_command};
+pub use body_controls::{add_body_influence, body_motion, queue_body_command};
 mod contacts;
 pub use contacts::Physics2dContactsPlugin;
 mod behavior_interaction;
@@ -78,6 +78,7 @@ impl Plugin for Physics2dPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         Physics2dTypesPlugin.build(builder)?;
         engine_core::body_controls::register_body_controls::<2>(builder)?;
+        engine_core::body_influences::register_body_influences::<2>(builder)?;
         engine_core::collision_exceptions::register_collision_exceptions::<2>(builder)?;
         audio::register(builder)?;
         perception::register(builder)?;
@@ -129,6 +130,7 @@ impl Plugin for Physics2dPlugin {
         let mut step_descriptor = SystemDescriptor::new("physics2d.step")
             .reads(BODY_MOTION_SETTINGS)
             .writes(engine_core::body_controls::body_controls_name::<2>())
+            .writes(engine_core::body_influences::body_influences_name::<2>())
             .reads(PHYSICS_JOINT2D)
             .writes(JOINT_STATE2D)
             .reads(COLLIDER2D)

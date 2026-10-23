@@ -804,6 +804,15 @@ physical effect. It uses two build jobs, the shared SDK target and compressed
 traces; it requires 12 GiB free. No game, private Cargo cache or device is created.
 See [the contract](../docs/body-controls.md).
 
+### Owned body forces and gravity
+
+`node crates/engine_runtime/examples/verify_body_influences.mjs NEW_DIRECTORY`
+compares complete native/Wasm snapshots and checkpoints for independent forces,
+gravity priority/direction/scale, cancellation, lifetime cleanup, activity, pause,
+sleep and saved continuation. Requires the pinned Rust/Wasm and wasm-bindgen tools
+and at least 12 GiB free disk. Uses the shared SDK target, two Cargo jobs and a fresh
+evidence directory; no private cache or game. See [the contract](../docs/body-influences.md).
+
 ### Rigid-body motion settings
 
 `node crates/engine_runtime/examples/verify_body_motion.mjs NEW_DIRECTORY`

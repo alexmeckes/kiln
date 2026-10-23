@@ -25,6 +25,7 @@ pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub mod activation;
 pub mod atomic_commands;
 pub mod body_controls;
+pub mod body_influences;
 pub mod body_motion_settings;
 pub mod change_tracking;
 pub mod collision_exceptions;

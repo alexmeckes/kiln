@@ -1,0 +1,390 @@
+{
+  "date": "2026-10-22",
+  "base_commit": "c9422ab00dc1bf25d55fe3401a683062ecdaa427",
+  "passed": true,
+  "scope": "Bounded independently owned 2D/3D force and torque contributions and priority per-body gravity. No game, vendor patch, GPU/device or performance claim.",
+  "conformance": {
+    "passed": true,
+    "scope": "Complete native-dev/release-Node-Wasm owned forces and gravity: composition, priority, cancellation, lifetime expiry, activity, pause, sleep and saved continuation. No game, GPU, device or performance claim.",
+    "trials": [
+      {
+        "dimension": 2,
+        "boundaries": 17
+      },
+      {
+        "dimension": 3,
+        "boundaries": 17
+      }
+    ],
+    "native_sha256": "4c63d9dbce2186c80cf2de0e6bb391307bb629aec0440562b2e1e22ee13c5077",
+    "wasm_sha256": "92f4e6047624611bb02074e36ac5b64985fcf94005782fc9d31a68acf6376aae"
+  },
+  "rust_tests": {
+    "passed": true,
+    "total": 163,
+    "counts_by_log": {
+      "core-tests.log": 5,
+      "runtime-final-tests.log": 10,
+      "influence-tests.log": 5,
+      "physics-tests.log": 70,
+      "physics2d-tests.log": 73
+    }
+  },
+  "checks": [
+    {
+      "name": "influence-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_runtime",
+        "--test",
+        "body_influences"
+      ],
+      "exit_code": 0,
+      "seconds": 4.01
+    },
+    {
+      "name": "physics-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_physics",
+        "--lib",
+        "--test",
+        "character",
+        "--test",
+        "character_motion",
+        "--test",
+        "platform_rotation",
+        "--test",
+        "entity_lifecycle",
+        "--test",
+        "joints"
+      ],
+      "exit_code": 0,
+      "seconds": 49.06
+    },
+    {
+      "name": "physics2d-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_physics2d",
+        "--lib",
+        "--test",
+        "physics2d",
+        "--test",
+        "top_down",
+        "--test",
+        "character_tiles",
+        "--test",
+        "tile_surfaces",
+        "--test",
+        "platform_regressions",
+        "--test",
+        "joints"
+      ],
+      "exit_code": 0,
+      "seconds": 42.02
+    },
+    {
+      "name": "clippy",
+      "command": [
+        "cargo",
+        "clippy",
+        "--locked",
+        "-p",
+        "engine_core",
+        "-p",
+        "engine_physics",
+        "-p",
+        "engine_physics2d",
+        "-p",
+        "engine_runtime",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "seconds": 28.77
+    },
+    {
+      "name": "format",
+      "command": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "seconds": 4.35
+    },
+    {
+      "name": "verifier-format",
+      "command": [
+        "node_modules/.bin/prettier",
+        "--check",
+        "crates/engine_runtime/examples/verify_body_influences.mjs"
+      ],
+      "exit_code": 0,
+      "seconds": 0.09
+    },
+    {
+      "name": "parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_body_influences.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/body-influences-20261022/parity-final"
+      ],
+      "exit_code": 0,
+      "seconds": 90.22
+    },
+    {
+      "name": "cli-build",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "-p",
+        "engine_cli"
+      ],
+      "exit_code": 0,
+      "seconds": 49.05
+    },
+    {
+      "name": "web-build",
+      "command": [
+        "bash",
+        "scripts/build-web.sh"
+      ],
+      "exit_code": 0,
+      "seconds": 90.22
+    },
+    {
+      "name": "runtime-final-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_runtime",
+        "--test",
+        "body_controls",
+        "--test",
+        "body_motion",
+        "--test",
+        "collision_exceptions",
+        "--test",
+        "physics_contacts"
+      ],
+      "exit_code": 0,
+      "seconds": 10.54
+    },
+    {
+      "name": "core-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_core",
+        "--test",
+        "body_controls"
+      ],
+      "exit_code": 0,
+      "seconds": 6.84
+    }
+  ],
+  "discovery": {
+    "passed": true,
+    "command": "target/debug/engine schema",
+    "contracts": {
+      "3": {
+        "dimension": 3,
+        "forces": "sum_in_id_order_after_legacy_set_forces_base",
+        "gravity": "highest_priority_then_oldest_id_replaces_world_vector_before_body_scale",
+        "inactive": "suspend_source_and_target",
+        "inspection": "requested_records_and_saved_last_sample",
+        "lifetime": "source_and_target_incarnations",
+        "max_contributions": 128,
+        "restore": "validate_history_without_resampling",
+        "timing": "next_positive_dimensional_solver_step",
+        "version": 1
+      },
+      "2": {
+        "dimension": 2,
+        "forces": "sum_in_id_order_after_legacy_set_forces_base",
+        "gravity": "highest_priority_then_oldest_id_replaces_world_vector_before_body_scale",
+        "inactive": "suspend_source_and_target",
+        "inspection": "requested_records_and_saved_last_sample",
+        "lifetime": "source_and_target_incarnations",
+        "max_contributions": 128,
+        "restore": "validate_history_without_resampling",
+        "timing": "next_positive_dimensional_solver_step",
+        "version": 1
+      }
+    }
+  },
+  "source_sha256": {
+    "crates/engine_core/src/body_influences.rs": "80ae4bc0daa34bf8dcc73d7d814077f07d915ae86def0181c3cca3cb7213b00b",
+    "crates/engine_core/src/lib.rs": "719cc8f3a6530e68999fe761c4b415dee6e964c6cd221cd27d5edc011b05ad4e",
+    "crates/engine_physics/src/body_controls.rs": "36c3f06d37b3adb0c4e231fc18d1fc908843d1e8cec0fce712c329ff2074d616",
+    "crates/engine_physics/src/lib.rs": "c4231588c694f9e7e1aab1821899ded41ec80a2594c07de0a6cb0c218b7cfb34",
+    "crates/engine_physics2d/src/body_controls.rs": "e39ae768efd89ad2f8855c57107fab4da8d85836216b01a13755dc9353733aa4",
+    "crates/engine_physics2d/src/lib.rs": "97ed7a66a79b5d7533696c80d626c69a8b7ccb01a78f633dff1928a065277b13",
+    "crates/engine_runtime/examples/body_influences.rs": "acf5298411a8f11e2b3af4f0e183a934f77615a320a23d6ed5b0c347f94655e4",
+    "crates/engine_runtime/examples/support/body_influences.rs": "32ac6c89d43836be47795eaa2ce29b1ba74224c0c8ce25b98f4d376b2e5e1664",
+    "crates/engine_runtime/examples/verify_body_influences.mjs": "3d9753cf2c7ca944451d37ef047023cd4e402c02ae3bab756716292e6a16dc50",
+    "crates/engine_runtime/tests/body_influences.rs": "d1c543582365ce5c43470149f5a48d158e808099a8756f15d5545dc303fb5844"
+  },
+  "bundled_builds": {
+    "native_cli": true,
+    "web_release_webgpu_webgl": true,
+    "retained_cli_help": true,
+    "cli_sha256": "4d714dc417743537e90db8eba0a4a5e6c07d58e224bae3a9fe2255ce6ac6eb84",
+    "web_wasm_sha256": "709ab4cf2f16d1b8a81e972ef5bdca9c986c0480ee45be53544fad3f5b1006aa"
+  },
+  "storage": {
+    "target_before_rounded": "24G",
+    "test_results_before_rounded": "13G",
+    "after_du": [
+      "24G\ttarget",
+      " 13G\ttest-results"
+    ],
+    "cleanup": {
+      "passed": true,
+      "scope": "Closed completed test executables only; retain shared dependencies, CLI, current examples/Wasm and all evidence.",
+      "removed": [
+        {
+          "path": "target/debug/deps/body_controls-ea5157b8a31b640b",
+          "bytes": 14874592,
+          "allocated_bytes": 14876672,
+          "sha256": "37bf11fa7920490304bae44e073cdf2951fe7b5cc1b23bb187ea52020b2d2aaf"
+        },
+        {
+          "path": "target/debug/deps/body_controls-134c2ae802bea24a",
+          "bytes": 60867376,
+          "allocated_bytes": 60870656,
+          "sha256": "a9fcd89f1fa5db31ad243cb047073685b3833556a830bf577560805df28c5f73"
+        },
+        {
+          "path": "target/debug/deps/body_motion-7c903c11cffa37b8",
+          "bytes": 60768208,
+          "allocated_bytes": 60768256,
+          "sha256": "51599aa29b91a5ddd423556d843ae22d43e20fe48f744109a5d4576a5c74575d"
+        },
+        {
+          "path": "target/debug/deps/collision_exceptions-238c472808206046",
+          "bytes": 60950856,
+          "allocated_bytes": 60952576,
+          "sha256": "98d1685edbbbb5039f9e0c7fb1f7e91b8129d6c129d9db886e129aa81c6b52fc"
+        },
+        {
+          "path": "target/debug/deps/physics_contacts-0408b4e2a98754a1",
+          "bytes": 63077200,
+          "allocated_bytes": 63078400,
+          "sha256": "3b7b3325ebdc51263fe7c438c09547d7e81033dffb711d3d1c0d0c673f390dc1"
+        },
+        {
+          "path": "target/debug/deps/body_influences-c65d3594d27dfd93",
+          "bytes": 61130560,
+          "allocated_bytes": 61132800,
+          "sha256": "7a032cc9368239bdf11abdf3281b5b1f760bdc005425489cedfe292c1397e7be"
+        },
+        {
+          "path": "target/debug/deps/engine_physics-50f9a1fc07cf516b",
+          "bytes": 38323264,
+          "allocated_bytes": 38326272,
+          "sha256": "5ee45ea068d83af8c3a8963da88aa8ab561058ff4e9d18ae8c3fdde5bbb33050"
+        },
+        {
+          "path": "target/debug/deps/character-a248473390ef0a01",
+          "bytes": 41119640,
+          "allocated_bytes": 41119744,
+          "sha256": "95aac6b3d3d0c3b2acb8c96ee1723a370eb0251d556b674e55ee4efb9caf9571"
+        },
+        {
+          "path": "target/debug/deps/character_motion-d9c8aac7aade3f71",
+          "bytes": 41029920,
+          "allocated_bytes": 41033728,
+          "sha256": "703e96520c2b6e0d651def2852e00a311b57e11cf7907db5fd53abb5b75ef03b"
+        },
+        {
+          "path": "target/debug/deps/entity_lifecycle-ac44fd062b290881",
+          "bytes": 40908880,
+          "allocated_bytes": 40910848,
+          "sha256": "c8d8fa345d56b83226b6ecf12a5282157a6e55814c674a17849f7e8163296a1a"
+        },
+        {
+          "path": "target/debug/deps/joints-bd35bab9b11320a4",
+          "bytes": 85141928,
+          "allocated_bytes": 85143552,
+          "sha256": "ad5da0d782b4862337eb0dc2c8a5c7b0b2fa6516955630642e62e09a8732b414"
+        },
+        {
+          "path": "target/debug/deps/platform_rotation-1d2b6a6a9dc82d7c",
+          "bytes": 90634112,
+          "allocated_bytes": 90636288,
+          "sha256": "41d9f005f4def1dbdf3a815d92434b37fb5e4b5595cf9fa97c33010462499e27"
+        },
+        {
+          "path": "target/debug/deps/engine_physics2d-9aa59a2595f6f8d0",
+          "bytes": 35011168,
+          "allocated_bytes": 35012608,
+          "sha256": "0243cedec9cc4c8105c8b0e3abcbf8b7310b375c8f96ea9d65b2ea5a45c93e41"
+        },
+        {
+          "path": "target/debug/deps/character_tiles-4b73d97758d9e33b",
+          "bytes": 37651344,
+          "allocated_bytes": 37654528,
+          "sha256": "e0eaf922805097aad9420192cdb4531036d90042b1fddb51da5a88c21d2b6c39"
+        },
+        {
+          "path": "target/debug/deps/joints-b1a4fec3ddef4ebd",
+          "bytes": 82379848,
+          "allocated_bytes": 82382848,
+          "sha256": "1bc727f7764d4045f0e5d0c1542eb3e93e093492b947896e7725cd7e021c103a"
+        },
+        {
+          "path": "target/debug/deps/physics2d-48f57ea94bcf4814",
+          "bytes": 81980072,
+          "allocated_bytes": 81981440,
+          "sha256": "bc851b7cc1d74f2e469cf2f9a8960bcdb16d20979395d9b9a6d301bae5987ae6"
+        },
+        {
+          "path": "target/debug/deps/platform_regressions-544bd8019e313b9a",
+          "bytes": 37160024,
+          "allocated_bytes": 37163008,
+          "sha256": "58434469a9681d8934cd666715c85015e5a22f1687d5d60c6a342ad1ee3fb6ef"
+        },
+        {
+          "path": "target/debug/deps/tile_surfaces-f6a87ad997530549",
+          "bytes": 37849536,
+          "allocated_bytes": 37851136,
+          "sha256": "34a389e646030988ef5bcccdb981fab0ab1dbb6cdc4f39f6e0c8295cfb755b87"
+        },
+        {
+          "path": "target/debug/deps/top_down-9e9e37c0fa8d2ba8",
+          "bytes": 38286536,
+          "allocated_bytes": 38289408,
+          "sha256": "3d34219334a408dfd3b6f95ce55f79c1c054ea7f25fa08a91793c6fcb88c6d04"
+        }
+      ],
+      "removed_bytes": 1009145064
+    }
+  },
+  "evidence_directory": "test-results/body-influences-20261022",
+  "limitations": [
+    "Exact saves bind new catalog identity; older catalog saves are not migrated.",
+    "Owned influences target ordinary dynamic bodies; controller policy and spatial area sampling remain explicit.",
+    "Verification uses native CPU and release Node-Wasm; no browser GPU or device behavior claim."
+  ]
+}

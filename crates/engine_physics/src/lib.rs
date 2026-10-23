@@ -16,7 +16,7 @@ pub use motion_settings::{BODY_MOTION_SETTINGS, BodyMotionSettings3d};
 mod collision_exceptions;
 pub use collision_exceptions::add_collision_exception;
 mod body_controls;
-pub use body_controls::{body_motion, queue_body_command};
+pub use body_controls::{add_body_influence, body_motion, queue_body_command};
 mod contacts;
 pub use contacts::PhysicsContactsPlugin;
 mod behavior_interaction;
@@ -536,6 +536,7 @@ impl Plugin for PhysicsPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         PhysicsTypesPlugin.build(builder)?;
         engine_core::body_controls::register_body_controls::<3>(builder)?;
+        engine_core::body_influences::register_body_influences::<3>(builder)?;
         engine_core::collision_exceptions::register_collision_exceptions::<3>(builder)?;
         audio::register(builder)?;
         perception::register(builder)?;
@@ -570,6 +571,7 @@ impl Plugin for PhysicsPlugin {
         let mut step_descriptor = SystemDescriptor::new("physics.step")
             .reads(BODY_MOTION_SETTINGS)
             .writes(engine_core::body_controls::body_controls_name::<3>())
+            .writes(engine_core::body_influences::body_influences_name::<3>())
             .reads(PHYSICS_SETTINGS)
             .reads(COLLIDER)
             .reads(TRIMESH_COLLIDER)

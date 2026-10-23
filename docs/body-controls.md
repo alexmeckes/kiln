@@ -33,6 +33,10 @@ Optional [motion settings](body-motion-settings.md) configure damping, world-axi
 locks, sleeping and CCD. Locked-axis `SetVelocity` requests reject atomically;
 forces and impulses respect the solver locks.
 
+Use [owned body influences](body-influences.md) when multiple producers must combine
+persistent forces or override a body's gravity. Their forces add to this queue's
+legacy base; `ClearForces` does not cancel independently owned contributions.
+
 ## Timing and units
 
 Commands run in submission order after body/collider reconciliation inside the

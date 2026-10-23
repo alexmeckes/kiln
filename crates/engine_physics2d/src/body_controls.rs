@@ -2,6 +2,7 @@
 use engine_core::body_controls::{
     self, BodyCommand, BodyCommandId, BodyCommandOutcome, BodyControls, BodyMotion,
 };
+use engine_core::body_influences::{self, BodyInfluence, BodyInfluenceId, BodyInfluences};
 use engine_core::{EngineWorld, deferred_commands::EntityLifetime};
 use rapier2d::prelude::*;
 use std::collections::BTreeMap;
@@ -13,6 +14,23 @@ fn eligible(world: &EngineWorld, id: &str) -> bool {
             && world.get::<crate::TopDownController2d>(id).is_none()
             && world.get::<crate::CharacterPlatform2d>(id).is_none()
     })
+}
+/// Register one independently owned contribution; sources may be nonphysical.
+pub fn add_body_influence(
+    world: &mut EngineWorld,
+    source: &EntityLifetime,
+    target: &EntityLifetime,
+    value: BodyInfluence,
+) -> Result<BodyInfluenceId, String> {
+    if !eligible(world, &target.entity_id) {
+        return Err("Body influences require an ordinary dynamic body".into());
+    }
+    body_influences::insert_body_influence::<2>(world, source, target, value)
+}
+/// Per-step accumulator cleanup also restores authored gravity scale before saves.
+pub(crate) struct TransientForce {
+    handle: RigidBodyHandle,
+    gravity_scale: f32,
 }
 /// Capture an explicit current target incarnation. The next dimensional solver
 /// step applies this command; global pause and inactive targets defer it.
@@ -48,12 +66,17 @@ fn bounded_motion(body: &RigidBody) -> bool {
         .into_iter()
         .all(|v| v.is_finite() && v.abs() <= 1000.)
 }
-pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Vec<RigidBodyHandle>, String> {
+pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Vec<TransientForce>, String> {
     let controls = world
         .resource::<BodyControls<2>>()
         .ok_or("Missing body controls")?;
+    let influences = world
+        .resource::<BodyInfluences<2>>()
+        .ok_or("Missing body influences")?;
     if dt <= 0.
-        || (controls.forces.is_empty() && controls.records.iter().all(|r| r.outcome.is_some()))
+        || (controls.forces.is_empty()
+            && controls.records.iter().all(|r| r.outcome.is_some())
+            && influences.is_idle())
     {
         return Ok(vec![]);
     }
@@ -124,30 +147,57 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Vec<RigidBodyHan
             Ok(())
         },
     )?;
+    let world_gravity = world
+        .resource::<crate::Physics2dSettings>()
+        .ok_or("Missing physics settings")?
+        .gravity;
+    let resolved = body_influences::prepare_body_influences::<2>(
+        world,
+        &next,
+        |id| eligible(world, id),
+        |id| {
+            (
+                [world_gravity[0], world_gravity[1], 0.],
+                state.links[id].config.gravity_scale,
+            )
+        },
+    )?;
     let mut forced = vec![];
-    for (id, force) in &next.forces {
-        if !world.is_entity_active(id) {
-            continue;
-        }
+    for (id, sample) in resolved.samples() {
         let link = &state.links[id];
         let body = staged
             .entry(id.clone())
             .or_insert_with(|| state.world.bodies[link.body].clone());
         body.recompute_mass_properties_from_colliders(&state.world.colliders);
+        let original_scale = body.gravity_scale();
+        let mut force_vector = Vector::new(sample.force[0], sample.force[1]);
+        let torque_vector = sample.torque[2];
+        // Default gravity remains on Rapier's normal path. An override disables
+        // only this body's global gravity and adds its mass-scaled acceleration.
+        if sample.gravity_source.is_some() {
+            force_vector += Vector::new(sample.gravity[0], sample.gravity[1]) * body.mass();
+            body.set_gravity_scale(0., false);
+        }
         let mut probe = body.clone();
-        let force_vector = Vector::new(force.force[0], force.force[1]);
-        let torque_vector = force.torque[2];
         probe.apply_impulse(force_vector * dt, true);
         probe.apply_torque_impulse(torque_vector * dt, true);
         if !bounded_motion(&probe) {
-            return Err(
-                "Persistent body force exceeds velocity bounds; clear or reduce it before stepping"
-                    .into(),
-            );
+            return Err("Combined body influences exceed velocity bounds; cancel or reduce contributions before stepping".into());
         }
-        body.add_force(force_vector, true);
-        body.add_torque(torque_vector, true);
-        forced.push(link.body);
+        // Constant owned intent must not keep a resting body awake. Changes,
+        // including removal of the final override, wake once. Legacy SetForces
+        // retains its existing always-wake behavior.
+        let changed = body_influences::body_influence_sample::<2>(world, id) != Some(sample);
+        let wake = changed || next.forces.contains_key(id);
+        if wake {
+            body.wake_up(true);
+        }
+        body.add_force(force_vector, wake);
+        body.add_torque(torque_vector, wake);
+        forced.push(TransientForce {
+            handle: link.body,
+            gravity_scale: original_scale,
+        });
     }
     // Candidate failures above cannot partly apply a command or consume its receipt.
     let state = world.resource_mut::<crate::state::PhysicsState>().unwrap();
@@ -155,14 +205,16 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Vec<RigidBodyHan
         *state.world.bodies.get_mut(state.links[&id].body).unwrap() = body;
     }
     *world.resource_mut::<BodyControls<2>>().unwrap() = next;
+    *world.resource_mut::<BodyInfluences<2>>().unwrap() = resolved;
     Ok(forced)
 }
-pub(crate) fn clear_transient(state: &mut crate::state::PhysicsState, handles: &[RigidBodyHandle]) {
+pub(crate) fn clear_transient(state: &mut crate::state::PhysicsState, handles: &[TransientForce]) {
     // The core binding owns persistence. Backend accumulators are per-step only,
     // so saves and zero-time reconciliation never apply a force twice.
     for handle in handles {
-        let body = &mut state.world.bodies[*handle];
+        let body = &mut state.world.bodies[handle.handle];
         body.reset_forces(false);
         body.reset_torques(false);
+        body.set_gravity_scale(handle.gravity_scale, false);
     }
 }

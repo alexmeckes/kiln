@@ -338,6 +338,13 @@ solver state without applying forces twice. Ordinary dynamic bodies are supporte
 kinematic/controller adapters retain their own authority. Existing immediate 2D
 helpers remain available.
 
+[Owned body influences](body-influences.md) add bounded independent force/torque
+contributions and per-body gravity vectors to both dimensional solvers. Source and
+target incarnations, deterministic summation/priority, update/cancellation, sampled
+inspection and exact saves are shared. Constant contributions allow sleeping;
+changed intent wakes at the solver boundary. Spatial areas and force-at-point game
+policy remain explicit consumers of existing primitives.
+
 [Body motion settings](body-motion-settings.md) optionally configure 2D/3D linear
 and angular damping, world-axis translation/rotation locks, sleep policy and CCD.
 Defaults retain existing behavior. Effective settings changes update dynamic bodies

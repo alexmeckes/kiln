@@ -187,6 +187,13 @@ accumulate. Stage body mutations before publication, preserve rejected commands'
 preimages, and clear backend accumulators after each step. Inactive/global-paused
 bodies defer intent. Restore validates historical pins without executing cleanup.
 
+`docs/body-influences.md` defines independent source/target-pinned force and
+priority gravity contributions. Sample at positive solver boundaries, sum in stable
+ID order and stage with legacy commands before publication. Preserve requested vs
+sampled state through pause and restore. Inactivity suspends; expiry removes at the
+next sample. Restore authored backend gravity scale and clear transient forces
+before saves; constant contributions must allow sleep.
+
 `docs/body-motion-settings.md` defines optional dynamic-body damping, world-axis
 locks, sleep policy and CCD. Preserve legacy defaults and union the 2D rotation
 lock. Reconcile effective edits in place, project locked motion and retain tiny
