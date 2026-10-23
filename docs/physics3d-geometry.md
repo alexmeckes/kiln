@@ -4,6 +4,9 @@
 compound collision. All geometry belongs to the engine. Renderer mesh selection
 never silently changes a body's collision shape.
 
+For opt-in completed solver points, normals, measured normal impulses and reliable
+lifetime-aware notifications, see [structured contacts](physics-contacts.md).
+
 ## Authored geometry
 
 `engine.collider@1` retains its existing `{shape, sensor}` format. Set `shape` to

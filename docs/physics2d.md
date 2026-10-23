@@ -5,6 +5,9 @@ bodies. `Physics2dTypesPlugin` registers the same authoring schemas and ownershi
 checks without a solver. The system is named `physics2d.step` and uses the engine's
 fixed 60 Hz tick. This is Rapier **2D**, not a constrained 3D simulation.
 
+For opt-in completed solver points, normals, measured normal impulses and reliable
+lifetime-aware notifications, see [structured contacts](physics-contacts.md).
+
 ## Authoring and coordinates
 
 Sprites and physical bodies share `engine.transform3d@1`: X points right, Y points

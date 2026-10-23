@@ -25,6 +25,7 @@ pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub mod activation;
 pub mod atomic_commands;
 pub mod change_tracking;
+pub mod contact_observations;
 pub mod damping;
 pub mod deferred_commands;
 mod entity_lifecycle;

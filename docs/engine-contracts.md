@@ -180,6 +180,12 @@ reset. Restore validates captured frames without resampling live transforms or
 rewriting later edits. Physical movement and skeletal joints retain their own
 subsystem authority.
 
+`docs/physics-contacts.md` defines opt-in completed 2D/3D solver contact frames.
+Keep historical witnesses and incarnations through zero-time edits and restore.
+Read solved cluster manifolds for impulses; mark merged subshape provenance and
+sleeping impulses unavailable. Stage complete frames and typed notice batches
+together; never use diagnostic events or truncate a capacity overflow.
+
 `docs/physics2d.md` defines swept capsule motors and fixed tile collision. Motor
 inputs belong before `physics2d.step`; button edges belong in the game plugin.
 `docs/platforms2d.md` defines translating and opt-in solid rotating carry, earliest

@@ -330,6 +330,13 @@ recorded in [performance evidence](performance.md).
 
 `engine_physics` integrates Rapier 0.36 with fixed/dynamic/kinematic bodies, rotated box/sphere colliders, gravity, mass, friction, restitution, CCD, contacts, sensors and ray queries. Capsule controllers add swept planar movement, grounded jumps, gravity, slopes, autosteps, snap and ceiling response. Bounded indexed triangle meshes support fixed collision geometry. Sensor events describe tick-end overlaps; sufficiently fast crossings of thin sensors can be missed. Checkpoints retain solver state. Bodies may be children of nonphysical prefab anchors with positive uniform composed scale and no shear. Physics updates local transforms from world poses and validates the cached relationship on restore.
 
+[Structured contact observations](physics-contacts.md) optionally expose bounded
+completed 2D/3D solver witnesses, canonical normals and measured normal impulses.
+Typed next-boundary begin/persist/end notices preserve independent readers and
+historical incarnations through saves. Sleeping impulses are unavailable; merged
+solver contacts do not invent subshape provenance. These are solver observations,
+not a damage/effect policy or exact time-of-impact API.
+
 [Jointed mechanisms](physics-joints.md) add fixed, revolute, prismatic and spherical
 impulse constraints on stable-ID entities. Hinges and sliders support bounded
 force-based position/velocity motors and limits. Registered output exposes scalar

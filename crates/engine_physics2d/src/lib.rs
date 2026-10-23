@@ -3,6 +3,8 @@
 #[cfg(test)]
 extern crate self as engine_physics2d;
 mod audio;
+mod contacts;
+pub use contacts::Physics2dContactsPlugin;
 mod behavior_interaction;
 mod character;
 mod geometry;

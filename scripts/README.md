@@ -784,3 +784,12 @@ verified matching artifacts. Reports, saves and packages are retained; temporary
 proof state is cleaned in `finally`. Moving box/physics occlusion is covered by
 `node scripts/check-audio-expansion.mjs NEW_DIRECTORY`. See the
 [native DSP contract](../docs/audio.md#native-desktop-dsp) for device differences.
+
+### Structured contact observations
+
+`node crates/engine_runtime/examples/verify_physics_contacts.mjs NEW_DIRECTORY`
+compares complete native/Wasm 2D/3D solver-contact checkpoints, geometry oracles,
+pause, independent notification readers and saved continuation. It needs the
+pinned Rust/Wasm toolchain, wasm-bindgen and Node, checks for 12 GiB free, reuses
+the SDK target and writes compressed evidence to a fresh directory. No new game,
+private Cargo cache or device is created. See [the contract](../docs/physics-contacts.md).

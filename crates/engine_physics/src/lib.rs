@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod contacts;
+pub use contacts::PhysicsContactsPlugin;
 mod behavior_interaction;
 mod behavior_navigation;
 mod camera;
