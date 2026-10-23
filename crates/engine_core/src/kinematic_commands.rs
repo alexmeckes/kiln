@@ -229,12 +229,21 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         .get_mut(kinematic_commands_name::<D>())
         .unwrap()
         .descriptor["kinematic_contract"] = serde_json::json!({
-        "version": 2, "dimension": D,
+        "version": 3, "dimension": D,
         "commands": ["move_to", "move_and_collide", "teleport"],
         "max_commands": MAX_KINEMATIC_COMMANDS,
         "timing": "next_positive_solver_step", "authority": "ordinary_kinematic_only",
         "coordinates": "world_xyz_xy_z_zero", "completion": "one_step_then_hold",
         "receipts": "explicit_acknowledgement",
+        "motion_test": {
+            "function": "test_motion",
+            "request": "engine_core::motion_test::MotionTest",
+            "result": "engine_core::motion_test::MotionTestResult",
+            "state": "read_only_admitted_physics_snapshot",
+            "source": "incarnation_pinned_nonsensor_convex_or_compound",
+            "pose": "explicit_world_origin_and_orientation_admitted_scale",
+            "authority": "query_only_no_velocity_or_movement_admission"
+        },
         "sweep": {
             "geometry": "admitted_collider_convex_or_compound_fixed_orientation",
             "blockers": "reconciled_stationary_snapshot",

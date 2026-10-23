@@ -266,6 +266,26 @@ fn trial<const D: u8>() -> Result<Value, String> {
         if label == "exception" {
             e = e.edited_candidate(exclude::<D>)?;
         }
+        let before_query = e.checkpoint()?;
+        let transform = e.world().world_transform(PUSHER)?;
+        let request = engine_core::motion_test::MotionTest {
+            from: KinematicPose {
+                translation: transform.translation,
+                rotation: transform.rotation,
+            },
+            displacement,
+            margin: 0.001,
+        };
+        let target = e.world().entity_lifetime(PUSHER).unwrap();
+        let prediction = if D == 2 {
+            engine_physics2d::test_motion(e.world(), &target, &request)?
+        } else {
+            engine_physics::test_motion(e.world(), &target, &request)?
+        };
+        check(
+            e.checkpoint()? == before_query,
+            "Motion query mutated complete checkpoint",
+        )?;
         let (mut e, ticket) = submit::<D>(&e, command(displacement))?;
         if label == "thin wall" {
             record::<D>(&e, &source, "pending fast crossing", &mut samples)?;
@@ -279,6 +299,25 @@ fn trial<const D: u8>() -> Result<Value, String> {
             &format!("Sweep failed: {label} dimension {D}"),
         )?;
         let s = sample::<D>(&e, ticket);
+        check(
+            (0..3).all(|i| {
+                (prediction.travel[i] - s.travel[i]).abs() < 0.00001
+                    && (prediction.remainder[i] - s.remainder[i]).abs() < 0.00001
+            }) && prediction.hit.as_ref().map(|h| &h.collider)
+                == s.hit.as_ref().map(|h| &h.collider)
+                && prediction
+                    .hit
+                    .as_ref()
+                    .zip(s.hit.as_ref())
+                    .is_none_or(|(a, b)| {
+                        (a.fraction - b.fraction).abs() < 0.00001
+                            && (0..3).all(|i| {
+                                (a.normal[i] - b.normal[i]).abs() < 0.00001
+                                    && (a.point[i] - b.point[i]).abs() < 0.00001
+                            })
+                    }),
+            &format!("Prediction disagrees with execution: {label} dimension {D}"),
+        )?;
         match label {
             "thin wall" | "corner" | "compound blocker" => {
                 let h = s.hit.as_ref().ok_or("Thin wall crossing missed")?;
@@ -316,6 +355,7 @@ fn trial<const D: u8>() -> Result<Value, String> {
             )?,
         }
         record::<D>(&e, &source, label, &mut samples)?;
+        samples.last_mut().unwrap()["prediction"] = json!(prediction);
         if label == "thin wall" {
             let historical = sample::<D>(&e, ticket).clone();
             advance::<D>(&mut e, &source, 2)?;

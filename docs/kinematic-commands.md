@@ -54,6 +54,9 @@ ordinary explicit edits can take over again. Character controllers, top-down mot
 marked platforms, dynamic and fixed bodies reject submission. Authority is checked
 again at application. XY rotation-locked bodies reject a changed target rotation.
 
+For read-only prediction from a hypothetical pose, use [body motion tests](motion-tests.md).
+They share the sweep calculation without queuing or executing movement.
+
 ## Collision-aware translation
 
 ```rust

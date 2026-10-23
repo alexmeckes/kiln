@@ -121,21 +121,20 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
         } = &r.command
         {
             let delta = Vector::new(displacement[0], displacement[1]);
-            let hit = match crate::kinematic_sweep::sweep(state, id, delta) {
-                Ok(hit) => hit,
+            let (resolved, hit) = match crate::kinematic_sweep::resolve(
+                state,
+                id,
+                *body.position(),
+                delta,
+                *margin,
+            ) {
+                Ok(result) => result,
                 Err(outcome) => {
                     r.outcome = Some(outcome);
                     continue;
                 }
             };
-            let fraction = hit.as_ref().map_or(1., |h| {
-                if delta.length() == 0. {
-                    0.
-                } else {
-                    (h.fraction - margin / delta.length()).max(0.)
-                }
-            });
-            next.translation = body.position().translation + delta * fraction;
+            next = resolved;
             sweep = Some(KinematicSweep {
                 start: [body.translation().x, body.translation().y, 0.],
                 travel: [0.; 3],

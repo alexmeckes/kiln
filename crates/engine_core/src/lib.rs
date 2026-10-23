@@ -36,6 +36,7 @@ pub mod deferred_commands;
 mod entity_lifecycle;
 mod hierarchy;
 pub mod kinematic_commands;
+pub mod motion_test;
 pub mod physics_material;
 pub use hierarchy::HierarchyStats;
 pub mod input_contexts;

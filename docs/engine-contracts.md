@@ -191,6 +191,11 @@ apply. Initial penetration stops without recovery; tangential/separating touch c
 escape. Preserve endpoint-derived travel, remainder and historical hit incarnations.
 Do not query live obstacles on restore, predict other queued motion or silently add
 sliding/rotational sweeps. Narrow-phase failures reject without partial movement.
+`docs/motion-tests.md` exposes the same resolution read-only from a hypothetical
+body pose. Preserve admitted scale/offsets and sampled filters; never reconcile live
+edits, consume commands or grant movement authority during a query. Validate the
+source incarnation against both the world and admitted backend. Historical results
+do not become reservations or live references and are not refreshed on restore.
 
 `docs/body-controls.md` defines shared queued 2D/3D dynamic-body intent. Apply
 commands after reconciliation and before integration; pins, pending commands,

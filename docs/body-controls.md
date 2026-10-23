@@ -36,6 +36,7 @@ Choose by intent and body authority; each API owns a different part of state.
 
 | Intent | API or component | Important distinction |
 | --- | --- | --- |
+| Predict a body collider path without moving | [Motion tests](motion-tests.md) | Explicit hypothetical world pose; reads admitted geometry without stepping. |
 | Move or teleport an ordinary kinematic body | [Kinematic commands](kinematic-commands.md) | Targets prescribe motion; `MoveAndCollide` stops at a sampled blocker; teleport has no travel velocity. All hold afterward. |
 | Apply one impulse, set velocity or wake a body | `queue_body_command` | A saved ticket reports whether the solver accepted the request; acknowledge terminal receipts. |
 | Replace one persistent force/torque base | `SetForces` / `ClearForces` | Setters replace the base; repeated calls do not accumulate it. |

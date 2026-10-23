@@ -164,3 +164,6 @@ for one-step world-pose movement, fixed-orientation collider sweeps and teleport
 Commands are saved, incarnation-pinned
 and report actual solver motion. They hold at the endpoint after one accepted step;
 existing character and marked platform movement retain exclusive authority.
+
+Use [body motion tests](motion-tests.md) to predict travel with an existing body's
+admitted collider from a hypothetical world pose without stepping or mutating state.

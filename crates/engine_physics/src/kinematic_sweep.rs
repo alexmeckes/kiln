@@ -11,9 +11,32 @@ use rapier3d::parry::{
 };
 use rapier3d::prelude::*;
 
-pub(crate) fn sweep(
+/// Shared resolution for execution and read-only prediction. The caller validates
+/// request bounds; the admitted collider's local offset/scale is preserved.
+pub(crate) fn resolve(
     state: &crate::PhysicsState,
     owner: &str,
+    from: Pose,
+    displacement: Vector,
+    margin: f32,
+) -> Result<(Pose, Option<KinematicHit>), KinematicOutcome> {
+    let hit = sweep(state, owner, from, displacement)?;
+    let length = displacement.length();
+    let fraction = hit.as_ref().map_or(1., |h| {
+        if length == 0. {
+            0.
+        } else {
+            (h.fraction - margin / length).max(0.)
+        }
+    });
+    let mut end = from;
+    end.translation += displacement * fraction;
+    Ok((end, hit))
+}
+fn sweep(
+    state: &crate::PhysicsState,
+    owner: &str,
+    from: Pose,
     displacement: Vector,
 ) -> Result<Option<KinematicHit>, KinematicOutcome> {
     let source = &state.links[owner];
@@ -21,7 +44,7 @@ pub(crate) fn sweep(
     if collider.is_sensor() {
         return Err(KinematicOutcome::UnsupportedBody);
     }
-    let start = *state.world.bodies[source.body].position()
+    let start = from
         * *collider
             .position_wrt_parent()
             .ok_or(KinematicOutcome::QueryFailed)?;

@@ -340,6 +340,13 @@ hit identity/geometry. It respects masks, exclusions and activation, handles com
 gaps and uses reconciled stationary blocker samples. There is no automatic sliding,
 depenetration, relative-motion prediction, rotational sweep or platform carry policy.
 
+[Motion tests](motion-tests.md) expose the same sweep resolution as a read-only
+2D/3D query from an explicit hypothetical body pose. They preserve admitted collider
+scale, compound offsets, masks and exceptions; results include travel, remainder
+and historical hit identity. Queries never reconcile live edits, consume commands
+or grant movement authority. Source incarnation checks reject expired/unreconciled
+replacements. Repeated queries preserve complete snapshots/checkpoints.
+
 [Rigid-body controls](body-controls.md) provide shared queued 2D/3D center and
 point impulses, angular impulses, velocity replacement, persistent force/torque
 replacement, clear and wake. Commands pin incarnations and retain receipts until
