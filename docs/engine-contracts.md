@@ -202,6 +202,12 @@ same short signed turns. Preserve winding; endpoint quaternions alone are not pa
 Reject incomplete plans before movement. Subdivision must preserve other kinematic
 targets over the full tick, accumulate joint peak loads and restore the fixed dt.
 Keep pending intent and historical segments/hits on saves; never resample on restore.
+`docs/kinematic-batches.md` defines all-or-none coordinated ordinary movers. Capture
+member paths at one boundary, test member-relative trajectories and truncate every
+member at the shared earliest impact. Preflight complete work and endpoints before
+publishing bodies. Pending batch reservations conflict with individual commands in
+both directions; validate them on restore. External movers remain stationary samples.
+Retain common fractions, historical pins and aggregate budgets without resampling.
 `docs/rotation-sweeps.md` defines explicit translating pivots and signed world-axis
 turns. Preserve full winding and admitted convex children; bound the complete arc,
 not only endpoint shapes. Count complete child pairs and all contact samples;

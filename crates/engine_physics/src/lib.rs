@@ -20,6 +20,7 @@ pub use motion_settings::{BODY_MOTION_SETTINGS, BodyMotionSettings3d};
 mod collision_exceptions;
 pub use collision_exceptions::add_collision_exception;
 mod body_controls;
+mod kinematic_batches;
 mod kinematic_commands;
 mod kinematic_sweep;
 mod motion_test;
@@ -29,6 +30,7 @@ mod rotation_move;
 mod rotation_sweep;
 mod slide_test;
 pub use body_controls::{add_body_influence, body_motion, queue_body_command};
+pub use kinematic_batches::queue_kinematic_batch;
 pub use kinematic_commands::queue_kinematic_command;
 pub use motion_test::test_motion;
 pub use recovery_test::test_recovery;
@@ -582,6 +584,7 @@ impl Plugin for PhysicsPlugin {
         PhysicsTypesPlugin.build(builder)?;
         engine_core::body_controls::register_body_controls::<3>(builder)?;
         engine_core::kinematic_commands::register_kinematic_commands::<3>(builder)?;
+        engine_core::kinematic_batches::register::<3>(builder)?;
         engine_core::body_influences::register_body_influences::<3>(builder)?;
         engine_core::collision_exceptions::register_collision_exceptions::<3>(builder)?;
         audio::register(builder)?;
@@ -622,6 +625,7 @@ impl Plugin for PhysicsPlugin {
             .reads(PHYSICS_MATERIAL)
             .writes(engine_core::body_controls::body_controls_name::<3>())
             .writes(engine_core::kinematic_commands::kinematic_commands_name::<3>())
+            .writes(engine_core::kinematic_batches::kinematic_batches_name::<3>())
             .writes(engine_core::body_influences::body_influences_name::<3>())
             .reads(PHYSICS_SETTINGS)
             .reads(COLLIDER)
@@ -1213,6 +1217,9 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         }
     }
     if let Some(plan) = kinematics {
+        *world
+            .resource_mut::<engine_core::kinematic_batches::KinematicBatches<3>>()
+            .unwrap() = plan.batches.controls;
         *world
             .resource_mut::<engine_core::kinematic_commands::KinematicCommands<3>>()
             .unwrap() = plan.controls;

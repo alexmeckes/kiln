@@ -355,6 +355,13 @@ impact geometry and angular progress survive saves. Other kinematic targets keep
 their full-tick trajectories; blockers remain stationary samples, and subdivision
 adds solver cost. No automatic dynamic prediction, carry or crush policy.
 
+[Coordinated kinematic batches](kinematic-batches.md) check 2..16 ordinary movers
+against each other over shared bounded COM segments and stop the entire batch at
+the earliest pair impact. Global work budgets and all-member endpoint checks reject
+before movement. Pending member reservations, cancellation, historical receipts
+and save continuation are explicit. Bodies outside the batch remain stationary
+planning samples; this does not predict dynamic-body motion.
+
 [Rotation-aware sweeps](rotation-sweeps.md) query two explicitly translating pivots
 and signed fixed-world-axis turns, including a complete revolution. Shared 2D/3D
 convex/compound results retain conservative proximity candidates, both impact poses

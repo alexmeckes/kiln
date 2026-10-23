@@ -403,6 +403,9 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
     }
     if let Some(plan) = kinematics {
         *world
+            .resource_mut::<engine_core::kinematic_batches::KinematicBatches<2>>()
+            .unwrap() = plan.batches.controls;
+        *world
             .resource_mut::<engine_core::kinematic_commands::KinematicCommands<2>>()
             .unwrap() = plan.controls;
     }

@@ -302,7 +302,9 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         .get_mut(kinematic_commands_name::<D>())
         .unwrap()
         .descriptor["kinematic_contract"] = serde_json::json!({
-        "version": 8, "dimension": D,
+        "version": 9, "dimension": D,
+        "coordinated_batches": crate::kinematic_batches::kinematic_batches_name::<D>(),
+        "batch_member_conflicts": "reject_while_pending",
         "commands": ["move_to", "move_and_collide", "move_and_slide", "move_and_rotate", "teleport"],
         "max_commands": MAX_KINEMATIC_COMMANDS,
         "timing": "next_positive_solver_step", "authority": "ordinary_kinematic_only",
@@ -415,6 +417,9 @@ pub fn enqueue<const D: u8>(
     command: KinematicCommand,
 ) -> Result<KinematicCommandId, String> {
     command.validate::<D>()?;
+    if crate::kinematic_batches::reserved::<D>(w, &target.entity_id) {
+        return Err("Target belongs to a pending kinematic batch".into());
+    }
     if w.entity_lifetime(&target.entity_id).as_ref() != Some(target) {
         return Err("Kinematic target incarnation expired".into());
     }

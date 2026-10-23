@@ -4,7 +4,7 @@ use engine_core::kinematic_commands::*;
 use engine_core::{EngineWorld, Transform, deferred_commands::EntityLifetime};
 use rapier2d::prelude::*;
 use std::collections::BTreeMap;
-fn eligible(world: &EngineWorld, id: &str) -> bool {
+pub(crate) fn eligible(world: &EngineWorld, id: &str) -> bool {
     world
         .get::<crate::RigidBody2d>(id)
         .is_some_and(|b| b.kind == crate::BodyKind2d::Kinematic)
@@ -32,19 +32,21 @@ struct StepBody {
 pub(crate) struct StepCommands {
     pub controls: KinematicCommands<2>,
     bodies: BTreeMap<String, StepBody>,
+    pub batches: crate::kinematic_batches::BatchStep,
 }
 pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepCommands>, String> {
     let controls = world
         .resource::<KinematicCommands<2>>()
         .ok_or("Missing kinematic commands")?;
     validate(controls)?;
-    if dt <= 0. || controls.records.iter().all(|r| r.outcome.is_some()) {
+    if dt <= 0.
+        || (controls.records.iter().all(|r| r.outcome.is_some())
+            && world
+                .resource::<engine_core::kinematic_batches::KinematicBatches<2>>()
+                .is_none_or(|q| q.records.iter().all(|r| r.outcome.is_some())))
+    {
         return Ok(None);
     }
-    let mut plan = StepCommands {
-        controls: controls.clone(),
-        bodies: BTreeMap::new(),
-    };
     let state = world
         .resource::<crate::state::PhysicsState>()
         .ok_or("Missing physics solver")?;
@@ -66,7 +68,13 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
             _ => None,
         })
         .max()
-        .unwrap_or(1);
+        .unwrap_or(1)
+        .max(crate::kinematic_batches::steps(world));
+    let mut plan = StepCommands {
+        controls: controls.clone(),
+        bodies: BTreeMap::new(),
+        batches: crate::kinematic_batches::prepare(world, dt, rotation_steps)?,
+    };
     let mut staged = BTreeMap::new();
     for i in 0..plan.controls.records.len() {
         let r = &mut plan.controls.records[i];
@@ -278,6 +286,7 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
         }
     }
     let state = world.resource_mut::<crate::state::PhysicsState>().unwrap();
+    plan.batches.publish(state);
     for (id, body) in staged {
         *state.world.bodies.get_mut(state.links[&id].body).unwrap() = body;
     }
@@ -287,6 +296,7 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
 /// the solver boundary, before component publication or any checkpoint can occur.
 pub(crate) fn finish(state: &mut crate::state::PhysicsState, plan: &mut Option<StepCommands>) {
     let Some(plan) = plan else { return };
+    plan.batches.finish(state);
     for (id, applied) in &mut plan.bodies {
         let body = &mut state.world.bodies[state.links[id].body];
         let q = glam::Quat::from_rotation_z(body.rotation().angle());
@@ -332,7 +342,7 @@ pub(crate) fn step_solver(
 ) {
     let rotating = plan
         .as_ref()
-        .is_some_and(|p| p.bodies.values().any(|b| b.rotation.is_some()));
+        .is_some_and(|p| p.batches.active() || p.bodies.values().any(|b| b.rotation.is_some()));
     let filter = crate::collision_exceptions::PairFilter::new(state);
     if !rotating {
         state.world.step_with_events(&filter, &());
@@ -344,7 +354,7 @@ pub(crate) fn step_solver(
         .bodies
         .values()
         .find_map(|b| b.rotation.as_ref().map(|r| r.steps))
-        .unwrap();
+        .unwrap_or_else(|| plan.as_ref().unwrap().batches.steps);
     let targets: Vec<_> = state
         .world
         .bodies
@@ -374,6 +384,7 @@ pub(crate) fn step_solver(
             state.world.bodies[*handle].set_next_kinematic_position(pose);
         }
         if let Some(plan) = plan {
+            plan.batches.target_slice(state, index);
             for (id, b) in &plan.bodies {
                 if let Some(rotation) = &b.rotation {
                     let segment = &rotation.segments[index.min(rotation.segments.len() - 1)];

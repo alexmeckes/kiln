@@ -37,7 +37,8 @@ the solver's linear center-of-mass translation and signed short rotation. With a
 off-center hinge this is a piecewise approximation of the ideal continuous pivot
 arc. The retained segment paths specify the actual geometric plan.
 
-The shared slice count is the largest eligible pending turn divided by pi/16,
+The shared slice count includes pending [batch](kinematic-batches.md) angles and
+is the largest eligible pending individual turn or pending batch angle divided by pi/16,
 rounded up and clamped to 1..32. Small turns and pure translation need only one
 slice when no larger turn is pending. Failed or superseded requests can
 conservatively increase the count; they never authorize movement.
@@ -46,7 +47,8 @@ Every segment is checked using [rotation-aware sweeps](rotation-sweeps.md) again
 all admitted, enabled, nonsensor blockers allowed by mutual groups and pair
 exceptions. Convex and compound shapes retain their child geometry and gaps.
 Nonconvex source or unfiltered blocker geometry rejects the command. Blockers
-are stationary samples taken before queued targets publish; other queued motion
+are stationary samples taken before queued targets publish; use [kinematic batches](kinematic-batches.md)
+when multiple prescribed movers need coordinated execution. Other queued motion
 and subsequent dynamic movement are not predicted or reserved.
 
 A hit truncates the segment and holds for the remaining slices. Initial overlap,
@@ -66,7 +68,7 @@ Other position-based kinematics retain their original full-tick COM trajectories
 velocity-based and dynamic bodies integrate through the same elapsed time.
 Game callbacks, command completion and collision/sensor event comparison still
 occur once per fixed tick. Joint peak loads accumulate across the slices.
-Intermediate contacts are not new gameplay events. When no turn is admitted, the
+Intermediate contacts are not new gameplay events. When no turn or batch is admitted, the
 existing single-step solver path is unchanged. Subdivision increases solver cost
 and can change dynamic contact resolution; this is an explicit opt-in primitive,
 not a throughput optimization or a continuous dynamic-body guarantee.
