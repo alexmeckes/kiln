@@ -337,7 +337,7 @@ cancellation, supersession and authority changes are explicit. Target motion can
 push dynamic bodies and then holds. `MoveAndCollide` additionally sweeps the admitted
 collider at fixed orientation and returns actual travel, remainder and historical
 hit identity/geometry. It respects masks, exclusions and activation, handles compound
-gaps and uses reconciled stationary blocker samples. There is no automatic sliding,
+gaps and uses reconciled stationary blocker samples. `MoveAndCollide` has no automatic sliding,
 depenetration, relative-motion prediction, rotational sweep or platform carry policy.
 
 [Motion tests](motion-tests.md) expose the same sweep resolution as a read-only
@@ -346,6 +346,13 @@ scale, compound offsets, masks and exceptions; results include travel, remainder
 and historical hit identity. Queries never reconcile live edits, consume commands
 or grant movement authority. Source incarnation checks reject expired/unreconciled
 replacements. Repeated queries preserve complete snapshots/checkpoints.
+
+[Slide tests](slide-tests.md) add shared bounded 2D/3D sweep-and-slide planning
+and explicit `MoveAndSlide` commands for ordinary kinematics. Retained contact planes
+resolve wall/corner/crease residuals; ordered segments, limits and unresolved status
+remain inspectable. Touch is distinguished from penetration without hidden recovery.
+Queued execution supplies one solver endpoint, not per-segment dynamic impulses.
+Saved plans replay their decisions without resampling live obstacles.
 
 [Recovery tests](recovery-tests.md) add explicit read-only 2D/3D separation
 suggestions with initial/final closest contacts per shape pair, compound-part

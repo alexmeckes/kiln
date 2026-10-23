@@ -877,3 +877,10 @@ It covers corners, compounds, tight spaces, budgets, filters, explicit applicati
 and restore/replacement. It reuses the root target, requires 12 GiB free and creates
 a fresh evidence directory. No game or device check. See
 [recovery tests](../docs/recovery-tests.md).
+
+`node crates/engine_runtime/examples/verify_slide_test.mjs NEW_DIRECTORY` compares
+complete native-dev/release-Node-Wasm sweep-and-slide plans and saved command state.
+It reuses the existing body-query fixture and SDK target with two Cargo jobs;
+requires pinned Rust/Wasm tools, wasm-bindgen 0.2.129 and 12 GiB free. It retains
+compressed full traces, module bindings and artifact hashes in the fresh directory.
+No new game, GPU or device proof. See [slide tests](../docs/slide-tests.md).

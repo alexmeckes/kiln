@@ -36,6 +36,10 @@ Types-only plugins do not install the queue.
   current orientation, stops before the first blocking contact and holds. Displacement
   is world-space; `margin` is a backoff distance along the path, in meters (0..1).
   Use `0.001` as a starting value. It does not slide, bounce or recover penetration.
+- `MoveAndSlide { displacement, margin, max_slides }` resolves bounded fixed-orientation
+  sliding and applies its endpoint. The complete geometric plan is retained in
+  `KinematicMotion.slide`; inspect its status even when the command is `Applied`.
+  See [shared slide tests](slide-tests.md) for limits and solver-path semantics.
 - `Teleport { pose }` changes the world pose before integration and clears velocity.
   It does not generate velocity from the displacement or sweep the path. Contacts
   at the destination can still push overlapping bodies.
@@ -157,7 +161,8 @@ legacy body type and clears travel velocity before component publication/saves.
 Sweep receipts additionally retain hit incarnation and sampled geometry. Restore
 checks vector bounds, endpoint/travel/remainder consistency and historical hit pins
 without querying current obstacles. Native and Wasm must be rebuilt together after
-this catalog change.
+this catalog change. Slide receipts also validate their retained segment decisions
+and all historical hits without resampling current geometry.
 
 ```sh
 cargo test --locked -p engine_runtime --test kinematic_commands --test kinematic_sweeps

@@ -47,6 +47,9 @@ There is no automatic sliding, depenetration, rotational sweep, carrier policy o
 relative-motion prediction. `margin` backs off along displacement; it does not
 inflate shapes or establish clearance on every side.
 
+Use [slide tests](slide-tests.md) to chain bounded sweeps with retained contact-plane
+projection and ordered observations. The single-segment query stays unchanged.
+
 Use [recovery tests](recovery-tests.md) for an explicit overlap-separation suggestion
 with multiple shape-pair contacts and unresolved status. Motion tests never invoke
 recovery implicitly.

@@ -80,7 +80,8 @@ tolerance. It does not guarantee a collision-free correction path or predict
 moving blockers. Suggested correction can increase some individual overlaps along
 the way. Do not apply unresolved suggestions as if they were safe placements.
 `MoveAndCollide` and `test_motion` retain their original stop-on-overlap behavior;
-neither invokes recovery implicitly.
+neither invokes recovery implicitly. [Slide tests](slide-tests.md) likewise stop on
+penetration; their zero-distance recovery sample only distinguishes touch.
 
 ## Capacity, validation and state
 

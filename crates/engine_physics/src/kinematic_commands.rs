@@ -25,6 +25,7 @@ struct StepBody {
     record: usize,
     original_type: RigidBodyType,
     sweep: Option<KinematicSweep>,
+    slide: Option<engine_core::slide_test::SlideTestResult>,
 }
 pub(crate) struct StepCommands {
     pub controls: KinematicCommands<3>,
@@ -74,7 +75,8 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
                     ..Default::default()
                 })
             }
-            KinematicCommand::MoveAndCollide { displacement, .. } => {
+            KinematicCommand::MoveAndCollide { displacement, .. }
+            | KinematicCommand::MoveAndSlide { displacement, .. } => {
                 let mut next = *body.position();
                 next.translation += Vector::from_array(*displacement);
                 next
@@ -84,36 +86,42 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
             r.outcome = Some(KinematicOutcome::PoseOutOfRange);
             continue;
         }
-        let mut target_transform = link.last_transform.clone();
-        target_transform.translation = next.translation.to_array();
-        target_transform.rotation = next.rotation.to_array();
-        let local = crate::physical_local_transform(&target_transform, link.parent_matrix);
-        if !local
-            .translation
-            .iter()
-            .all(|v| v.is_finite() && v.abs() <= 100000.)
-        {
-            r.outcome = Some(KinematicOutcome::PoseOutOfRange);
-            continue;
-        }
         let teleport = matches!(r.command, KinematicCommand::Teleport { .. });
-        if !teleport {
-            body.recompute_mass_properties_from_colliders(&state.world.colliders);
-            let v = RigidBodyPosition {
-                position: *body.position(),
-                next_position: next,
-            }
-            .interpolate_velocity(1. / dt, body.mass_properties().local_mprops.local_com);
-            if (engine_core::body_controls::BodyCommand::SetVelocity {
-                linear: v.linvel.to_array(),
-                angular: v.angvel.to_array(),
-            })
-            .validate::<3>()
-            .is_err()
-            {
-                r.outcome = Some(KinematicOutcome::VelocityOutOfRange);
-                continue;
-            }
+        let check_endpoint =
+            |body: &mut rapier3d::prelude::RigidBody, next: Pose| -> Result<(), KinematicOutcome> {
+                let mut target_transform = link.last_transform.clone();
+                target_transform.translation = next.translation.to_array();
+                target_transform.rotation = next.rotation.to_array();
+                let local = crate::physical_local_transform(&target_transform, link.parent_matrix);
+                if !local
+                    .translation
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs() <= 100000.)
+                {
+                    return Err(KinematicOutcome::PoseOutOfRange);
+                }
+                if !teleport {
+                    body.recompute_mass_properties_from_colliders(&state.world.colliders);
+                    let v = RigidBodyPosition {
+                        position: *body.position(),
+                        next_position: next,
+                    }
+                    .interpolate_velocity(1. / dt, body.mass_properties().local_mprops.local_com);
+                    if (engine_core::body_controls::BodyCommand::SetVelocity {
+                        linear: v.linvel.to_array(),
+                        angular: v.angvel.to_array(),
+                    })
+                    .validate::<3>()
+                    .is_err()
+                    {
+                        return Err(KinematicOutcome::VelocityOutOfRange);
+                    }
+                }
+                Ok(())
+            };
+        if let Err(outcome) = check_endpoint(&mut body, next) {
+            r.outcome = Some(outcome);
+            continue;
         }
         let mut sweep = None;
         if let KinematicCommand::MoveAndCollide {
@@ -143,6 +151,50 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
                 hit,
             });
         }
+        let mut slide = None;
+        if let KinematicCommand::MoveAndSlide {
+            displacement,
+            margin,
+            max_slides,
+        } = &r.command
+        {
+            if let Err(outcome) = crate::kinematic_sweep::source_parts(
+                &state.world.colliders[link.collider],
+                *body.position(),
+            ) {
+                r.outcome = Some(outcome);
+                continue;
+            }
+            let request = engine_core::slide_test::SlideTest {
+                from: KinematicPose {
+                    translation: body.translation().to_array(),
+                    rotation: body.rotation().to_array(),
+                },
+                displacement: *displacement,
+                margin: *margin,
+                max_slides: *max_slides,
+            };
+            let result = match crate::test_slide(world, &r.target, &request) {
+                Ok(result) => result,
+                Err(_) => {
+                    r.outcome = Some(KinematicOutcome::QueryFailed);
+                    continue;
+                }
+            };
+            // Preserve the backend orientation exactly; a quaternion/angle roundtrip
+            // could otherwise introduce angular motion in a translation-only command.
+            next = *body.position();
+            next.translation = Vector::from_array(result.end.translation);
+            slide = Some(result);
+        }
+        if slide.is_some() {
+            // Sliding can redirect travel into another axis; recheck local-frame
+            // and velocity limits on the resolved endpoint before publication.
+            if let Err(outcome) = check_endpoint(&mut body, next) {
+                r.outcome = Some(outcome);
+                continue;
+            }
+        }
         body.set_body_type(RigidBodyType::KinematicPositionBased, true);
         body.set_linvel(Vector::ZERO, true);
         body.set_angvel(Vector::ZERO, true);
@@ -158,6 +210,7 @@ pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepComma
                 record: i,
                 original_type,
                 sweep,
+                slide,
             },
         ) {
             plan.controls.records[previous.record].outcome = Some(KinematicOutcome::Superseded);
@@ -198,6 +251,7 @@ pub(crate) fn finish(state: &mut crate::PhysicsState, plan: &mut Option<StepComm
             linear,
             angular,
             sweep,
+            slide: applied.slide.take(),
         });
         body.set_body_type(applied.original_type, true);
         body.set_linvel(Vector::ZERO, true);

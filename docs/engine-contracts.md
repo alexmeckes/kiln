@@ -196,6 +196,12 @@ body pose. Preserve admitted scale/offsets and sampled filters; never reconcile 
 edits, consume commands or grant movement authority during a query. Validate the
 source incarnation against both the world and admitted backend. Historical results
 do not become reservations or live references and are not refreshed on restore.
+`docs/slide-tests.md` defines bounded retained-plane sweep-and-slide queries and
+queued kinematic endpoint execution. Keep original remainder distinct from projected
+remaining motion, preserve ordered segment/history observations, and distinguish touch
+from penetration without implicit recovery. Restore decisions from retained samples,
+never live geometry. Recheck redirected local/velocity bounds before publication;
+solver endpoint motion does not imply piecewise impulses along the planned path.
 `docs/recovery-tests.md` adds explicit bounded translation suggestions with complete
 initial/final contact samples. Preserve compound children and stable ordering;
 resample the final pose before claiming clearance. Contact/work overflow is an

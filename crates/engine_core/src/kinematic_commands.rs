@@ -44,6 +44,12 @@ pub enum KinematicCommand {
     /// Sweep the current collider without rotation. Margin backs off along the
     /// displacement, in world meters; overlap at the start stops immediately.
     MoveAndCollide { displacement: [f32; 3], margin: f32 },
+    /// Resolve bounded sliding before publishing this boundary's endpoint target.
+    MoveAndSlide {
+        displacement: [f32; 3],
+        margin: f32,
+        max_slides: u8,
+    },
     /// Set this world pose before integration, with zero travel velocity.
     Teleport { pose: KinematicPose },
 }
@@ -52,12 +58,27 @@ impl KinematicCommand {
     pub fn pose(&self) -> Option<&KinematicPose> {
         match self {
             Self::MoveTo { pose } | Self::Teleport { pose } => Some(pose),
-            Self::MoveAndCollide { .. } => None,
+            Self::MoveAndCollide { .. } | Self::MoveAndSlide { .. } => None,
         }
     }
     pub fn validate<const D: u8>(&self) -> Result<(), String> {
         match self {
             Self::MoveTo { pose } | Self::Teleport { pose } => pose.validate::<D>(),
+            Self::MoveAndSlide {
+                displacement,
+                margin,
+                max_slides,
+            } => {
+                Self::MoveAndCollide {
+                    displacement: *displacement,
+                    margin: *margin,
+                }
+                .validate::<D>()?;
+                if !(1..=crate::slide_test::MAX_SLIDE_SEGMENTS).contains(max_slides) {
+                    return Err("Slide requires 1..16 sweep samples".into());
+                }
+                Ok(())
+            }
             Self::MoveAndCollide {
                 displacement,
                 margin,
@@ -139,6 +160,9 @@ pub struct KinematicMotion {
     pub linear: [f32; 3],
     pub angular: [f32; 3],
     pub sweep: Option<KinematicSweep>,
+    /// Pre-integration geometric plan, distinct from solved motion and impulses.
+    #[serde(default)]
+    pub slide: Option<crate::slide_test::SlideTestResult>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -208,6 +232,31 @@ pub fn validate<const D: u8>(state: &KinematicCommands<D>) -> Result<(), String>
                 }
                 (_, None) => {}
             }
+            match (&r.command, &m.slide) {
+                (
+                    KinematicCommand::MoveAndSlide {
+                        displacement,
+                        margin,
+                        max_slides,
+                    },
+                    Some(slide),
+                ) => {
+                    slide.validate::<D>()?;
+                    if slide.target != r.target
+                        || slide.request.displacement != *displacement
+                        || slide.request.margin != *margin
+                        || slide.request.max_slides != *max_slides
+                        || slide.end != m.end
+                        || m.angular != [0.; 3]
+                    {
+                        return Err("Kinematic command/slide receipt mismatch".into());
+                    }
+                }
+                (KinematicCommand::MoveAndSlide { .. }, None) | (_, Some(_)) => {
+                    return Err("Kinematic command/slide receipt mismatch".into());
+                }
+                (_, None) => {}
+            }
             if matches!(r.command, KinematicCommand::Teleport { .. })
                 && (m.linear != [0.; 3] || m.angular != [0.; 3])
             {
@@ -229,12 +278,20 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         .get_mut(kinematic_commands_name::<D>())
         .unwrap()
         .descriptor["kinematic_contract"] = serde_json::json!({
-        "version": 4, "dimension": D,
-        "commands": ["move_to", "move_and_collide", "teleport"],
+        "version": 5, "dimension": D,
+        "commands": ["move_to", "move_and_collide", "move_and_slide", "teleport"],
         "max_commands": MAX_KINEMATIC_COMMANDS,
         "timing": "next_positive_solver_step", "authority": "ordinary_kinematic_only",
         "coordinates": "world_xyz_xy_z_zero", "completion": "one_step_then_hold",
         "receipts": "explicit_acknowledgement",
+        "slide_test": {
+            "function": "test_slide", "request": "engine_core::slide_test::SlideTest",
+            "result": "engine_core::slide_test::SlideTestResult",
+            "state": "read_only_admitted_physics_snapshot", "max_slides": 16,
+            "tolerance_meters": 0.00001, "penetration": "stop_without_recovery",
+            "execution": "one_step_endpoint_target_not_piecewise_solver_impulses",
+            "remaining": "projected_unconsumed_displacement"
+        },
         "recovery_test": {
             "function": "test_recovery",
             "request": "engine_core::recovery_test::RecoveryTest",
@@ -272,6 +329,13 @@ pub fn register_kinematic_commands<const D: u8>(b: &mut EngineBuilder) -> Result
         validate(s)?;
         for r in &s.records {
             w.validate_entity_lifetime_history(&r.target)?;
+            if let Some(slide) = r.motion.as_ref().and_then(|m| m.slide.as_ref()) {
+                for segment in &slide.segments {
+                    if let Some(hit) = &segment.motion.hit {
+                        w.validate_entity_lifetime_history(&hit.collider)?;
+                    }
+                }
+            }
             if let Some(hit) = r
                 .motion
                 .as_ref()
