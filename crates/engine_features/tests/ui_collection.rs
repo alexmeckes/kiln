@@ -5,6 +5,7 @@ use serde_json::json;
 const OWNER: &str = "c1000000-0000-4000-8000-000000000001";
 fn collection(columns: usize) -> UiCollection {
     UiCollection {
+        presentation: None,
         items: (0..1000)
             .map(|i| UiOption {
                 id: format!("item-{i}"),

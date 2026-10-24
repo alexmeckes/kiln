@@ -27,10 +27,14 @@ pub struct UiCollection {
     pub columns: usize,
     pub row_height: f32,
     pub max_selected: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<Box<crate::UiCollectionPresentation>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiCollectionCell {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<crate::UiCollectionCellPresentation>,
     pub slot: usize,
     pub index: usize,
     pub id: String,
@@ -44,6 +48,8 @@ pub struct UiCollectionCell {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiCollectionView {
     pub cells: Vec<UiCollectionCell>,
+    #[serde(default)]
+    pub images: std::collections::BTreeMap<String, [u32; 2]>,
     pub total: usize,
     pub scroll: f32,
     pub scroll_max: f32,
@@ -80,6 +86,12 @@ impl UiCollection {
         {
             return Err("Collection requires <=4096 unique bounded items/1 MiB, 1..8 columns, 16..1024 row height and 1..64 selections".into());
         }
+        if let Some(p) = &self.presentation
+            && bytes + p.validate(&ids)? > 1024 * 1024
+        {
+            return Err("Collection exceeds 1 MiB including presentation".into());
+        }
+        self.image_declarations()?;
         Ok(())
     }
     pub fn source(&self) -> String {
@@ -179,6 +191,7 @@ impl UiCollection {
                 .map(|(slot, item)| {
                     let index = start + slot;
                     UiCollectionCell {
+                        presentation: None,
                         slot,
                         index,
                         id: item.id.clone(),
@@ -197,6 +210,7 @@ impl UiCollection {
                 .collect()
         };
         Ok(UiCollectionView {
+            images: self.image_declarations()?,
             cells,
             total: self.items.len(),
             scroll,
@@ -322,6 +336,26 @@ pub fn replace_ui_collection_items(
     items: Vec<UiOption>,
     tick: u64,
 ) -> Result<(UiWidget, UiWidgetState), String> {
+    let UiWidgetKind::Collection { collection } = &widget.control else {
+        return Err("Not a collection widget".into());
+    };
+    let mut replacement = collection.clone();
+    replacement.items = items;
+    if let Some(p) = &mut replacement.presentation {
+        p.items
+            .retain(|id, _| replacement.items.iter().any(|i| &i.id == id));
+    }
+    replace_ui_collection(widget, state, replacement, tick)
+}
+
+/// Prepare a complete source/presentation replacement, preserving surviving IDs
+/// and retaining the original state guards. Publish both returned components.
+pub fn replace_ui_collection(
+    widget: &UiWidget,
+    state: &UiWidgetState,
+    replacement: UiCollection,
+    tick: u64,
+) -> Result<(UiWidget, UiWidgetState), String> {
     let (UiWidgetKind::Collection { collection }, UiValue::Collection(value)) =
         (&widget.control, &state.value)
     else {
@@ -339,8 +373,6 @@ pub fn replace_ui_collection_items(
     if state.revision >= engine_core::MAX_TICK || tick > engine_core::MAX_TICK {
         return Err("UI revision exhausted".into());
     }
-    let mut replacement = collection.clone();
-    replacement.items = items;
     replacement.validate()?;
     let mut next = replacement.initial_value();
     next.owner_generation = value.owner_generation;

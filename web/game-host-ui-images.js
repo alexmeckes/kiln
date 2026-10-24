@@ -43,12 +43,15 @@ export async function prepareUiImages(simulation, assetUrl, { signal } = {}) {
     simulation.ui_layout(JSON.stringify({ viewport: [1024, 768], scroll: {} })),
   );
   const declarations = new Map();
-  for (const { image } of Object.values(report.elements)) {
-    if (!image) continue;
-    const prior = declarations.get(image.texture);
-    if (prior && prior.some((v, i) => v !== image.size[i]))
-      throw new Error('Conflicting UI image dimensions');
-    declarations.set(image.texture, image.size);
+  for (const { image, collection } of Object.values(report.elements)) {
+    const sources = Object.entries(collection?.images || {});
+    if (image) sources.push([image.texture, image.size]);
+    for (const [texture, size] of sources) {
+      const prior = declarations.get(texture);
+      if (prior && prior.some((v, i) => v !== size[i]))
+        throw new Error('Conflicting UI image dimensions');
+      declarations.set(texture, size);
+    }
   }
   if (declarations.size > 128) throw new Error('UI exceeds 128 textures');
   const previous = admitted.get(simulation) || new Map();

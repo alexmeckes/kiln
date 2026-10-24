@@ -305,6 +305,23 @@ impl NativeUi {
             engine_features::UiCollectionTouchCommand::Frame { elapsed_ms },
         );
         self.widgets.project_collections(&mut report);
+        // Only changed device drafts lost their presentation when reprojected.
+        // Keep the public frame report and painted cells on the same observation.
+        for (id, element) in &mut report.elements {
+            if let Some(view) = &mut element.collection
+                && view
+                    .cells
+                    .first()
+                    .is_some_and(|cell| cell.presentation.is_none())
+                && let Some(engine_features::UiWidget {
+                    control: engine_features::UiWidgetKind::Collection { collection },
+                    ..
+                }) = world.get::<engine_features::UiWidget>(id)
+                && collection.presentation.is_some()
+            {
+                engine_features::present_world_ui_collection(world, id, collection, view)?;
+            }
+        }
         self.drag.synchronize(&report, world.tick());
         self.drag.flush(&report);
         self.drag
@@ -360,6 +377,18 @@ impl NativeUi {
                     || pixels.rgba.len() != pixels.width as usize * pixels.height as usize * 4
                 {
                     return Err("UI image dimensions differ from immutable texture".into());
+                }
+            }
+            if let Some(view) = &resolved.collection {
+                for (id, size) in &view.images {
+                    let image = images.get(id).ok_or("Collection image was not admitted")?;
+                    if *size != [image.width, image.height]
+                        || image.rgba.len() != image.width as usize * image.height as usize * 4
+                    {
+                        return Err(
+                            "Collection image dimensions differ from immutable texture".into()
+                        );
+                    }
                 }
             }
             let mut collection_cells = Vec::new();
@@ -441,16 +470,26 @@ impl NativeUi {
                 let label = self.widgets.label(id, widget, &value, rows);
                 text = measure(&label, resolved.rect[2])?;
                 if let (
-                    engine_features::UiWidgetKind::Collection { collection },
-                    engine_features::UiValue::Collection(value),
+                    engine_features::UiWidgetKind::Collection { .. },
+                    engine_features::UiValue::Collection(_),
                 ) = (&widget.control, &value)
                 {
                     text = measure("", resolved.rect[2])?;
-                    for cell in collection
-                        .view(value, [resolved.rect[2], resolved.rect[3]])?
+                    for cell in resolved
+                        .collection
+                        .as_ref()
+                        .ok_or("Collection view missing")?
                         .cells
+                        .clone()
                     {
-                        let mut measured = measure(&cell.label, cell.rect[2])?;
+                        let mut measured = measure(
+                            if cell.presentation.is_some() {
+                                ""
+                            } else {
+                                &cell.label
+                            },
+                            cell.rect[2],
+                        )?;
                         if cell.disabled {
                             for fragment in &mut measured.fragments {
                                 fragment.color[3] *= 0.45;
@@ -470,6 +509,20 @@ impl NativeUi {
                             .iter()
                             .map(|f| f.text.chars().count())
                             .sum::<usize>();
+                        if let Some(p) = &cell.presentation {
+                            for part in &p.texts {
+                                glyph_count += part.text.shaped.as_ref().map_or_else(
+                                    || {
+                                        part.text
+                                            .fragments
+                                            .iter()
+                                            .map(|f| f.text.chars().count())
+                                            .sum()
+                                    },
+                                    |s| s.glyphs.len(),
+                                );
+                            }
+                        }
                         collection_cells.push((cell, measured));
                     }
                 }
@@ -592,6 +645,74 @@ impl NativeUi {
                         (r[0] + r[2]).min(c[0] + c[2]).max(left) - left,
                         (r[1] + r[3]).min(c[1] + c[3]).max(top) - top,
                     ];
+                    if let Some(p) = &cell.presentation {
+                        let tint = |mut color: [f32; 4]| {
+                            color[3] *= p.opacity;
+                            color
+                        };
+                        canvas.rect(r, clip, tint(p.paint.background.unwrap()));
+                        let b = p
+                            .paint
+                            .border_width
+                            .unwrap()
+                            .min(r[2] * 0.5)
+                            .min(r[3] * 0.5);
+                        for border in [
+                            [r[0], r[1], r[2], b],
+                            [r[0], r[1] + r[3] - b, r[2], b],
+                            [r[0], r[1] + b, b, r[3] - 2. * b],
+                            [r[0] + r[2] - b, r[1] + b, b, r[3] - 2. * b],
+                        ] {
+                            canvas.rect(border, clip, tint(p.paint.border_color.unwrap()));
+                        }
+                        if let Some(image) = &p.image {
+                            let mut image = image.clone();
+                            image.tint[3] *= p.opacity;
+                            canvas.image(&image, &images[&image.texture], r, clip);
+                        }
+                        for part in &p.texts {
+                            let area = [
+                                r[0] + part.rect[0],
+                                r[1] + part.rect[1],
+                                part.rect[2],
+                                part.rect[3],
+                            ];
+                            let left = area[0].max(clip[0]);
+                            let top = area[1].max(clip[1]);
+                            let part_clip = [
+                                left,
+                                top,
+                                (area[0] + area[2]).min(clip[0] + clip[2]).max(left) - left,
+                                (area[1] + area[3]).min(clip[1] + clip[3]).max(top) - top,
+                            ];
+                            let mut text = part.text.clone();
+                            for fragment in &mut text.fragments {
+                                fragment.color[3] *= p.opacity;
+                            }
+                            if let Some(shaped) = &mut text.shaped {
+                                for glyph in &mut shaped.glyphs {
+                                    glyph.color[3] *= p.opacity;
+                                }
+                                for decoration in &mut shaped.decorations {
+                                    decoration.color[3] *= p.opacity;
+                                }
+                                let options = world
+                                    .get::<UiText>(id)
+                                    .and_then(|t| t.shaping.as_ref())
+                                    .ok_or("Collection font missing")?;
+                                let bytes = engine_features::decode_font(
+                                    world
+                                        .get::<engine_features::UiFont>(&options.font)
+                                        .ok_or("Collection font missing")?,
+                                )?;
+                                let face = Face::parse(&bytes, 0).map_err(|e| e.to_string())?;
+                                canvas.shaped(shaped, &face, [area[0], area[1]], part_clip)?;
+                            } else {
+                                canvas.text(&text, [area[0], area[1]], part_clip)?;
+                            }
+                        }
+                        continue;
+                    }
                     if cell.selected {
                         canvas.rect(r, clip, [0.16, 0.36, 0.52, 1.]);
                     }

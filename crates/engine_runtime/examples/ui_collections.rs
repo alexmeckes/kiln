@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 mod destination_trial;
 #[path = "support/ui_collection_drag.rs"]
 mod drag_trial;
+#[path = "support/ui_collection_presentation.rs"]
+mod presentation_trial;
 #[path = "support/ui_collection_touch.rs"]
 mod touch_trial;
 const DROP: &str = "41000000-0000-4000-8000-000000000203";
@@ -14,6 +16,7 @@ const LIST: &str = "41000000-0000-4000-8000-000000000201";
 const GRID: &str = "41000000-0000-4000-8000-000000000202";
 fn declaration(columns: usize) -> UiCollection {
     UiCollection {
+        presentation: None,
         items: (0..1000)
             .map(|i| UiOption {
                 id: format!("item-{i}"),
@@ -198,8 +201,9 @@ fn run() -> Result<Value, String> {
         return Err("Removed selected ID retained".into());
     }
     cases.push(json!({"name":"removal_cleans_selection","checkpoint":sim.try_checkpoint()?}));
+    let presented = presentation_trial::run(&scene, &mut cases)?;
     Ok(
-        json!({"passed":true,"scene":scene,"initial":before,"reordered":reordered,"changed_destination":destination_trial::changed_target(&scene)?,"cases":cases,"scope":"1000-item fixed-height lists/grids; exact checkpoints and shared projection. Device checks are separate."}),
+        json!({"passed":true,"presented":presented,"scene":scene,"initial":before,"reordered":reordered,"changed_destination":destination_trial::changed_target(&scene)?,"cases":cases,"scope":"1000-item fixed-height lists/grids; exact checkpoints and shared projection. Device checks are separate."}),
     )
 }
 #[wasm_bindgen::prelude::wasm_bindgen]

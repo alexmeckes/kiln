@@ -64,9 +64,15 @@ export async function prepareMeasuredUiFonts(simulation, { signal } = {}) {
     simulation.ui_layout(JSON.stringify({ viewport: [1024, 768], scroll: {} })),
   );
   const families = new Set(
-    Object.values(report.elements).flatMap((element) =>
-      element.text && !element.text.shaped ? [element.text.font] : [],
-    ),
+    Object.values(report.elements).flatMap((element) => {
+      const texts = [
+        element.text,
+        ...(element.collection?.cells || []).flatMap((cell) =>
+          (cell.presentation?.texts || []).map((part) => part.text),
+        ),
+      ];
+      return texts.filter((text) => text && !text.shaped).map((text) => text.font);
+    }),
   );
   const ready = Promise.all(
     [...families].map((family) => measuredFont(family, simulation).promise),
@@ -730,7 +736,7 @@ export class GameHostUi {
       node.style.isolation = 'isolate';
       const defs = document.createElementNS(namespace, 'defs');
       const bitmap = document.createElementNS(namespace, 'image');
-      const imageId = `engine-ui-image-${node.dataset.entityId}`;
+      const imageId = `engine-ui-image-${node.dataset.entityId || node.id}`;
       bitmap.setAttribute('id', imageId);
       bitmap.setAttribute('href', uiImageUrl(simulation, image.texture));
       bitmap.setAttribute('width', image.size[0]);

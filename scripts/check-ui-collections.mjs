@@ -26,6 +26,8 @@ const report = {
       'crates/engine_features/src/ui_collection.rs',
       'crates/engine_features/src/ui_drag.rs',
       'crates/engine_features/src/ui_collection_touch.rs',
+      'crates/engine_features/src/ui_collection_presentation.rs',
+      'crates/engine_runtime/examples/support/ui_collection_presentation.rs',
       'crates/engine_runtime/examples/support/ui_collection_touch.rs',
       'crates/engine_features/src/ui_drop.rs',
       'crates/engine_features/src/ui_drag_feedback.rs',

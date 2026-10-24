@@ -1,4 +1,5 @@
 import init, { initialize, WasmSimulation, ArenaRenderer } from '/pkg/engine_web.js';
+import { prepareUiImages } from '/game-host-ui-images.js';
 import { GameHost } from '/game-host.js';
 import { resizeRenderer, loadRenderAssets } from '/player-runtime.js';
 window.errors = [];
@@ -20,7 +21,9 @@ window.ready = (async () => {
   host.ui.unlock = () => {};
   host.configure(scene);
   await loadRenderAssets(renderer, sim);
+  let staging = false;
   function draw() {
+    if (staging) return;
     resizeRenderer(canvas, renderer, 1);
     renderer.draw(sim);
     host.update(JSON.parse(sim.game_host_state_json()), {
@@ -63,9 +66,15 @@ window.ready = (async () => {
     events() {
       return JSON.parse(sim.state_json()).resources['engine.ui_drag_events@1'].events;
     },
-    stage(name, reset = true) {
-      sim.restore_checkpoint(JSON.stringify(proof[name]));
-      if (reset) host.configure(scene);
+    async stage(name, reset = true) {
+      staging = true;
+      try {
+        sim.restore_checkpoint(JSON.stringify(proof[name]));
+        if (reset) host.configure(scene);
+        await prepareUiImages(sim, (id) => `/assets/${id}`);
+      } finally {
+        staging = false;
+      }
       draw();
     },
     scrollTo(id, item) {

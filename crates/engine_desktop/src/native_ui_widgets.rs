@@ -100,6 +100,13 @@ impl Widgets {
             let Some(element) = layout.elements.get_mut(id) else {
                 continue;
             };
+            if element
+                .widget
+                .as_ref()
+                .is_some_and(|widget| widget.value == draft.value)
+            {
+                continue;
+            }
             if let Ok(view) = collection.view(value, [element.rect[2], element.rect[3]]) {
                 element.collection = Some(view);
                 if let Some(widget) = &mut element.widget {

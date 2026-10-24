@@ -68,6 +68,12 @@ tick. Locale selection is explicit checkpoint state; DOM focus and composition
 remain device observations. Keep fallback reports and unsupported shaping limits
 visible to authors.
 
+`docs/ui-collections.md` defines bounded pooled cells with stable item identities.
+Keep geometry and measured cell presentation in Rust; pool slots never identify
+items. Presentation changes participate in source guards. Admit/export all item
+images, including hidden/offscreen ones, against the complete shared UI budget.
+Load discards transient gestures and drafts; restore never repins source hashes.
+
 `docs/lighting2d.md` defines opt-in sprite/tile illumination, normal atlases, bounded soft shadows, masks and polygon
 occluders. Physics-derived silhouettes are read-only presentation and share the complete polygon budget. Rendering remains read-only and preserves geometric picking. Validate
 complete lighting capacity and planar composed transforms before GPU admission.

@@ -583,6 +583,15 @@ fn automatic_rig_is_guarded_read_only_and_applies_as_one_complete_candidate() {
 
 #[test]
 fn hidden_ui_images_export_as_declared_assets_with_the_image_host_module() {
+    hidden_ui_export(false);
+}
+
+#[test]
+fn offscreen_collection_images_export_as_declared_assets() {
+    hidden_ui_export(true);
+}
+
+fn hidden_ui_export(collection: bool) {
     let (directory, project, _) = fixture();
     let observed = project.inspect("scene.json").unwrap();
     let mut scene: Value =
@@ -592,6 +601,15 @@ fn hidden_ui_images_export_as_declared_assets_with_the_image_host_module() {
         "engine.ui@1":{"visible":false,"rect":[0,0,300,100]},
         "engine.ui_image@1":{"texture":texture,"size":[128,32],"source":[0,0,128,32],"insets":[4,4,4,4]}
     });
+    if collection {
+        scene["entities"][ACTOR]["components"] = json!({
+            "engine.ui@1":{"visible":false,"rect":[0,0,160,16]},
+            "engine.ui_widget@1":{"control":{"kind":"collection","collection":{
+                "items":[{"id":"first","label":"First"},{"id":"last","label":"Last"}],"columns":1,"row_height":32,"max_selected":1,
+                "presentation":{"items":{"last":{"image":{"texture":texture,"size":[128,32],"source":[0,0,128,32]}}}}
+            }}}
+        });
+    }
     apply(&project, &observed, scene, "ui-image-fixture").unwrap();
     let web = tempfile::tempdir().unwrap();
     fs::create_dir(web.path().join("pkg")).unwrap();

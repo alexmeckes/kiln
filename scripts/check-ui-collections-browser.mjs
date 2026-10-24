@@ -37,6 +37,10 @@ try {
         },
       ],
       ['/proof.json', { body: JSON.stringify(proof), type: 'application/json' }],
+      [
+        '/assets/9bf03372946a397bbabdc5fab90cc2fc38e9421342cab2b0cb11528d4b8da37f',
+        { body: await readFile('scripts/fixtures/resource-green.png'), type: 'image/png' },
+      ],
     ]),
   });
   browser = await launchBrowser({});
@@ -365,6 +369,32 @@ try {
       assert.ok(!(await gesture()).entity);
       cases.push('real_touch_source_replacement_cancels_pending_tap');
       await cdp.detach();
+      await page.evaluate(() => window.lab.stage('presented'));
+      const cells = grid.locator('[data-collection-pool] > [role="option"]');
+      const first = cells.first();
+      assert.equal(await first.getAttribute('data-item-id'), 'item-0');
+      assert.equal(await first.locator('[data-collection-text]').count(), 3);
+      assert.equal(await first.locator('svg[aria-hidden="true"]').count(), 1);
+      assert.match(await first.innerText(), /Rare/);
+      assert.match(await first.innerText(), /×1/);
+      assert.equal(await cells.nth(1).locator('svg[aria-hidden="true"]').count(), 0);
+      await first.click();
+      await commit();
+      assert.equal(await first.getAttribute('aria-selected'), 'true');
+      assert.equal(await cells.nth(12).getAttribute('aria-disabled'), 'true');
+      assert.equal(await cells.nth(12).evaluate((node) => getComputedStyle(node).opacity), '0.45');
+      await page.screenshot({ path: resolve(output, `${backend}-rich-cells.png`) });
+      await page.evaluate(() => window.lab.save());
+      await page.evaluate((id) => window.lab.scrollTo(id, 'item-40'), id(202));
+      assert.notEqual(await first.getAttribute('data-item-id'), 'item-0');
+      assert.equal(await first.locator('svg[aria-hidden="true"]').count(), 0);
+      assert.equal(await first.locator('[data-collection-text]:visible').count(), 1);
+      assert.ok((await cells.count()) <= 128);
+      await page.evaluate(() => window.lab.load());
+      assert.equal(await cells.first().getAttribute('data-item-id'), 'item-0');
+      assert.match(await cells.first().innerText(), /×1/);
+      cases.push('rich_cell_images_measured_text_recycling_and_save');
+
       assert.deepEqual(errors, []);
       assert.deepEqual((await page.evaluate(() => window.lab.state())).errors, []);
       report.runs.push({ backend, cases, max_observed_grid_nodes: Math.max(pooledNodes, nodes) });

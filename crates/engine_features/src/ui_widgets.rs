@@ -265,13 +265,29 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "requires":[UI],"description":"Typed native UI control. Mutually exclusive with click actions and virtual controls. Input messages use engine.ui.edit@1 with expected_revision and tagged value. Values commit at features.ui_widgets, before features.ui.",
         "fields":{"disabled":{"type":"boolean","default":false},"read_only":{"type":"boolean","default":false},
         "control":{"tag":"kind","variants":{
-            "collection":{"collection":"{items:0..4096 unique {id,label,disabled:false} / 1 MiB, columns:1..8, row_height:16..1024, max_selected:1..64}; at most 128 visible cells; fixed-height list/grid; saved stable selection, focus and anchor; replace_ui_collection_items guards source changes"},
+            "collection":{"collection":"{items:0..4096 unique {id,label,disabled:false} / 1 MiB, columns:1..8, row_height:16..1024, max_selected:1..64}; at most 128 visible cells; fixed-height list/grid; saved stable selection, focus and anchor; optional presentation:{items:{ID:{secondary,badge,image:UiImage}},style:UiStyleRule}; images include dormant cells; replace_ui_collection_items guards source changes"},
             "text_entry":{"initial":"string","max_bytes":"integer 1..4096","multiline":"boolean default false"},
             "toggle":{"initial":"boolean"},
             "slider":{"initial":"number on step grid","min":"number","max":"number","step":"positive number; at most 1000000 steps"},
             "select":{"initial":"option id","options":"1..128 unique {id,label,disabled:false}"},
             "list":{"initial":"unique option ids","options":"1..128 unique {id,label,disabled:false}","max_selected":"1..options.length"}
         }}}}), validate_ui_widget)?;
+    use engine_model::{AssetKind, AssetPathSegment as P, AssetReferenceDeclaration};
+    builder.register_component_asset_references(
+        UI_WIDGET,
+        vec![AssetReferenceDeclaration::new(
+            AssetKind::Texture,
+            vec![
+                P::field("control"),
+                P::optional_field("collection"),
+                P::optional_field("presentation"),
+                P::optional_field("items"),
+                P::object_values(4096),
+                P::optional_field("image"),
+                P::field("texture"),
+            ],
+        )],
+    )?;
     builder.register_component::<UiWidgetState>(UI_WIDGET_STATE,json!({"scope":"runtime","requires":[UI_WIDGET],
         "fields":{"value":{"tag":"kind","variants":{"collection":"{owner_generation,source,selected,focused,anchor,offset}","text":"string","toggle":"boolean","number":"number","selection":"string","selections":"string array"}},
         "revision":"integer 0..MAX_TICK","last_edit":"null or {tick,accepted,reason}"}}),validate_ui_widget_state)?;

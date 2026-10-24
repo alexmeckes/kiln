@@ -352,6 +352,23 @@ impl<'a> Tree<'a> {
                     return Err("UI images exceed 128 textures or 32 MiB decoded pixels".into());
                 }
             }
+            if let Some(widget) = source.component::<UiWidget>(&id, crate::UI_WIDGET)?
+                && let crate::UiWidgetKind::Collection { collection } = &widget.control
+            {
+                collection.validate()?;
+                for (texture, size) in collection.image_declarations()? {
+                    if let Some(prior) = image_sizes.insert(texture, size) {
+                        if prior != size {
+                            return Err("Conflicting UI image dimensions".into());
+                        }
+                    } else {
+                        image_bytes += u64::from(size[0]) * u64::from(size[1]) * 4;
+                    }
+                }
+                if image_sizes.len() > 128 || image_bytes > 32 * 1024 * 1024 {
+                    return Err("UI images exceed 128 textures or 32 MiB decoded pixels".into());
+                }
+            }
             validate_ui_layout(&layout).map_err(|e| format!("UI layout {id}: {e}"))?;
             let state = source
                 .component::<UiState>(&id, UI_STATE)
@@ -1642,6 +1659,7 @@ fn resolve_from_source_projected(
             })
             .collect();
     }
+    let mut collection_glyphs = 0usize;
     for (id, resolved) in &mut resolver.report.elements {
         let node = &tree.nodes[id];
         if let (
@@ -1655,8 +1673,29 @@ fn resolve_from_source_projected(
             }),
         ) = (node.widget.as_deref(), node.widget_state.as_ref())
         {
-            resolved.collection =
-                Some(collection.view(value, [resolved.rect[2], resolved.rect[3]])?);
+            let mut view = collection.view(value, [resolved.rect[2], resolved.rect[3]])?;
+            crate::ui_collection_presentation::present(source, id, collection, &mut view)?;
+            for part in view
+                .cells
+                .iter()
+                .filter_map(|c| c.presentation.as_ref())
+                .flat_map(|p| &p.texts)
+            {
+                collection_glyphs += part.text.shaped.as_ref().map_or_else(
+                    || {
+                        part.text
+                            .fragments
+                            .iter()
+                            .map(|f| f.text.chars().count())
+                            .sum()
+                    },
+                    |s| s.glyphs.len(),
+                );
+            }
+            if collection_glyphs > 32768 {
+                return Err("UI collections exceed 32768 visible glyphs".into());
+            }
+            resolved.collection = Some(view);
         }
     }
     Ok(resolver.report)

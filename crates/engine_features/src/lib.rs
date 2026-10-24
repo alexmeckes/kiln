@@ -73,6 +73,8 @@ pub mod ui_visual;
 pub mod ui_world_anchor;
 pub use ui_shaping::*;
 pub mod ui_collection;
+mod ui_collection_presentation;
+pub use ui_collection_presentation::*;
 pub mod ui_widgets;
 pub mod visual_preview;
 pub mod world;

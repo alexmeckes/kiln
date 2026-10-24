@@ -461,11 +461,22 @@ function renderCollection(devices, id, node) {
     }
     if (item.focused) active = `collection-${id}-${slot}`;
     const signature = JSON.stringify(item);
-    if (cell.dataset.paint === signature) continue;
+    if (cell.dataset.paint === signature) {
+      if (item.presentation) paintCollectionCell(devices.host, cell, item.presentation);
+      continue;
+    }
     cell.dataset.paint = signature;
     cell.id = `collection-${id}-${slot}`;
     cell.dataset.itemId = item.id;
-    cell.textContent = item.label;
+    if (item.presentation) {
+      paintCollectionCell(devices.host, cell, item.presentation);
+    } else {
+      devices.host.writeImage(cell, null, devices.host.simulation);
+      cell.textContent = item.label;
+      cell.style.padding = '2px 4px';
+      cell.style.border = 'none';
+      cell.style.boxShadow = 'none';
+    }
     cell.setAttribute('aria-selected', String(item.selected));
     cell.setAttribute('aria-disabled', String(item.disabled));
     cell.setAttribute('aria-posinset', String(item.index + 1));
@@ -476,14 +487,50 @@ function renderCollection(devices, id, node) {
       top: `${y}px`,
       width: `${w}px`,
       height: `${h}px`,
-      opacity: item.disabled ? '0.45' : '1',
-      background: item.selected ? '#285b85' : 'transparent',
-      outline: item.focused ? '1px solid #8bd5ff' : 'none',
+      opacity: item.presentation ? String(item.presentation.opacity) : item.disabled ? '0.45' : '1',
+      background: item.presentation
+        ? collectionColor(item.presentation.paint.background)
+        : item.selected
+          ? '#285b85'
+          : 'transparent',
+      outline: item.presentation ? 'none' : item.focused ? '1px solid #8bd5ff' : 'none',
       outlineOffset: '-1px',
     });
   }
   if (active) node.setAttribute('aria-activedescendant', active);
   else node.removeAttribute('aria-activedescendant');
+}
+
+// Shared Rust reports own cell geometry, glyphs, atlas sampling and state paint.
+function collectionColor(c) {
+  return `rgba(${c[0] * 255},${c[1] * 255},${c[2] * 255},${c[3]})`;
+}
+function paintCollectionCell(host, cell, presentation) {
+  cell.style.padding = '0';
+  // Inset shadow paints a border without changing the shared content coordinates.
+  cell.style.border = 'none';
+  cell.style.boxShadow = `inset 0 0 0 ${presentation.paint.border_width}px ${collectionColor(presentation.paint.border_color)}`;
+  let parts = [...cell.querySelectorAll(':scope > [data-collection-text]')];
+  if (!parts.length) cell.textContent = '';
+  while (parts.length < presentation.texts.length) {
+    const node = document.createElement('div');
+    node.dataset.collectionText = '';
+    Object.assign(node.style, { position: 'absolute', overflow: 'hidden', pointerEvents: 'none' });
+    cell.append(node);
+    parts.push(node);
+  }
+  parts.forEach((node, index) => {
+    const part = presentation.texts[index];
+    node.hidden = !part;
+    if (!part) {
+      host.writeText(node, null, '', host.simulation);
+      return;
+    }
+    const [x, y, w, h] = part.rect;
+    Object.assign(node.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+    host.writeText(node, part.text, part.text.plain_text, host.simulation);
+  });
+  host.writeImage(cell, presentation.image, host.simulation);
 }
 
 // Device clocks and pointer capture only. Rust owns tap/scroll/hold arbitration.

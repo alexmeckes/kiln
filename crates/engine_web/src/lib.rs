@@ -536,7 +536,14 @@ impl WasmSimulation {
                 .map_err(error)?,
             None => request.value,
         };
-        let view = collection.view(&value, request.size).map_err(error)?;
+        let mut view = collection.view(&value, request.size).map_err(error)?;
+        engine_features::present_world_ui_collection(
+            self.simulation().engine().world(),
+            &request.entity,
+            collection,
+            &mut view,
+        )
+        .map_err(error)?;
         serde_json::to_string(&serde_json::json!({"value":value,"view":view})).map_err(error)
     }
 

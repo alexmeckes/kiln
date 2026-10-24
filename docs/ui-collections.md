@@ -27,7 +27,7 @@ as `rect: [20, 80, 320, 224]`. `columns: 1` is a list; 2–8 equal-width columns
 form a grid. The collection owns scrolling inside this viewport; do not add a
 second scrolling UI layout for its cells. Collections have no child ECS entities.
 The normal root UI style, focus/modal routing, visibility and widget editing
-rules apply. Labels are plain text. Game code owns the item data and any sorting,
+rules apply. Labels are plain text; optional cell presentation adds images, secondary text and badges. Game code owns the item data and any sorting,
 filtering, purchases, inventory rules or activation effects.
 
 ## Bounds and identity
@@ -53,6 +53,75 @@ accepts a bounded device draft and returns its value plus visible cells.
 These bounds limit rendered nodes and painting, not source residency. Items remain
 inline in the widget, and validation/source hashing scans that bounded declaration.
 This is not a remote paging or asynchronous data-source API.
+
+## Reusable cell presentation
+
+Add optional `presentation` inside the collection declaration. Its `items` map
+uses the same stable item IDs as `items`; omitted entries use the primary label.
+For example, beside the `sword` and `potion` items above:
+
+```json
+{
+  "presentation": {
+    "items": {
+      "sword": {
+        "secondary": "Rare",
+        "badge": "×2",
+        "image": {
+          "texture": "CONTENT_SHA256",
+          "size": [128, 128],
+          "source": [0, 0, 32, 32]
+        }
+      }
+    },
+    "style": {
+      "font_size": 12,
+      "padding": [2, 4, 2, 4],
+      "gap": 4,
+      "pressed": {"background": [0.3, 0.25, 0.05, 1]},
+      "focused": {"border_width": 2, "border_color": [1, 0.8, 0.2, 1]}
+    }
+  }
+}
+```
+
+Replace `CONTENT_SHA256` with an imported immutable texture hash. Image fields
+reuse [`UiImage`](ui-visuals.md#images-and-nine-slice-panels), including atlas
+regions, nine-slice borders and tint. Every image remains a typed export and
+admission dependency while its item is offscreen or its owner is hidden. Regular
+UI images and collection images share the complete 128-texture/32-MiB decoded
+budget; conflicting dimensions for one hash reject admission.
+
+The template applies to all cells. Rust reserves a leading square image area,
+trailing badge area and remaining label area. Secondary text splits the label
+area into two lines. Geometry is clipped to the fixed cell rectangle; none of
+these parts changes hit testing or creates an ECS entity. Secondary text is
+limited to 256 UTF-8 bytes and badges to 32, without control characters. Metadata
+counts toward the collection's 1-MiB content budget. Visible rich cell text has
+a combined 32,768-glyph bound across the UI.
+
+The owner's named theme supplies base font/paint. The template `style` reuses
+`UiStyleRule`; its normal paint is overlaid by selected (`pressed`), focused,
+then disabled cell paint. Disabled cells are also dimmed. Hover does not change
+cell paint. Primary, secondary and badge text use the shared measured-text/font
+pipeline, including authored font shaping; owner rich spans are ignored because
+item strings are literal. Text is clipped without wrapping. Recycled slots
+replace all content and paint, including clearing missing images and labels.
+Collections without `presentation` retain their existing text-cell behavior.
+
+Use `replace_ui_collection(widget, state, replacement, tick)` to prepare a complete
+runtime declaration/presentation update. Publish the returned widget and state
+together using the same candidate or scheduled-system rules below. Presentation
+is part of the collection source hash: changing a badge, image or style invalidates
+old queued source observations and active item gestures. The items-only helper
+retains surviving presentation entries and prunes removed IDs. Saves validate
+and retain the declared presentation; they never recover it from recycled slots.
+
+For custom hosts, `UiCollection::view` returns bounded cell geometry and the full
+image declaration map. `present_world_ui_collection` adds shared measured text,
+paint and resolved image slices. Full layout reports and the Wasm `ui_collection`
+bridge already perform this presentation step. Host candidate admission must
+include `view.images`, not just images on visible cells.
 
 ## Input and saves
 
@@ -145,7 +214,7 @@ have no focus, anchor or cells. An old source edit still fails even if a caller
 substitutes a newer value revision. Restore validates the recorded source and IDs;
 it never silently repairs or repins them.
 
-This first primitive uses fixed-height text cells and equal-width columns. It does
+This primitive uses fixed-height cells and equal-width columns. It does
 not provide variable-height measurement, arbitrary per-cell prefabs, drag
 handles with separate hit rectangles or tree expansion. Existing owner-level
 UI input contracts remain in force.
@@ -243,7 +312,7 @@ validation still caps reports at 256 UI owners and 128 cells per collection.
 Reuse the SDK target directory and limit Cargo concurrency:
 
 ```sh
-cargo test -p engine_features --test ui_collection --test ui_collection_touch --test ui_drag --test ui_drop_items --test ui_widgets --test ui_layout --locked -j2
+cargo test -p engine_features --test ui_collection --test ui_collection_presentation --test ui_collection_touch --test ui_drag --test ui_drop_items --test ui_widgets --test ui_layout --locked -j2
 cargo test -p engine_desktop --features native --lib native_ui --locked -j2
 cargo build -p engine_runtime --example ui_collections --locked -j2
 cargo build -p engine_runtime --example ui_collections --target wasm32-unknown-unknown --release --locked -j2
@@ -271,3 +340,7 @@ The [item destination acceptance record](ui-item-destinations-acceptance.json) r
 the extended fixture and the separate native window acceptance status.
 
 The [touch scrolling acceptance record](ui-touch-scroll-acceptance.json) records the shared gesture cases, browser touch checks and remaining native window acceptance.
+
+The [cell presentation acceptance record](ui-cell-presentation-acceptance.json) records
+rich cell rendering, dormant image export, save restoration and the separate native
+window acceptance status.

@@ -7,6 +7,7 @@ fn fixture() -> Engine {
     let mut builder = EngineBuilder::new();
     builder.add_plugin(FeaturesPlugin).unwrap();
     let collection = UiCollection {
+        presentation: None,
         items: (0..1000)
             .map(|i| UiOption {
                 id: format!("item-{i}"),
@@ -449,4 +450,68 @@ fn native_swipe_coasts_without_dragging_and_load_clears_inertia() {
     );
     assert_eq!(save, engine.checkpoint().unwrap());
     assert!(ui.take_input(engine.world()).unwrap().messages.is_empty());
+}
+
+#[test]
+fn rich_cells_paint_images_text_and_clear_recycled_slots() {
+    let engine = fixture();
+    let engine=engine.edited_candidate(|world| {
+        let widget=world.get::<engine_features::UiWidget>(OWNER).unwrap();
+        let engine_features::UiWidgetKind::Collection{collection}=&widget.control else {panic!()};
+        let mut collection=collection.clone();
+        collection.presentation=Some(serde_json::from_value(json!({"items":{"item-0":{"secondary":"Rare","badge":"×2","image":{"texture":"a".repeat(64),"size":[2,2],"source":[0,0,2,2]}}},"style":{"font_size":12}})).unwrap());
+        let (widget,state)=engine_features::replace_ui_collection(widget,world.get::<UiWidgetState>(OWNER).unwrap(),collection,world.tick())?;
+        world.insert(OWNER,widget)?;world.insert(OWNER,state)
+    }).unwrap();
+    let mut ui = NativeUi::new();
+    assert!(
+        ui.render(engine.world(), 320, 180)
+            .unwrap_err()
+            .contains("not admitted")
+    );
+    let images = [(
+        "a".repeat(64),
+        std::sync::Arc::new(NativeUiImage {
+            width: 2,
+            height: 2,
+            rgba: [0, 255, 0, 255].repeat(4),
+        }),
+    )]
+    .into();
+    let saved = engine.checkpoint().unwrap();
+    let frame = ui
+        .render_with_images(engine.world(), 320, 180, &images)
+        .unwrap()
+        .clone();
+    let pixel = ((16 * 320 + 16) * 4) as usize;
+    assert_eq!(&frame.rgba[pixel..pixel + 4], &[0, 255, 0, 255]);
+    assert_eq!(
+        ui.nodes[OWNER].collection_cells[0]
+            .0
+            .presentation
+            .as_ref()
+            .unwrap()
+            .texts
+            .len(),
+        3
+    );
+    ui.pointer_move([30., 25.]);
+    ui.scroll([0., 32.]);
+    let frame = ui
+        .render_with_images(engine.world(), 320, 180, &images)
+        .unwrap();
+    assert_ne!(&frame.rgba[pixel..pixel + 4], &[0, 255, 0, 255]);
+    assert!(
+        frame.layout.elements[OWNER]
+            .collection
+            .as_ref()
+            .unwrap()
+            .cells[0]
+            .presentation
+            .is_some()
+    );
+    let first = &ui.nodes[OWNER].collection_cells[0].0;
+    assert_eq!(first.id, "item-4");
+    assert!(first.presentation.as_ref().unwrap().image.is_none());
+    assert_eq!(engine.checkpoint().unwrap(), saved);
 }
