@@ -6,6 +6,9 @@ enter `InputState.messages`, validate at a fixed tick and update a checkpointed
 value. Plugins can read that value or the current-tick `ui.changed` event. No
 browser callback writes arbitrary components or resources.
 
+[Virtualized collections](ui-collections.md) add fixed-height lists/grids with up to
+4,096 stable items and a bounded visible cell pool using the same edit/save path.
+
 ## Author controls
 
 Attach `engine.ui_widget@1` alongside `engine.ui@1`. The UI text is its accessible

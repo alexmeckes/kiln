@@ -46,6 +46,7 @@ struct Node {
     paint: Option<engine_features::UiPaint>,
     selection: Option<(usize, usize)>,
     option: Option<usize>,
+    collection_cells: Vec<(engine_features::UiCollectionCell, UiTextReport)>,
 }
 
 /// Device touch phases; cancellation never produces a button click.
@@ -126,7 +127,7 @@ impl NativeUi {
     pub fn capabilities() -> serde_json::Value {
         serde_json::json!({
             "layout":"shared Rust solver", "text":"embedded Roboto and authored-font Rust shaping",
-            "controls":["button", "hold", "stick", "text_entry", "toggle", "slider", "select", "list"], "keyboard_focus":true,
+            "controls":["button", "hold", "stick", "text_entry", "toggle", "slider", "select", "list", "collection"], "keyboard_focus":true,
             "scroll":true, "max_dimension":MAX_DIMENSION, "max_rgba_bytes":MAX_PIXELS*4,
             "max_glyphs":MAX_GLYPHS,
             "visuals":["images", "nine_slice", "themes", "state_paints"],
@@ -337,6 +338,7 @@ impl NativeUi {
                     return Err("UI image dimensions differ from immutable texture".into());
                 }
             }
+            let mut collection_cells = Vec::new();
             let mut text = match &resolved.text {
                 Some(text) => text.clone(),
                 None => measure_ui_text(
@@ -393,27 +395,60 @@ impl NativeUi {
                     })
                     .transpose()?;
                 let bytes = font.map(engine_features::decode_font).transpose()?;
-                let measure = |label: &str| {
+                let measure = |label: &str, width: f32| {
                     if let (Some(font), Some(bytes)) = (font, bytes.as_ref()) {
                         engine_features::measure_shaped_text(
                             &options,
                             label,
                             ui.font_size,
                             ui.color,
-                            resolved.rect[2],
+                            width,
                             bytes,
                             &font.sha256,
                         )
                     } else {
-                        measure_ui_text(&options, label, ui.font_size, ui.color, resolved.rect[2])
+                        measure_ui_text(&options, label, ui.font_size, ui.color, width)
                     }
                 };
                 // Window list rows using the actual chosen font's metrics;
                 // authored scripts may have taller line boxes than Roboto.
-                let row_height = measure("M")?.size[1].max(1.);
+                let row_height = measure("M", resolved.rect[2])?.size[1].max(1.);
                 let rows = (resolved.rect[3] / row_height).floor().max(1.) as usize;
                 let label = self.widgets.label(id, widget, &value, rows);
-                text = measure(&label)?;
+                text = measure(&label, resolved.rect[2])?;
+                if let (
+                    engine_features::UiWidgetKind::Collection { collection },
+                    engine_features::UiValue::Collection(value),
+                ) = (&widget.control, &value)
+                {
+                    text = measure("", resolved.rect[2])?;
+                    for cell in collection
+                        .view(value, [resolved.rect[2], resolved.rect[3]])?
+                        .cells
+                    {
+                        let mut measured = measure(&cell.label, cell.rect[2])?;
+                        if cell.disabled {
+                            for fragment in &mut measured.fragments {
+                                fragment.color[3] *= 0.45;
+                            }
+                            if let Some(shaped) = &mut measured.shaped {
+                                for glyph in &mut shaped.glyphs {
+                                    glyph.color[3] *= 0.45;
+                                }
+                                for decoration in &mut shaped.decorations {
+                                    decoration.color[3] *= 0.45;
+                                }
+                            }
+                        }
+                        glyph_count += measured.shaped.as_ref().map_or(0, |s| s.glyphs.len());
+                        glyph_count += measured
+                            .fragments
+                            .iter()
+                            .map(|f| f.text.chars().count())
+                            .sum::<usize>();
+                        collection_cells.push((cell, measured));
+                    }
+                }
             }
             glyph_count += text.shaped.as_ref().map_or(0, |s| s.glyphs.len());
             glyph_count += text
@@ -436,6 +471,7 @@ impl NativeUi {
                     paint,
                     selection: self.widgets.selection(id),
                     option: self.widgets.option(id),
+                    collection_cells,
                     control: world.get::<UiControl>(id).cloned(),
                     parent: world
                         .get::<UiLayout>(id)
@@ -515,6 +551,44 @@ impl NativeUi {
                     }
                 }
                 let origin = [node.resolved.rect[0], node.resolved.rect[1]];
+                for (cell, text) in &node.collection_cells {
+                    let r = [
+                        origin[0] + cell.rect[0],
+                        origin[1] + cell.rect[1],
+                        cell.rect[2],
+                        cell.rect[3],
+                    ];
+                    let c = node.resolved.clip;
+                    let left = r[0].max(c[0]);
+                    let top = r[1].max(c[1]);
+                    let clip = [
+                        left,
+                        top,
+                        (r[0] + r[2]).min(c[0] + c[2]).max(left) - left,
+                        (r[1] + r[3]).min(c[1] + c[3]).max(top) - top,
+                    ];
+                    if cell.selected {
+                        canvas.rect(r, clip, [0.16, 0.36, 0.52, 1.]);
+                    }
+                    if cell.focused {
+                        canvas.rect([r[0], r[1], r[2], 1.], clip, ui_accent());
+                    }
+                    if let Some(shaped) = &text.shaped {
+                        let options = world
+                            .get::<UiText>(id)
+                            .and_then(|t| t.shaping.as_ref())
+                            .ok_or("Collection font missing")?;
+                        let packet = world
+                            .get::<engine_features::UiFont>(&options.font)
+                            .ok_or("Collection font missing")?;
+                        let bytes = engine_features::decode_font(packet)?;
+                        let face = Face::parse(&bytes, 0).map_err(|e| e.to_string())?;
+                        canvas.shaped(shaped, &face, [r[0], r[1]], clip)?;
+                    } else {
+                        canvas.text(text, [r[0], r[1]], clip)?;
+                    }
+                }
+
                 if self.focused.as_ref() == Some(id) {
                     if let Some(option) = node.option {
                         let row_height = node.text.size[1] / node.text.line_count.max(1) as f32;
@@ -677,6 +751,10 @@ impl NativeUi {
             }
             if let Some(id) = &self.pointer_owner {
                 if self.widgets.is_widget(id) {
+                    if let Some(node) = self.nodes.get(id) {
+                        self.widgets
+                            .pointer_down(id, self.pointer, node.resolved.rect);
+                    }
                     return true;
                 }
                 if let Some(value) = self.control_value(id, self.pointer) {
@@ -762,6 +840,9 @@ impl NativeUi {
                 }
                 if self.frame.layout.focus_order.contains(&id) {
                     self.focus_command(engine_features::UiFocusCommand::Set(id.clone()));
+                }
+                if let Some(node) = self.nodes.get(&id) {
+                    self.widgets.pointer_down(&id, point, node.resolved.rect);
                 }
                 self.touches.insert(finger, (id, point));
                 true
@@ -981,6 +1062,12 @@ impl NativeUi {
             let Some(node) = self.nodes.get(&current) else {
                 break;
             };
+            if self.widgets.collection_command(
+                &current,
+                engine_features::UiCollectionCommand::Scroll { delta: delta[1] },
+            ) {
+                return true;
+            }
             if node.resolved.scrollable {
                 let offset = self
                     .scroll
@@ -2203,3 +2290,7 @@ mod visual_tests;
 #[cfg(test)]
 #[path = "native_ui_popup_tests.rs"]
 mod popup_tests;
+
+#[cfg(test)]
+#[path = "native_ui_collection_tests.rs"]
+mod collection_tests;

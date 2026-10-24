@@ -1,0 +1,114 @@
+# Virtualized UI collections
+
+Use `engine.ui_widget@1` with `control.kind: "collection"` for a large fixed-height
+list or grid. One entity owns the collection. Rust projects only the rows that
+intersect its viewport; the browser reuses a cell pool and the native painter
+paints the same bounded cells. The 256-entity UI limit is unchanged.
+
+```json
+{
+  "control": {
+    "kind": "collection",
+    "collection": {
+      "items": [
+        {"id": "sword", "label": "Iron sword", "disabled": false},
+        {"id": "potion", "label": "Health potion", "disabled": false}
+      ],
+      "columns": 1,
+      "row_height": 32,
+      "max_selected": 1
+    }
+  }
+}
+```
+
+Attach the widget to an ordinary UI entity with an explicit viewport size, such
+as `rect: [20, 80, 320, 224]`. `columns: 1` is a list; 2–8 equal-width columns
+form a grid. The collection owns scrolling inside this viewport; do not add a
+second scrolling UI layout for its cells. Collections have no child ECS entities.
+The normal root UI style, focus/modal routing, visibility and widget editing
+rules apply. Labels are plain text. Game code owns the item data and any sorting,
+filtering, purchases, inventory rules or activation effects.
+
+## Bounds and identity
+
+A declaration holds 0–4,096 unique items with at most 1 MiB of ID/label bytes.
+IDs have 1–96 UTF-8 bytes; labels have at most 1,024 bytes. Neither permits control
+characters. Rows are 16–1,024 CSS pixels high, with 1–64 selected IDs. At most
+128 cells may intersect a viewport, with capacity reserved for a partial row. An oversized viewport
+fails explicitly: use fewer columns, taller rows or a smaller viewport.
+
+The saved `UiValue::Collection` contains the declaration's content hash, owner
+incarnation, selected IDs, focused item ID, top-row anchor ID and its fractional
+pixel offset. A cell slot is only a rendering allocation. Never use it as an item
+ID or store it in gameplay state. Pointer presses capture the item ID; scrolling
+or recycling a cell between press and release cannot select its new occupant.
+
+`UiCollection::view` and `command` are shared native/Wasm functions.
+`UiResolvedElement.collection` carries the visible cell report. `view` is read-only
+and clamps presentation to the current viewport without changing saved state.
+The browser's `WasmSimulation.ui_collection` bridge observes the live declaration,
+accepts a bounded device draft and returns its value plus visible cells.
+
+These bounds limit rendered nodes and painting, not source residency. Items remain
+inline in the widget, and validation/source hashing scans that bounded declaration.
+This is not a remote paging or asynchronous data-source API.
+
+## Input and saves
+
+Wheel input changes the saved scroll anchor at the next fixed tick. Arrow keys
+move focus by cell or row; Home/End and PageUp/PageDown reveal the destination.
+Disabled items are skipped. Space/Enter and pointer release toggle selection;
+with `max_selected: 1`, selecting a different item replaces the prior selection.
+Scroll-to-ID is exposed as `UiCollectionCommand::ScrollTo`. Keyboard focus on the
+owner remains transient device state; the focused item inside the collection is
+part of its saved value. Tab moves between UI owners normally.
+
+Commands produce a proposed `UiCollectionValue`, not a live write. Submit it through
+`ui_edit_message` with the observed widget revision and `UiValue::Collection`.
+The runtime rechecks revision, source hash, owner incarnation, visibility, modal
+scope and disabled-item admission. Device drafts coalesce before a tick. Saving
+captures committed state; pending gestures and draft cells are not checkpointed.
+Load/scene replacement discards device drafts and reconstructs cells from saved IDs.
+
+## Changing the source
+
+Use `replace_ui_collection_items(widget, state, items, tick)` to prepare a new
+widget and state together, then insert both inside `Engine::edited_candidate`.
+The helper validates before returning either write and advances the edit revision.
+Use the current world tick for the receipt. Persist project edits through the
+normal guarded authoring operations; this helper is for runtime source changes.
+
+Surviving selected IDs and the scroll anchor remain bound to the same items after
+reordering. Missing selections disappear. A removed/disabled focus falls back to
+the first enabled item; a removed anchor falls back to the start. Empty collections
+have no focus, anchor or cells. An old source edit still fails even if a caller
+substitutes a newer value revision. Restore validates the recorded source and IDs;
+it never silently repairs or repins them.
+
+This first primitive uses fixed-height text cells and equal-width columns. It does
+not provide variable-height measurement, arbitrary per-cell prefabs, per-item drag
+handles, tree expansion, or touch swipe/inertial scrolling. Existing owner-level
+UI input contracts remain in force. Touch can select a visible cell.
+
+## Repeatable checks
+
+Reuse the SDK target directory and limit Cargo concurrency:
+
+```sh
+cargo test -p engine_features --test ui_collection --test ui_widgets --test ui_layout --locked -j2
+cargo test -p engine_desktop --features native --lib native_ui --locked -j2
+cargo build -p engine_runtime --example ui_collections --locked -j2
+cargo build -p engine_runtime --example ui_collections --target wasm32-unknown-unknown --release --locked -j2
+node scripts/check-ui-collections.mjs test-results/collections-parity
+cargo build -p engine_cli --locked -j2
+CARGO_BUILD_JOBS=2 ./scripts/build-web.sh
+node scripts/check-ui-collections-browser.mjs --proof test-results/collections-parity --output test-results/collections-browser
+```
+
+Use fresh output directories. The fixture extends the existing UI lab in memory;
+there is no new game or private build cache. It compares full native/Wasm checkpoints
+and collection reports, including save continuation and source replacement. Real
+browser input checks run on WebGPU and WebGL. Native adapter tests exercise RGBA
+painting and device routing; actual window acceptance is separately required by
+[the native player contract](native-player.md).

@@ -1,0 +1,112 @@
+use super::*;
+use engine_core::{Engine, EngineBuilder};
+use engine_features::{FeaturesPlugin, UiCollection, UiOption, UiValue, UiWidgetState};
+use serde_json::json;
+const OWNER: &str = "d6000000-0000-4000-8000-000000000001";
+fn fixture() -> Engine {
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let collection = UiCollection {
+        items: (0..1000)
+            .map(|i| UiOption {
+                id: format!("item-{i}"),
+                label: format!("Item {i}"),
+                disabled: i == 12,
+            })
+            .collect(),
+        columns: 4,
+        row_height: 32.,
+        max_selected: 4,
+    };
+    builder.build(serde_json::from_value(json!({"schema_version":1,"id":"d6000000-0000-4000-8000-000000000000","label":"Native collection fixture","entities":{
+        OWNER:{"label":"Collection","parent":null,"components":{"engine.ui@1":{"rect":[8,8,304,160],"color":[1,1,1,1],"background":[0.1,0.1,0.1,1]},"engine.ui_widget@1":{"control":{"kind":"collection","collection":collection}}}}
+    }})).unwrap(),1).unwrap()
+}
+fn render(ui: &mut NativeUi, engine: &Engine) -> NativeUiFrame {
+    ui.render_frame(
+        engine.world(),
+        320,
+        180,
+        &Default::default(),
+        &Default::default(),
+        0,
+    )
+    .unwrap()
+    .clone()
+}
+fn commit(ui: &mut NativeUi, engine: &mut Engine) {
+    let input = ui.take_input(engine.world()).unwrap();
+    engine.step(input).unwrap();
+    render(ui, engine);
+}
+fn value(engine: &Engine) -> engine_features::UiCollectionValue {
+    let UiValue::Collection(value) = &engine.world().get::<UiWidgetState>(OWNER).unwrap().value
+    else {
+        panic!()
+    };
+    value.clone()
+}
+#[test]
+fn collection_native_paints_bounded_cells_and_routes_keyboard_scroll_save() {
+    let mut engine = fixture();
+    let mut ui = NativeUi::new();
+    let first = render(&mut ui, &engine);
+    assert_eq!(ui.nodes[OWNER].collection_cells.len(), 20);
+    assert_eq!(
+        ui.nodes[OWNER].collection_cells[12].1.fragments[0].color[3],
+        0.45
+    );
+    assert_eq!(
+        ui.nodes[OWNER].collection_cells[0].1.fragments[0].color[3],
+        1.
+    );
+    ui.key("Tab", true, false, false);
+    assert_eq!(ui.focused(), Some(OWNER));
+    ui.key("End", true, false, false);
+    ui.key("Space", true, false, false);
+    commit(&mut ui, &mut engine);
+    assert_eq!(value(&engine).selected, ["item-999"]);
+    assert_ne!(first.rgba, ui.frame.rgba);
+    assert!(ui.nodes[OWNER].collection_cells.len() <= 128);
+    let save = engine.checkpoint().unwrap();
+    ui.pointer_move([30., 40.]);
+    ui.scroll([0., -320.]);
+    commit(&mut ui, &mut engine);
+    assert_ne!(engine.checkpoint().unwrap(), save);
+    engine.restore(save.clone()).unwrap();
+    ui.cancel_input();
+    render(&mut ui, &engine);
+    assert_eq!(engine.checkpoint().unwrap(), save);
+    assert_eq!(value(&engine).selected, ["item-999"]);
+}
+#[test]
+fn recycled_native_cell_cannot_receive_old_press() {
+    let mut engine = fixture();
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    ui.pointer_move([30., 25.]);
+    ui.pointer_button(true);
+    ui.scroll([0., 320.]);
+    render(&mut ui, &engine);
+    ui.pointer_button(false);
+    commit(&mut ui, &mut engine);
+    assert!(value(&engine).selected.is_empty());
+    ui.pointer_button(true);
+    ui.pointer_button(false);
+    commit(&mut ui, &mut engine);
+    assert_eq!(value(&engine).selected, ["item-40"]);
+}
+#[test]
+fn collection_touch_selects_only_on_release_and_cancel_discards_press() {
+    let mut engine = fixture();
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    ui.touch(1, TouchPhase::Started, [30., 25.]);
+    ui.touch(1, TouchPhase::Cancelled, [30., 25.]);
+    commit(&mut ui, &mut engine);
+    assert!(value(&engine).selected.is_empty());
+    ui.touch(2, TouchPhase::Started, [30., 25.]);
+    ui.touch(2, TouchPhase::Ended, [30., 25.]);
+    commit(&mut ui, &mut engine);
+    assert_eq!(value(&engine).selected, ["item-0"]);
+}

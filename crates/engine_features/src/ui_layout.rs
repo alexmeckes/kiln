@@ -125,6 +125,8 @@ pub struct UiLayoutRequest {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiResolvedElement {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<crate::UiCollectionView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drag_source: Option<crate::UiDragSourceReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drop_target: Option<crate::UiDropTarget>,
@@ -1230,6 +1232,7 @@ impl Resolver<'_, '_> {
                     .image
                     .as_ref()
                     .map(|image| image.resolve([rect[2], rect[3]])),
+                collection: None,
                 widget: node.widget_state.clone(),
                 localization: node.localization.clone(),
                 text: geometry.text.clone().map(|mut text| {
@@ -1638,6 +1641,23 @@ fn resolve_from_source_projected(
                 )
             })
             .collect();
+    }
+    for (id, resolved) in &mut resolver.report.elements {
+        let node = &tree.nodes[id];
+        if let (
+            Some(UiWidget {
+                control: crate::UiWidgetKind::Collection { collection },
+                ..
+            }),
+            Some(UiWidgetState {
+                value: crate::UiValue::Collection(value),
+                ..
+            }),
+        ) = (node.widget.as_deref(), node.widget_state.as_ref())
+        {
+            resolved.collection =
+                Some(collection.view(value, [resolved.rect[2], resolved.rect[3]])?);
+        }
     }
     Ok(resolver.report)
 }

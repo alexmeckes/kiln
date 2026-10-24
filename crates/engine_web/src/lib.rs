@@ -478,6 +478,39 @@ impl WasmSimulation {
         serde_json::to_string(&serde_json::json!({"state":request.state,"messages":output.messages,"events":output.events})).map_err(error)
     }
 
+    /// Shared bounded collection projection and device draft transition. No live writes.
+    pub fn ui_collection(&self, request_json: &str) -> Result<String, JsValue> {
+        if request_json.len() > 16384 {
+            return Err(error("Collection request exceeds 16 KiB"));
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            entity: String,
+            value: engine_features::UiCollectionValue,
+            size: [f32; 2],
+            command: Option<engine_features::UiCollectionCommand>,
+        }
+        let request: Request = serde_json::from_str(request_json).map_err(error)?;
+        let widget = self
+            .simulation()
+            .engine()
+            .world()
+            .get::<engine_features::UiWidget>(&request.entity)
+            .ok_or_else(|| error("Collection widget missing"))?;
+        let engine_features::UiWidgetKind::Collection { collection } = &widget.control else {
+            return Err(error("Not a collection widget"));
+        };
+        let value = match request.command {
+            Some(command) => collection
+                .command(&request.value, request.size, command)
+                .map_err(error)?,
+            None => request.value,
+        };
+        let view = collection.view(&value, request.size).map_err(error)?;
+        serde_json::to_string(&serde_json::json!({"value":value,"view":view})).map_err(error)
+    }
+
     /// Shared transient popup activation over already positioned Rust layout.
     pub fn ui_popup(&self, request_json: &str) -> Result<String, JsValue> {
         if request_json.len() > 2 * 1024 * 1024 {

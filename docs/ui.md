@@ -34,6 +34,9 @@ recognition and revision-guarded fixed-tick delivery. Game plugins own drop effe
 and delayed hover/focus activation in Rust. Tooltips are passive presentation;
 manual popup controls use ordinary authored visibility and the anchor’s focus scope.
 
+[Virtualized collections](ui-collections.md) keep large lists/grids within a bounded
+visible cell pool, with saved selection and scroll anchors identified by item ID.
+
 ## Layout contract
 
 Add `engine.ui_layout@1` to a UI entity. Its `parent` is another UI UUID, independent

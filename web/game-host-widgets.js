@@ -3,6 +3,8 @@
 export const WIDGET = 'engine.ui_widget@1';
 export function widgetTag(widget) {
   switch (widget?.control.kind) {
+    case 'collection':
+      return 'DIV';
     case 'text_entry':
       return widget.control.multiline ? 'TEXTAREA' : 'INPUT';
     case 'toggle':
@@ -51,6 +53,10 @@ export class WidgetDevices {
     return this.host.scene?.entities[id]?.components[WIDGET];
   }
   bind(id, node, listen) {
+    if (this.definition(id)?.control.kind === 'collection') {
+      bindCollection(this, id, node, listen);
+      return;
+    }
     const local = (event) => event.stopPropagation?.();
     listen('compositionstart', (event) => {
       local(event);
@@ -133,6 +139,10 @@ export class WidgetDevices {
       default:
         throw new Error('Unknown widget kind');
     }
+    this.queueValue(id, value);
+  }
+  queueValue(id, value) {
+    const state = this.host.report.elements[id].widget;
     if (value.kind === 'number' && !Number.isFinite(value.value)) {
       this.rejected++;
       return;
@@ -207,6 +217,10 @@ export class WidgetDevices {
       widget.disabled ||
       (widget.read_only && control.kind !== 'text_entry');
     node.readOnly = widget.read_only;
+    if (control.kind === 'collection') {
+      renderCollection(this, id, node);
+      return;
+    }
     if (control.kind === 'text_entry') {
       if (!control.multiline) node.type = 'text';
       node.autocomplete = 'off';
@@ -243,4 +257,169 @@ export class WidgetDevices {
       for (const option of node.options) option.selected = state.value.value.includes(option.value);
     } else if (node.value !== String(state.value.value)) node.value = String(state.value.value);
   }
+}
+
+// Fixed-size cell pool. Rust owns range, stable identities and all navigation.
+function collectionProjection(devices, id, command = null) {
+  const resolved = devices.host.report.elements[id];
+  const pending = devices.pending.get(id) || devices.submitted.get(id);
+  const state = resolved.widget;
+  if (!command && !pending && resolved.collection)
+    return { value: state.value.value, view: resolved.collection };
+  const value =
+    pending?.payload.expected_revision === state.revision
+      ? pending.payload.value.value
+      : state.value.value;
+  return JSON.parse(
+    devices.host.simulation.ui_collection(
+      JSON.stringify({ entity: id, value, size: resolved.rect.slice(2), command }),
+    ),
+  );
+}
+
+function collectionCommand(devices, id, command) {
+  const widget = devices.definition(id);
+  if (
+    !devices.host.enabled ||
+    !devices.host.report.elements[id]?.interactive ||
+    widget.disabled ||
+    widget.read_only
+  )
+    return;
+  try {
+    const { value } = collectionProjection(devices, id, command);
+    devices.queueValue(id, { kind: 'collection', value });
+    const node = devices.host.nodes.get(id);
+    if (node) renderCollection(devices, id, node);
+  } catch (error) {
+    devices.rejected++;
+    devices.host.onError(error);
+  }
+}
+
+function bindCollection(devices, id, node, listen) {
+  let pressed = null;
+  const stop = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  listen('pointerdown', (event) => {
+    stop(event);
+    if (!devices.host.enabled || !devices.host.report.elements[id]?.interactive) return;
+    devices.host.focus(id);
+    const cell = event.target.closest('[data-item-id]');
+    pressed =
+      cell && node.contains(cell)
+        ? { id: cell.dataset.itemId, revision: devices.host.report.elements[id].widget.revision }
+        : null;
+  });
+  listen('click', (event) => {
+    stop(event);
+    const cell = event.target.closest('[data-item-id]');
+    const captured = pressed;
+    pressed = null;
+    if (
+      captured &&
+      captured.revision === devices.host.report.elements[id]?.widget.revision &&
+      cell?.dataset.itemId === captured.id
+    )
+      collectionCommand(devices, id, { kind: 'select', id: captured.id });
+  });
+  listen('pointercancel', () => {
+    pressed = null;
+  });
+  listen('blur', () => {
+    pressed = null;
+  });
+  listen('keydown', (event) => {
+    if (['Tab', 'Escape'].includes(event.code)) {
+      if (event.code === 'Escape') devices.cancel(id);
+      devices.host.keyDown(event);
+      event.stopPropagation();
+      return;
+    }
+    stop(event);
+    collectionCommand(devices, id, { kind: 'key', code: event.code });
+  });
+  listen('keyup', (event) => event.stopPropagation());
+  listen(
+    'wheel',
+    (event) => {
+      stop(event);
+      const unit =
+        event.deltaMode === 1
+          ? 16
+          : event.deltaMode === 2
+            ? devices.host.report.elements[id].rect[3]
+            : 1;
+      collectionCommand(devices, id, { kind: 'scroll', delta: event.deltaY * unit });
+    },
+    { passive: false },
+  );
+}
+
+function renderCollection(devices, id, node) {
+  const { view } = collectionProjection(devices, id);
+  node.setAttribute('role', 'listbox');
+  node.setAttribute(
+    'aria-multiselectable',
+    String(devices.definition(id).control.collection.max_selected > 1),
+  );
+  node.style.overflow = 'hidden';
+  let pool = node.querySelector('[data-collection-pool]');
+  if (!pool) {
+    pool = document.createElement('div');
+    pool.dataset.collectionPool = '';
+    Object.assign(pool.style, { position: 'absolute', inset: '0', overflow: 'hidden' });
+    node.append(pool);
+  }
+  // Slots are reused. Event handlers live on the owner and capture stable IDs,
+  // never a row index or a DOM node's previous occupant.
+  while (pool.children.length < view.cells.length) {
+    const cell = document.createElement('div');
+    cell.setAttribute('role', 'option');
+    Object.assign(cell.style, {
+      position: 'absolute',
+      overflow: 'hidden',
+      whiteSpace: 'nowrap',
+      boxSizing: 'border-box',
+      padding: '2px 4px',
+    });
+    pool.append(cell);
+  }
+  let active = '';
+  for (let slot = 0; slot < pool.children.length; slot++) {
+    const cell = pool.children[slot],
+      item = view.cells[slot];
+    cell.hidden = !item;
+    if (!item) {
+      delete cell.dataset.itemId;
+      delete cell.dataset.paint;
+      continue;
+    }
+    if (item.focused) active = `collection-${id}-${slot}`;
+    const signature = JSON.stringify(item);
+    if (cell.dataset.paint === signature) continue;
+    cell.dataset.paint = signature;
+    cell.id = `collection-${id}-${slot}`;
+    cell.dataset.itemId = item.id;
+    cell.textContent = item.label;
+    cell.setAttribute('aria-selected', String(item.selected));
+    cell.setAttribute('aria-disabled', String(item.disabled));
+    cell.setAttribute('aria-posinset', String(item.index + 1));
+    cell.setAttribute('aria-setsize', String(view.total));
+    const [x, y, w, h] = item.rect;
+    Object.assign(cell.style, {
+      left: `${x}px`,
+      top: `${y}px`,
+      width: `${w}px`,
+      height: `${h}px`,
+      opacity: item.disabled ? '0.45' : '1',
+      background: item.selected ? '#285b85' : 'transparent',
+      outline: item.focused ? '1px solid #8bd5ff' : 'none',
+      outlineOffset: '-1px',
+    });
+  }
+  if (active) node.setAttribute('aria-activedescendant', active);
+  else node.removeAttribute('aria-activedescendant');
 }

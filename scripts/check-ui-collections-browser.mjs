@@ -1,0 +1,139 @@
+// Real browser wheel/key/pointer input using production GameHost and shared Rust policy.
+import assert from 'node:assert/strict';
+import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
+import { argumentsMap, launchBrowser, staticServer } from './performance-browser.mjs';
+const args = argumentsMap();
+assert.ok(
+  args.has('proof') && args.has('output'),
+  'Use --proof CONFORMANCE_DIRECTORY --output NEW_DIRECTORY',
+);
+const proof = JSON.parse(await readFile(resolve(String(args.get('proof')), 'native.json'), 'utf8'));
+const output = resolve(String(args.get('output')));
+await mkdir(output, { recursive: false });
+const id = (n) => `41000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const hash = (data) => createHash('sha256').update(data).digest('hex');
+const report = {
+  passed: false,
+  wasm_sha256: hash(await readFile('web/pkg/engine_web_bg.wasm')),
+  proof_sha256: hash(JSON.stringify(proof)),
+  runs: [],
+};
+let browser, server;
+try {
+  server = await staticServer(resolve('web'), {
+    compression: false,
+    routes: new Map([
+      [
+        '/collection.html',
+        { body: await readFile('scripts/fixtures/ui-collections-browser.html'), type: 'text/html' },
+      ],
+      [
+        '/collection-fixture.mjs',
+        {
+          body: await readFile('scripts/fixtures/ui-collections-browser.mjs'),
+          type: 'text/javascript',
+        },
+      ],
+      ['/proof.json', { body: JSON.stringify(proof), type: 'application/json' }],
+    ]),
+  });
+  browser = await launchBrowser({});
+  for (const backend of ['webgpu', 'webgl']) {
+    const context = await browser.newContext({ viewport: { width: 800, height: 600 } });
+    try {
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror', (e) => errors.push(String(e)));
+      await page.goto(`${server.url}/collection.html?backend=${backend}`);
+      await page.evaluate(() => window.ready);
+      const grid = page.locator(`[data-entity-id="${id(202)}"]`),
+        list = page.locator(`[data-entity-id="${id(201)}"]`);
+      const values = () => page.evaluate((id) => window.lab.value(id), id(202));
+      const commit = () => page.evaluate(() => window.lab.commit());
+      const cases = [];
+      assert.equal(await grid.locator('[role=option]').count(), 28);
+      assert.equal(await list.locator('[role=option]').count(), 7);
+      await grid.focus();
+      await page.keyboard.press('End');
+      await page.keyboard.press('Space');
+      await commit();
+      assert.deepEqual((await values()).value.value.selected, ['item-999']);
+      assert.equal((await grid.getAttribute('aria-activedescendant')) !== null, true);
+      cases.push('end_select_and_bounded_grid');
+      await page.screenshot({ path: resolve(output, `${backend}-end.png`) });
+      await page.evaluate(() => window.lab.save());
+      const saved = (await values()).value.value;
+      await page.mouse.move(400, 170);
+      await page.mouse.wheel(0, -640);
+      await page.waitForTimeout(60);
+      await commit();
+      assert.notEqual((await values()).value.value.anchor, saved.anchor);
+      cases.push('real_wheel');
+      await page.evaluate(() => window.lab.load());
+      assert.deepEqual((await values()).value.value, saved);
+      cases.push('save_restores_selection_focus_anchor');
+      await page.keyboard.press('Tab');
+      await grid.focus();
+      await page.keyboard.press('Home');
+      await commit();
+      await grid.evaluate((node) => {
+        window.retainedCollectionCell = node.querySelector('[role=option]');
+      });
+      await page.mouse.move(400, 170);
+      for (const delta of [17, -17, 17, -17]) {
+        await page.mouse.wheel(0, delta);
+        await page.waitForTimeout(60);
+        await commit();
+        assert.equal(
+          await grid.evaluate(
+            (node) => window.retainedCollectionCell === node.querySelector('[role=option]'),
+          ),
+          true,
+        );
+        assert.equal(await grid.locator('[role=option]').count(), 32);
+        assert.equal(
+          await grid.locator('[role=option][data-item-id]').count(),
+          delta > 0 ? 32 : 28,
+        );
+      }
+      cases.push('partial_rows_reuse_cells_and_restore_item_bindings');
+      await page.mouse.move(280, 95);
+      await page.mouse.down();
+      await page.mouse.wheel(0, 320);
+      await page.waitForTimeout(60);
+      await page.mouse.up();
+      await commit();
+      assert.deepEqual((await values()).value.value.selected, ['item-999']);
+      cases.push('recycled_cell_rejects_old_press');
+      await page.mouse.click(280, 95);
+      await commit();
+      assert.ok((await values()).value.value.selected.includes('item-40'));
+      cases.push('visible_stable_id_click');
+      const nodes = await grid.locator('[role=option]').count();
+      assert.ok(nodes <= 128);
+      await page.evaluate(() => window.lab.stage('reordered'));
+      assert.deepEqual((await values()).value.value.selected, ['item-999']);
+      cases.push('reorder_restores_by_id');
+      await page.evaluate((id) => window.lab.scrollTo(id, 'item-500'), id(202));
+      assert.ok(await grid.locator('[data-item-id="item-500"]').count());
+      cases.push('scroll_to_stable_id');
+      await page.screenshot({ path: resolve(output, `${backend}-reordered.png`) });
+      assert.deepEqual(errors, []);
+      assert.deepEqual((await page.evaluate(() => window.lab.state())).errors, []);
+      report.runs.push({ backend, cases, max_observed_grid_nodes: nodes });
+    } finally {
+      await context.close();
+    }
+  }
+  report.passed = true;
+} catch (error) {
+  report.failure = String(error.stack || error);
+  process.exitCode = 1;
+} finally {
+  if (browser) await browser.close();
+  if (server) await server.close();
+  await writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+}
+console.log(JSON.stringify(report));

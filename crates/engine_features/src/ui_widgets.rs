@@ -24,6 +24,9 @@ pub struct UiOption {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UiWidgetKind {
+    Collection {
+        collection: crate::UiCollection,
+    },
     TextEntry {
         initial: String,
         max_bytes: usize,
@@ -68,6 +71,7 @@ pub struct UiWidget {
     deny_unknown_fields
 )]
 pub enum UiValue {
+    Collection(crate::UiCollectionValue),
     Text(String),
     Toggle(bool),
     Number(f64),
@@ -99,6 +103,9 @@ pub struct UiEdit {
 impl UiWidget {
     pub fn initial_value(&self) -> UiValue {
         match &self.control {
+            UiWidgetKind::Collection { collection } => {
+                UiValue::Collection(collection.initial_value())
+            }
             UiWidgetKind::TextEntry { initial, .. } => UiValue::Text(initial.clone()),
             UiWidgetKind::Toggle { initial } => UiValue::Toggle(*initial),
             UiWidgetKind::Slider { initial, .. } => UiValue::Number(*initial),
@@ -130,6 +137,7 @@ fn options_valid(options: &[UiOption]) -> bool {
 
 pub fn validate_ui_widget(widget: &UiWidget) -> Result<(), String> {
     match &widget.control {
+        UiWidgetKind::Collection { collection } => collection.validate()?,
         UiWidgetKind::TextEntry { max_bytes, .. } if !(1..=4096).contains(max_bytes) => {
             return Err("Text entry max_bytes must be 1..4096".into());
         }
@@ -168,6 +176,9 @@ pub fn validate_widget_value(
     editing: bool,
 ) -> Result<(), String> {
     let valid = match (&widget.control, value) {
+        (UiWidgetKind::Collection { collection }, UiValue::Collection(value)) => {
+            collection.validate_value(value).is_ok()
+        }
         (
             UiWidgetKind::TextEntry {
                 max_bytes,
@@ -254,6 +265,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "requires":[UI],"description":"Typed native UI control. Mutually exclusive with click actions and virtual controls. Input messages use engine.ui.edit@1 with expected_revision and tagged value. Values commit at features.ui_widgets, before features.ui.",
         "fields":{"disabled":{"type":"boolean","default":false},"read_only":{"type":"boolean","default":false},
         "control":{"tag":"kind","variants":{
+            "collection":{"collection":"{items:0..4096 unique {id,label,disabled:false} / 1 MiB, columns:1..8, row_height:16..1024, max_selected:1..64}; at most 128 visible cells; fixed-height list/grid; saved stable selection, focus and anchor; replace_ui_collection_items guards source changes"},
             "text_entry":{"initial":"string","max_bytes":"integer 1..4096","multiline":"boolean default false"},
             "toggle":{"initial":"boolean"},
             "slider":{"initial":"number on step grid","min":"number","max":"number","step":"positive number; at most 1000000 steps"},
@@ -261,7 +273,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "list":{"initial":"unique option ids","options":"1..128 unique {id,label,disabled:false}","max_selected":"1..options.length"}
         }}}}), validate_ui_widget)?;
     builder.register_component::<UiWidgetState>(UI_WIDGET_STATE,json!({"scope":"runtime","requires":[UI_WIDGET],
-        "fields":{"value":{"tag":"kind","variants":{"text":"string","toggle":"boolean","number":"number","selection":"string","selections":"string array"}},
+        "fields":{"value":{"tag":"kind","variants":{"collection":"{owner_generation,source,selected,focused,anchor,offset}","text":"string","toggle":"boolean","number":"number","selection":"string","selections":"string array"}},
         "revision":"integer 0..MAX_TICK","last_edit":"null or {tick,accepted,reason}"}}),validate_ui_widget_state)?;
     builder
         .model_registry_mut()
@@ -307,7 +319,14 @@ pub fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     for id in world.query::<UiWidget>() {
         if world.get::<UiWidgetState>(&id).is_none() {
-            world.insert(&id, world.get::<UiWidget>(&id).unwrap().initial_state())?;
+            let mut state = world.get::<UiWidget>(&id).unwrap().initial_state();
+            if let UiValue::Collection(value) = &mut state.value {
+                value.owner_generation = world
+                    .entity_lifetime(&id)
+                    .ok_or("Missing collection owner")?
+                    .generation;
+            }
+            world.insert(&id, state)?;
         }
     }
     validate_world(world)
@@ -329,6 +348,14 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             .ok_or("UI widget state is missing")?;
         validate_ui_widget_state(state)?;
         validate_widget_value(widget, &state.value, false)?;
+        if let UiValue::Collection(value) = &state.value
+            && world
+                .entity_lifetime(&id)
+                .is_none_or(|owner| owner.generation != value.owner_generation)
+        {
+            return Err("Collection value belongs to another owner incarnation".into());
+        }
+
         if state
             .last_edit
             .as_ref()
@@ -388,6 +415,26 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 return Err("UI revision exhausted".into());
             }
             validate_widget_value(&widget, &edit.value, true)?;
+            if let (
+                UiWidgetKind::Collection { collection },
+                UiValue::Collection(next),
+                UiValue::Collection(prior),
+            ) = (&widget.control, &edit.value, &state.value)
+            {
+                if next.owner_generation != prior.owner_generation {
+                    return Err("Collection owner incarnation conflict".into());
+                }
+                if next.selected.iter().any(|id| {
+                    !prior.selected.contains(id)
+                        && collection
+                            .items
+                            .iter()
+                            .any(|item| item.id == *id && item.disabled)
+                }) {
+                    return Err("Cannot select a disabled collection item".into());
+                }
+            }
+
             Ok(edit.value)
         })();
         let state = world.get_mut::<UiWidgetState>(&message.entity).unwrap();
