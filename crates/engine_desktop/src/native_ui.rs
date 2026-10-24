@@ -2,6 +2,8 @@
 //! Layout, visibility, text measurement and virtual-control mapping are owned by
 //! engine_features. This module only observes them and paints RGBA pixels.
 use engine_core::{EngineWorld, InputState};
+#[path = "native_ui_collection_touch.rs"]
+mod collection_touch;
 #[path = "native_ui_drag.rs"]
 mod drag;
 #[path = "native_ui_widgets.rs"]
@@ -62,6 +64,7 @@ pub struct NativeUi {
     nodes: BTreeMap<String, Node>,
     widgets: widgets::Widgets,
     drag: drag::Drag,
+    collection_touch: engine_features::UiCollectionTouchState,
     shortcut: [bool; 4],
     frame: NativeUiFrame,
     world_projections: engine_features::UiWorldProjections,
@@ -93,6 +96,7 @@ impl NativeUi {
             nodes: BTreeMap::new(),
             widgets: widgets::Widgets::default(),
             drag: drag::Drag::default(),
+            collection_touch: Default::default(),
             shortcut: [false; 4],
             frame: NativeUiFrame {
                 width: 1,
@@ -178,7 +182,10 @@ impl NativeUi {
 
     /// While true, the host must keep pointer motion out of gameplay bindings.
     pub fn pointer_captured(&self) -> bool {
-        self.pointer_owner.is_some() || self.modal_active() || self.drag.captured()
+        self.pointer_owner.is_some()
+            || self.modal_active()
+            || self.drag.captured()
+            || self.collection_touch.pointer.is_some()
     }
 
     pub fn clear_input(&mut self) {
@@ -194,6 +201,7 @@ impl NativeUi {
     }
 
     fn clear_controls(&mut self) {
+        self.collection_touch = Default::default();
         self.widgets.clear();
         self.pointer = [-1.; 2];
         self.popup_pointer = None;
@@ -290,6 +298,12 @@ impl NativeUi {
         );
         self.reconcile_popups(&mut report, elapsed_ms);
         self.widgets.reconcile(world, &report);
+        self.widgets.project_collections(&mut report);
+        self.collection_touch_command(
+            &report,
+            None,
+            engine_features::UiCollectionTouchCommand::Frame { elapsed_ms },
+        );
         self.widgets.project_collections(&mut report);
         self.drag.synchronize(&report, world.tick());
         self.drag.flush(&report);
@@ -831,11 +845,71 @@ impl NativeUi {
     /// At most ten independently captured controls. Ownership begins on touch
     /// down and never jumps to another control while a finger is held.
     pub fn touch(&mut self, finger: u64, phase: TouchPhase, point: [f32; 2]) -> bool {
+        self.touch_at(
+            finger,
+            phase,
+            point,
+            self.presentation_started.elapsed().as_millis() as u64,
+        )
+    }
+
+    fn touch_at(
+        &mut self,
+        finger: u64,
+        phase: TouchPhase,
+        point: [f32; 2],
+        elapsed_ms: u64,
+    ) -> bool {
         if point.iter().any(|value| !value.is_finite()) {
             return false;
         }
+        let pointer = format!("touch:{finger}");
+        if !matches!(phase, TouchPhase::Started)
+            && self.collection_touch.pointer.as_deref() == Some(&pointer)
+        {
+            let report = self.frame.layout.clone();
+            let command = match phase {
+                TouchPhase::Moved => engine_features::UiCollectionTouchCommand::Move {
+                    pointer,
+                    point,
+                    elapsed_ms,
+                },
+                TouchPhase::Ended => engine_features::UiCollectionTouchCommand::Up {
+                    pointer,
+                    point,
+                    elapsed_ms,
+                },
+                _ => engine_features::UiCollectionTouchCommand::Cancel,
+            };
+            self.collection_touch_command(&report, None, command);
+            self.widgets.project_collections(&mut self.frame.layout);
+            if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                self.touches.remove(&finger);
+            }
+            return true;
+        }
+        // A canceled/replaced collection cannot fall through to legacy click handling.
+        if !matches!(phase, TouchPhase::Started)
+            && self.touches.get(&finger).is_some_and(|(id, _)| {
+                self.frame
+                    .layout
+                    .elements
+                    .get(id)
+                    .is_some_and(|e| e.collection.is_some())
+            })
+        {
+            self.touches.remove(&finger);
+            return true;
+        }
         match phase {
             TouchPhase::Started => {
+                if self.collection_touch.phase == engine_features::UiCollectionTouchPhase::Coast {
+                    self.collection_touch_command(
+                        &self.frame.layout.clone(),
+                        None,
+                        engine_features::UiCollectionTouchCommand::Cancel,
+                    );
+                }
                 // Touch establishes focus when eligible, never persistent hover.
                 // Preserve the mouse position used by its independent capture.
                 self.popup_pointer = None;
@@ -845,6 +919,26 @@ impl NativeUi {
                 let Some(id) = self.hit(point, true) else {
                     return self.modal_active();
                 };
+                if self.frame.layout.elements[&id].collection.is_some() {
+                    if self.drag.captured() {
+                        return true;
+                    }
+                    let report = self.frame.layout.clone();
+                    let handled = self.collection_touch_command(
+                        &report,
+                        Some(&id),
+                        engine_features::UiCollectionTouchCommand::Down {
+                            pointer: format!("touch:{finger}"),
+                            point,
+                            elapsed_ms,
+                        },
+                    );
+                    if handled {
+                        self.focus_command(engine_features::UiFocusCommand::Set(id.clone()));
+                        self.touches.insert(finger, (id, point));
+                    }
+                    return handled || self.modal_active();
+                }
                 if self.frame.layout.elements[&id].drag_source.is_some() {
                     let pointer = format!("touch:{finger}");
                     self.drag.command(
@@ -988,6 +1082,13 @@ impl NativeUi {
             .is_some_and(|id| self.widgets.is_text(id))
     }
     pub fn key(&mut self, code: &str, down: bool, repeat: bool, shift: bool) -> bool {
+        if down && self.collection_touch.entity.is_some() {
+            self.collection_touch_command(
+                &self.frame.layout.clone(),
+                None,
+                engine_features::UiCollectionTouchCommand::Cancel,
+            );
+        }
         if code == "Escape" && self.drag.captured() {
             if down && !repeat {
                 self.drag
@@ -1085,6 +1186,13 @@ impl NativeUi {
     }
 
     pub fn scroll(&mut self, delta: [f32; 2]) -> bool {
+        if self.collection_touch.entity.is_some() {
+            self.collection_touch_command(
+                &self.frame.layout.clone(),
+                None,
+                engine_features::UiCollectionTouchCommand::Cancel,
+            );
+        }
         if delta.iter().any(|v| !v.is_finite()) {
             return false;
         }

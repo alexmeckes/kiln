@@ -168,3 +168,5 @@ exercises this path with fixture-owned equipment and rearrangement rules.
 
 The [drag feedback acceptance record](ui-drag-feedback-acceptance.json) pins the
 shared, adapter and browser checks and records native window acceptance separately.
+
+Collection touch input uses [shared tap/swipe/hold arbitration](ui-collections.md#touch-scrolling-and-item-dragging). A swipe scrolls; holding an enabled draggable cell promotes capture without fabricated movement. Mouse threshold behavior is unchanged.

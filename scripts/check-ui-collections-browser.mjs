@@ -41,7 +41,10 @@ try {
   });
   browser = await launchBrowser({});
   for (const backend of ['webgpu', 'webgl']) {
-    const context = await browser.newContext({ viewport: { width: 800, height: 600 } });
+    const context = await browser.newContext({
+      viewport: { width: 800, height: 600 },
+      hasTouch: true,
+    });
     try {
       const page = await context.newPage();
       const errors = [];
@@ -295,6 +298,73 @@ try {
       assert.ok(await grid.locator('[data-item-id="item-500"]').count());
       cases.push('scroll_to_stable_id');
       await page.screenshot({ path: resolve(output, `${backend}-reordered.png`) });
+      // Trusted browser touch input through Chromium's device input endpoint.
+      const cdp = await context.newCDPSession(page);
+      const touch = (type, points = []) =>
+        cdp.send('Input.dispatchTouchEvent', {
+          type,
+          touchPoints: points.map(([x, y, id = 1]) => ({ x, y, id })),
+        });
+      const gesture = () => page.evaluate(() => window.lab.state().ui.collection_touch);
+      const view = () =>
+        page.evaluate((id) => window.lab.state().ui.elements[id].collection, id(202));
+      await page.evaluate(() => window.lab.stage('initial'));
+      await touch('touchStart', [[280, 95]]);
+      await touch('touchEnd');
+      await commit();
+      assert.deepEqual((await values()).value.value.selected, ['item-0']);
+      cases.push('real_touch_tap_selects_once');
+      await page.evaluate(() => window.lab.stage('initial'));
+      await touch('touchStart', [[280, 280]]);
+      await touch('touchMove', [[280, 240]]);
+      await touch('touchMove', [[280, 180]]);
+      assert.equal((await gesture()).phase, 'scroll');
+      assert.equal(await feedback(), null);
+      await touch('touchEnd');
+      assert.equal((await gesture()).phase, 'coast');
+      await commit();
+      const scrolled = (await view()).scroll;
+      await page.waitForTimeout(120);
+      await commit();
+      assert.ok((await view()).scroll > scrolled, 'Inertia must advance the guarded scroll draft');
+      assert.deepEqual((await values()).value.value.selected, []);
+      assert.deepEqual(await page.evaluate(() => window.lab.events()), []);
+      await page.evaluate(() => window.lab.save());
+      const savedValue = await values();
+      await page.evaluate(() => window.lab.load());
+      await page.waitForTimeout(100);
+      await commit();
+      assert.deepEqual((await values()).value, savedValue.value);
+      assert.ok(!(await gesture()).entity);
+      cases.push('real_touch_swipe_inertia_save_load_reset');
+      await page.evaluate(() => window.lab.stage('initial'));
+      await touch('touchStart', [[280, 95]]);
+      await page.waitForFunction(() => window.lab.state().ui.collection_touch.phase === 'drag');
+      assert.equal((await feedback()).caption, 'item-0');
+      await commit();
+      await touch('touchMove', [[300, 370]]);
+      await touch('touchEnd');
+      await commit();
+      assert.equal((await page.evaluate(() => window.lab.events())).at(-1).target, id(203));
+      assert.deepEqual((await values()).value.value.selected, []);
+      cases.push('real_touch_hold_drag_drop');
+      await page.evaluate(() => window.lab.stage('initial'));
+      await touch('touchStart', [[280, 95]]);
+      await page.waitForFunction(() => window.lab.state().ui.collection_touch.phase === 'drag');
+      await touch('touchCancel');
+      await commit();
+      assert.equal((await page.evaluate(() => window.lab.events())).at(-1).kind, 'cancel');
+      assert.equal(await feedback(), null);
+      cases.push('real_touch_cancel_clears_drag');
+      await page.evaluate(() => window.lab.stage('initial'));
+      await touch('touchStart', [[280, 95]]);
+      await page.evaluate(() => window.lab.stage('reordered', false));
+      await touch('touchEnd');
+      await commit();
+      assert.deepEqual((await values()).value.value.selected, ['item-999']);
+      assert.ok(!(await gesture()).entity);
+      cases.push('real_touch_source_replacement_cancels_pending_tap');
+      await cdp.detach();
       assert.deepEqual(errors, []);
       assert.deepEqual((await page.evaluate(() => window.lab.state())).errors, []);
       report.runs.push({ backend, cases, max_observed_grid_nodes: Math.max(pooledNodes, nodes) });

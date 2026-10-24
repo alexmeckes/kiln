@@ -1,5 +1,5 @@
 import { uiImageUrl } from './game-host-ui-images.js';
-import { WidgetDevices, WIDGET, widgetTag } from './game-host-widgets.js';
+import { CollectionTouch, WidgetDevices, WIDGET, widgetTag } from './game-host-widgets.js';
 // DOM/device adapter for Rust's resolved UI. This module never resolves authored
 // layout or maps controls to game actions; those operations belong to Wasm.
 const measuredFonts = new Map();
@@ -95,6 +95,7 @@ export class GameHostUi {
     this.onError = onError;
     this.nodes = new Map();
     this.widgets = new WidgetDevices(this);
+    this.collectionTouch = new CollectionTouch(this);
     // Cache only values this adapter has written, never authored/layout state.
     // Every render still obtains a fresh Rust report, including at the same tick.
     this.nodeValues = new WeakMap();
@@ -149,6 +150,7 @@ export class GameHostUi {
       'pointerdown',
       (event) => {
         if (event.pointerType !== 'touch') return;
+        if (this.collectionTouch.state.phase === 'coast') this.collectionTouch.cancel();
         this.popupPoint = null;
         if (this.simulation) this.transitionPopup();
       },
@@ -160,6 +162,7 @@ export class GameHostUi {
     this.enabled = enabled;
   }
   clearInput(cancelDrag = true) {
+    this.collectionTouch.cancel(!cancelDrag);
     this.dragPoint = null;
     if (cancelDrag && this.dragState.source) this.transitionDrag({ kind: 'cancel' });
     this.hovered = null;
@@ -218,6 +221,7 @@ export class GameHostUi {
       pending_edits: this.widgets.pending.size,
       rejected_edits: this.widgets.rejected,
       drag: structuredClone(this.dragState),
+      collection_touch: structuredClone(this.collectionTouch.state),
       drag_feedback: structuredClone(this.dragFeedback),
       pending_drag_messages: this.dragQueue.length,
       popup: structuredClone(this.popupState),
@@ -283,6 +287,7 @@ export class GameHostUi {
       this.transitionDrag({ kind: 'synchronize' });
       this.dragDrainTick = null;
     }
+    this.collectionTouch.frame();
     this.flushDragPoint();
     if (this.dragState.source) this.transitionDrag({ kind: 'reconcile' });
     this.focusIds = new Set(this.report.focus_order);

@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 mod destination_trial;
 #[path = "support/ui_collection_drag.rs"]
 mod drag_trial;
+#[path = "support/ui_collection_touch.rs"]
+mod touch_trial;
 const DROP: &str = "41000000-0000-4000-8000-000000000203";
 const LIST: &str = "41000000-0000-4000-8000-000000000201";
 const GRID: &str = "41000000-0000-4000-8000-000000000202";
@@ -170,6 +172,7 @@ fn run() -> Result<Value, String> {
         return Err("Old source edit was admitted".into());
     }
     cases.push(json!({"name":"reorder_preserves_identity_rejects_stale_edit","checkpoint":sim.try_checkpoint()?}));
+    touch_trial::run(&scene, &mut cases)?;
     let reordered = sim.try_checkpoint()?;
     *sim.engine_mut() = sim.engine().edited_candidate(|world| {
         let UiWidgetKind::Collection { collection } = &world.get::<UiWidget>(GRID).unwrap().control

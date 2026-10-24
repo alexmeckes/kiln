@@ -71,6 +71,40 @@ scope and disabled-item admission. Device drafts coalesce before a tick. Saving
 captures committed state; pending gestures and draft cells are not checkpointed.
 Load/scene replacement discards device drafts and reconstructs cells from saved IDs.
 
+## Touch scrolling and item dragging
+
+Browser and native UI adapters use `ui_collection_touch_transition` from
+`engine_features`. No authored component or game callback is required:
+
+- Release over the same enabled item before moving 8 pixels to select it.
+- Move at least 8 pixels before the hold completes to scroll vertically. A swipe
+  never starts an item drag, even when the owner has a drag source.
+- Hold for 350 ms without crossing that slop to start an item drag on an enabled
+  draggable cell; moving and releasing then uses the normal typed drag/drop path.
+- A released swipe coasts at at most 3 pixels/ms, with 0.004 pixels/ms² deceleration.
+  Each presentation update integrates at most 50 ms; a gap above 250 ms stops
+  inertia. Edges clamp without overscroll or bounce.
+
+Only one collection gesture owns a finger at a time. Other fingers cannot steal
+or cancel it. A new touch stops inertia, including when it starts on another
+collection. Cancellation, focus loss, widget/source/lifetime invalidation and
+load/session replacement reset the transient gesture. Wheel and keyboard input
+also stop it. Scroll and selection outputs pass through the same revision-guarded
+widget queue as mouse/keyboard edits. Inertia is presentation-time input, not a
+simulation timer: saves contain committed anchors, never device clocks or velocity.
+
+A custom host supplies `UiCollectionTouchObservation::from_layout` (or the
+corresponding bounded report projected from its latest widget draft), a transient
+`UiCollectionTouchState`, and monotonic millisecond commands. Call `Frame` while
+captured/coasting; only a frame can promote a hold. A delayed first movement
+without intervening frames scrolls instead of inventing a hold. Feed returned
+`scroll_delta`/`select` through `UiCollectionCommand` and guarded edits. Deliver
+returned drag commands in order; `UiDragCommand::Activate` promotes a captured
+hold without fabricated pointer motion. Cancel only that gesture's drag pointer,
+and discard both gesture and draft queues when replacing/loading the runtime.
+The Wasm bridge `ui_collection_touch` bounds requests to 64 KiB and does not
+advance simulation or write the world.
+
 ## Changing the source
 
 Use `replace_ui_collection_items(widget, state, items, tick)` to prepare a new
@@ -113,8 +147,8 @@ it never silently repairs or repins them.
 
 This first primitive uses fixed-height text cells and equal-width columns. It does
 not provide variable-height measurement, arbitrary per-cell prefabs, drag
-handles with separate hit rectangles, tree expansion, or touch swipe/inertial scrolling. Existing owner-level
-UI input contracts remain in force. Touch can select a visible cell.
+handles with separate hit rectangles or tree expansion. Existing owner-level
+UI input contracts remain in force.
 
 ## Dragging items
 
@@ -129,8 +163,9 @@ This explicitly opts all enabled cells into the existing shared drag recognizer.
 the recognizer replaces `payload.value` with the captured item's stable ID; the
 authored value is unused. No per-item ECS entities or extra DOM nodes are created.
 
-A below-threshold release over the same item selects it. Crossing the threshold
-starts a drag and suppresses selection. Capture pins the owner incarnation, item
+With a mouse, a below-threshold release over the same item selects it. Crossing
+the threshold starts a drag and suppresses selection. Touch uses the shared hold
+arbitration below. Capture pins the owner incarnation, item
 ID and collection content hash; cell slots and DOM occupants never identify the
 item. Wheel scrolling can commit a new widget revision and recycle every cell
 without changing the drag. Reordering, removing or disabling items changes the
@@ -208,7 +243,7 @@ validation still caps reports at 256 UI owners and 128 cells per collection.
 Reuse the SDK target directory and limit Cargo concurrency:
 
 ```sh
-cargo test -p engine_features --test ui_collection --test ui_drag --test ui_drop_items --test ui_widgets --test ui_layout --locked -j2
+cargo test -p engine_features --test ui_collection --test ui_collection_touch --test ui_drag --test ui_drop_items --test ui_widgets --test ui_layout --locked -j2
 cargo test -p engine_desktop --features native --lib native_ui --locked -j2
 cargo build -p engine_runtime --example ui_collections --locked -j2
 cargo build -p engine_runtime --example ui_collections --target wasm32-unknown-unknown --release --locked -j2
@@ -223,7 +258,8 @@ there is no new game or private build cache. It compares full native/Wasm checkp
 and collection reports, including save continuation, source replacement, scroll-during-drag identity and
 queued stale-drop rejection, same/cross-collection destinations and before/onto/after
 placement. Real
-browser input checks run on WebGPU and WebGL. Native adapter tests exercise RGBA
+browser input checks run on WebGPU and WebGL, including trusted touch taps,
+swipes/inertia, hold-drops, cancellation, source replacement and save/load resets. Native adapter tests exercise RGBA
 painting and device routing; actual window acceptance is separately required by
 [the native player contract](native-player.md).
 
@@ -233,3 +269,5 @@ from adapter tests and exact native/Wasm simulation parity.
 
 The [item destination acceptance record](ui-item-destinations-acceptance.json) records
 the extended fixture and the separate native window acceptance status.
+
+The [touch scrolling acceptance record](ui-touch-scroll-acceptance.json) records the shared gesture cases, browser touch checks and remaining native window acceptance.

@@ -166,9 +166,14 @@ fn collection_touch_drag_and_load_discard_have_no_selection_side_effects() {
     ui.touch(1, TouchPhase::Ended, [30., 25.]);
     commit(&mut ui, &mut engine);
     assert_eq!(value(&engine).selected, ["item-0"]);
-    ui.touch(2, TouchPhase::Started, [30., 25.]);
-    ui.touch(2, TouchPhase::Moved, [30., 140.]);
-    ui.touch(2, TouchPhase::Ended, [30., 140.]);
+    ui.touch_at(2, TouchPhase::Started, [30., 25.], 0);
+    ui.collection_touch_command(
+        &ui.frame.layout.clone(),
+        None,
+        engine_features::UiCollectionTouchCommand::Frame { elapsed_ms: 350 },
+    );
+    ui.touch_at(2, TouchPhase::Moved, [30., 140.], 360);
+    ui.touch_at(2, TouchPhase::Ended, [30., 140.], 370);
     commit(&mut ui, &mut engine);
     assert_eq!(
         engine
@@ -272,9 +277,14 @@ fn native_touch_item_destination_rejects_queued_source_replacement() {
     let mut engine = item_destination_fixture();
     let mut ui = NativeUi::new();
     render(&mut ui, &engine);
-    ui.touch(1, TouchPhase::Started, [30., 25.]);
-    ui.touch(1, TouchPhase::Moved, [30., 137.]);
-    ui.touch(1, TouchPhase::Ended, [30., 137.]);
+    ui.touch_at(1, TouchPhase::Started, [30., 25.], 0);
+    ui.collection_touch_command(
+        &ui.frame.layout.clone(),
+        None,
+        engine_features::UiCollectionTouchCommand::Frame { elapsed_ms: 350 },
+    );
+    ui.touch_at(1, TouchPhase::Moved, [30., 137.], 360);
+    ui.touch_at(1, TouchPhase::Ended, [30., 137.], 370);
     engine = engine
         .edited_candidate(|world| {
             let widget = world.get::<engine_features::UiWidget>(TARGET).unwrap();
@@ -386,4 +396,57 @@ fn native_feedback_tracks_uncommitted_target_scroll() {
     assert_eq!(checkpoint, engine.checkpoint().unwrap());
     ui.pointer_button(false);
     assert!(ui.drag.feedback.is_none());
+}
+
+#[test]
+fn native_swipe_coasts_without_dragging_and_load_clears_inertia() {
+    let mut engine = draggable_fixture();
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    ui.touch_at(1, TouchPhase::Started, [30., 80.], 0);
+    ui.touch_at(1, TouchPhase::Moved, [30., 20.], 30);
+    ui.touch_at(1, TouchPhase::Ended, [30., 20.], 40);
+    ui.render_frame(
+        engine.world(),
+        320,
+        180,
+        &Default::default(),
+        &Default::default(),
+        56,
+    )
+    .unwrap();
+    assert_eq!(
+        ui.collection_touch.phase,
+        engine_features::UiCollectionTouchPhase::Coast
+    );
+    let input = ui.take_input(engine.world()).unwrap();
+    engine.step(input).unwrap();
+    assert!(value(&engine).selected.is_empty());
+    assert_ne!(value(&engine).anchor.as_deref(), Some("item-0"));
+    assert!(
+        engine
+            .world()
+            .resource::<engine_features::UiDragEvents>()
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    let save = engine.checkpoint().unwrap();
+    ui.clear_input();
+    engine.restore(save.clone()).unwrap();
+    ui.render_frame(
+        engine.world(),
+        320,
+        180,
+        &Default::default(),
+        &Default::default(),
+        1000,
+    )
+    .unwrap();
+    assert_eq!(
+        ui.collection_touch.phase,
+        engine_features::UiCollectionTouchPhase::Idle
+    );
+    assert_eq!(save, engine.checkpoint().unwrap());
+    assert!(ui.take_input(engine.world()).unwrap().messages.is_empty());
 }

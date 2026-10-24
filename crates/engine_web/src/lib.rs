@@ -457,6 +457,28 @@ impl WasmSimulation {
             .map_err(error)
     }
 
+    /// Pure bounded collection touch policy; hosts own drafts and clocks.
+    pub fn ui_collection_touch(&self, request_json: &str) -> Result<String, JsValue> {
+        if request_json.len() > 65536 {
+            return Err(error("Collection touch request exceeds 64 KiB"));
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            observation: Option<engine_features::UiCollectionTouchObservation>,
+            state: engine_features::UiCollectionTouchState,
+            command: engine_features::UiCollectionTouchCommand,
+        }
+        let mut request: Request = serde_json::from_str(request_json).map_err(error)?;
+        let output = engine_features::ui_collection_touch_transition(
+            request.observation.as_ref(),
+            &mut request.state,
+            request.command,
+        );
+        serde_json::to_string(&serde_json::json!({"state":request.state,"output":output}))
+            .map_err(error)
+    }
+
     /// Embedded family for bounded device decorations such as drag captions.
     pub fn ui_default_font_family(&self) -> String {
         engine_features::ui_font_family().into()

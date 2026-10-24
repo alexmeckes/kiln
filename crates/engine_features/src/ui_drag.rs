@@ -12,6 +12,9 @@ pub use drop::{UiDropAxis, UiDropDestination, UiDropPlacement};
 #[path = "ui_drag_feedback.rs"]
 mod feedback;
 pub use feedback::{UiDragFeedback, UiDragTargetFeedback};
+#[path = "ui_collection_touch.rs"]
+mod touch;
+pub use touch::*;
 
 pub const UI_DRAG_SOURCE: &str = "engine.ui_drag_source@1";
 pub const UI_DROP_TARGET: &str = "engine.ui_drop_target@1";
@@ -244,6 +247,10 @@ pub struct UiDragState {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UiDragCommand {
+    /// Promote an already captured pointer after shared hold arbitration.
+    Activate {
+        pointer: String,
+    },
     Down {
         entity: String,
         pointer: String,
@@ -566,6 +573,12 @@ pub fn ui_drag_observation_transition(
             if up {
                 release(state);
             }
+        }
+        UiDragCommand::Activate { pointer }
+            if state.pointer.as_ref() == Some(&pointer) && !state.dragging =>
+        {
+            state.dragging = true;
+            emit(report, state, UiDragEventKind::Start, &mut out);
         }
         UiDragCommand::Cancel => {
             if state.dragging {

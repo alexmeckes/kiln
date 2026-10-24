@@ -141,6 +141,9 @@ export class WidgetDevices {
     }
     this.queueValue(id, value);
   }
+  collectionCommand(id, command) {
+    collectionCommand(this, id, command);
+  }
   collectionView(id) {
     return collectionProjection(this, id).view;
   }
@@ -314,6 +317,10 @@ function bindCollection(devices, id, node, listen) {
     event.stopPropagation();
   };
   listen('pointerdown', (event) => {
+    if (devices.host.collectionTouch.event(id, event, 'down')) {
+      pressed = null;
+      return;
+    }
     stop(event);
     if (!devices.host.enabled || !devices.host.report.elements[id]?.interactive) return;
     devices.host.focus(id);
@@ -327,8 +334,11 @@ function bindCollection(devices, id, node, listen) {
         ? { id: cell.dataset.itemId, revision: devices.host.report.elements[id].widget.revision }
         : null;
   });
-  listen('pointermove', (event) => devices.host.pointerMove(event));
+  listen('pointermove', (event) => {
+    if (!devices.host.collectionTouch.event(id, event, 'move')) devices.host.pointerMove(event);
+  });
   listen('pointerup', (event) => {
+    if (devices.host.collectionTouch.event(id, event, 'up')) return;
     const host = devices.host;
     if (!host.report.elements[id]?.drag_source) return;
     host.flushDragPoint();
@@ -354,7 +364,10 @@ function bindCollection(devices, id, node, listen) {
       collectionCommand(devices, id, { kind: 'select', id: captured.id });
     host.suppressClick.delete(id);
   });
-  listen('lostpointercapture', (event) => devices.host.pointerEnd(event, true));
+  listen('lostpointercapture', (event) => {
+    if (!devices.host.collectionTouch.event(id, event, 'cancel'))
+      devices.host.pointerEnd(event, true);
+  });
   listen('click', (event) => {
     stop(event);
     if (devices.host.report.elements[id]?.drag_source) return;
@@ -369,13 +382,16 @@ function bindCollection(devices, id, node, listen) {
       collectionCommand(devices, id, { kind: 'select', id: captured.id });
   });
   listen('pointercancel', (event) => {
+    if (devices.host.collectionTouch.event(id, event, 'cancel')) return;
     pressed = null;
     devices.host.pointerEnd(event, true);
   });
   listen('blur', () => {
+    if (devices.host.collectionTouch.state.entity === id) devices.host.collectionTouch.cancel();
     pressed = null;
   });
   listen('keydown', (event) => {
+    devices.host.collectionTouch.cancel();
     if (['Tab', 'Escape'].includes(event.code)) {
       if (event.code === 'Escape') devices.cancel(id);
       devices.host.keyDown(event);
@@ -396,6 +412,7 @@ function bindCollection(devices, id, node, listen) {
           : event.deltaMode === 2
             ? devices.host.report.elements[id].rect[3]
             : 1;
+      devices.host.collectionTouch.cancel();
       collectionCommand(devices, id, { kind: 'scroll', delta: event.deltaY * unit });
     },
     { passive: false },
@@ -410,6 +427,7 @@ function renderCollection(devices, id, node) {
     String(devices.definition(id).control.collection.max_selected > 1),
   );
   node.style.overflow = 'hidden';
+  node.style.touchAction = 'none';
   let pool = node.querySelector('[data-collection-pool]');
   if (!pool) {
     pool = document.createElement('div');
@@ -466,4 +484,115 @@ function renderCollection(devices, id, node) {
   }
   if (active) node.setAttribute('aria-activedescendant', active);
   else node.removeAttribute('aria-activedescendant');
+}
+
+// Device clocks and pointer capture only. Rust owns tap/scroll/hold arbitration.
+export class CollectionTouch {
+  constructor(host) {
+    this.host = host;
+    this.state = {};
+    this.capture = null;
+  }
+  observation(id) {
+    const host = this.host;
+    const e = host.report.elements[id];
+    if (!e?.collection || e.widget?.value.kind !== 'collection') return null;
+    const view = host.widgets.collectionView(id);
+    return {
+      entity: id,
+      generation: host.report.routing.lifetimes[id],
+      source: e.widget.value.value.source,
+      rect: e.rect,
+      clip: e.clip,
+      enabled:
+        host.enabled &&
+        e.visible &&
+        e.interactive &&
+        host.report.routing.eligible_controls.includes(id),
+      drag_enabled: !!e.drag_source && !e.drag_source.disabled,
+      cells: view.cells.map(({ id, rect, disabled }) => ({ id, rect, disabled })),
+      scroll: view.scroll,
+      scroll_max: view.scroll_max,
+    };
+  }
+  transition(command, id = this.state.entity) {
+    const host = this.host;
+    const pointer = this.state.pointer;
+    const result = JSON.parse(
+      host.simulation.ui_collection_touch(
+        JSON.stringify({
+          observation: id ? this.observation(id) : null,
+          state: this.state,
+          command,
+        }),
+      ),
+    );
+    this.state = result.state;
+    const output = result.output;
+    if (output.scroll_delta)
+      host.widgets.collectionCommand(output.entity, { kind: 'scroll', delta: output.scroll_delta });
+    if (output.select)
+      host.widgets.collectionCommand(output.entity, { kind: 'select', id: output.select });
+    for (const command of output.drag) {
+      if (command.kind === 'cancel' && host.dragState.pointer !== pointer) continue;
+      if (host.dragBlocked && command.kind !== 'cancel') continue;
+      host.transitionDrag(command);
+    }
+    if (this.state.phase === 'drag' && host.dragState.pointer !== this.state.pointer)
+      this.state = {};
+    if (!this.state.pointer) this.release();
+    return output.handled;
+  }
+  frame() {
+    if (this.state.entity)
+      this.transition({ kind: 'frame', elapsed_ms: Math.floor(performance.now()) });
+  }
+  event(id, event, kind) {
+    if (event.pointerType !== 'touch') return false;
+    event.preventDefault();
+    event.stopPropagation();
+    const host = this.host;
+    const pointer = `pointer:${event.pointerId}`;
+    if (kind !== 'down' && this.state.pointer !== pointer) return true;
+    if (kind === 'down' && (!host.enabled || host.pointers.size >= 10 || host.dragState.source))
+      return true;
+    const handled = this.transition(
+      kind === 'cancel'
+        ? { kind }
+        : {
+            kind,
+            pointer,
+            point: host.dragCoordinates(event),
+            elapsed_ms: Math.floor(performance.now()),
+          },
+      kind === 'down' ? id : undefined,
+    );
+    if (kind === 'down' && handled) {
+      this.capture = { id, pointerId: event.pointerId };
+      host.pointers.set(event.pointerId, { entity: id, collectionTouch: true });
+      host.focus(id);
+      host.unlock();
+      try {
+        host.nodes.get(id)?.setPointerCapture(event.pointerId);
+      } catch (error) {
+        this.cancel();
+        host.onError(error);
+      }
+    }
+    return true;
+  }
+  release() {
+    const capture = this.capture;
+    this.capture = null;
+    if (!capture) return;
+    this.host.pointers.delete(capture.pointerId);
+    try {
+      this.host.nodes.get(capture.id)?.releasePointerCapture(capture.pointerId);
+    } catch {}
+  }
+  cancel(discard = false) {
+    if (!discard && this.state.entity) this.transition({ kind: 'cancel' });
+    this.state = {};
+    this.release();
+  }
 }
