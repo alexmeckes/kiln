@@ -99,6 +99,31 @@ def error_summary(error):
     return chain
 
 
+def ui_failure_causes(cases):
+    """Read authored/live UI diagnostics without interpreting layout again."""
+    if not isinstance(cases, list):
+        return
+    for case in cases:
+        if not isinstance(case, dict) or not isinstance(case.get("failures"), list):
+            continue
+        for failure in case["failures"]:
+            if not isinstance(failure, dict) or not isinstance(failure.get("message"), str):
+                continue
+            message = failure["message"]
+            cause = {"code": str(failure.get("code", "ui_check_failed"))[:128],
+                     "message": message[:2000], "message_truncated": len(message) > 2000}
+            for key, value in (("entity", failure.get("entity")), ("scene", case.get("scene"))):
+                if isinstance(value, str):
+                    cause[key] = value[:256]
+                    if len(value) > 256:
+                        cause["context_truncated"] = True
+            viewport = case.get("viewport")
+            if (isinstance(viewport, list) and len(viewport) == 2
+                    and all(type(size) is int and 1 <= size <= 32768 for size in viewport)):
+                cause["viewport"] = viewport
+            yield cause
+
+
 def child_failure(report_path, stderr_path):
     """Surface a bounded cause without requiring agents to chase nested logs.
 
@@ -125,6 +150,13 @@ def child_failure(report_path, stderr_path):
                          "message": message[:2000], "message_truncated": len(message) > 2000}
                 if isinstance(error, dict) and isinstance(error.get("stage"), str):
                     cause["stage"] = error["stage"][:128]
+                details["causes"].append(cause)
+            # UI gates normally report per-case failures, without a top-level
+            # error or stderr. Keep their actionable locations in the envelope.
+            for cause in ui_failure_causes(report.get("cases")):
+                if len(details["causes"]) >= 8:
+                    details["causes_truncated"] = True
+                    break
                 details["causes"].append(cause)
     except FileNotFoundError:
         details["stage_report_status"] = "missing"

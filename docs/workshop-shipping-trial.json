@@ -1,0 +1,348 @@
+{
+  "status": "web_verified_native_acceptance_pending",
+  "host": "macOS-26.6.2-arm64-arm-64bit",
+  "observations": [
+    {
+      "kind": "game_bug",
+      "evidence": "baseline/ui/report.json",
+      "finding": "Landscape status column overflow clipped shot count and instructions.",
+      "repair": "Guarded scene replacement using compact shared layout and measured text; no diagnostic allowances."
+    },
+    {
+      "kind": "coverage_gap",
+      "finding": "Existing manifest had no complete-win parity scenario and no browser gameplay hook.",
+      "repair": "Added 1,000-frame keyboard completion case with held launch and checkpoint_at=450, plus a real-input browser completion/save/restart hook."
+    },
+    {
+      "kind": "workflow_friction",
+      "evidence": [
+        "during-test-status.json",
+        "matching-env-status.json"
+      ],
+      "finding": "An unchanged build reports stale when CARGO_BUILD_JOBS=2 is omitted on the next read-only command. Restoring the same environment restores fresh status without a build.",
+      "workaround": "Use a consistent exported CARGO_BUILD_JOBS=2 for the whole workflow; documented in the example README. No cache-safety rules were weakened."
+    },
+    {
+      "kind": "tooling_gap",
+      "finding": "The UI stage failed with an empty compact cause list despite three actionable per-case diagnostics.",
+      "repair": "The verifier now copies up to eight bounded diagnostic causes, including entity, scene and viewport; malformed reports and overflow remain explicit failures.",
+      "evidence": [
+        "baseline/report.json",
+        "baseline/ui/report.json",
+        "ui-diagnostic-reproduction.json",
+        "verifier-tests-final.log"
+      ]
+    }
+  ],
+  "performance": {
+    "webgl": {
+      "observed_frames": 391,
+      "dropped_seconds": 0,
+      "series": {
+        "interval_ms": {
+          "observed": 391,
+          "retained": 240,
+          "cumulative_total_ms": 6510.900000000001,
+          "cumulative_mean_ms": 16.651918158567778,
+          "cumulative_max_ms": 16.800000000000182,
+          "mean_ms": 16.665833333333335,
+          "p50_ms": 16.699999999999818,
+          "p95_ms": 16.799999999999272,
+          "max_ms": 16.800000000000182
+        },
+        "simulation_ms": {
+          "observed": 391,
+          "retained": 240,
+          "cumulative_total_ms": 652.0999999046326,
+          "cumulative_mean_ms": 1.6677749358174745,
+          "cumulative_max_ms": 2,
+          "mean_ms": 1.679583332935969,
+          "p50_ms": 1.7000000476837158,
+          "p95_ms": 1.9000000953674316,
+          "max_ms": 2
+        },
+        "host_update_ms": {
+          "observed": 391,
+          "retained": 240,
+          "cumulative_total_ms": 173.6000006198883,
+          "cumulative_mean_ms": 0.443989771406364,
+          "cumulative_max_ms": 0.6000001430511475,
+          "mean_ms": 0.44458333154519397,
+          "p50_ms": 0.40000009536743164,
+          "p95_ms": 0.5,
+          "max_ms": 0.6000001430511475
+        },
+        "render_submit_ms": {
+          "observed": 391,
+          "retained": 240,
+          "cumulative_total_ms": 235.40000009536743,
+          "cumulative_mean_ms": 0.6020460360495331,
+          "cumulative_max_ms": 0.9000000953674316,
+          "mean_ms": 0.6033333341280619,
+          "p50_ms": 0.5999999046325684,
+          "p95_ms": 0.7000000476837158,
+          "max_ms": 0.9000000953674316
+        },
+        "total_cpu_ms": {
+          "observed": 391,
+          "retained": 240,
+          "cumulative_total_ms": 1359.4000017642975,
+          "cumulative_mean_ms": 3.4767263472232672,
+          "cumulative_max_ms": 4.1000001430511475,
+          "mean_ms": 3.501249998807907,
+          "p50_ms": 3.5,
+          "p95_ms": 3.8999998569488525,
+          "max_ms": 4.1000001430511475
+        }
+      },
+      "scope": "Monotonic elapsed around CPU work/submission, including preemption; not process CPU accounting, GPU duration or physical presentation"
+    },
+    "webgpu": {
+      "observed_frames": 391,
+      "dropped_seconds": 0,
+      "series": {
+        "interval_ms": {
+          "observed": 391,
+          "retained": 240,
+          "cumulative_total_ms": 6512.499999952316,
+          "cumulative_mean_ms": 16.656010230057074,
+          "cumulative_max_ms": 16.800000000000182,
+          "mean_ms": 16.66541666666667,
+          "p50_ms": 16.699999999999818,
+          "p95_ms": 16.700000000000728,
+          "max_ms": 16.800000000000182
+        },
+        "simulation_ms": {
+          "observed": 391,
+          "retained": 240,
+          "cumulative_total_ms": 632.9000051021576,
+          "cumulative_mean_ms": 1.6186700897753392,
+          "cumulative_max_ms": 2.1000001430511475,
+          "mean_ms": 1.6395833482344946,
+          "p50_ms": 1.6000001430511475,
+          "p95_ms": 1.9000000953674316,
+          "max_ms": 2.1000001430511475
+        },
+        "host_update_ms": {
+          "observed": 391,
+          "retained": 240,
+          "cumulative_total_ms": 166.60000324249268,
+          "cumulative_mean_ms": 0.42608696481455927,
+          "cumulative_max_ms": 0.6000001430511475,
+          "mean_ms": 0.4233333468437195,
+          "p50_ms": 0.40000009536743164,
+          "p95_ms": 0.5,
+          "max_ms": 0.6000001430511475
+        },
+        "render_submit_ms": {
+          "observed": 391,
+          "retained": 240,
+          "cumulative_total_ms": 166.49999737739563,
+          "cumulative_mean_ms": 0.42583119533860775,
+          "cumulative_max_ms": 0.7000000476837158,
+          "mean_ms": 0.4229166646798452,
+          "p50_ms": 0.40000009536743164,
+          "p95_ms": 0.5,
+          "max_ms": 0.7000000476837158
+        },
+        "total_cpu_ms": {
+          "observed": 391,
+          "retained": 240,
+          "cumulative_total_ms": 1259.4000039100647,
+          "cumulative_mean_ms": 3.220971877007838,
+          "cumulative_max_ms": 4,
+          "mean_ms": 3.2445833484331765,
+          "p50_ms": 3.200000047683716,
+          "p95_ms": 3.700000047683716,
+          "max_ms": 4
+        }
+      },
+      "scope": "Monotonic elapsed around CPU work/submission, including preemption; not process CPU accounting, GPU duration or physical presentation"
+    }
+  },
+  "checks": {
+    "verifier_failure_path_tests": 22,
+    "declared_scenarios": 4,
+    "full_web_runs": 2,
+    "browser_backends": [
+      "webgl",
+      "webgpu"
+    ],
+    "ui_viewports": [
+      [
+        1280,
+        720
+      ],
+      [
+        390,
+        844
+      ],
+      [
+        844,
+        390
+      ]
+    ],
+    "format_check_passed": true,
+    "native_sdk": {
+      "passed": false,
+      "host": "macOS-26.6.2-arm64-arm-64bit",
+      "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
+      "limitations": [
+        "Scripted devices are not physical input evidence",
+        "Audio callback samples do not establish audible speaker output",
+        "State parity does not imply pixel or device-sample identity"
+      ],
+      "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
+      "storage": {
+        "skipped": "Project was not created"
+      }
+    },
+    "native_package": {
+      "passed": false,
+      "target": "macos",
+      "architecture": "arm64",
+      "backend": "native",
+      "scope": "native-rust-save-relaunch",
+      "checks": [],
+      "started_at": 1792857427.3886368,
+      "limitations": [
+        "No signing/notarization or installer distribution claim",
+        "Scripted native controls do not establish physical input, audible output or human playability"
+      ],
+      "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
+      "finished_at": 1792857427.409632
+    }
+  },
+  "after_cleanup_status": {
+    "build_id": "9804f33c6fdca0dc227d6c48a601535d3925a488fe1f545222b4231bb0149255",
+    "stale": false,
+    "status": "ready"
+  },
+  "visual_review": {
+    "screenshots": [
+      "web-full/browser/webgl-ui-844x390.png",
+      "web-full/browser/webgpu-ui-390x844.png"
+    ],
+    "finding": "HUD text and controls are readable; landscape playfield remains visually cramped. Layout acceptance is not artistic/playability acceptance."
+  },
+  "limits": [
+    "Not a fresh-agent trial or a Godot comparison.",
+    "One cold and one warm iteration, different suite scope; no statistical speedup claim.",
+    "Browser performance comes from a short instrumented run; no sustained/mobile performance claim."
+  ],
+  "source_sha256": {
+    "examples/workshop-game/Cargo.lock": "e6b681841105365bdbe71c2858c744e5aac813c9a654d8f5768b0807a047979a",
+    "examples/workshop-game/README.md": "c0c5b5126ddc7e081f4b2e229d136e800dedb6b38fcc8265f55152ad59c6eb05",
+    "examples/workshop-game/engine.toml": "46ba9e4673137a7887a940ee02b3f5f4dac5ba50b8ed21fea84df2ce31908174",
+    "examples/workshop-game/scenes/main.scene.json": "448201a7460af67d6fa82f76df501687439603c2a13994bd101e7e0657ced239",
+    "examples/workshop-game/tests/completion.scenario.json": "dff5efedf69210d66a22dd91f11ddb0050114f42a54b676e44a373742c70f2ca",
+    "examples/workshop-game/tools/check-player.mjs": "1bfee5b368f76b935862d5ca6a2716d00b65ba76b0995befa26a0d82522a9766",
+    "examples/workshop-game/verification.json": "0d2bf51473143175b98992dc39ea9689b78938de29efe2f4df02c98d04691659",
+    "scripts/check-verify-game.py": "9050a3627e990b774e6af9f3e62d1df5c8ba752924bcdb67be4fcce864e5aff2",
+    "scripts/example_ui_layout.py": "987bb7e4d65366bc6e1063bd857cfb994c1fc74f555c330fd0a6899e048b0984",
+    "scripts/verify-game.py": "dad4af75b80b3f59f0fe1c275321c70c3f5fe128bb3dbbf1824026d9813f00f4"
+  },
+  "evidence_sha256": {
+    "web-final/report.json": "6febbd48916783880cff3de94b9a980aa0a72e4c5d91653751b9c298a98f5eb1",
+    "web-final/browser/report.json": "24494f567a6ecef64c81ad96acf48abf611442f3c3a48d0006113f4a541ee924",
+    "web-final/player/export-manifest.json": "34ea73bea64623b7e014753e65aa40784bd246589468bccc988a8c8d373c8fa0",
+    "iteration/report.json": "06208a7df4f4817f2e1de0d4ffd1c31589366a50af244da1e531813fd0534009",
+    "baseline/ui/report.json": "8a11f8e0c746ff522de19eca50c1af2123b66434e7d3cfd8609ee488d022ca71"
+  },
+  "remaining": [
+    "Keep the Mac unlocked, then run CARGO_BUILD_JOBS=2 python3 scripts/check-native-player.py --output test-results/workshop-shipping-20261024/native-sdk-retry (fresh output; no --skip-build).",
+    "Run CARGO_BUILD_JOBS=2 python3 scripts/check-desktop-export.py --project examples/workshop-game --scene scenes/main.scene.json --backend native --output test-results/workshop-shipping-20261024/native-package-retry (fresh output; no --verify-only).",
+    "After passing required native checks, update pending UI acceptance records and push codex/physics-contact-observations to PR #7. Clean the new private desktop compilation cache after owned processes stop."
+  ],
+  "evidence_directory": "test-results/workshop-shipping-20261024",
+  "timings": {
+    "baseline": {
+      "passed": false,
+      "sum_stage_seconds": 610.641,
+      "stage_seconds": {
+        "preflight": 0.653,
+        "ui-policy": 0.045,
+        "suite": 0.048,
+        "build": 478.844,
+        "doctor": 3.389,
+        "discovery": 1.089,
+        "suite-after-build": 0.006,
+        "test": 121.665,
+        "before-ui": 0.389,
+        "ui": 4.513
+      }
+    },
+    "iteration": {
+      "passed": true,
+      "sum_stage_seconds": 29.67,
+      "stage_seconds": {
+        "preflight": 0.375,
+        "ui-policy": 0.045,
+        "suite": 0.038,
+        "build": 7.946,
+        "doctor": 3.347,
+        "discovery": 1.1,
+        "suite-after-build": 0.024,
+        "test": 6.634,
+        "before-ui": 0.366,
+        "ui": 4.472,
+        "before-simulation": 0.381,
+        "simulation": 4.575,
+        "final-status": 0.367
+      }
+    },
+    "web-full": {
+      "passed": true,
+      "sum_stage_seconds": 444.585,
+      "stage_seconds": {
+        "preflight": 0.367,
+        "ui-policy": 0.047,
+        "suite": 0.021,
+        "build": 1.267,
+        "doctor": 2.736,
+        "discovery": 1.056,
+        "suite-after-build": 0.024,
+        "test": 5.405,
+        "before-ui": 0.369,
+        "ui": 4.391,
+        "before-simulation": 0.38,
+        "simulation": 4.582,
+        "before-export": 0.382,
+        "export": 393.731,
+        "after-export": 0.36,
+        "browser": 29.09,
+        "final-status": 0.377
+      }
+    },
+    "web-final": {
+      "passed": true,
+      "sum_stage_seconds": 54.765,
+      "stage_seconds": {
+        "preflight": 0.361,
+        "ui-policy": 0.024,
+        "suite": 0.023,
+        "build": 1.211,
+        "doctor": 2.724,
+        "discovery": 1.05,
+        "suite-after-build": 0.019,
+        "test": 5.537,
+        "before-ui": 0.369,
+        "ui": 4.341,
+        "before-simulation": 0.373,
+        "simulation": 4.536,
+        "before-export": 0.371,
+        "export": 4.402,
+        "after-export": 0.364,
+        "browser": 28.692,
+        "final-status": 0.368
+      }
+    }
+  },
+  "storage": {
+    "removed_cache_allocated_bytes": 10114129920,
+    "cache_path": "examples/workshop-game/.engine/target",
+    "cache_removed": true,
+    "retained_selected_publications": true,
+    "retained_sdk_cli": true
+  }
+}

@@ -3,4 +3,4 @@ name = "Kinetic Workshop"
 entry_scene = "scenes/main.scene.json"
 game_crate = "game"
 engine_path = "../.."
-tests = ["tests/launch.scenario.json", "tests/aim.scenario.json", "tests/idle.scenario.json"]
+tests = ["tests/launch.scenario.json", "tests/aim.scenario.json", "tests/idle.scenario.json", "tests/completion.scenario.json"]

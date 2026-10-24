@@ -329,6 +329,51 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(summary['coverage']['browser'], 'failed')
                 self.assertEqual(summary['coverage']['final_freshness'], 'not_completed')
 
+    def test_ui_failures_retain_entity_scene_and_viewport_with_empty_stderr(self):
+        folder = self.output / 'ui'
+        folder.mkdir()
+        report = folder / 'report.json'
+        report.write_text(json.dumps({'passed': False, 'cases': [{
+            'scene': 'scene.json', 'viewport': [844, 390], 'passed': False,
+            'failures': [{'code': 'ui_clipped', 'entity': 'counter',
+                          'message': 'Element is clipped by its ancestor'}],
+        }]}))
+        runner = workflow.Runner(self.args)
+        with self.assertRaises(workflow.Failure) as error:
+            runner.command('ui', [sys.executable, '-c', 'raise SystemExit(1)'], envelope=False)
+        runner.record_failure(error.exception.evidence)
+        summary = runner.summary()
+        cause = summary['findings'][0]['details']['causes'][0]
+        self.assertEqual(cause, {'code': 'ui_clipped', 'entity': 'counter',
+            'scene': 'scene.json', 'viewport': [844, 390],
+            'message': 'Element is clipped by its ancestor', 'message_truncated': False})
+        self.assertEqual(summary['coverage']['authored_ui'], 'failed')
+        self.assertEqual(summary['coverage']['release_export'], 'not_completed')
+        self.assertFalse(summary['passed'])
+        self.assertFalse(summary['full_acceptance'])
+
+    def test_ui_causes_are_bounded_and_malformed_cases_do_not_mask_failure(self):
+        report, stderr = self.output / 'child-report.json', self.output / 'empty.stderr'
+        stderr.write_text('')
+        failure = {'code': 'ui_clipped', 'entity': 'e' * 400, 'message': 'x' * 3000}
+        payload = {'cases': [None, {'failures': 'wrong'}, {'scene': 's' * 400,
+            'viewport': [844, 390], 'failures': [None, {'message': {}}, *([failure] * 10)]}]}
+        report.write_text(json.dumps(payload))
+        original = report.read_bytes()
+        evidence = workflow.child_failure(report, stderr)
+        self.assertEqual(len(evidence['causes']), 8)
+        self.assertTrue(evidence['causes_truncated'])
+        for cause in evidence['causes']:
+            self.assertEqual(len(cause['message']), 2000)
+            self.assertTrue(cause['message_truncated'])
+            self.assertEqual(len(cause['entity']), 256)
+            self.assertEqual(len(cause['scene']), 256)
+            self.assertTrue(cause['context_truncated'])
+        self.assertEqual(report.read_bytes(), original)
+        for cases in [None, 'wrong', {'failures': []}, [None, {'failures': [None, {}]}]]:
+            report.write_text(json.dumps({'cases': cases}))
+            self.assertEqual(workflow.child_failure(report, stderr)['causes'], [])
+
     def test_bad_child_reports_fall_back_to_bounded_stderr_without_masking_exit(self):
         folder = self.output / 'browser'
         folder.mkdir()

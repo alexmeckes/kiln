@@ -19,13 +19,41 @@ Press **Play**, use **A/D** or **left/right arrows** to aim and **Space/Enter** 
 
 The browser must receive a user gesture before audio can play. Audio output and physical gamepad hardware require browser/device testing; deterministic input mapping and audio transport run in Rust. The scene supports WebGPU and the renderer's WebGL2 profile.
 
+## Verify a change and package it
+
+Use the same build environment for discovery, authoring and verification. The
+current build identity includes `CARGO_BUILD_JOBS`, so setting it only for the
+build makes a later command without it report a stale application.
+
+```sh
+export CARGO_BUILD_JOBS=2
+target/debug/engine verify --project examples/workshop-game --mode iteration \
+  --output test-results/workshop-iteration-01
+target/debug/engine verify --project examples/workshop-game \
+  --output test-results/workshop-web-01
+```
+
+Each output directory must be new. Iteration runs the declared tests, measured
+HUD checks at desktop/portrait/landscape sizes, and exact native/Wasm save
+continuation. Full web verification also exports a release package and runs
+`tools/check-player.mjs` on WebGPU and WebGL: real aim/launch input, six deliveries,
+a paused save across page reload, continuation to victory, and restart.
+The hook retains a short instrumented frame profile; it is not a sustained
+performance benchmark or physical mobile-device test.
+
+For native macOS packaging and GPU/save/relaunch acceptance, run the same command
+with `--target macos` and a fresh output while the Mac is unlocked. Neither web
+acceptance nor headless native tests establish native window acceptance. After
+all proof processes stop, inspect this example's generated storage with
+`python3 scripts/clean-build-artifacts.py --project examples/workshop-game`.
+
 ## What lives where
 
 - `game/src/lib.rs`: an ordinary `WorkshopPlugin`, the `workshop.marble@1` component, `workshop.state@1` resource, logical input actions, launcher control, scoring, and game events. Physics runs after controls; scoring runs after physics and before UI/audio updates. Every mutable game field is serialized.
 - `scenes/main.scene.json`: authored playfield, rails, three delivery lanes, a launcher, keyframed beacon and target, bound HUD text, action button, keyboard/gamepad map, external PNG material, and a two-mesh GLB with embedded textures.
 - `prefabs/marble.prefab.json`: reusable marble template. Eight expanded instances retain stable prefab metadata and explicit slot overrides. Dynamic bodies sit below nonphysical anchors; physics converts between their local poses and world space.
 - `assets/`: content-addressed original PNG, GLB and WAV. The GLB demonstrates shared images with independent primitive materials and sampler modes. The spatial C-major delivery chime is synthesized locally; no network services or third-party art are needed.
-- `tests/*.scenario.json`: native project scenarios for a successful launch, analog aim limits and idle animation. Rust tests additionally check all six deliveries, held-input behavior, physics checkpoint continuation, and canonical prefab expansion metadata/children. `tools/check_conformance.mjs` compares the built native and Wasm applications, exercises input mapping, and resumes a JSON-roundtripped mid-flight save.
+- `tests/*.scenario.json`: native project scenarios for a successful launch, analog aim limits, idle animation, and a complete six-delivery keyboard tape with a partial-run save boundary. Rust tests additionally check held-input behavior, physics checkpoint continuation, and canonical prefab expansion metadata/children. `engine verify` replays the complete declared suite in native and Wasm. The older `tools/check_conformance.mjs` remains a focused three-case comparison with a mid-flight save.
 - `tools/generate_content.py`: deterministic scene, prefab and scenario authoring plus WAV synthesis. It copies the original renderer texture fixtures from the SDK's `assets/` directory. Running it replaces this example's authored content, so preserve any edits first.
 
 The pool contains eight physical marbles and is reused in stable slot order. Scoring uses the marble's world position crossing a delivery plane; the three target bases are visual guides, not sensor geometry. This is a deliberately small complete ruleset that keeps physics, rendering, input mapping, assets, persistence and UI supplied by the engine.

@@ -1121,13 +1121,13 @@
             1
           ],
           "fit_viewport": false,
-          "font_size": 22,
+          "font_size": 20,
           "kind": "text",
           "rect": [
             0,
             0,
             285,
-            36
+            28
           ],
           "text": "KINETIC / WORKSHOP",
           "visible": true,
@@ -1136,7 +1136,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 36
+            "value": 28
           },
           "order": 0,
           "parent": "10000000-0000-4000-8000-000000008000",
@@ -1144,6 +1144,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Game title",
@@ -1172,7 +1179,7 @@
             0,
             0,
             285,
-            36
+            20
           ],
           "text": "Aim at amber. Deliver six marbles.",
           "visible": true,
@@ -1181,7 +1188,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 36
+            "value": 20
           },
           "order": 1,
           "parent": "10000000-0000-4000-8000-000000008000",
@@ -1189,6 +1196,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Rules",
@@ -1222,7 +1236,7 @@
             0,
             0,
             285,
-            38
+            24
           ],
           "text": "",
           "visible": true,
@@ -1231,7 +1245,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 38
+            "value": 24
           },
           "order": 2,
           "parent": "10000000-0000-4000-8000-000000008000",
@@ -1239,6 +1253,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Score binding",
@@ -1272,7 +1293,7 @@
             0,
             0,
             285,
-            26
+            20
           ],
           "text": "",
           "visible": true,
@@ -1281,7 +1302,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 26
+            "value": 20
           },
           "order": 3,
           "parent": "10000000-0000-4000-8000-000000008000",
@@ -1289,6 +1310,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Shot binding",
@@ -1322,7 +1350,7 @@
             0,
             0,
             430,
-            40
+            36
           ],
           "text": "",
           "visible": true,
@@ -1331,7 +1359,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 40
+            "value": 36
           },
           "order": 0,
           "parent": "10000000-0000-4000-8000-000000008001",
@@ -1339,6 +1367,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Delivery feedback",
@@ -1385,6 +1420,13 @@
             "kind": "fill",
             "value": 2
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Launch action",
@@ -1413,16 +1455,16 @@
             0,
             0,
             480,
-            38
+            32
           ],
-          "text": "A / D or ← / → aim  ·  Space launch  ·  Gamepad: left stick + A",
+          "text": "A/D aim | Space launch\nGamepad: left stick + A",
           "visible": true,
           "z_index": 1
         },
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 38
+            "value": 32
           },
           "order": 4,
           "parent": "10000000-0000-4000-8000-000000008000",
@@ -1430,6 +1472,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Controls legend",
@@ -1793,7 +1842,7 @@
             0,
             0,
             320,
-            226
+            152
           ],
           "visible": true,
           "z_index": 0
@@ -1801,21 +1850,21 @@
         "engine.ui_layout@1": {
           "align": "stretch",
           "direction": "column",
-          "gap": 6,
+          "gap": 3,
           "height": {
-            "kind": "percent",
-            "value": 44
+            "kind": "auto",
+            "value": 0
           },
           "max_size": [
             470,
-            226
+            32768
           ],
-          "overflow": "scroll",
+          "overflow": "visible",
           "padding": [
-            12,
-            12,
-            12,
-            12
+            8,
+            8,
+            8,
+            8
           ],
           "parent": null,
           "width": {
@@ -1849,7 +1898,7 @@
             0,
             0,
             320,
-            114
+            102
           ],
           "visible": true,
           "z_index": 0
@@ -1860,7 +1909,7 @@
           "gap": 6,
           "height": {
             "kind": "px",
-            "value": 114
+            "value": 102
           },
           "max_size": [
             560,
@@ -1868,10 +1917,10 @@
           ],
           "overflow": "visible",
           "padding": [
-            12,
-            12,
-            12,
-            12
+            8,
+            8,
+            8,
+            8
           ],
           "parent": null,
           "width": {
@@ -1984,6 +2033,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Aim −",
@@ -2033,6 +2089,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Aim +",
