@@ -124,3 +124,12 @@ fresh runtime revisions only after queued input has committed and a new layout
 has been observed; never acknowledge against the old report immediately after
 draining a queue. `Cancel` ends same-runtime ownership; load/session replacement
 instead discards both `UiDragState` and pending input.
+
+Keep the messages from **every** transition, including `Move`, in order. A move
+crossing the threshold emits `Start`; discarding that output and submitting only
+the later `Drop` loses its prerequisite revision, so admission correctly rejects
+it. A test can also use `Down` followed by a distant `Up`: that release emits both
+start and drop messages. Supply the whole returned message list rather than
+constructing a drop from its last element. The
+[collection composition trial](ui-inventory-trial.md#collection-composition-trial)
+exercises this path with fixture-owned equipment and rearrangement rules.

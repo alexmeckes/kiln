@@ -9,6 +9,55 @@ The [oracle](../crates/engine_runtime/examples/ui_inventory_trial.rs) compiles t
 same factory for native and Wasm, using the SDK's existing `target` directory.
 No independent game, worktree or private Cargo cache is created.
 
+## Collection composition trial
+
+The follow-up fresh Sol trial adds a compact Bag/Hand variant to the same
+`ui_inventory_trial` oracle. Its
+[fixture-only policy](../crates/engine_runtime/examples/support/inventory_collection_trial.rs)
+uses two collection owners and 40 stable item IDs. The Bag accepts before/after
+item destinations; the empty Hand accepts a whole-entity drop. Only the sword can
+be equipped. Returning it to the Bag appends it by explicit fixture policy, and
+dropping onto a Bag item without before/after placement does not rearrange it.
+The engine owns recognition and admission; the fixture owns possession and order.
+
+The trial exposed two authoring gaps:
+
+1. **Runtime source publication was documented only for external callers.**
+   `Engine::edited_candidate` is unavailable inside an `EngineWorld` system.
+   The [collection guide](ui-collections.md#changing-the-source) now distinguishes
+   external candidate edits from scheduled projection. The fixture prepares every
+   changed widget/state pair and validates its proposed inventory before writing
+   either container. It skips unchanged collections and explicitly runs after
+   widget input and drag admission, before UI projection.
+2. **A custom drag harness can accidentally discard required messages.** The first
+   attempt threw away the `Start` emitted by `Move`, then submitted only the
+   release. The engine correctly rejected the missing revision. The
+   [drag guide](ui-drag.md#verification) now explains ordered transition output;
+   this fixture submits the complete start/drop output from a distant release.
+
+The existing primitives were sufficient for this composition. There is no new
+inventory subsystem or automatic transfer policy. The repeatable check below
+compares the full native/Wasm result, including the added collection cases and
+saved continuation. Its temporary bindgen package is now removed in `finally`,
+including after failed comparisons; JSON evidence and binary/source hashes remain.
+
+This is deterministic simulation and authoring evidence. It does not establish
+physical pointer behavior, native window execution, or browser execution of the
+custom inventory factory. The separate collection browser fixture checks the
+shared pointer/wheel contracts; native acceptance remains a separate gate.
+
+The recorded trial interval began at 2026-10-24 09:55:56 UTC, after initial
+documentation reading. First full parity passed at 09:59:51 UTC: 3 minutes
+55 seconds with a warm SDK cache and parent review assistance. This is one
+assisted authoring observation, not a cold-build or autonomous-agent benchmark.
+Eight new collection cases run alongside the original nine inventory cases and
+20 popup cases. A negative case exhausts the Hand revision and proves failed
+second-owner preparation leaves the Bag and inventory untouched. The final
+source was rebuilt and compared after a Clippy correction; the
+[acceptance record](ui-inventory-composition-acceptance.json) pins that result.
+
+## Original composition
+
 The panel contains Sword and Potion sources, a Hand target, item details,
 Inspect buttons, Unequip, and an Equip/Cancel modal. The engine admits typed drops;
 the fixture validates source UUID, payload, possession and slot policy. A sword

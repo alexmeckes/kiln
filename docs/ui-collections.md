@@ -74,10 +74,35 @@ Load/scene replacement discards device drafts and reconstructs cells from saved 
 ## Changing the source
 
 Use `replace_ui_collection_items(widget, state, items, tick)` to prepare a new
-widget and state together, then insert both inside `Engine::edited_candidate`.
-The helper validates before returning either write and advances the edit revision.
-Use the current world tick for the receipt. Persist project edits through the
-normal guarded authoring operations; this helper is for runtime source changes.
+widget and state together. The helper does not publish either value. It validates
+the collection and advances the edit revision; pass the current world tick for
+the receipt. Only call it when the item declaration actually changes: replacing
+identical contents still advances the revision and can invalidate queued edits.
+
+Choose the publication path for the caller:
+
+- Outside a scheduled system, insert both values inside `Engine::edited_candidate`
+  and publish the successful candidate. This checks the complete world before
+  replacing the original engine.
+- A scheduled game system receives `&mut EngineWorld`, not `Engine`, and cannot
+  call `edited_candidate`. Clone and validate the proposed game state, then prepare
+  **all** affected collection widget/state pairs before any write. Preflight the
+  components and resource you will replace. In that serial callback, assign the
+  prepared pairs through `get_mut` and publish the game state last, with no further
+  fallible preparation between those writes. Do not publish one container and then
+  prepare another. This is trusted system code, not a general rollback transaction;
+  callback errors quarantine the runtime.
+
+For a system consuming drops and projecting changed inventory contents, explicitly
+order it after both `features.ui_drag` and `features.ui_widgets`, and before
+`features.ui`. That preserves widget edits committed in the same tick, including
+scrolling, before replacing the source. Read only `UiDragEvents` for the current
+tick; validate game permissions and possession before applying a transfer.
+The [inventory composition trial](ui-inventory-trial.md#collection-composition-trial)
+contains a complete scheduled example, including multi-container preparation.
+
+Persistent project edits still use the normal guarded authoring operations;
+the replacement helper is for runtime source changes.
 
 Surviving selected IDs and the scroll anchor remain bound to the same items after
 reordering. Missing selections disappear. A removed/disabled focus falls back to

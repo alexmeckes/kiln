@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -24,7 +24,11 @@ const report = {
       'examples/ui-drag.scene.json',
       'crates/engine_runtime/examples/ui_inventory_trial.rs',
       'crates/engine_runtime/examples/support/inventory_trial.rs',
+      'crates/engine_runtime/examples/support/inventory_collection_trial.rs',
       'crates/engine_features/src/ui_popup.rs',
+      'crates/engine_features/src/ui_collection.rs',
+      'crates/engine_features/src/ui_drag.rs',
+      'crates/engine_features/src/ui_drop.rs',
     ].map((path) => [path, hash(path)]),
   ),
 };
@@ -64,6 +68,14 @@ try {
   report.failure = String(error.stack || error);
   process.exitCode = 1;
 } finally {
+  try {
+    rmSync(resolve(output, 'pkg'), { recursive: true, force: true });
+    report.bindings_removed = true;
+  } catch (error) {
+    report.cleanup_failure = String(error);
+    report.passed = false;
+    process.exitCode = 1;
+  }
   report.finished_at = new Date().toISOString();
   writeFileSync(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
 }

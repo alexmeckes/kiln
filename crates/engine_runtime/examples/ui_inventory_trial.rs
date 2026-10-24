@@ -1,4 +1,6 @@
 //! Fresh-author composition over the existing UI drag fixture; no separate game/cache.
+#[path = "support/inventory_collection_trial.rs"]
+mod collection_fixture;
 #[path = "support/inventory_trial.rs"]
 mod fixture;
 use engine_core::{EntityBatch, InputState};
@@ -369,7 +371,7 @@ fn run() -> Result<Value, String> {
     let browser_popups = browser_popup_phases(&scene)?;
     let mut sim = Simulation::from_builder(fixture::application()?, scene.clone(), 1)?;
     let mut device = UiDragState::default();
-    let mut cases = Vec::new();
+    let mut cases = collection_fixture::run()?;
     let initial = sim.try_checkpoint()?;
     let report = layout(&sim)?;
     require(
