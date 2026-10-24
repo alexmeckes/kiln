@@ -44,7 +44,15 @@ try {
     native.result.trials.map((t) => t.dimension),
     [2, 3],
   );
-  assert.deepEqual(native.result.ccd.map((t) => [t.dimension, t.enabled]), [[2,true],[2,false],[3,true],[3,false]]);
+  assert.deepEqual(
+    native.result.ccd.map((t) => [t.dimension, t.enabled]),
+    [
+      [2, true],
+      [2, false],
+      [3, true],
+      [3, false],
+    ],
+  );
   for (const trial of native.result.ccd) {
     assert.equal(trial.samples.length, 2);
     assert(trial.samples.every((s) => s.observation?.checkpoint && s.observation?.snapshot));
@@ -58,7 +66,11 @@ try {
     assert.notEqual(first.collider, undefined);
     for (const sample of trial.samples) {
       const link = sample.observation.checkpoint.resources[state].links[owner];
-      assert.deepEqual([link.body, link.collider], [first.body, first.collider], 'Settings edits must retain solver handles');
+      assert.deepEqual(
+        [link.body, link.collider],
+        [first.body, first.collider],
+        'Settings edits must retain solver handles',
+      );
     }
     for (const sample of trial.samples) {
       assert(
@@ -68,22 +80,25 @@ try {
     }
   }
   run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);
-  const wasm = resolve(
-    root,
-    'target/wasm32-unknown-unknown/release/examples/body_motion.wasm',
-  );
+  const wasm = resolve(root, 'target/wasm32-unknown-unknown/release/examples/body_motion.wasm');
   run(bindgen, [wasm, '--target', 'nodejs', '--out-dir', resolve(output, 'pkg')]);
   writeFileSync(resolve(output, 'pkg/package.json'), '{"type":"commonjs"}\n');
   const binding = createRequire(import.meta.url)(resolve(output, 'pkg/body_motion.js'));
   const actual = JSON.parse(binding.run_body_motion());
   writeFileSync(resolve(output, 'wasm.json.gz'), gzipSync(JSON.stringify(actual)));
-  assert.deepEqual(actual, native, 'Complete motion-settings snapshots/checkpoints must match native/Wasm');
+  assert.deepEqual(
+    actual,
+    native,
+    'Complete motion-settings snapshots/checkpoints must match native/Wasm',
+  );
   report.trials = native.result.trials.map((t) => ({
     dimension: t.dimension,
     boundaries: t.samples.length,
   }));
   report.ccd = native.result.ccd.map((t) => ({
-    dimension: t.dimension, enabled: t.enabled, boundaries: t.samples.length,
+    dimension: t.dimension,
+    enabled: t.enabled,
+    boundaries: t.samples.length,
   }));
   report.native_sha256 = createHash('sha256')
     .update(readFileSync(resolve(root, 'target/debug/examples/body_motion')))

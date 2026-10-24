@@ -131,10 +131,14 @@ cargo clippy -p engine_features --all-targets --locked -j 2 -- -D warnings
 ```
 
 The existing inventory/drag fixture supplies the browser/native popup proof; it
-creates no new game or compiler cache. Real browser/native device acceptance is
-separate from these CPU tests, and any unavailable host must remain an explicit
-evidence limit.
+creates no new game or compiler cache. `scripts/check-ui-popup-browser.mjs` owns
+assertions and evidence, while `scripts/fixtures/ui-popup-browser.html` and
+`ui-popup-browser.mjs` own the browser fixture. The fixture paints without stepping
+simulation; the driver checks that the complete checkpoint stays unchanged.
+Real browser/native device acceptance is separate from these CPU tests, and any
+unavailable host must remain an explicit evidence limit.
 
-The [acceptance record](ui-popup-acceptance.json) pins the combined source and
-evidence. Native/Wasm CPU equality and browser/mobile execution do not establish
-macOS window acceptance; its status remains separate in that record.
+The [feature acceptance record](ui-popup-acceptance.json) pins the original feature
+sources and evidence. The [readability follow-up](ui-readability-acceptance.json)
+records the subsequent refactor and behavior-equivalence checks. Neither CPU
+equality nor browser/mobile execution closes the pending macOS window acceptance.

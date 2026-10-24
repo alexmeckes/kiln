@@ -1,0 +1,78 @@
+{
+  "date": "2026-10-24",
+  "passed": true,
+  "scope": "Behavior-preserving readability cleanup of shared popup validation/activation and its browser fixture. Does not close native window acceptance for the original feature.",
+  "base_commit": "16f85ee72a6c7b9e214d30148b560f83f752d004",
+  "changes": [
+    "Named popup subtree validation, bounded observation admission, hover selection and activation helpers; one pending-state constructor. Public data shapes and placement arithmetic unchanged.",
+    "Extracted compressed inline browser HTML/JavaScript into a formatted fixture with named draw and lifecycle methods. Driver retains assertions and records fixture hashes.",
+    "Formatted the two outstanding body-controls/body-motion verification scripts; physics behavior and verification assertions unchanged.",
+    "Updated the code map and popup guide to identify responsibilities and fixture ownership."
+  ],
+  "source_sha256": {
+    "crates/engine_features/src/ui_popup.rs": "de424fdc15e93b7ebfa77200ae35da7c7244bc9370926d9980dc4747f16ea1b9",
+    "crates/engine_runtime/examples/verify_body_controls.mjs": "9c0446a108e4eb27bc5b0cb1c30a32b78250c79f5bb6ffcf4f090645effe23f6",
+    "crates/engine_runtime/examples/verify_body_motion.mjs": "16012f62332f9e988a19209a9bbbff583e57e14bad3df34542133e0e298daa12",
+    "scripts/check-ui-popup-browser.mjs": "f51aa56ee017dfa8fc0342fdbd1b1161764a7d567ffbfe817d0bf5d8e3664255",
+    "scripts/fixtures/ui-popup-browser.html": "b8aba22b0513079f5241392e5a432dab6e4fddf164ec4f9ccf178230a37d2b89",
+    "scripts/fixtures/ui-popup-browser.mjs": "a45f2395fb59d9ce01a123d86e55b1a5060c9bd26125d3684250bc01a98e5bc8",
+    "docs/code-map.md": "8071b6380200b0f728f7adc467bd902e03c10d628822bd32edfe2837db48abd9",
+    "docs/ui-popups.md": "aa3c13dba5b8a88fe4bd1f084d3f3217f1da1b8f0553d6b204fdffe3d0e3175b"
+  },
+  "completed": {
+    "focused_ui_tests": 47,
+    "features_all_targets_clippy": true,
+    "repository_format_check": true,
+    "fixture_html_format": true,
+    "javascript_syntax_checks": true,
+    "native_wasm_inventory_and_popup_cases": 29,
+    "complete_oracle_output_unchanged_from_feature_baseline": true,
+    "real_browser_backends": [
+      "webgpu",
+      "webgl"
+    ],
+    "screenshots_byte_identical_to_prior": 4,
+    "matching_cli_and_browser_builds": true
+  },
+  "evidence": {
+    "test-results/ui-readability-20261024/trial/report.json": "fda5d7ab61a6f5c89bda0b526b711bab263777f48d58be06ada601190fa0c466",
+    "test-results/ui-readability-20261024/behavior-equivalence.json": "08d677c6d8cfa669ebea94e5165df33ebaea915c082257eed9f59d9b75c1d4cb",
+    "test-results/ui-readability-20261024/browser/report.json": "dee2dc118f5af61694a3704bdc94b3bfdf4be6fc62b81a78ceefbcf7686fc110",
+    "test-results/ui-readability-20261024/screenshot-equivalence.json": "e4aa5a71991d3f584e9e51dd0b7a63a52184de6f5d58dee992d780665d8ae0ce",
+    "test-results/ui-readability-20261024/storage.json": "edeef87b78f0da058047ed6635eabb7a37313cb3d35932d4af75de2eae491911"
+  },
+  "storage": {
+    "passed": true,
+    "removed": [
+      {
+        "path": "target/debug/deps/ui_drag-5673802a6b824b12",
+        "bytes": 69278888
+      },
+      {
+        "path": "target/debug/deps/ui_focus-a39c044f2c0e0da3",
+        "bytes": 66557128
+      },
+      {
+        "path": "target/debug/deps/ui_layout-9fc17bdfc61051b8",
+        "bytes": 62448600
+      },
+      {
+        "path": "target/debug/deps/ui_popup-52fbdcd8c2ad42a0",
+        "bytes": 66381000
+      }
+    ],
+    "removed_bytes": 264665616,
+    "retained_cli_sha256": "29317cf787f07ea05e8fa255f9d80b9aa3ad2f6f5ab4469e31aecd1802b30262",
+    "retained_cli_version": "engine 0.1.0",
+    "du": [
+      " 34G\ttarget",
+      " 32M\t/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/ui-readability-20261024"
+    ],
+    "scope": "Removed only completed unused test executables. Shared dependencies, CLI, examples, packages and evidence retained."
+  },
+  "limits": [
+    "No runtime speed improvement is claimed.",
+    "The physics suite was not rerun for formatter-only helper changes.",
+    "Native window acceptance and publication of the accumulated UI commits remain pending. The earlier feature/mobile reports retain their original source scope; no device adapters or loops changed in this refactor."
+  ]
+}

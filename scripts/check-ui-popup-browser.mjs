@@ -19,39 +19,16 @@ assert.ok(
 const output = resolve(String(args.get('output')));
 await mkdir(output, { recursive: false });
 const id = (n) => `44000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const html = `<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,"><link rel="stylesheet" href="/player.css"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden}</style><canvas id="canvas"></canvas><div id="game-ui"></div><script type="module">
-import init,{initialize,WasmSimulation,ArenaRenderer} from '/pkg/engine_web.js';
-import {GameHost} from '/game-host.js';
-import {resizeRenderer,loadRenderAssets} from '/player-runtime.js';
-window.errors=[];
-window.ready=(async()=>{
-  await init();initialize();
-  const proof=await(await fetch('/proof.json')).json();
-  const sim=new WasmSimulation(JSON.stringify(proof.browser_popups.scene),17);
-  const canvas=document.getElementById('canvas');
-  const renderer=await ArenaRenderer.create(canvas,new URL(location.href).searchParams.get('backend'));
-  const host=new GameHost(canvas,document.getElementById('game-ui'),{onError:e=>window.errors.push(String(e))});
-  host.audioEnabled=false;host.ui.unlock=()=>{};host.configure(proof.browser_popups.scene);
-  await loadRenderAssets(renderer,sim);
-  const draw=()=>{resizeRenderer(canvas,renderer,1);renderer.draw(sim);host.update(JSON.parse(sim.game_host_state_json()),{simulation:sim,running:true,playing:true,camera:JSON.parse(renderer.camera_json())});};
-  let saved,detached;
-  window.lab={
-    stage:(name,reset=false)=>{const phase=proof.browser_popups.phases.find(p=>p.name===name);if(!phase)throw new Error('Missing phase '+name);sim.restore_checkpoint(JSON.stringify(phase.checkpoint));if(reset)host.configure(proof.browser_popups.scene);draw();},
-    observation:()=>({ui:host.uiState(),checkpoint:JSON.parse(sim.checkpoint_json()),errors:window.errors}),
-    save:()=>{saved=sim.save_game('Popup inventory');return JSON.parse(saved);},
-    load:()=>{sim.load_game(saved);host.configure(proof.browser_popups.scene);draw();return JSON.parse(sim.checkpoint_json());},
-    remember:()=>{detached=host.nodes.get('${id(101)}');},
-    detached:()=>{detached.dispatchEvent(new PointerEvent('pointerenter',{pointerId:77,bubbles:false}));},
-    blur:()=>{window.dispatchEvent(new Event('blur'));draw();},
-  };
-  const frame=()=>{draw();requestAnimationFrame(frame);};frame();return true;
-})();window.ready.catch(()=>{});
-</script>`;
+const [html, fixtureScript] = await Promise.all([
+  readFile(resolve(root, 'scripts/fixtures/ui-popup-browser.html'), 'utf8'),
+  readFile(resolve(root, 'scripts/fixtures/ui-popup-browser.mjs'), 'utf8'),
+]);
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const report = {
   passed: false,
   wasm_sha256: hash(await readFile(resolve(root, 'web/pkg/engine_web_bg.wasm'))),
   proof_sha256: hash(JSON.stringify(proof)),
+  fixture_sha256: { html: hash(html), script: hash(fixtureScript) },
   scope:
     'Real mouse hover and keyboard focus popup delays, shared positioned DOM paint, viewport clamping, modal/lifetime/load interruption on WebGPU/WebGL. Reuses inventory geometry with the default SDK factory; no inventory rules or native window execution claim.',
   runs: [],
@@ -62,6 +39,7 @@ try {
     compression: false,
     routes: new Map([
       ['/popup.html', { body: html, type: 'text/html' }],
+      ['/popup-fixture.mjs', { body: fixtureScript, type: 'text/javascript' }],
       ['/proof.json', { body: JSON.stringify(proof), type: 'application/json' }],
     ]),
   });

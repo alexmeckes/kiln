@@ -44,7 +44,10 @@ try {
     native.result.trials.map((t) => t.dimension),
     [2, 3],
   );
-  assert.deepEqual(native.result.sleeping.map((t) => t.dimension), [2, 3]);
+  assert.deepEqual(
+    native.result.sleeping.map((t) => t.dimension),
+    [2, 3],
+  );
   for (const trial of native.result.sleeping) {
     assert.equal(trial.samples.length, 3);
     assert(trial.samples.every((s) => s.observation?.checkpoint && s.observation?.snapshot));
@@ -59,22 +62,24 @@ try {
     }
   }
   run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);
-  const wasm = resolve(
-    root,
-    'target/wasm32-unknown-unknown/release/examples/body_controls.wasm',
-  );
+  const wasm = resolve(root, 'target/wasm32-unknown-unknown/release/examples/body_controls.wasm');
   run(bindgen, [wasm, '--target', 'nodejs', '--out-dir', resolve(output, 'pkg')]);
   writeFileSync(resolve(output, 'pkg/package.json'), '{"type":"commonjs"}\n');
   const binding = createRequire(import.meta.url)(resolve(output, 'pkg/body_controls.js'));
   const actual = JSON.parse(binding.run_body_controls());
   writeFileSync(resolve(output, 'wasm.json.gz'), gzipSync(JSON.stringify(actual)));
-  assert.deepEqual(actual, native, 'Complete body-control snapshots/checkpoints must match native/Wasm');
+  assert.deepEqual(
+    actual,
+    native,
+    'Complete body-control snapshots/checkpoints must match native/Wasm',
+  );
   report.trials = native.result.trials.map((t) => ({
     dimension: t.dimension,
     boundaries: t.samples.length,
   }));
   report.sleeping = native.result.sleeping.map((t) => ({
-    dimension: t.dimension, boundaries: t.samples.length,
+    dimension: t.dimension,
+    boundaries: t.samples.length,
   }));
   report.assertions = native.result.assertions;
   report.native_sha256 = createHash('sha256')
