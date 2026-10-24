@@ -109,6 +109,7 @@ mod tests {
             game_crate: "game".into(),
             engine_path: "../..".into(),
             tests: tests.iter().map(|path| (*path).into()).collect(),
+            build: Default::default(),
         };
         fs::write(
             root.join("engine.toml"),

@@ -111,6 +111,13 @@ or schema inventory, these commands may compile a missing or stale application:
 
 General project/schema inspection can compile missing or stale manifest applications. Focused `discover`, `doctor`, source-only `inspect` and authored `query` never build; their application-dependent checks require a current selected build. `build-status` recomputes freshness without compiling or selecting a build. See [build effects below](#independent-projects-and-builds) before using project inspection as a polling loop.
 
+Engine commands use `engine.toml` `[build].jobs` (default **2**, range 1–64), so
+you do not need to export `CARGO_BUILD_JOBS` between commands. For a stale build,
+inspect `invalidation.changed_inputs`, `invalidation.configuration_changes`, and
+`rebuild_plan` before following `invalidation.remediation.command`. Configuration
+rows name changed keys and hash their values. Changing genuine compiler inputs or
+the project job setting still requires a rebuild. See [build settings](build-identities.md#stable-project-build-settings).
+
 Prefer `engine discover --project ROOT --request REQUEST.json` for compact,
 explicit-project catalog reads. Unlike the legacy `schema` and `project` calls
 above, it never compiles: a missing or stale selected build fails explicitly.

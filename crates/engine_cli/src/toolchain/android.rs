@@ -63,7 +63,8 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
         .map_err(|e| CliError::io(&lock_path, e))?;
     fs2::FileExt::lock_exclusive(&lock).map_err(|e| CliError::io(&lock_path, e))?;
     let independent = super::has_manifest(&project);
-    let before = desktop::native_sdk_inputs(&sdk)?;
+    let settings = super::BuildSettings::for_project(&project)?;
+    let before = desktop::native_sdk_inputs(&sdk, settings)?;
     let status = if independent {
         super::status(&project)?
     } else {
@@ -93,6 +94,7 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
                 TRIPLE,
             ])
             .current_dir(&directory);
+        settings.apply(&mut metadata);
         run_command(metadata, &mut Vec::new(), CargoPhase::DesktopBuild)?;
         desktop::validate_native_lock(
             &original,
@@ -139,6 +141,7 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
             bin.join("aarch64-linux-android26-clang++"),
         )
         .env("AR_aarch64_linux_android", bin.join("llvm-ar"));
+    settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
     let path = desktop::confined_executable(
@@ -147,7 +150,7 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
             .ok_or_else(|| error("Cargo returned no Android library"))?,
         &target,
     )?;
-    if before != desktop::native_sdk_inputs(&sdk)? {
+    if before != desktop::native_sdk_inputs(&sdk, super::BuildSettings::for_project(&project)?)? {
         return Err(error("SDK inputs changed during Android compilation"));
     }
     if independent

@@ -45,6 +45,10 @@ pub(super) struct BuildInputs {
     pub identities: Identities,
     pub files: BTreeMap<String, String>,
     pub boundary: BoundaryEvidence,
+    #[serde(default)]
+    pub configuration: BTreeMap<String, String>,
+    #[serde(default)]
+    pub build_settings: super::BuildSettings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +141,7 @@ pub(super) struct SourceObservation {
     files: BTreeMap<String, String>,
     domains: BTreeMap<String, Domain>,
     boundary: BoundaryEvidence,
+    settings: super::BuildSettings,
 }
 
 pub(super) fn observe_sources(
@@ -197,6 +202,7 @@ pub(super) fn observe_sources(
         files,
         domains,
         boundary,
+        settings: manifest.build,
     })
 }
 
@@ -208,14 +214,16 @@ impl SourceObservation {
     fn with_environment(
         &self,
         profile: BuildProfile,
-        environment: BTreeMap<String, Option<String>>,
+        mut environment: BTreeMap<String, Option<String>>,
     ) -> BuildInputs {
         let Self {
             files,
             domains,
             boundary,
+            settings,
         } = self;
-        let context = json!({"format_version":FORMAT_VERSION,"toolchain":crate::toolchain::prerequisites::rust_channel(),"bindgen":BINDGEN_VERSION,"profile":profile,"build_environment":environment,"native_os":std::env::consts::OS,"native_arch":std::env::consts::ARCH});
+        settings.normalize(&mut environment);
+        let context = json!({"execution_policy":1,"format_version":FORMAT_VERSION,"toolchain":crate::toolchain::prerequisites::rust_channel(),"bindgen":BINDGEN_VERSION,"profile":profile,"build_environment":environment,"native_os":std::env::consts::OS,"native_arch":std::env::consts::ARCH});
         let subset = |selected| {
             files
                 .iter()
@@ -230,6 +238,15 @@ impl SourceObservation {
         let presentation = hash(json!({"wasm":wasm,"files":subset(Domain::Presentation)}));
         let editor = hash(json!({"format_version":FORMAT_VERSION,"files":subset(Domain::Editor)}));
         let source_hash = hash(json!({"context":context,"files":files,"boundary":boundary}));
+        let mut configuration = environment
+            .iter()
+            .map(|(name, value)| (format!("environment/{name}"), hash(json!(value))))
+            .collect::<BTreeMap<_, _>>();
+        for (name, value) in context.as_object().unwrap() {
+            if name != "build_environment" {
+                configuration.insert(name.clone(), hash(value.clone()));
+            }
+        }
         BuildInputs {
             format_version: FORMAT_VERSION,
             source_hash,
@@ -243,6 +260,8 @@ impl SourceObservation {
             },
             files: files.clone(),
             boundary: boundary.clone(),
+            configuration,
+            build_settings: *settings,
         }
     }
 }

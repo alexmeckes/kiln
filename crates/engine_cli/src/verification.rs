@@ -231,6 +231,7 @@ mod tests {
             game_crate: "game".into(),
             engine_path: "missing-sdk".into(),
             tests: tests.clone(),
+            build: Default::default(),
         };
         std::fs::write(
             root.path().join("engine.toml"),

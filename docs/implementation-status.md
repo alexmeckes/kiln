@@ -312,6 +312,13 @@ Workspace crates separate generic engine behavior from example-game rules. `engi
 
 An `engine.toml` project has its own game crate and matching native/Wasm applications. `engine new --template game`, `build`, `dev` and `test` cover scaffolding, compilation, watch/reload and verification. Builds collect Cargo JSON diagnostics with source spans, fingerprint project/SDK source, lockfiles and declared compiler environment, stage payloads, and publish only coherent successful builds. The fingerprint does not discover arbitrary external inputs read by trusted build scripts. Compiled artifacts stay in each project’s `.engine/target`; sharing the SDK target can overwrite the unhashed `engine_web.rlib` and link two runtime registries. Cargo downloads remain shared, but a project’s first compile is cold. Simulation changes invalidate prior exact-checkpoint compatibility; compatible renderer/Studio changes retain it, while durable progress uses an explicit game-owned migration contract. Explicit dev/release profiles compile coherent native/Wasm pairs; the dev watcher uses incremental builds. Export retains preview selection while packaging release, verifies the compiled worker identity, and publishes Cargo-reported artifact paths. Applicable Cargo configuration and compiler/target environment participate in source identity. A failed compile leaves the previous successful application available. Read-only build status recomputes freshness independently for the selected publication and both retained profiles; an old release artifact is reported stale even while a current dev preview is selected. CLI/MCP project operations dispatch to the compiled native application, so discovery, validation and scenarios see custom types without modifying the engine.
 
+[Project build settings](build-identities.md#stable-project-build-settings) pin
+Cargo parallelism in `engine.toml` (`[build].jobs`, default 2, range 1–64) across
+builds, tests and device exports. Caller `CARGO_BUILD_JOBS` no longer changes
+freshness; actual settings remain identity inputs. Status names bounded file and
+configuration changes with hashed values and explicit rebuild arguments. The
+repeatable existing-fixture check covers reuse and invalidation without adding a game.
+
 [Dependency-aware builds](build-identities.md) expose separate simulation,
 authoring, presentation, editor, native and Wasm identities. Structured status
 explains current source changes, compatibility and the required artifact work.

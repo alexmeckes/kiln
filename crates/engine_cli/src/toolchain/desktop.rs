@@ -32,7 +32,8 @@ pub(crate) fn build_shell(project: &Path, sdk: &Path) -> Result<Value, CliError>
         .map_err(|error| CliError::io(&lock_path, error))?;
     fs2::FileExt::lock_exclusive(&lock).map_err(|error| CliError::io(&lock_path, error))?;
     let host = compiler_host()?;
-    let before = fingerprint(&sdk, &host)?;
+    let settings = super::BuildSettings::for_project(project)?;
+    let before = fingerprint(&sdk, &host, settings)?;
     let mut command = Command::new("cargo");
     command
         .arg(crate::toolchain::prerequisites::rust_selector())
@@ -52,9 +53,10 @@ pub(crate) fn build_shell(project: &Path, sdk: &Path) -> Result<Value, CliError>
         .arg(&host)
         .current_dir(&sdk)
         .env("CARGO_TARGET_DIR", &target);
+    settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
-    let source_hash = fingerprint(&sdk, &host)?;
+    let source_hash = fingerprint(&sdk, &host, super::BuildSettings::for_project(project)?)?;
     if before != source_hash {
         return Err(CliError::new(
             "build_inputs_changed",
@@ -141,7 +143,7 @@ fn parse_compiler_host(version: &str) -> Result<String, CliError> {
     Ok(host.into())
 }
 
-fn fingerprint(sdk: &Path, host: &str) -> Result<String, CliError> {
+fn fingerprint(sdk: &Path, host: &str, settings: super::BuildSettings) -> Result<String, CliError> {
     let mut files = BTreeMap::new();
     for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
         let path = sdk.join(name);
@@ -158,12 +160,12 @@ fn fingerprint(sdk: &Path, host: &str) -> Result<String, CliError> {
         false,
     )?;
     cargo_config_inputs(sdk, &mut files)?;
-    let environment = compiler_environment();
-    Ok(digest(&serde_json::to_vec(&json!({"files":files,"environment":environment,"toolchain":crate::toolchain::prerequisites::rust_channel(),"target_os":std::env::consts::OS,"target_triple":host,"profile":"release","features":["shell"]})).map_err(crate::serialization_error)?))
+    let environment = compiler_environment(settings);
+    Ok(digest(&serde_json::to_vec(&json!({"execution_policy":1,"files":files,"environment":environment,"toolchain":crate::toolchain::prerequisites::rust_channel(),"target_os":std::env::consts::OS,"target_triple":host,"profile":"release","features":["shell"]})).map_err(crate::serialization_error)?))
 }
 
-fn compiler_environment() -> BTreeMap<String, String> {
-    std::env::vars()
+fn compiler_environment(settings: super::BuildSettings) -> BTreeMap<String, String> {
+    let mut environment: BTreeMap<_, _> = std::env::vars()
         .filter(|(name, _)| {
             name.starts_with("CARGO_PROFILE_")
                 || name.starts_with("CARGO_BUILD_")
@@ -178,7 +180,9 @@ fn compiler_environment() -> BTreeMap<String, String> {
                 ]
                 .contains(&name.as_str())
         })
-        .collect()
+        .collect();
+    environment.insert("CARGO_BUILD_JOBS".into(), settings.jobs.to_string());
+    environment
 }
 
 fn native_contract(message: impl Into<String>) -> CliError {
@@ -505,7 +509,10 @@ pub(super) fn validate_native_lock(original: &[u8], resolved: &[u8]) -> Result<(
     Ok(())
 }
 
-pub(super) fn native_sdk_inputs(sdk: &Path) -> Result<BTreeMap<String, String>, CliError> {
+pub(super) fn native_sdk_inputs(
+    sdk: &Path,
+    settings: super::BuildSettings,
+) -> Result<BTreeMap<String, String>, CliError> {
     let mut files = BTreeMap::new();
     source_files(sdk, &sdk.join("crates"), &mut files, "sdk", false)?;
     for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
@@ -515,10 +522,13 @@ pub(super) fn native_sdk_inputs(sdk: &Path) -> Result<BTreeMap<String, String>, 
         );
     }
     cargo_config_inputs(sdk, &mut files)?;
-    let environment = compiler_environment();
+    let environment = compiler_environment(settings);
     files.insert(
         "compiler_environment".into(),
-        digest(&serde_json::to_vec(&environment).map_err(crate::serialization_error)?),
+        digest(
+            &serde_json::to_vec(&json!({"execution_policy":1,"environment":environment}))
+                .map_err(crate::serialization_error)?,
+        ),
     );
     Ok(files)
 }
@@ -589,7 +599,8 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
             json!({}),
         ));
     }
-    let files = native_sdk_inputs(sdk)?;
+    let settings = super::BuildSettings::for_project(project)?;
+    let files = native_sdk_inputs(sdk, settings)?;
     let directory = if independent {
         let manifest = native_wrapper_manifest(project, sdk)?;
         let directory = project.join(".engine/native-player");
@@ -619,6 +630,7 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
         // (for example ALSA/GTK on macOS) merely to describe their metadata.
         // We do not consume its JSON. The shared Cargo supervisor bounds and
         // drains both pipes, including an oversized dependency graph line.
+        settings.apply(&mut command);
         run_command(command, &mut Vec::new(), CargoPhase::DesktopBuild).map_err(|error| {
             CliError::new(
                 "native_dependencies_missing",
@@ -658,6 +670,7 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
         .env("CARGO_TARGET_DIR", &target)
         .env("ENGINE_PROJECT_BUILD_ID", identity)
         .env("ENGINE_PROJECT_AUTHORING_ID", authoring_identity);
+    settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
     let executable = artifacts.desktop.ok_or_else(|| {
@@ -668,7 +681,7 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
         )
     })?;
     let executable = confined_executable(&executable, &target)?;
-    let after_files = native_sdk_inputs(sdk)?;
+    let after_files = native_sdk_inputs(sdk, super::BuildSettings::for_project(project)?)?;
     if files != after_files
         || (independent && Some(generated_inputs(&directory)?) != wrapper_inputs)
         || (independent
@@ -729,12 +742,18 @@ mod tests {
         }
         let source = sdk.join("crates/engine_desktop/src/lib.rs");
         fs::write(&source, "pub fn one() {}").unwrap();
-        let before = fingerprint(sdk, "test-host-triple").unwrap();
+        let before = fingerprint(sdk, "test-host-triple", Default::default()).unwrap();
         fs::write(&source, "pub fn two() {}").unwrap();
-        assert_ne!(before, fingerprint(sdk, "test-host-triple").unwrap());
-        let edited = fingerprint(sdk, "test-host-triple").unwrap();
+        assert_ne!(
+            before,
+            fingerprint(sdk, "test-host-triple", Default::default()).unwrap()
+        );
+        let edited = fingerprint(sdk, "test-host-triple", Default::default()).unwrap();
         fs::write(sdk.join("Cargo.lock"), "changed dependencies").unwrap();
-        assert_ne!(edited, fingerprint(sdk, "test-host-triple").unwrap());
+        assert_ne!(
+            edited,
+            fingerprint(sdk, "test-host-triple", Default::default()).unwrap()
+        );
     }
 
     fn native_project() -> tempfile::TempDir {

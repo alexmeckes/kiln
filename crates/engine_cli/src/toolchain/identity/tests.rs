@@ -107,6 +107,7 @@ impl Fixture {
                 game_crate: "game".into(),
                 engine_path: self.sdk.clone(),
                 tests: vec![],
+                build: Default::default(),
             },
             profile,
             environment,
@@ -122,6 +123,95 @@ fn previous(inputs: &BuildInputs) -> Value {
 }
 
 #[test]
+fn caller_jobs_do_not_change_identity_but_project_jobs_and_compiler_flags_do() {
+    let fixture = Fixture::new();
+    let before = fixture.observe();
+    for caller in ["1", "2", "64", "invalid"] {
+        let observed = fixture
+            .with(
+                BuildProfile::Dev,
+                BTreeMap::from([("CARGO_BUILD_JOBS".into(), Some(caller.into()))]),
+            )
+            .unwrap();
+        assert_eq!(previous(&before), previous(&observed));
+    }
+    let mut sources = SourceObservation {
+        files: before.files.clone(),
+        domains: before
+            .files
+            .keys()
+            .map(|key| (key.clone(), domain(key)))
+            .collect(),
+        boundary: Default::default(),
+        settings: super::super::BuildSettings { jobs: 3 },
+    };
+    let jobs = sources.with_environment(BuildProfile::Dev, BTreeMap::new());
+    assert_ne!(before.identities.simulation, jobs.identities.simulation);
+    sources.settings = Default::default();
+    let flags = sources.with_environment(
+        BuildProfile::Dev,
+        BTreeMap::from([(
+            "RUSTFLAGS".into(),
+            Some("--cfg diagnostic_secret_value".into()),
+        )]),
+    );
+    assert_ne!(before.identities.simulation, flags.identities.simulation);
+    assert!(
+        !serde_json::to_string(&flags)
+            .unwrap()
+            .contains("diagnostic_secret_value")
+    );
+}
+
+#[test]
+fn invalidation_names_configuration_and_source_changes_without_disclosing_values() {
+    let fixture = Fixture::new();
+    let before = fixture.observe();
+    let id = "a".repeat(64);
+    let bytes = serde_json::to_vec(&before).unwrap();
+    write(
+        &fixture
+            .root
+            .join(".engine/builds")
+            .join(&id)
+            .join("inputs.json"),
+        std::str::from_utf8(&bytes).unwrap(),
+    );
+    let saved = json!({"build_id":id,"source_hash":before.source_hash,"profile":"dev",
+        "provenance":{"input_hash":digest(&bytes)}});
+    fixture.project("game/src/lib.rs", "pub fn changed() {}");
+    let after = fixture
+        .with(
+            BuildProfile::Dev,
+            BTreeMap::from([(
+                "RUSTFLAGS".into(),
+                Some("--cfg diagnostic_secret_value".into()),
+            )]),
+        )
+        .unwrap();
+    let changes = super::super::input_changes(&fixture.root, &saved, &after).unwrap();
+    assert_eq!(
+        changes["changed_inputs"][0]["path"],
+        "project/game/src/lib.rs"
+    );
+    assert_eq!(
+        changes["configuration_changes"]["changed_inputs"][0]["key"],
+        "environment/RUSTFLAGS"
+    );
+    assert_eq!(changes["environment_or_policy_changed"], true);
+    assert_eq!(changes["previous_configuration_available"], true);
+    assert_eq!(changes["remediation"]["command"][5], "dev");
+    assert!(!changes.to_string().contains("diagnostic_secret_value"));
+    let many = (0..40)
+        .map(|i| (format!("input-{i}"), "a".repeat(64)))
+        .collect();
+    let bounded = super::super::input_difference(&BTreeMap::new(), &many, "key");
+    assert_eq!(bounded["total_changed"], 40);
+    assert_eq!(bounded["changed_inputs"].as_array().unwrap().len(), 32);
+    assert_eq!(bounded["truncated"], true);
+}
+
+#[test]
 fn one_source_observation_derives_profiles_but_next_observation_reads_edits() {
     let fixture = Fixture::new();
     let manifest = Manifest {
@@ -131,6 +221,7 @@ fn one_source_observation_derives_profiles_but_next_observation_reads_edits() {
         game_crate: "game".into(),
         engine_path: fixture.sdk.clone(),
         tests: vec![],
+        build: Default::default(),
     };
     let sources = observe_sources(&fixture.root, &manifest).unwrap();
     let dev = sources.with_environment(BuildProfile::Dev, BTreeMap::new());
@@ -441,6 +532,7 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
             game_crate: "game".into(),
             engine_path: sdk,
             tests: vec![],
+            build: Default::default(),
         },
         BuildProfile::Dev,
         BTreeMap::new(),

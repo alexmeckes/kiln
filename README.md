@@ -168,6 +168,11 @@ components, resources, actions and systems. The build compiles the same game
 factory for native and Wasm; scenarios, Studio, discovery and export use that
 game's registry.
 
+Engine commands default to two Cargo jobs. The optional `[build]` table in
+`engine.toml` accepts `jobs = 2` (range 1–64); caller `CARGO_BUILD_JOBS` values do
+not change freshness. Build status reports the effective setting and named
+file/configuration invalidations. See [build settings](docs/build-identities.md#stable-project-build-settings).
+
 `engine dev` watches code and reloads Studio after a successful build; a failed
 build retains the previous working application and reports compiler diagnostics.
 Use `engine build-status --project ../my-game` to inspect freshness without

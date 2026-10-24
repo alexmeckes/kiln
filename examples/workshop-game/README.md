@@ -21,12 +21,12 @@ The browser must receive a user gesture before audio can play. Audio output and 
 
 ## Verify a change and package it
 
-Use the same build environment for discovery, authoring and verification. The
-current build identity includes `CARGO_BUILD_JOBS`, so setting it only for the
-build makes a later command without it report a stale application.
+Engine commands use the project's stable build settings, with two Cargo jobs by
+default. There is no need to carry `CARGO_BUILD_JOBS` between build, discovery and
+verification. Set `[build].jobs` in `engine.toml` to change that limit; genuine
+compiler configuration changes still invalidate the build.
 
 ```sh
-export CARGO_BUILD_JOBS=2
 target/debug/engine verify --project examples/workshop-game --mode iteration \
   --output test-results/workshop-iteration-01
 target/debug/engine verify --project examples/workshop-game \

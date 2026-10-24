@@ -14,6 +14,10 @@ exports, saves, selected builds and authored files were retained.
 
 ## Ordinary development
 
+- Engine-managed compilation defaults to two jobs, consistently across builds,
+  tests and exports. Use `engine.toml` `[build].jobs` (1–64) to change the limit;
+  caller `CARGO_BUILD_JOBS` does not invalidate a publication. Direct Cargo commands
+  still need their own job limit. See [stable settings](build-identities.md#stable-project-build-settings).
 - Keep one warm `.engine/target` per active game. Use `engine verify --mode
   iteration` during edits and full verification at acceptance boundaries.
 - Keep the SDK's `target` while actively developing; inspect its size at task

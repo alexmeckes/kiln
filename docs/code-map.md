@@ -69,6 +69,11 @@ and fresh output directories; a named scenario needs that project's current buil
 
 ### Game runtime, state and builds
 
+Build policy lives in `crates/engine_cli/src/toolchain/settings.rs`; identity and
+configuration diagnostics live in `toolchain/identity.rs` and `toolchain.rs`.
+Use the CLI `toolchain` tests and `scripts/check-build-settings.py` on an existing
+counter fixture; see [stable settings](build-identities.md#stable-project-build-settings).
+
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |
 | Bound compiler caches and completed proof history | `scripts/build_storage.py`, `scripts/clean-build-artifacts.py`, root Cargo dev profile | `python3 scripts/check-build-storage.py`, real offline dry-run/apply and a focused native build; see [storage policy](build-storage.md) |

@@ -14,6 +14,64 @@ target/debug/engine build --project /absolute/game --profile dev
 checks retained dev/release profiles. `build` may run trusted Cargo code and select
 a publication. Export builds release without replacing the selected preview.
 
+## Stable project build settings
+
+Engine-managed builds default to two Cargo jobs. Set the project's limit once in
+`engine.toml`; integers from 1 through 64 are accepted:
+
+```toml
+[build]
+jobs = 2
+```
+
+Build, test, discovery/status and export use the same effective setting. The
+caller does not need to export `CARGO_BUILD_JOBS`: unset, different or invalid
+caller values do not change freshness. `build_settings.jobs` reports the effective
+limit; `caller_job_limit_overridden` reports whether that caller variable was set.
+Direct `cargo` commands remain outside this engine policy.
+
+The orchestrator sets the Cargo process environment and a `build.jobs` command-line
+configuration override. Explicit Cargo `[env]` declarations can still set a
+build script's environment; those configuration files remain fingerprinted. The
+actual job limit stays pinned. Cargo documents the [configuration precedence](https://doc.rust-lang.org/cargo/reference/config.html#command-line-overrides).
+Jobs remain part of identity because build scripts can observe execution settings.
+Changing the project setting conservatively invalidates native and Wasm builds;
+other compiler flags, profile settings, Cargo configuration and dependency locks
+remain guarded. This is not a hermetic compiler environment.
+
+Freshness reports include bounded `invalidation.changed_inputs` file rows and
+`invalidation.configuration_changes` rows naming compiler/profile/policy keys.
+Values are SHA256 observations, not raw compiler environment values. Each list
+retains at most 32 entries, reports its total and flags truncation. Both kinds can
+change at once. `previous_configuration_available:false` identifies an older
+publication without this diagnostic index; it does not authorize reuse.
+`invalidation.remediation.command` supplies explicit rebuild arguments when stale.
+Read-only stale-build errors carry these findings and the existing rebuild plan.
+Rebuilding never refreshes a pending scene edit's original publication guards.
+
+The execution-policy identity changes once when adopting this version, so old
+publications require an explicit rebuild. Exact checkpoints retain their existing
+simulation-compatibility rules; no save migration is implied.
+
+Repeat the public check using a retained existing counter fixture:
+
+```sh
+python3 scripts/check-build-settings.py --fixture EXISTING_COUNTER_PROJECT \
+  --output test-results/build-settings-new
+```
+
+It copies bounded source only, builds one private native/Wasm bundle, checks
+caller-variable variants and measured no-compile reuse, then probes source,
+manifest, lock and compiler changes and runs iteration verification. The source
+fixture remains untouched. Compiler children are reaped before guarded cleanup;
+reports and publications remain. `--keep-build-cache` is only for an immediate
+follow-up on that owned copy; clean it once the follow-up ends.
+
+The [build-settings acceptance record](build-settings-acceptance.json) contains
+the caller-environment regression, public reuse/invalidation checks, fresh-agent
+edit trial and cleanup receipts. Its wall-clock timings were measured on a shared
+Mac with other compilations running; they are not isolated compiler benchmarks.
+
 ## Read the identities separately
 
 The `identities` object describes the published inputs. `current_identities`

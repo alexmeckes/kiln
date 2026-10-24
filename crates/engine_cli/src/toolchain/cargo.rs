@@ -173,6 +173,7 @@ pub(super) fn run_cargo(
         .env("ENGINE_PROJECT_BUILD_ID", identity)
         .env("ENGINE_PROJECT_AUTHORING_ID", authoring_identity)
         .envs(profile.environment());
+    super::BuildSettings::for_project(root)?.apply(&mut command);
     run_command(command, diagnostics, phase)
 }
 
@@ -470,6 +471,41 @@ mod tests {
         .unwrap();
         fs::write(project.path().join("src/lib.rs"), source).unwrap();
         project
+    }
+
+    #[test]
+    fn real_build_scripts_observe_the_same_job_limit_as_freshness() {
+        for jobs in [2, 3] {
+            let project = fixture(&format!(
+                "#[test] fn jobs() {{ assert_eq!(env!(\"OBSERVED_JOBS\"), \"9\"); assert_eq!(env!(\"OBSERVED_NUM_JOBS\"), \"{jobs}\"); }}",
+            ));
+            if jobs == 3 {
+                fs::create_dir(project.path().join("game")).unwrap();
+                fs::write(project.path().join("scene.json"), "{}").unwrap();
+                fs::write(project.path().join("engine.toml"),
+                    "format_version=1\nname='jobs'\nentry_scene='scene.json'\ngame_crate='game'\nengine_path='.'\n[build]\njobs=3\n").unwrap();
+            }
+            fs::create_dir(project.path().join(".cargo")).unwrap();
+            fs::write(
+                project.path().join(".cargo/config.toml"),
+                "[build]\njobs=7\n[env]\nCARGO_BUILD_JOBS={value='9',force=true}\n",
+            )
+            .unwrap();
+            fs::write(project.path().join("build.rs"), r#"fn main() {
+                println!("cargo:rustc-env=OBSERVED_JOBS={}", std::env::var("CARGO_BUILD_JOBS").unwrap());
+                println!("cargo:rustc-env=OBSERVED_NUM_JOBS={}", std::env::var("NUM_JOBS").unwrap());
+            }"#).unwrap();
+            run_cargo(
+                project.path(),
+                &["test", "--offline"],
+                &"a".repeat(64),
+                &"b".repeat(64),
+                &mut Vec::new(),
+                BuildProfile::Dev,
+                CargoPhase::RustTests,
+            )
+            .unwrap();
+        }
     }
 
     #[test]

@@ -6,6 +6,8 @@ mod cargo;
 mod desktop;
 pub(crate) use android::{build_android_player, package_android_apk};
 mod identity;
+mod settings;
+pub use settings::BuildSettings;
 mod ios;
 pub(crate) use ios::{build_ios_player, package_ios_app};
 mod publication;
@@ -107,6 +109,8 @@ pub struct Manifest {
     pub engine_path: PathBuf,
     #[serde(default)]
     pub tests: Vec<String>,
+    #[serde(default)]
+    pub build: BuildSettings,
 }
 
 pub fn has_manifest(root: &Path) -> bool {
@@ -246,6 +250,7 @@ pub fn manifest(root: &Path) -> Result<(PathBuf, Manifest), CliError> {
             json!({}),
         ));
     }
+    manifest.build.validate()?;
     manifest_input(&root, "entry_scene", &manifest.entry_scene)?;
     manifest_input(&root, "game_crate", &manifest.game_crate)?;
     if manifest.game_crate != "game" {
@@ -470,6 +475,8 @@ fn refresh_status_from_inputs(
 ) -> Result<Value, CliError> {
     let profile = selected_profile(&value);
     value["profile"] = json!(profile);
+    value["build_settings"] = json!(current.build_settings);
+    value["caller_job_limit_overridden"] = json!(std::env::var_os("CARGO_BUILD_JOBS").is_some());
     value["current_source_hash"] = json!(current.source_hash);
     value["current_identities"] = json!(current.identities);
     value["stale"] = json!(value["source_hash"].as_str() != Some(&current.source_hash));
@@ -517,30 +524,47 @@ fn input_changes(
         });
     let empty = BTreeMap::new();
     let before = old.as_ref().map(|inputs| &inputs.files).unwrap_or(&empty);
+    let files = input_difference(before, &current.files, "path");
+    let old_configuration = old
+        .as_ref()
+        .map(|inputs| &inputs.configuration)
+        .unwrap_or(&empty);
+    let configuration = input_difference(old_configuration, &current.configuration, "key");
+    let configuration_available = !old_configuration.is_empty();
+    Ok(json!({
+        "changed_inputs":files["changed_inputs"],"total_changed":files["total_changed"],"truncated":files["truncated"],
+        "previous_input_index_available":old.is_some(),
+        "configuration_changes":configuration,
+        "previous_configuration_available":configuration_available,
+        "environment_or_policy_changed":if configuration_available { configuration["total_changed"] != 0 } else { previous["source_hash"] != current.source_hash && files["total_changed"] == 0 },
+        "remediation":if previous["source_hash"] != current.source_hash { json!({"command":["engine","build","--project",root,"--profile",selected_profile(previous).name()],"note":"Rebuild explicitly after reviewing the changed inputs; original scene/edit guards still require reconsideration."}) } else { Value::Null }
+    }))
+}
+
+/// Keep provenance diagnostics bounded and disclose hashes, never compiler values.
+fn input_difference(
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+    label: &str,
+) -> Value {
     let paths = before
         .keys()
-        .chain(current.files.keys())
+        .chain(after.keys())
         .collect::<std::collections::BTreeSet<_>>();
     let changed = paths
         .into_iter()
-        .filter(|path| before.get(*path) != current.files.get(*path))
+        .filter(|path| before.get(*path) != after.get(*path))
         .collect::<Vec<_>>();
     let rows = changed
         .iter()
         .take(32)
         .map(|path| {
-            json!({
-                "path": path.chars().take(1024).collect::<String>(),
-                "path_truncated":path.chars().count() > 1024,
-                "before":before.get(*path),"after":current.files.get(*path)
-            })
+            json!({label:path.chars().take(1024).collect::<String>(),
+            "path_truncated":path.chars().count()>1024,
+            "before":before.get(*path),"after":after.get(*path)})
         })
         .collect::<Vec<_>>();
-    Ok(
-        json!({"changed_inputs":rows,"total_changed":changed.len(),"truncated":changed.len()>32,
-        "previous_input_index_available":old.is_some(),
-        "environment_or_policy_changed":previous["source_hash"] != current.source_hash && changed.is_empty()}),
-    )
+    json!({"changed_inputs":rows,"total_changed":changed.len(),"truncated":changed.len()>32})
 }
 
 /// Recompute freshness without compiling, selecting a build, or writing status.
@@ -681,6 +705,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         .args(["metadata", "--format-version", "1"])
         .env_remove(cache_seed::SOURCE_VARIABLE)
         .current_dir(&root);
+    manifest.build.apply(&mut metadata_command);
     let metadata = metadata_command
         .output()
         .map_err(|e| prerequisites::start_error("cargo_metadata", &metadata_command, e))?;
@@ -925,7 +950,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                 "cargo_output":{"native":native_artifacts.report.summary(),"wasm":wasm_artifacts.report.summary()},
                 "artifact_actions":{"native":if compile_native {"compiled"} else {"reused"},"wasm":if compile_wasm {"compiled"} else {"reused"},"web":"packaged"},
                 "last_build_plan":plan,"build_changes":input_changes(&root, &previous, &inputs)?,"build_reused":false,
-                "status":"ready","profile":profile,"build_id":build_id,"source_hash":inputs.source_hash,
+                "status":"ready","profile":profile,"build_settings":inputs.build_settings,"caller_job_limit_overridden":std::env::var_os("CARGO_BUILD_JOBS").is_some(),"build_id":build_id,"source_hash":inputs.source_hash,
                 "identities":inputs.identities,"current_identities":inputs.identities,"current_source_hash":inputs.source_hash,
                 "stale":false,"diagnostics":diagnostics,
                 "successful_build_timings_ms":{"native_cargo":native_ms,"wasm_cargo":wasm_ms,"bindgen_and_staging":staging_started.elapsed().as_secs_f64()*1000.0},
@@ -1185,7 +1210,7 @@ pub(crate) fn observe_current_build(root: &Path) -> Result<Value, CliError> {
         return Err(CliError::new(
             "build_not_fresh",
             "This read-only operation requires a fresh selected build; run engine build explicitly first",
-            json!({"status":build["status"],"stale":build["stale"]}),
+            json!({"status":build["status"],"stale":build["stale"],"invalidation":build["invalidation"],"rebuild_plan":build["rebuild_plan"],"build_settings":build["build_settings"]}),
         ));
     }
     verified_build(root, &build)?;
@@ -1644,6 +1669,7 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         game_crate: "game".into(),
         engine_path: sdk.clone(),
         tests: vec!["tests/advance.scenario.json".into()],
+        build: Default::default(),
     };
     let sdk_crate = |name: &str| {
         toml::to_string(&BTreeMap::from([(
@@ -1903,6 +1929,7 @@ mod tests {
             game_crate: "game".into(),
             engine_path: sdk,
             tests: Vec::new(),
+            build: Default::default(),
         };
         let before = fingerprint(&root, &manifest, BuildProfile::Dev).unwrap();
         fs::write(&source, "reserved worker allocation").unwrap();
@@ -1933,6 +1960,7 @@ mod tests {
             game_crate: "game".into(),
             engine_path: sdk,
             tests: Vec::new(),
+            build: Default::default(),
         };
         let previous = fingerprint(&root, &manifest, BuildProfile::Dev).unwrap();
         fs::write(root.join("scene.json"), r#"{"name":"Edited"}"#).unwrap();
@@ -1971,6 +1999,7 @@ mod tests {
             game_crate: "game".into(),
             engine_path: sdk,
             tests: Vec::new(),
+            build: Default::default(),
         };
         let dev = fingerprint(&root, &manifest, BuildProfile::Dev).unwrap();
         let release = fingerprint(&root, &manifest, BuildProfile::Release).unwrap();
