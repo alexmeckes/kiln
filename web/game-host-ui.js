@@ -119,6 +119,7 @@ export class GameHostUi {
     this.suppressClick = new Set();
     this.rejectedControls = 0;
     this.dragState = {};
+    this.dragFeedback = null;
     this.dragQueue = [];
     this.dragPoint = null;
     this.dragBlocked = false;
@@ -188,6 +189,7 @@ export class GameHostUi {
     // asking it to publish cancellation into the newly admitted session.
     this.clearInput(false);
     this.widgets.reset();
+    this.paintDragFeedback(null);
     this.dragState = {};
     this.dragQueue = [];
     this.dragPoint = null;
@@ -216,6 +218,7 @@ export class GameHostUi {
       pending_edits: this.widgets.pending.size,
       rejected_edits: this.widgets.rejected,
       drag: structuredClone(this.dragState),
+      drag_feedback: structuredClone(this.dragFeedback),
       pending_drag_messages: this.dragQueue.length,
       popup: structuredClone(this.popupState),
     };
@@ -280,6 +283,7 @@ export class GameHostUi {
       this.transitionDrag({ kind: 'synchronize' });
       this.dragDrainTick = null;
     }
+    this.flushDragPoint();
     if (this.dragState.source) this.transitionDrag({ kind: 'reconcile' });
     this.focusIds = new Set(this.report.focus_order);
     if (
@@ -530,11 +534,12 @@ export class GameHostUi {
               element.widget?.value.kind === 'collection'
                 ? {
                     source: element.widget.value.value.source,
-                    // Sample cells only for source press or item destination release.
-                    // Motion/reconcile follows captured identity without transporting labels.
+                    // Feedback and release share the same sampled destination cells.
+                    // Compact observations never transport labels or the full declaration.
                     cells:
                       (command.kind === 'down' && command.entity === id) ||
-                      (command.kind === 'up' && element.drop_target?.item_axis)
+                      (element.drop_target?.item_axis &&
+                        (this.dragState.source || command.kind === 'up'))
                         ? this.widgets
                             .collectionView(id)
                             .cells.map(({ id, rect, disabled }) => ({ id, rect, disabled }))
@@ -573,6 +578,7 @@ export class GameHostUi {
       this.onError(new Error('UI drag queue reached its bounded capacity; capture canceled'));
     }
     this.dragState = result.state;
+    this.paintDragFeedback(result.feedback ?? null);
     this.dragQueue.push(...result.messages);
     if (!this.dragState.source) {
       this.dragPoint = null;
@@ -585,6 +591,59 @@ export class GameHostUi {
       }
     }
     return result;
+  }
+  paintDragFeedback(feedback) {
+    this.dragFeedback = feedback;
+    if (!feedback) {
+      this.dragGhost?.remove();
+      this.dragMarker?.remove();
+      this.dragGhost = this.dragMarker = null;
+      return;
+    }
+    const node = (kind) => {
+      const element = document.createElement('div');
+      element.dataset.dragFeedback = kind;
+      element.setAttribute('aria-hidden', 'true');
+      Object.assign(element.style, {
+        position: 'absolute',
+        pointerEvents: 'none',
+        zIndex: '2147483647',
+        boxSizing: 'border-box',
+        overflow: 'hidden',
+      });
+      return element;
+    };
+    const place = (element, rect) =>
+      Object.assign(element.style, {
+        left: `${rect[0]}px`,
+        top: `${rect[1]}px`,
+        width: `${rect[2]}px`,
+        height: `${rect[3]}px`,
+      });
+    this.dragGhost ??= node('ghost');
+    this.dragGhost.textContent = feedback.caption;
+    const font = this.simulation.ui_default_font_family();
+    const fontReady = this.ensureMeasuredFont({ font }, this.simulation);
+    Object.assign(this.dragGhost.style, {
+      background: 'rgba(15,26,41,0.95)',
+      color: 'white',
+      font: `14px/1.2 "${font}"`,
+      visibility: fontReady ? '' : 'hidden',
+      fontOpticalSizing: 'none',
+      padding: '4px',
+      whiteSpace: 'nowrap',
+    });
+    place(this.dragGhost, feedback.ghost);
+    if (feedback.target) {
+      this.dragMarker ??= node('target');
+      this.dragMarker.style.background = 'rgba(51,230,153,0.6)';
+      place(this.dragMarker, feedback.target.marker);
+      this.layer.appendChild(this.dragMarker);
+    } else {
+      this.dragMarker?.remove();
+      this.dragMarker = null;
+    }
+    this.layer.appendChild(this.dragGhost);
   }
   dragCoordinates(event) {
     const rect = this.layer.getBoundingClientRect?.() || { left: 0, top: 0 };

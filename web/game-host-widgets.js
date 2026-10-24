@@ -269,10 +269,17 @@ function collectionProjection(devices, id, command = null) {
   const state = resolved.widget;
   if (!command && !pending && resolved.collection)
     return { value: state.value.value, view: resolved.collection };
+  // A recreated owner can reuse revision zero. Drafts also pin collection
+  // content and incarnation; feedback may sample before DOM bindings reconcile.
+  const draft = pending?.payload.value;
+  const current = state.value.value;
   const value =
-    pending?.payload.expected_revision === state.revision
-      ? pending.payload.value.value
-      : state.value.value;
+    pending?.payload.expected_revision === state.revision &&
+    draft?.kind === 'collection' &&
+    draft.value.source === current.source &&
+    draft.value.owner_generation === current.owner_generation
+      ? draft.value
+      : current;
   return JSON.parse(
     devices.host.simulation.ui_collection(
       JSON.stringify({ entity: id, value, size: resolved.rect.slice(2), command }),

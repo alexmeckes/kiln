@@ -457,6 +457,11 @@ impl WasmSimulation {
             .map_err(error)
     }
 
+    /// Embedded family for bounded device decorations such as drag captions.
+    pub fn ui_default_font_family(&self) -> String {
+        engine_features::ui_font_family().into()
+    }
+
     /// Pure shared drag policy; device capture and queued inputs remain host-owned.
     pub fn ui_drag(&self, request_json: &str) -> Result<String, JsValue> {
         // At most 256 owners x 128 compact cells. Labels/source declarations
@@ -477,7 +482,7 @@ impl WasmSimulation {
             &mut request.state,
             request.command,
         );
-        serde_json::to_string(&serde_json::json!({"state":request.state,"messages":output.messages,"events":output.events})).map_err(error)
+        serde_json::to_string(&serde_json::json!({"state":request.state,"messages":output.messages,"events":output.events,"feedback":output.feedback})).map_err(error)
     }
 
     /// Shared bounded collection projection and device draft transition. No live writes.

@@ -89,6 +89,25 @@ impl Widgets {
             }
         }
     }
+    /// Hit testing and painting must observe the same uncommitted scroll draft.
+    pub fn project_collections(&self, layout: &mut UiLayoutReport) {
+        for (id, draft) in &self.drafts {
+            let (UiWidgetKind::Collection { collection }, UiValue::Collection(value)) =
+                (&draft.definition.control, &draft.value)
+            else {
+                continue;
+            };
+            let Some(element) = layout.elements.get_mut(id) else {
+                continue;
+            };
+            if let Ok(view) = collection.view(value, [element.rect[2], element.rect[3]]) {
+                element.collection = Some(view);
+                if let Some(widget) = &mut element.widget {
+                    widget.value = draft.value.clone();
+                }
+            }
+        }
+    }
     pub fn value(&self, id: &str) -> Option<&UiValue> {
         self.drafts.get(id).map(|d| &d.value)
     }

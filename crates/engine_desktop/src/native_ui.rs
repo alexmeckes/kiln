@@ -71,6 +71,7 @@ pub struct NativeUi {
     popup_state: engine_features::UiPopupState,
     presentation_started: std::time::Instant,
     painted_focus: Option<String>,
+    painted_drag: Option<engine_features::UiDragFeedback>,
     pointer: [f32; 2],
     popup_pointer: Option<[f32; 2]>,
     pointer_owner: Option<String>,
@@ -114,6 +115,7 @@ impl NativeUi {
             popup_state: Default::default(),
             presentation_started: std::time::Instant::now(),
             painted_focus: None,
+            painted_drag: None,
             pointer: [-1.; 2],
             popup_pointer: None,
             pointer_owner: None,
@@ -287,7 +289,10 @@ impl NativeUi {
             engine_features::UiFocusCommand::Reconcile,
         );
         self.reconcile_popups(&mut report, elapsed_ms);
+        self.widgets.reconcile(world, &report);
+        self.widgets.project_collections(&mut report);
         self.drag.synchronize(&report, world.tick());
+        self.drag.flush(&report);
         self.drag
             .command(&report, engine_features::UiDragCommand::Reconcile);
         self.world_projections = projections.clone();
@@ -298,9 +303,14 @@ impl NativeUi {
                 *offset = node.scroll;
             }
         }
-        self.widgets.reconcile(world, &report);
         let mut nodes = BTreeMap::new();
-        let mut glyph_count = 0usize;
+        // Reserve the bounded caption before admitting authored glyphs, so
+        // starting a drag cannot push a previously admitted overlay over budget.
+        let mut glyph_count = if report.elements.values().any(|e| e.drag_source.is_some()) {
+            32usize
+        } else {
+            0
+        };
         for (id, resolved) in &report.elements {
             let mut ui = world
                 .get::<UiElement>(id)
@@ -505,7 +515,8 @@ impl NativeUi {
         let changed = self.nodes != nodes
             || self.frame.width != width
             || self.frame.height != height
-            || self.painted_focus != self.focused;
+            || self.painted_focus != self.focused
+            || self.painted_drag != self.drag.feedback;
         self.nodes = nodes;
         self.frame.layout = report;
         if changed {
@@ -669,6 +680,21 @@ impl NativeUi {
                     }
                 }
             }
+            if let Some(feedback) = &self.drag.feedback {
+                let clip = [0., 0., width as f32, height as f32];
+                if let Some(target) = &feedback.target {
+                    canvas.rect(target.marker, clip, [0.2, 0.9, 0.6, 0.6]);
+                }
+                canvas.rect(feedback.ghost, clip, [0.06, 0.1, 0.16, 0.95]);
+                let text =
+                    measure_ui_text(&UiText::default(), &feedback.caption, 14., [1.; 4], 232.)?;
+                canvas.text(
+                    &text,
+                    [feedback.ghost[0] + 4., feedback.ghost[1] + 4.],
+                    feedback.ghost,
+                )?;
+            }
+            self.painted_drag = self.drag.feedback.clone();
             self.frame.width = width;
             self.frame.height = height;
             self.frame.rgba = pixels;
@@ -1085,6 +1111,11 @@ impl NativeUi {
                 &current,
                 engine_features::UiCollectionCommand::Scroll { delta: delta[1] },
             ) {
+                self.widgets.project_collections(&mut self.frame.layout);
+                self.drag.command(
+                    &self.frame.layout,
+                    engine_features::UiDragCommand::Reconcile,
+                );
                 return true;
             }
             if node.resolved.scrollable {

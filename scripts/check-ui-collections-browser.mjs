@@ -53,6 +53,51 @@ try {
       const values = () => page.evaluate((id) => window.lab.value(id), id(202));
       const commit = () => page.evaluate(() => window.lab.commit());
       const cases = [];
+      // Actual pointer movement paints shared feedback without a simulation tick.
+      const feedback = () => page.evaluate(() => window.lab.feedback());
+      await page.mouse.move(280, 95);
+      await page.mouse.down();
+      for (const [y, placement] of [
+        [83, 'before'],
+        [96, 'onto'],
+        [109, 'after'],
+      ]) {
+        await page.mouse.move(100, y);
+        await page.waitForFunction(
+          (placement) => window.lab.feedback()?.target?.destination?.placement === placement,
+          placement,
+        );
+        assert.equal((await feedback()).caption, 'item-0');
+        const marker = page.locator('[data-drag-feedback="target"]');
+        const bounds = await marker.boundingBox();
+        assert.equal(bounds.height, placement === 'onto' ? 32 : 3);
+        await commit();
+      }
+      await page.screenshot({ path: resolve(output, `${backend}-drag-feedback.png`) });
+      await page.mouse.wheel(0, 64);
+      await page.waitForFunction(
+        () => window.lab.feedback()?.target?.destination?.item.id === 'item-2',
+      );
+      await commit();
+      assert.equal((await feedback()).item.id, 'item-0');
+      await page.mouse.move(100, 500);
+      await page.waitForFunction(() => window.lab.feedback() && !window.lab.feedback().target);
+      assert.equal(await page.locator('[data-drag-feedback="target"]').count(), 0);
+      await page.mouse.up();
+      assert.equal(await page.locator('[data-drag-feedback]').count(), 0);
+      await commit();
+      cases.push('feedback_placements_scroll_recycling_and_cancel');
+      await page.evaluate(() => window.lab.stage('initial'));
+      await page.evaluate(() => window.lab.save());
+      await page.mouse.move(280, 95);
+      await page.mouse.down();
+      await page.mouse.move(100, 96);
+      await page.waitForFunction(() => window.lab.feedback()?.target);
+      await page.evaluate(() => window.lab.load());
+      assert.equal(await feedback(), null);
+      assert.equal(await page.locator('[data-drag-feedback]').count(), 0);
+      await page.mouse.up();
+      cases.push('load_removes_feedback_and_capture');
       assert.equal(await grid.locator('[role=option]').count(), 28);
       assert.equal(await list.locator('[role=option]').count(), 7);
       await grid.focus();

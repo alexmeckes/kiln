@@ -58,8 +58,8 @@ content are not supplied by this component.
 The same Rust recognizer serves native input and the Wasm browser adapter. It
 uses shared layout rectangles, clipping, modal routing, and entity lifetimes.
 The pointer must cross the source's distance threshold before a drag starts.
-Pointer movement does not move authored geometry. Hosts may use the transient
-observation to draw their own drag feedback.
+Pointer movement does not move authored geometry. Both stock hosts paint the
+shared transient feedback described below.
 
 Start, move, drop, and cancel are ordered semantic input messages. They commit
 at a fixed tick, with source revision and source/target incarnation checks.
@@ -74,6 +74,38 @@ Scope-changing systems that must block a queued drop run before
 `features.ui_drag`. These are explicit current-tick observations, not the diagnostic
 event ring and not an unbounded history. The engine reports input admission;
 game code must still validate its own operation before applying effects.
+
+## Transient feedback
+
+`UiDragOutput.feedback` (also `WasmSimulation.ui_drag`'s `feedback`) is present only
+while dragging. It carries the captured source incarnation, payload and optional
+stable collection item, current point, a caption capped at 32 Unicode characters,
+and a 240×32 CSS-pixel ghost rectangle. The caption uses the captured item ID or
+payload value (falling back to its kind), not a recycled cell's label. This first
+presentation is an identity caption, not an authored item-art preview.
+
+The optional target contains its owner/incarnation, the same item destination and
+placement as release, and a clipped marker rectangle. Before/after markers are
+three-pixel strips inside the cell edge; onto and whole-entity targets use their
+visible rectangle. Target selection shares release hit testing, so disabled,
+clipped, incompatible and covered surfaces follow the existing drop rules.
+A target means **type-compatible input**, not permission to equip, purchase or
+transfer. Game policy still validates the admitted drop.
+
+`Reconcile` refreshes feedback from current layout and scroll drafts without
+emitting move messages or advancing simulation. Source changes cancel capture;
+destination changes are resampled until release. The browser uses two passive
+DOM overlays at most; native paints the shared rectangles and caption into its
+bounded UI overlay, using the same embedded font bytes for the caption. These decorations have no hit targets or ECS entities and
+never affect authored layout. Hosts coalesce pointer motion before transitions;
+normal bounded message queues and cancellation reserves still apply.
+
+Release, cancellation, load and session replacement clear feedback. It is a
+transition result, not checkpoint state or a gameplay event. Custom hosts must
+discard their cached feedback when resetting `UiDragState` and queued input.
+The [collection fixture](ui-collections.md#repeatable-checks) verifies sampled
+feedback, scrolling and load reset with matching native/Wasm results; its browser
+check exercises actual pointer/wheel input on both backends.
 
 ## Cancellation, saves and replay
 
@@ -133,3 +165,6 @@ start and drop messages. Supply the whole returned message list rather than
 constructing a drop from its last element. The
 [collection composition trial](ui-inventory-trial.md#collection-composition-trial)
 exercises this path with fixture-owned equipment and rearrangement rules.
+
+The [drag feedback acceptance record](ui-drag-feedback-acceptance.json) pins the
+shared, adapter and browser checks and records native window acceptance separately.

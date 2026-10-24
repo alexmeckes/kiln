@@ -152,3 +152,69 @@ pub fn run(scene: &engine_model::Scene) -> Result<Vec<Value>, String> {
     }
     Ok(cases)
 }
+
+pub fn feedback_trial(scene: &engine_model::Scene) -> Result<Value, String> {
+    let mut sim = Simulation::new(scene.clone(), 17)?;
+    let mut state = UiDragState::default();
+    down(&sim, &mut state)?;
+    let moved = ui_drag_transition(
+        &super::drag_trial::layout(&sim)?,
+        &mut state,
+        UiDragCommand::Move {
+            pointer: "mouse".into(),
+            point: [100., 83.],
+        },
+    );
+    let before = moved.feedback.ok_or("Missing drag feedback")?;
+    if before.caption != "item-0"
+        || before
+            .target
+            .as_ref()
+            .and_then(|t| t.destination.as_ref())
+            .map(|d| d.placement)
+            != Some(UiDropPlacement::Before)
+    {
+        return Err("Incorrect feedback identity/placement".into());
+    }
+    sim.engine_mut().step(InputState {
+        messages: moved.messages,
+        ..Default::default()
+    })?;
+    let scroll = input(&sim, LIST, UiCollectionCommand::Scroll { delta: 64. })?;
+    sim.engine_mut().step(scroll)?;
+    let checkpoint = sim.try_checkpoint()?;
+    let reconciled = ui_drag_transition(
+        &super::drag_trial::layout(&sim)?,
+        &mut state,
+        UiDragCommand::Reconcile,
+    );
+    let after = reconciled.feedback.ok_or("Missing recycled feedback")?;
+    if !reconciled.messages.is_empty()
+        || sim.try_checkpoint()? != checkpoint
+        || after
+            .target
+            .as_ref()
+            .unwrap()
+            .destination
+            .as_ref()
+            .unwrap()
+            .item
+            .id
+            != "item-2"
+    {
+        return Err("Feedback sampling changed simulation or retained recycled destination".into());
+    }
+    let saved = sim.save_game("Feedback is transient")?;
+    sim.load_game(saved)?;
+    let reset = ui_drag_transition(
+        &super::drag_trial::layout(&sim)?,
+        &mut UiDragState::default(),
+        UiDragCommand::Reconcile,
+    );
+    if reset.feedback.is_some() || !reset.messages.is_empty() {
+        return Err("Load retained feedback".into());
+    }
+    Ok(
+        json!({"name":"feedback_scroll_and_load_reset","before":before,"after":after,"reset":reset,"checkpoint":sim.try_checkpoint()?}),
+    )
+}

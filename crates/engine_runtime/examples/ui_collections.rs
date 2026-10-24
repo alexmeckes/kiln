@@ -91,6 +91,7 @@ fn run() -> Result<Value, String> {
     let mut sim = Simulation::new(scene.clone(), 17)?;
     let mut cases = drag_trial::run(&scene)?;
     cases.extend(destination_trial::run(&scene)?);
+    cases.push(destination_trial::feedback_trial(&scene)?);
     for columns in [1, 4, 8] {
         let c = declaration(columns);
         let initial = c.initial_value();

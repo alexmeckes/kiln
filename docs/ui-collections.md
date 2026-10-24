@@ -142,8 +142,9 @@ contains `item: {id, source}` as well as the ordinary owner, target, incarnation
 and drag revision. `item.source` is the collection content hash, not its selection
 or scroll revision. Retained events are historical observations. Game code owns
 transfers, capacity rules and any subsequent source replacement. Targets can be
-whole UI entities or opt-in collection items, described below. Keyboard dragging,
-drag ghosts and automatic reordering are not supplied.
+whole UI entities or opt-in collection items, described below. The stock hosts show shared transient identity captions and placement markers;
+see [drag feedback](ui-drag.md#transient-feedback). Keyboard dragging and automatic
+reordering are not supplied.
 
 Save/load retains admitted events and drag revisions for exact semantic replay.
 Hosts discard the active pointer gesture and queued messages on load; releasing

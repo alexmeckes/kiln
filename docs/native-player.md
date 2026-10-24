@@ -61,7 +61,9 @@ supported surface than the browser player:
 | Saves | Existing runtime envelopes and app-scoped atomic native storage. Candidate simulation, assets and device capabilities are admitted before replacing the current runtime. A successful load pauses and resets device capture/audio phase. |
 
 The shared UI overlay is limited to 4,096 pixels per side, 32 MiB RGBA and
-32,768 glyphs. Native windows cap each logical side at 2,896 pixels so every
+32,768 glyphs (including 32 reserved for a drag caption when sources are present).
+Shared [drag feedback](ui-drag.md#transient-feedback) paints captured identity and
+compatible destination/placement without changing simulation. Native windows cap each logical side at 2,896 pixels so every
 allowed resize fits that budget; HiDPI framebuffer size follows GPU limits.
 Audio shares a 64-voice pool across legacy sources and the mixer, with a 128 MiB
 decoded/reserved clip cache and the shared 32 MiB per-file bounds. Missing output

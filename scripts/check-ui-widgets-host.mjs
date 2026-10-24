@@ -244,3 +244,43 @@ assert.equal(host.ui.widgets.signatures.size, 0);
 console.log(
   'Typed UI device drafts, IME, focus isolation, queue bounds, detached events, read-only and cancellation passed',
 );
+
+// Reused revisions cannot make pending collection drafts cross content/incarnations.
+const { WidgetDevices } = await import('../web/game-host-widgets.js');
+const currentCollection = { source: 'new', owner_generation: 2, anchor: 'current' };
+let sampled;
+const collectionHost = {
+  report: {
+    elements: {
+      owner: {
+        rect: [0, 0, 100, 100],
+        widget: { revision: 0, value: { kind: 'collection', value: currentCollection } },
+      },
+    },
+  },
+  simulation: {
+    ui_collection(request) {
+      sampled = JSON.parse(request).value;
+      return JSON.stringify({ view: { cells: [] } });
+    },
+  },
+};
+const drafts = new WidgetDevices(collectionHost);
+for (const stale of [
+  { ...currentCollection, source: 'old' },
+  { ...currentCollection, owner_generation: 1 },
+]) {
+  drafts.pending.set('owner', {
+    payload: { expected_revision: 0, value: { kind: 'collection', value: stale } },
+  });
+  drafts.collectionView('owner');
+  assert.deepEqual(sampled, currentCollection);
+}
+drafts.pending.set('owner', {
+  payload: {
+    expected_revision: 0,
+    value: { kind: 'collection', value: { ...currentCollection, anchor: 'draft' } },
+  },
+});
+drafts.collectionView('owner');
+assert.equal(sampled.anchor, 'draft');

@@ -304,3 +304,86 @@ fn native_touch_item_destination_rejects_queued_source_replacement() {
             .all(|e| e.kind != engine_features::UiDragEventKind::Drop)
     );
 }
+
+#[test]
+fn native_drag_feedback_paints_without_ticking_and_resets_on_load() {
+    let engine = item_destination_fixture();
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    ui.pointer_move([30., 25.]);
+    ui.pointer_button(true);
+    let checkpoint = engine.checkpoint().unwrap();
+    ui.pointer_move([120., 25.]);
+    let frame = render(&mut ui, &engine);
+    let feedback = ui.drag.feedback.as_ref().unwrap();
+    assert_eq!(feedback.caption, "item-0");
+    assert_eq!(
+        feedback
+            .target
+            .as_ref()
+            .unwrap()
+            .destination
+            .as_ref()
+            .unwrap()
+            .item
+            .id,
+        "item-1"
+    );
+    let pixel = ((61 * frame.width + 140) * 4) as usize;
+    assert!(frame.rgba[pixel + 3] > 0);
+    assert_eq!(engine.checkpoint().unwrap(), checkpoint);
+    ui.cancel_input();
+    let cleared = render(&mut ui, &engine);
+    assert!(ui.drag.feedback.is_none());
+    assert_ne!(
+        &frame.rgba[pixel..pixel + 4],
+        &cleared.rgba[pixel..pixel + 4]
+    );
+}
+
+#[test]
+fn native_feedback_tracks_uncommitted_target_scroll() {
+    let engine = item_destination_fixture();
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    let checkpoint = engine.checkpoint().unwrap();
+    ui.pointer_move([30., 25.]);
+    ui.pointer_button(true);
+    ui.pointer_move([30., 137.]);
+    render(&mut ui, &engine);
+    assert_eq!(
+        ui.drag
+            .feedback
+            .as_ref()
+            .unwrap()
+            .target
+            .as_ref()
+            .unwrap()
+            .destination
+            .as_ref()
+            .unwrap()
+            .item
+            .id,
+        "item-0"
+    );
+    ui.scroll([0., 64.]);
+    render(&mut ui, &engine);
+    assert_eq!(
+        ui.drag
+            .feedback
+            .as_ref()
+            .unwrap()
+            .target
+            .as_ref()
+            .unwrap()
+            .destination
+            .as_ref()
+            .unwrap()
+            .item
+            .id,
+        "item-8"
+    );
+    assert_eq!(checkpoint, engine.checkpoint().unwrap());
+    ui.pointer_button(false);
+    assert!(ui.drag.feedback.is_none());
+}

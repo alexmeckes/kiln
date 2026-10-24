@@ -38,6 +38,9 @@ window.ready = (async () => {
       draw();
       return input;
     },
+    feedback() {
+      return structuredClone(host.ui.dragFeedback);
+    },
     state() {
       return {
         checkpoint: JSON.parse(sim.checkpoint_json()),

@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "ui_drop.rs"]
 mod drop;
 pub use drop::{UiDropAxis, UiDropDestination, UiDropPlacement};
+#[path = "ui_drag_feedback.rs"]
+mod feedback;
+pub use feedback::{UiDragFeedback, UiDragTargetFeedback};
 
 pub const UI_DRAG_SOURCE: &str = "engine.ui_drag_source@1";
 pub const UI_DROP_TARGET: &str = "engine.ui_drop_target@1";
@@ -284,6 +287,7 @@ pub struct UiDragEvent {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UiDragOutput {
+    pub feedback: Option<UiDragFeedback>,
     pub messages: Vec<InputMessage>,
     pub events: Vec<UiDragEvent>,
 }
@@ -571,6 +575,7 @@ pub fn ui_drag_observation_transition(
         }
         _ => {}
     }
+    out.feedback = feedback::sample(report, state);
     out
 }
 /// Producer-owned current-tick delivery. Consumers run after features.ui_drag;
@@ -800,7 +805,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         UI_DRAG_SOURCE,
         json!({
             "requires": [crate::UI],
-            "description": "Pointer drag source; collections emit stable item IDs as payload values with source hashes. Other widgets cannot share ownership. Capture is transient.",
+            "description": "Pointer drag source; collections emit stable item IDs as payload values with source hashes. Other widgets cannot share ownership. Capture is transient; shared ui_drag transition feedback supplies a bounded identity caption, ghost and type-compatible target/placement marker without game authorization.",
             "fields": {
                 "payload": {
                     "kind": "1..96 ASCII tag",

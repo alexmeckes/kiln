@@ -307,3 +307,130 @@ fn item_target_requires_collection_and_forged_destinations_reject() {
         );
     }
 }
+
+#[test]
+fn feedback_is_read_only_matches_release_and_clears_on_cancellation() {
+    let e = engine(scene(UiDropAxis::Vertical));
+    let before = e.checkpoint().unwrap();
+    let report = layout(&e);
+    for (y, placement, height) in [
+        (12., UiDropPlacement::Before, 3.),
+        (26., UiDropPlacement::Onto, 32.),
+        (40., UiDropPlacement::After, 3.),
+    ] {
+        let mut state = UiDragState::default();
+        assert!(
+            ui_drag_transition(
+                &report,
+                &mut state,
+                UiDragCommand::Down {
+                    entity: SOURCE.into(),
+                    pointer: "mouse".into(),
+                    point: [20., 20.]
+                }
+            )
+            .feedback
+            .is_none()
+        );
+        let moved = ui_drag_transition(
+            &report,
+            &mut state,
+            UiDragCommand::Move {
+                pointer: "mouse".into(),
+                point: [220., y],
+            },
+        );
+        let feedback = moved.feedback.unwrap();
+        assert_eq!(feedback.caption, "first");
+        let target = feedback.target.unwrap();
+        assert_eq!(target.destination.as_ref().unwrap().placement, placement);
+        assert_eq!(target.marker[3], height);
+        let refreshed = ui_drag_transition(&report, &mut state, UiDragCommand::Reconcile);
+        assert!(refreshed.messages.is_empty());
+        assert_eq!(refreshed.feedback.unwrap().target, Some(target.clone()));
+        let released = ui_drag_transition(
+            &report,
+            &mut state,
+            UiDragCommand::Up {
+                pointer: "mouse".into(),
+                point: [220., y],
+            },
+        );
+        assert_eq!(
+            released.events.last().unwrap().destination,
+            target.destination
+        );
+        assert!(released.feedback.is_none());
+        assert!(
+            ui_drag_transition(&report, &mut state, UiDragCommand::Cancel)
+                .feedback
+                .is_none()
+        );
+    }
+    assert_eq!(e.checkpoint().unwrap(), before);
+}
+
+#[test]
+fn feedback_reconciles_target_scroll_and_source_lifetime_without_input() {
+    let e = engine(scene(UiDropAxis::Vertical));
+    let mut report = layout(&e);
+    let mut state = UiDragState::default();
+    ui_drag_transition(
+        &report,
+        &mut state,
+        UiDragCommand::Down {
+            entity: SOURCE.into(),
+            pointer: "mouse".into(),
+            point: [20., 20.],
+        },
+    );
+    ui_drag_transition(
+        &report,
+        &mut state,
+        UiDragCommand::Move {
+            pointer: "mouse".into(),
+            point: [220., 20.],
+        },
+    );
+    let target = report.elements.get_mut(TARGET).unwrap();
+    let cells = &mut target.collection.as_mut().unwrap().cells;
+    cells.remove(0);
+    for cell in cells {
+        cell.rect[1] -= 32.;
+    }
+    let out = ui_drag_transition(&report, &mut state, UiDragCommand::Reconcile);
+    assert!(out.messages.is_empty());
+    assert_eq!(
+        out.feedback
+            .unwrap()
+            .target
+            .unwrap()
+            .destination
+            .unwrap()
+            .item
+            .id,
+        "second"
+    );
+    report
+        .elements
+        .get_mut(TARGET)
+        .unwrap()
+        .drop_target
+        .as_mut()
+        .unwrap()
+        .disabled = true;
+    assert!(
+        ui_drag_transition(&report, &mut state, UiDragCommand::Reconcile)
+            .feedback
+            .unwrap()
+            .target
+            .is_none()
+    );
+    report.routing.lifetimes.insert(SOURCE.into(), 999);
+    assert!(
+        ui_drag_transition(&report, &mut state, UiDragCommand::Reconcile)
+            .feedback
+            .is_none()
+    );
+    assert!(state.source.is_none());
+}
