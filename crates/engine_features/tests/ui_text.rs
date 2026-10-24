@@ -148,23 +148,32 @@ fn intrinsic_height_matches_wrapped_content_and_live_query_is_read_only() {
     .unwrap();
     assert_eq!(live, report);
     assert_eq!(engine.checkpoint().unwrap(), before);
-    let mut invalid = scene;
-    invalid
+    let mut unmeasured = scene;
+    unmeasured
         .entities
         .get_mut(&id(1))
         .unwrap()
         .components
         .remove(UI_TEXT);
-    assert!(
-        resolve_ui_layout(
-            &invalid,
+    let report = resolve(&unmeasured);
+    assert_eq!(report.elements[&id(1)].rect[3], 8.);
+    assert!(report.elements[&id(1)].text.is_none());
+    let mut builder = EngineBuilder::new();
+    FeaturesPlugin.build(&mut builder).unwrap();
+    let engine = builder.build(unmeasured, 0).unwrap();
+    let before = engine.checkpoint().unwrap();
+    assert_eq!(
+        resolve_world_ui_layout(
+            engine.world(),
             &UiLayoutRequest {
                 viewport: [320., 400.],
-                scroll: BTreeMap::new()
+                scroll: BTreeMap::new(),
             }
         )
-        .is_err()
+        .unwrap(),
+        report
     );
+    assert_eq!(engine.checkpoint().unwrap(), before);
 }
 #[test]
 fn grid_and_wrapped_rows_place_children_without_browser_layout() {
@@ -283,7 +292,14 @@ fn scene_validation_rejects_ambiguous_text_sources_and_invalid_intrinsic_contrac
         .unwrap()
         .components
         .remove(UI_TEXT);
-    reject(unmeasured_auto);
+    let unmeasured_auto = Scene::from_json_with_registry(
+        &serde_json::to_string(&unmeasured_auto).unwrap(),
+        builder.model_registry(),
+    )
+    .unwrap();
+    let report = resolve(&unmeasured_auto);
+    assert_eq!(report.elements[&id(1)].rect[3], 8.);
+    assert!(report.elements[&id(1)].text.is_none());
     let mut ambiguous = fixture();
     let components = &mut ambiguous.entities.get_mut(&id(1)).unwrap().components;
     components.get_mut(UI).unwrap()["binding"] = json!({

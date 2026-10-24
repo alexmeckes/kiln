@@ -33,9 +33,13 @@ Add `engine.ui_layout@1` to a UI entity. Its `parent` is another UI UUID, indepe
 of the transform hierarchy. A parent must itself have `engine.ui@1`. Cycles,
 missing parents, depth above 32 and more than 256 UI elements are rejected.
 
-Prefab capture follows transform descendants, not UI ancestry. Select every UI
-node explicitly when capturing a UI group; incomplete UI references are rejected.
-Instantiation and rebase remap the explicit parent UUIDs.
+Prefab capture defaults to transform descendants. Use `hierarchy: "ui"` on the
+existing guarded `capture` operation to include the complete UI subtree and its
+transform descendants. Explicit roots must have `engine.ui@1`. An explicitly
+selected root detaches from an external UI parent; other external references still
+reject rather than being silently severed. Instantiation and rebase remap internal
+UI parent UUIDs through the existing declared-reference machinery. See
+[UI subtree capture](prefab-composition.md#ui-subtree-capture).
 
 ```json
 {
@@ -56,10 +60,11 @@ Instantiation and rebase remap the explicit parent UUIDs.
 
 - `direction` is `overlay`, `row`, `column` or `grid`. Children sort by `order`, then UUID.
 - Width and height use `px`, `percent` (0–100), `fill` (positive weight), or
-  `auto` (`value:0`, requires `engine.ui_text@1`). Auto width uses unwrapped font
-  advances; auto height measures wrapped text at the resolved inner width. Padding
-  participates in both dimensions. Auto does not measure child containers. Missing
-  lengths use the legacy rectangle size, except cross-axis stretch in flow.
+  `auto` (`value:0`). Auto measures both optional rich text and child containers.
+  Auto width uses natural unwrapped content width; auto height measures content at
+  its resolved inner width, including wrapped text and flow/grid rows. Padding
+  participates in both dimensions; an empty auto container measures its padding.
+  Missing lengths use the legacy rectangle size, except cross-axis stretch in flow.
 - Padding is top/right/bottom/left. `align` is start/center/end/stretch;
   `justify` is start/center/end/space_between.
 - Root anchors retain their legacy meaning. Overlay children anchor inside the
@@ -77,6 +82,34 @@ Instantiation and rebase remap the explicit parent UUIDs.
 
 There are no automatic breakpoints. Changing a box does not reduce its font size.
 Inspect and capture narrow and short viewports before claiming that a HUD fits.
+
+## Intrinsic container sizing
+
+Use an explicit width with `height: {"kind":"auto","value":0}` for a panel that
+grows with wrapped labels. Nested auto containers measure their children before
+placement. Row natural widths sum child widths and gaps; column and overlay widths
+use the largest child extent. Grid widths respect authored fractional column
+weights. Content sizes include positive trailing offsets and padding, then apply
+min/max constraints. Text and children share the same content region; their
+extents combine by maximum rather than stacking text implicitly above children.
+
+Hidden children still occupy space. Scroll containers retain their authored or
+clamped viewport while the measured content determines their scroll range. Layout
+queries remain read-only: they neither advance animation/gameplay nor write UI
+sizes into authored data or saves.
+
+Circular sizing is rejected explicitly rather than solved by repeated guesses.
+On a parent's auto axis, a direct child's percentage/fill length or implicit
+parent-driven stretch is invalid. Use an explicit child size, an intrinsic child,
+or a definite parent size. Wrapped columns require non-auto width and height;
+wrapped rows can use auto height at a definite width. Overlay intrinsic measurement uses natural
+child sizes; anchoring and alignment apply afterward and may produce overflow.
+Existing geometry/overflow reports remain the source of truth.
+
+The [intrinsic UI acceptance record](ui-intrinsic-acceptance.json) covers public
+subtree capture/instantiation, native/Wasm layout, locale save restoration and
+WebGPU/WebGL browser geometry. Repeat with the commands in the
+[scripts guide](../scripts/README.md).
 
 ## Measured and rich text
 

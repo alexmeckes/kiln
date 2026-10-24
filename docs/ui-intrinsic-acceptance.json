@@ -1,0 +1,169 @@
+{
+  "date": "2026-10-23",
+  "passed": true,
+  "base_commit": "3acffe715efcf5cab9bb2ee0335060e9cddf89f4",
+  "scope": "Child-driven intrinsic UI containers and guarded complete UI subtree capture. Native/Wasm refers to shared Rust layout observations; browser paint checked separately. No native desktop player or mobile-device acceptance.",
+  "source_sha256": {
+    "README.md": "c02eb14a3c2157e49b498156c18186192d765b90fa4b8bca0097ebd5e5c49171",
+    "crates/engine_cli/src/content.rs": "fbc0721790404f0e730d690dc3c6a938d06c2bfd20e720edc120bcaad3faeaf7",
+    "crates/engine_features/src/ui_layout.rs": "77ceebd035c2ac50c32839c2527b963a52822479f16ed673aab067fabb244c15",
+    "crates/engine_features/tests/ui_layout.rs": "7500d4f7a60cb5afbb907301c90b5a5b5a1b6ae171c9e98b065b006111104a9c",
+    "crates/engine_features/tests/ui_text.rs": "d86d8505f74ab0f0625dbf0943f7250e0852200cf253ae6d059ccb36397ed617",
+    "docs/agent-quickstart.md": "98df1c629c83ca9d43af38e5a523ebc380c246fe7c3fc695ac176de98dfb5155",
+    "docs/code-map.md": "344e9c4b0755d5608383d9a37ca81c64acf5723a1491cd14d1e0449a1a8db9b1",
+    "docs/engine-contracts.md": "727e74d24f1a2e549166a32d93c1c83f4a604d64a244ad144e3e58c0274f1447",
+    "docs/implementation-status.md": "2b84bc980df4e17084354d336b0ba9f0a10fd99407eb0e27e0d6d621bb1a15fa",
+    "docs/prefab-composition.md": "1ef8e134f102c44a261f3b1dcb6c9bcf99fe0f897489b89dfc7fe53c69209ba5",
+    "docs/ui.md": "c9c3ab9910ddc5b8669f1099b30bca9624cac0fe14ab02f9bf8bebd0c0d40183",
+    "scripts/README.md": "0a1022a47615c54e45caf37f487d59c6068992c0d975e733cf34be8db706a1d9",
+    "examples/ui-intrinsic.scene.json": "172ecdf65b82eff65f4dc50ead529b3ec002dd9fe46c8a2c231acf9e134f15ee",
+    "scripts/check-ui-intrinsic.mjs": "a8a6df5449bb7a4f16ff9c91e0ffc2a626e7d9f2e9ee28f05f0cec603950a8e6",
+    "scripts/check-ui-intrinsic-browser.mjs": "765d61ba1079aadd5415d4646c913a75569369f6442bf0912a715a1632361d5b"
+  },
+  "rust_tests": 70,
+  "checks": [
+    {
+      "command": "cargo test -p engine_features --test ui_layout --locked -j 2",
+      "passed": true,
+      "tests": 18
+    },
+    {
+      "command": "cargo test -p engine_features --lib deepest_auto_columns_measure_each_width_once --locked -j 2",
+      "passed": true,
+      "tests": 1
+    },
+    {
+      "command": "cargo test -p engine_cli --lib content::tests:: --locked -j 2",
+      "passed": true,
+      "tests": 6
+    },
+    {
+      "command": "cargo test -p engine_features --test ui_control --test ui_shaping --locked -j 2",
+      "passed": true,
+      "tests": 9,
+      "note": "These two targets passed in the initial UI regression run; an obsolete ui_text expectation failed later in that run and was corrected, then all four remaining targets passed."
+    },
+    {
+      "command": "cargo test -p engine_features --test ui_text --test ui_visual --test ui_widgets --test ui_world_view --locked -j 2",
+      "passed": true,
+      "tests": 36
+    },
+    {
+      "command": "cargo clippy -p engine_features -p engine_cli --all-targets --locked -j 2 -- -D warnings",
+      "passed": true
+    },
+    {
+      "command": "cargo fmt --all -- --check",
+      "passed": true
+    },
+    {
+      "command": "node scripts/check-game-host-ui.mjs",
+      "passed": true
+    },
+    {
+      "command": "node scripts/check-ui-text-host.mjs",
+      "passed": true
+    },
+    {
+      "command": "cargo build -p engine_cli --locked -j 2",
+      "passed": true
+    },
+    {
+      "command": "CARGO_BUILD_JOBS=2 ./scripts/build-web.sh",
+      "passed": true
+    },
+    {
+      "command": "node_modules/.bin/prettier --check scripts/check-ui-intrinsic.mjs scripts/check-ui-intrinsic-browser.mjs examples/ui-intrinsic.scene.json",
+      "passed": true
+    },
+    {
+      "command": "git diff --check",
+      "passed": true
+    }
+  ],
+  "conformance": {
+    "command": "node scripts/check-ui-intrinsic.mjs NEW_DIRECTORY",
+    "passed": true,
+    "exact_native_wasm_layout_cases": 12,
+    "captured_entities": 15,
+    "capture_and_instantiate_retry": true,
+    "source_unchanged": true,
+    "wasm_checkpoint_restore": true,
+    "wasm_locale_change_restore": "de -> fr",
+    "build_cleanup": {
+      "skipped": "Project was not created",
+      "no_builds_requested": true
+    }
+  },
+  "legacy_ui_conformance": {
+    "command": "node scripts/check-ui-conformance.mjs",
+    "passed": true,
+    "exact_cases": 48
+  },
+  "browser": {
+    "command": "node scripts/check-ui-intrinsic-browser.mjs --project FIRST_OUTPUT/project --scene instance.scene.json --output NEW_DIRECTORY",
+    "passed": true,
+    "version": "155.0.8059.85",
+    "software_forced": false,
+    "wasm_sha256": "07dfa43bc6a4fa922d163fa88b3355ad6599cfacf2ec2098d3885217ea35b2df",
+    "runs": [
+      {
+        "backend": "webgpu",
+        "passed": true,
+        "actual_backend": "BrowserWebGpu",
+        "reported_adapter": "",
+        "captures": [
+          {
+            "viewport": "1280x800",
+            "image_sha256": "bd9896c93bebda53acd8f392778da1a45ffdb18d9d8647464f8944ddc8899f49"
+          },
+          {
+            "viewport": "320x568",
+            "image_sha256": "7680d65a15b9a8ae49ac2841387ec8e9b018cc4ffc1ac500b8a0afa77e644a40"
+          },
+          {
+            "viewport": "740x390",
+            "image_sha256": "aa1b34b48f0a7fa70580dcce47e7d66080133dfe1c414efb4f5757320c351045"
+          }
+        ]
+      },
+      {
+        "backend": "webgl",
+        "passed": true,
+        "actual_backend": "Gl",
+        "reported_adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+        "captures": [
+          {
+            "viewport": "1280x800",
+            "image_sha256": "bd9896c93bebda53acd8f392778da1a45ffdb18d9d8647464f8944ddc8899f49"
+          },
+          {
+            "viewport": "320x568",
+            "image_sha256": "7680d65a15b9a8ae49ac2841387ec8e9b018cc4ffc1ac500b8a0afa77e644a40"
+          },
+          {
+            "viewport": "740x390",
+            "image_sha256": "aa1b34b48f0a7fa70580dcce47e7d66080133dfe1c414efb4f5757320c351045"
+          }
+        ]
+      }
+    ],
+    "scope": "Visible DOM rectangles match Rust within 0.05px; six screenshots, identical between backends at each viewport; complete simulation unchanged. No browser wheel/input or locale-switch action claimed.",
+    "initial_software_attempt": "WebGL passed; WebGPU had no suitable adapter. Retried both backends successfully without forced software."
+  },
+  "storage": {
+    "new_game": false,
+    "private_build_cache": false,
+    "shared_target": true,
+    "cargo_jobs": 2,
+    "removed_completed_test_executable_bytes": 699856152,
+    "retained_cli_help_passed": true,
+    "local_evidence_directory": "test-results/ui-intrinsic-20261023"
+  },
+  "limits": [
+    "Direct percent/fill or implicit stretch on a parent auto axis is rejected as circular.",
+    "Wrapped columns require non-auto width and height.",
+    "Overlay anchors/alignment apply after intrinsic measurement and can overflow.",
+    "Native/Wasm parity covers initial authored layout; locale-change continuation is checked in Wasm."
+  ]
+}

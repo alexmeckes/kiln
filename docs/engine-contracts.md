@@ -37,7 +37,9 @@ source-local, flattened-local and expanded entity identities separately, and kee
 named arguments distinct from explicit overrides. Preparation is read-only; use
 its original complete source/scene guards for publication, including absence guards
 for dependencies resolved from history. Source updates and scene rollouts remain
-separate decisions.
+separate decisions. Opt-in UI subtree capture follows both UI and transform
+descendants, detaches only explicitly selected external UI roots, and rejects
+other external entity references before source publication.
 
 `docs/behaviors.md` defines bounded gameplay state machines and typed registered
 commands/conditions. UUID references belong in explicit binding tables. Preserve
@@ -54,6 +56,10 @@ Behaviors read the prior completed frame; pending hearing is explicit next-tick
 state, never the diagnostic ring or device audio. Remembered UUIDs are provenance,
 not live references. Preserve sampled frames across zero-time edits and replay them
 on restore; physics query results remain immutable observations.
+
+`docs/ui.md` defines intrinsic child measurement and explicit sizing-cycle
+rejection. Keep measurement caches local to one immutable observation; hidden
+children retain space and resolved sizes never become authored or saved state.
 
 `docs/ui-controls.md` defines widgets, localization and ordered input messages.
 Browser edits carry the observed value revision and commit only at a fixed tick.

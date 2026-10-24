@@ -46,8 +46,18 @@ struct Capture {
     scene: String,
     expected_scene_revision: String,
     entity_ids: Vec<String>,
+    #[serde(default)]
+    hierarchy: CaptureHierarchy,
     template_id: String,
     label: String,
+}
+/// UI capture follows both authored hierarchies to retain attached spatial content.
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CaptureHierarchy {
+    #[default]
+    Transform,
+    Ui,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -413,11 +423,34 @@ fn capture_template(project: &Project, args: &Capture) -> Result<PrefabTemplate,
                 json!({"entity_id":id}),
             ));
         }
+        if args.hierarchy == CaptureHierarchy::Ui
+            && !loaded.model.entities[id]
+                .components
+                .contains_key(engine_features::UI)
+        {
+            return Err(CliError::new(
+                "prefab_selection",
+                "UI subtree capture roots must have engine.ui@1",
+                json!({"entity_id": id}),
+            ));
+        }
     }
+    // Validate the complete observed graph (including UI cycles and bounds)
+    // before walking either hierarchy. Preview performs no startup callbacks.
+    let preview = engine_runtime::Simulation::preview(loaded.model.clone(), 0)
+        .map_err(crate::runtime_error)?;
     loop {
         let count = selected.len();
         for (id, entity) in &loaded.model.entities {
-            if entity.parent.as_ref().is_some_and(|p| selected.contains(p)) {
+            let ui_parent = entity
+                .components
+                .get(engine_features::UI_LAYOUT)
+                .and_then(|layout| layout.get("parent"))
+                .and_then(Value::as_str);
+            if entity.parent.as_ref().is_some_and(|p| selected.contains(p))
+                || (args.hierarchy == CaptureHierarchy::Ui
+                    && ui_parent.is_some_and(|p| selected.contains(p)))
+            {
                 selected.insert(id.clone());
             }
         }
@@ -425,8 +458,6 @@ fn capture_template(project: &Project, args: &Capture) -> Result<PrefabTemplate,
             break;
         }
     }
-    let preview = engine_runtime::Simulation::preview(loaded.model.clone(), 0)
-        .map_err(crate::runtime_error)?;
     let mut entities = BTreeMap::new();
     for id in &selected {
         let mut entity = loaded.model.entities[id].clone();
@@ -473,7 +504,29 @@ fn capture_template(project: &Project, args: &Capture) -> Result<PrefabTemplate,
                 .insert("engine.transform3d@1".into(), json!(transform));
             entity.parent = None;
         }
+        if args.hierarchy == CaptureHierarchy::Ui
+            && args.entity_ids.contains(id)
+            && let Some(layout) = entity.components.get_mut(engine_features::UI_LAYOUT)
+            && layout
+                .get("parent")
+                .and_then(Value::as_str)
+                .is_some_and(|parent| !selected.contains(parent))
+        {
+            // UI roots become viewport roots. Unlike transforms, layout has no
+            // world TRS to bake; keep its authored sizing and anchor policy.
+            layout["parent"] = Value::Null;
+        }
         entities.insert(id.clone(), entity);
+    }
+    if args.hierarchy == CaptureHierarchy::Ui {
+        // Capture must be closed before publication, including non-hierarchy
+        // references (focus neighbors, world anchors, plugin components).
+        let registry = engine_runtime::application_registry().map_err(crate::runtime_error)?;
+        let identity = selected.iter().map(|id| (id.clone(), id.clone())).collect();
+        for entity in entities.values_mut() {
+            engine_features::remap_entity_references(entity, &identity, &registry)
+                .map_err(validation)?;
+        }
     }
     Ok(PrefabTemplate {
         schema_version: 1,
@@ -900,6 +953,13 @@ pub fn prefab_operation_schema(operation: &str) -> Value {
             composition_authoring::observation_schema(),
         );
     }
+    if operation == "capture" {
+        properties.insert(
+            "hierarchy".into(),
+            json!({"type":"string","enum":["transform","ui"],"default":"transform",
+                "description":"transform captures transform descendants; ui captures complete UI and transform descendants, detaches external UI parents only on explicit roots, and rejects other external entity references"}),
+        );
+    }
     if operation == "instantiate" {
         properties.insert(
             "parameters".into(),
@@ -1035,6 +1095,179 @@ mod tests {
         );
         assert_eq!(fs::read(project.root().join(SOURCE)).unwrap(), external);
     }
+    #[test]
+    fn ui_subtree_capture_is_closed_guarded_and_remapped() {
+        let (_temp, project) = project();
+        let outer = "84000000-0000-4000-8000-000000000001";
+        let root = "84000000-0000-4000-8000-000000000002";
+        let child = "84000000-0000-4000-8000-000000000003";
+        let leaf = "84000000-0000-4000-8000-000000000004";
+        let spatial = "84000000-0000-4000-8000-000000000005";
+        let scene_path = project.root().join("scene.json");
+        let mut scene: Scene = serde_json::from_slice(&fs::read(&scene_path).unwrap()).unwrap();
+        for (id, parent) in [
+            (outer, None),
+            (root, Some(outer)),
+            (child, Some(root)),
+            (leaf, Some(child)),
+        ] {
+            let layout = engine_features::UiLayout {
+                parent: parent.map(str::to_owned),
+                ..Default::default()
+            };
+            scene.entities.insert(
+                id.into(),
+                EntityDef {
+                    label: id.into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            engine_features::UI.into(),
+                            json!(engine_features::UiElement::default()),
+                        ),
+                        (engine_features::UI_LAYOUT.into(), json!(layout)),
+                    ]),
+                },
+            );
+        }
+        scene.entities.insert(
+            spatial.into(),
+            EntityDef {
+                label: "Attached spatial entity".into(),
+                parent: Some(child.into()),
+                components: BTreeMap::from([(
+                    "engine.transform3d@1".into(),
+                    json!(Transform::default()),
+                )]),
+            },
+        );
+        fs::write(&scene_path, serde_json::to_vec_pretty(&scene).unwrap()).unwrap();
+        let mut request = json!({"request_id":"ui-capture","path":SOURCE,"expected_revision":null,
+            "scene":"scene.json","expected_scene_revision":revision(&project),"entity_ids":[root],
+            "hierarchy":"ui","template_id":TEMPLATE,"label":"UI group"});
+        let receipt = project
+            .prefab_operation("capture", request.clone())
+            .unwrap();
+        let entities = receipt["template"]["entities"].as_object().unwrap();
+        assert_eq!(entities.len(), 4);
+        assert!(!entities.contains_key(outer));
+        assert_eq!(
+            entities[root]["components"][engine_features::UI_LAYOUT]["parent"],
+            Value::Null
+        );
+        assert_eq!(
+            entities[child]["components"][engine_features::UI_LAYOUT]["parent"],
+            root
+        );
+        let instance = project.prefab_operation("instantiate", json!({
+            "request_id":"ui-instance","scene":"scene.json","expected_revision":revision(&project),
+            "source":SOURCE,"instance":{"id":INSTANCE,"template_id":TEMPLATE}
+        })).unwrap();
+        let map = &instance["prefab"]["entity_map"];
+        let observed = project.inspect("scene.json").unwrap();
+        assert_eq!(
+            observed["scene"]["entities"][map[child].as_str().unwrap()]["components"]
+                [engine_features::UI_LAYOUT]["parent"],
+            map[root]
+        );
+        // A completed retry retains its decision despite the later scene edit;
+        // a new request must reconsider the original scene guard.
+        assert_eq!(
+            project
+                .prefab_operation("capture", request.clone())
+                .unwrap(),
+            receipt
+        );
+        request["request_id"] = json!("ui-stale");
+        assert_eq!(
+            project
+                .prefab_operation("capture", request)
+                .unwrap_err()
+                .code,
+            "prefab_conflict"
+        );
+    }
+
+    #[test]
+    fn ui_capture_rejects_unselected_external_parent_and_legacy_stays_transform_only() {
+        let (_temp, project) = project();
+        let other = "85000000-0000-4000-8000-000000000001";
+        let scene_path = project.root().join("scene.json");
+        let mut scene: Scene = serde_json::from_slice(&fs::read(&scene_path).unwrap()).unwrap();
+        for (id, transform_parent, ui_parent) in [(CHILD, None, None), (other, None, Some(CHILD))] {
+            scene.entities.insert(
+                id.into(),
+                EntityDef {
+                    label: id.into(),
+                    parent: transform_parent,
+                    components: BTreeMap::from([
+                        (
+                            engine_features::UI.into(),
+                            json!(engine_features::UiElement::default()),
+                        ),
+                        (
+                            engine_features::UI_LAYOUT.into(),
+                            json!(engine_features::UiLayout {
+                                parent: ui_parent.map(str::to_owned),
+                                ..Default::default()
+                            }),
+                        ),
+                    ]),
+                },
+            );
+        }
+        fs::write(&scene_path, serde_json::to_vec_pretty(&scene).unwrap()).unwrap();
+        let mut request = json!({"request_id":"legacy-capture","path":SOURCE,"expected_revision":null,
+            "scene":"scene.json","expected_scene_revision":revision(&project),"entity_ids":[CHILD],
+            "template_id":TEMPLATE,"label":"Legacy"});
+        let receipt = project
+            .prefab_operation("capture", request.clone())
+            .unwrap();
+        assert_eq!(
+            receipt["template"]["entities"].as_object().unwrap().len(),
+            1
+        );
+        // A spatial descendant whose UI parent is outside the selected group
+        // must not silently lose that separate hierarchy relationship.
+        request["request_id"] = json!("ui-external-reference");
+        request["path"] = json!("prefabs/rejected.prefab.json");
+        request["entity_ids"] = json!([other]);
+        request["hierarchy"] = json!("ui");
+        let external = "85000000-0000-4000-8000-000000000002";
+        let mut external_entity = scene.entities[other].clone();
+        external_entity.parent = None;
+        external_entity
+            .components
+            .get_mut(engine_features::UI_LAYOUT)
+            .unwrap()["parent"] = Value::Null;
+        scene.entities.insert(external.into(), external_entity);
+        scene
+            .entities
+            .get_mut(other)
+            .unwrap()
+            .components
+            .get_mut(engine_features::UI_LAYOUT)
+            .unwrap()["parent"] = Value::Null;
+        scene.entities.get_mut(other).unwrap().parent = None;
+        scene.entities.get_mut(CHILD).unwrap().parent = Some(other.into());
+        scene
+            .entities
+            .get_mut(CHILD)
+            .unwrap()
+            .components
+            .get_mut(engine_features::UI_LAYOUT)
+            .unwrap()["parent"] = json!(external);
+        fs::write(&scene_path, serde_json::to_vec_pretty(&scene).unwrap()).unwrap();
+        request["expected_scene_revision"] = json!(revision(&project));
+        let error = project.prefab_operation("capture", request).unwrap_err();
+        assert_eq!(error.code, "prefab_validation");
+        assert!(!project.root().join("prefabs/rejected.prefab.json").exists());
+        assert_eq!(
+            prefab_operation_schema("capture")["properties"]["hierarchy"]["enum"],
+            json!(["transform", "ui"])
+        );
+    }
+
     #[test]
     fn instantiate_rebase_capture_and_undo_use_guarded_scene_receipts() {
         let (_temp, project) = project();
