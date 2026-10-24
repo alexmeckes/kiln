@@ -436,6 +436,48 @@ impl WasmSimulation {
         serde_json::to_string(&serde_json::to_value(report).map_err(error)?).map_err(error)
     }
 
+    /// Pure shared focus policy over a compact, transient layout observation.
+    pub fn ui_focus(&self, request_json: &str) -> Result<String, JsValue> {
+        if request_json.len() > 2 * 1024 * 1024 {
+            return Err(error("UI focus request exceeds 2 MiB"));
+        }
+        #[derive(serde::Deserialize)]
+        struct Request {
+            report: engine_features::UiFocusObservation,
+            state: engine_features::UiFocusState,
+            command: engine_features::UiFocusCommand,
+        }
+        let mut request: Request = serde_json::from_str(request_json).map_err(error)?;
+        let focused = engine_features::ui_focus_observation_transition(
+            &request.report,
+            &mut request.state,
+            request.command,
+        );
+        serde_json::to_string(&serde_json::json!({"state":request.state,"focused":focused}))
+            .map_err(error)
+    }
+
+    /// Pure shared drag policy; device capture and queued inputs remain host-owned.
+    pub fn ui_drag(&self, request_json: &str) -> Result<String, JsValue> {
+        if request_json.len() > 2 * 1024 * 1024 {
+            return Err(error("UI drag request exceeds 2 MiB"));
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            report: engine_features::UiDragObservation,
+            state: engine_features::UiDragState,
+            command: engine_features::UiDragCommand,
+        }
+        let mut request: Request = serde_json::from_str(request_json).map_err(error)?;
+        let output = engine_features::ui_drag_observation_transition(
+            &request.report,
+            &mut request.state,
+            request.command,
+        );
+        serde_json::to_string(&serde_json::json!({"state":request.state,"messages":output.messages,"events":output.events})).map_err(error)
+    }
+
     /// World-anchor points use the same transient local-TRS bracket as drawing.
     pub fn ui_world_anchor_points(&self, alpha: f32) -> Result<String, JsValue> {
         let engine = self.simulation().engine();

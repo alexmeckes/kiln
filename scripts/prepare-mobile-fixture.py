@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the existing Arena scene plus two native touch controls via public operations."""
+"""Prepare Arena touch controls through public operations, optionally in an active modal scope."""
 import argparse
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def prepare(project):
+def prepare(project, modal=False):
     project.mkdir(parents=True, exist_ok=False)
     (project / 'scenes').mkdir()
     shutil.copy2(ROOT / 'examples/arena.scene.json', project / 'scenes/main.scene.json')
@@ -24,11 +24,32 @@ def prepare(project):
     schema = call('schema')
     observed = call('inspect', 'scenes/main.scene.json', '--project', project)
     operations = []
+    scope = 'ec000000-0000-4000-8000-000000000010'
+    if modal:
+        operations.append({
+            'op': 'entity.create', 'document_id': observed['document_id'],
+            'entity_id': scope,
+            'entity': {'label': 'Mobile modal touch scope', 'parent': None, 'components': {
+                'engine.ui@1': {'kind': 'panel', 'rect': [0, 0, 1, 1]},
+                'engine.ui_layout@1': {
+                    'direction': 'overlay',
+                    'width': {'kind': 'percent', 'value': 100},
+                    'height': {'kind': 'percent', 'value': 100},
+                },
+                'engine.ui_focus_scope@1': {
+                    'active': True, 'modal': True,
+                    'default_focus': 'ec000000-0000-4000-8000-000000000001',
+                },
+            }},
+        })
     for suffix, label, action, rect in [('1', 'Move right', 'move_x', [20, 160, 150, 80]), ('2', 'Move forward', 'move_z', [190, 160, 150, 80])]:
         operations.append({'op': 'entity.create', 'document_id': observed['document_id'], 'entity_id': f'ec000000-0000-4000-8000-00000000000{suffix}', 'entity': {'label': label, 'parent': None, 'components': {
             'engine.ui@1': {'kind': 'button', 'text': label, 'rect': rect, 'font_size': 18, 'background': [0.12, 0.25, 0.4, 1]},
             'engine.ui_control@1': {'kind': 'hold', 'action': action, 'value': 1},
         }}})
+    if modal:
+        for operation in operations[1:]:
+            operation['entity']['components']['engine.ui_layout@1'] = {'parent': scope}
     request = {'protocol_version': '1.0', 'request_id': 'mobile-fixture-controls', 'method': 'project.apply', 'params': {
         'documents': {observed['document_id']: observed['document_revision']},
         'validation_catalog': schema['validation_catalog'], 'operations': operations}}
@@ -41,4 +62,9 @@ def prepare(project):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--project', type=Path, required=True)
-    prepare(parser.parse_args().project.resolve())
+    parser.add_argument(
+        '--modal', action='store_true',
+        help='Wrap both touch controls in an active full-viewport modal focus scope',
+    )
+    args = parser.parse_args()
+    prepare(args.project.resolve(), modal=args.modal)

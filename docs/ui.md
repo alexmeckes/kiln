@@ -27,6 +27,9 @@ messages with the observed value revision; querying layout remains read-only.
 [Images, nine-slice panels and reusable themes](ui-visuals.md) add shared visual
 styles and native typed-widget painting. State paints leave hit geometry stable.
 
+[Shared drag and drop](ui-drag.md) adds typed sources/targets, shared pointer
+recognition and revision-guarded fixed-tick delivery. Game plugins own drop effects.
+
 ## Layout contract
 
 Add `engine.ui_layout@1` to a UI entity. Its `parent` is another UI UUID, independent
@@ -256,6 +259,9 @@ nearest focused scroll container. Sticks are interactive but not focusable.
 Gamepad View/Select (button 8) toggles UI focus only when no authored input map
 claims it. D-pad/A route to UI only while focused, preserving unfocused gameplay.
 An authored click action remains a one-sample pulse; hold controls remain held.
+
+See [focus scopes and modal routing](ui-focus.md) for nested dialogs, shared
+keyboard navigation, background input blocking and lifetime-safe focus restoration.
 
 ## Examples and verification
 

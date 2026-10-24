@@ -2,6 +2,8 @@
 //! Layout, visibility, text measurement and virtual-control mapping are owned by
 //! engine_features. This module only observes them and paints RGBA pixels.
 use engine_core::{EngineWorld, InputState};
+#[path = "native_ui_drag.rs"]
+mod drag;
 #[path = "native_ui_widgets.rs"]
 mod widgets;
 use engine_features::{
@@ -58,11 +60,13 @@ pub enum TouchPhase {
 pub struct NativeUi {
     nodes: BTreeMap<String, Node>,
     widgets: widgets::Widgets,
+    drag: drag::Drag,
     shortcut: [bool; 4],
     frame: NativeUiFrame,
     world_projections: engine_features::UiWorldProjections,
     scroll: BTreeMap<String, [f32; 2]>,
     focused: Option<String>,
+    focus_state: engine_features::UiFocusState,
     painted_focus: Option<String>,
     pointer: [f32; 2],
     pointer_owner: Option<String>,
@@ -83,6 +87,7 @@ impl NativeUi {
         Self {
             nodes: BTreeMap::new(),
             widgets: widgets::Widgets::default(),
+            drag: drag::Drag::default(),
             shortcut: [false; 4],
             frame: NativeUiFrame {
                 width: 1,
@@ -93,11 +98,13 @@ impl NativeUi {
                     elements: BTreeMap::new(),
                     focus_order: Vec::new(),
                     diagnostics: Vec::new(),
+                    routing: Default::default(),
                 },
             },
             world_projections: BTreeMap::new(),
             scroll: BTreeMap::new(),
             focused: None,
+            focus_state: Default::default(),
             painted_focus: None,
             pointer: [-1.; 2],
             pointer_owner: None,
@@ -136,16 +143,50 @@ impl NativeUi {
         self.focused.as_deref()
     }
 
+    pub fn frame_modal(&self) -> Option<&str> {
+        self.frame.layout.routing.active_modal.as_deref()
+    }
+
+    pub fn modal_active(&self) -> bool {
+        self.frame.layout.routing.active_modal.is_some()
+    }
+
+    pub fn input_captured(&self) -> bool {
+        self.focused.is_some() || self.modal_active() || self.drag.captured()
+    }
+
+    fn focus_command(&mut self, command: engine_features::UiFocusCommand) {
+        self.focus_state.focused = self.focused.clone();
+        self.focused = engine_features::ui_focus_transition(
+            &self.frame.layout,
+            &mut self.focus_state,
+            command,
+        );
+    }
+
     /// While true, the host must keep pointer motion out of gameplay bindings.
     pub fn pointer_captured(&self) -> bool {
-        self.pointer_owner.is_some()
+        self.pointer_owner.is_some() || self.modal_active() || self.drag.captured()
     }
 
     pub fn clear_input(&mut self) {
+        self.drag = drag::Drag::default();
+        self.clear_controls();
+    }
+
+    /// Release devices in the same runtime. Unlike replacement/load, this keeps
+    /// the ordered cancellation for the next fixed input boundary.
+    pub fn cancel_input(&mut self) {
+        self.drag.soft_cancel(&self.frame.layout);
+        self.clear_controls();
+    }
+
+    fn clear_controls(&mut self) {
         self.widgets.clear();
         self.pointer = [-1.; 2];
         self.shortcut = [false; 4];
         self.focused = None;
+        self.focus_state = Default::default();
         self.pointer_owner = None;
         self.touches.clear();
         self.key_owner = None;
@@ -201,6 +242,9 @@ impl NativeUi {
             },
             projections,
         )?;
+        self.drag.synchronize(&report, world.tick());
+        self.drag
+            .command(&report, engine_features::UiDragCommand::Reconcile);
         self.world_projections = projections.clone();
         // The solver can clamp offsets after a resize or content change. Keep
         // the event accumulator aligned with the last admitted layout.
@@ -222,6 +266,7 @@ impl NativeUi {
                     .paint(
                         contains(resolved.clip, self.pointer),
                         self.pointer_owner.as_deref() == Some(id)
+                            || self.drag.source() == Some(id)
                             || self.touches.values().any(|(owner, _)| owner == id)
                             || self
                                 .key_owner
@@ -363,6 +408,8 @@ impl NativeUi {
                         old.control == node.control
                             && old.ui.action == node.ui.action
                             && old.lifetime == node.lifetime
+                            && old.resolved.drag_source.as_ref().map(|v| &v.source)
+                                == node.resolved.drag_source.as_ref().map(|v| &v.source)
                     })
             })
         };
@@ -375,13 +422,12 @@ impl NativeUi {
         if self.key_owner.as_ref().is_some_and(|(_, id)| !eligible(id)) {
             self.key_owner = None;
         }
-        if self
-            .focused
-            .as_ref()
-            .is_some_and(|id| !report.focus_order.contains(id))
-        {
-            self.focused = None;
-        }
+        self.focus_state.focused = self.focused.clone();
+        self.focused = engine_features::ui_focus_transition(
+            &report,
+            &mut self.focus_state,
+            engine_features::UiFocusCommand::Reconcile,
+        );
         let changed = self.nodes != nodes
             || self.frame.width != width
             || self.frame.height != height
@@ -534,18 +580,44 @@ impl NativeUi {
     pub fn pointer_move(&mut self, point: [f32; 2]) {
         if point.iter().all(|value| value.is_finite()) {
             self.pointer = point;
+            self.drag.command(
+                &self.frame.layout,
+                engine_features::UiDragCommand::Move {
+                    pointer: "mouse".into(),
+                    point,
+                },
+            );
         }
     }
 
     /// One primary pointer is supported. Returns whether authored UI owns it.
     pub fn pointer_button(&mut self, down: bool) -> bool {
         if down {
+            if self.drag.pointer() == Some("mouse") {
+                return true;
+            }
+            if let Some(id) = self.hit(self.pointer, true)
+                && self.frame.layout.elements[&id].drag_source.is_some()
+            {
+                self.drag.command(
+                    &self.frame.layout,
+                    engine_features::UiDragCommand::Down {
+                        entity: id.clone(),
+                        pointer: "mouse".into(),
+                        point: self.pointer,
+                    },
+                );
+                if self.drag.pointer() == Some("mouse") {
+                    self.focus_command(engine_features::UiFocusCommand::Set(id));
+                }
+                return true;
+            }
             self.pointer_owner = self.hit(self.pointer, true);
-            self.focused = self
-                .pointer_owner
-                .as_ref()
-                .filter(|id| self.frame.layout.focus_order.contains(id))
-                .cloned();
+            if let Some(id) = self.pointer_owner.clone() {
+                self.focus_command(engine_features::UiFocusCommand::Set(id));
+            } else {
+                self.focus_command(engine_features::UiFocusCommand::Clear);
+            }
             if let Some(id) = &self.pointer_owner {
                 if self.widgets.is_widget(id) {
                     return true;
@@ -555,7 +627,16 @@ impl NativeUi {
                 }
                 return true;
             }
-            false
+            self.modal_active()
+        } else if self.drag.pointer() == Some("mouse") {
+            self.drag.command(
+                &self.frame.layout,
+                engine_features::UiDragCommand::Up {
+                    pointer: "mouse".into(),
+                    point: self.pointer,
+                },
+            );
+            true
         } else if let Some(id) = self.pointer_owner.take() {
             if self.widgets.is_widget(&id) {
                 if let Some(node) = self.nodes.get(&id)
@@ -577,7 +658,7 @@ impl NativeUi {
             }
             true
         } else {
-            false
+            self.modal_active()
         }
     }
 
@@ -590,21 +671,37 @@ impl NativeUi {
         match phase {
             TouchPhase::Started => {
                 if self.touches.len() >= 10 || self.touches.contains_key(&finger) {
-                    return false;
+                    return self.modal_active();
                 }
                 let Some(id) = self.hit(point, true) else {
-                    return false;
+                    return self.modal_active();
                 };
+                if self.frame.layout.elements[&id].drag_source.is_some() {
+                    let pointer = format!("touch:{finger}");
+                    self.drag.command(
+                        &self.frame.layout,
+                        engine_features::UiDragCommand::Down {
+                            entity: id.clone(),
+                            pointer: pointer.clone(),
+                            point,
+                        },
+                    );
+                    if self.drag.pointer() == Some(pointer.as_str()) {
+                        self.focus_command(engine_features::UiFocusCommand::Set(id.clone()));
+                    }
+                    self.touches.insert(finger, (id, point));
+                    return true;
+                }
                 if self.touches.values().any(|(owner, _)| owner == &id)
                     || self.pointer_owner.as_ref() == Some(&id)
                 {
-                    return false;
+                    return self.modal_active();
                 }
                 if let Some(value) = self.control_value(&id, point) {
                     self.pending_controls.insert(id.clone(), value);
                 }
                 if self.frame.layout.focus_order.contains(&id) {
-                    self.focused = Some(id.clone());
+                    self.focus_command(engine_features::UiFocusCommand::Set(id.clone()));
                 }
                 self.touches.insert(finger, (id, point));
                 true
@@ -612,15 +709,42 @@ impl NativeUi {
             TouchPhase::Moved => {
                 if let Some((_, position)) = self.touches.get_mut(&finger) {
                     *position = point;
+                    self.drag.command(
+                        &self.frame.layout,
+                        engine_features::UiDragCommand::Move {
+                            pointer: format!("touch:{finger}"),
+                            point,
+                        },
+                    );
                     true
                 } else {
-                    false
+                    self.modal_active()
                 }
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
                 let Some((id, _)) = self.touches.remove(&finger) else {
-                    return false;
+                    return self.modal_active();
                 };
+                if self
+                    .frame
+                    .layout
+                    .elements
+                    .get(&id)
+                    .is_some_and(|node| node.drag_source.is_some())
+                {
+                    let pointer = format!("touch:{finger}");
+                    if self.drag.pointer() == Some(pointer.as_str()) {
+                        self.drag.command(
+                            &self.frame.layout,
+                            if matches!(phase, TouchPhase::Cancelled) {
+                                engine_features::UiDragCommand::Cancel
+                            } else {
+                                engine_features::UiDragCommand::Up { pointer, point }
+                            },
+                        );
+                    }
+                    return true;
+                }
                 if matches!(phase, TouchPhase::Cancelled) {
                     self.pending_controls.remove(&id);
                 } else if self.widgets.is_widget(&id) {
@@ -678,6 +802,13 @@ impl NativeUi {
             .is_some_and(|id| self.widgets.is_text(id))
     }
     pub fn key(&mut self, code: &str, down: bool, repeat: bool, shift: bool) -> bool {
+        if code == "Escape" && self.drag.captured() {
+            if down && !repeat {
+                self.drag
+                    .command(&self.frame.layout, engine_features::UiDragCommand::Cancel);
+            }
+            return true;
+        }
         if let Some(index) = ["ControlLeft", "ControlRight", "SuperLeft", "SuperRight"]
             .iter()
             .position(|key| *key == code)
@@ -712,23 +843,25 @@ impl NativeUi {
             return true;
         }
         let Some(id) = self.focused.clone() else {
-            return false;
+            return self.modal_active();
         };
         match code {
             "Escape" => {
                 if down {
-                    self.focused = None;
+                    self.focus_command(engine_features::UiFocusCommand::Clear);
                     self.key_owner = None;
                 }
                 true
             }
             "ArrowDown" | "ArrowRight" | "ArrowUp" | "ArrowLeft" => {
                 if down && !repeat {
-                    self.move_focus(if matches!(code, "ArrowUp" | "ArrowLeft") {
-                        -1
-                    } else {
-                        1
-                    });
+                    self.focus_command(engine_features::UiFocusCommand::Direction(match code {
+                        "ArrowUp" => [0., -1.],
+                        "ArrowDown" => [0., 1.],
+                        "ArrowLeft" => [-1., 0.],
+                        _ => [1., 0.],
+                    }));
+                    self.key_owner = None;
                 }
                 true
             }
@@ -740,7 +873,7 @@ impl NativeUi {
                     if matches!(node.control, Some(UiControl::Hold { .. })) {
                         self.key_owner = Some((code.into(), id.clone()));
                         self.pending_controls.insert(id, [1., 0.]);
-                    } else if node.control.is_none() {
+                    } else if node.control.is_none() && node.ui.action.is_some() {
                         self.pulses.insert(id);
                     }
                 }
@@ -757,19 +890,11 @@ impl NativeUi {
     }
 
     fn move_focus(&mut self, direction: isize) {
-        let order = &self.frame.layout.focus_order;
-        if order.is_empty() {
-            self.focused = None;
-            return;
-        }
-        let current = self
-            .focused
-            .as_ref()
-            .and_then(|id| order.iter().position(|item| item == id));
-        let next = current.map_or(if direction > 0 { 0 } else { order.len() - 1 }, |index| {
-            (index as isize + direction).rem_euclid(order.len() as isize) as usize
+        self.focus_command(if direction > 0 {
+            engine_features::UiFocusCommand::Next
+        } else {
+            engine_features::UiFocusCommand::Previous
         });
-        self.focused = Some(order[next].clone());
         self.key_owner = None;
     }
 
@@ -779,6 +904,20 @@ impl NativeUi {
         }
         let mut id = self.hit(self.pointer, false);
         while let Some(current) = id {
+            if let Some(modal) = &self.frame.layout.routing.active_modal {
+                let mut ancestor = Some(current.as_str());
+                let mut inside = false;
+                while let Some(id) = ancestor {
+                    if id == modal {
+                        inside = true;
+                        break;
+                    }
+                    ancestor = self.nodes.get(id).and_then(|node| node.parent.as_deref());
+                }
+                if !inside {
+                    return true;
+                }
+            }
             let Some(node) = self.nodes.get(&current) else {
                 break;
             };
@@ -799,7 +938,7 @@ impl NativeUi {
             }
             id = node.parent.clone();
         }
-        false
+        self.modal_active()
     }
 
     fn scroll_focused(&mut self, code: &str) {
@@ -831,19 +970,33 @@ impl NativeUi {
     }
 
     pub fn take_input(&mut self, world: &EngineWorld) -> Result<InputState, String> {
-        if !world.query::<UiWidget>().is_empty() {
-            let layout = engine_features::resolve_world_ui_layout_projected(
-                world,
-                &UiLayoutRequest {
-                    viewport: self.frame.layout.viewport,
-                    scroll: self.scroll.clone(),
-                },
-                &self.world_projections,
-            )?;
-            self.widgets.reconcile(world, &layout);
-        } else {
-            self.widgets.clear();
-        }
+        let layout = engine_features::resolve_world_ui_layout_projected(
+            world,
+            &UiLayoutRequest {
+                viewport: self.frame.layout.viewport,
+                scroll: self
+                    .scroll
+                    .iter()
+                    .filter(|(id, _)| {
+                        world.get::<UiLayout>(id).is_some_and(|layout| {
+                            layout.overflow == engine_features::UiOverflow::Scroll
+                        })
+                    })
+                    .map(|(id, offset)| (id.clone(), *offset))
+                    .collect(),
+            },
+            &self.world_projections,
+        )?;
+        self.widgets.reconcile(world, &layout);
+        self.drag
+            .command(&layout, engine_features::UiDragCommand::Reconcile);
+        self.focus_state.focused = self.focused.clone();
+        self.focused = engine_features::ui_focus_transition(
+            &layout,
+            &mut self.focus_state,
+            engine_features::UiFocusCommand::Reconcile,
+        );
+        self.frame.layout = layout;
         // Several fixed ticks may run between device paints. Reconcile against
         // current source and visibility before consuming an observation, so a
         // destroyed/recreated or rebound control cannot inherit old capture.
@@ -853,27 +1006,13 @@ impl NativeUi {
             || self.key_owner.is_some()
             || !self.touches.is_empty()
         {
-            let current = engine_features::resolve_world_ui_layout_projected(
-                world,
-                &UiLayoutRequest {
-                    viewport: self.frame.layout.viewport,
-                    scroll: self
-                        .scroll
-                        .iter()
-                        .filter(|(id, _)| {
-                            world.get::<UiLayout>(id).is_some_and(|layout| {
-                                layout.overflow == engine_features::UiOverflow::Scroll
-                            })
-                        })
-                        .map(|(id, offset)| (id.clone(), *offset))
-                        .collect(),
-                },
-                &self.world_projections,
-            )?;
+            let current = &self.frame.layout;
             let eligible = |id: &String| {
                 self.nodes.get(id).is_some_and(|old| {
                     world.entity_lifetime(id).as_ref() == Some(&old.lifetime)
                         && world.get::<UiControl>(id) == old.control.as_ref()
+                        && world.get::<engine_features::UiDragSource>(id)
+                            == old.resolved.drag_source.as_ref().map(|v| &v.source)
                         && world
                             .get::<UiElement>(id)
                             .is_some_and(|ui| ui.action == old.ui.action)
@@ -924,7 +1063,14 @@ impl NativeUi {
                 input.actions.insert(action.clone(), 1.);
             }
         }
-        input.messages = self.widgets.messages()?;
+        input.messages = self.drag.messages(&self.frame.layout, world.tick());
+        let drag_bytes = serde_json::to_vec(&input.messages)
+            .map_err(|error| error.to_string())?
+            .len();
+        input.messages.extend(self.widgets.messages(
+            31 - input.messages.len(),
+            (48 * 1024usize).saturating_sub(drag_bytes),
+        )?);
         input.validate()?;
         self.pending_controls.clear();
         self.pulses.clear();
@@ -1347,6 +1493,306 @@ mod tests {
             }}
         }})).unwrap(),1).unwrap()
     }
+
+    const DRAG_SOURCE: &str = "d2000000-0000-4000-8000-000000000020";
+    const DROP_TARGET: &str = "d2000000-0000-4000-8000-000000000021";
+
+    fn drag_engine() -> engine_core::Engine {
+        engine()
+            .edited_candidate(|world| {
+                for (id, rect, declaration) in [
+                    (
+                        DRAG_SOURCE,
+                        [8, 75, 80, 40],
+                        (
+                            engine_features::UI_DRAG_SOURCE,
+                            json!({"payload":{"kind":"fixture","value":"card"},"threshold":8}),
+                        ),
+                    ),
+                    (
+                        DROP_TARGET,
+                        [180, 75, 100, 40],
+                        (
+                            engine_features::UI_DROP_TARGET,
+                            json!({"accepts":["fixture"]}),
+                        ),
+                    ),
+                ] {
+                    world.spawn(
+                        id,
+                        engine_model::EntityDef {
+                            label: "Drag surface".into(),
+                            parent: None,
+                            components: [
+                                (UI.into(), json!({"kind":"panel","rect":rect})),
+                                (declaration.0.into(), declaration.1),
+                            ]
+                            .into(),
+                        },
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap()
+    }
+
+    fn drag_kinds(input: &InputState) -> Vec<&str> {
+        input
+            .messages
+            .iter()
+            .filter(|message| message.channel == engine_features::UI_DRAG_CHANNEL)
+            .map(|message| message.payload["kind"].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn pointer_drag_threshold_and_ordered_delivery_are_read_only() {
+        let mut engine = drag_engine();
+        let checkpoint = engine.checkpoint().unwrap();
+        let mut ui = NativeUi::new();
+        ui.render(engine.world(), 320, 180).unwrap();
+        ui.pointer_move([20., 90.]);
+        assert!(ui.pointer_button(true));
+        assert!(ui.pointer_captured());
+        assert_eq!(ui.focused(), Some(DRAG_SOURCE));
+        ui.pointer_move([23., 91.]);
+        ui.pointer_button(false);
+        assert!(ui.take_input(engine.world()).unwrap().messages.is_empty());
+        ui.pointer_move([20., 90.]);
+        ui.pointer_button(true);
+        ui.pointer_move([205., 90.]);
+        ui.pointer_button(false);
+        let input = ui.take_input(engine.world()).unwrap();
+        assert_eq!(drag_kinds(&input), ["start", "move", "drop"]);
+        assert_eq!(input.messages[2].payload["target"], DROP_TARGET);
+        assert!(input.actions.is_empty());
+        assert!(!ui.pointer_captured());
+        assert_eq!(engine.checkpoint().unwrap(), checkpoint);
+        engine.step(input).unwrap();
+        assert_eq!(
+            engine
+                .world()
+                .resource::<engine_features::UiDragEvents>()
+                .unwrap()
+                .events
+                .len(),
+            3
+        );
+        assert!(ui.take_input(engine.world()).unwrap().messages.is_empty());
+    }
+
+    #[test]
+    fn touch_drag_keeps_one_pointer_and_cancellation_never_clicks() {
+        let engine = drag_engine();
+        let mut ui = NativeUi::new();
+        ui.render(engine.world(), 320, 180).unwrap();
+        assert!(ui.touch(1, TouchPhase::Started, [20., 90.]));
+        assert_eq!(ui.focused(), Some(DRAG_SOURCE));
+        assert!(ui.touch(2, TouchPhase::Started, [30., 90.]));
+        ui.touch(2, TouchPhase::Moved, [205., 90.]);
+        ui.touch(2, TouchPhase::Ended, [205., 90.]);
+        assert!(ui.take_input(engine.world()).unwrap().messages.is_empty());
+        ui.touch(1, TouchPhase::Moved, [205., 90.]);
+        ui.touch(1, TouchPhase::Cancelled, [205., 90.]);
+        let input = ui.take_input(engine.world()).unwrap();
+        assert_eq!(drag_kinds(&input), ["start", "move", "cancel"]);
+        assert!(input.actions.is_empty());
+        assert!(!ui.touch(1, TouchPhase::Ended, [205., 90.]));
+    }
+
+    #[test]
+    fn drag_source_keyboard_focus_never_synthesizes_click_or_drag() {
+        let engine = drag_engine();
+        let before = engine.checkpoint().unwrap();
+        let mut ui = NativeUi::new();
+        ui.render(engine.world(), 320, 180).unwrap();
+        assert!(ui.key("Tab", true, false, false));
+        assert_eq!(ui.focused(), Some(BUTTON));
+        assert!(ui.key("Tab", true, false, false));
+        assert_eq!(ui.focused(), Some(DRAG_SOURCE));
+        for code in ["Enter", "Space"] {
+            assert!(ui.key(code, true, false, false));
+            assert!(ui.key(code, false, false, false));
+            assert!(ui.pulses.is_empty());
+            let sample = ui.take_input(engine.world()).unwrap();
+            assert!(sample.actions.is_empty());
+            assert!(sample.messages.is_empty());
+            assert!(!ui.pointer_captured());
+        }
+        assert_eq!(engine.checkpoint().unwrap(), before);
+    }
+
+    #[test]
+    fn focus_cancel_delivers_once_while_load_discards_old_device_observations() {
+        let mut engine = drag_engine();
+        let mut ui = NativeUi::new();
+        ui.render(engine.world(), 320, 180).unwrap();
+        ui.pointer_move([20., 90.]);
+        ui.pointer_button(true);
+        ui.pointer_move([205., 90.]);
+        let started = ui.take_input(engine.world()).unwrap();
+        assert_eq!(drag_kinds(&started), ["start", "move"]);
+        engine.step(started).unwrap();
+        ui.cancel_input();
+        let input = ui.take_input(engine.world()).unwrap();
+        assert_eq!(drag_kinds(&input), ["cancel"]);
+        assert!(!ui.pointer_button(false));
+        assert!(ui.take_input(engine.world()).unwrap().messages.is_empty());
+        ui.pointer_move([20., 90.]);
+        ui.pointer_button(true);
+        ui.pointer_move([205., 90.]);
+        ui.clear_input();
+        assert!(ui.take_input(engine.world()).unwrap().messages.is_empty());
+        assert!(!ui.pointer_captured());
+    }
+
+    #[test]
+    fn pointer_motion_coalesces_and_gesture_queue_stays_bounded() {
+        let mut engine = drag_engine();
+        let mut ui = NativeUi::new();
+        ui.render(engine.world(), 320, 180).unwrap();
+        for _ in 0..12 {
+            ui.pointer_move([20., 90.]);
+            ui.pointer_button(true);
+            for x in 30..210 {
+                ui.pointer_move([x as f32, 90.]);
+            }
+            ui.pointer_button(false);
+        }
+        let input = ui.take_input(engine.world()).unwrap();
+        assert!(input.messages.len() <= 16);
+        assert!(input.messages.len() >= 3);
+        assert!(input.messages.chunks(3).all(|gesture| {
+            gesture.len() == 3
+                && gesture[0].payload["kind"] == "start"
+                && gesture[1].payload["kind"] == "move"
+                && gesture[2].payload["kind"] == "drop"
+        }));
+        engine.step(input).unwrap();
+        ui.render(engine.world(), 320, 180).unwrap();
+        ui.pointer_move([20., 90.]);
+        ui.pointer_button(true);
+        ui.pointer_move([205., 90.]);
+        ui.pointer_button(false);
+        let next = ui.take_input(engine.world()).unwrap();
+        assert_eq!(drag_kinds(&next), ["start", "move", "drop"]);
+        engine.step(next).unwrap();
+        assert_eq!(
+            engine
+                .world()
+                .resource::<engine_features::UiDragEvents>()
+                .unwrap()
+                .events
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn source_recreation_before_tick_releases_native_drag_capture() {
+        let mut engine = drag_engine();
+        let mut ui = NativeUi::new();
+        ui.render(engine.world(), 320, 180).unwrap();
+        ui.pointer_move([20., 90.]);
+        ui.pointer_button(true);
+        ui.pointer_move([205., 90.]);
+        let started = ui.take_input(engine.world()).unwrap();
+        engine.step(started).unwrap();
+        let mut recreated = engine
+            .edited_candidate(|world| {
+                world.despawn(DRAG_SOURCE)?;
+                world.spawn(
+                    DRAG_SOURCE,
+                    engine_model::EntityDef {
+                        label: "Replacement source".into(),
+                        parent: None,
+                        components: [
+                            (UI.into(), json!({"kind":"panel","rect":[8,75,80,40]})),
+                            (
+                                engine_features::UI_DRAG_SOURCE.into(),
+                                json!({"payload":{"kind":"fixture","value":"card"},"threshold":8}),
+                            ),
+                        ]
+                        .into(),
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let input = ui.take_input(recreated.world()).unwrap();
+        assert!(!ui.pointer_captured());
+        assert!(!ui.pointer_button(false));
+        recreated.step(input).unwrap();
+        assert!(
+            recreated
+                .world()
+                .resource::<engine_features::UiDragEvents>()
+                .unwrap()
+                .events
+                .is_empty()
+        );
+    }
+    #[test]
+    fn nested_modal_focus_restores_and_blocks_background_capture() {
+        const OUTER: &str = "d2000000-0000-4000-8000-000000000010";
+        const INNER: &str = "d2000000-0000-4000-8000-000000000011";
+        let engine = engine().edited_candidate(|world| {
+            for (id, parent, x) in [(OUTER, None, 200), (INNER, Some(OUTER), 0)] {
+                world.spawn(id, engine_model::EntityDef {
+                    label: "Modal".into(), parent: None,
+                    components: [
+                        (UI.into(), json!({"kind":"button","text":"Modal","rect":[x,70,100,40],"action":"confirm"})),
+                        (UI_LAYOUT.into(), json!({"parent":parent})),
+                        (engine_features::UI_FOCUS_SCOPE.into(), json!({"active":false,"default_focus":id})),
+                    ].into(),
+                })?;
+            }
+            Ok(())
+        }).unwrap();
+        let mut ui = NativeUi::new();
+        ui.render(engine.world(), 400, 240).unwrap();
+        ui.key("Tab", true, false, false);
+        assert_eq!(ui.focused(), Some(BUTTON));
+        ui.pointer_move([30., 20.]);
+        ui.pointer_button(true);
+        ui.pointer_button(false);
+        let outer = engine
+            .edited_candidate(|world| {
+                world
+                    .get_mut::<engine_features::UiFocusScope>(OUTER)
+                    .unwrap()
+                    .active = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(ui.take_input(outer.world()).unwrap().actions.is_empty());
+        assert_eq!(ui.focused(), Some(OUTER));
+        ui.render(outer.world(), 400, 240).unwrap();
+        assert!(ui.pointer_button(true));
+        assert_eq!(ui.focused(), Some(OUTER));
+        assert!(ui.key("Escape", true, false, false));
+        assert_eq!(ui.focused(), Some(OUTER));
+        let inner = outer
+            .edited_candidate(|world| {
+                world
+                    .get_mut::<engine_features::UiFocusScope>(INNER)
+                    .unwrap()
+                    .active = true;
+                Ok(())
+            })
+            .unwrap();
+        ui.render(inner.world(), 400, 240).unwrap();
+        assert_eq!(ui.focused(), Some(INNER));
+        ui.render(outer.world(), 400, 240).unwrap();
+        assert_eq!(ui.focused(), Some(OUTER));
+        ui.render(engine.world(), 400, 240).unwrap();
+        assert_eq!(ui.focused(), Some(BUTTON));
+        ui.clear_input();
+        ui.render(outer.world(), 400, 240).unwrap();
+        ui.render(engine.world(), 400, 240).unwrap();
+        assert_eq!(ui.focused(), None);
+    }
+
     #[cfg(feature = "native")]
     #[test]
     fn controller_confirm_and_cancel_keep_ui_ownership_until_release() {
@@ -1589,6 +2035,57 @@ mod tests {
         assert!((ui.frame.layout.elements[BUTTON].scroll[1] - expected).abs() < 0.001);
         assert!(ui.key("Home", true, false, false));
         assert_eq!(ui.scroll[BUTTON], [0., 0.]);
+    }
+
+    #[test]
+    fn removed_scroll_container_discards_stale_offsets_and_capture_before_paint() {
+        const CONTENT: &str = "d2000000-0000-4000-8000-000000000002";
+        let engine = engine()
+            .edited_candidate(|world| {
+                *world.get_mut::<UiLayout>(BUTTON).unwrap() = serde_json::from_value(json!({
+                    "direction":"column","overflow":"scroll"
+                }))
+                .unwrap();
+                world.spawn(
+                    CONTENT,
+                    engine_model::EntityDef {
+                        label: "Tall scroll content".into(),
+                        parent: None,
+                        components: [
+                            (UI.into(), json!({"kind":"panel","rect":[0,0,160,400]})),
+                            (UI_LAYOUT.into(), json!({"parent":BUTTON})),
+                        ]
+                        .into(),
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let mut ui = NativeUi::new();
+        ui.render(engine.world(), 320, 180).unwrap();
+        ui.pointer_move([30., 20.]);
+        assert!(ui.scroll([0., 25.]));
+        assert_eq!(ui.scroll[BUTTON], [0., 25.]);
+        assert!(ui.pointer_button(true));
+        assert!(ui.pointer_button(false));
+        assert!(ui.pointer_button(true));
+        assert!(ui.pointer_captured());
+        assert!(ui.pulses.contains(BUTTON));
+        let removed = engine
+            .edited_candidate(|world| {
+                world.despawn(CONTENT)?;
+                world.despawn(BUTTON)?;
+                Ok(())
+            })
+            .unwrap();
+        // No intervening render: stale device scroll must not enter the fresh
+        // layout request, and the deleted button cannot retain its queued click.
+        let input = ui.take_input(removed.world()).unwrap();
+        assert!(input.actions.is_empty());
+        assert!(!ui.pointer_captured());
+        assert!(ui.pulses.is_empty());
+        assert!(ui.pending_controls.is_empty());
+        assert_eq!(ui.focused(), None);
     }
 
     #[test]

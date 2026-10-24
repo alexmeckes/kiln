@@ -133,6 +133,7 @@ fn map_from_source(source: UiSource<'_>, sample: &UiInputSample) -> Result<Input
     if sample.controls.len() > 10 {
         return Err("At most ten virtual controls may be sampled at once".into());
     }
+    let routing = crate::ui_focus::routing(source)?;
     let mut seen = BTreeSet::new();
     let mut actions = BTreeMap::<String, f32>::new();
     for sampled in &sample.controls {
@@ -151,7 +152,8 @@ fn map_from_source(source: UiSource<'_>, sample: &UiInputSample) -> Result<Input
             .component::<UiControl>(&sampled.entity, UI_CONTROL)?
             .ok_or("UI input entity has no control")?;
         validate_ui_control(&control)?;
-        let visible = visible_in_tree(source, &sampled.entity)?
+        let visible = crate::ui_focus::eligible(source, &sampled.entity, &routing)?
+            && visible_in_tree(source, &sampled.entity)?
             && !source
                 .component::<crate::UiStyle>(&sampled.entity, crate::UI_STYLE)?
                 .is_some_and(|s| s.disabled);
@@ -245,6 +247,10 @@ pub fn ui_scene(world: &EngineWorld) -> Result<Scene, String> {
         let mut components = BTreeMap::new();
         copy::<UiElement>(world, &id, UI, &mut components)?;
         copy::<UiLayout>(world, &id, UI_LAYOUT, &mut components)?;
+        copy::<crate::UiFocusScope>(world, &id, crate::UI_FOCUS_SCOPE, &mut components)?;
+        copy::<crate::UiDragSource>(world, &id, crate::UI_DRAG_SOURCE, &mut components)?;
+        copy::<crate::UiDropTarget>(world, &id, crate::UI_DROP_TARGET, &mut components)?;
+        copy::<crate::UiDragSourceState>(world, &id, crate::UI_DRAG_SOURCE_STATE, &mut components)?;
         copy::<crate::UiProgress>(world, &id, crate::UI_PROGRESS, &mut components)?;
         copy::<crate::UiWorldAnchor>(world, &id, crate::UI_WORLD_ANCHOR, &mut components)?;
         copy::<UiState>(world, &id, UI_STATE, &mut components)?;

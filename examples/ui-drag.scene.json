@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "id": "44000000-0000-4000-8000-000000000000",
+  "label": "Shared UI drag fixture",
+  "entities": {
+    "44000000-0000-4000-8000-000000000001": {
+      "label": "Drag item",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "panel",
+          "text": "Drag item",
+          "rect": [40, 40, 100, 80],
+          "font_size": 18,
+          "background": [0.12, 0.32, 0.52, 1],
+          "visible": true
+        },
+        "engine.ui_drag_source@1": {
+          "payload": {
+            "kind": "item",
+            "value": "map"
+          },
+          "threshold": 8,
+          "disabled": false
+        }
+      }
+    },
+    "44000000-0000-4000-8000-000000000002": {
+      "label": "Item target",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "panel",
+          "text": "Item target",
+          "rect": [260, 40, 120, 100],
+          "font_size": 18,
+          "background": [0.1, 0.4, 0.2, 1],
+          "visible": true
+        },
+        "engine.ui_drop_target@1": {
+          "accepts": ["item"],
+          "disabled": false
+        }
+      }
+    },
+    "44000000-0000-4000-8000-000000000003": {
+      "label": "Other target",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "panel",
+          "text": "Other target",
+          "rect": [440, 40, 120, 100],
+          "font_size": 18,
+          "background": [0.4, 0.15, 0.12, 1],
+          "visible": true
+        },
+        "engine.ui_drop_target@1": {
+          "accepts": ["other"],
+          "disabled": false
+        }
+      }
+    },
+    "44000000-0000-4000-8000-000000000010": {
+      "label": "Modal interrupts drag",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "panel",
+          "text": "Modal interrupts drag",
+          "rect": [200, 200, 320, 200],
+          "font_size": 18,
+          "background": [0.1, 0.12, 0.25, 1],
+          "visible": false
+        },
+        "engine.ui_focus_scope@1": {
+          "active": false,
+          "modal": true,
+          "order": 10,
+          "default_focus": null
+        }
+      }
+    }
+  }
+}

@@ -287,7 +287,7 @@ impl MobilePlayer {
             return Ok(());
         };
         if devices.ui_origin != viewport.origin || devices.ui_size != viewport.size {
-            devices.ui.clear_input();
+            devices.ui.cancel_input();
             devices.input.reset();
         }
         devices.ui_origin = viewport.origin;
@@ -312,9 +312,12 @@ impl MobilePlayer {
         }
         while self.accumulator >= DT {
             let ui = devices.ui.take_input(self.runtime.engine().world())?;
-            let input = devices
-                .input
-                .sample(self.runtime.engine().world(), ui, false)?;
+            devices.input.set_modal_captured(devices.ui.modal_active());
+            let input = devices.input.sample(
+                self.runtime.engine().world(),
+                ui,
+                devices.ui.input_captured(),
+            )?;
             if input.actions.values().any(|value| *value != 0.) {
                 self.action_samples += 1;
             }
@@ -331,7 +334,7 @@ impl MobilePlayer {
             let paused = self.runtime.paused();
             self.runtime.step(input)?;
             if self.runtime.paused() != paused {
-                devices.ui.clear_input();
+                devices.ui.cancel_input();
                 devices.input.reset();
             }
             self.accumulator -= DT;
@@ -442,7 +445,7 @@ impl ApplicationHandler for MobilePlayer {
                     self.focused = focus;
                     self.reset_clock();
                     if let Some(devices) = &mut self.devices {
-                        devices.ui.clear_input();
+                        devices.ui.cancel_input();
                         devices.input.reset();
                         devices.audio.sync(
                             self.runtime.engine().world(),
@@ -457,7 +460,7 @@ impl ApplicationHandler for MobilePlayer {
                         let pixels = Platform::pixels(&devices.window);
                         if pixels.width == 0 || pixels.height == 0 {
                             devices.admitted = false;
-                            devices.ui.clear_input();
+                            devices.ui.cancel_input();
                             devices.input.reset();
                             devices
                                 .audio
@@ -469,7 +472,7 @@ impl ApplicationHandler for MobilePlayer {
                                 (pixels.height as f64 / devices.scale).round().max(1.) as u32,
                             ];
                             if size != devices.size {
-                                devices.ui.clear_input();
+                                devices.ui.cancel_input();
                                 devices.input.reset();
                             }
                             devices.size = size;

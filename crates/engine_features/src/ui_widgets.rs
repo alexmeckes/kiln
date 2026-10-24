@@ -356,6 +356,14 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             continue;
         };
         let result: Result<UiValue, String> = (|| {
+            let source = crate::ui_source::UiSource::World(world);
+            if !crate::ui_focus::eligible(
+                source,
+                &message.entity,
+                &crate::ui_focus::routing(source)?,
+            )? {
+                return Err("UI widget is outside the active modal scope".into());
+            }
             if widget.disabled
                 || widget.read_only
                 || world
@@ -420,9 +428,14 @@ pub fn ui_preview_builder(builder: EngineBuilder) -> Result<EngineBuilder, Strin
         SystemDescriptor::new("ui_preview.initialize"),
         |world, context| {
             initialize(world)?;
+            crate::ui_drag::initialize(world)?;
             crate::ui_locale::initialize(world)?;
             crate::ui::update(world, context)
         },
+    )?;
+    builder.add_system(
+        SystemDescriptor::new("ui_preview.drag").before("ui_preview.resolve"),
+        crate::ui_drag::update,
     )?;
     builder.add_system(SystemDescriptor::new("ui_preview.widgets"), update)?;
     builder.add_system(
@@ -436,6 +449,7 @@ pub fn ui_preview_builder(builder: EngineBuilder) -> Result<EngineBuilder, Strin
         crate::ui::update,
     )?;
     builder.add_restore_validator(validate_world);
+    builder.add_restore_validator(crate::ui_drag::validate_world);
     builder.add_restore_validator(crate::ui_locale::validate_world);
     Ok(builder)
 }

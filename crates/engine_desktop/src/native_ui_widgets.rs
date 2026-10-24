@@ -388,7 +388,11 @@ impl Widgets {
         }
         label(widget, value)
     }
-    pub fn messages(&mut self) -> Result<Vec<InputMessage>, String> {
+    pub fn messages(
+        &mut self,
+        max_messages: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<InputMessage>, String> {
         let mut messages = Vec::new();
         let mut bytes = 0;
         for (id, d) in &mut self.drafts {
@@ -403,8 +407,9 @@ impl Widgets {
             let size = serde_json::to_vec(&message)
                 .map_err(|e| e.to_string())?
                 .len();
-            // Reserve a slot for NativeInput's capture-reset message.
-            if messages.len() == 31 || bytes + size > 48 * 1024 {
+            // The caller reserves transport space for ordered drag observations
+            // and NativeInput's capture-reset message. Keep remaining drafts.
+            if messages.len() == max_messages || bytes + size > max_bytes {
                 break;
             }
             bytes += size;

@@ -54,7 +54,7 @@ export class WidgetDevices {
     const local = (event) => event.stopPropagation?.();
     listen('compositionstart', (event) => {
       local(event);
-      this.composing.add(id);
+      if (this.host.enabled && this.host.report.elements[id]?.interactive) this.composing.add(id);
     });
     listen('compositionend', (event) => {
       local(event);
@@ -81,6 +81,10 @@ export class WidgetDevices {
     listen('keyup', local);
     listen('pointerdown', (event) => {
       local(event);
+      if (!this.host.enabled || !this.host.report.elements[id]?.interactive) {
+        event.preventDefault?.();
+        return;
+      }
       this.host.focus(id, false);
     });
     for (const event of ['click', 'pointerup', 'pointermove']) listen(event, local);
@@ -166,8 +170,14 @@ export class WidgetDevices {
     }
     this.pending.set(id, message);
   }
-  messages(limit = 32) {
-    const messages = [...this.pending.values()].slice(0, limit);
+  messages(limit = 32, byteLimit = 48 * 1024) {
+    const messages = [];
+    for (const message of this.pending.values()) {
+      if (messages.length >= limit) break;
+      if (new TextEncoder().encode(JSON.stringify([...messages, message])).byteLength > byteLimit)
+        break;
+      messages.push(message);
+    }
     for (const message of messages) {
       this.submitted.set(message.entity, message);
       this.pending.delete(message.entity);

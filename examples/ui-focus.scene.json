@@ -1,0 +1,167 @@
+{
+  "schema_version": 1,
+  "id": "43000000-0000-4000-8000-000000000000",
+  "label": "Nested UI focus fixture",
+  "entities": {
+    "43000000-0000-4000-8000-000000000001": {
+      "label": "Open settings",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "button",
+          "text": "Open settings",
+          "rect": [20, 20, 180, 42],
+          "font_size": 18,
+          "background": [0.08, 0.18, 0.28, 1],
+          "visible": true,
+          "action": "dash"
+        }
+      }
+    },
+    "43000000-0000-4000-8000-000000000002": {
+      "label": "Background toggle",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "button",
+          "text": "Background toggle",
+          "rect": [20, 80, 180, 42],
+          "font_size": 18,
+          "background": [0.08, 0.18, 0.28, 1],
+          "visible": true
+        },
+        "engine.ui_widget@1": {
+          "control": {
+            "kind": "toggle",
+            "initial": false
+          }
+        }
+      }
+    },
+    "43000000-0000-4000-8000-000000000010": {
+      "label": "Settings",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "panel",
+          "text": "Settings",
+          "rect": [240, 20, 380, 300],
+          "font_size": 18,
+          "background": [0.08, 0.18, 0.28, 1],
+          "visible": false
+        },
+        "engine.ui_focus_scope@1": {
+          "active": false,
+          "modal": true,
+          "order": 10,
+          "default_focus": "43000000-0000-4000-8000-000000000011"
+        }
+      }
+    },
+    "43000000-0000-4000-8000-000000000011": {
+      "label": "Confirm settings",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "button",
+          "text": "Confirm settings",
+          "rect": [20, 55, 180, 42],
+          "font_size": 18,
+          "background": [0.08, 0.18, 0.28, 1],
+          "visible": true,
+          "action": "dash"
+        },
+        "engine.ui_layout@1": {
+          "parent": "43000000-0000-4000-8000-000000000010"
+        }
+      }
+    },
+    "43000000-0000-4000-8000-000000000012": {
+      "label": "Settings toggle",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "button",
+          "text": "Settings toggle",
+          "rect": [20, 110, 180, 42],
+          "font_size": 18,
+          "background": [0.08, 0.18, 0.28, 1],
+          "visible": true
+        },
+        "engine.ui_layout@1": {
+          "parent": "43000000-0000-4000-8000-000000000010"
+        },
+        "engine.ui_widget@1": {
+          "control": {
+            "kind": "toggle",
+            "initial": false
+          }
+        }
+      }
+    },
+    "43000000-0000-4000-8000-000000000020": {
+      "label": "Confirm changes",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "panel",
+          "text": "Confirm changes",
+          "rect": [30, 170, 320, 120],
+          "font_size": 18,
+          "background": [0.08, 0.18, 0.28, 1],
+          "visible": false
+        },
+        "engine.ui_layout@1": {
+          "parent": "43000000-0000-4000-8000-000000000010"
+        },
+        "engine.ui_focus_scope@1": {
+          "active": false,
+          "modal": true,
+          "order": 20,
+          "default_focus": "43000000-0000-4000-8000-000000000021"
+        }
+      }
+    },
+    "43000000-0000-4000-8000-000000000021": {
+      "label": "Accept",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "button",
+          "text": "Accept",
+          "rect": [16, 48, 120, 42],
+          "font_size": 18,
+          "background": [0.08, 0.18, 0.28, 1],
+          "visible": true,
+          "action": "dash"
+        },
+        "engine.ui_layout@1": {
+          "parent": "43000000-0000-4000-8000-000000000020"
+        }
+      }
+    },
+    "43000000-0000-4000-8000-000000000022": {
+      "label": "Choice",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "button",
+          "text": "Choice",
+          "rect": [160, 48, 120, 42],
+          "font_size": 18,
+          "background": [0.08, 0.18, 0.28, 1],
+          "visible": true
+        },
+        "engine.ui_layout@1": {
+          "parent": "43000000-0000-4000-8000-000000000020"
+        },
+        "engine.ui_widget@1": {
+          "control": {
+            "kind": "toggle",
+            "initial": false
+          }
+        }
+      }
+    }
+  }
+}

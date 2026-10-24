@@ -108,6 +108,9 @@ checkbox/range/select widgets supply platform accessibility and keyboard behavio
 this is not a complete accessibility certification. Read-only nontext controls
 are disabled in the DOM; read-only text remains selectable.
 
+[Modal focus scopes](ui-focus.md) also gate widget edits at commit time. Covered
+controls reject already queued edits; device drafts are cancelled when blocked.
+
 ## Localized labels
 
 `engine.ui_locale@1` lives on an explicit catalog entity, which can be included in

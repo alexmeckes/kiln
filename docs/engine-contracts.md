@@ -532,3 +532,15 @@ checks and charge support extrema to the shared budget. Strict penetration never
 auto-recovers. Explicit `Recover` uses current boundary geometry, publishes only a
 satisfied zero-velocity placement, and retains unresolved results without movement.
 Restore validates historical contacts and outcomes without rerunning recovery.
+
+UI focus scopes share Rust routing and navigation across adapters. Scope admission
+reads current visibility intent before widget commit; device focus/history remain
+transient, and retained controls/scopes pin entity generations. See
+[focus scopes](ui-focus.md).
+
+`docs/ui-drag.md` defines shared single-pointer drag recognition and ordered fixed-tick
+semantic input. Keep physical capture transient; source revisions and incarnation
+guards reject stale/repeated deliveries. Plugins read producer-owned current-tick
+events and own all drop effects. Sample clipping/hits in shared layout; commit
+rechecks live declaration, visibility and modal eligibility. Hard load/session
+replacement discards old queued device input; it never replays physical capture.

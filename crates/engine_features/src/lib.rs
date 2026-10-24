@@ -60,6 +60,8 @@ pub mod trails;
 pub mod transform_constraints;
 pub mod ui;
 pub mod ui_control;
+pub mod ui_drag;
+pub mod ui_focus;
 pub mod ui_layout;
 pub mod ui_locale;
 pub mod ui_progress;
@@ -113,6 +115,8 @@ pub use trails::*;
 pub use transform_constraints::*;
 pub use ui::*;
 pub use ui_control::*;
+pub use ui_drag::*;
+pub use ui_focus::*;
 pub use ui_layout::*;
 pub use ui_locale::*;
 pub use ui_progress::*;
@@ -463,6 +467,8 @@ impl Plugin for FeaturesTypesPlugin {
         ui_progress::register(builder)?;
         ui_world_anchor::register(builder)?;
         ui_layout::register(builder)?;
+        ui_focus::register(builder)?;
+        ui_drag::register(builder)?;
         ui_text::register(builder)?;
         ui_shaping::register(builder)?;
         ui_control::register(builder)?;
@@ -857,6 +863,10 @@ impl Plugin for FeaturesPlugin {
             audio_mixer::update,
         )?;
         builder.add_system(
+            SystemDescriptor::new("features.ui_drag").before("features.ui"),
+            ui_drag::update,
+        )?;
+        builder.add_system(
             SystemDescriptor::new("features.ui_widgets")
                 .before("features.ui")
                 .reads(UI_WIDGET)
@@ -987,6 +997,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     tile_animation::validate_world(world)?;
     behavior_animation::validate_world(world)?;
     ui_widgets::validate_world(world)?;
+    ui_drag::validate_world(world)?;
     ui_locale::validate_world(world)?;
     ui::validate_actions(world)?;
     ui_control::validate_actions(world)
@@ -998,6 +1009,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
 fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     paths::initialize(world)?;
     ui_widgets::initialize(world)?;
+    ui_drag::initialize(world)?;
     ui_locale::initialize(world)?;
     ui::validate_actions(world)?;
     ui_control::validate_actions(world)?;

@@ -222,6 +222,20 @@ for (let index = 10; index < 44; index++) {
 }
 assert(host.ui.widgets.pending.size < 32);
 assert(errors.some((error) => error.includes('48 KiB')));
+// A newly blocked native widget loses pending edits and IME drafts immediately.
+const blocked = id(10);
+host.ui.focused = blocked;
+const blockedNode = host.nodes.get(blocked);
+blockedNode.emit('compositionstart');
+report.elements[blocked].interactive = false;
+host.renderUi(scene, runtime);
+assert.equal(host.ui.widgets.pending.has(blocked), false);
+assert.equal(host.ui.widgets.composing.has(blocked), false);
+assert.equal(blockedNode.disabled, true);
+blockedNode.emit('compositionstart');
+blockedNode.emit('compositionend');
+assert.equal(host.ui.widgets.pending.has(blocked), false);
+assert.equal(host.ui.widgets.composing.has(blocked), false);
 const before = host.ui.widgets.pending.size;
 host.reset();
 assert(before > 0);

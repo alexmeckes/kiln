@@ -32,6 +32,16 @@ FIXTURE_SOURCES = (
     'crates/engine_desktop/src/native/window.rs',
     'crates/engine_desktop/src/native_gamepad.rs',
     'crates/engine_desktop/src/native_input.rs',
+    'crates/engine_desktop/src/native_ui.rs',
+    'crates/engine_desktop/src/native_ui_widgets.rs',
+    'crates/engine_desktop/src/native_ui_drag.rs',
+    'crates/engine_features/src/ui_drag.rs',
+    'crates/engine_features/src/ui_focus.rs',
+    'crates/engine_features/src/ui_source.rs',
+    'crates/engine_features/src/ui_layout.rs',
+    'crates/engine_features/src/ui_control.rs',
+    'crates/engine_features/src/ui_widgets.rs',
+    'crates/engine_features/src/lib.rs',
     'crates/engine_features/src/input/controllers.rs',
     'crates/engine_render/src/renderer_capture.rs',
 )
@@ -50,12 +60,12 @@ const bindings = require(join(output, 'pkg', 'native_player.js'));
 const scene = readFileSync(join(output, 'resources', 'player', 'scene.json'), 'utf8');
 const reports = [];
 
-for (const file of ['native.json', 'relaunch.json']) {
+for (const file of ['native.json', 'relaunch.json', 'modal.json', 'drag.json']) {
   const native = readJson(file);
   assert.equal(native.passed, true);
   assert.equal(native.trace_truncated, false, 'Complete native trace is required');
   const trace = JSON.stringify(native.trace);
-  const actual = JSON.parse(file === 'native.json'
+  const actual = JSON.parse(file !== 'relaunch.json'
     ? bindings.replay_native_player(scene, trace)
     : bindings.replay_native_player_from_save(
         scene, trace, readFileSync(join(output, 'saved-envelope.json'), 'utf8')));
@@ -399,6 +409,113 @@ def check_package_integrity(output, resources, binary):
     check(status != 0 and 'integrity' in diagnostic, 'Corrupt package was not rejected by integrity admission')
 
 
+def check_modal_routing(output, common):
+    """Real native window: nested scopes, trapped cancel and save/load reset."""
+    outer = 'cb000000-0000-4000-8000-000000000031'
+    inner = 'cb000000-0000-4000-8000-000000000032'
+    def key(code):
+        return [{'op': 'key', 'code': code, 'down': True},
+                {'op': 'key', 'code': code, 'down': False}]
+    def click(x, y):
+        return [{'op': 'pointer', 'x': x, 'y': y},
+                {'op': 'button', 'down': True}, {'op': 'button', 'down': False}]
+    script = [
+        {'op': 'focus', 'focused': True},
+        *click(240, 90), {'op': 'step'},
+        {'op': 'key', 'code': 'KeyD', 'down': True},
+        *click(40, 90), *key('Escape'),
+        {'op': 'wheel', 'delta': [0, 100], 'lines': False}, {'op': 'step'},
+        {'op': 'key', 'code': 'KeyD', 'down': False},
+        *key('Enter'), {'op': 'step'},
+        {'op': 'gamepad', 'slot': 0, 'connected': True, 'buttons': [], 'axes': []},
+        {'op': 'gamepad_claim', 'slot': 0, 'player': 0},
+        {'op': 'gamepad', 'slot': 0, 'connected': True,
+         'buttons': [0, 1, 1], 'axes': [1, 0]},
+        *key('Escape'), {'op': 'step'},
+        {'op': 'gamepad', 'slot': 0, 'connected': True, 'buttons': [], 'axes': []},
+        {'op': 'save'},
+        *key('Enter'), {'op': 'step'},
+        {'op': 'load'}, {'op': 'pause', 'paused': False}, {'op': 'step'},
+        *key('Enter'), {'op': 'step'},
+        *click(420, 160), {'op': 'step'},
+    ]
+    report = run_player(output, common, script, 'modal', 'modal-script.json')
+    steps = [entry for entry in report['trace'] if entry['operation']['op'] == 'step']
+    check([entry['ui_modal'] for entry in steps] ==
+          [outer, outer, inner, inner, outer, inner, outer, None],
+          'Native modal routing did not follow nested/save/load transitions')
+    check([entry['ui_focus'] for entry in steps] ==
+          [outer, outer, inner, inner, outer, inner, outer, None],
+          'Native focus restoration or load reset failed')
+    blocked = steps[1]['operation']['input']['actions']
+    check(all(blocked.get(action, 0) == 0 for action in
+              ['move', 'confirm', 'wheel', 'look_x', 'aim_x', 'aim_z']),
+          'Background keyboard/pointer escaped the native modal')
+    controller = steps[3]['operation']['input']['actions']
+    check(controller.get('move', 0) == controller.get('pad_fire', 0) == 0,
+          'Controller cancel or held gameplay input escaped the native modal')
+    check(not report['paused'], 'Modal Escape leaked into global pause')
+    return {'passed': True, 'nested_scopes': True, 'save_load_focus_reset': True,
+            'background_devices_blocked': True, 'physical_input_tested': False}
+
+
+def check_drag_routing(output, common):
+    """Small shared-UI fixture: pointer semantics, reset and modal routing."""
+    source = 'cb000000-0000-4000-8000-000000000040'
+    target = 'cb000000-0000-4000-8000-000000000041'
+
+    def pointer(x, y):
+        return {'op': 'pointer', 'x': x, 'y': y}
+
+    def button(down):
+        return {'op': 'button', 'down': down}
+
+    def key(code):
+        return [{'op': 'key', 'code': code, 'down': True},
+                {'op': 'key', 'code': code, 'down': False}]
+
+    def begin():
+        return [pointer(40, 270), button(True), pointer(210, 270)]
+
+    script = [
+        {'op': 'focus', 'focused': True}, {'op': 'step'},
+        pointer(40, 270), button(True), pointer(43, 271), button(False), {'op': 'step'},
+        *begin(), button(False), {'op': 'step'},
+        pointer(40, 270), button(True), pointer(500, 310), button(False), {'op': 'step'},
+        *begin(), *key('Escape'), button(False), {'op': 'step'},
+        *begin(), {'op': 'step'},
+        {'op': 'focus', 'focused': False}, {'op': 'focus', 'focused': True}, {'op': 'step'},
+        button(False), {'op': 'step'},
+        {'op': 'save'}, *begin(), {'op': 'load'},
+        {'op': 'pause', 'paused': False}, button(False), {'op': 'step'},
+        pointer(240, 90), button(True), button(False), {'op': 'step'},
+        *begin(), button(False), {'op': 'step'},
+        pointer(420, 160), button(True), button(False), {'op': 'step'},
+    ]
+    report = run_player(output, common, script, 'drag', 'drag-script.json')
+    steps = [entry for entry in report['trace'] if entry['operation']['op'] == 'step']
+    messages = [[message for message in entry['operation']['input'].get('messages', [])
+                 if message['channel'] == 'engine.ui.drag@1'] for entry in steps]
+    kinds = [[message['payload']['kind'] for message in frame] for frame in messages]
+    check(kinds == [[], [], ['start', 'move', 'drop'], ['start', 'move', 'cancel'],
+                    ['start', 'move', 'cancel'], ['start', 'move'], ['cancel'],
+                    [], [], [], [], []],
+          f'Native drag threshold/delivery/reset/modal ordering failed: {kinds}')
+    drop = messages[2][-1]['payload']
+    check(drop['source'] == source and drop['target'] == target and
+          drop['payload'] == {'kind': 'fixture', 'value': 'token'},
+          'Native drag did not retain its declared source, target and payload')
+    for index, frame in enumerate(messages):
+        delivered = steps[index]['state']['checkpoint']['resources']['engine.ui_drag_events@1']['events']
+        check(delivered == [message['payload'] for message in frame],
+              f'Native fixed-tick drag delivery rejected an observed event at step {index}')
+    check(not report['paused'], 'Drag Escape leaked into global pause')
+    return {'passed': True, 'threshold': True, 'ordered_fixed_tick_delivery': True,
+            'invalid_target_cancelled': True, 'focus_loss_cancelled': True,
+            'load_discarded_pending_drag': True, 'modal_blocked_background_drag': True,
+            'game_specific_transfer': False, 'physical_input_tested': False}
+
+
 def png_rgba(path):
     """Decode the bounded RGBA8 PNG emitted by the shared Rust encoder."""
     import struct
@@ -581,6 +698,8 @@ def execute_proof(output, skip_build, report):
     check_native_behavior(native)
     retain_saved_envelope(output)
     run_player(output, common, relaunch_script(), 'relaunch', 'relaunch-script.json')
+    modal = check_modal_routing(output, common)
+    drag = check_drag_routing(output, common)
     parity = compare_wasm(output)
     offscreen = check_offscreen(output, common)
     check_package_integrity(output, resources, artifacts.native)
@@ -589,6 +708,8 @@ def execute_proof(output, skip_build, report):
         passed=True,
         parity=parity,
         offscreen=offscreen,
+        modal_routing=modal,
+        drag_routing=drag,
         frames=native['frames'],
         audio=native['audio'],
         renderer=native['renderer'],

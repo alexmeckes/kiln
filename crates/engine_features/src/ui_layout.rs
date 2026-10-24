@@ -125,6 +125,10 @@ pub struct UiLayoutRequest {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiResolvedElement {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag_source: Option<crate::UiDragSourceReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop_target: Option<crate::UiDropTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<crate::UiProgressReport>,
     /// Host-only paint for an explicit visual preview; absent in ordinary queries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,6 +167,8 @@ pub struct UiLayoutDiagnostic {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiLayoutReport {
+    #[serde(default)]
+    pub routing: crate::UiFocusRouting,
     pub viewport: [f32; 2],
     pub elements: BTreeMap<String, UiResolvedElement>,
     pub focus_order: Vec<String>,
@@ -235,6 +241,7 @@ struct Node<'a> {
     has_layout: bool,
     visible: bool,
     control: Option<Cow<'a, UiControl>>,
+    drag_source_enabled: bool,
     children: Vec<String>,
     text: Option<Cow<'a, UiText>>,
     plain_text: String,
@@ -432,6 +439,14 @@ impl<'a> Tree<'a> {
                 }
             }
             let widget = source.component::<UiWidget>(&id, UI_WIDGET)?;
+            let drag_source_enabled = source
+                .component::<crate::UiDragSource>(&id, crate::UI_DRAG_SOURCE)?
+                .map(|drag| {
+                    crate::validate_ui_drag_source(&drag)?;
+                    Ok::<_, String>(!drag.disabled)
+                })
+                .transpose()?
+                .unwrap_or(false);
             let widget_state = widget
                 .as_ref()
                 .map(|widget| -> Result<UiWidgetState, String> {
@@ -462,6 +477,7 @@ impl<'a> Tree<'a> {
                     has_layout,
                     visible,
                     control,
+                    drag_source_enabled,
                     children: Vec::new(),
                     text,
                     plain_text,
@@ -1150,10 +1166,14 @@ impl Resolver<'_, '_> {
         });
         let interactive = visible
             && !node.visual.as_ref().is_some_and(|v| v.disabled)
-            && (actionable || node.control.is_some() || widget_active);
+            && (actionable || node.control.is_some() || widget_active || node.drag_source_enabled);
+        // Drag owns pointer gestures exclusively, but may still receive device
+        // focus. Admit it before scope routing so defaults and restoration use
+        // the same visibility, clipping and modal rules as other focus targets.
         let focusable = interactive
             && (actionable
                 || widget_active
+                || node.drag_source_enabled
                 || matches!(node.control.as_deref(), Some(UiControl::Hold { .. })));
         let wanted = self.request.scroll.get(id).copied().unwrap_or([0.; 2]);
         let scrollable = node.layout.overflow == UiOverflow::Scroll;
@@ -1176,6 +1196,8 @@ impl Resolver<'_, '_> {
         self.report.elements.insert(
             id.into(),
             UiResolvedElement {
+                drag_source: None,
+                drop_target: None,
                 progress: node
                     .progress
                     .as_ref()
@@ -1409,6 +1431,7 @@ fn resolve_from_source_projected(
         geometry: &boxes,
         request,
         report: UiLayoutReport {
+            routing: crate::UiFocusRouting::default(),
             viewport: request.viewport,
             elements: BTreeMap::new(),
             focus_order: Vec::new(),
@@ -1444,6 +1467,8 @@ fn resolve_from_source_projected(
             }
         }
     }
+    crate::ui_focus::apply(source, &mut resolver.report)?;
+    crate::ui_drag::apply(source, &mut resolver.report)?;
     Ok(resolver.report)
 }
 
