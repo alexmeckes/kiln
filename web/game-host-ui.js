@@ -530,11 +530,14 @@ export class GameHostUi {
               element.widget?.value.kind === 'collection'
                 ? {
                     source: element.widget.value.value.source,
-                    // Only pointer-down hit testing needs cells. Retained capture
-                    // follows the source hash, including when its item scrolls away.
+                    // Sample cells only for source press or item destination release.
+                    // Motion/reconcile follows captured identity without transporting labels.
                     cells:
-                      command.kind === 'down' && command.entity === id
-                        ? this.widgets.collectionView(id).cells
+                      (command.kind === 'down' && command.entity === id) ||
+                      (command.kind === 'up' && element.drop_target?.item_axis)
+                        ? this.widgets
+                            .collectionView(id)
+                            .cells.map(({ id, rect, disabled }) => ({ id, rect, disabled }))
                         : [],
                   }
                 : null,

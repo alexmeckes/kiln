@@ -459,8 +459,10 @@ impl WasmSimulation {
 
     /// Pure shared drag policy; device capture and queued inputs remain host-owned.
     pub fn ui_drag(&self, request_json: &str) -> Result<String, JsValue> {
-        if request_json.len() > 2 * 1024 * 1024 {
-            return Err(error("UI drag request exceeds 2 MiB"));
+        // At most 256 owners x 128 compact cells. Labels/source declarations
+        // are not transported; the byte cap also bounds malformed JSON decoding.
+        if request_json.len() > 16 * 1024 * 1024 {
+            return Err(error("UI drag request exceeds 16 MiB"));
         }
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]

@@ -31,7 +31,10 @@ Both require `engine.ui@1`.
 A payload kind contains 1–96 ASCII letters, digits, dots, underscores or hyphens.
 Its value contains at most 1024 UTF-8 bytes and no control characters. Targets
 accept 1–16 unique kinds; thresholds are finite CSS-pixel distances from 0 to 128.
-One drag owns one pointer at a time.
+One drag owns one pointer at a time. Collection targets can opt into
+`item_axis: "horizontal" | "vertical"` to sample an individual destination and
+before/onto/after placement. See [item destinations](ui-collections.md#dropping-onto-items)
+for source guards, same-collection drops and empty-container behavior.
 
 Payloads have an explicit kind and bounded string value. Values are opaque game
 data, not implicit entity references. Source pointer ownership cannot overlap

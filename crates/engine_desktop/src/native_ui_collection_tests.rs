@@ -201,3 +201,106 @@ fn collection_touch_drag_and_load_discard_have_no_selection_side_effects() {
     );
     assert_eq!(value(&engine).selected, ["item-0"]);
 }
+
+fn item_destination_fixture() -> Engine {
+    let engine = draggable_fixture();
+    engine
+        .edited_candidate(|world| {
+            let widget = world
+                .get::<engine_features::UiWidget>(OWNER)
+                .unwrap()
+                .clone();
+            world.insert(TARGET, widget)?;
+            world
+                .get_mut::<engine_features::UiDropTarget>(TARGET)
+                .unwrap()
+                .item_axis = Some(engine_features::UiDropAxis::Vertical);
+            world.insert(
+                OWNER,
+                engine_features::UiDropTarget {
+                    accepts: vec!["item".into()],
+                    disabled: false,
+                    item_axis: Some(engine_features::UiDropAxis::Horizontal),
+                },
+            )
+        })
+        .unwrap()
+}
+#[test]
+fn native_item_destinations_sample_same_collection_and_scrolled_target() {
+    let mut engine = item_destination_fixture();
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    ui.pointer_move([30., 25.]);
+    ui.pointer_button(true);
+    ui.pointer_move([120., 25.]);
+    ui.pointer_button(false);
+    commit(&mut ui, &mut engine);
+    let drop = engine
+        .world()
+        .resource::<engine_features::UiDragEvents>()
+        .unwrap()
+        .events
+        .last()
+        .unwrap();
+    assert_eq!(drop.target.as_deref(), Some(OWNER));
+    assert_eq!(drop.destination.as_ref().unwrap().item.id, "item-1");
+    assert_eq!(
+        drop.destination.as_ref().unwrap().placement,
+        engine_features::UiDropPlacement::Onto
+    );
+    assert!(value(&engine).selected.is_empty());
+    ui.pointer_move([30., 25.]);
+    ui.pointer_button(true);
+    ui.pointer_move([30., 137.]);
+    ui.scroll([0., 64.]);
+    commit(&mut ui, &mut engine);
+    ui.pointer_button(false);
+    commit(&mut ui, &mut engine);
+    let drop = engine
+        .world()
+        .resource::<engine_features::UiDragEvents>()
+        .unwrap()
+        .events
+        .last()
+        .unwrap();
+    assert_eq!(drop.target.as_deref(), Some(TARGET));
+    assert_eq!(drop.destination.as_ref().unwrap().item.id, "item-8");
+}
+#[test]
+fn native_touch_item_destination_rejects_queued_source_replacement() {
+    let mut engine = item_destination_fixture();
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    ui.touch(1, TouchPhase::Started, [30., 25.]);
+    ui.touch(1, TouchPhase::Moved, [30., 137.]);
+    ui.touch(1, TouchPhase::Ended, [30., 137.]);
+    engine = engine
+        .edited_candidate(|world| {
+            let widget = world.get::<engine_features::UiWidget>(TARGET).unwrap();
+            let engine_features::UiWidgetKind::Collection { collection } = &widget.control else {
+                panic!()
+            };
+            let mut items = collection.items.clone();
+            items.reverse();
+            let (widget, state) = engine_features::replace_ui_collection_items(
+                widget,
+                world.get::<UiWidgetState>(TARGET).unwrap(),
+                items,
+                world.tick(),
+            )?;
+            world.insert(TARGET, widget)?;
+            world.insert(TARGET, state)
+        })
+        .unwrap();
+    commit(&mut ui, &mut engine);
+    assert!(
+        engine
+            .world()
+            .resource::<engine_features::UiDragEvents>()
+            .unwrap()
+            .events
+            .iter()
+            .all(|e| e.kind != engine_features::UiDragEventKind::Drop)
+    );
+}

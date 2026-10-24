@@ -162,6 +162,85 @@ try {
       assert.deepEqual(await dragEvents(), []);
       assert.deepEqual((await values()).value.value.selected, []);
       cases.push('load_discards_item_gesture');
+      for (const [target, item, points] of [
+        [
+          id(201),
+          'item-0',
+          [
+            [100, 83],
+            [100, 96],
+            [100, 109],
+          ],
+        ],
+        [
+          id(202),
+          'item-1',
+          [
+            [392, 96],
+            [455, 96],
+            [518, 96],
+          ],
+        ],
+      ]) {
+        for (const [index, point] of points.entries()) {
+          await page.evaluate(() => window.lab.stage('initial'));
+          await page.mouse.move(280, 95);
+          await page.mouse.down();
+          await page.mouse.move(...point);
+          await page.mouse.up();
+          await commit();
+          const drop = (await dragEvents()).at(-1);
+          assert.equal(drop.kind, 'drop');
+          assert.equal(drop.target, target);
+          assert.equal(drop.destination.item.id, item);
+          assert.equal(drop.destination.placement, ['before', 'onto', 'after'][index]);
+          assert.equal(drop.destination.axis, target === id(201) ? 'vertical' : 'horizontal');
+          assert.deepEqual((await values()).value.value.selected, []);
+        }
+        cases.push(
+          target === id(201)
+            ? 'cross_collection_item_placements'
+            : 'same_collection_item_placements',
+        );
+      }
+      await page.evaluate(() => window.lab.stage('initial'));
+      await page.mouse.move(280, 95);
+      await page.mouse.down();
+      await page.mouse.move(100, 96);
+      await page.mouse.wheel(0, 64);
+      await page.waitForTimeout(60);
+      await commit();
+      await page.mouse.up();
+      // Commit another scroll before draining the queued drop: identity remains item-2.
+      await page.evaluate((id) => window.lab.scrollTo(id, 'item-500'), id(201));
+      const scrolledDrop = (await dragEvents()).at(-1);
+      assert.equal(scrolledDrop.kind, 'drop');
+      assert.equal(scrolledDrop.destination.item.id, 'item-2');
+      cases.push('destination_scroll_preserves_sampled_item');
+      await page.evaluate(() => window.lab.save());
+      const savedDrop = await dragEvents();
+      await commit();
+      await page.evaluate(() => window.lab.load());
+      assert.deepEqual(await dragEvents(), savedDrop);
+      cases.push('save_restores_destination_observation');
+      await page.evaluate(() => window.lab.stage('initial'));
+      await page.mouse.move(280, 95);
+      await page.mouse.down();
+      await page.mouse.move(100, 128);
+      await page.mouse.up();
+      await page.evaluate(() => window.lab.stage('changed_destination', false));
+      await commit();
+      assert.ok((await dragEvents()).every((e) => e.kind !== 'drop'));
+      cases.push('queued_drop_rejects_changed_destination');
+      await page.evaluate(() => window.lab.stage('initial'));
+      await page.mouse.move(280, 95);
+      await page.mouse.down();
+      await page.mouse.move(280, 180);
+      await page.mouse.up();
+      await commit();
+      assert.equal((await dragEvents()).at(-1).kind, 'cancel');
+      cases.push('disabled_destination_cancels');
+
       const nodes = await grid.locator('[role=option]').count();
       assert.ok(nodes <= 128);
       await page.evaluate(() => window.lab.stage('reordered'));

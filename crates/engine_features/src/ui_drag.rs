@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "ui_drop.rs"]
+mod drop;
+pub use drop::{UiDropAxis, UiDropDestination, UiDropPlacement};
+
 pub const UI_DRAG_SOURCE: &str = "engine.ui_drag_source@1";
 pub const UI_DROP_TARGET: &str = "engine.ui_drop_target@1";
 pub const UI_DRAG_SOURCE_STATE: &str = "engine.ui_drag_source_state@1";
@@ -33,6 +37,9 @@ fn threshold() -> f32 {
 #[serde(deny_unknown_fields)]
 pub struct UiDropTarget {
     pub accepts: Vec<String>,
+    /// None preserves whole-entity targets; item targeting requires a collection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_axis: Option<UiDropAxis>,
     #[serde(default)]
     pub disabled: bool,
 }
@@ -112,7 +119,13 @@ pub(crate) fn apply(source: UiSource<'_>, report: &mut UiLayoutReport) -> Result
         }
         if let Some(v) = source.component::<UiDropTarget>(id, UI_DROP_TARGET)? {
             validate_ui_drop_target(&v)?;
+            drop::validate_owner(source, id, &v)?;
+            let widget_disabled = v.item_axis.is_some()
+                && source
+                    .component::<crate::UiWidget>(id, crate::UI_WIDGET)?
+                    .is_some_and(|w| w.disabled || w.read_only);
             let mut target = v.into_owned();
+            target.disabled |= widget_disabled;
             target.disabled |= element.visual.as_ref().is_some_and(|v| v.disabled);
             element.drop_target = Some(target);
         }
@@ -139,9 +152,15 @@ impl UiDragItem {
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UiDragCell {
+    pub id: String,
+    pub rect: [f32; 4],
+    pub disabled: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UiDragCollection {
     pub source: String,
-    pub cells: Vec<crate::UiCollectionCell>,
+    pub cells: Vec<UiDragCell>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UiDragElement {
@@ -185,7 +204,15 @@ impl UiDragObservation {
                                 crate::UiValue::Collection(v) => {
                                     e.collection.as_ref().map(|view| UiDragCollection {
                                         source: v.source.clone(),
-                                        cells: view.cells.clone(),
+                                        cells: view
+                                            .cells
+                                            .iter()
+                                            .map(|cell| UiDragCell {
+                                                id: cell.id.clone(),
+                                                rect: cell.rect,
+                                                disabled: cell.disabled,
+                                            })
+                                            .collect(),
                                     })
                                 }
                                 _ => None,
@@ -252,6 +279,8 @@ pub struct UiDragEvent {
     pub expected_revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<UiDragItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<UiDropDestination>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UiDragOutput {
@@ -282,32 +311,6 @@ fn top_interactive_at(report: &UiDragObservation, point: [f32; 2]) -> Option<&st
         .max_by(|(a, x), (b, y)| (x.z_index, a).cmp(&(y.z_index, b)))
         .map(|(id, _)| id.as_str())
 }
-fn target_at(
-    report: &UiDragObservation,
-    source: &str,
-    kind: &str,
-    point: [f32; 2],
-) -> Option<String> {
-    // Resolve the top authored drag surface before compatibility. An incompatible
-    // target blocks a compatible target underneath instead of falling through.
-    report
-        .elements
-        .iter()
-        .filter(|(id, e)| {
-            id.as_str() != source
-                && available(e)
-                && contains(e.rect, point)
-                && contains(e.clip, point)
-                && (e.source.is_some() || e.target.is_some() || e.interactive)
-        })
-        .max_by(|(a, x), (b, y)| (x.z_index, a).cmp(&(y.z_index, b)))
-        .and_then(|(id, e)| {
-            e.target
-                .as_ref()
-                .filter(|t| !t.disabled && t.accepts.iter().any(|v| v == kind))
-                .map(|_| id.clone())
-        })
-}
 fn emit(
     report: &UiDragObservation,
     state: &mut UiDragState,
@@ -327,13 +330,22 @@ fn emit(
     if *revision >= engine_core::MAX_TICK {
         return;
     }
-    let target = if kind == UiDragEventKind::Drop {
-        target_at(report, &source, &declaration.payload.kind, state.point)
+    let hit = if kind == UiDragEventKind::Drop {
+        drop::target_at(
+            report,
+            &source,
+            state.item.as_ref(),
+            &declaration.payload.kind,
+            state.point,
+        )
     } else {
         None
     };
+    let (target, destination) =
+        hit.map_or((None, None), |(id, destination)| (Some(id), destination));
     let event = UiDragEvent {
         kind,
+        destination,
         source: source.clone(),
         source_generation: state.generation,
         target_generation: target.as_ref().map(|id| report.elements[id].generation),
@@ -529,9 +541,10 @@ pub fn ui_drag_observation_transition(
             }
             if state.dragging {
                 let kind = if up {
-                    if target_at(
+                    if drop::target_at(
                         report,
                         state.source.as_deref().unwrap(),
+                        state.item.as_ref(),
                         &state.declaration.as_ref().unwrap().payload.kind,
                         point,
                     )
@@ -592,15 +605,14 @@ fn validate_events(v: &UiDragEvents) -> Result<(), String> {
             || e.item
                 .as_ref()
                 .is_some_and(|i| !i.valid() || i.id != e.payload.value)
+            || e.destination.as_ref().is_some_and(|d| !d.item.valid())
             || e.expected_revision >= engine_core::MAX_TICK
             || (e.kind == UiDragEventKind::Drop
-                && (e
-                    .target
-                    .as_ref()
-                    .is_none_or(|v| !entity_id(v) || v == &e.source)
-                    || e.target_generation.is_none()))
+                && (e.target.as_ref().is_none_or(|v| !entity_id(v))
+                    || e.target_generation.is_none()
+                    || !drop::same_owner_valid(e)))
             || (e.kind != UiDragEventKind::Drop
-                && (e.target.is_some() || e.target_generation.is_some()))
+                && (e.target.is_some() || e.target_generation.is_some() || e.destination.is_some()))
             || revisions
                 .insert((&e.source, e.source_generation), e.expected_revision)
                 .is_some_and(|old| old >= e.expected_revision)
@@ -645,10 +657,9 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         )?;
     }
     for id in world.query::<UiDropTarget>() {
-        validate_ui_drop_target(world.get::<UiDropTarget>(&id).unwrap())?;
-        if world.get::<crate::UiElement>(&id).is_none() {
-            return Err("Drop target requires UI".into());
-        }
+        let target = world.get::<UiDropTarget>(&id).unwrap();
+        validate_ui_drop_target(target)?;
+        drop::validate_owner(UiSource::World(world), &id, target)?;
     }
     let events = world
         .resource::<UiDragEvents>()
@@ -755,8 +766,8 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             if e.kind == UiDragEventKind::Drop {
                 let id = e.target.as_ref().ok_or("Missing drop target")?;
                 let target = world.get::<UiDropTarget>(id).ok_or("Absent drop target")?;
-                if id == &e.source
-                    || target.disabled
+                if target.disabled
+                    || !drop::destination_matches(world, &e, target)
                     || world.get::<crate::UiStyle>(id).is_some_and(|s| s.disabled)
                     || !target.accepts.contains(&e.payload.kind)
                     || world.entity_lifetime(id).map(|v| v.generation) != e.target_generation
@@ -807,6 +818,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "requires": [crate::UI],
             "fields": {
                 "accepts": "1..16 unique payload kinds",
+                "item_axis": "null (whole entity, default), horizontal or vertical (collection cells; first quarter before, middle half onto, last quarter after). Drop events retain destination item ID, content hash, axis and placement.",
                 "disabled": "boolean default false"
             }
         }),
@@ -850,5 +862,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 })
                 .collect()
         })?;
+    builder
+        .model_registry_mut()
+        .register_scene_validator("engine.ui_drop.scene@1", drop::scene_diagnostics)?;
     Ok(())
 }

@@ -3,6 +3,8 @@ use engine_core::InputState;
 use engine_features::*;
 use engine_runtime::Simulation;
 use serde_json::{Value, json};
+#[path = "support/ui_collection_destinations.rs"]
+mod destination_trial;
 #[path = "support/ui_collection_drag.rs"]
 mod drag_trial;
 const DROP: &str = "41000000-0000-4000-8000-000000000203";
@@ -39,6 +41,12 @@ fn scene() -> Result<engine_model::Scene, String> {
         UI_DRAG_SOURCE.into(),
         json!({"payload":{"kind":"item","value":""}}),
     );
+    for (id, axis) in [(LIST, "vertical"), (GRID, "horizontal")] {
+        scene.entities.get_mut(id).unwrap().components.insert(
+            UI_DROP_TARGET.into(),
+            json!({"accepts":["item"],"item_axis":axis}),
+        );
+    }
     scene.entities.insert(
         DROP.into(),
         serde_json::from_value(json!({"label":"Drop item","parent":null,"components":{
@@ -82,6 +90,7 @@ fn run() -> Result<Value, String> {
     let scene = scene()?;
     let mut sim = Simulation::new(scene.clone(), 17)?;
     let mut cases = drag_trial::run(&scene)?;
+    cases.extend(destination_trial::run(&scene)?);
     for columns in [1, 4, 8] {
         let c = declaration(columns);
         let initial = c.initial_value();
@@ -186,7 +195,7 @@ fn run() -> Result<Value, String> {
     }
     cases.push(json!({"name":"removal_cleans_selection","checkpoint":sim.try_checkpoint()?}));
     Ok(
-        json!({"passed":true,"scene":scene,"initial":before,"reordered":reordered,"cases":cases,"scope":"1000-item fixed-height lists/grids; exact checkpoints and shared projection. Device checks are separate."}),
+        json!({"passed":true,"scene":scene,"initial":before,"reordered":reordered,"changed_destination":destination_trial::changed_target(&scene)?,"cases":cases,"scope":"1000-item fixed-height lists/grids; exact checkpoints and shared projection. Device checks are separate."}),
     )
 }
 #[wasm_bindgen::prelude::wasm_bindgen]

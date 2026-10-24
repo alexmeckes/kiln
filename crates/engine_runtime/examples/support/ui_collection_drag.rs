@@ -1,6 +1,6 @@
 //! Collection-item gesture checks share the existing 1,000-item lab and factory.
 use super::*;
-fn layout(sim: &Simulation) -> Result<UiLayoutReport, String> {
+pub(super) fn layout(sim: &Simulation) -> Result<UiLayoutReport, String> {
     resolve_world_ui_layout(
         sim.engine().world(),
         &UiLayoutRequest {
@@ -9,14 +9,14 @@ fn layout(sim: &Simulation) -> Result<UiLayoutReport, String> {
         },
     )
 }
-fn command(
+pub(super) fn command(
     sim: &Simulation,
     state: &mut UiDragState,
     command: UiDragCommand,
 ) -> Result<Vec<engine_core::InputMessage>, String> {
     Ok(ui_drag_transition(&layout(sim)?, state, command).messages)
 }
-fn down(sim: &Simulation, state: &mut UiDragState) -> Result<(), String> {
+pub(super) fn down(sim: &Simulation, state: &mut UiDragState) -> Result<(), String> {
     command(
         sim,
         state,
@@ -44,7 +44,7 @@ fn release(sim: &Simulation, state: &mut UiDragState) -> Result<InputState, Stri
         ..Default::default()
     })
 }
-fn events(sim: &Simulation) -> &UiDragEvents {
+pub(super) fn events(sim: &Simulation) -> &UiDragEvents {
     sim.engine().world().resource::<UiDragEvents>().unwrap()
 }
 fn replace(sim: &mut Simulation, remove: bool) -> Result<(), String> {

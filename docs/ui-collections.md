@@ -116,9 +116,9 @@ Read `UiDragEvents` after `features.ui_drag` in the current tick. A collection e
 contains `item: {id, source}` as well as the ordinary owner, target, incarnations
 and drag revision. `item.source` is the collection content hash, not its selection
 or scroll revision. Retained events are historical observations. Game code owns
-transfers, capacity rules and any subsequent source replacement. Targets are
-ordinary UI entities; dropping onto another item within the same collection,
-keyboard dragging, drag ghosts and automatic reordering are not supplied.
+transfers, capacity rules and any subsequent source replacement. Targets can be
+whole UI entities or opt-in collection items, described below. Keyboard dragging,
+drag ghosts and automatic reordering are not supplied.
 
 Save/load retains admitted events and drag revisions for exact semantic replay.
 Hosts discard the active pointer gesture and queued messages on load; releasing
@@ -127,12 +127,62 @@ bounded collection view and content hash in `UiDragObservation`, or use
 `UiDragObservation::from_layout`; do not substitute DOM indices or current hovered
 items for the captured ID.
 
+## Dropping onto items
+
+Add `engine.ui_drop_target@1` to the destination collection owner:
+
+```json
+{"accepts": ["inventory_item"], "item_axis": "vertical", "disabled": false}
+```
+
+`item_axis` is optional. Omit it (or use `null`) for a whole-entity target. Choose
+`vertical` for top-to-bottom placement, or `horizontal` for left-to-right placement.
+Along that axis the first quarter of the full cell means `before`, the middle
+half `onto`, and the last quarter `after`. The 25% boundary belongs to `onto`;
+the 75% boundary belongs to `after`. Clipping limits where a pointer can hit;
+it does not resize these placement regions.
+
+On pointer release the shared Rust recognizer samples the currently visible item.
+The drop event retains:
+
+```json
+{"destination": {
+  "item": {"id": "sword", "source": "<collection content hash>"},
+  "placement": "before",
+  "axis": "vertical"
+}}
+```
+
+The existing `target` and `target_generation` identify the destination owner and
+its incarnation. `item` still identifies the dragged source item. The two item IDs
+are local to their respective owners; equal IDs in different collections are
+valid. Within one collection the destination must be a different item, and both
+observations must pin the same content and owner incarnation.
+
+Scrolling before release samples the new occupant. Scrolling after release does
+not retarget the queued drop: admission checks its saved ID/hash, not current
+geometry, focus or scroll revision. Reordering/removing/disabling destination
+items, replacing the owner, changing `item_axis`, or making the destination widget
+disabled/read-only rejects stale input at the fixed tick. Source guards still apply
+independently. Historical events survive save restoration without resampling or
+repinning their destinations, even when the destination no longer exists.
+
+Empty space, disabled cells and the dragged item itself do not accept item drops.
+An incompatible top surface blocks lower targets. Empty collections have no item
+destination: author a separate whole-entity target if game rules allow insertion
+into an empty container. The engine never inserts, deletes or rearranges items.
+
+Custom compact hosts send `UiDragCell` values (ID, local rectangle, disabled flag)
+only for source hit testing and release-time destination hit testing. Motion needs
+no cell labels or item declarations. The Wasm request byte limit is 16 MiB; shared
+validation still caps reports at 256 UI owners and 128 cells per collection.
+
 ## Repeatable checks
 
 Reuse the SDK target directory and limit Cargo concurrency:
 
 ```sh
-cargo test -p engine_features --test ui_collection --test ui_widgets --test ui_layout --locked -j2
+cargo test -p engine_features --test ui_collection --test ui_drag --test ui_drop_items --test ui_widgets --test ui_layout --locked -j2
 cargo test -p engine_desktop --features native --lib native_ui --locked -j2
 cargo build -p engine_runtime --example ui_collections --locked -j2
 cargo build -p engine_runtime --example ui_collections --target wasm32-unknown-unknown --release --locked -j2
@@ -145,7 +195,8 @@ node scripts/check-ui-collections-browser.mjs --proof test-results/collections-p
 Use fresh output directories. The fixture extends the existing UI lab in memory;
 there is no new game or private build cache. It compares full native/Wasm checkpoints
 and collection reports, including save continuation, source replacement, scroll-during-drag identity and
-queued stale-drop rejection. Real
+queued stale-drop rejection, same/cross-collection destinations and before/onto/after
+placement. Real
 browser input checks run on WebGPU and WebGL. Native adapter tests exercise RGBA
 painting and device routing; actual window acceptance is separately required by
 [the native player contract](native-player.md).
@@ -153,3 +204,6 @@ painting and device routing; actual window acceptance is separately required by
 The [item drag acceptance record](ui-collection-drag-acceptance.json) pins the
 expanded fixture's source and evidence. Native window acceptance remains separate
 from adapter tests and exact native/Wasm simulation parity.
+
+The [item destination acceptance record](ui-item-destinations-acceptance.json) records
+the extended fixture and the separate native window acceptance status.
