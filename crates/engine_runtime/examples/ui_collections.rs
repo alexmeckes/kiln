@@ -3,6 +3,9 @@ use engine_core::InputState;
 use engine_features::*;
 use engine_runtime::Simulation;
 use serde_json::{Value, json};
+#[path = "support/ui_collection_drag.rs"]
+mod drag_trial;
+const DROP: &str = "41000000-0000-4000-8000-000000000203";
 const LIST: &str = "41000000-0000-4000-8000-000000000201";
 const GRID: &str = "41000000-0000-4000-8000-000000000202";
 fn declaration(columns: usize) -> UiCollection {
@@ -32,6 +35,18 @@ fn scene() -> Result<engine_model::Scene, String> {
             UI_WIDGET:{"control":{"kind":"collection","collection":declaration(columns)}}, UI_TEXT:{"wrap":"none"}
         }})).map_err(|e|e.to_string())?);
     }
+    scene.entities.get_mut(GRID).unwrap().components.insert(
+        UI_DRAG_SOURCE.into(),
+        json!({"payload":{"kind":"item","value":""}}),
+    );
+    scene.entities.insert(
+        DROP.into(),
+        serde_json::from_value(json!({"label":"Drop item","parent":null,"components":{
+            UI:{"text":"Drop item here","rect":[260,340,300,80],"background":[0.1,0.3,0.2,1]},
+            UI_DROP_TARGET:{"accepts":["item"]}
+        }}))
+        .map_err(|e| e.to_string())?,
+    );
     Ok(scene)
 }
 fn value(sim: &Simulation, id: &str) -> UiCollectionValue {
@@ -66,7 +81,7 @@ fn input(sim: &Simulation, id: &str, command: UiCollectionCommand) -> Result<Inp
 fn run() -> Result<Value, String> {
     let scene = scene()?;
     let mut sim = Simulation::new(scene.clone(), 17)?;
-    let mut cases = vec![];
+    let mut cases = drag_trial::run(&scene)?;
     for columns in [1, 4, 8] {
         let c = declaration(columns);
         let initial = c.initial_value();
@@ -84,7 +99,7 @@ fn run() -> Result<Value, String> {
             scroll: Default::default(),
         },
     )?;
-    if ui.elements.len() != 3 || sim.try_checkpoint()? != before {
+    if ui.elements.len() != 4 || sim.try_checkpoint()? != before {
         return Err("Projection changed world or expanded UI entities".into());
     }
     for (id, command) in [

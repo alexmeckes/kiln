@@ -12,6 +12,7 @@ const MAX_CANCEL_BYTES: usize = 4 * 1024;
 #[derive(Default)]
 pub(super) struct Drag {
     state: UiDragState,
+    tap: Option<String>,
     pending: VecDeque<InputMessage>,
     bytes: usize,
     motion: Option<(String, [f32; 2])>,
@@ -26,6 +27,10 @@ fn message_bytes(message: &InputMessage) -> usize {
 }
 
 impl Drag {
+    pub fn take_tap(&mut self) -> Option<String> {
+        self.tap.take()
+    }
+
     pub fn captured(&self) -> bool {
         self.state.source.is_some()
     }
@@ -75,6 +80,8 @@ impl Drag {
     }
 
     fn apply(&mut self, report: &UiLayoutReport, command: UiDragCommand) {
+        self.tap = None;
+        let released = matches!(command, UiDragCommand::Up {ref pointer, ..} if self.pointer() == Some(pointer.as_str()));
         let mut candidate = self.state.clone();
         let output = ui_drag_transition(report, &mut candidate, command);
         let bytes: usize = output.messages.iter().map(message_bytes).sum();
@@ -91,6 +98,9 @@ impl Drag {
             self.motion = None;
             self.blocked = true;
         } else {
+            if released && output.events.is_empty() && candidate.source.is_none() {
+                self.tap = self.state.source.clone();
+            }
             self.state = candidate;
             self.bytes += bytes;
             self.pending.extend(output.messages);

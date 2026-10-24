@@ -535,3 +535,129 @@ fn source_press_uses_topmost_interactive_surface_and_ignores_noninteractive_labe
     ui_drag_transition(&report, &mut state, down());
     assert_eq!(state.source.as_deref(), Some(SOURCE));
 }
+
+fn collection_scene() -> Scene {
+    let mut scene = scene();
+    scene.entities.get_mut(SOURCE).unwrap().components.insert(UI_WIDGET.into(), json!({"control":{"kind":"collection","collection":{
+        "items":[{"id":"sword","label":"Sword"},{"id":"locked","label":"Locked","disabled":true}],"columns":1,"row_height":32,"max_selected":1
+    }}}));
+    scene
+}
+#[test]
+fn collection_capture_rejects_disabled_cells_and_noneditable_widgets() {
+    for flag in ["disabled", "read_only"] {
+        let mut scene = collection_scene();
+        scene
+            .entities
+            .get_mut(SOURCE)
+            .unwrap()
+            .components
+            .get_mut(UI_WIDGET)
+            .unwrap()[flag] = json!(true);
+        let e = engine(scene);
+        let mut state = UiDragState::default();
+        ui_drag_transition(&layout(&e), &mut state, down());
+        assert!(state.source.is_none());
+    }
+    let e = engine(collection_scene());
+    let mut state = UiDragState::default();
+    ui_drag_transition(
+        &layout(&e),
+        &mut state,
+        UiDragCommand::Down {
+            entity: SOURCE.into(),
+            pointer: "mouse".into(),
+            point: [20., 50.],
+        },
+    );
+    assert!(state.source.is_none());
+}
+#[test]
+fn collection_tick_rechecks_item_provenance_and_widget_policy() {
+    for change in ["missing", "disabled", "read_only", "hash", "forged_id"] {
+        let mut e = engine(collection_scene());
+        let mut state = UiDragState::default();
+        ui_drag_transition(&layout(&e), &mut state, down());
+        let mut messages = ui_drag_transition(&layout(&e), &mut state, up()).messages;
+        if change == "hash" {
+            for m in &mut messages {
+                m.payload["item"]["source"] = json!("0".repeat(64));
+            }
+        } else if change == "forged_id" {
+            for m in &mut messages {
+                m.payload["item"]["id"] = json!("locked");
+            }
+        } else {
+            e = e
+                .edited_candidate(|world| {
+                    let mut widget = world.get::<UiWidget>(SOURCE).unwrap().clone();
+                    if change == "read_only" {
+                        widget.read_only = true;
+                        world.insert(SOURCE, widget)
+                    } else {
+                        let UiWidgetKind::Collection { collection } = &widget.control else {
+                            panic!()
+                        };
+                        let mut items = collection.items.clone();
+                        if change == "missing" {
+                            items.remove(0);
+                        } else {
+                            items[0].disabled = true;
+                        }
+                        let (widget, state) = replace_ui_collection_items(
+                            &widget,
+                            world.get::<UiWidgetState>(SOURCE).unwrap(),
+                            items,
+                            world.tick(),
+                        )?;
+                        world.insert(SOURCE, widget)?;
+                        world.insert(SOURCE, state)
+                    }
+                })
+                .unwrap();
+        }
+        e.step(InputState {
+            messages,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(
+            e.world()
+                .resource::<UiDragEvents>()
+                .unwrap()
+                .events
+                .is_empty(),
+            "{change}"
+        );
+    }
+}
+#[test]
+fn collection_events_carry_item_identity_and_load_discards_device_capture() {
+    let mut e = engine(collection_scene());
+    let mut state = UiDragState::default();
+    ui_drag_transition(&layout(&e), &mut state, down());
+    let messages = ui_drag_transition(&layout(&e), &mut state, up()).messages;
+    assert_eq!(
+        messages.last().unwrap().payload["payload"]["value"],
+        "sword"
+    );
+    e.step(InputState {
+        messages,
+        ..Default::default()
+    })
+    .unwrap();
+    let saved = e.checkpoint().unwrap();
+    let mut corrupt = serde_json::to_value(&saved).unwrap();
+    corrupt["resources"][UI_DRAG_EVENTS]["events"][0]["item"]["source"] =
+        json!("not-a-content-hash");
+    assert!(e.restore(serde_json::from_value(corrupt).unwrap()).is_err());
+    assert_eq!(e.checkpoint().unwrap(), saved);
+    ui_drag_transition(&layout(&e), &mut state, down());
+    e.restore(saved).unwrap();
+    state = UiDragState::default(); // Host load discards ownership, never restores it.
+    assert!(
+        ui_drag_transition(&layout(&e), &mut state, up())
+            .messages
+            .is_empty()
+    );
+}

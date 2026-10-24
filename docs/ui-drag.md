@@ -35,8 +35,10 @@ One drag owns one pointer at a time.
 
 Payloads have an explicit kind and bounded string value. Values are opaque game
 data, not implicit entity references. Source pointer ownership cannot overlap
-with click actions, form widgets, or virtual hold/stick controls on the same
-entity. A drop target declares supported payload kinds; game-specific permission
+with click actions, other form widgets, or virtual hold/stick controls on the same
+entity. A [virtualized collection](ui-collections.md#dragging-items) is an explicit
+exception: its cells share the recognizer, select below the threshold, and emit
+stable item IDs with collection source hashes when dragged. A drop target declares supported payload kinds; game-specific permission
 and transfer rules still belong in the game plugin.
 
 Visible, enabled drag sources participate in shared keyboard/controller focus,

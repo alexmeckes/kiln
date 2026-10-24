@@ -511,7 +511,7 @@ export class GameHostUi {
       if (this.report.elements[id]) this.report.elements[id].visible = visible;
   }
 
-  dragObservation() {
+  dragObservation(command = {}) {
     return {
       elements: Object.fromEntries(
         Object.entries(this.report.elements).map(([id, element]) => [
@@ -526,6 +526,18 @@ export class GameHostUi {
             generation: this.report.routing?.lifetimes?.[id] ?? 0,
             source: element.drag_source ?? null,
             target: element.drop_target ?? null,
+            collection:
+              element.widget?.value.kind === 'collection'
+                ? {
+                    source: element.widget.value.value.source,
+                    // Only pointer-down hit testing needs cells. Retained capture
+                    // follows the source hash, including when its item scrolls away.
+                    cells:
+                      command.kind === 'down' && command.entity === id
+                        ? this.widgets.collectionView(id).cells
+                        : [],
+                  }
+                : null,
           },
         ]),
       ),
@@ -537,7 +549,11 @@ export class GameHostUi {
     const invoke = (next) =>
       JSON.parse(
         this.simulation.ui_drag(
-          JSON.stringify({ report: this.dragObservation(), state: this.dragState, command: next }),
+          JSON.stringify({
+            report: this.dragObservation(next),
+            state: this.dragState,
+            command: next,
+          }),
         ),
       );
     let result = invoke(command);

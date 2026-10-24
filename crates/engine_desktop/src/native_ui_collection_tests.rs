@@ -110,3 +110,94 @@ fn collection_touch_selects_only_on_release_and_cancel_discards_press() {
     commit(&mut ui, &mut engine);
     assert_eq!(value(&engine).selected, ["item-0"]);
 }
+
+const TARGET: &str = "d6000000-0000-4000-8000-000000000002";
+fn draggable_fixture() -> Engine {
+    let e = fixture();
+    let mut scene = e.world().scene().unwrap();
+    let owner = scene.entities.get_mut(OWNER).unwrap();
+    owner.components.get_mut(engine_features::UI).unwrap()["rect"] = json!([8, 8, 304, 96]);
+    owner.components.insert(
+        engine_features::UI_DRAG_SOURCE.into(),
+        json!({"payload":{"kind":"item","value":""}}),
+    );
+    scene.entities.insert(
+        TARGET.into(),
+        serde_json::from_value(json!({"label":"Target","parent":null,"components":{
+            "engine.ui@1":{"rect":[8,120,304,48]},"engine.ui_drop_target@1":{"accepts":["item"]}
+        }}))
+        .unwrap(),
+    );
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder.build(scene, 1).unwrap()
+}
+#[test]
+fn collection_drag_keeps_identity_across_recycling_and_clicks_still_select() {
+    let mut engine = draggable_fixture();
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    ui.pointer_move([30., 25.]);
+    ui.pointer_button(true);
+    ui.pointer_button(false);
+    commit(&mut ui, &mut engine);
+    assert_eq!(value(&engine).selected, ["item-0"]);
+    ui.pointer_button(true);
+    ui.scroll([0., 320.]);
+    commit(&mut ui, &mut engine);
+    ui.pointer_move([30., 140.]);
+    ui.pointer_button(false);
+    commit(&mut ui, &mut engine);
+    let events = &engine
+        .world()
+        .resource::<engine_features::UiDragEvents>()
+        .unwrap()
+        .events;
+    assert_eq!(events.last().unwrap().payload.value, "item-0");
+    assert_eq!(events.last().unwrap().target.as_deref(), Some(TARGET));
+    assert_eq!(value(&engine).selected, ["item-0"]);
+}
+#[test]
+fn collection_touch_drag_and_load_discard_have_no_selection_side_effects() {
+    let mut engine = draggable_fixture();
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    ui.touch(1, TouchPhase::Started, [30., 25.]);
+    ui.touch(1, TouchPhase::Ended, [30., 25.]);
+    commit(&mut ui, &mut engine);
+    assert_eq!(value(&engine).selected, ["item-0"]);
+    ui.touch(2, TouchPhase::Started, [30., 25.]);
+    ui.touch(2, TouchPhase::Moved, [30., 140.]);
+    ui.touch(2, TouchPhase::Ended, [30., 140.]);
+    commit(&mut ui, &mut engine);
+    assert_eq!(
+        engine
+            .world()
+            .resource::<engine_features::UiDragEvents>()
+            .unwrap()
+            .events
+            .last()
+            .unwrap()
+            .target
+            .as_deref(),
+        Some(TARGET)
+    );
+    let saved = engine.checkpoint().unwrap();
+    ui.pointer_move([30., 25.]);
+    ui.pointer_button(true);
+    ui.pointer_move([30., 140.]);
+    engine.restore(saved).unwrap();
+    ui.cancel_input();
+    render(&mut ui, &engine);
+    ui.pointer_button(false);
+    commit(&mut ui, &mut engine);
+    assert!(
+        engine
+            .world()
+            .resource::<engine_features::UiDragEvents>()
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    assert_eq!(value(&engine).selected, ["item-0"]);
+}

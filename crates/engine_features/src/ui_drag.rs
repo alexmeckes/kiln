@@ -99,7 +99,11 @@ pub(crate) fn apply(source: UiSource<'_>, report: &mut UiLayoutReport) -> Result
                     world.get::<UiDragSourceState>(id).map_or(0, |s| s.revision)
                 }
             };
+            let widget_disabled = source
+                .component::<crate::UiWidget>(id, crate::UI_WIDGET)?
+                .is_some_and(|w| w.disabled || w.read_only);
             let mut source = v.into_owned();
+            source.disabled |= widget_disabled;
             source.disabled |= element.visual.as_ref().is_some_and(|v| v.disabled);
             element.interactive |= element.visible
                 && !source.disabled
@@ -115,6 +119,30 @@ pub(crate) fn apply(source: UiSource<'_>, report: &mut UiLayoutReport) -> Result
     }
     Ok(())
 }
+/// Stable collection provenance, independent of scrolling/selection revisions.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UiDragItem {
+    pub id: String,
+    pub source: String,
+}
+impl UiDragItem {
+    fn valid(&self) -> bool {
+        !self.id.is_empty()
+            && self.id.len() <= 96
+            && !self.id.chars().any(char::is_control)
+            && self.source.len() == 64
+            && self
+                .source
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UiDragCollection {
+    pub source: String,
+    pub cells: Vec<crate::UiCollectionCell>,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UiDragElement {
     pub rect: [f32; 4],
@@ -127,6 +155,8 @@ pub struct UiDragElement {
     pub generation: u64,
     pub source: Option<UiDragSourceReport>,
     pub target: Option<UiDropTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<UiDragCollection>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UiDragObservation {
@@ -151,6 +181,15 @@ impl UiDragObservation {
                             generation: *report.routing.lifetimes.get(id).unwrap_or(&0),
                             source: e.drag_source.clone(),
                             target: e.drop_target.clone(),
+                            collection: e.widget.as_ref().and_then(|w| match &w.value {
+                                crate::UiValue::Collection(v) => {
+                                    e.collection.as_ref().map(|view| UiDragCollection {
+                                        source: v.source.clone(),
+                                        cells: view.cells.clone(),
+                                    })
+                                }
+                                _ => None,
+                            }),
                         },
                     )
                 })
@@ -169,6 +208,7 @@ pub struct UiDragState {
     point: [f32; 2],
     generation: u64,
     declaration: Option<UiDragSource>,
+    item: Option<UiDragItem>,
     revisions: BTreeMap<String, (u64, u64)>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -210,6 +250,8 @@ pub struct UiDragEvent {
     pub payload: UiDragPayload,
     pub point: [f32; 2],
     pub expected_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<UiDragItem>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UiDragOutput {
@@ -296,7 +338,14 @@ fn emit(
         source_generation: state.generation,
         target_generation: target.as_ref().map(|id| report.elements[id].generation),
         target,
-        payload: declaration.payload.clone(),
+        payload: UiDragPayload {
+            kind: declaration.payload.kind.clone(),
+            value: state
+                .item
+                .as_ref()
+                .map_or_else(|| declaration.payload.value.clone(), |i| i.id.clone()),
+        },
+        item: state.item.clone(),
         point: state.point,
         expected_revision: *revision,
     };
@@ -313,6 +362,7 @@ fn release(state: &mut UiDragState) {
     state.pointer = None;
     state.dragging = false;
     state.declaration = None;
+    state.item = None;
 }
 pub fn ui_drag_transition(
     report: &UiLayoutReport,
@@ -336,6 +386,17 @@ pub fn ui_drag_observation_transition(
                     validate_ui_drag_source(&s.source).is_err()
                         || s.revision > engine_core::MAX_TICK
                 })
+                || e.collection.as_ref().is_some_and(|c| {
+                    c.cells.len() > crate::MAX_COLLECTION_CELLS
+                        || c.cells.iter().any(|cell| {
+                            !UiDragItem {
+                                id: cell.id.clone(),
+                                source: c.source.clone(),
+                            }
+                            .valid()
+                                || cell.rect.iter().any(|v| !v.is_finite())
+                        })
+                })
                 || e.target
                     .as_ref()
                     .is_some_and(|t| validate_ui_drop_target(t).is_err())
@@ -353,6 +414,7 @@ pub fn ui_drag_observation_transition(
             .revisions
             .iter()
             .any(|(id, (_, r))| !entity_id(id) || *r > engine_core::MAX_TICK)
+        || state.item.as_ref().is_some_and(|i| !i.valid())
         || state.source.as_ref().is_some_and(|v| !entity_id(v))
         || state
             .pointer
@@ -360,6 +422,7 @@ pub fn ui_drag_observation_transition(
             .is_some_and(|v| v.is_empty() || v.len() > 96)
         || (state.source.is_some() != state.pointer.is_some())
         || (state.source.is_some() != state.declaration.is_some())
+        || (state.item.is_some() && state.source.is_none())
         || (state.dragging && state.source.is_none())
     {
         *state = UiDragState::default();
@@ -375,6 +438,8 @@ pub fn ui_drag_observation_transition(
         report.elements.get(id).is_none_or(|e| {
             !available(e)
                 || e.generation != state.generation
+                || e.collection.as_ref().map(|c| &c.source)
+                    != state.item.as_ref().map(|i| &i.source)
                 || e.source.as_ref().is_none_or(|v| {
                     v.source.disabled || Some(&v.source) != state.declaration.as_ref()
                 })
@@ -419,6 +484,23 @@ pub fn ui_drag_observation_transition(
                 .filter(|e| available(e) && contains(e.rect, point) && contains(e.clip, point))
                 && let Some(source) = e.source.as_ref().filter(|s| !s.source.disabled)
             {
+                let item = if let Some(collection) = &e.collection {
+                    let local = [point[0] - e.rect[0], point[1] - e.rect[1]];
+                    let Some(cell) = collection
+                        .cells
+                        .iter()
+                        .find(|c| !c.disabled && contains(c.rect, local))
+                    else {
+                        return out;
+                    };
+                    Some(UiDragItem {
+                        id: cell.id.clone(),
+                        source: collection.source.clone(),
+                    })
+                } else {
+                    None
+                };
+                state.item = item;
                 state
                     .revisions
                     .entry(entity.clone())
@@ -507,6 +589,9 @@ fn validate_events(v: &UiDragEvents) -> Result<(), String> {
             || !tag(&e.payload.kind)
             || e.payload.value.len() > 1024
             || e.payload.value.chars().any(char::is_control)
+            || e.item
+                .as_ref()
+                .is_some_and(|i| !i.valid() || i.id != e.payload.value)
             || e.expected_revision >= engine_core::MAX_TICK
             || (e.kind == UiDragEventKind::Drop
                 && (e
@@ -546,7 +631,9 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         if world
             .get::<crate::UiElement>(&id)
             .is_none_or(|u| u.action.is_some())
-            || world.get::<crate::UiWidget>(&id).is_some()
+            || world
+                .get::<crate::UiWidget>(&id)
+                .is_some_and(|w| !matches!(w.control, crate::UiWidgetKind::Collection { .. }))
             || world.get::<crate::UiControl>(&id).is_some()
         {
             return Err("Drag source requires exclusive UI pointer ownership".into());
@@ -583,6 +670,26 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
+fn payload_matches(world: &EngineWorld, event: &UiDragEvent, source: &UiDragSource) -> bool {
+    if let Some(widget) = world.get::<crate::UiWidget>(&event.source) {
+        let crate::UiWidgetKind::Collection { collection } = &widget.control else {
+            return false;
+        };
+        let Some(item) = &event.item else {
+            return false;
+        };
+        return !widget.disabled
+            && !widget.read_only
+            && item.source == collection.source()
+            && item.id == event.payload.value
+            && source.payload.kind == event.payload.kind
+            && collection
+                .items
+                .iter()
+                .any(|i| i.id == item.id && !i.disabled);
+    }
+    event.item.is_none() && source.payload == event.payload
+}
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     initialize(world)?;
     let mut events = UiDragEvents {
@@ -596,6 +703,10 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         let accepted = (|| -> Result<UiDragEvent, String> {
             let e: UiDragEvent =
                 serde_json::from_value(message.payload.clone()).map_err(|v| v.to_string())?;
+            validate_events(&UiDragEvents {
+                tick: context.tick,
+                events: vec![e.clone()],
+            })?;
             if e.source != message.entity || e.point.iter().any(|v| !v.is_finite()) {
                 return Err("Invalid drag source or point".into());
             }
@@ -607,7 +718,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     .get::<crate::UiStyle>(&e.source)
                     .is_some_and(|s| s.disabled))
                 && e.kind != UiDragEventKind::Cancel)
-                || source.payload != e.payload
+                || !payload_matches(world, &e, source)
                 || world
                     .entity_lifetime(&e.source)
                     .is_none_or(|v| v.generation != e.source_generation)
@@ -678,11 +789,11 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         UI_DRAG_SOURCE,
         json!({
             "requires": [crate::UI],
-            "description": "Exclusive pointer drag source. Tagged bounded payload; device capture is transient.",
+            "description": "Pointer drag source; collections emit stable item IDs as payload values with source hashes. Other widgets cannot share ownership. Capture is transient.",
             "fields": {
                 "payload": {
                     "kind": "1..96 ASCII tag",
-                    "value": "string at most 1024 bytes"
+                    "value": "string at most 1024 bytes; on collections replaced with the captured item ID"
                 },
                 "threshold": "finite 0..128, default 8",
                 "disabled": "boolean default false"
@@ -720,7 +831,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 .filter(|(_, e)| e.components.contains_key(UI_DRAG_SOURCE))
                 .filter(|(_, e)| {
                     !e.components.contains_key(crate::UI)
-                        || e.components.contains_key(crate::UI_WIDGET)
+                        || e.components.get(crate::UI_WIDGET).is_some_and(|w| {
+                            w.pointer("/control/kind").and_then(|v| v.as_str())
+                                != Some("collection")
+                        })
                         || e.components.contains_key(crate::UI_CONTROL)
                         || e.components
                             .get(crate::UI)

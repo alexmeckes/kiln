@@ -87,9 +87,45 @@ substitutes a newer value revision. Restore validates the recorded source and ID
 it never silently repairs or repins them.
 
 This first primitive uses fixed-height text cells and equal-width columns. It does
-not provide variable-height measurement, arbitrary per-cell prefabs, per-item drag
-handles, tree expansion, or touch swipe/inertial scrolling. Existing owner-level
+not provide variable-height measurement, arbitrary per-cell prefabs, drag
+handles with separate hit rectangles, tree expansion, or touch swipe/inertial scrolling. Existing owner-level
 UI input contracts remain in force. Touch can select a visible cell.
+
+## Dragging items
+
+Add `engine.ui_drag_source@1` to the collection owner:
+
+```json
+{"payload": {"kind": "inventory_item", "value": ""}, "threshold": 8}
+```
+
+This explicitly opts all enabled cells into the existing shared drag recognizer.
+`payload.kind` selects compatible `engine.ui_drop_target@1` entities. On collections,
+the recognizer replaces `payload.value` with the captured item's stable ID; the
+authored value is unused. No per-item ECS entities or extra DOM nodes are created.
+
+A below-threshold release over the same item selects it. Crossing the threshold
+starts a drag and suppresses selection. Capture pins the owner incarnation, item
+ID and collection content hash; cell slots and DOM occupants never identify the
+item. Wheel scrolling can commit a new widget revision and recycle every cell
+without changing the drag. Reordering, removing or disabling items changes the
+source hash and cancels capture; a queued old drop also fails at fixed-tick
+admission. Disabled/read-only widgets cannot start or admit item drags.
+
+Read `UiDragEvents` after `features.ui_drag` in the current tick. A collection event
+contains `item: {id, source}` as well as the ordinary owner, target, incarnations
+and drag revision. `item.source` is the collection content hash, not its selection
+or scroll revision. Retained events are historical observations. Game code owns
+transfers, capacity rules and any subsequent source replacement. Targets are
+ordinary UI entities; dropping onto another item within the same collection,
+keyboard dragging, drag ghosts and automatic reordering are not supplied.
+
+Save/load retains admitted events and drag revisions for exact semantic replay.
+Hosts discard the active pointer gesture and queued messages on load; releasing
+a pre-load pointer cannot generate another drop. Custom hosts must include the
+bounded collection view and content hash in `UiDragObservation`, or use
+`UiDragObservation::from_layout`; do not substitute DOM indices or current hovered
+items for the captured ID.
 
 ## Repeatable checks
 
@@ -108,7 +144,12 @@ node scripts/check-ui-collections-browser.mjs --proof test-results/collections-p
 
 Use fresh output directories. The fixture extends the existing UI lab in memory;
 there is no new game or private build cache. It compares full native/Wasm checkpoints
-and collection reports, including save continuation and source replacement. Real
+and collection reports, including save continuation, source replacement, scroll-during-drag identity and
+queued stale-drop rejection. Real
 browser input checks run on WebGPU and WebGL. Native adapter tests exercise RGBA
 painting and device routing; actual window acceptance is separately required by
 [the native player contract](native-player.md).
+
+The [item drag acceptance record](ui-collection-drag-acceptance.json) pins the
+expanded fixture's source and evidence. Native window acceptance remains separate
+from adapter tests and exact native/Wasm simulation parity.

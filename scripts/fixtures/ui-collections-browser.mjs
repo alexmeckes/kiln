@@ -57,9 +57,12 @@ window.ready = (async () => {
       host.configure(scene);
       draw();
     },
-    stage(name) {
+    events() {
+      return JSON.parse(sim.state_json()).resources['engine.ui_drag_events@1'].events;
+    },
+    stage(name, reset = true) {
       sim.restore_checkpoint(JSON.stringify(proof[name]));
-      host.configure(scene);
+      if (reset) host.configure(scene);
       draw();
     },
     scrollTo(id, item) {

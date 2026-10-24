@@ -141,6 +141,9 @@ export class WidgetDevices {
     }
     this.queueValue(id, value);
   }
+  collectionView(id) {
+    return collectionProjection(this, id).view;
+  }
   queueValue(id, value) {
     const state = this.host.report.elements[id].widget;
     if (value.kind === 'number' && !Number.isFinite(value.value)) {
@@ -307,14 +310,47 @@ function bindCollection(devices, id, node, listen) {
     stop(event);
     if (!devices.host.enabled || !devices.host.report.elements[id]?.interactive) return;
     devices.host.focus(id);
+    if (devices.host.report.elements[id]?.drag_source) {
+      devices.host.pointerDown(id, event);
+      if (devices.host.dragState.pointer !== `pointer:${event.pointerId}`) return;
+    }
     const cell = event.target.closest('[data-item-id]');
     pressed =
       cell && node.contains(cell)
         ? { id: cell.dataset.itemId, revision: devices.host.report.elements[id].widget.revision }
         : null;
   });
+  listen('pointermove', (event) => devices.host.pointerMove(event));
+  listen('pointerup', (event) => {
+    const host = devices.host;
+    if (!host.report.elements[id]?.drag_source) return;
+    host.flushDragPoint();
+    const owned =
+      host.dragState.source === id && host.dragState.pointer === `pointer:${event.pointerId}`;
+    if (!owned) return;
+    const output = host.transitionDrag({
+      kind: 'up',
+      pointer: `pointer:${event.pointerId}`,
+      point: host.dragCoordinates(event),
+    });
+    const captured = pressed;
+    pressed = null;
+    const cell = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-item-id]');
+    if (
+      owned &&
+      output.events.length === 0 &&
+      captured &&
+      captured.revision === host.report.elements[id]?.widget.revision &&
+      node.contains(cell) &&
+      cell?.dataset.itemId === captured.id
+    )
+      collectionCommand(devices, id, { kind: 'select', id: captured.id });
+    host.suppressClick.delete(id);
+  });
+  listen('lostpointercapture', (event) => devices.host.pointerEnd(event, true));
   listen('click', (event) => {
     stop(event);
+    if (devices.host.report.elements[id]?.drag_source) return;
     const cell = event.target.closest('[data-item-id]');
     const captured = pressed;
     pressed = null;
@@ -325,8 +361,9 @@ function bindCollection(devices, id, node, listen) {
     )
       collectionCommand(devices, id, { kind: 'select', id: captured.id });
   });
-  listen('pointercancel', () => {
+  listen('pointercancel', (event) => {
     pressed = null;
+    devices.host.pointerEnd(event, true);
   });
   listen('blur', () => {
     pressed = null;

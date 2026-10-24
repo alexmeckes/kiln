@@ -739,7 +739,11 @@ impl NativeUi {
                     },
                 );
                 if self.drag.pointer() == Some("mouse") {
-                    self.focus_command(engine_features::UiFocusCommand::Set(id));
+                    self.focus_command(engine_features::UiFocusCommand::Set(id.clone()));
+                    if let Some(node) = self.nodes.get(&id) {
+                        self.widgets
+                            .pointer_down(&id, self.pointer, node.resolved.rect);
+                    }
                 }
                 return true;
             }
@@ -771,6 +775,7 @@ impl NativeUi {
                     point: self.pointer,
                 },
             );
+            self.collection_drag_tap(self.pointer);
             true
         } else if let Some(id) = self.pointer_owner.take() {
             if self.widgets.is_widget(&id) {
@@ -826,6 +831,9 @@ impl NativeUi {
                     );
                     if self.drag.pointer() == Some(pointer.as_str()) {
                         self.focus_command(engine_features::UiFocusCommand::Set(id.clone()));
+                        if let Some(node) = self.nodes.get(&id) {
+                            self.widgets.pointer_down(&id, point, node.resolved.rect);
+                        }
                     }
                     self.touches.insert(finger, (id, point));
                     return true;
@@ -883,6 +891,7 @@ impl NativeUi {
                                 engine_features::UiDragCommand::Up { pointer, point }
                             },
                         );
+                        self.collection_drag_tap(point);
                     }
                     return true;
                 }
@@ -906,6 +915,16 @@ impl NativeUi {
                 }
                 true
             }
+        }
+    }
+
+    fn collection_drag_tap(&mut self, point: [f32; 2]) {
+        if let Some(id) = self.drag.take_tap()
+            && let Some(node) = self.nodes.get(&id)
+            && node.resolved.collection.is_some()
+            && contains(node.resolved.clip, point)
+        {
+            self.widgets.click(&id, point, node.resolved.rect, 0.);
         }
     }
 
