@@ -67,8 +67,11 @@ pub struct NativeUi {
     scroll: BTreeMap<String, [f32; 2]>,
     focused: Option<String>,
     focus_state: engine_features::UiFocusState,
+    popup_state: engine_features::UiPopupState,
+    presentation_started: std::time::Instant,
     painted_focus: Option<String>,
     pointer: [f32; 2],
+    popup_pointer: Option<[f32; 2]>,
     pointer_owner: Option<String>,
     touches: BTreeMap<u64, (String, [f32; 2])>,
     key_owner: Option<(String, String)>,
@@ -99,14 +102,19 @@ impl NativeUi {
                     focus_order: Vec::new(),
                     diagnostics: Vec::new(),
                     routing: Default::default(),
+                    popups: Default::default(),
+                    popup_hover_surfaces: Default::default(),
                 },
             },
             world_projections: BTreeMap::new(),
             scroll: BTreeMap::new(),
             focused: None,
             focus_state: Default::default(),
+            popup_state: Default::default(),
+            presentation_started: std::time::Instant::now(),
             painted_focus: None,
             pointer: [-1.; 2],
+            popup_pointer: None,
             pointer_owner: None,
             touches: BTreeMap::new(),
             key_owner: None,
@@ -122,6 +130,7 @@ impl NativeUi {
             "scroll":true, "max_dimension":MAX_DIMENSION, "max_rgba_bytes":MAX_PIXELS*4,
             "max_glyphs":MAX_GLYPHS,
             "visuals":["images", "nine_slice", "themes", "state_paints"],
+            "popups":["anchored", "hover_focus_tooltips"],
             "text_input":"committed OS text and IME; device-local editing",
             "unsupported":["accessibility tree", "clipboard integration"]
         })
@@ -184,9 +193,12 @@ impl NativeUi {
     fn clear_controls(&mut self) {
         self.widgets.clear();
         self.pointer = [-1.; 2];
+        self.popup_pointer = None;
         self.shortcut = [false; 4];
         self.focused = None;
         self.focus_state = Default::default();
+        self.popup_state = Default::default();
+        self.presentation_started = std::time::Instant::now();
         self.pointer_owner = None;
         self.touches.clear();
         self.key_owner = None;
@@ -220,6 +232,31 @@ impl NativeUi {
         images: &NativeUiImages,
         projections: &engine_features::UiWorldProjections,
     ) -> Result<&NativeUiFrame, String> {
+        self.render_frame(
+            world,
+            width,
+            height,
+            images,
+            projections,
+            self.presentation_started
+                .elapsed()
+                .as_millis()
+                .min(9_007_199_254_740_991) as u64,
+        )
+    }
+
+    // Presentation time deliberately follows a monotonic device clock, never
+    // simulation ticks: a paused runtime can still reveal a delayed tooltip.
+    // Explicit elapsed time keeps the adapter's observation/painting tests exact.
+    fn render_frame(
+        &mut self,
+        world: &EngineWorld,
+        width: u32,
+        height: u32,
+        images: &NativeUiImages,
+        projections: &engine_features::UiWorldProjections,
+        elapsed_ms: u64,
+    ) -> Result<&NativeUiFrame, String> {
         Self::validate(world)?;
         if width == 0
             || height == 0
@@ -234,7 +271,7 @@ impl NativeUi {
                 .get::<UiLayout>(id)
                 .is_some_and(|layout| layout.overflow == engine_features::UiOverflow::Scroll)
         });
-        let report = engine_features::resolve_world_ui_layout_projected(
+        let mut report = engine_features::resolve_world_ui_layout_projected(
             world,
             &UiLayoutRequest {
                 viewport: [width as f32, height as f32],
@@ -242,6 +279,13 @@ impl NativeUi {
             },
             projections,
         )?;
+        self.focus_state.focused = self.focused.clone();
+        self.focused = engine_features::ui_focus_transition(
+            &report,
+            &mut self.focus_state,
+            engine_features::UiFocusCommand::Reconcile,
+        );
+        self.reconcile_popups(&mut report, elapsed_ms);
         self.drag.synchronize(&report, world.tick());
         self.drag
             .command(&report, engine_features::UiDragCommand::Reconcile);
@@ -422,12 +466,6 @@ impl NativeUi {
         if self.key_owner.as_ref().is_some_and(|(_, id)| !eligible(id)) {
             self.key_owner = None;
         }
-        self.focus_state.focused = self.focused.clone();
-        self.focused = engine_features::ui_focus_transition(
-            &report,
-            &mut self.focus_state,
-            engine_features::UiFocusCommand::Reconcile,
-        );
         let changed = self.nodes != nodes
             || self.frame.width != width
             || self.frame.height != height
@@ -565,6 +603,19 @@ impl NativeUi {
         Ok(&self.frame)
     }
 
+    fn reconcile_popups(&mut self, report: &mut UiLayoutReport, elapsed_ms: u64) {
+        engine_features::ui_popup_transition(
+            report,
+            &mut self.popup_state,
+            engine_features::UiPopupSample {
+                elapsed_ms,
+                pointer: self.popup_pointer,
+                hovered: None,
+                focused: self.focused.clone(),
+            },
+        );
+    }
+
     fn hit(&self, point: [f32; 2], interactive: bool) -> Option<String> {
         self.nodes
             .iter()
@@ -580,6 +631,7 @@ impl NativeUi {
     pub fn pointer_move(&mut self, point: [f32; 2]) {
         if point.iter().all(|value| value.is_finite()) {
             self.pointer = point;
+            self.popup_pointer = Some(point);
             self.drag.command(
                 &self.frame.layout,
                 engine_features::UiDragCommand::Move {
@@ -588,6 +640,11 @@ impl NativeUi {
                 },
             );
         }
+    }
+
+    /// Hover ends at the window boundary without releasing an owned drag/click.
+    pub fn pointer_leave(&mut self) {
+        self.popup_pointer = None;
     }
 
     /// One primary pointer is supported. Returns whether authored UI owns it.
@@ -670,6 +727,9 @@ impl NativeUi {
         }
         match phase {
             TouchPhase::Started => {
+                // Touch establishes focus when eligible, never persistent hover.
+                // Preserve the mouse position used by its independent capture.
+                self.popup_pointer = None;
                 if self.touches.len() >= 10 || self.touches.contains_key(&finger) {
                     return self.modal_active();
                 }
@@ -970,7 +1030,7 @@ impl NativeUi {
     }
 
     pub fn take_input(&mut self, world: &EngineWorld) -> Result<InputState, String> {
-        let layout = engine_features::resolve_world_ui_layout_projected(
+        let mut layout = engine_features::resolve_world_ui_layout_projected(
             world,
             &UiLayoutRequest {
                 viewport: self.frame.layout.viewport,
@@ -995,6 +1055,13 @@ impl NativeUi {
             &layout,
             &mut self.focus_state,
             engine_features::UiFocusCommand::Reconcile,
+        );
+        self.reconcile_popups(
+            &mut layout,
+            self.presentation_started
+                .elapsed()
+                .as_millis()
+                .min(9_007_199_254_740_991) as u64,
         );
         self.frame.layout = layout;
         // Several fixed ticks may run between device paints. Reconcile against
@@ -2132,3 +2199,7 @@ mod tests {
 #[cfg(test)]
 #[path = "native_ui_visual_tests.rs"]
 mod visual_tests;
+
+#[cfg(test)]
+#[path = "native_ui_popup_tests.rs"]
+mod popup_tests;

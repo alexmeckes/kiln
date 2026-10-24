@@ -478,6 +478,31 @@ impl WasmSimulation {
         serde_json::to_string(&serde_json::json!({"state":request.state,"messages":output.messages,"events":output.events})).map_err(error)
     }
 
+    /// Shared transient popup activation over already positioned Rust layout.
+    pub fn ui_popup(&self, request_json: &str) -> Result<String, JsValue> {
+        if request_json.len() > 2 * 1024 * 1024 {
+            return Err(error("UI popup request exceeds 2 MiB"));
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            report: engine_features::UiPopupObservation,
+            state: engine_features::UiPopupState,
+            sample: engine_features::UiPopupSample,
+        }
+        let mut request: Request = serde_json::from_str(request_json).map_err(error)?;
+        let update = engine_features::ui_popup_observation_transition(
+            &request.report,
+            &mut request.state,
+            request.sample,
+        );
+        serde_json::to_string(&serde_json::json!({
+            "state": request.state,
+            "visibility": update.visibility,
+        }))
+        .map_err(error)
+    }
+
     /// World-anchor points use the same transient local-TRS bracket as drawing.
     pub fn ui_world_anchor_points(&self, alpha: f32) -> Result<String, JsValue> {
         let engine = self.simulation().engine();

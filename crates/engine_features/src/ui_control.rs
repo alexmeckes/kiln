@@ -247,6 +247,7 @@ pub fn ui_scene(world: &EngineWorld) -> Result<Scene, String> {
         let mut components = BTreeMap::new();
         copy::<UiElement>(world, &id, UI, &mut components)?;
         copy::<UiLayout>(world, &id, UI_LAYOUT, &mut components)?;
+        copy::<crate::UiPopup>(world, &id, crate::UI_POPUP, &mut components)?;
         copy::<crate::UiFocusScope>(world, &id, crate::UI_FOCUS_SCOPE, &mut components)?;
         copy::<crate::UiDragSource>(world, &id, crate::UI_DRAG_SOURCE, &mut components)?;
         copy::<crate::UiDropTarget>(world, &id, crate::UI_DROP_TARGET, &mut components)?;

@@ -544,3 +544,11 @@ guards reject stale/repeated deliveries. Plugins read producer-owned current-tic
 events and own all drop effects. Sample clipping/hits in shared layout; commit
 rechecks live declaration, visibility and modal eligibility. Hard load/session
 replacement discards old queued device input; it never replays physical capture.
+
+`docs/ui-popups.md` defines anchored UI subtrees and transient delayed tooltips.
+Keep logical visibility/modal ownership separate from detached geometry. Rust owns
+placement, point-hit eligibility and delay decisions; hosts supply pointer/focus
+and monotonic elapsed time. Tooltips never capture input or enter saves. Reset
+activation on blur/load, clock reversal and anchor/popup generation or declaration
+changes. Manual controls inherit the anchor scope; popup subtrees cannot own focus
+scopes or anchor another popup.

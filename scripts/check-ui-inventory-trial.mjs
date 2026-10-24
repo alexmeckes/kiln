@@ -24,6 +24,7 @@ const report = {
       'examples/ui-drag.scene.json',
       'crates/engine_runtime/examples/ui_inventory_trial.rs',
       'crates/engine_runtime/examples/support/inventory_trial.rs',
+      'crates/engine_features/src/ui_popup.rs',
     ].map((path) => [path, hash(path)]),
   ),
 };
@@ -55,6 +56,8 @@ try {
   assert.deepEqual(wasm, native, 'Complete fixture result and saved checkpoints must match');
   writeFileSync(resolve(output, 'wasm.json'), JSON.stringify(wasm, null, 2) + '\n');
   report.cases = native.cases.map((c) => c.name);
+  report.popup_cases = native.popup_cases.map((c) => c.name);
+  report.browser_phases = native.browser_popups.phases.map((p) => p.name);
   report.scope = native.scope;
   report.passed = true;
 } catch (error) {

@@ -167,6 +167,10 @@ pub struct UiLayoutDiagnostic {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiLayoutReport {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub popup_hover_surfaces: BTreeMap<String, crate::UiPopupHoverSurface>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub popups: BTreeMap<String, crate::UiPopupReport>,
     #[serde(default)]
     pub routing: crate::UiFocusRouting,
     pub viewport: [f32; 2],
@@ -231,6 +235,7 @@ struct Node<'a> {
     id: String,
     progress: Option<crate::UiProgress>,
     world_anchor: Option<crate::UiWorldAnchor>,
+    popup: Option<crate::UiPopup>,
     visual: Option<crate::UiVisualReport>,
     image: Option<crate::UiImage>,
     widget: Option<Cow<'a, UiWidget>>,
@@ -261,6 +266,7 @@ impl<'a> Tree<'a> {
         source: UiSource<'a>,
         overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
     ) -> Result<Self, String> {
+        crate::ui_popup::validate_source(source)?;
         let mut nodes = BTreeMap::new();
         let mut fonts = BTreeMap::new();
         let mut image_sizes = BTreeMap::new();
@@ -311,6 +317,9 @@ impl<'a> Tree<'a> {
                 }
             }
             let world_anchor = crate::ui_world_anchor::read(source, &id)?;
+            let popup = source
+                .component::<crate::UiPopup>(&id, crate::UI_POPUP)?
+                .map(Cow::into_owned);
             let progress = crate::ui_progress::resolve(source, &id)?;
             if progress.is_some()
                 && source
@@ -466,6 +475,7 @@ impl<'a> Tree<'a> {
                 Node {
                     id: id.to_string(),
                     world_anchor,
+                    popup,
                     progress,
                     visual,
                     image,
@@ -506,7 +516,16 @@ impl<'a> Tree<'a> {
         }
         let edges = nodes
             .iter()
-            .map(|(id, node)| (id.clone(), node.layout.parent.clone()))
+            .map(|(id, node)| {
+                (
+                    id.clone(),
+                    if node.popup.is_some() {
+                        None
+                    } else {
+                        node.layout.parent.clone()
+                    },
+                )
+            })
             .collect::<Vec<_>>();
         let mut roots = Vec::new();
         for (id, parent) in edges {
@@ -1402,20 +1421,23 @@ fn resolve_from_source_projected(
     for id in &tree.roots {
         let node = &tree.nodes[id];
         let mut rect = if node.has_layout {
-            crate::ui::anchored_rect(
-                &node.ui,
-                request.viewport,
-                [
+            let size = [
+                dimension(node, 0, request.viewport[0], false),
+                height_at_width(
+                    &tree,
+                    node,
+                    request.viewport[1],
                     dimension(node, 0, request.viewport[0], false),
-                    height_at_width(
-                        &tree,
-                        node,
-                        request.viewport[1],
-                        dimension(node, 0, request.viewport[0], false),
-                        false,
-                    )?,
-                ],
-            )
+                    false,
+                )?,
+            ];
+            if node.popup.is_some() {
+                // Popup placement owns position. Legacy fit_viewport must not
+                // shrink it: oversized subtrees retain size and viewport clip.
+                [0., 0., size[0], size[1]]
+            } else {
+                crate::ui::anchored_rect(&node.ui, request.viewport, size)
+            }
         } else {
             layout_ui(&node.ui, request.viewport)?
         };
@@ -1431,6 +1453,8 @@ fn resolve_from_source_projected(
         geometry: &boxes,
         request,
         report: UiLayoutReport {
+            popup_hover_surfaces: BTreeMap::new(),
+            popups: BTreeMap::new(),
             routing: crate::UiFocusRouting::default(),
             viewport: request.viewport,
             elements: BTreeMap::new(),
@@ -1438,13 +1462,66 @@ fn resolve_from_source_projected(
             diagnostics: Vec::new(),
         },
     };
-    for id in &tree.roots {
+    for id in tree
+        .roots
+        .iter()
+        .filter(|id| tree.nodes[*id].popup.is_none())
+    {
         resolver.resolve(
             id,
             [0.; 2],
             [0., 0., request.viewport[0], request.viewport[1]],
             tree.nodes[id].world_anchor.is_none()
                 || projections.get(id).is_some_and(Option::is_some),
+        );
+    }
+    // Popup roots have logical parents but no flow/measurement edges. Resolve
+    // their anchor first, then rebuild only their detached subtree at its shared
+    // placed rectangle. Local overflow clips remain; ancestor clips do not.
+    let popup_roots: Vec<_> = tree
+        .roots
+        .iter()
+        .filter(|id| tree.nodes[*id].popup.is_some())
+        .cloned()
+        .collect();
+    let Resolver { report, .. } = resolver;
+    for id in &popup_roots {
+        let node = &tree.nodes[id];
+        let popup = node.popup.as_ref().unwrap();
+        let anchor = &report.elements[&popup.anchor];
+        let size = [boxes[id].rect[2], boxes[id].rect[3]];
+        let rect = crate::ui_popup::placed_rect(
+            popup,
+            anchor.rect,
+            size,
+            [node.ui.rect[0], node.ui.rect[1]],
+            request.viewport,
+        );
+        geometry(&tree, id, rect, &mut boxes)?;
+    }
+    let mut resolver = Resolver {
+        tree: &tree,
+        geometry: &boxes,
+        request,
+        report,
+    };
+    for id in &popup_roots {
+        let popup = tree.nodes[id].popup.as_ref().unwrap();
+        let anchor = &resolver.report.elements[&popup.anchor];
+        let enabled = !anchor.visual.as_ref().is_some_and(|v| v.disabled)
+            && !tree.nodes[&popup.anchor]
+                .widget
+                .as_ref()
+                .is_some_and(|v| v.disabled)
+            && !source
+                .component::<crate::UiDragSource>(&popup.anchor, crate::UI_DRAG_SOURCE)?
+                .is_some_and(|v| v.disabled);
+        let visible = anchor.visible && enabled;
+        resolver.resolve(
+            id,
+            [0.; 2],
+            [0., 0., request.viewport[0], request.viewport[1]],
+            visible,
         );
     }
     let active = resolver
@@ -1469,6 +1546,99 @@ fn resolve_from_source_projected(
     }
     crate::ui_focus::apply(source, &mut resolver.report)?;
     crate::ui_drag::apply(source, &mut resolver.report)?;
+    for id in popup_roots {
+        let popup = tree.nodes[&id].popup.as_ref().unwrap();
+        let mut members = Vec::new();
+        fn collect(tree: &Tree<'_>, id: &str, members: &mut Vec<String>) {
+            members.push(id.to_owned());
+            for child in &tree.nodes[id].children {
+                collect(tree, child, members);
+            }
+        }
+        collect(&tree, &id, &mut members);
+        let mut trigger_members = Vec::new();
+        collect(&tree, &popup.anchor, &mut trigger_members);
+        trigger_members.retain(|member| {
+            resolver.report.routing.eligible_controls.contains(member)
+                && resolver.report.elements[member].visible
+        });
+        let allowed = crate::ui_focus::eligible(source, &popup.anchor, &resolver.report.routing)?;
+        let available = allowed && resolver.report.elements[&id].visible;
+        let visible_members = members
+            .iter()
+            .filter(|member| allowed && resolver.report.elements[*member].visible)
+            .cloned()
+            .collect();
+        for member in &members {
+            if !allowed || popup.mode == crate::UiPopupMode::Tooltip {
+                let element = resolver.report.elements.get_mut(member).unwrap();
+                element.visible = false;
+                element.interactive = false;
+                resolver.report.focus_order.retain(|id| id != member);
+                resolver
+                    .report
+                    .routing
+                    .eligible_controls
+                    .retain(|id| id != member);
+                resolver
+                    .report
+                    .routing
+                    .restorable_controls
+                    .retain(|id| id != member);
+            }
+        }
+        let generation = |id: &str| match source {
+            UiSource::Scene(_) => 0,
+            UiSource::World(world) => world.entity_lifetime(id).map_or(0, |v| v.generation),
+        };
+        resolver.report.popups.insert(
+            id.clone(),
+            crate::UiPopupReport {
+                declaration: popup.clone(),
+                generation: generation(&id),
+                anchor_generation: generation(&popup.anchor),
+                available,
+                trigger_members,
+                members,
+                visible_members,
+            },
+        );
+    }
+    if !resolver.report.popups.is_empty() {
+        let triggers: BTreeSet<_> = resolver
+            .report
+            .popups
+            .values()
+            .flat_map(|popup| popup.trigger_members.iter())
+            .collect();
+        let tooltip_members: BTreeSet<_> = resolver
+            .report
+            .popups
+            .values()
+            .filter(|popup| popup.declaration.mode == crate::UiPopupMode::Tooltip)
+            .flat_map(|popup| popup.members.iter())
+            .collect();
+        resolver.report.popup_hover_surfaces = resolver
+            .report
+            .elements
+            .iter()
+            .filter(|(id, element)| {
+                element.visible
+                    && resolver.report.routing.eligible_controls.contains(id)
+                    && (element.interactive || triggers.contains(id))
+                    && !tooltip_members.contains(id)
+            })
+            .map(|(id, element)| {
+                (
+                    id.clone(),
+                    crate::UiPopupHoverSurface {
+                        clip: element.clip,
+                        z_index: element.z_index,
+                    },
+                )
+            })
+            .collect();
+    }
     Ok(resolver.report)
 }
 

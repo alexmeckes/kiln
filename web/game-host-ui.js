@@ -112,6 +112,8 @@ export class GameHostUi {
     this.hovered = null;
     this.focused = null;
     this.focusState = {};
+    this.popupState = {};
+    this.popupPoint = null;
     this.navigationScroll = null;
     this.padNavigation = new Map();
     this.suppressClick = new Set();
@@ -121,6 +123,36 @@ export class GameHostUi {
     this.dragPoint = null;
     this.dragBlocked = false;
     this.dragDrainTick = null;
+    // Observe the physical pointer independently of DOM interception. Rust's
+    // compact surfaces decide whether a passive descendant or control owns it.
+    // Capture runs before UI controls and native widgets stop propagation.
+    globalThis.window?.addEventListener(
+      'pointermove',
+      (event) => {
+        this.popupPoint =
+          this.enabled && event.pointerType !== 'touch' ? this.dragCoordinates(event) : null;
+        if (this.simulation) this.transitionPopup();
+      },
+      true,
+    );
+    globalThis.window?.addEventListener(
+      'pointerout',
+      (event) => {
+        if (event.relatedTarget !== null) return;
+        this.popupPoint = null;
+        if (this.simulation) this.transitionPopup();
+      },
+      true,
+    );
+    globalThis.window?.addEventListener(
+      'pointerdown',
+      (event) => {
+        if (event.pointerType !== 'touch') return;
+        this.popupPoint = null;
+        if (this.simulation) this.transitionPopup();
+      },
+      true,
+    );
   }
   setEnabled(enabled) {
     if (this.enabled && !enabled) this.clearInput();
@@ -130,6 +162,7 @@ export class GameHostUi {
     this.dragPoint = null;
     if (cancelDrag && this.dragState.source) this.transitionDrag({ kind: 'cancel' });
     this.hovered = null;
+    this.popupPoint = null;
     // Remove ownership before releasePointerCapture: lostcapture can dispatch
     // synchronously, and it must never cancel a different/new owner.
     const pointers = [...this.pointers];
@@ -140,7 +173,8 @@ export class GameHostUi {
     this.padNavigation.clear();
     this.suppressClick.clear();
     this.focusState = {};
-    this.focus(null, true, true);
+    this.focus(null, true, true, true);
+    this.popupState = {};
     this.navigationScroll = null;
     for (const [pointer, owner] of pointers) {
       this.resetStick(owner.entity);
@@ -183,6 +217,7 @@ export class GameHostUi {
       rejected_edits: this.widgets.rejected,
       drag: structuredClone(this.dragState),
       pending_drag_messages: this.dragQueue.length,
+      popup: structuredClone(this.popupState),
     };
   }
   render(scene, simulation, projectWorldPoints = null, alpha = 1) {
@@ -247,6 +282,17 @@ export class GameHostUi {
     }
     if (this.dragState.source) this.transitionDrag({ kind: 'reconcile' });
     this.focusIds = new Set(this.report.focus_order);
+    if (
+      this.hovered &&
+      previousLifetimes &&
+      previousLifetimes[this.hovered] !== this.report.routing?.lifetimes?.[this.hovered]
+    )
+      this.hovered = null;
+    // Resolve scope/lifetime focus before sampling tooltip activation. DOM focus
+    // is reconciled again after new nodes exist below.
+    if (this.report.routing && Object.keys(this.report.popups || {}).length)
+      this.transitionFocus({ kind: 'reconcile' });
+    this.transitionPopup();
     // All controls are sibling DOM nodes. Stable ranks preserve Rust's paint/hit
     // order even when a lower UUID is spawned or its device node is recreated.
     const stackOrder = new Map(
@@ -380,6 +426,7 @@ export class GameHostUi {
         'style',
         'pointerEvents',
         this.enabled &&
+          !this.tooltipMember(id) &&
           this.eligible(id) &&
           resolved.visible &&
           (resolved.interactive || resolved.drag_source || resolved.drop_target || scrollTarget)
@@ -427,6 +474,41 @@ export class GameHostUi {
     this.focusState = result.state;
     this.focus(result.focused, true, true);
     return Boolean(result.focused);
+  }
+
+  tooltipMember(id) {
+    return Object.values(this.report.popups || {}).some(
+      (popup) => popup.declaration.mode === 'tooltip' && popup.members.includes(id),
+    );
+  }
+  transitionPopup() {
+    if (!Object.keys(this.report.popups || {}).length) {
+      this.popupState = {};
+      return;
+    }
+    if (!this.simulation?.ui_popup)
+      throw new Error('This runtime does not provide shared UI popup routing');
+    const result = JSON.parse(
+      this.simulation.ui_popup(
+        JSON.stringify({
+          report: {
+            popups: this.report.popups,
+            hover_surfaces: this.report.popup_hover_surfaces || {},
+          },
+          state: this.popupState,
+          sample: {
+            elapsed_ms: Math.floor(performance.now()),
+            hovered: null,
+            focused: this.enabled ? this.focused : null,
+            pointer: this.enabled ? this.popupPoint : null,
+          },
+        }),
+      ),
+    );
+    this.popupState = result.state;
+    // Placement, eligibility, delay and lifetime decisions all come from Rust.
+    for (const [id, visible] of Object.entries(result.visibility))
+      if (this.report.elements[id]) this.report.elements[id].visible = visible;
   }
 
   dragObservation() {
@@ -996,6 +1078,7 @@ export class GameHostUi {
     }
   }
   cancelEntity(id, preserveScroll = false) {
+    if (this.hovered === id) this.hovered = null;
     if (this.dragState.source === id) this.transitionDrag({ kind: 'cancel' });
     this.widgets.cancel(id);
     for (const [pointer, owner] of this.pointers)
@@ -1050,7 +1133,7 @@ export class GameHostUi {
     for (const key of this.keyHolds.keys()) this.pending.delete(key);
     this.keyHolds.clear();
   }
-  focus(id, moveDom = true, resolved = false) {
+  focus(id, moveDom = true, resolved = false, skipPopup = false) {
     if (this.report.routing && !resolved) {
       this.transitionFocus(id ? { kind: 'set', value: id } : { kind: 'clear' });
       return;
@@ -1058,6 +1141,7 @@ export class GameHostUi {
     if (id && !this.focusIds.has(id)) return;
     const previous = this.focused;
     this.focused = id;
+    if (!this.rendering && !skipPopup) this.transitionPopup();
     if (id) this.navigationScroll = this.scrollTarget(id);
     if (previous) {
       const node = this.nodes.get(previous);

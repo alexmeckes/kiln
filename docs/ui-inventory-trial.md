@@ -40,14 +40,13 @@ Actual friction, in order of consequence:
    enabled visible drag sources in shared focus resolution and focuses native
    drag sources on pointer-down. It does not invent keyboard drag or equip rules.
    The composition oracle explicitly requires the sword source in focus order.
-2. **There is no shared tooltip contract.** Focused discovery with
+2. **The initial trial lacked a shared tooltip contract.** Focused discovery with
    `{"operation":"list","search":"tooltip","limit":10}` returned
-   `matched_count:0`. UI source and host searches also found no tooltip primitive.
-   The panel uses explicit Inspect buttons and a details region. This is an
-   explicit inspection fallback, not hover/focus tooltip support. The remaining
-   extension should expose bounded shared tooltip presentation from current
-   hover/focus eligibility, with clipping/modal/lifetime handling; item descriptions
-   and equipment effects must remain authored fixture/game data.
+   `matched_count:0`. The first panel used explicit Inspect buttons and a details
+   region. The follow-up adds [anchored popups and tooltips](ui-popups.md), including
+   shared hover/focus delay, edge placement, modal eligibility and lifetime resets.
+   Sword and Potion descriptions remain fixture data; the engine owns no item or
+   equipment rules. The original discovery evidence describes the earlier build.
 3. **Scratch scenes are outside Project operations.** The quickstart recommends
    `.engine/scratch/` for request drafts. Attempting source-only Project inspection
    of the composed scene there returned `reserved_path`, message
@@ -76,7 +75,20 @@ directory with native/Wasm results, artifact hashes, timings and `report.json`.
 The SDK's default Wasm cannot restore this custom fixture factory's catalog;
 substituting it would invalidate the comparison.
 
-Nine cases cover focus eligibility, explicit inspection, incompatible item policy,
+The extended oracle also produces `popup_cases` and default-factory
+`browser_popups` phases. The latter deliberately omit custom inventory behavior,
+so the SDK browser can exercise actual pointer/focus, placement and load/reset
+without pretending to run the fixture's item rules. After rebuilding the SDK
+CLI and browser Wasm together, run:
+
+```sh
+node scripts/check-ui-popup-browser.mjs --proof test-results/NEW_INVENTORY_TRIAL --output test-results/NEW_POPUP_BROWSER
+```
+
+The browser check covers WebGPU and WebGL and retains screenshots. It is separate
+from exact custom-factory conformance and native window acceptance.
+
+The original nine cases cover focus eligibility, explicit inspection, incompatible item policy,
 typed target rejection, modal cancellation, exactly-once confirmation and pending
 save continuation, equipped save restoration, modal interruption of an active
 gesture, and rejection of a queued drop after source destruction/recreation.
@@ -97,7 +109,7 @@ routing. This oracle adds fixture rule/save composition evidence. It does not
 establish native window execution, physical tooltip behavior, keyboard dragging,
 or cross-GPU rendering equality.
 
-## Visual composition review
+## Original visual composition review
 
 The 800×600 panel and open-modal previews passed a small browser review in Chrome
 155.0.8059.85. Native authored `ui-layout` reports supplied the geometry to the

@@ -20,6 +20,7 @@ const hostChecks = [
   'check-ui-checks.mjs',
   'check-ui-widgets-host.mjs',
   'check-ui-drag-host.mjs',
+  'check-ui-popup-host.mjs',
   'check-debug-panel.mjs',
   'check-capture-batch.mjs',
   'check-verify-simulation.mjs',

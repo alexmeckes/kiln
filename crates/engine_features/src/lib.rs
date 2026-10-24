@@ -64,6 +64,7 @@ pub mod ui_drag;
 pub mod ui_focus;
 pub mod ui_layout;
 pub mod ui_locale;
+pub mod ui_popup;
 pub mod ui_progress;
 pub mod ui_shaping;
 mod ui_source;
@@ -119,6 +120,7 @@ pub use ui_drag::*;
 pub use ui_focus::*;
 pub use ui_layout::*;
 pub use ui_locale::*;
+pub use ui_popup::*;
 pub use ui_progress::*;
 pub use ui_text::*;
 pub use ui_visual::*;
@@ -468,6 +470,7 @@ impl Plugin for FeaturesTypesPlugin {
         ui_world_anchor::register(builder)?;
         ui_layout::register(builder)?;
         ui_focus::register(builder)?;
+        ui_popup::register(builder)?;
         ui_drag::register(builder)?;
         ui_text::register(builder)?;
         ui_shaping::register(builder)?;
@@ -998,6 +1001,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     behavior_animation::validate_world(world)?;
     ui_widgets::validate_world(world)?;
     ui_drag::validate_world(world)?;
+    ui_popup::validate_world(world)?;
     ui_locale::validate_world(world)?;
     ui::validate_actions(world)?;
     ui_control::validate_actions(world)

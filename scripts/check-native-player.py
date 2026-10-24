@@ -37,6 +37,7 @@ FIXTURE_SOURCES = (
     'crates/engine_desktop/src/native_ui_drag.rs',
     'crates/engine_features/src/ui_drag.rs',
     'crates/engine_features/src/ui_focus.rs',
+    'crates/engine_features/src/ui_popup.rs',
     'crates/engine_features/src/ui_source.rs',
     'crates/engine_features/src/ui_layout.rs',
     'crates/engine_features/src/ui_control.rs',

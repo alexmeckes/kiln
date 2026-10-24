@@ -1245,6 +1245,7 @@ impl HostLoop {
                 (position.y / self.player.scale) as f32,
             ])?,
             WindowEvent::CursorLeft { .. } if !self.player.pointer_locked => {
+                self.player.ui.pointer_leave();
                 self.player.pointer_seen = false;
                 self.player.pointer_motion_origin = None;
                 self.player.input.pointer_world(None)?;

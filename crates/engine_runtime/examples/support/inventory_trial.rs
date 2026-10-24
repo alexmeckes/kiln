@@ -232,5 +232,38 @@ pub fn scene() -> Result<Scene, String> {
             "font_size":18,"background":[0.12,0.15,0.25,1],"visible":false,"z_index":100},
         "engine.ui_focus_scope@1":{"active":false,"modal":true,"order":20,"default_focus":id(111)}}),
     )?;
+    for (popup, anchor, text) in [
+        (120, 101, "Sword: +3 attack. Fits Hand."),
+        (121, 102, "Potion: restores 10 health. Bag only."),
+    ] {
+        add(
+            popup,
+            text,
+            [0, 0, 280, 52],
+            Some(anchor),
+            json!({
+                "engine.ui@1":{"kind":"panel","text":text,"rect":[0,0,280,52],
+                    "font_size":16,"background":[0.04,0.06,0.1,1],"visible":true,"z_index":90},
+                "engine.ui_popup@1":{"anchor":id(anchor),"mode":"tooltip",
+                    "placement":"bottom","align":"center","gap":8,
+                    "viewport_margin":4,"delay_ms":500}
+            }),
+        )?;
+    }
+    // Decorative children and unrelated overlays must not prevent pointer
+    // tooltip activation; they carry no game interaction or focus policy.
+    for (n, parent, rect, z_index) in [
+        (122, 101, [0, 0, 150, 65], 22),
+        (123, 100, [20, 45, 70, 65], 95),
+    ] {
+        add(
+            n,
+            "Pointer decoration",
+            rect,
+            Some(parent),
+            json!({"engine.ui@1":{"kind":"panel","text":"","rect":rect,
+                "background":[0,0,0,0],"visible":true,"z_index":z_index}}),
+        )?;
+    }
     Ok(scene)
 }

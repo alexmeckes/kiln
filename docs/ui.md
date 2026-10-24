@@ -30,6 +30,10 @@ styles and native typed-widget painting. State paints leave hit geometry stable.
 [Shared drag and drop](ui-drag.md) adds typed sources/targets, shared pointer
 recognition and revision-guarded fixed-tick delivery. Game plugins own drop effects.
 
+[Anchored popups and tooltips](ui-popups.md) share placement, viewport edge handling
+and delayed hover/focus activation in Rust. Tooltips are passive presentation;
+manual popup controls use ordinary authored visibility and the anchor’s focus scope.
+
 ## Layout contract
 
 Add `engine.ui_layout@1` to a UI entity. Its `parent` is another UI UUID, independent
