@@ -339,7 +339,7 @@ from adapter tests and exact native/Wasm simulation parity.
 The [item destination acceptance record](ui-item-destinations-acceptance.json) records
 the extended fixture and the separate native window acceptance status.
 
-The [touch scrolling acceptance record](ui-touch-scroll-acceptance.json) records the shared gesture cases, browser touch checks and remaining native window acceptance.
+The [touch scrolling acceptance record](ui-touch-scroll-acceptance.json) records the shared gesture cases, browser touch checks and separate native host follow-up. Desktop window checks do not establish native touch support.
 
 The [cell presentation acceptance record](ui-cell-presentation-acceptance.json) records
 rich cell rendering, dormant image export, save restoration and the separate native

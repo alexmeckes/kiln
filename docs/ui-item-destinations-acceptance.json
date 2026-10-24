@@ -1,6 +1,6 @@
 {
-  "passed": false,
-  "status": "native_window_acceptance_pending",
+  "passed": true,
+  "status": "scoped_checks_and_native_followup_passed",
   "scope": "Item-addressed destinations with before/onto/after placement compose with existing collection drag/drop. Both owners retain incarnation guards; both content hashes are checked. Same/cross-collection drops, target recycling, stale destinations and exact saved queue replay are covered. No game rules, per-cell ECS entities or private build cache.",
   "source_hashes": {
     "README.md": "f80e114758e01f40ca6b5093aaf9e2b83109d216a4aececd3abfb5ae245f2006",
@@ -171,20 +171,6 @@
       }
     ]
   },
-  "native_window": {
-    "passed": false,
-    "host": "macOS-26.6.2-arm64-arm-64bit",
-    "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
-    "limitations": [
-      "Scripted devices are not physical input evidence",
-      "Audio callback samples do not establish audible speaker output",
-      "State parity does not imply pixel or device-sample identity"
-    ],
-    "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
-    "storage": {
-      "skipped": "Project was not created"
-    }
-  },
   "artifacts": {
     "target/debug/engine": "845dcdf7ac15eafe38669f2b6a3affe624688d0b51bf4d14400fcc1e5a921c70",
     "web/pkg/engine_web_bg.wasm": "be1031f9989b63e65418431018b1830ce829bef590c50b002a3811c20ca68c68"
@@ -224,7 +210,7 @@
     "sizes": "34G\ttarget\n 20M\ttest-results/ui-item-destinations-20261024"
   },
   "limitations": [
-    "Native window/GPU/audio/save acceptance is blocked by the locked Mac. No publication claimed.",
+    "The current-source native host follow-up passed; see docs/ui-native-acceptance.json. Historical feature/mobile evidence retains its original scope.",
     "Empty collections and gaps have no item destination; use a whole-entity target for an empty-container policy. No keyboard dragging, drag ghost or automatic transfer/reordering.",
     "Native tests exercise input adapters and RGBA painting. Exact simulation replay does not establish identical pixels or physical touch/mobile support."
   ],
@@ -236,8 +222,37 @@
     "test-results/ui-item-destinations-20261024/browser/webgl-end.png": "c3ae6ab74f14a342fd94aaa651e4c54d60dcf6958b5c2a1a5bd0be243b4a8d3a"
   },
   "screenshot_review": "Reviewed WebGPU end-selection and WebGL reordered-list captures: labels, bounded cell geometry and plain entity target remain legible.",
-  "native_final_preflight": {
+  "native_followup": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
+  },
+  "historical_native_window": {
+    "passed": false,
+    "host": "macOS-26.6.2-arm64-arm-64bit",
+    "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
+    "limitations": [
+      "Scripted devices are not physical input evidence",
+      "Audio callback samples do not establish audible speaker output",
+      "State parity does not imply pixel or device-sample identity"
+    ],
+    "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
+    "storage": {
+      "skipped": "Project was not created"
+    }
+  },
+  "native_window": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
+  },
+  "historical_native_final_preflight": {
     "passed": false,
     "reason": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified."
+  },
+  "native_final_preflight": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
   }
 }

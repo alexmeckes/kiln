@@ -1,5 +1,5 @@
 {
-  "status": "web_verified_native_acceptance_pending",
+  "status": "web_and_native_acceptance_passed",
   "host": "macOS-26.6.2-arm64-arm-64bit",
   "observations": [
     {
@@ -31,6 +31,16 @@
         "baseline/ui/report.json",
         "ui-diagnostic-reproduction.json",
         "verifier-tests-final.log"
+      ]
+    },
+    {
+      "kind": "acceptance_fixture_bug",
+      "finding": "The native modal tape coalesced button presses with capture resets and read UI fields before repaint.",
+      "repair": "Settle reset boundaries and use named post-redraw observations; retain nested scope, focus, blocked input and exact replay assertions.",
+      "evidence": [
+        "native-sdk-retry/report.json",
+        "native-sdk-final/report.json",
+        "native-sdk-settled/report.json"
       ]
     }
   ],
@@ -184,33 +194,127 @@
     ],
     "format_check_passed": true,
     "native_sdk": {
-      "passed": false,
-      "host": "macOS-26.6.2-arm64-arm-64bit",
+      "passed": true,
       "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
+      "parity": {
+        "passed": true,
+        "reports": [
+          {
+            "file": "native.json",
+            "states": 46
+          },
+          {
+            "file": "relaunch.json",
+            "states": 8
+          },
+          {
+            "file": "modal.json",
+            "states": 19
+          },
+          {
+            "file": "drag.json",
+            "states": 15
+          }
+        ]
+      },
+      "modal_routing": {
+        "passed": true,
+        "nested_scopes": true,
+        "save_load_focus_reset": true,
+        "background_devices_blocked": true,
+        "physical_input_tested": false
+      },
+      "drag_routing": {
+        "passed": true,
+        "threshold": true,
+        "ordered_fixed_tick_delivery": true,
+        "invalid_target_cancelled": true,
+        "focus_loss_cancelled": true,
+        "load_discarded_pending_drag": true,
+        "modal_blocked_background_drag": true,
+        "game_specific_transfer": false,
+        "physical_input_tested": false
+      },
+      "offscreen": {
+        "passed": true,
+        "captures": 6,
+        "odd_width_readback": true,
+        "fractional_pose_and_ui": true,
+        "complete_native_wasm_state": true,
+        "unchanged_ticks": true,
+        "fresh_output_negative_controls": true
+      },
+      "storage_relaunch": true,
+      "corrupt_package_rejected": true,
       "limitations": [
         "Scripted devices are not physical input evidence",
         "Audio callback samples do not establish audible speaker output",
         "State parity does not imply pixel or device-sample identity"
       ],
-      "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
-      "storage": {
-        "skipped": "Project was not created"
-      }
+      "record": "docs/ui-native-acceptance.json"
     },
     "native_package": {
-      "passed": false,
+      "passed": true,
       "target": "macos",
       "architecture": "arm64",
       "backend": "native",
       "scope": "native-rust-save-relaunch",
-      "checks": [],
-      "started_at": 1792857427.3886368,
+      "checks": [
+        "public export produces a native package",
+        "receipt hashes account for every delivered file",
+        "existing output is never replaced",
+        "moved application verifies all packaged content",
+        "actual native Rust player presents the shared renderer on the OS GPU backend",
+        "native quick save survives process exit and relaunch from the moved package",
+        "load restores the exact complete paused checkpoint, snapshot and session",
+        "a third process resumes exactly one tick without overwriting the source save",
+        "corrupt packaged content is rejected before gameplay"
+      ],
+      "started_at": 1792858346.50719,
       "limitations": [
         "No signing/notarization or installer distribution claim",
         "Scripted native controls do not establish physical input, audible output or human playability"
       ],
-      "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
-      "finished_at": 1792857427.409632
+      "executable_sha256": "699995d91e57f29114d474f08a57394973ef9dfce8af56538950fdcc0bc0920a",
+      "finished_at": 1792858714.876022,
+      "report": "native-package-retry/report.json",
+      "report_sha256": "7910a810eeb98e80d7ffc66e94fc5a4de45c6a06cb3d5a6bc6e2ae462ec6afd6",
+      "native": {
+        "exact_complete_restore": true,
+        "saved_tick": 2,
+        "resumed_tick": 3,
+        "source_save_unchanged": true,
+        "save_slots_sha256": {
+          "38b50209b3bd9fe27f830f7f073b8b20fadbdd637ba0720e518639e175747690.json": "cb065775e374473fbf0e57574b73cc6a492f2f56351c4e0de3aa98ef5be3f59a"
+        },
+        "scope": "native GPU presentation and exact same-build save/relaunch/continuation; no Wasm comparison in this check"
+      },
+      "runs": [
+        {
+          "phase": "save",
+          "frames": 12,
+          "presented_frames": 12,
+          "passed": true,
+          "runtime": "native",
+          "paused": true
+        },
+        {
+          "phase": "restore",
+          "frames": 20,
+          "presented_frames": 21,
+          "passed": true,
+          "runtime": "native",
+          "paused": true
+        },
+        {
+          "phase": "resume",
+          "frames": 30,
+          "presented_frames": 30,
+          "passed": true,
+          "runtime": "native",
+          "paused": false
+        }
+      ]
     }
   },
   "after_cleanup_status": {
@@ -240,20 +344,21 @@
     "examples/workshop-game/verification.json": "0d2bf51473143175b98992dc39ea9689b78938de29efe2f4df02c98d04691659",
     "scripts/check-verify-game.py": "9050a3627e990b774e6af9f3e62d1df5c8ba752924bcdb67be4fcce864e5aff2",
     "scripts/example_ui_layout.py": "987bb7e4d65366bc6e1063bd857cfb994c1fc74f555c330fd0a6899e048b0984",
-    "scripts/verify-game.py": "dad4af75b80b3f59f0fe1c275321c70c3f5fe128bb3dbbf1824026d9813f00f4"
+    "scripts/verify-game.py": "dad4af75b80b3f59f0fe1c275321c70c3f5fe128bb3dbbf1824026d9813f00f4",
+    "scripts/check-native-player.py": "902715cdedd58361e40547cbd75b998b7b1465c9ba7d354406bd6c5f1ad13e47"
   },
   "evidence_sha256": {
     "web-final/report.json": "6febbd48916783880cff3de94b9a980aa0a72e4c5d91653751b9c298a98f5eb1",
     "web-final/browser/report.json": "24494f567a6ecef64c81ad96acf48abf611442f3c3a48d0006113f4a541ee924",
     "web-final/player/export-manifest.json": "34ea73bea64623b7e014753e65aa40784bd246589468bccc988a8c8d373c8fa0",
     "iteration/report.json": "06208a7df4f4817f2e1de0d4ffd1c31589366a50af244da1e531813fd0534009",
-    "baseline/ui/report.json": "8a11f8e0c746ff522de19eca50c1af2123b66434e7d3cfd8609ee488d022ca71"
+    "baseline/ui/report.json": "8a11f8e0c746ff522de19eca50c1af2123b66434e7d3cfd8609ee488d022ca71",
+    "native-sdk-settled/report.json": "22f9655c2617a0a539b977387917f8a77c5c6a391f536a18210f70555c8721b6",
+    "native-package-retry/report.json": "7910a810eeb98e80d7ffc66e94fc5a4de45c6a06cb3d5a6bc6e2ae462ec6afd6",
+    "native-storage-cleanup.json": "36b685e6e4e2e5cbd2fc900f4ff6f23d7cd1d4c4643e6cf669ae4788f4032baa",
+    "native-after-cleanup-status.json": "391a79fe005031faeacfd4f60ce7fa5881d5808970f0f2428e01a0c9238b8930"
   },
-  "remaining": [
-    "Keep the Mac unlocked, then run CARGO_BUILD_JOBS=2 python3 scripts/check-native-player.py --output test-results/workshop-shipping-20261024/native-sdk-retry (fresh output; no --skip-build).",
-    "Run CARGO_BUILD_JOBS=2 python3 scripts/check-desktop-export.py --project examples/workshop-game --scene scenes/main.scene.json --backend native --output test-results/workshop-shipping-20261024/native-package-retry (fresh output; no --verify-only).",
-    "After passing required native checks, update pending UI acceptance records and push codex/physics-contact-observations to PR #7. Clean the new private desktop compilation cache after owned processes stop."
-  ],
+  "remaining": [],
   "evidence_directory": "test-results/workshop-shipping-20261024",
   "timings": {
     "baseline": {
@@ -336,13 +441,56 @@
         "browser": 28.692,
         "final-status": 0.368
       }
-    }
+    },
+    "native_package_seconds": 368.369
   },
   "storage": {
     "removed_cache_allocated_bytes": 10114129920,
     "cache_path": "examples/workshop-game/.engine/target",
     "cache_removed": true,
     "retained_selected_publications": true,
-    "retained_sdk_cli": true
+    "retained_sdk_cli": true,
+    "removed_desktop_cache_allocated_bytes": 1614802944,
+    "total_removed_cache_allocated_bytes": 11728932864
+  },
+  "historical_native_attempts": {
+    "sdk_locked": {
+      "passed": false,
+      "host": "macOS-26.6.2-arm64-arm-64bit",
+      "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
+      "limitations": [
+        "Scripted devices are not physical input evidence",
+        "Audio callback samples do not establish audible speaker output",
+        "State parity does not imply pixel or device-sample identity"
+      ],
+      "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
+      "storage": {
+        "skipped": "Project was not created"
+      }
+    },
+    "package_locked": {
+      "passed": false,
+      "target": "macos",
+      "architecture": "arm64",
+      "backend": "native",
+      "scope": "native-rust-save-relaunch",
+      "checks": [],
+      "started_at": 1792857427.3886368,
+      "limitations": [
+        "No signing/notarization or installer distribution claim",
+        "Scripted native controls do not establish physical input, audible output or human playability"
+      ],
+      "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
+      "finished_at": 1792857427.409632
+    },
+    "modal_before_boundary_fix": [
+      "native-sdk-retry/report.json",
+      "native-sdk-final/report.json"
+    ]
+  },
+  "after_native_cleanup_status": {
+    "build_id": "9804f33c6fdca0dc227d6c48a601535d3925a488fe1f545222b4231bb0149255",
+    "stale": false,
+    "status": "ready"
   }
 }

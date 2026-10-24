@@ -144,7 +144,8 @@ regressions exercise existing virtual controls, lifecycle and saves on emulators
 they do not establish OS drag-gesture coverage or physical-phone performance.
 
 The [acceptance record](ui-drag-acceptance.json) pins the checked sources and
-evidence. Native window acceptance remains pending while the Mac is locked.
+evidence. The [native follow-up](ui-native-acceptance.json) also verifies real
+native GPU presentation, drag/modal routing, save/relaunch and exact Wasm replay.
 
 The [inventory composition trial](ui-inventory-trial.md) shows fixture-owned
 equipment decisions, confirmation and saves composed from these primitives.

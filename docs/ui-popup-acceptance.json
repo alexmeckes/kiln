@@ -1,7 +1,7 @@
 {
   "date": "2026-10-24",
-  "passed": false,
-  "status": "native_window_acceptance_pending",
+  "passed": true,
+  "status": "scoped_checks_and_native_followup_passed",
   "base_commit": "4667153d19e50ddbeef7eb23d1cd4334a3f58880",
   "scope": "Shared anchored UI subtrees and transient hover/focus tooltips, with the existing inventory fixture. No new game or private compiler cache.",
   "source_sha256": {
@@ -77,10 +77,6 @@
     "test-results/ui-popup-20261023/storage.json": "b8104a1413aa80bef7b0354f773168c6bf8162375aa92be25d86ddc4e31921ac",
     "test-results/ui-popup-20261023/native-window/report.json": "fab2851dc5a17c11d33dc8e6a044d02cd94a4952a04cb07389c6625c8e8bc1ba"
   },
-  "blocker": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
-  "pending": [
-    "Run scripts/check-native-player.py with a fresh output directory on the unlocked Mac; resolve any failures, update the combined acceptance, and push the local UI commits to PR #7."
-  ],
   "limitations": [
     "Native popup painting and input tests are CPU adapter evidence, not macOS window or physical input acceptance.",
     "Browser popup and modal/lifetime phases use the default factory; inventory game rules are verified separately with matching native/Wasm fixture factories.",
@@ -131,5 +127,14 @@
       " 34G\ttarget",
       "134M\ttest-results/ui-popup-20261023"
     ]
-  }
+  },
+  "native_followup": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
+  },
+  "historical_pending": [
+    "Run scripts/check-native-player.py with a fresh output directory on the unlocked Mac; resolve any failures, update the combined acceptance, and push the local UI commits to PR #7."
+  ],
+  "historical_blocker": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified."
 }

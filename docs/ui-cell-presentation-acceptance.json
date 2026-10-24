@@ -1,5 +1,5 @@
 {
-  "status": "native_window_acceptance_pending",
+  "status": "scoped_checks_and_native_followup_passed",
   "scoped_checks_passed": true,
   "scope": "Bounded collection cell images, measured primary/secondary text, badges and selected/focused/disabled styling using the existing 1,000-item fixture; no new game.",
   "evidence_directory": "test-results/ui-cell-presentation-20261024",
@@ -280,22 +280,8 @@
       }
     ]
   },
-  "native_window": {
-    "passed": false,
-    "host": "macOS-26.6.2-arm64-arm-64bit",
-    "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
-    "limitations": [
-      "Scripted devices are not physical input evidence",
-      "Audio callback samples do not establish audible speaker output",
-      "State parity does not imply pixel or device-sample identity"
-    ],
-    "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
-    "storage": {
-      "skipped": "Project was not created"
-    }
-  },
   "limitations": [
-    "Actual native window/GPU/audio/save-relaunch acceptance remains pending; no GitHub push yet.",
+    "The current-source native host follow-up passed; see docs/ui-native-acceptance.json. Historical feature/mobile evidence retains its original scope.",
     "Exact simulation parity and CPU pixel tests do not establish matching GPU pixels or physical device input.",
     "Cells use fixed bounded geometry and up to three measured text parts; variable-height cells and arbitrary custom widget subtrees are outside this contract."
   ],
@@ -349,9 +335,33 @@
     "retained_cli_help_exit_code": 0,
     "free_bytes_after": 203561447424
   },
-  "remaining": [
+  "native_followup": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
+  },
+  "historical_remaining": [
     "Unlock the Mac and keep it unlocked; run CARGO_BUILD_JOBS=2 python3 scripts/check-native-player.py --output test-results/ui-cell-presentation-20261024/native-window-final with a fresh output directory and without --skip-build.",
     "Run the required actual desktop export acceptance with a fresh output directory; do not substitute --verify-only for window execution.",
     "After required native acceptance passes, update pending UI acceptance records and push codex/physics-contact-observations to PR #7."
-  ]
+  ],
+  "historical_native_window": {
+    "passed": false,
+    "host": "macOS-26.6.2-arm64-arm-64bit",
+    "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
+    "limitations": [
+      "Scripted devices are not physical input evidence",
+      "Audio callback samples do not establish audible speaker output",
+      "State parity does not imply pixel or device-sample identity"
+    ],
+    "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
+    "storage": {
+      "skipped": "Project was not created"
+    }
+  },
+  "native_window": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
+  }
 }

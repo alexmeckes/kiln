@@ -5,10 +5,11 @@ HUD, verify a complete run with saved continuation, and package the result. No n
 game or runtime primitive was added. The executing agent already knew the engine;
 this is integration evidence, not a fresh-agent evaluation or a Godot benchmark.
 
-**Web acceptance passed on both backends. Native acceptance and the GitHub push
-remain pending:** both required native checks stopped at the locked-desktop
-preflight. The [record](workshop-shipping-trial.json) pins source hashes, timings,
-reports, limits and the exact remaining commands.
+**Web acceptance passed on both backends, and native macOS acceptance passed.**
+The relocated Workshop package restored an exact paused save in a second process
+and resumed in a third. The separate SDK fixture passed GPU/audio, modal/drag,
+save/relaunch and exact Wasm replay checks. The [record](workshop-shipping-trial.json)
+pins source hashes, timings, reports and limits, including the earlier failed attempts.
 
 ## Findings and repairs
 
@@ -33,6 +34,10 @@ reports, limits and the exact remaining commands.
   build. The example now documents consistent environment setup. Cache identity
   rules were not weakened; separating execution policy from semantic compiler
   inputs needs its own safety analysis.
+- The native modal acceptance tape sent presses on capture-reset boundaries and
+  compared post-step state against the previous painted UI frame. Named samples
+  now settle those boundaries before observing transitions. The original routing,
+  focus, blocked-input and replay assertions pass; no runtime behavior changed.
 
 ## Measured workflow
 
@@ -45,6 +50,7 @@ reports, limits and the exact remaining commands.
 | First release export, absent release cache | 393.7 |
 | Repeated export, verified release reused | 4.4 |
 | Final full web verification including both browser hooks | 54.8 |
+| Native package build, relocation and save/relaunch acceptance | 368.4 |
 
 Whole-workflow figures sum recorded stage durations. These are individual runs
 with different cold/warm conditions and suite scope, not a statistical speedup
@@ -82,6 +88,14 @@ allocated bytes. Selected publications remain, the SDK CLI still runs, and proje
 build status remains fresh under the recorded environment. Actual free-space
 changes can differ on APFS.
 
-Next, run the recorded native SDK and native package checks while the Mac is
-unlocked, update pending UI acceptance records, and push PR #7. The trial supports
-improving diagnosis and integration coverage before adding another engine feature.
+The native package check used a fresh desktop compiler cache. After its processes
+stopped, guarded maintenance removed another 1,614,802,944 allocated bytes from
+`.engine/desktop-target`. Packages, saves, evidence, selected publications and the
+SDK cache remain; build status is still ready and current. The
+[native follow-up](ui-native-acceptance.json) closes the accumulated UI records'
+native gate while preserving their original fixture/browser/mobile scope.
+
+These changes are on [PR #7](https://github.com/alexmeckes/game-engine/pull/7).
+The trial supports improving diagnosis and integration coverage before adding
+another engine feature. Native scripted input and audio callbacks do not establish
+physical-device coverage or audible speaker output; exported apps remain unsigned.

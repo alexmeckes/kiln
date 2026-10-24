@@ -73,6 +73,12 @@
   "limits": [
     "No runtime speed improvement is claimed.",
     "The physics suite was not rerun for formatter-only helper changes.",
-    "Native window acceptance and publication of the accumulated UI commits remain pending. The earlier feature/mobile reports retain their original source scope; no device adapters or loops changed in this refactor."
-  ]
+    "The current-source native host follow-up passed; see docs/ui-native-acceptance.json. Historical feature/mobile evidence retains its original scope."
+  ],
+  "status": "scoped_checks_and_native_followup_passed",
+  "native_followup": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
+  }
 }

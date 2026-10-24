@@ -1,6 +1,6 @@
 {
-  "passed": false,
-  "status": "native_window_acceptance_pending",
+  "passed": true,
+  "status": "scoped_checks_and_native_followup_passed",
   "recorded_at": "2026-10-24T05:06:16.777768+00:00",
   "scope": "Fixed-height virtual lists/grids in the existing typed-widget edit/save path. Existing UI lab fixture, no new game.",
   "source_sha256": {
@@ -123,7 +123,7 @@
       "passed": true,
       "log": "test-results/ui-collections-20261024/schema.json"
     },
-    "native_window": {
+    "historical_native_window": {
       "passed": false,
       "host": "macOS-26.6.2-arm64-arm-64bit",
       "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
@@ -136,6 +136,11 @@
       "storage": {
         "skipped": "Project was not created"
       }
+    },
+    "native_window": {
+      "passed": true,
+      "record": "docs/ui-native-acceptance.json",
+      "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
     }
   },
   "screenshot_review": {
@@ -190,5 +195,10 @@
     "Items remain resident and declaration validation/hash work scans the bounded source; this is a rendering-node bound, not a remote paging API.",
     "Exact same-build state replay is not cross-device pixel parity."
   ],
-  "next_step": "Unlock the Mac, rerun scripts/check-native-player.py without --skip-build into a fresh output directory, resolve failures, update native acceptance and publish the accumulated local UI commits."
+  "native_followup": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
+  },
+  "historical_next_step": "Unlock the Mac, rerun scripts/check-native-player.py without --skip-build into a fresh output directory, resolve failures, update native acceptance and publish the accumulated local UI commits."
 }

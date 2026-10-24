@@ -1,7 +1,7 @@
 {
-  "passed": false,
+  "passed": true,
   "simulation_passed": true,
-  "status": "native_window_acceptance_pending",
+  "status": "scoped_checks_and_native_followup_passed",
   "scope": "Fresh Sol inventory UI composition trial in the existing oracle. Fixture-owned equip/unequip and rearrangement; no production runtime or host behavior changes.",
   "findings": [
     "Scheduled systems receive EngineWorld, so external edited_candidate guidance alone was insufficient. Documented complete preparation before serial publication and explicit input/projection ordering.",
@@ -114,7 +114,29 @@
       "version": "engine 0.1.0"
     }
   ],
-  "native_acceptance": {
+  "storage": {
+    "shared_sdk_target": "34 GiB (unchanged at rounded precision)",
+    "task_evidence": "8 MiB",
+    "private_caches_created": 0,
+    "generated_bindings_removed": true,
+    "retained": "Current native/Wasm fixture artifacts, CLI and reusable dependencies; reports and logs. No obsolete task binaries identified for deletion."
+  },
+  "limitations": [
+    "No custom inventory browser/device execution claimed. Native/Wasm comparisons cover complete deterministic simulation and save continuation.",
+    "The current-source native host follow-up passed; see docs/ui-native-acceptance.json. Historical feature/mobile evidence retains its original scope."
+  ],
+  "native_followup": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
+  },
+  "historical_publication": {
+    "branch": "codex/physics-contact-observations",
+    "pull_request": "https://github.com/alexmeckes/game-engine/pull/7",
+    "pushed": false,
+    "blocked_by": "Required native window acceptance; Mac reports locked."
+  },
+  "historical_native_acceptance": {
     "passed": false,
     "host": "macOS-26.6.2-arm64-arm-64bit",
     "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
@@ -128,21 +150,9 @@
       "skipped": "Project was not created"
     }
   },
-  "storage": {
-    "shared_sdk_target": "34 GiB (unchanged at rounded precision)",
-    "task_evidence": "8 MiB",
-    "private_caches_created": 0,
-    "generated_bindings_removed": true,
-    "retained": "Current native/Wasm fixture artifacts, CLI and reusable dependencies; reports and logs. No obsolete task binaries identified for deletion."
-  },
-  "publication": {
-    "branch": "codex/physics-contact-observations",
-    "pull_request": "https://github.com/alexmeckes/game-engine/pull/7",
-    "pushed": false,
-    "blocked_by": "Required native window acceptance; Mac reports locked."
-  },
-  "limitations": [
-    "No custom inventory browser/device execution claimed. Native/Wasm comparisons cover complete deterministic simulation and save continuation.",
-    "Native desktop acceptance for accumulated UI commits remains pending."
-  ]
+  "native_acceptance": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
+  }
 }

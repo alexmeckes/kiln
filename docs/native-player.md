@@ -175,6 +175,14 @@ relaunches, loads paused and resumes. Captured inputs and controls are replayed
 in Wasm with exact complete checkpoint/snapshot comparisons. A corrupted package
 must fail before device startup.
 
+Step traces pair post-step simulation state with the last painted UI frame.
+Observe modal/focus changes on the next sample after redraw; do not assume those
+device observations already describe a component changed by the same step.
+Focus, save/load and controller-ownership resets also require a neutral input
+boundary before a fresh press, preserving the shared release barrier. The
+[UI native follow-up](ui-native-acceptance.json) records nested-modal, drag,
+save/relaunch and exact replay evidence using these boundaries.
+
 With `--script`, the tape exclusively supplies gameplay keyboard/pointer input;
 ambient OS keyboard, mouse and wheel events cannot contaminate acceptance.
 Focus, visibility, resize and close events still reach the real host. Ordinary

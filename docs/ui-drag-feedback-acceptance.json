@@ -1,7 +1,7 @@
 {
-  "passed": false,
+  "passed": true,
   "scoped_checks_passed": true,
-  "status": "native_window_acceptance_pending",
+  "status": "scoped_checks_and_native_followup_passed",
   "scope": "Shared transient drag feedback and stock browser/native presentation. Captured identity caption, type-compatible destination and before/onto/after marker; game transfer rules remain outside the engine.",
   "source_hashes": {
     "crates/engine_desktop/src/native_ui.rs": "f8f22dc360bb04bff95870745c84bf5b11597c4dbd39259578abfa5629f2ecab",
@@ -186,20 +186,6 @@
       "webgl-drag-feedback.png": "b51ce16520a6a6ce3c93267acb58449fc66d9c0f87863e81d7ba5884f350514b"
     }
   },
-  "native_window": {
-    "passed": false,
-    "host": "macOS-26.6.2-arm64-arm-64bit",
-    "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
-    "limitations": [
-      "Scripted devices are not physical input evidence",
-      "Audio callback samples do not establish audible speaker output",
-      "State parity does not imply pixel or device-sample identity"
-    ],
-    "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
-    "storage": {
-      "skipped": "Project was not created"
-    }
-  },
   "storage": {
     "removed_test_executable_bytes": 289451480,
     "removed": [
@@ -225,12 +211,36 @@
   "limitations": [
     "Target feedback indicates shared input compatibility, not authorization by game rules.",
     "Caption uses captured stable ID/payload, capped at 32 characters; no authored artwork or keyboard dragging.",
-    "Native window/audio/save/relaunch acceptance remains blocked by locked desktop. Mobile device execution was not checked; platform loops were unchanged."
+    "The current-source native host follow-up passed; see docs/ui-native-acceptance.json. Historical feature/mobile evidence retains its original scope."
   ],
-  "publication": {
+  "native_followup": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
+  },
+  "historical_publication": {
     "branch": "codex/physics-contact-observations",
     "pull_request": "https://github.com/alexmeckes/game-engine/pull/7",
     "pushed": false,
     "reason": "Required native window acceptance is pending."
+  },
+  "historical_native_window": {
+    "passed": false,
+    "host": "macOS-26.6.2-arm64-arm-64bit",
+    "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
+    "limitations": [
+      "Scripted devices are not physical input evidence",
+      "Audio callback samples do not establish audible speaker output",
+      "State parity does not imply pixel or device-sample identity"
+    ],
+    "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
+    "storage": {
+      "skipped": "Project was not created"
+    }
+  },
+  "native_window": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
   }
 }

@@ -423,39 +423,61 @@ def check_modal_routing(output, common):
     def click(x, y):
         return [{'op': 'pointer', 'x': x, 'y': y},
                 {'op': 'button', 'down': True}, {'op': 'button', 'down': False}]
-    script = [
-        {'op': 'focus', 'focused': True},
-        *click(240, 90), {'op': 'step'},
+    script = []
+    observations = {}
+    step_count = 0
+
+    def sample(name, operations, *, settle=False):
+        nonlocal step_count
+        script.extend(operations)
+        script.append({'op': 'step'})
+        step_count += 1
+        if settle:
+            # Trace UI fields describe the last painted frame, while runtime
+            # state is post-step. Observe again after the changed UI is drawn.
+            script.append({'op': 'step'})
+            step_count += 1
+        observations[name] = step_count - 1
+
+    # Focus, save and controller ownership changes enqueue capture resets.
+    # Settle those boundaries before sending a fresh logical button press.
+    sample('initial', [{'op': 'focus', 'focused': True}])
+    sample('open', click(240, 90), settle=True)
+    sample('blocked', [
         {'op': 'key', 'code': 'KeyD', 'down': True},
         *click(40, 90), *key('Escape'),
-        {'op': 'wheel', 'delta': [0, 100], 'lines': False}, {'op': 'step'},
-        {'op': 'key', 'code': 'KeyD', 'down': False},
-        *key('Enter'), {'op': 'step'},
+        {'op': 'wheel', 'delta': [0, 100], 'lines': False},
+    ])
+    sample('nested', [
+        {'op': 'key', 'code': 'KeyD', 'down': False}, *key('Enter'),
+    ], settle=True)
+    sample('controller', [
         {'op': 'gamepad', 'slot': 0, 'connected': True, 'buttons': [], 'axes': []},
         {'op': 'gamepad_claim', 'slot': 0, 'player': 0},
         {'op': 'gamepad', 'slot': 0, 'connected': True,
-         'buttons': [0, 1, 1], 'axes': [1, 0]},
-        *key('Escape'), {'op': 'step'},
+         'buttons': [0, 1, 1], 'axes': [1, 0]}, *key('Escape'),
+    ])
+    sample('saved', [
         {'op': 'gamepad', 'slot': 0, 'connected': True, 'buttons': [], 'axes': []},
         {'op': 'save'},
-        *key('Enter'), {'op': 'step'},
-        {'op': 'load'}, {'op': 'pause', 'paused': False}, {'op': 'step'},
-        *key('Enter'), {'op': 'step'},
-        *click(420, 160), {'op': 'step'},
-    ]
+    ])
+    sample('back', key('Enter'), settle=True)
+    sample('loaded', [{'op': 'load'}, {'op': 'pause', 'paused': False}], settle=True)
+    sample('back_after_load', key('Enter'), settle=True)
+    sample('closed', click(420, 160), settle=True)
     report = run_player(output, common, script, 'modal', 'modal-script.json')
     steps = [entry for entry in report['trace'] if entry['operation']['op'] == 'step']
-    check([entry['ui_modal'] for entry in steps] ==
-          [outer, outer, inner, inner, outer, inner, outer, None],
+    observed = {name: steps[index] for name, index in observations.items()}
+    expected = [None, outer, outer, inner, inner, inner, outer, inner, outer, None]
+    check([entry['ui_modal'] for entry in observed.values()] == expected,
           'Native modal routing did not follow nested/save/load transitions')
-    check([entry['ui_focus'] for entry in steps] ==
-          [outer, outer, inner, inner, outer, inner, outer, None],
+    check([entry['ui_focus'] for entry in observed.values()] == expected,
           'Native focus restoration or load reset failed')
-    blocked = steps[1]['operation']['input']['actions']
+    blocked = observed['blocked']['operation']['input']['actions']
     check(all(blocked.get(action, 0) == 0 for action in
               ['move', 'confirm', 'wheel', 'look_x', 'aim_x', 'aim_z']),
           'Background keyboard/pointer escaped the native modal')
-    controller = steps[3]['operation']['input']['actions']
+    controller = observed['controller']['operation']['input']['actions']
     check(controller.get('move', 0) == controller.get('pad_fire', 0) == 0,
           'Controller cancel or held gameplay input escaped the native modal')
     check(not report['paused'], 'Modal Escape leaked into global pause')

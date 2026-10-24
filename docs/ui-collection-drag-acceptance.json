@@ -1,6 +1,6 @@
 {
-  "passed": false,
-  "status": "native_window_acceptance_pending",
+  "passed": true,
+  "status": "scoped_checks_and_native_followup_passed",
   "scope": "Collection items compose with existing typed drag/drop. Stable IDs and source hashes survive scroll/recycling; changed sources reject queued delivery. Click selection, load discard and semantic save/replay are covered. No game rules, per-cell ECS entities or private build cache.",
   "source_hashes": {
     "README.md": "de8dbf6c9a7f728811ffe11e87155b1620dc2692578007ffcc59f3ea00d6b4c6",
@@ -151,20 +151,6 @@
       }
     ]
   },
-  "native_window": {
-    "passed": false,
-    "host": "macOS-26.6.2-arm64-arm-64bit",
-    "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
-    "limitations": [
-      "Scripted devices are not physical input evidence",
-      "Audio callback samples do not establish audible speaker output",
-      "State parity does not imply pixel or device-sample identity"
-    ],
-    "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
-    "storage": {
-      "skipped": "Project was not created"
-    }
-  },
   "artifacts": {
     "target/debug/engine": "a3cf2539241842e1891dfd5157a1a1b27e263a410ebbe3acd5b041468d944565",
     "web/pkg/engine_web_bg.wasm": "57c442579856bf4f3e4633aa2ffe5174edb63e752636a18f13d9e587a8835a21"
@@ -200,9 +186,33 @@
     "sizes": "34G\ttarget\n9.5M\ttest-results/ui-collection-drag-20261024"
   },
   "limitations": [
-    "Native window/GPU/audio/save acceptance is blocked by the locked Mac. No publication claimed.",
+    "The current-source native host follow-up passed; see docs/ui-native-acceptance.json. Historical feature/mobile evidence retains its original scope.",
     "Targets are ordinary UI entities. No same-collection item targets, keyboard dragging, drag ghost or automatic transfer/reordering.",
     "Native tests exercise input adapters and RGBA painting. Exact simulation replay does not establish identical pixels or physical touch/mobile support."
   ],
-  "evidence": "test-results/ui-collection-drag-20261024"
+  "evidence": "test-results/ui-collection-drag-20261024",
+  "native_followup": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
+  },
+  "historical_native_window": {
+    "passed": false,
+    "host": "macOS-26.6.2-arm64-arm-64bit",
+    "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
+    "limitations": [
+      "Scripted devices are not physical input evidence",
+      "Audio callback samples do not establish audible speaker output",
+      "State parity does not imply pixel or device-sample identity"
+    ],
+    "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
+    "storage": {
+      "skipped": "Project was not created"
+    }
+  },
+  "native_window": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
+  }
 }
