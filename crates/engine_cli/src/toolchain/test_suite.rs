@@ -61,7 +61,10 @@ fn observe_suite(project: &Project, args: &Value) -> Result<SuitePin, CliError> 
     Ok(suite)
 }
 
-fn verify_sources(project: &Project, prepared: &[PreparedScenario]) -> Result<(), CliError> {
+pub(super) fn verify_sources(
+    project: &Project,
+    prepared: &[PreparedScenario],
+) -> Result<(), CliError> {
     for original in prepared {
         let current = PreparedScenario::observe(project, original.request.clone()).map_err(|cause| {
             CliError::new("test_source_conflict",
@@ -181,7 +184,8 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
 }
 
 // Count serialized evidence without allocating another copy of large snapshots.
-struct EvidenceBytes(usize);
+#[derive(Default)]
+pub(super) struct EvidenceBytes(usize);
 impl Write for EvidenceBytes {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0 = self.0.saturating_add(bytes.len());

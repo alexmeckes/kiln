@@ -194,7 +194,8 @@ mod tests {
             command: Command::Feedback {
                 project: temporary.path().to_owned(),
                 request: temporary.path().join("missing-request.json"),
-                timeout_ms: 1000,
+                timeout_ms: Some(1000),
+                batch: false,
             },
         };
         assert!(execute_with_application(cli, Some(forbidden_factory)).is_err());

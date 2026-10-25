@@ -405,15 +405,18 @@ pub enum Command {
         #[arg(long)]
         request: PathBuf,
     },
-    /// Compile only the native dev application and check a scenario; never publishes a paired build.
+    /// Compile only the native dev application and check scenarios; never publishes a paired build.
     Feedback {
         #[arg(long, default_value = ".")]
         project: PathBuf,
         #[arg(long)]
         request: PathBuf,
-        /// Game worker deadline; compilation is outside this timeout.
-        #[arg(long, default_value_t = 10_000)]
-        timeout_ms: u64,
+        /// Interpret --request as a batch of named scenarios.
+        #[arg(long)]
+        batch: bool,
+        /// Entire game worker deadline (including every batch case); compilation is outside it.
+        #[arg(long)]
+        timeout_ms: Option<u64>,
     },
     #[command(hide = true)]
     FeedbackWorker {
@@ -663,6 +666,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "world.bundle",
                 "scenario.session",
                 "feedback.native_scenario",
+                "feedback.native_batch",
                 "export",
                 "scenario",
                 "profile",
@@ -721,12 +725,22 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             project,
             request,
             timeout_ms,
+            batch,
         } => {
-            let scenario = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+            let bytes = read_bounded(&request, MAX_DOCUMENT_BYTES)?;
+            if batch {
+                let mut request: toolchain::feedback::FeedbackBatchRequest =
+                    serde_json::from_slice(&bytes).map_err(|error| {
+                        CliError::new("invalid_request", error.to_string(), json!({}))
+                    })?;
+                request.timeout_ms = timeout_ms.unwrap_or(request.timeout_ms);
+                return project::Project::open(&project)?.feedback_batch(request);
+            }
+            let scenario = serde_json::from_slice(&bytes)
                 .map_err(|error| CliError::new("invalid_request", error.to_string(), json!({})))?;
             project::Project::open(&project)?.feedback(toolchain::feedback::FeedbackRequest {
                 scenario,
-                timeout_ms,
+                timeout_ms: timeout_ms.unwrap_or(10_000),
             })
         }
         Command::FeedbackWorker { .. } => Err(CliError::new(

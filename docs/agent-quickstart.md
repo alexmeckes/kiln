@@ -40,6 +40,9 @@ sources, prerequisites, result UI and a validated game-owned reset callback.
 After a gameplay Rust edit, use `engine feedback --project ROOT --request CASE.json`
 for a native-only dev build and supervised assertions/save continuation. Check
 `result.passed`; this leaves the selected native/Wasm publication unchanged.
+For several checks, use `engine feedback --batch --request BATCH.json` with
+`{"cases":[{"id":"case-name","scenario":SCENARIO_REQUEST}]}`. It builds once,
+resets runtime state per case and reports every case under one worker deadline.
 Follow with `engine verify --mode iteration` for exact parity and full target
 verification for device behavior. See [native feedback](native-feedback.md).
 

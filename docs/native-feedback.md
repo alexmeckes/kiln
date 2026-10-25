@@ -22,6 +22,93 @@ The deadline covers game registration, validation, startup and stepping in the
 worker, including source rechecks. Cargo compilation is outside this deadline.
 Game code remains trusted Rust; process supervision is not a security sandbox.
 
+## Check a batch with one build
+
+```sh
+target/debug/engine feedback --project /absolute/game --batch \
+  --request /absolute/game/.engine/scratch/batch.json --timeout-ms 30000
+```
+
+The batch file contains explicit, named scenarios:
+
+```json
+{
+  "cases": [
+    {
+      "id": "advance-and-restore",
+      "scenario": {
+        "path": "scenes/main.scene.json",
+        "ticks": 60,
+        "checkpoint_at": 17,
+        "assertions": [{ "path": "/tick", "op": "eq", "value": 60 }],
+        "response": { "mode": "compact", "paths": ["/tick", "/fault"] }
+      }
+    }
+  ]
+}
+```
+
+MCP `engine_feedback_batch` and HTTP `POST /api/feedback/batch` take that object
+plus optional `timeout_ms`. CLI `--timeout-ms` takes precedence over a value in
+the file. The capability is `feedback.native_batch`.
+
+Each invocation resolves dependencies and builds native dev once. One supervised
+worker pins every case's scene or world before any case starts, then creates a
+fresh `Simulation` or `WorldSession` for each case. Runtime entities, resources,
+input state and save continuations are not carried between cases. Trusted Rust
+process-global state is shared, as in the ordinary test suite; this is not
+process isolation between cases. No persistent worker, new cache, or paired
+publication is created.
+
+The deadline covers the **entire worker**, including registration, admission,
+all cases and final source checks. It is not renewed per case. Stopping the
+coordinator closes the parent-lifetime pipe and stops the worker, even in a stuck
+callback. Timeout, cancellation or invalidation produces no completed batch
+result. Compilation is outside the worker deadline.
+
+All original source observations, compiled identities and executable bytes are
+rechecked before returning. A change to a later case's scene while an earlier
+case is running invalidates the batch; later cases never silently adopt a newer
+scene. Requests are embedded immutable values read once, not references to live
+scenario files. This explicitly selected batch does **not** claim coverage of
+`engine.toml.tests`; full verification still pins the declared suite separately.
+
+Bounds: 1–50 cases, unique nonblank IDs of at most 128 UTF-8 bytes, at most 100000
+total requested input ticks (10000 over HTTP), and a 100–120000 ms worker deadline.
+Save continuation may execute additional simulation steps. Retained case evidence
+is limited to 96 MiB; use compact responses for large batches. Oversized evidence
+fails the batch instead of dropping cases or claiming partial success.
+
+The result has `scope:"native_feedback_batch"`, `acceptance:false`, `case_count`
+and ordered `cases`. Each case retains its `id`, `elapsed_ms`, `outcome` and either
+`result` or `error`. Assertion failures and returned runtime errors allow later
+cases to run; panics and stuck callbacks abort the worker. Overall `passed` is
+true only when every case passes. The CLI exits nonzero otherwise.
+
+`timings_ms` separates dependency resolution, native Cargo, coordinator integrity
+checks and worker round trip. Nested worker timings separate registration,
+admission, execution and source rechecks. Worker phases are part of round-trip
+time, not additive to it. The legacy `scenario` region also includes final
+coordinator rechecks. These timings describe headless feedback, not frame rate.
+
+Repeat the comparison on the existing owned counter fixture:
+
+```sh
+python3 scripts/check-native-feedback-batch.py \
+  --owned-project test-results/EXISTING_COUNTER_PROJECT \
+  --output test-results/NEW_BATCH_CHECK --controls
+```
+
+The helper compares 1, 10 and 50 cases, alternates route order between samples,
+checks exact repeated state hashes and save continuation, and reports cold warmup
+separately. `--controls` temporarily edits the owned fixture to check stale-code
+rejection, failed builds, per-case errors, concurrent edits, deadlines and parent
+cancellation. It restores source bytes and runs storage cleanup in `finally`.
+Use `--keep-build-cache` only for an immediate follow-up. Shared-host measurements
+are not isolated performance guarantees. Native/Wasm verification remains the
+acceptance gate. See the [recorded comparison and failure checks](native-feedback-batch-acceptance.json)
+for measured timings, build identities and cleanup.
+
 ## Freshness and cache ownership
 
 The coordinator resolves the locked dependency graph, rejects path dependencies

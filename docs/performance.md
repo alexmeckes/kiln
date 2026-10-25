@@ -1795,3 +1795,30 @@ callbacks and original scene observations. It never selects a publication. See
 [the contract and repeatable check](native-feedback.md) and
 [recorded evidence](native-feedback-acceptance.json) for failure controls,
 matching native/Wasm acceptance and cleanup.
+
+## Native feedback batches — 2026-10-25
+
+`engine feedback --batch` amortizes one native build check and one supervised
+worker across explicit named scenarios. On the existing 60-tick counter fixture,
+three warm samples per route measured:
+
+| Cases | Separate feedback commands (median) | One batch (median) | Observed speedup |
+| --- | --- | --- | --- |
+| 1 | 2.740 s | 2.568 s | 1.07× |
+| 10 | 28.219 s | 4.634 s | 6.09× |
+| 50 | 143.164 s | 11.583 s | 12.36× |
+
+Route order alternated between samples on the same SDK and project-private cache.
+Every timed call compiled zero artifacts; the initial cold native build took
+474.7 seconds and is excluded. The repeated scenario isolates setup amortization;
+it does not establish diverse-game coverage, isolated host performance or frame
+rate. Every case retained exact state-hash equality and JSON save continuation.
+
+The batch pins all sources before callbacks, creates fresh runtime state per case,
+continues after assertion/returned runtime errors and rechecks the entire read set
+before returning. One deadline covers the worker; cancellation, timeouts and
+invalidation return no completed batch. Trusted Rust process-global state is
+shared. Full native/Wasm acceptance remains separate.
+
+See [the contract and repeatable comparison](native-feedback.md#check-a-batch-with-one-build)
+and [recorded batch evidence](native-feedback-batch-acceptance.json).

@@ -228,6 +228,14 @@ impl Project {
         crate::toolchain::feedback::run(self, request)
     }
 
+    /// Compile once and run a bounded batch against one pinned observation.
+    pub fn feedback_batch(
+        &self,
+        request: crate::toolchain::feedback::FeedbackBatchRequest,
+    ) -> Result<Value, CliError> {
+        crate::toolchain::feedback::run_batch(self, request)
+    }
+
     pub fn scenario(&self, request: crate::scenario::ScenarioRequest) -> Result<Value, CliError> {
         if let Some(result) = crate::toolchain::dispatch(
             &self.root,

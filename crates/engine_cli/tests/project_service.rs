@@ -1728,3 +1728,59 @@ fn native_feedback_transports_share_preflight_and_discovery() {
     assert_eq!(fixture.inspected(), before);
     assert!(!fixture.root.join(".engine/target").exists());
 }
+
+#[test]
+fn native_feedback_batch_transports_share_bounds_and_discovery() {
+    let fixture = Fixture::new();
+    let request = json!({"cases":[]});
+    let expected = fixture
+        .project
+        .feedback_batch(serde_json::from_value(request.clone()).unwrap())
+        .unwrap_err();
+    assert_eq!(expected.code, "invalid_feedback_batch");
+    let server = HttpServer::new(&fixture);
+    let (_, http) = server.json("POST", "/api/feedback/batch", request.clone());
+    assert_eq!(http["error"]["code"], expected.code);
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let tools = mcp
+        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .unwrap();
+    let tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "engine_feedback_batch")
+        .unwrap();
+    assert_eq!(tool["annotations"]["readOnlyHint"], false);
+    assert_eq!(
+        tool["inputSchema"]["properties"]["request"]["properties"]["cases"]["maxItems"],
+        50
+    );
+    let reply = mcp.handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"engine_feedback_batch","arguments":{"request":request}}})).unwrap();
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"]["code"],
+        expected.code
+    );
+    let path = fixture.root.join("feedback-batch.json");
+    fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["feedback", "--batch", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(!cli.status.success());
+    let response: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(response["error"]["code"], expected.code);
+    let scenario = json!({"path":"scenes/test.scene.json","ticks":6000,"assertions":[{"path":"/tick","op":"eq","value":6000}]});
+    let (_, http) = server.json(
+        "POST",
+        "/api/feedback/batch",
+        json!({"cases":[{"id":"a","scenario":scenario},{"id":"b","scenario":scenario}]}),
+    );
+    assert_eq!(http["error"]["code"], "invalid_ticks");
+    assert!(!fixture.root.join(".engine/target").exists());
+}

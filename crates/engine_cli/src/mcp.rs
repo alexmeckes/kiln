@@ -315,6 +315,12 @@ impl McpAdapter {
                 .create_scene(&text("path")?, &text("template")?),
             "engine_assets" => Ok(json!({"assets":self.project.assets()?})),
             "engine_asset_import" => self.project.import_asset_path(&text("path")?),
+            "engine_feedback_batch" => self.project.feedback_batch(
+                serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
+                    .map_err(|error| {
+                        CliError::new("invalid_arguments", error.to_string(), json!({}))
+                    })?,
+            ),
             "engine_feedback" => self.project.feedback(
                 serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
                     .map_err(|error| {
@@ -625,6 +631,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "engine_debug",
             "Create isolated paused game experiments, step with guards, query bounded state, inspect event provenance, replay, restore checkpoints, and export evidence. Game callbacks execute in deadline-supervised processes.",
             json!({"request":crate::debug::schema::request_schema()}),
+            vec!["request"],
+            false,
+        ),
+        (
+            "engine_feedback_batch",
+            "Compile native dev once, pin 1–50 named scenarios and run each in a fresh runtime under one worker deadline. Rechecks all sources before returning. Native feedback only; not full verification or device evidence.",
+            json!({"request":crate::toolchain::feedback::batch_schema()}),
             vec!["request"],
             false,
         ),

@@ -358,6 +358,18 @@ impl ProjectService {
                     self.project.create_scene(&body.path, &body.template)?,
                 ))
             }
+            ("POST", "/api/feedback/batch") => {
+                let body: crate::toolchain::feedback::FeedbackBatchRequest = read_json(request)?;
+                body.validate()?;
+                if body.total_ticks() > 10000 {
+                    return Err(CliError::new(
+                        "invalid_ticks",
+                        "HTTP feedback batches are limited to 10000 total ticks",
+                        json!({}),
+                    ));
+                }
+                Ok(Reply::Json(self.project.feedback_batch(body)?))
+            }
             ("POST", "/api/feedback") => {
                 let body: crate::toolchain::feedback::FeedbackRequest = read_json(request)?;
                 if body.scenario.ticks > 10000 {
