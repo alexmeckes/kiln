@@ -1101,6 +1101,11 @@ fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
         ("native", base.join(executable_name("engine_project"))),
         ("wasm", base.join("web/pkg/engine_web_bg.wasm")),
     ] {
+        // Versioned publications obtain Wasm's digest from the complete browser
+        // scan below. Legacy publications still need this independent payload read.
+        if name == "wasm" && status["provenance"]["format_version"] == 2 {
+            continue;
+        }
         let bytes = fs::read(&file).map_err(|e| CliError::io(&file, e))?;
         if status["provenance"]["payloads"][name] != digest(&bytes) {
             return Err(CliError::new(
@@ -1156,8 +1161,11 @@ fn verify_publication(base: &Path, status: &Value, id: &str) -> Result<(), CliEr
         return Err(corrupt());
     }
     let web = base.join("web");
-    if provenance["payloads"]["web"] != publication::web_hash(&web, None)?
-        || provenance["web_source_hash"] != publication::web_hash(&web, Some(id))?
+    let hashes = publication::observe_web(&web, Some(id))?;
+    if provenance["payloads"]["web"] != hashes.payload
+        || provenance["web_source_hash"] != hashes.source
+        || hashes.wasm.as_deref() != provenance["payloads"]["wasm"].as_str()
+        || hashes.wasm.is_none()
         || publication_identity(
             &inputs.source_hash,
             &digest(&input_bytes),
@@ -2213,7 +2221,9 @@ mod tests {
         fs::rename(&stage, &bundle).unwrap();
         let status = json!({"build_id":id,"source_hash":hash,"identities":identities,"provenance":provenance,"native":bundle.join(executable_name("engine_project")),"web":bundle.join("web")});
         assert_eq!(verified_build(&root, &status).unwrap(), bundle);
+        let native_name = executable_name("engine_project");
         for relative in [
+            native_name.as_str(),
             "inputs.json",
             "provenance.json",
             "web/app.js",
@@ -2223,16 +2233,30 @@ mod tests {
         ] {
             let path = bundle.join(relative);
             let original = fs::read(&path).unwrap();
+            let modified = fs::metadata(&path).unwrap().modified().unwrap();
             let mut corrupt = original.clone();
-            corrupt.extend_from_slice(b" ");
+            corrupt[0] ^= 1;
             fs::write(&path, corrupt).unwrap();
-            // Whitespace preserves parsed JSON, so provenance byte formatting is
-            // not identity; input bytes and every executable/browser byte are.
-            if relative != "provenance.json" {
-                assert!(verified_build(&root, &status).is_err(), "{relative}");
-            }
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            // Same size and mtime cannot authorize reuse on the next check.
+            assert!(verified_build(&root, &status).is_err(), "{relative}");
             fs::write(&path, original).unwrap();
+            assert_eq!(verified_build(&root, &status).unwrap(), bundle);
         }
+        let wasm_path = bundle.join("web/pkg/engine_web_bg.wasm");
+        let wasm = fs::read(&wasm_path).unwrap();
+        fs::remove_file(&wasm_path).unwrap();
+        assert!(verified_build(&root, &status).is_err());
+        fs::write(&wasm_path, wasm).unwrap();
+        fs::write(bundle.join("web/extra.bin"), b"unregistered").unwrap();
+        assert!(verified_build(&root, &status).is_err());
+        fs::remove_file(bundle.join("web/extra.bin")).unwrap();
+        assert_eq!(verified_build(&root, &status).unwrap(), bundle);
         let mut wrong = status.clone();
         wrong["identities"]["simulation"] = json!(digest(b"other"));
         assert_eq!(

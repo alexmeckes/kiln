@@ -1,0 +1,219 @@
+{
+  "format": "engine-verification-loop-acceptance-v1",
+  "started": "2026-10-24",
+  "completed": "2026-10-25",
+  "passed": true,
+  "implementation": "One bounded package observation derives raw browser, normalized-source and Wasm hashes; every existing freshness boundary still rereads bytes",
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "baseline_sdk_commit": "918ece4b75fded25831fd91635efbfe7467b3afa",
+  "source_sha256": {
+    "crates/engine_cli/src/toolchain.rs": "7a96bee0daee08bd79570ca7137aa6334cf97aa6d04fd5376b32728a529e7f27",
+    "crates/engine_cli/src/toolchain/publication.rs": "46d507d5092b1385736eb7c733230439d10dc815078f5a07d170de2811fe64c6",
+    "scripts/check-verification-loop.py": "3d8b1102ab301f2370a2970d562856bd7e784db2c15ba4e6c8b2cdddb3d26424",
+    "scripts/check-verification-loop-report.py": "fff81df37c7f622f0afcc09431af359ddfca388d69582ce3af39596455d59a43"
+  },
+  "fixture": {
+    "project": "test-results/build-settings-20261024/public/project",
+    "description": "Existing counter fixture: two authored scenes, six UI viewport cases, one 60-tick scenario with six assertions and checkpoint at tick 17",
+    "authored_ui_elements": 0,
+    "new_game": false
+  },
+  "paired_package_scan": {
+    "hashes_equal": true,
+    "samples": [
+      {
+        "combined_seconds": 0.337962458,
+        "separate_seconds": 1.247968958
+      },
+      {
+        "combined_seconds": 0.587832166,
+        "separate_seconds": 1.433086416
+      },
+      {
+        "combined_seconds": 0.43729175,
+        "separate_seconds": 1.329005
+      },
+      {
+        "combined_seconds": 0.428944291,
+        "separate_seconds": 1.211659208
+      },
+      {
+        "combined_seconds": 0.482794375,
+        "separate_seconds": 1.3194152080000001
+      },
+      {
+        "combined_seconds": 0.384146208,
+        "separate_seconds": 1.3127822089999999
+      }
+    ],
+    "scope": "package hashes only; excludes native payload, source freshness and all gameplay checks",
+    "separate_median_seconds": 1.3160987085,
+    "combined_median_seconds": 0.4331180205,
+    "speedup": 3.038660702643288,
+    "reduction_percent": 67.09076471979533
+  },
+  "warm_full_loop": {
+    "target": "web",
+    "mode": "iteration",
+    "before_samples_seconds": [
+      54.15386575,
+      57.393210333,
+      55.50249529199999
+    ],
+    "after_samples_seconds": [
+      21.367495541,
+      23.074396791,
+      21.948276
+    ],
+    "before_median_seconds": 55.50249529199999,
+    "after_median_seconds": 21.948276,
+    "comparison": {
+      "baseline": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/verify-loop-20261024/baseline/report.json",
+      "baseline_median_seconds": 55.50249529199999,
+      "reduction_percent": 60.45533469345913,
+      "performance_improved": true
+    },
+    "before_stage_medians_seconds": {
+      "preflight": 1.56,
+      "ui-policy": 0.079,
+      "suite": 0.024,
+      "build": 5.93,
+      "doctor": 13.072,
+      "discovery": 5.133,
+      "suite-after-build": 0.013,
+      "test": 16.971,
+      "before-ui": 1.282,
+      "ui": 6.776,
+      "before-simulation": 1.441,
+      "simulation": 1.642,
+      "final-status": 1.45
+    },
+    "after_stage_medians_seconds": {
+      "preflight": 0.707,
+      "ui-policy": 0.104,
+      "suite": 0.021,
+      "build": 2.412,
+      "doctor": 4.571,
+      "discovery": 2.126,
+      "suite-after-build": 0.016,
+      "test": 6.198,
+      "before-ui": 0.745,
+      "ui": 2.773,
+      "before-simulation": 0.805,
+      "simulation": 1.098,
+      "final-status": 0.713
+    },
+    "same_authored_inputs_suite_and_coverage": true,
+    "all_samples_reused_publications_and_compiled_zero_test_artifacts": true
+  },
+  "checks": {
+    "toolchain_tests": {
+      "passed": 87,
+      "ignored": 2,
+      "note": "The ignored publication scan benchmark was executed separately and passed; the other existing ignored fixture was not run"
+    },
+    "paired_scan_test": "passed",
+    "verifier_failure_tests": 22,
+    "measurement_report_tests": 2,
+    "cli_clippy_all_targets": "passed",
+    "format_check": "passed",
+    "public_negative_controls": [
+      "same-size-and-mtime Wasm corruption rejected",
+      "changed gameplay source rejected without rebuilding",
+      "broken declared assertion fails verification before later acceptance",
+      "restored inputs pass doctor with original selection"
+    ],
+    "native_wasm_replay_and_save_continuation": "passed in the complete before/after iteration runs",
+    "restored_complete_authored_inventory": "passed"
+  },
+  "build": {
+    "before": "feff5a4ffd2552caf14960f7ee70e455cac2f6f3c757765b0fdd8f9f3ad87597",
+    "after": "afe2bca5cb012e306417e7718895df7279e11a3ef23e384a3f6a7c3e6f2f618c",
+    "post_cleanup_ready": "afe2bca5cb012e306417e7718895df7279e11a3ef23e384a3f6a7c3e6f2f618c"
+  },
+  "storage": {
+    "project": {
+      "project": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/build-settings-20261024/public/project",
+      "apply": true,
+      "remove": [
+        {
+          "path": ".engine/target",
+          "allocated_bytes": 7987408896
+        },
+        {
+          "path": ".engine/builds/0562ebb4034cfeb61025f7f497b07aa209c65d00f6f0b0c3a97e74ec69146d25",
+          "allocated_bytes": 127172608
+        }
+      ],
+      "retained_builds": [
+        "afe2bca5cb012e306417e7718895df7279e11a3ef23e384a3f6a7c3e6f2f618c",
+        "feff5a4ffd2552caf14960f7ee70e455cac2f6f3c757765b0fdd8f9f3ad87597"
+      ],
+      "warnings": [],
+      "estimated_reclaim_bytes": 8114581504,
+      "removed": [
+        ".engine/target",
+        ".engine/builds/0562ebb4034cfeb61025f7f497b07aa209c65d00f6f0b0c3a97e74ec69146d25"
+      ]
+    },
+    "sdk": {
+      "removed": [
+        "target/debug/deps/engine_cli-db152d76b358407a"
+      ],
+      "allocated_bytes": 194404352,
+      "preserved": "Current CLI, reusable SDK dependencies, project source, evidence and selected/latest publications"
+    }
+  },
+  "receipts": {
+    "baseline/report.json": {
+      "path": "test-results/verify-loop-20261024/baseline/report.json",
+      "sha256": "4269c4fee67d4775885bacbf2d50a96c06f0a8b21d7fb00b98a2e0b72b37c63b"
+    },
+    "after/report.json": {
+      "path": "test-results/verify-loop-20261024/after/report.json",
+      "sha256": "b248915109a114564643717c51511ff1388ec3f58afeec14ff082d0a32295cd0"
+    },
+    "paired-scan.log": {
+      "path": "test-results/verify-loop-20261024/paired-scan.log",
+      "sha256": "7a03f014cd9e9dbce3c7689725fabf708e0b37cb52dc4143b257591606fb3e14"
+    },
+    "toolchain-tests.log": {
+      "path": "test-results/verify-loop-20261024/toolchain-tests.log",
+      "sha256": "fada5e40db885c532ae1e980879f0a5f02090e072a2ff8520eaa7290f4ae1aae"
+    },
+    "clippy.log": {
+      "path": "test-results/verify-loop-20261024/clippy.log",
+      "sha256": "7b98c9b627ea534cc2dc128cbbfffabba6e40aca39665d6042d29c47852f3373"
+    },
+    "format-final.log": {
+      "path": "test-results/verify-loop-20261024/format-final.log",
+      "sha256": "f6f523fd6869aecb7fee709100df2ce7d06c56ca90d5d8481458d4e755aa1bbb"
+    },
+    "verifier-contract.log": {
+      "path": "test-results/verify-loop-20261024/verifier-contract.log",
+      "sha256": "3fdf80063b6eba01f4fd5d6803b889f99258279e7393e7c146ba3ec45b421b0f"
+    },
+    "measurement-contract-final.log": {
+      "path": "test-results/verify-loop-20261024/measurement-contract-final.log",
+      "sha256": "6abe9da26c1cd37fc617ec8a2f159fb9e60113988a7640866262fc12246b302b"
+    },
+    "negative/report.json": {
+      "path": "test-results/verify-loop-20261024/negative/report.json",
+      "sha256": "9e5a6046347429c9c242174e0f4bbc4aad99b70b46f81bc03db9220a7e04a46e"
+    },
+    "post-cleanup-status.json": {
+      "path": "test-results/verify-loop-20261024/post-cleanup-status.json",
+      "sha256": "e13ef0fa3698f7d064a4f4357bd4dc66f84352173fab0fd7c6fe64bdaf2c6981"
+    },
+    "restoration-check.json": {
+      "path": "test-results/verify-loop-20261024/restoration-check.json",
+      "sha256": "2cc338068442844a57fd49c0e2729f7aea23bc185e97984afab385adc9f5722d"
+    }
+  },
+  "limitations": [
+    "Full-loop runs occurred sequentially on a shared host with unrelated simulation and compiler load; their wall-time difference is not an isolated causal estimate. The alternating package-scan pairs use the same process and bytes.",
+    "The package-scan benchmark excludes native payload hashing, source freshness, validation and gameplay. It is not a whole-verifier speedup.",
+    "Warm-up compilation is excluded. This changes authoring verification overhead, not runtime frame rate.",
+    "No persistent or metadata-only integrity cache; no verifier stages skipped. No new device, browser-rendering, audio, cold-build or other-OS performance claim."
+  ]
+}

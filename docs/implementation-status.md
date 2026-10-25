@@ -329,6 +329,10 @@ simulation identity. Cargo/include dependencies can promote excluded sources;
 unsupported generators fall back conservatively. Immutable native/Wasm and full
 browser-package verification precedes reuse. Studio reload compares its executing
 script's publication stamp, independently of the selected service metadata.
+Each integrity check derives browser, normalized-source and Wasm hashes from
+one bounded package scan, without retaining hashes across checks. The warm
+verification-loop helper measures all stages and rejects samples that compile
+or omit required coverage; see [scripts](../scripts/README.md).
 The identity format changes once for legacy exact saves; it does not migrate
 checkpoints. [Focused acceptance](build-identities-acceptance.json) passes the
 four-domain build matrix, exact checkpoint continuation/rejection, authoring guard

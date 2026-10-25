@@ -222,6 +222,15 @@ Wasm payload hashes, the complete browser package, and retained input provenance
 are checked before reuse. Generated bindgen JavaScript and all copied package
 files are part of package verification.
 
+Within each integrity check, one bounded package scan supplies the raw browser
+hash, the hash with only the Studio build stamp normalized, and the individual
+Wasm hash. These digests share the same observed bytes; nothing is cached across
+commands or freshness boundaries. Every subsequent check rereads the files,
+including when size and modification time are unchanged. The native payload,
+input index, provenance, package inventory and identity checks remain required.
+The [verification-loop evidence](verification-loop-acceptance.json) records the
+paired scan timings, complete warm iterations, tamper controls and storage cleanup.
+
 The build lock serializes publishers. Source observations are checked again
 after compilation and before publication. A concurrent source change rejects the
 attempt with `build_inputs_changed`; it cannot publish a mixed bundle. Compilation

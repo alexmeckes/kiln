@@ -47,6 +47,7 @@ does not establish physical keyboard/mouse coverage.
 | Run a fresh-agent repair pilot | `python3 scripts/agent-repair-trial.py prepare --output NEW_DIRECTORY --keep-build-cache` | Baselines the existing interaction fixture on web/macOS, seeds three defects and writes a participant brief. Give that brief to an isolated agent; freeze SDK sources. `evaluate --output SAME_DIRECTORY` scores protected sources, a held-out continuation and both targets, then cleans caches. See [protocol and recorded result](../docs/agent-repair-evaluation.md). |
 | Check an existing standalone export | `node scripts/verify-player.mjs --export PLAYER --output NEW_DIRECTORY` | No build or project service; explicit first-frame readiness, build identity, rendering/ticks, browser errors, screenshots and static asset integrity on both backends. |
 | Measure gameplay Rust edits | `python3 scripts/performance-build.py --fixture EXISTING_COUNTER_PROJECT --output NEW_DIRECTORY/build.json --samples 5 --require-packaging-overlap` | Copies existing source only, warms one private dev cache, then measures actual speed edits through coherent native/Wasm publication and exact replay. Records phase timings, same-build save continuation, old-build save rejection and compiler failure recovery. `--require-packaging-overlap` checks bindgen/native phase overlap; `--baseline-engine RETAINED_CLI` alternates paired edits against another orchestrator on the same current SDK and private cache. Cleans the owned cache in `finally`; `--keep-build-cache` retains it for a browser follow-up. `--project` instead uses an explicitly disposable warm project and leaves its edits/cache. Browser feedback is measured separately with `scripts/measure-edit-to-play.mjs`; see [gameplay edit loop](../docs/performance.md#gameplay-code-edit-loop--2026-10-19). |
+| Measure the warm verification loop | `python3 scripts/check-verification-loop.py --project GAME --output NEW_DIRECTORY [--baseline PREVIOUS_REPORT.json]` | Run one ordinary iteration first. Measures three complete public iteration runs, requires reused builds and already-built Rust tests, checks unchanged authored inputs/coverage, and reports stage medians. `--target web` or `--target macos`; no devices. May compile if stale, but rejects that sample as warm evidence. Does not edit or clean the supplied project; disposable proof owners must clean its cache afterward. |
 | Measure authored UI batching | `python3 scripts/check-ui-layout-batch.py --project CURRENT_PROJECT --discovery DISCOVERY.json --policy UI_POLICY.json --output NEW_DIRECTORY` | Requires a current selected build and original discovery/policy from verification. Three single/batch timing samples with complete result equality, actual batched verifier, stale/invalid controls and a tiny source-only oversized-panel fixture. Never compiles, edits or cleans the supplied project; creates no Cargo cache. |
 | Verify stable build settings and reuse | `python3 scripts/check-build-settings.py --fixture EXISTING_COUNTER_PROJECT --output NEW_DIRECTORY` | Copies bounded existing source only. Real native/Wasm build, caller job variants, independently logged no-compile reuse, source/lock/configuration invalidation, and iteration/save parity. Cleans the single private cache after children exit; `--keep-build-cache` only for immediate follow-up. See [settings](../docs/build-identities.md#stable-project-build-settings). |
 | Measure first project builds | `python3 scripts/check-first-run-builds.py --fixture EXISTING_COUNTER_PROJECT --output NEW_DIRECTORY` | Copies bounded existing sources only; whole-command native/Wasm phase timings, Cargo counts, exact declared-suite replay and native/Wasm JSON save continuation, payload/cache bytes and final freshness. Optional `--cache-source COMPLETED_DONOR` exercises private dependency seeding; `--keep-build-cache` retains the owned donor for a paired run. No new game, shared target, tool installation or browser claim. `check-first-run-browser.mjs --url LOCAL_SERVICE --build-id ID --output NEW_DIRECTORY` separately checks both backends' first submission. See [protocol and limits](../docs/first-run-builds.md). |
@@ -300,6 +301,32 @@ layout in JavaScript. Run `node scripts/check-ui-checks.mjs` for policy negative
 controls and `node scripts/check-verify-ui.mjs` for batch splitting, bounded calls,
 large single-report fallback and stale-guard failure handling. `verification.json` supplies viewports and explicit allowances; see
 [verification](../docs/game-verification.md).
+
+### Warm verification measurements
+
+Warm the existing fixture with `engine verify --mode iteration` before running
+`check-verification-loop.py`. The helper records three complete runs, stage medians,
+source/suite/build observations and compiler-reuse evidence. An optional earlier
+`--baseline REPORT.json` must have the same authored sources, suite, target and
+coverage. `passed` describes correctness and measurement admission;
+`comparison.performance_improved` separately describes the timing result. Shared
+host load can change wall time, so retain every sample and compare like-for-like.
+Run `python3 scripts/check-verification-loop-report.py` for rejection controls.
+
+For a paired package-hashing measurement, use a retained publication's web path
+and build ID with the ignored `publication_scan_benchmark` CLI library test:
+
+```sh
+ENGINE_PUBLICATION_BENCH_WEB=/absolute/game/.engine/builds/BUILD_ID/web \
+ENGINE_PUBLICATION_BENCH_ID=BUILD_ID \
+cargo test -p engine_cli --lib publication_scan_benchmark --locked -- --ignored --nocapture
+```
+
+This alternates six separate/combined scan pairs over identical package bytes
+and checks exact digests. It excludes native payload hashing, source freshness,
+gameplay and devices; it does not replace complete verification. No project build
+cache is created by the paired scan. The full-loop helper uses the supplied
+project's own cache; its owner must clean disposable proof caches in `finally`.
 
 ### Chunked audio fixture
 
