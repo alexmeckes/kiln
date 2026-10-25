@@ -57,8 +57,7 @@ worker pins every case's scene or world before any case starts, then creates a
 fresh `Simulation` or `WorldSession` for each case. Cases with the same mode and
 authored path share the validated immutable source model within that admission.
 Each case still validates its own inputs, seed, assertions and checkpoint request.
-Runtime entities, resources,
-input state and save continuations are not carried between cases. Trusted Rust
+Runtime entities, resources, input state and save continuations are not carried between cases. Trusted Rust
 process-global state is shared, as in the ordinary test suite; this is not
 process isolation between cases. No persistent worker, new cache, or paired
 publication is created.
@@ -76,8 +75,8 @@ cases, exact byte hashes avoid reparsing unchanged content; changed bytes, missi
 files and pending transactions invalidate the result. Session checks still resolve
 the full graph and validate its assets. There is no reuse across invocations.
 The ordinary declared test suite uses the same preparation and recheck path.
-A change to a later case's scene while an earlier case is running invalidates the batch; later cases never silently adopt a newer
-scene. Requests are embedded immutable values read once, not references to live
+A change to a later case's scene while an earlier case is running invalidates the
+batch; later cases never silently adopt a newer scene. Requests are embedded immutable values read once, not references to live
 scenario files. This explicitly selected batch does **not** claim coverage of
 `engine.toml.tests`; full verification still pins the declared suite separately.
 
@@ -98,8 +97,8 @@ checks and worker round trip. Nested worker timings separate registration,
 admission, execution and source rechecks. `preparation` and
 `admission_source_recheck` are subregions of admission, allowing repeated-source
 work to be measured separately from build/executable integrity checks. Worker
-phases are part of round-trip time, not additive to it. The legacy `scenario` region also includes final
-coordinator rechecks. These timings describe headless feedback, not frame rate.
+phases are part of round-trip time, not additive to it. The legacy `scenario`
+region also includes final coordinator rechecks. These timings describe headless feedback, not frame rate.
 
 Repeat the comparison on the existing owned counter fixture:
 

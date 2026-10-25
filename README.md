@@ -25,10 +25,13 @@ explains shared project operations and guarded edits.
 | Work in an existing game | [Select the application](docs/agent-quickstart.md#find-the-right-application) → [discover its contracts](docs/discovery.md) |
 | Change engine code | [AGENTS.md](AGENTS.md) → [task-based code map](docs/code-map.md#where-to-make-a-change) |
 | Find a feature or its limits | [Capabilities](#capabilities) → [implementation status](docs/implementation-status.md) |
+| Iterate on gameplay | [Fast feedback](#fast-feedback) → [native feedback and batches](docs/native-feedback.md) |
 | Test, debug or ship | [Verify and export](#verify-and-export) → [script prerequisites](scripts/README.md) |
 | Investigate performance | [Profiling API](docs/performance-api.md) → [measured evidence](docs/performance.md) |
 
-Use the selected application's discovered contracts for exact request shapes.
+The [agent quickstart](docs/agent-quickstart.md) is the short entry path; the
+[workflow reference](docs/agent-workflows.md) holds complete examples and recovery
+rules. Use the selected application's discovered contracts for exact request shapes.
 The [design](docs/design.md) describes direction; [implementation status](docs/implementation-status.md)
 describes implemented features and limits. Acceptance records identify the source,
 workload and host they tested; they do not certify later builds or every game.
@@ -143,7 +146,7 @@ rebuild both the native CLI and Wasm, then restart the service.
 
 ## Create an independent game
 
-Build the CLI as above. Independent projects also require the pinned
+Build the CLI as above. Paired native/Wasm project builds also require the pinned
 `wasm-bindgen` executable. The web build installs it, or install it without
 building the bundled Studio:
 
@@ -240,12 +243,34 @@ engine systems:
 | [Interaction](docs/interaction-recipe.md) | Explicit targets, typed completion actions and prompt/progress UI |
 | [Objectives and game flow](docs/objective-game-flow.md) | Objective counters/prerequisites, result HUD and saved run restart |
 
-Choose the smallest feedback tool that answers the question:
+## Fast feedback
+
+Choose a declared scenario and check a gameplay edit without rebuilding Wasm:
+
+```sh
+target/debug/engine feedback --project ../my-game \
+  --request ../my-game/tests/advance.scenario.json
+```
+
+The scenario path is an example; use your project's declared test. Native feedback
+checks assertions and requested save continuation, leaves the selected paired
+build unchanged and reports `acceptance:false`. Add `--batch` with a
+[named batch request](docs/native-feedback.md#check-a-batch-with-one-build) to share
+one build and immutable source preparation while creating a fresh runtime per
+case. Sources are rechecked before returning; there is no persistent worker or
+cross-invocation preparation cache.
+
+Follow with `verify --mode iteration` for matching native/Wasm state and saves,
+then [full target verification](#verify-and-export) for packaging and devices.
+An explicit feedback batch does not claim coverage of the whole declared suite.
+Use `result.passed`, not just `ok` or a successful compile.
+
+Choose the smallest tool that answers the question:
 
 | Question | Tool |
 | --- | --- |
 | Did an authored edit validate? | [Doctor](docs/project-doctor.md), source inspection and the operation's diagnostics |
-| Did a gameplay Rust edit work? | [Native feedback](docs/native-feedback.md): `engine feedback --project GAME --request CASE.json` compiles only native dev code; add `--batch` for named scenarios with one build, then follow with paired verification |
+| Did a gameplay Rust edit work? | [Native feedback](docs/native-feedback.md), or a named batch for several checks |
 | Did gameplay produce the expected state? | [Compact scenarios](docs/scenario-feedback.md) or [isolated debugger experiments](docs/debugger.md) |
 | Does the UI or effect look right? | [Visual overrides](docs/visual-preview.md), [combined effects preview](docs/effects-preview.md) or [an exact-frame Studio handoff](docs/debugger.md#direct-agent-handoff-to-an-open-studio) |
 | Can a reported bug recur? | [Playtest recording → regression](docs/playtest-recording.md) |
@@ -271,19 +296,9 @@ choosing an export. Domain guides describe operations, bounds and verification;
 | Gameplay | Typed Rust plugins, hierarchical state machines, behavior trees, sight/hearing memory with opt-in sight budgets and explicit freshness, and reusable character/interaction/objective recipes | [Behaviors](docs/behaviors.md) · [Perception](docs/perception.md) · [Sight budgets](docs/perception-budgeted.md) · [Recipes](#build-games-through-the-agent-interface) |
 | 2D | Sprites/clips, skeletal sprite meshes, animated tilemaps, swept motors, joints, moving platforms, weighted navigation with opt-in saved/budgeted searches and shared destination fields, platformer routes and lighting | [Skeletal sprites](docs/skeletal2d.md) · [Tilesets](docs/tilesets.md) · [Physics](docs/physics2d.md) · [Navigation](docs/navigation-expansion.md) · [Budgeted paths](docs/navigation2d-budgeted.md) · [Shared destinations](docs/navigation2d-shared.md) · [Lighting](docs/lighting2d.md) |
 | 3D | Rigid bodies, hull/compound colliders, capsule movement, joints/ropes, navigation/carriers, terrain, ragdolls and suspension vehicles | [Geometry](docs/physics3d-geometry.md) · [Joints](docs/physics-joints.md) · [Navigation](docs/navigation.md) · [Terrain](docs/terrain3d.md) · [Physical characters](docs/physical-characters.md) |
-| Contact-aware movement | Separating/tangential contact, later rotational re-entry and explicit bounded overlap recovery with saved receipts | [Contact movement](docs/contact-motion.md) |
-| Collision-aware platforms | Marked 2D/3D platforms feed resolved movement into capsule carry and swept pushes, with blocked-motion receipts and saves | [Platform moves](docs/platform-moves.md) |
-| Coordinated kinematic batches | Shared 2D/3D member-relative path checks; one stop fraction, bounded all-or-none admission, cancellation and saves | [Kinematic batches](docs/kinematic-batches.md) |
-| Collision-aware kinematic turns | Shared 2D/3D bounded move-and-rotate execution; signed winding, pivots, retained collision receipts and saves | [Rotation moves](docs/rotation-moves.md) |
-| Rotation-aware sweeps | Shared read-only 2D/3D translating-pivot sweeps; compound geometry, conservative impact candidates and bounded work | [Rotation sweeps](docs/rotation-sweeps.md) |
-| Relative motion | Read-only 2D/3D sweeps of two moving bodies; impact poses, world witnesses, compound geometry and filters | [Relative motion](docs/relative-motion.md) |
-| Sweep-and-slide | Shared bounded 2D/3D sliding queries and queued endpoints; ordered contacts, explicit residuals and saves | [Slide tests](docs/slide-tests.md) |
-| Overlap recovery | Read-only 2D/3D contact sets and bounded separation suggestions, with explicit unresolved results | [Recovery tests](docs/recovery-tests.md) |
-| Motion prediction | Read-only 2D/3D body collider tests from hypothetical poses; travel, remainder and historical hits | [Motion tests](docs/motion-tests.md) |
-| Kinematic motion | Shared 2D/3D one-step targets, collider sweeps and teleport; solved motion/hit receipts, cancellation and saves | [Kinematic commands](docs/kinematic-commands.md) |
-| Body forces | Shared 2D/3D queued impulses, torque, velocity/wake controls and persistent forces; independently owned force/gravity contributions | [Choose a physics API](docs/body-controls.md#choose-a-physics-api) · [Commands](docs/body-controls.md) · [Owned influences](docs/body-influences.md) |
-| Body properties | Friction/bounce materials and combination rules, automatic/custom center of mass and principal inertia, damping, world-axis locks, sleep policy and CCD | [Physics materials](docs/physics-materials.md) · [Mass distribution](docs/body-mass-properties.md) · [Motion settings](docs/body-motion-settings.md) |
-| Collision policy and observations | Lifetime-safe pair exceptions, contact witnesses/normals, solver impulses and typed begin/persist/end notices | [Pair policy](docs/collision-exceptions.md) · [Contacts](docs/physics-contacts.md) |
+| Collision queries | Bounded read-only overlap recovery, hypothetical body motion, sweep-and-slide, relative motion and rotation-aware compound sweeps | [Recovery](docs/recovery-tests.md) · [Motion](docs/motion-tests.md) · [Slide](docs/slide-tests.md) · [Relative motion](docs/relative-motion.md) · [Rotation sweeps](docs/rotation-sweeps.md) |
+| Kinematic movement | Queued one-step movement, teleport, contact-aware sliding/turning, collision-aware platform carry/push and coordinated batches with saved receipts | [Commands](docs/kinematic-commands.md) · [Contacts](docs/contact-motion.md) · [Turns](docs/rotation-moves.md) · [Platforms](docs/platform-moves.md) · [Batches](docs/kinematic-batches.md) |
+| Body control and collision policy | Owned forces/gravity, impulses, velocity/wake controls, materials, mass/inertia, axis locks, CCD, lifetime-safe pair exceptions and typed contact/impulse notices | [Forces](docs/body-controls.md) · [Influences](docs/body-influences.md) · [Materials](docs/physics-materials.md) · [Mass](docs/body-mass-properties.md) · [Motion settings](docs/body-motion-settings.md) · [Pair policy](docs/collision-exceptions.md) · [Contact reports](docs/physics-contacts.md) |
 | Transform constraints | Ordinary-entity aim and weighted world-space position/rotation copying, optional damped position/rotation following, dependency ordering and lifetime-safe saved samples | [Constraints and authority](docs/transform-constraints.md) · [Linear/angular damping](docs/damping.md) |
 | Spatial paths | World-space XY/XYZ Bézier curves, cached distance sampling, saved follower intent and opt-in nonphysical translation | [Paths and movement ownership](docs/spatial-paths.md) |
 | Runtime animation | Owned property tweens with runtime endpoints, explicit replacement, domain clocks and saved continuation | [Tweens](docs/runtime-tweens.md) |
