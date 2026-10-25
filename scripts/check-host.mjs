@@ -18,6 +18,7 @@ const hostChecks = [
   'check-ui-text-host.mjs',
   'check-ui-images-host.mjs',
   'check-ui-checks.mjs',
+  'check-verify-ui.mjs',
   'check-ui-widgets-host.mjs',
   'check-ui-drag-host.mjs',
   'check-ui-popup-host.mjs',

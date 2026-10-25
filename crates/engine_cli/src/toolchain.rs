@@ -1401,6 +1401,8 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         "ui_layout" => {
             project.ui_layout(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
+        "ui_layout_batch" => project
+            .ui_layout_batch(serde_json::from_value(args).map_err(crate::serialization_error)?),
         "prefab" => project.prefab_operation(text("operation")?, args["arguments"].clone()),
         "schema" => execute(Cli {
             command: Command::Schema,

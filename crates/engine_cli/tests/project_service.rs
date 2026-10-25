@@ -97,6 +97,127 @@ fn ui_layout_transports_observe_the_same_guarded_authored_scene_without_writes()
 }
 
 #[test]
+fn ui_layout_batch_matches_single_queries_and_rejects_stale_or_invalid_batches() {
+    let fixture = Fixture::new();
+    fixture
+        .apply(fixture.request(
+            "batch-panel",
+            vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{
+                "label":"Oversized panel","parent":null,"components":{
+                    "engine.ui@1":{"kind":"panel","rect":[0,0,2000,2000],"anchor":"top_left"}
+                }
+            }})],
+        ))
+        .unwrap();
+    let queries = [[400, 300], [800, 600], [400, 300]]
+        .map(|viewport| json!({"scene":"scenes/test.scene.json","viewport":viewport}));
+    let expected: Vec<_> = queries
+        .iter()
+        .map(|query| {
+            fixture
+                .project
+                .ui_layout(serde_json::from_value(query.clone()).unwrap())
+                .unwrap()
+        })
+        .collect();
+    assert!(
+        !expected[0]["layout"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "Negative layout must actually produce diagnostics"
+    );
+    let request = json!({"validation_catalog":expected[0]["validation_catalog"],"queries":queries.iter().map(|query|json!({"query":query,"document_revision":expected[0]["document_revision"]})).collect::<Vec<_>>()});
+    let before = fixture.inspected();
+    let batch = fixture
+        .project
+        .ui_layout_batch(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(batch["results"], json!(expected));
+    let server = HttpServer::new(&fixture);
+    let (status, bytes) = server.request(
+        "POST",
+        "/api/ui-layout-batch",
+        "application/json",
+        &serde_json::to_vec(&request).unwrap(),
+        "",
+    );
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["result"],
+        batch
+    );
+    let path = fixture.root.join("ui-batch.json");
+    fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["ui-layout-batch", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cli.stdout).unwrap()["result"],
+        batch
+    );
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let reply=mcp.handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"engine_ui_layout_batch","arguments":{"request":request}}})).unwrap();
+    assert_eq!(reply["result"]["structuredContent"]["result"], batch);
+    for (pointer, value, code) in [
+        (
+            "/validation_catalog",
+            json!("stale"),
+            "ui_batch_catalog_changed",
+        ),
+        (
+            "/queries/1/document_revision",
+            json!("stale"),
+            "ui_batch_scene_changed",
+        ),
+        (
+            "/queries/1/query/viewport",
+            json!([0, 300]),
+            "ui_layout_invalid",
+        ),
+        ("/queries", json!([]), "ui_batch_limit"),
+        (
+            "/queries",
+            json!(vec![request["queries"][0].clone(); 17]),
+            "ui_batch_limit",
+        ),
+        (
+            "/queries/1/query/scene",
+            json!("x".repeat(65536)),
+            "ui_batch_limit",
+        ),
+    ] {
+        let mut invalid = request.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        let error = fixture
+            .project
+            .ui_layout_batch(serde_json::from_value(invalid).unwrap())
+            .unwrap_err();
+        assert_eq!(error.code, code);
+    }
+    let mut outside = request.clone();
+    outside["queries"][1]["query"]["scene"] = json!("../outside.scene.json");
+    assert!(
+        fixture
+            .project
+            .ui_layout_batch(serde_json::from_value(outside).unwrap())
+            .is_err()
+    );
+    assert_eq!(fixture.inspected(), before);
+}
+
+#[test]
 fn character_http_and_cli_share_the_project_inspection_result() {
     let fixture = Fixture::new();
     let asset = fixture

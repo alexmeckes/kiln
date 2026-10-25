@@ -200,6 +200,55 @@ scene revision and validation catalog; `scope` is `authored_ui_without_startup`.
 requires a current selected application and refuses pending authoring recovery.
 It does not build, recover journals or mutate source.
 
+### Batch authored observations
+
+Use `engine ui-layout-batch --project PROJECT --request ui-batch.json` (HTTP
+`POST /api/ui-layout-batch`, MCP `engine_ui_layout_batch`) for up to 16 observations:
+
+```json
+{
+  "validation_catalog": "ORIGINAL_CATALOG_HASH",
+  "queries": [
+    {
+      "query": { "scene": "scenes/main.scene.json", "viewport": [390, 844] },
+      "document_revision": "ORIGINAL_DOCUMENT_HASH"
+    },
+    {
+      "query": { "scene": "scenes/main.scene.json", "viewport": [1280, 720] },
+      "document_revision": "ORIGINAL_DOCUMENT_HASH"
+    }
+  ]
+}
+```
+
+Replace the hash placeholders with original observations. Guards are optional for
+exploratory reads; verification supplies them and never refreshes a stale guard
+silently. Discover the exact contract as operation `ui-layout-batch`.
+
+The response's ordered `results` contain the complete single-query envelopes,
+including revisions, layout, diagnostics and mapped input. The operation dispatches
+to the current application once, holds one project observation guard, and admits
+each distinct scene path once. Layout measurement remains local to each immutable
+query. There is no retained cache, startup, simulation advance or authored write.
+The observation guard coordinates public project operations; arbitrary external
+file writes remain outside that locking contract.
+
+Requests are limited to 1..16 queries and 64 KiB; retained results are limited to
+8 MiB of compact JSON. Invalid queries, pending recovery, stale builds or supplied guards fail the
+complete call without partial results. A response-capacity error names the failing
+index; split the original request while preserving its guards.
+
+The verifier batches the same scene/viewport cases, retains individual layout
+reports and applies the same UI policy. It reports `query_processes` and preserves
+batch requests/responses, including failures. Only response-capacity failures may
+be split automatically; a single oversized result uses the original single-query
+transport limit and the same revision/catalog comparisons. Stale observations
+remain failures.
+
+Repeat exact single/batch comparisons and deliberately broken UI checks with
+`scripts/check-ui-layout-batch.py`; see the [scripts guide](../scripts/README.md).
+Measured evidence is recorded in [batch acceptance](ui-layout-batch-acceptance.json).
+
 Wasm `ui_layout(JSON.stringify({viewport, scroll}))` returns the layout report
 for the current simulation. `map_ui_input(JSON.stringify({controls}))` maps virtual
 controls. Live resource bindings and visibility can differ from authored values;

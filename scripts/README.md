@@ -47,6 +47,7 @@ does not establish physical keyboard/mouse coverage.
 | Run a fresh-agent repair pilot | `python3 scripts/agent-repair-trial.py prepare --output NEW_DIRECTORY --keep-build-cache` | Baselines the existing interaction fixture on web/macOS, seeds three defects and writes a participant brief. Give that brief to an isolated agent; freeze SDK sources. `evaluate --output SAME_DIRECTORY` scores protected sources, a held-out continuation and both targets, then cleans caches. See [protocol and recorded result](../docs/agent-repair-evaluation.md). |
 | Check an existing standalone export | `node scripts/verify-player.mjs --export PLAYER --output NEW_DIRECTORY` | No build or project service; explicit first-frame readiness, build identity, rendering/ticks, browser errors, screenshots and static asset integrity on both backends. |
 | Measure gameplay Rust edits | `python3 scripts/performance-build.py --fixture EXISTING_COUNTER_PROJECT --output NEW_DIRECTORY/build.json --samples 5 --require-packaging-overlap` | Copies existing source only, warms one private dev cache, then measures actual speed edits through coherent native/Wasm publication and exact replay. Records phase timings, same-build save continuation, old-build save rejection and compiler failure recovery. `--require-packaging-overlap` checks bindgen/native phase overlap; `--baseline-engine RETAINED_CLI` alternates paired edits against another orchestrator on the same current SDK and private cache. Cleans the owned cache in `finally`; `--keep-build-cache` retains it for a browser follow-up. `--project` instead uses an explicitly disposable warm project and leaves its edits/cache. Browser feedback is measured separately with `scripts/measure-edit-to-play.mjs`; see [gameplay edit loop](../docs/performance.md#gameplay-code-edit-loop--2026-10-19). |
+| Measure authored UI batching | `python3 scripts/check-ui-layout-batch.py --project CURRENT_PROJECT --discovery DISCOVERY.json --policy UI_POLICY.json --output NEW_DIRECTORY` | Requires a current selected build and original discovery/policy from verification. Three single/batch timing samples with complete result equality, actual batched verifier, stale/invalid controls and a tiny source-only oversized-panel fixture. Never compiles, edits or cleans the supplied project; creates no Cargo cache. |
 | Verify stable build settings and reuse | `python3 scripts/check-build-settings.py --fixture EXISTING_COUNTER_PROJECT --output NEW_DIRECTORY` | Copies bounded existing source only. Real native/Wasm build, caller job variants, independently logged no-compile reuse, source/lock/configuration invalidation, and iteration/save parity. Cleans the single private cache after children exit; `--keep-build-cache` only for immediate follow-up. See [settings](../docs/build-identities.md#stable-project-build-settings). |
 | Measure first project builds | `python3 scripts/check-first-run-builds.py --fixture EXISTING_COUNTER_PROJECT --output NEW_DIRECTORY` | Copies bounded existing sources only; whole-command native/Wasm phase timings, Cargo counts, exact declared-suite replay and native/Wasm JSON save continuation, payload/cache bytes and final freshness. Optional `--cache-source COMPLETED_DONOR` exercises private dependency seeding; `--keep-build-cache` retains the owned donor for a paired run. No new game, shared target, tool installation or browser claim. `check-first-run-browser.mjs --url LOCAL_SERVICE --build-id ID --output NEW_DIRECTORY` separately checks both backends' first submission. See [protocol and limits](../docs/first-run-builds.md). |
 | Rebuild the bundled browser runtime | `./scripts/build-web.sh` | Uses the pinned Rust/bindgen versions; generates `web/pkg`. Pair with a fresh native CLI after runtime changes. |
@@ -289,10 +290,15 @@ See [iteration measurement and progress](../docs/game-verification.md) before
 comparing warm, scene-only, tooling-only and gameplay-edit runs. Complete acceptance
 still runs the tests, parity/save checks, UI checks, export and browser checks.
 
-`verify-ui.mjs` checks all discovered authored scenes with Rust layout reports.
+`verify-ui.mjs` checks all discovered authored scenes with Rust layout reports,
+batching up to 16 scene/viewport queries per engine invocation. Original document
+guards and the observed catalog remain required across batches; capacity failures
+may split, stale observations cannot retry. Individual evidence and all policy
+checks remain. See [batch inspection](../docs/ui.md#batch-authored-observations).
 `ui-checks.mjs` shares diagnostic policy with `verify-player.mjs`; it does not solve
 layout in JavaScript. Run `node scripts/check-ui-checks.mjs` for policy negative
-controls. `verification.json` supplies viewports and explicit allowances; see
+controls and `node scripts/check-verify-ui.mjs` for batch splitting, bounded calls,
+large single-report fallback and stale-guard failure handling. `verification.json` supplies viewports and explicit allowances; see
 [verification](../docs/game-verification.md).
 
 ### Chunked audio fixture

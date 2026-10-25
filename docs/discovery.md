@@ -65,7 +65,7 @@ Discover request contracts using their public CLI spelling:
 ```
 
 The operation category covers JSON-request contracts, including `apply`,
-`transact`, `query`, `change`, `asset-pipeline`, `ui-layout` and `discover`.
+`transact`, `query`, `change`, `asset-pipeline`, `ui-layout`, `ui-layout-batch` and `discover`.
 It is not a list of every CLI command. Describing an operation does not execute
 it or imply that the described operation is read-only. For example, transactions
 publish source edits and change preparation can retain candidate records.

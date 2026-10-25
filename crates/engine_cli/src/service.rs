@@ -334,6 +334,9 @@ impl ProjectService {
                 Ok(Reply::Json(self.project.character(read_json(request)?)?))
             }
             ("POST", "/api/world") => Ok(Reply::Json(self.project.world(read_json(request)?)?)),
+            ("POST", "/api/ui-layout-batch") => Ok(Reply::Json(
+                self.project.ui_layout_batch(read_json(request)?)?,
+            )),
             ("POST", "/api/ui-layout") => {
                 Ok(Reply::Json(self.project.ui_layout(read_json(request)?)?))
             }

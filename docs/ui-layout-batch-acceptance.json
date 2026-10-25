@@ -1,0 +1,195 @@
+{
+  "format": "engine-ui-layout-batch-acceptance-v1",
+  "date": "2026-10-24",
+  "passed": true,
+  "implementation": "Bounded read-only batch UI observations sharing application dispatch, project guard, catalog and scene admission; verifier retains every case and diagnostic",
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "source_sha256": {
+    "crates/engine_cli/src/lib.rs": "576a046fb3a1415efa452455c1aad9dc4bb11e236db11b66417f9015857c2277",
+    "crates/engine_cli/src/mcp.rs": "5cd204e1702a448b2fa2f1a73fd1c843cc93d3e3e683060e1e7d89b426a7d7c1",
+    "crates/engine_cli/src/schema.rs": "4983f10a17ffafc0e9c8fd619f2401c09848a535d72f63dc2736eea03e31c22a",
+    "crates/engine_cli/src/service.rs": "c3f7a009554c7411cce3187cccdf60dcbb303b1263aab25f17e2b5731a7d3fd4",
+    "crates/engine_cli/src/toolchain.rs": "2b9f8e0b0b88425c64f7d5f31f749313eea16cd0bbacb2ce13dd489ee27654cd",
+    "crates/engine_cli/src/ui.rs": "7438269dd2650f00f096e21dbd207749b29a45151c922e9e3db333693d9917d7",
+    "crates/engine_cli/tests/project_service.rs": "62499615ce4ac213f09e0c219ea693f4219a79b3f4bade4f060e28fb5c236d5e",
+    "scripts/README.md": "675ef403d1dcdd72f6009c1aa8dd288b3f8ce4e9540eb688f4b77e51a7e192a9",
+    "scripts/check-host.mjs": "89895f47e6f73338b69e1b822b6eb69098a3563267e56bb9853187f335ffac6e",
+    "scripts/check-ui-layout-batch.py": "91ae0de44ace83f48804116bbe1de079becd487514f92169d4db80449c3ac84a",
+    "scripts/check-verify-ui.mjs": "e103fbf365c71023cbc3292fcceca2e2f48b172acdf69ccca3da18ab71088e40",
+    "scripts/verify-ui.mjs": "b0a876ae9cf186ed5e57cc8378dd71aee37d9766c7422e15480cb1996910d475"
+  },
+  "baseline": {
+    "receipt": {
+      "path": "test-results/ui-layout-batch-20261024/baseline-command.json",
+      "sha256": "fea8ef03590694a9085ad8c790d5f64928e89097d99940be899092e6e4095003"
+    },
+    "legacy_verifier_seconds": 11.230480875,
+    "engine_invocations": 6,
+    "cases": 6
+  },
+  "measurement": {
+    "pairs": 6,
+    "samples": [
+      {
+        "single_seconds": 13.951321084,
+        "batch_seconds": 1.9724927920000006
+      },
+      {
+        "single_seconds": 11.103943875999999,
+        "batch_seconds": 1.9059354169999985
+      },
+      {
+        "single_seconds": 10.913997707,
+        "batch_seconds": 1.785530792000003
+      }
+    ],
+    "single_median_seconds": 11.103943875999999,
+    "batch_median_seconds": 1.9059354169999985,
+    "speedup": 5.825981183285817,
+    "reduction_percent": 82.83550927234533,
+    "scope": "Three paired samples with the same final binary, selected custom application, original discovery, policy and two existing counter scenes. Both timed scenes have zero authored UI elements: this measures repeated dispatch/validation overhead, not layout-solver scalability.",
+    "shared_host": true,
+    "isolated_compiler_benchmark": false
+  },
+  "public_proof": {
+    "receipt": {
+      "path": "test-results/ui-layout-batch-20261024/public-final/report.json",
+      "sha256": "7f9f90a92b649852d3fb5df32f2a8fe959d6302447fcdd470bb185bafcb7929a"
+    },
+    "build_id": "feff5a4ffd2552caf14960f7ee70e455cac2f6f3c757765b0fdd8f9f3ad87597",
+    "command": "python3 scripts/check-ui-layout-batch.py --project test-results/build-settings-20261024/public/project --discovery test-results/build-settings-20261024/agent-trial/iteration-01/discovery.json --policy test-results/build-settings-20261024/agent-trial/iteration-01/ui-policy.json --output test-results/ui-layout-batch-20261024/public-final",
+    "exact_single_batch_result_comparisons": 18,
+    "passed": true,
+    "guard_checks": "Stale scene/catalog, empty/oversized batch, invalid viewport and stale verifier rejected",
+    "verifier": {
+      "passed": true,
+      "cases": 6,
+      "query_processes": 1,
+      "seconds": 1.843264957999999
+    },
+    "negative_fixture": {
+      "setup": "Public scene creation and guarded apply; valid panel at [-100,-100,2000,2000] with authored clipping",
+      "nonempty_layout_equality": true,
+      "verifier_passed": false,
+      "checked_cases": 3,
+      "failed_cases": 3,
+      "diagnostic_codes": [
+        "ui_clipped"
+      ]
+    }
+  },
+  "checks": {
+    "rust_transport_tests": {
+      "passed": 2,
+      "failed": 0,
+      "command": "cargo test -p engine_cli --test project_service ui_layout --locked -j 2 -- --test-threads=1",
+      "scope": "Project, CLI, HTTP and MCP full single/batch equality, duplicate ordering, nonempty oversized layout diagnostics, stale scene/catalog, invalid viewport, path escape, request count/byte bounds and no authored writes",
+      "receipt": {
+        "path": "test-results/ui-layout-batch-20261024/tests-final.log",
+        "sha256": "a789e782b8c2de8b7794463ca0e8ba47d8bb7754828f8078a049db7019bcac17"
+      }
+    },
+    "clippy": {
+      "command": "cargo clippy -p engine_cli --all-targets --locked -j 2 -- -D warnings",
+      "passed": true,
+      "receipt": {
+        "path": "test-results/ui-layout-batch-20261024/clippy.log",
+        "sha256": "433b19eb607971df4aae142bc2c28e82d654e32978d6c1bdfae9bfe4adf5cbae"
+      }
+    },
+    "verifier_contract": {
+      "command": "node scripts/check-verify-ui.mjs",
+      "passed": true,
+      "receipt": {
+        "path": "test-results/ui-layout-batch-20261024/verifier-contract-final.log",
+        "sha256": "a547d7415baabf44b027bccb30f543984ca2ae5a46d2eb03e871ab26ea516f06"
+      },
+      "scope": "18 cases across batches; API/transport capacity splitting; original single-query allowance; stale fallback rejection; failed subprocess despite success envelope; negative diagnostic policy. Uses a controlled process double."
+    },
+    "ui_policy": "node scripts/check-ui-checks.mjs passed",
+    "format": {
+      "command": "npm run format:check",
+      "passed": true,
+      "receipt": {
+        "path": "test-results/ui-layout-batch-20261024/format-final.log",
+        "sha256": "f6f523fd6869aecb7fee709100df2ce7d06c56ca90d5d8481458d4e755aa1bbb"
+      }
+    },
+    "discovery": {
+      "operation": "ui-layout-batch",
+      "passed": true,
+      "receipt": {
+        "path": "test-results/ui-layout-batch-20261024/discovery-contract.json",
+        "sha256": "f4251c464333050354bf1ad5ac31a3d42de99bd188b4e344a7a75f3b77b31e34"
+      }
+    },
+    "python": "Repeatable check --help, AST parse and complete public run passed",
+    "project_build": {
+      "seconds": 717.854718208,
+      "exit_code": 0,
+      "receipt": {
+        "path": "test-results/ui-layout-batch-20261024/project-build.json",
+        "sha256": "b3e79e005f4761e93747fdaba50441dcd9d417baa51fab6ffccc8f8406e29f93"
+      },
+      "native": "compiled",
+      "wasm": "compiled",
+      "web": "packaged"
+    }
+  },
+  "earlier_attempts": [
+    "Sandbox initially denied the localhost HTTP test server; the permitted rerun and final-source tests passed.",
+    "The first public negative fixture used an invalid 32768-pixel panel width; source validation correctly rejected it. The final proof uses legal dimensions and checks actual clipping diagnostics.",
+    "The initial transport-overflow process double exited before flushing its large output. Synchronous writing corrected the double; the final overflow regression passed."
+  ],
+  "storage": {
+    "fixture_cleanup": {
+      "apply": true,
+      "remove": [
+        {
+          "path": ".engine/target",
+          "allocated_bytes": 5923356672
+        },
+        {
+          "path": ".engine/builds/12f20ceb20e801df2b3ac9f4723a262d8004d3fd174d2352f8b75a8f9ff71c16",
+          "allocated_bytes": 127172608
+        }
+      ],
+      "retained_builds": [
+        "0562ebb4034cfeb61025f7f497b07aa209c65d00f6f0b0c3a97e74ec69146d25",
+        "feff5a4ffd2552caf14960f7ee70e455cac2f6f3c757765b0fdd8f9f3ad87597"
+      ],
+      "warnings": [],
+      "estimated_reclaim_bytes": 6050529280,
+      "removed": [
+        ".engine/target",
+        ".engine/builds/12f20ceb20e801df2b3ac9f4723a262d8004d3fd174d2352f8b75a8f9ff71c16"
+      ]
+    },
+    "sdk_cleanup": {
+      "path": "target/debug/deps/project_service-a469d024769ab85d",
+      "reason": "Completed focused transport test executable; CLI and reusable dependency libraries retained",
+      "allocated_bytes": 192675840,
+      "removed": true
+    },
+    "removed_allocated_bytes": 6243205120,
+    "retained_evidence_approx": "1.8 MiB task reports plus selected/latest two shared fixture publications (243 MiB total .engine)",
+    "sdk_target_after": "34 GiB rounded; current CLI and reusable dependencies retained",
+    "post_cleanup": {
+      "status": "ready",
+      "stale": false,
+      "build_id": "feff5a4ffd2552caf14960f7ee70e455cac2f6f3c757765b0fdd8f9f3ad87597",
+      "receipt": {
+        "path": "test-results/ui-layout-batch-20261024/post-cleanup-status.json",
+        "sha256": "bd9d1e2de4a98d7ae153b8785f0029cf7e47501b881349a464ab097ff7289b5e"
+      }
+    }
+  },
+  "limits": [
+    "The timing improvement is authored-query overhead on this fixture, not a GPU, frame-rate or general UI solver speedup.",
+    "No whole-iteration wall-clock improvement, browser rendering, native device, mobile, release export or new simulation/save-parity claim.",
+    "Rust layout/input resolution is shared with the unchanged single-query operation; no gameplay startup or simulation runs in this operation.",
+    "The batch bounds compact JSON; CLI transport overflow splits guarded batches and preserves the prior single-query limit.",
+    "All-or-error applies to each batch. Multi-batch verification retains original per-scene observations and the first observed catalog; it does not refresh guards on stale results.",
+    "Public project locking coordinates cooperating operations, not arbitrary external filesystem writers."
+  ]
+}

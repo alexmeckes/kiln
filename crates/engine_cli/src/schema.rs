@@ -59,6 +59,11 @@ fn contracts() -> Vec<OperationContract> {
         ("world", "world_schema", world::request_schema),
         ("ui-layout", "ui_layout_schema", ui::request_schema),
         (
+            "ui-layout-batch",
+            "ui_layout_batch_schema",
+            ui::batch_request_schema,
+        ),
+        (
             "transact",
             "transaction_schema",
             transaction::request_schema,

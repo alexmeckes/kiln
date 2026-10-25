@@ -192,6 +192,10 @@ impl McpAdapter {
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
             ),
+            "engine_ui_layout_batch" => self.project.ui_layout_batch(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_ui_layout" => self.project.ui_layout(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -566,6 +570,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "engine_doctor",
             "Read-only authored-scene and target prerequisite checks. Reuses the current game's validators; never builds, runs startup, exports or repairs. Inspect result.passed and coverage, not only transport ok.",
             json!({"request":crate::doctor::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
+            "engine_ui_layout_batch",
+            "Resolve 1..16 authored UI queries with one observation guard, reusing scene admission. Optional original scene/catalog guards reject stale observations. No startup or writes; no partial results on failure. Maximum request 64 KiB and results 8 MiB.",
+            json!({"request":crate::ui::batch_request_schema()}),
             vec!["request"],
             true,
         ),

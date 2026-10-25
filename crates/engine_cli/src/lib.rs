@@ -204,6 +204,13 @@ pub enum Command {
         #[arg(long)]
         request: PathBuf,
     },
+    /// Resolve up to sixteen guarded authored UI observations in one call.
+    UiLayoutBatch {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Apply, undo, inspect or recover one guarded group of authored scene edits.
     Transact {
         #[arg(long, default_value = ".")]
@@ -521,6 +528,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 .map_err(|e| CliError::new("invalid_ui_request", e.to_string(), json!({})))?;
             project::Project::open(&project)?.ui_layout(request)
         }
+        Command::UiLayoutBatch { project, request } => {
+            let request = serde_json::from_slice(&read_bounded(&request, 64 * 1024)?)
+                .map_err(|e| CliError::new("invalid_ui_request", e.to_string(), json!({})))?;
+            project::Project::open(&project)?.ui_layout_batch(request)
+        }
         Command::Schema => schema::full_schema(),
         Command::Capabilities => {
             let mut value = json!({
@@ -580,6 +592,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "check",
                 "inspect",
                 "ui_layout",
+                "ui_layout_batch",
                 "simulate",
                 "project.apply",
                 "project.undo",

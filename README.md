@@ -342,6 +342,8 @@ contracts; source nodes, joint UUIDs and skin palette indices are distinct.
 `engine verify --target macos` checks a native package on the current Mac, including
 GPU presentation and exact pause/save/relaunch/resume. Both reuse declared tests,
 UI checks and native/Wasm save parity. `--mode iteration` skips exports and devices.
+Authored UI checks use [bounded batch inspection](docs/ui.md#batch-authored-observations)
+to share scene admission across viewports while retaining every diagnostic and source guard.
 See [target selection and coverage](docs/game-verification.md#target-selection).
 
 Run a static target check before building or exporting. It reports missing

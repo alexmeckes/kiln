@@ -749,6 +749,12 @@ Native `engine profile`, MCP `engine_profile` and HTTP `/api/profile` measure th
 
 Play presentation interpolates local transforms, joint palettes and follow cameras between fixed ticks, preserving composed hierarchy shear. Restore, scene activation, topology changes and explicit teleport hints snap history. Simulation, collision, saves and replay use the original fixed-tick state. Typed animation validation reuses decoding only within each validation call; all validators still execute. Saved candidates reuse pinned authored data and skip fresh-game startup, while retaining checkpoint validation and separate live ownership.
 
+[Batched authored UI inspection](ui.md#batch-authored-observations) accepts 1..16
+guarded observations over one project lock, dispatch and per-scene admission.
+CLI, MCP and HTTP share complete single-query results, 64 KiB request and 8 MiB
+response bounds, and all-or-error failures. Verification batches viewport checks
+without removing cases or diagnostics; no persistent result cache is involved.
+
 The read-only `engine ui-layout` / `engine_ui_layout` / `/api/ui-layout` operation resolves authored geometry at a requested viewport without running startup, returning source revisions, clipped rectangles, scroll bounds, focus order and bounded diagnostics. Wasm uses the same solver against current live UI; optional native virtual-control samples use the same Rust mapping. Neither query advances simulation.
 
 CLI, loopback HTTP, MCP and Studio share project operations. Agents can discover custom schemas/catalogs/actions, edit stable entity/component addresses, import assets, author/version prefabs, compile game code, inspect diagnostics, run assertions, undo and export. Browser `engineStudio` adds development-only controlled stepping, physical-input mapping, host-state observation and validated save/load; standalone play does not expose this bridge.
