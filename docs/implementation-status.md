@@ -333,6 +333,10 @@ Each integrity check derives browser, normalized-source and Wasm hashes from
 one bounded package scan, without retaining hashes across checks. The warm
 verification-loop helper measures all stages and rejects samples that compile
 or omit required coverage; see [scripts](../scripts/README.md).
+Apple Silicon macOS authoring uses the SHA-256 library's CPU-detected accelerated
+backend, preserving every source/publication check and the existing digests.
+The [setup profiler](../scripts/README.md#warm-verification-measurements) separates
+source, identity, status and integrity costs without building a game.
 The identity format changes once for legacy exact saves; it does not migrate
 checkpoints. [Focused acceptance](build-identities-acceptance.json) passes the
 four-domain build matrix, exact checkpoint continuation/rejection, authoring guard

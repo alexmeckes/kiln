@@ -231,6 +231,14 @@ input index, provenance, package inventory and identity checks remain required.
 The [verification-loop evidence](verification-loop-acceptance.json) records the
 paired scan timings, complete warm iterations, tamper controls and storage cleanup.
 
+On Apple Silicon macOS, native authoring enables the SHA-256 library's
+CPU-detected accelerated backend. It produces the same SHA-256 bytes and falls
+back to software when the CPU feature is unavailable. Other hosts and Wasm keep
+their existing backend. This changes neither the hash format nor the required
+reads: sources and complete publications are still reobserved at every admission
+boundary. See the [scenario-setup measurement](scenario-setup-acceptance.json)
+and the repeatable profiler in [the scripts guide](../scripts/README.md#warm-verification-measurements).
+
 The build lock serializes publishers. Source observations are checked again
 after compilation and before publication. A concurrent source change rejects the
 attempt with `build_inputs_changed`; it cannot publish a mixed bundle. Compilation

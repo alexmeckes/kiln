@@ -33,5 +33,11 @@ tempfile.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "=1.1.5", features = ["fs", "process"] }
 
+# sha2 0.10 otherwise uses its software backend on Apple Silicon. Enable its
+# CPU-detected implementation for native authoring; Wasm and other hosts retain
+# their existing backend. Hash bytes and all integrity boundaries stay identical.
+[target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dependencies]
+sha2 = { workspace = true, features = ["asm"] }
+
 [dev-dependencies]
 bevy_ecs.workspace = true

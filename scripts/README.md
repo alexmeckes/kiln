@@ -328,6 +328,21 @@ gameplay and devices; it does not replace complete verification. No project buil
 cache is created by the paired scan. The full-loop helper uses the supplied
 project's own cache; its owner must clean disposable proof caches in `finally`.
 
+To separate source scanning, identity derivation, status reporting and full
+publication integrity costs, use an existing project's retained selected bundle:
+
+```sh
+ENGINE_SETUP_BENCH_PROJECT=/absolute/game \
+cargo test -p engine_cli --lib scenario_setup_benchmark --locked -j 2 -- --ignored --nocapture
+```
+
+The four JSON samples report seconds as `sources`, `identities`, `status` and
+`integrity`. No game compilation or project cache is created. A stale retained
+publication is allowed for profiling; its complete integrity must still pass.
+These isolated timings do not establish freshness, gameplay correctness or
+device performance. Pair them with complete warm verification and preserve both
+the baseline and changed-build evidence when comparing implementations.
+
 ### Chunked audio fixture
 
 `prepare-audio-stream.py --source PCM.wav --output NEW_SOURCE_DIR [--seconds 4] [--flac]`

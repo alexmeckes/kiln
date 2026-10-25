@@ -1103,3 +1103,34 @@ mod numeric_guard_tests {
         assert!(expect_value(&json!(9007199254740993_u64), &json!(9007199254740992_u64)).is_err());
     }
 }
+
+#[cfg(test)]
+mod digest_tests {
+    use super::digest;
+
+    #[test]
+    fn backend_preserves_sha256_known_answers() {
+        // Fixed SHA-256 answers, independent of the selected implementation.
+        // Cover empty input, padding across a block and many complete blocks.
+        for (bytes, expected) in [
+            (
+                Vec::new(),
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                b"abc".to_vec(),
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            (
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".to_vec(),
+                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            ),
+            (
+                vec![b'a'; 1_000_000],
+                "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+            ),
+        ] {
+            assert_eq!(digest(&bytes), expected, "{} bytes", bytes.len());
+        }
+    }
+}

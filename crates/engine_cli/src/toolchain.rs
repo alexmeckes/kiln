@@ -1858,6 +1858,37 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
 mod tests {
     use super::*;
 
+    /// Profile independent admission costs without compiling a game. A retained
+    /// publication may be stale: integrity is checked, but these timings do not
+    /// establish current-source admission or gameplay correctness. Use absolute
+    /// paths because Cargo runs this test from the crate directory.
+    #[test]
+    #[ignore = "requires ENGINE_SETUP_BENCH_PROJECT with a retained publication"]
+    fn scenario_setup_benchmark() {
+        let path = PathBuf::from(std::env::var_os("ENGINE_SETUP_BENCH_PROJECT").unwrap());
+        let (root, manifest) = manifest(&path).unwrap();
+        let saved = saved_status(&root);
+        for _ in 0..4 {
+            let start = Instant::now();
+            let sources = identity::observe_sources(&root, &manifest).unwrap();
+            let source_seconds = start.elapsed().as_secs_f64();
+            let start = Instant::now();
+            let inputs = sources.for_profile(selected_profile(&saved));
+            let identity_seconds = start.elapsed().as_secs_f64();
+            let start = Instant::now();
+            refresh_status_from_inputs(&root, saved.clone(), &inputs).unwrap();
+            let status_seconds = start.elapsed().as_secs_f64();
+            let start = Instant::now();
+            verified_build(&root, &saved).unwrap();
+            let integrity_seconds = start.elapsed().as_secs_f64();
+            println!(
+                "{}",
+                json!({"sources":source_seconds,"identities":identity_seconds,
+                "status":status_seconds,"integrity":integrity_seconds})
+            );
+        }
+    }
+
     #[test]
     fn missing_manifest_input_identifies_the_field_without_weakening_confinement() {
         let directory = tempfile::tempdir().unwrap();
