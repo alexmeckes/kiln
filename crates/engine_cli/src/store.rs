@@ -759,6 +759,13 @@ impl SceneStore {
         &self.scene_path
     }
 
+    /// Recheck exact authored bytes without rerunning validation of an already
+    /// admitted immutable scene. Opening the store still enforces path and
+    /// pending-transaction rules; callers must hold the project observation guard.
+    pub(crate) fn read_revision(&self) -> Result<String, CliError> {
+        Ok(digest(&read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)?))
+    }
+
     pub fn read_scene(&self) -> Result<LoadedScene, CliError> {
         load_scene(read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)?)
     }

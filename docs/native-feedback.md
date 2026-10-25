@@ -54,7 +54,10 @@ the file. The capability is `feedback.native_batch`.
 
 Each invocation resolves dependencies and builds native dev once. One supervised
 worker pins every case's scene or world before any case starts, then creates a
-fresh `Simulation` or `WorldSession` for each case. Runtime entities, resources,
+fresh `Simulation` or `WorldSession` for each case. Cases with the same mode and
+authored path share the validated immutable source model within that admission.
+Each case still validates its own inputs, seed, assertions and checkpoint request.
+Runtime entities, resources,
 input state and save continuations are not carried between cases. Trusted Rust
 process-global state is shared, as in the ordinary test suite; this is not
 process isolation between cases. No persistent worker, new cache, or paired
@@ -67,8 +70,13 @@ callback. Timeout, cancellation or invalidation produces no completed batch
 result. Compilation is outside the worker deadline.
 
 All original source observations, compiled identities and executable bytes are
-rechecked before returning. A change to a later case's scene while an earlier
-case is running invalidates the batch; later cases never silently adopt a newer
+rechecked before returning. Admission and final checks reread each distinct
+original source observation under the normal project and scene locks. For scene
+cases, exact byte hashes avoid reparsing unchanged content; changed bytes, missing
+files and pending transactions invalidate the result. Session checks still resolve
+the full graph and validate its assets. There is no reuse across invocations.
+The ordinary declared test suite uses the same preparation and recheck path.
+A change to a later case's scene while an earlier case is running invalidates the batch; later cases never silently adopt a newer
 scene. Requests are embedded immutable values read once, not references to live
 scenario files. This explicitly selected batch does **not** claim coverage of
 `engine.toml.tests`; full verification still pins the declared suite separately.
@@ -87,8 +95,10 @@ true only when every case passes. The CLI exits nonzero otherwise.
 
 `timings_ms` separates dependency resolution, native Cargo, coordinator integrity
 checks and worker round trip. Nested worker timings separate registration,
-admission, execution and source rechecks. Worker phases are part of round-trip
-time, not additive to it. The legacy `scenario` region also includes final
+admission, execution and source rechecks. `preparation` and
+`admission_source_recheck` are subregions of admission, allowing repeated-source
+work to be measured separately from build/executable integrity checks. Worker
+phases are part of round-trip time, not additive to it. The legacy `scenario` region also includes final
 coordinator rechecks. These timings describe headless feedback, not frame rate.
 
 Repeat the comparison on the existing owned counter fixture:
@@ -101,13 +111,17 @@ python3 scripts/check-native-feedback-batch.py \
 
 The helper compares 1, 10 and 50 cases, alternates route order between samples,
 checks exact repeated state hashes and save continuation, and reports cold warmup
-separately. `--controls` temporarily edits the owned fixture to check stale-code
+separately. Add `--mode batch --mixed-scene scenes/stress.scene.json` to alternate
+with another existing scene and compare each result with its own single-case
+reference, including save continuation. `--controls` temporarily edits the owned fixture to check stale-code
 rejection, failed builds, per-case errors, concurrent edits, deadlines and parent
 cancellation. It restores source bytes and runs storage cleanup in `finally`.
 Use `--keep-build-cache` only for an immediate follow-up. Shared-host measurements
 are not isolated performance guarantees. Native/Wasm verification remains the
 acceptance gate. See the [recorded comparison and failure checks](native-feedback-batch-acceptance.json)
-for measured timings, build identities and cleanup.
+for measured timings, build identities and cleanup. The follow-up
+[source-preparation acceptance](scene-preparation-acceptance.json) records batch-local
+reuse, mixed-scene results, deletion checks and native/Wasm save parity.
 
 ## Freshness and cache ownership
 

@@ -41,6 +41,7 @@ def main():
     parser.add_argument('--counts', type=int, nargs='+', default=[1, 10, 50])
     parser.add_argument('--samples', type=int, default=3)
     parser.add_argument('--keep-build-cache', action='store_true')
+    parser.add_argument('--mixed-scene', help='Alternate the counter with this existing project-relative scene; check tick/fault and saves')
     parser.add_argument('--controls', action='store_true', help='Probe failure paths by temporarily editing the owned fixture')
     args = parser.parse_args()
     project, output, engine = args.owned_project.resolve(), args.output.resolve(), args.engine.resolve()
@@ -49,12 +50,21 @@ def main():
     require(1 <= args.samples <= 5 and all(1 <= n <= 50 for n in args.counts), 'Invalid bounds')
     request = json.loads((project / 'tests/advance.scenario.json').read_text())
     request['response'] = {'mode': 'compact', 'paths': ['/tick', '/fault']}
+    requests = [request]
+    if args.mixed_scene:
+        alternate = dict(request, path=args.mixed_scene, assertions=[
+            {'path': '/tick', 'op': 'eq', 'value': request['ticks']},
+            {'path': '/fault', 'op': 'eq', 'value': None}])
+        requests.append(alternate)
     output.mkdir(parents=True, exist_ok=False)
-    save(output / 'single-request.json', request)
+    paths = [output / f'single-{index}-request.json' for index in range(len(requests))]
+    for path, scenario in zip(paths, requests):
+        save(path, scenario)
     selection = project / '.engine/build-status.json'
     selected_before = selection.read_bytes() if selection.exists() else None
     report = {'format': 'engine-native-feedback-batch-v1', 'passed': False,
               'controlled_host': False, 'mode': args.mode, 'samples': [],
+              'workload': 'mixed' if args.mixed_scene else 'repeated', 'requests': requests,
               'engine_sha256': hashlib.sha256(engine.read_bytes()).hexdigest(),
               'script_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               'fixture': str(project),
@@ -83,7 +93,7 @@ def main():
             if isinstance(event, dict) and event.get('engine_progress'):
                 phases.append(event.get('phase'))
         require('native_build' in phases and not set(phases).intersection({'wasm_build', 'package_bindgen', 'bindgen_and_staging'}), 'Feedback ran a browser build phase')
-        if label != 'warmup':
+        if not label.startswith('warmup'):
             require(value['cargo_output']['messages']['compiled_artifacts'] == 0, 'Warm scenario-only sample unexpectedly compiled sources')
         require(value['acceptance'] is False, 'Feedback claimed full acceptance')
         states = [row['result'] for row in value['cases']] if batch else [value['scenario']]
@@ -101,12 +111,16 @@ def main():
     signal.signal(signal.SIGTERM, interrupted)
     try:
         require_build_space(project)
-        report['warmup'] = call('warmup', output / 'single-request.json')
+        report['warmup'] = call('warmup', paths[0])
+        references = [report['warmup']]
+        for index, path in enumerate(paths[1:], 1):
+            references.append(call(f'warmup-{index}', path))
+        report['references'] = references
         save(output / 'report.json', report)
         print(json.dumps({'phase': 'warmup', 'seconds': report['warmup']['seconds']}), flush=True)
         for count in args.counts:
             batch_path = output / f'batch-{count}-request.json'
-            save(batch_path, {'cases': [{'id': f'case-{index}', 'scenario': request} for index in range(count)]})
+            save(batch_path, {'cases': [{'id': f'case-{index}', 'scenario': requests[index % len(requests)]} for index in range(count)]})
             for sample in range(args.samples):
                 # Alternate order to reduce systematic warm-cache/order bias.
                 modes = ['single', 'batch'] if sample % 2 == 0 else ['batch', 'single']
@@ -116,12 +130,12 @@ def main():
                     row = {'count': count, 'sample': sample, 'mode': mode, 'load_before': os.getloadavg()}
                     start = time.monotonic()
                     if mode == 'single':
-                        results = [call(f'{count}-{sample}-single-{index}', output / 'single-request.json') for index in range(count)]
+                        results = [call(f'{count}-{sample}-single-{index}', paths[index % len(paths)]) for index in range(count)]
                     else:
                         results = [call(f'{count}-{sample}-batch', batch_path, batch=True)]
                     row.update(seconds=time.monotonic() - start, runs=results, load_after=os.getloadavg())
                     hashes = [h for result in results for h in result['state_hashes']]
-                    require(len(hashes) == count and all(h == report['warmup']['state_hashes'][0] for h in hashes), 'State leaked or changed between cases')
+                    require(len(hashes) == count and all(h == references[index % len(references)]['state_hashes'][0] for index, h in enumerate(hashes)), 'State leaked or changed between cases')
                     report['samples'].append(row)
                     save(output / 'report.json', report)
                     print(json.dumps({k: row[k] for k in ('count', 'sample', 'mode', 'seconds')}), flush=True)

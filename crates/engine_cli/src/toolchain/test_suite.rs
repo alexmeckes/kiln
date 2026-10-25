@@ -65,21 +65,7 @@ pub(super) fn verify_sources(
     project: &Project,
     prepared: &[PreparedScenario],
 ) -> Result<(), CliError> {
-    for original in prepared {
-        let current = PreparedScenario::observe(project, original.request.clone()).map_err(|cause| {
-            CliError::new("test_source_conflict",
-                "Scenario sources no longer match the original preparation",
-                json!({"path":original.request.path,"expected":original.identity(),"cause":cause}))
-        })?;
-        if current.identity() != original.identity() {
-            return Err(CliError::new(
-                "test_source_conflict",
-                "Scenario sources changed; rerun the complete test suite",
-                json!({"path":original.request.path,"expected":original.identity(),"actual":current.identity()}),
-            ));
-        }
-    }
-    Ok(())
+    PreparedScenario::verify_batch_sources(project, prepared)
 }
 
 pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError> {
@@ -92,11 +78,10 @@ pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError
         for case in &suite.scenarios {
             crate::scenario::validate_request(&case.request)?;
         }
-        let prepared = suite
-            .scenarios
-            .iter()
-            .map(|case| PreparedScenario::observe(project, case.request.clone()))
-            .collect::<Result<Vec<_>, _>>()?;
+        let prepared = PreparedScenario::observe_batch(
+            project,
+            suite.scenarios.iter().map(|case| case.request.clone()),
+        )?;
         // External writers do not honor project locks. Detect changes during
         // admission as well as changes during execution; never refresh a pin.
         verify_build(project, args)?;

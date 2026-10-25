@@ -4,8 +4,10 @@ use engine_core::InputState;
 use engine_runtime::Simulation;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub(crate) mod device;
+mod preparation;
 mod response;
 pub use response::ScenarioResponse;
 
@@ -114,7 +116,7 @@ pub struct PlaytestPause {
     pub paused: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum ScenarioMode {
     #[default]
@@ -156,10 +158,11 @@ pub enum Operator {
 
 /// Pin authored inputs once so repeated measurements cannot silently observe a
 /// different document or world between runs. Runtime construction remains fresh.
+#[derive(Clone)]
 pub(crate) struct PreparedScenario {
     project: Project,
     pub request: ScenarioRequest,
-    source: ScenarioSource,
+    source: Arc<ScenarioSource>,
     metadata: Value,
 }
 
@@ -310,13 +313,13 @@ impl PreparedScenario {
         Ok(Self {
             project: project.clone(),
             request,
-            source,
+            source: Arc::new(source),
             metadata,
         })
     }
 
     pub fn start(&self) -> Result<ScenarioRun, CliError> {
-        let runtime = match &self.source {
+        let runtime = match self.source.as_ref() {
             ScenarioSource::Scene(scene) => ScenarioRuntime::Scene(Box::new(
                 match self
                     .request

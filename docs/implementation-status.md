@@ -352,7 +352,10 @@ Cargo cache, checks compiled identities and original source observations, runs
 the existing assertions/save continuation, and leaves paired publication/selection
 unchanged. Named batches compile once, pin all cases before execution, create a fresh
 runtime per case and recheck the complete source set under one supervised worker
-deadline. Runtime state is isolated; trusted Rust process-global state is shared.
+deadline. Repeated mode/path pairs share immutable preparation within the admission;
+scene rechecks reread exact byte hashes and session rechecks retain graph/asset
+validation. The declared test suite shares this path. Runtime state is isolated;
+trusted Rust process-global state is shared.
 It does not establish Wasm or device acceptance.
 The identity format changes once for legacy exact saves; it does not migrate
 checkpoints. [Focused acceptance](build-identities-acceptance.json) passes the

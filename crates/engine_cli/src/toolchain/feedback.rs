@@ -273,17 +273,20 @@ pub(crate) fn worker(
             &request.inputs.identities,
         )
     };
-    let prepared = {
+    let (prepared, preparation_ms, admission_recheck_ms) = {
         let _guard = project.observation_guard()?;
         verify()?;
-        let prepared = request
-            .cases
-            .iter()
-            .map(|case| PreparedScenario::observe(&project, case.scenario.clone()))
-            .collect::<Result<Vec<_>, _>>()?;
+        let preparation_started = Instant::now();
+        let prepared = PreparedScenario::observe_batch(
+            &project,
+            request.cases.iter().map(|case| case.scenario.clone()),
+        )?;
+        let preparation_ms = preparation_started.elapsed().as_secs_f64() * 1000.;
         verify()?;
+        let recheck_started = Instant::now();
         verify_sources(&project, &prepared)?;
-        prepared
+        let recheck_ms = recheck_started.elapsed().as_secs_f64() * 1000.;
+        (prepared, preparation_ms, recheck_ms)
     };
     let admission_ms = admission_started.elapsed().as_secs_f64() * 1000.;
     // A fresh Simulation/WorldSession is created per case by PreparedScenario.
@@ -302,6 +305,7 @@ pub(crate) fn worker(
     Ok(
         json!({"passed":cases.iter().all(|case| case["result"]["passed"] == true),
         "cases":cases,"timings_ms":{"registration":registration_ms,"admission":admission_ms,
+            "preparation":preparation_ms,"admission_source_recheck":admission_recheck_ms,
             "execution":execution_ms,"source_recheck":recheck_started.elapsed().as_secs_f64()*1000.}}),
     )
 }

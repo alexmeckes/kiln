@@ -1822,3 +1822,43 @@ shared. Full native/Wasm acceptance remains separate.
 
 See [the contract and repeatable comparison](native-feedback.md#check-a-batch-with-one-build)
 and [recorded batch evidence](native-feedback-batch-acceptance.json).
+
+
+## Batch-local source preparation — 2026-10-25
+
+Native feedback and declared test suites now share validated immutable scene or
+world preparation for repeated mode/path pairs within one admission. Each case
+still constructs a fresh runtime and retains its own inputs, seed, assertions
+and checkpoint request. Admission and final checks reread every distinct original
+observation; scene byte hashes avoid redundant parsing/registry validation, while
+session checks retain full graph and asset validation. Nothing persists across
+invocations.
+
+Three warm samples on the same existing counter/stress fixture measured:
+
+| Workload | Cases | Before median | After median |
+| --- | --- | --- | --- |
+| Repeated counter | 10 | 3.900 s | 2.837 s |
+| Repeated counter | 50 | 10.325 s | 5.192 s |
+| Alternating counter/stress | 10 | 5.728 s | 7.136 s |
+| Alternating counter/stress | 50 | 19.918 s | 27.155 s |
+
+The repeated 50-case batch used 49.7% less observed wall time. Its combined
+admission/final-check median fell from 6.226 s to 0.736 s; preparation itself
+measured 39.3 ms and the admission scene-byte recheck 0.28 ms. Build/executable
+integrity checks remain in admission and final-check timings.
+
+The mixed run establishes correctness, not an end-to-end speedup: the one-minute
+host load rose from about 6 before to 38–93 during the 50-case after samples, with
+an unrelated compute workload consuming most CPU capacity. Combined admission
+and final checks fell from 6.679 s to 1.781 s, but execution slowed and total wall
+time increased. All samples are retained; these sequential shared-host results
+are not an isolated benchmark or a frame-rate claim. Cold compilation is excluded,
+and every timed sample compiled zero artifacts.
+
+Repeat with `scripts/check-native-feedback-batch.py --mode batch`; add
+`--mixed-scene scenes/stress.scene.json` for the alternating workload. Each case
+must match its own single-case state hash and pass JSON save continuation.
+See [the source reuse contract](native-feedback.md) and
+[recorded acceptance](scene-preparation-acceptance.json) for source invalidation,
+matching native/Wasm checks and storage cleanup.

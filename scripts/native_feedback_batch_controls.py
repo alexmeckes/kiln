@@ -25,9 +25,15 @@ def check_controls(project, output, engine, environment, run_owned):
         path.write_text(json.dumps(value, indent=2) + '\n')
 
     def write(path, data):
-        require(path.read_bytes() == written[path], 'Concurrent edit: refusing to overwrite ' + str(path))
+        require((path.read_bytes() if path.exists() else None) == written[path], 'Concurrent edit: refusing to overwrite ' + str(path))
+        require(data is not None, 'Use remove() for intentional deletion')
         path.write_bytes(data)
         written[path] = data
+
+    def remove(path):
+        require(path.read_bytes() == written[path], 'Concurrent edit: refusing to remove ' + str(path))
+        path.unlink()
+        written[path] = None
 
     def command(path, timeout=10000):
         return list(map(str, [engine, 'feedback', '--batch', '--project', project, '--request', path, '--timeout-ms', timeout]))
@@ -142,6 +148,8 @@ def check_controls(project, output, engine, environment, run_owned):
         edited_scene = json.loads(original[scene_path])
         edited_scene['label'] += ' changed during earlier case'
         race('later-scene-race', lambda: write(scene_path, (json.dumps(edited_scene, indent=2) + '\n').encode()), 'feedback_source_changed')
+        write(scene_path, original[scene_path])
+        race('later-scene-deleted', lambda: remove(scene_path), 'feedback_source_changed')
         write(scene_path, original[scene_path])
         marker.unlink(missing_ok=True)
         call('deadline', [normal, stuck, repeat], timeout=5000, expected_error='debug_timeout')
