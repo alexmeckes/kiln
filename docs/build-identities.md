@@ -177,6 +177,19 @@ dev and release identities from that observation, with each profile's own compil
 environment. This observation is never cached between requests. Later verification
 stages and publication continue to read and check their own current source bytes.
 
+Within each observation, include/import tokens borrow the file bytes and decode
+literal values only when consumed. Rust keeps the six-token windows required by
+include/path recognition; JavaScript retains full token history for regex
+disambiguation. A conservative Rust prefilter avoids parsing ordinary `path`
+variables, falling back for comments and character literals near attributes.
+Directory inventories, file reads and hashes remain fresh at every boundary;
+there is no metadata-based or cross-request source cache. The repeatable
+`source_observation_benchmark` compares complete build-input digests as well as
+timings; see [measurement commands](../scripts/README.md#warm-verification-measurements).
+The [source-scan acceptance](source-scan-acceptance.json) records paired digest
+equivalence, native/Wasm save checks and complete warm verification timings,
+with background-load limitations stated separately from the isolated scan result.
+
 When dependency inspection proves the authoring/renderer boundaries independent:
 
 | Edit | Native | Wasm | Package | Exact checkpoint | Authoring observation |

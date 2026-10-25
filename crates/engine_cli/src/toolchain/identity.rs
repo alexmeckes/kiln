@@ -813,14 +813,32 @@ fn include_closure(
 /// Comments/string contents cannot manufacture a fake include. Complex macro
 /// arguments produce None and explicitly disable exclusion for runtime code.
 #[derive(Debug)]
-enum Token {
+enum Token<'a> {
     AmbiguousJavascript,
-    Identifier(String),
-    Literal(Option<String>),
+    Identifier(&'a str),
+    Literal(Literal<'a>),
     Punctuation(u8),
 }
+/// Tokens borrow the current file. Decode or allocate a literal only when an
+/// include/import actually consumes it; unrelated source strings stay opaque.
+#[derive(Debug)]
+enum Literal<'a> {
+    Unknown,
+    Text(&'a str),
+    Json(&'a str),
+}
+impl Literal<'_> {
+    fn value(&self) -> Option<String> {
+        match self {
+            Self::Unknown => None,
+            Self::Text(text) => Some((*text).to_owned()),
+            Self::Json(text) => serde_json::from_str(text).ok(),
+        }
+    }
+}
+
 fn rust_includes(source: &str) -> Vec<Option<String>> {
-    if !source.contains("include") && !source.contains("path") {
+    if !may_have_rust_include(source) {
         return Vec::new();
     }
     let tokens = tokens(source);
@@ -828,7 +846,7 @@ fn rust_includes(source: &str) -> Vec<Option<String>> {
     for (index, token) in tokens.iter().enumerate() {
         if matches!(token, Token::Punctuation(b'#'))
             && matches!(tokens.get(index + 1), Some(Token::Punctuation(b'[')))
-            && matches!(tokens.get(index+2), Some(Token::Identifier(name)) if name == "path")
+            && matches!(tokens.get(index+2), Some(Token::Identifier(name)) if *name == "path")
         {
             let value = match (
                 tokens.get(index + 3),
@@ -839,13 +857,13 @@ fn rust_includes(source: &str) -> Vec<Option<String>> {
                     Some(Token::Punctuation(b'=')),
                     Some(Token::Literal(value)),
                     Some(Token::Punctuation(b']')),
-                ) => value.clone(),
+                ) => value.value(),
                 _ => None,
             };
             output.push(value);
         }
 
-        if !matches!(token, Token::Identifier(name) if matches!(name.as_str(), "include" | "include_str" | "include_bytes"))
+        if !matches!(token, Token::Identifier(name) if matches!(*name, "include" | "include_str" | "include_bytes"))
             || !matches!(tokens.get(index + 1), Some(Token::Punctuation(b'!')))
         {
             continue;
@@ -867,7 +885,7 @@ fn rust_includes(source: &str) -> Vec<Option<String>> {
                 Some(Token::Literal(value)),
                 Some(Token::Punctuation(b',')),
                 Some(Token::Punctuation(b')')),
-            ) => value.clone(),
+            ) => value.value(),
             _ => None,
         };
         output.push(literal);
@@ -875,15 +893,82 @@ fn rust_includes(source: &str) -> Vec<Option<String>> {
     output
 }
 
-fn tokens(source: &str) -> Vec<Token> {
+/// Reject only text that cannot start a recognized directive. Ordinary `path`
+/// variables are common in large Rust files; they do not warrant tokenizing the
+/// entire file. Comments and character literals can disappear in the lexer, so
+/// encountering either near an attribute deliberately falls back to full parsing.
+fn may_have_rust_include(source: &str) -> bool {
+    if source.contains("include") {
+        return true;
+    }
+    if !source.contains("path") {
+        return false;
+    }
+    fn trim(text: &str) -> &str {
+        text.trim_start_matches(|c: char| c.is_ascii_whitespace())
+    }
+    source.match_indices('#').any(|(index, _)| {
+        let after_hash = trim(&source[index + 1..]);
+        if after_hash.starts_with(['/', '\'']) {
+            return true;
+        }
+        let Some(attribute) = after_hash.strip_prefix('[') else {
+            return false;
+        };
+        let attribute = trim(attribute);
+        attribute.starts_with("path") || attribute.starts_with(['/', '\''])
+    })
+}
+
+fn tokens(source: &str) -> Vec<Token<'_>> {
     tokenize(source, false)
 }
 
-fn tokenize(source: &str, javascript: bool) -> Vec<Token> {
+/// Rust include recognition looks forward by at most five tokens from `#` or
+/// an include identifier. Keep those overlapping windows, not every token in a
+/// function body. JavaScript retains its full history for regex disambiguation.
+struct SourceTokens<'a> {
+    values: Vec<Token<'a>>,
+    javascript: bool,
+    remaining: usize,
+}
+impl<'a> SourceTokens<'a> {
+    fn push(&mut self, token: Token<'a>) {
+        if self.javascript {
+            self.values.push(token);
+            return;
+        }
+        if matches!(&token, Token::Punctuation(b'#'))
+            || matches!(
+                &token,
+                Token::Identifier("include" | "include_str" | "include_bytes")
+            )
+        {
+            self.remaining = 6;
+        }
+        if self.remaining > 0 {
+            self.values.push(token);
+            self.remaining -= 1;
+        }
+    }
+}
+
+fn tokenize(source: &str, javascript: bool) -> Vec<Token<'_>> {
     let bytes = source.as_bytes();
     let mut index = 0;
-    let mut output = Vec::new();
+    let mut output = SourceTokens {
+        values: Vec::new(),
+        javascript,
+        remaining: 0,
+    };
     while index < bytes.len() {
+        if bytes[index] == b'r'
+            && let Some((end, value)) = raw_literal(source, index)
+        {
+            output.push(Token::Literal(Literal::Text(value)));
+            index = end;
+            continue;
+        }
         match bytes[index] {
             byte if byte.is_ascii_whitespace() => index += 1,
             b'/' if bytes.get(index + 1) == Some(&b'/') => {
@@ -907,24 +992,19 @@ fn tokenize(source: &str, javascript: bool) -> Vec<Token> {
                 }
             }
             b'/' if javascript => {
-                let regex = regex_can_start(&output);
-                if let Some(end) = javascript_regex_end(bytes, index)
-                    .filter(|_| regex || matches!(output.last(), Some(Token::Punctuation(b'}'))))
-                {
+                let regex = regex_can_start(&output.values);
+                if let Some(end) = javascript_regex_end(bytes, index).filter(|_| {
+                    regex || matches!(output.values.last(), Some(Token::Punctuation(b'}')))
+                }) {
                     if !regex {
                         output.push(Token::AmbiguousJavascript);
                     }
-                    output.push(Token::Literal(None));
+                    output.push(Token::Literal(Literal::Unknown));
                     index = end;
                 } else {
                     output.push(Token::Punctuation(b'/'));
                     index += 1;
                 }
-            }
-            b'r' if raw_literal(bytes, index).is_some() => {
-                let (end, value) = raw_literal(bytes, index).unwrap();
-                output.push(Token::Literal(Some(value)));
-                index = end;
             }
             quote @ (b'\'' | b'`') if javascript => {
                 let start = index + 1;
@@ -943,8 +1023,11 @@ fn tokenize(source: &str, javascript: bool) -> Vec<Token> {
                     output.push(Token::AmbiguousJavascript);
                 }
                 output.push(Token::Literal(
-                    (!escaped && !(quote == b'`' && value.contains("${")))
-                        .then(|| value.to_owned()),
+                    if escaped || (quote == b'`' && value.contains("${")) {
+                        Literal::Unknown
+                    } else {
+                        Literal::Text(value)
+                    },
                 ));
                 index = (index + 1).min(bytes.len());
             }
@@ -964,9 +1047,7 @@ fn tokenize(source: &str, javascript: bool) -> Vec<Token> {
                         index += 1;
                     }
                 }
-                output.push(Token::Literal(
-                    serde_json::from_str(&source[start..index]).ok(),
-                ));
+                output.push(Token::Literal(Literal::Json(&source[start..index])));
             }
             byte if byte.is_ascii_alphabetic() || byte == b'_' => {
                 let start = index;
@@ -977,7 +1058,7 @@ fn tokenize(source: &str, javascript: bool) -> Vec<Token> {
                 {
                     index += 1;
                 }
-                output.push(Token::Identifier(source[start..index].into()));
+                output.push(Token::Identifier(&source[start..index]));
             }
             byte => {
                 output.push(Token::Punctuation(byte));
@@ -985,14 +1066,14 @@ fn tokenize(source: &str, javascript: bool) -> Vec<Token> {
             }
         }
     }
-    output
+    output.values
 }
 
-fn regex_can_start(tokens: &[Token]) -> bool {
+fn regex_can_start(tokens: &[Token<'_>]) -> bool {
     match tokens.last() {
         None => true,
         Some(Token::Identifier(name)) => matches!(
-            name.as_str(),
+            *name,
             "return"
                 | "throw"
                 | "case"
@@ -1018,7 +1099,7 @@ fn regex_can_start(tokens: &[Token]) -> bool {
                 if matches!(token, Token::Punctuation(b'(')) {
                     depth -= 1;
                     if depth == 0 {
-                        return index.checked_sub(1).and_then(|prior| tokens.get(prior)).is_some_and(|token| matches!(token, Token::Identifier(name) if matches!(name.as_str(), "if" | "while" | "for" | "with" | "switch" | "catch")));
+                        return index.checked_sub(1).and_then(|prior| tokens.get(prior)).is_some_and(|token| matches!(token, Token::Identifier(name) if matches!(*name, "if" | "while" | "for" | "with" | "switch" | "catch")));
                     }
                 }
             }
@@ -1083,7 +1164,8 @@ fn char_literal_end(bytes: &[u8], start: usize) -> Option<usize> {
     (bytes.get(end) == Some(&b'\'')).then_some(end + 1)
 }
 
-fn raw_literal(bytes: &[u8], start: usize) -> Option<(usize, String)> {
+fn raw_literal(source: &str, start: usize) -> Option<(usize, &str)> {
+    let bytes = source.as_bytes();
     let mut cursor = start + 1;
     while bytes.get(cursor) == Some(&b'#') {
         cursor += 1;
@@ -1100,10 +1182,7 @@ fn raw_literal(bytes: &[u8], start: usize) -> Option<(usize, String)> {
                 .get(cursor + 1..cursor + 1 + hashes)
                 .is_some_and(|suffix| suffix.iter().all(|byte| *byte == b'#'))
         {
-            return Some((
-                cursor + 1 + hashes,
-                String::from_utf8_lossy(&bytes[content..cursor]).into_owned(),
-            ));
+            return Some((cursor + 1 + hashes, &source[content..cursor]));
         }
         cursor += 1;
     }
@@ -1125,32 +1204,32 @@ fn javascript_imports(source: &str) -> Vec<Option<String>> {
         let Token::Identifier(name) = token else {
             continue;
         };
-        if name != "import" && name != "export" {
+        if *name != "import" && *name != "export" {
             continue;
         }
         if matches!(tokens.get(index + 1), Some(Token::Punctuation(b'.'))) {
             continue;
         }
-        if name == "import" && matches!(tokens.get(index + 1), Some(Token::Punctuation(b'('))) {
+        if *name == "import" && matches!(tokens.get(index + 1), Some(Token::Punctuation(b'('))) {
             let value = match (tokens.get(index + 2), tokens.get(index + 3)) {
                 (Some(Token::Literal(value)), Some(Token::Punctuation(b')' | b','))) => {
-                    value.clone()
+                    value.value()
                 }
                 _ => None,
             };
             imports.push(value);
-        } else if name == "import"
+        } else if *name == "import"
             && let Some(Token::Literal(value)) = tokens.get(index + 1)
         {
-            imports.push(value.clone());
+            imports.push(value.value());
         } else {
             for pair in tokens[index + 1..].windows(2) {
                 if matches!(&pair[0], Token::Punctuation(b';')) {
                     break;
                 }
-                if matches!(&pair[0], Token::Identifier(name) if name == "from") {
+                if matches!(&pair[0], Token::Identifier(name) if *name == "from") {
                     imports.push(if let Token::Literal(value) = &pair[1] {
-                        value.clone()
+                        value.value()
                     } else {
                         None
                     });

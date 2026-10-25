@@ -343,6 +343,22 @@ These isolated timings do not establish freshness, gameplay correctness or
 device performance. Pair them with complete warm verification and preserve both
 the baseline and changed-build evidence when comparing implementations.
 
+To isolate source observation without checking a retained publication:
+
+```sh
+ENGINE_SETUP_BENCH_PROJECT=/absolute/game \
+cargo test -p engine_cli --lib source_observation_benchmark --locked -j 2 -- --ignored --nocapture
+```
+
+This reports six fresh observation timings and a digest of the complete derived
+build inputs, including file hashes, domain identities, promotions and conservative
+fallbacks. Identity derivation is outside the timed interval. Compare baseline
+and candidate executables against the same unchanged source tree, alternating
+their order, and require identical digests. It does not compile the game, cache
+source observations, prove freshness of a selected build or replace full native/Wasm
+verification. Retain measurement logs and remove any temporary baseline executable
+after the comparison; do not copy a Cargo target tree into evidence.
+
 ### Chunked audio fixture
 
 `prepare-audio-stream.py --source PCM.wav --output NEW_SOURCE_DIR [--seconds 4] [--flac]`

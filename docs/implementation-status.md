@@ -337,6 +337,15 @@ Apple Silicon macOS authoring uses the SHA-256 library's CPU-detected accelerate
 backend, preserving every source/publication check and the existing digests.
 The [setup profiler](../scripts/README.md#warm-verification-measurements) separates
 source, identity, status and integrity costs without building a game.
+Source scanning borrows lexical data, decodes only consumed include/import
+literals and retains bounded Rust directive windows. A conservative prefilter
+skips unrelated path variables; every observation still inventories and hashes
+current files. Tests cover same-size/same-mtime edits, additions, deletions and
+missing include files. The source benchmark compares complete build-input
+digests, including dependency promotions and fallback decisions. The
+[source-scan acceptance](source-scan-acceptance.json) records the paired scan and
+complete warm verification measurements, exact native/Wasm saves and negative
+freshness controls, together with host-load and storage limits.
 The identity format changes once for legacy exact saves; it does not migrate
 checkpoints. [Focused acceptance](build-identities-acceptance.json) passes the
 four-domain build matrix, exact checkpoint continuation/rejection, authoring guard
