@@ -358,6 +358,17 @@ impl ProjectService {
                     self.project.create_scene(&body.path, &body.template)?,
                 ))
             }
+            ("POST", "/api/feedback") => {
+                let body: crate::toolchain::feedback::FeedbackRequest = read_json(request)?;
+                if body.scenario.ticks > 10000 {
+                    return Err(CliError::new(
+                        "invalid_ticks",
+                        "HTTP feedback is limited to 10000 ticks",
+                        json!({}),
+                    ));
+                }
+                Ok(Reply::Json(self.project.feedback(body)?))
+            }
             ("POST", "/api/scenario") => {
                 let body: crate::scenario::ScenarioRequest = read_json(request)?;
                 if body.ticks > 10000 {

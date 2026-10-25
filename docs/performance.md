@@ -1779,3 +1779,19 @@ The allocator instrumentation also contributes to timed allocation paths.
 [Acceptance evidence](typed-queries-acceptance.json) includes every trial,
 pre-implementation legacy baseline, source/binary hashes, exact native/Wasm save
 continuation and storage inventory. Reproduce using [the core contract's commands](core-primitives.md#typed-rows-and-checked-structural-commands).
+
+## Native gameplay feedback — 2026-10-25
+
+`engine feedback` removes Wasm compilation and packaging from the first headless
+assertion after a gameplay Rust edit. On the existing 60-tick counter fixture,
+three same-SDK changed-code samples measured a median **3.262 s**, compared with
+**5.406 s** through ordinary paired `scenario` (39.7% lower observed wall time).
+Each sample includes native compilation, assertions and JSON save continuation;
+cold warmup is excluded. Host load varied, so this is a shared-host observation,
+not an isolated speedup guarantee. It does not measure runtime frame rate.
+
+The fast path retains current-source and compiled-identity checks, supervised
+callbacks and original scene observations. It never selects a publication. See
+[the contract and repeatable check](native-feedback.md) and
+[recorded evidence](native-feedback-acceptance.json) for failure controls,
+matching native/Wasm acceptance and cleanup.

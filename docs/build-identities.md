@@ -10,6 +10,12 @@ target/debug/engine build-status --project /absolute/game
 target/debug/engine build --project /absolute/game --profile dev
 ```
 
+For the first assertion after a gameplay edit, [native feedback](native-feedback.md)
+compiles only the dev native application into the project-private Cargo cache. It
+uses the same simulation/authoring identities and fresh source observations, but
+never publishes or selects a bundle. Paired build, verification and export remain
+the acceptance routes.
+
 `build-status` is read-only. It reports the selected publication and independently
 checks retained dev/release profiles. `build` may run trusted Cargo code and select
 a publication. Export builds release without replacing the selected preview.

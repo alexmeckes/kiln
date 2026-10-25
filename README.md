@@ -245,6 +245,7 @@ Choose the smallest feedback tool that answers the question:
 | Question | Tool |
 | --- | --- |
 | Did an authored edit validate? | [Doctor](docs/project-doctor.md), source inspection and the operation's diagnostics |
+| Did a gameplay Rust edit work? | [Native feedback](docs/native-feedback.md): `engine feedback --project GAME --request CASE.json` compiles only native dev code; follow with paired verification |
 | Did gameplay produce the expected state? | [Compact scenarios](docs/scenario-feedback.md) or [isolated debugger experiments](docs/debugger.md) |
 | Does the UI or effect look right? | [Visual overrides](docs/visual-preview.md), [combined effects preview](docs/effects-preview.md) or [an exact-frame Studio handoff](docs/debugger.md#direct-agent-handoff-to-an-open-studio) |
 | Can a reported bug recur? | [Playtest recording → regression](docs/playtest-recording.md) |

@@ -346,6 +346,11 @@ digests, including dependency promotions and fallback decisions. The
 [source-scan acceptance](source-scan-acceptance.json) records the paired scan and
 complete warm verification measurements, exact native/Wasm saves and negative
 freshness controls, together with host-load and storage limits.
+[Native feedback](native-feedback.md) provides an explicit dev-only compile and
+supervised scenario route through CLI, MCP and HTTP. It reuses the project-private
+Cargo cache, checks compiled identities and original source observations, runs
+the existing assertions/save continuation, and leaves paired publication/selection
+unchanged. It does not establish Wasm or device acceptance.
 The identity format changes once for legacy exact saves; it does not migrate
 checkpoints. [Focused acceptance](build-identities-acceptance.json) passes the
 four-domain build matrix, exact checkpoint continuation/rejection, authoring guard

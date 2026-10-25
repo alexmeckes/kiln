@@ -405,6 +405,21 @@ pub enum Command {
         #[arg(long)]
         request: PathBuf,
     },
+    /// Compile only the native dev application and check a scenario; never publishes a paired build.
+    Feedback {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+        /// Game worker deadline; compilation is outside this timeout.
+        #[arg(long, default_value_t = 10_000)]
+        timeout_ms: u64,
+    },
+    #[command(hide = true)]
+    FeedbackWorker {
+        #[arg(long)]
+        parent_watch: bool,
+    },
     /// Measure a pinned scenario on a fresh selected build without rebuilding.
     Profile {
         #[arg(long, default_value = ".")]
@@ -647,6 +662,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "world.inspect",
                 "world.bundle",
                 "scenario.session",
+                "feedback.native_scenario",
                 "export",
                 "scenario",
                 "profile",
@@ -701,6 +717,23 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 .map_err(|error| CliError::new("invalid_request", error.to_string(), json!({})))?;
             project::Project::open(&project)?.scenario(request)
         }
+        Command::Feedback {
+            project,
+            request,
+            timeout_ms,
+        } => {
+            let scenario = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|error| CliError::new("invalid_request", error.to_string(), json!({})))?;
+            project::Project::open(&project)?.feedback(toolchain::feedback::FeedbackRequest {
+                scenario,
+                timeout_ms,
+            })
+        }
+        Command::FeedbackWorker { .. } => Err(CliError::new(
+            "feedback_protocol",
+            "Feedback workers require a supervised parent-watch channel",
+            json!({}),
+        )),
         Command::Profile { project, request } => {
             let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(|error| {

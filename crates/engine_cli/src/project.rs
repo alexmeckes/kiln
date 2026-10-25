@@ -220,6 +220,14 @@ impl Project {
         crate::debug::execute(self, request)
     }
 
+    /// Native development feedback deliberately bypasses selected-build dispatch.
+    pub fn feedback(
+        &self,
+        request: crate::toolchain::feedback::FeedbackRequest,
+    ) -> Result<Value, CliError> {
+        crate::toolchain::feedback::run(self, request)
+    }
+
     pub fn scenario(&self, request: crate::scenario::ScenarioRequest) -> Result<Value, CliError> {
         if let Some(result) = crate::toolchain::dispatch(
             &self.root,

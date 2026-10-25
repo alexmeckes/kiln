@@ -448,7 +448,8 @@ fn compact_scenario_selection_is_shared_by_cli_http_and_mcp() {
         .arg(path)
         .output()
         .unwrap();
-    assert!(cli.status.success());
+    // Failed assertions retain a valid result envelope and a failing process status.
+    assert!(!cli.status.success());
     let cli: Value = serde_json::from_slice(&cli.stdout).unwrap();
     assert_eq!(cli["result"], expected);
     let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
@@ -701,7 +702,7 @@ fn component_remove_and_scene_replace_enforce_their_preconditions() {
 }
 
 pub fn triangle_glb() -> Vec<u8> {
-    let value = json!({"asset":{"version":"2.0"},"buffers":[{"byteLength":44}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0});
+    let value = json!({"asset":{"version":"2.0"},"buffers":[{"byteLength":44}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0});
     let mut json = serde_json::to_vec(&value).unwrap();
     while !json.len().is_multiple_of(4) {
         json.push(b' ');
@@ -1676,4 +1677,54 @@ fn network_visibility_has_guarded_authoring_and_rejects_invalid_audiences() {
     let mut stale = request;
     stale["request_id"] = json!("stale-visibility");
     assert!(fixture.apply(stale).is_err());
+}
+
+#[test]
+fn native_feedback_transports_share_preflight_and_discovery() {
+    let fixture = Fixture::new();
+    let before = fixture.inspected();
+    let scenario = json!({"path":"scenes/test.scene.json","ticks":1,"assertions":[{"path":"/tick","op":"eq","value":1}]});
+    let request = json!({"scenario":scenario,"timeout_ms":99});
+    let expected = fixture
+        .project
+        .feedback(serde_json::from_value(request.clone()).unwrap())
+        .unwrap_err();
+    assert_eq!(expected.code, "invalid_timeout");
+    let server = HttpServer::new(&fixture);
+    let (_, http) = server.json("POST", "/api/feedback", request.clone());
+    assert_eq!(http["ok"], false);
+    assert_eq!(http["error"]["code"], expected.code);
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let tools = mcp
+        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .unwrap();
+    let tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "engine_feedback")
+        .unwrap();
+    assert_eq!(tool["annotations"]["readOnlyHint"], false);
+    let reply = mcp.handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"engine_feedback","arguments":{"request":request}}})).unwrap();
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"]["code"],
+        expected.code
+    );
+    let path = fixture.root.join("feedback-request.json");
+    fs::write(&path, serde_json::to_vec(&scenario).unwrap()).unwrap();
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["feedback", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(&path)
+        .args(["--timeout-ms", "99"])
+        .output()
+        .unwrap();
+    assert!(!cli.status.success());
+    let response: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(response["error"]["code"], expected.code);
+    assert_eq!(fixture.inspected(), before);
+    assert!(!fixture.root.join(".engine/target").exists());
 }

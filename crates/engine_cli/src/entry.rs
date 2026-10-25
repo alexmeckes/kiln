@@ -58,6 +58,7 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
                 Command::Doctor { .. }
                     | Command::Test { .. }
                     | Command::Scenario { .. }
+                    | Command::Feedback { .. }
                     | Command::Profile { .. }
                     | Command::Verify(_)
             );
@@ -133,9 +134,15 @@ pub(crate) fn execute_with_application(
     let _attestation = ApplicationEntryAttestation::enter(factory.is_some());
     if matches!(
         &cli.command,
-        Command::ChangeJobWorker { .. } | Command::Verify(_) | Command::TestSuite { .. }
+        Command::ChangeJobWorker { .. }
+            | Command::Verify(_)
+            | Command::TestSuite { .. }
+            | Command::Feedback { .. }
     ) {
         return execute(cli);
+    }
+    if matches!(&cli.command, Command::FeedbackWorker { parent_watch: true }) {
+        return crate::toolchain::feedback::worker(factory);
     }
     if matches!(&cli.command, Command::DebugWorker { parent_watch: true }) {
         return crate::debug::worker::run_stdio_with_parent_watch_and_application(factory);
@@ -178,6 +185,19 @@ mod tests {
             execute_with_application(cli, Some(forbidden_factory)).unwrap()["case_count"],
             0
         );
+    }
+
+    #[test]
+    fn native_feedback_coordinates_without_registering_the_game() {
+        let temporary = tempfile::tempdir().unwrap();
+        let cli = Cli {
+            command: Command::Feedback {
+                project: temporary.path().to_owned(),
+                request: temporary.path().join("missing-request.json"),
+                timeout_ms: 1000,
+            },
+        };
+        assert!(execute_with_application(cli, Some(forbidden_factory)).is_err());
     }
 
     fn empty_factory() -> Result<engine_core::EngineBuilder, String> {

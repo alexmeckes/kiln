@@ -37,6 +37,12 @@ through the same guarded character operation. Then attach the
 [objective and game-flow recipe](objective-game-flow.md) for explicit completion
 sources, prerequisites, result UI and a validated game-owned reset callback.
 
+After a gameplay Rust edit, use `engine feedback --project ROOT --request CASE.json`
+for a native-only dev build and supervised assertions/save continuation. Check
+`result.passed`; this leaves the selected native/Wasm publication unchanged.
+Follow with `engine verify --mode iteration` for exact parity and full target
+verification for device behavior. See [native feedback](native-feedback.md).
+
 For short targeted checks, add `"response":{"mode":"compact","paths":["/tick","/fault"]}`
 to a scenario request. This returns bounded assertions and selected state while
 preserving full execution/save checks. Check `passed` and `response.truncated`;

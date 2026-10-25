@@ -4,6 +4,7 @@ mod application_identity;
 mod cache_seed;
 mod cargo;
 mod desktop;
+pub mod feedback;
 pub(crate) use android::{build_android_player, package_android_apk};
 mod identity;
 mod settings;
@@ -731,18 +732,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
     }
     let graph: Value =
         serde_json::from_slice(&metadata.stdout).map_err(crate::serialization_error)?;
-    for package in graph["packages"].as_array().into_iter().flatten() {
-        if package["source"].is_null() {
-            let file = Path::new(package["manifest_path"].as_str().unwrap_or(""));
-            if !file.starts_with(&root) && !file.starts_with(&manifest.engine_path) {
-                return Err(CliError::new(
-                    "untracked_path_dependency",
-                    "Path dependencies must be inside the project or selected SDK for build provenance",
-                    json!({"path":file}),
-                ));
-            }
-        }
-    }
+    validate_dependency_roots(&root, &manifest, &graph)?;
     let observing = PhaseProgress::start("source_observation");
     let inputs = identity::observe(&root, &manifest, profile)?;
     drop(observing);
@@ -990,6 +980,26 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
             ))
         }
     }
+}
+
+fn validate_dependency_roots(
+    root: &Path,
+    manifest: &Manifest,
+    graph: &Value,
+) -> Result<(), CliError> {
+    for package in graph["packages"].as_array().into_iter().flatten() {
+        if package["source"].is_null() {
+            let file = Path::new(package["manifest_path"].as_str().unwrap_or(""));
+            if !file.starts_with(root) && !file.starts_with(&manifest.engine_path) {
+                return Err(CliError::new(
+                    "untracked_path_dependency",
+                    "Path dependencies must be inside the project or selected SDK for build provenance",
+                    json!({"path":file}),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn require_unchanged_inputs(

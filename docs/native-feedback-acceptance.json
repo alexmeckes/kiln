@@ -1,0 +1,173 @@
+{
+  "format": "engine-native-feedback-acceptance-v1",
+  "date": "2026-10-25",
+  "passed": true,
+  "baseline_sdk_commit": "c3848ccd70de754dca5e0368167b5f5eeb2343a5",
+  "implementation": "Explicit native dev feedback with fresh source/identity checks, unchanged paired selection, supervised existing scenario/save execution and structured worker rejections.",
+  "host": {
+    "system": "Darwin",
+    "machine": "arm64",
+    "macos": "26.6.2",
+    "controlled": false
+  },
+  "source_sha256": {
+    "crates/engine_cli/src/toolchain/feedback.rs": "aafdc8d2b1693caafb377036163d0d9b3fea4ad83c8996e65d9547074bb004ce",
+    "crates/engine_cli/src/toolchain.rs": "997ad45a2aaf3e78225aaf8d431f8d875809cd9c3f6181fea18acf5208a6ac12",
+    "crates/engine_cli/src/toolchain/application_identity.rs": "c6672783be271d3594bf1e52b8b785a8799562a8652ebce595def5462b17f3cc",
+    "crates/engine_cli/src/debug/process.rs": "164e562ee028da68ebd185ba2e9e9b128a7a86fed23592a473b137fb62e61cbd",
+    "crates/engine_cli/src/debug/worker.rs": "fdc8c85af3601b55bb1ee4e292fbef6c1f68c3e3a4ac9b2211894978a48d1855",
+    "crates/engine_cli/src/entry.rs": "85b14b6cba796a5f3f3c0b92a7bcfbba01af55f7955fba91ce3508bc8a18a380",
+    "crates/engine_cli/src/lib.rs": "e55db2a224e950c41a40406465780f5d075a29154cd724414225b5eeb754ad7b",
+    "crates/engine_cli/src/project.rs": "9d9e602531fd115206f9f67041d15c5830a3040b1b14f8822f026df516f063b8",
+    "crates/engine_cli/src/mcp.rs": "b4abd0e9ced24b414d1761c1487f28e678061f5816d499e81ef0769dd7956cbe",
+    "crates/engine_cli/src/service.rs": "8844935e444af3469339161abf4fede61db86e02d4e57f64c4569c739382c4b6",
+    "crates/engine_cli/tests/project_service.rs": "b68672668a4d8519ee721243ebcbe044de5c0fface943da55b0dcb5221442268",
+    "scripts/check-native-feedback.py": "8b3301af65fce23226fbcbc71f02bbee8f977259ff89233615f177d23a563c46"
+  },
+  "fixture": {
+    "project": "test-results/build-settings-20261024/public/project",
+    "new_game": false,
+    "description": "Existing counter; 60 input frames, six assertions, JSON save at frame 17; original Rust and scene bytes restored."
+  },
+  "edit_feedback": {
+    "method": "Three changed-code samples per route on the same SDK and private warm cache. Native route first, paired route afterward; changing shared-host load. Includes compilation, assertions and JSON save continuation. Warmup and restoration excluded.",
+    "scope": "Observed edit-to-assertion wall time, not isolated performance or frame rate.",
+    "native_seconds": [
+      3.2453761660000002,
+      3.3487898749999996,
+      3.2619429590000006
+    ],
+    "paired_seconds": [
+      5.410699500000001,
+      5.303848958,
+      5.4055968750000005
+    ],
+    "native_median_seconds": 3.2619429590000006,
+    "paired_median_seconds": 5.4055968750000005,
+    "observed_reduction_percent": 39.656192749297446,
+    "native_compiled_artifacts_per_sample": [
+      2,
+      2,
+      2
+    ],
+    "native_phases_per_sample": [
+      [
+        "native_build"
+      ],
+      [
+        "native_build"
+      ],
+      [
+        "native_build"
+      ]
+    ],
+    "earlier_baseline": {
+      "sdk_commit": "c3848cc",
+      "seconds": [
+        6.671181958000034,
+        5.62308691599992,
+        6.2070812080000906
+      ],
+      "cold_warmup_seconds": 742.8626692089999
+    },
+    "reports": [
+      "test-results/native-feedback-20261025/native-proof/report.json",
+      "test-results/native-feedback-20261025/paired-proof/report.json"
+    ],
+    "measured_helper_sha256": "2471dedb3bfb28bf629d046fbb411776b26d3d9a0489438e7e6e5b9fdbb939ec"
+  },
+  "controls": {
+    "failed_build": {
+      "passed": true,
+      "error": "build_failed",
+      "seconds": 0.5371057910000001
+    },
+    "wrong_identity": "application_identity_mismatch",
+    "factory_timeout": "debug_timeout",
+    "source-race": "build_inputs_changed",
+    "scene-race": "feedback_source_changed",
+    "no_wasm_bindgen": {
+      "passed": true,
+      "error": null,
+      "seconds": 3.3279773329999998
+    },
+    "otherwise_passing_race_baseline": true,
+    "selected_publication_unchanged_during_native_feedback": true
+  },
+  "checks": {
+    "cli_library": {
+      "passed": 283,
+      "ignored": 5,
+      "execution": "serial"
+    },
+    "project_transports": {
+      "passed": 32
+    },
+    "debug_sessions": {
+      "passed": 10,
+      "execution": "serial"
+    },
+    "changes_evaluation": {
+      "passed": 2,
+      "ignored": 1
+    },
+    "clippy": "cargo clippy -p engine_cli --all-targets --locked -j 2 -- -D warnings",
+    "format": "cargo fmt --all -- --check",
+    "native_wasm": {
+      "passed": true,
+      "checks": [
+        "complete_feedback_native_wasm_snapshot_equality",
+        "native_feedback_save_restoration_in_wasm",
+        "wasm_save_continuation",
+        "previous_simulation_save_rejected"
+      ],
+      "current_identity": "ebfba1c504978780d2c2ffd200de0894a45d9c5a99842ef2e00a4955d65505ad",
+      "previous_identity": "31cdadb670045ac6692ba36a64f1c2b9102cb94bcdd6137c47d9a99ba6b63416",
+      "publication": {
+        "build_id": "1c4c164f14db407350145f2b21675c69e434503cc63b3d53f36fd382a1565837",
+        "source_hash": "a0c5790afa32e33c22a875c4eaedb538caaaf525971d88e44d5088228d77f6cf",
+        "identities": {
+          "authoring": "68c919c40ceaf612c54291ddbce91357496487b35cd3d04b2a5018977474f80c",
+          "editor": "3feb96b7814b840688f7528e795cda235ccaf80f59d6825aeef1d60ef003b8a1",
+          "native": "690fa91ad9877b8caf5f443c406c10d2609def132cfbb34242ede46779860d15",
+          "presentation": "e540efb471de190ba0c2e01d431c573da12e47c550d2173035ea18f37509f098",
+          "simulation": "ebfba1c504978780d2c2ffd200de0894a45d9c5a99842ef2e00a4955d65505ad",
+          "wasm": "68c919c40ceaf612c54291ddbce91357496487b35cd3d04b2a5018977474f80c"
+        },
+        "profile": "dev"
+      },
+      "verification_report": "test-results/native-feedback-20261025/verification/report.json"
+    },
+    "proof_cleanup_failure_smoke": {
+      "passed": true,
+      "deleted_source_does_not_skip_cleanup": true,
+      "remaining_owned_scene_restored": true
+    }
+  },
+  "limits": [
+    "No browser, GPU, audio or physical-device execution; compilation/authoring-only change.",
+    "Parallel deadline-sensitive debugger tests timed out under load; serial rerun passed without increasing deadlines. One concurrent cache-seed lock test also passed on serial rerun.",
+    "Stale transport tests were repaired: valid GLB position bounds and nonzero exit for deliberately failed assertions.",
+    "Cold fixture cache warmup excluded; unrelated builds and applications remained running.",
+    "After the timed run, only Python finally cleanup was hardened for deleted/unreadable sources; the extracted finalizer was exercised with a deleted source and still ran cleanup. The recorded measured helper hash identifies the timed script."
+  ],
+  "cleanup": {
+    "fixture_allocated_bytes_removed": 9300271104,
+    "sdk_unused_example_allocated_bytes_removed": 8930512896,
+    "sdk_unused_example_executables_removed": 147,
+    "total_allocated_bytes_removed": 18230784000,
+    "retained_cli_sha256": "3503e93bb2e84bf6601b537ab9daefba8cd8e7f9c4c8fffaec185ea9f85939cf",
+    "retained_cli_doctor_passed": true,
+    "remaining_fixture_cleanup_plan": [],
+    "sdk_target_after": "27 GiB",
+    "test_results_after": "15 GiB",
+    "free_disk_after": "140 GiB; other projects remained active",
+    "preserved": "Current SDK CLI, reusable dependencies, source fixture, evidence and the latest two project publications",
+    "receipts": [
+      "test-results/native-feedback-20261025/acceptance.json",
+      "test-results/native-feedback-20261025/sdk-cleanup.json",
+      "test-results/native-feedback-20261025/retained-doctor.json",
+      "test-results/native-feedback-20261025/final-cleanup-plan.json"
+    ]
+  }
+}
