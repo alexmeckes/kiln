@@ -41,6 +41,19 @@ or schema inventory, these commands may compile a missing or stale application:
 
 General project/schema inspection can compile missing or stale manifest applications. Focused `discover`, `doctor`, source-only `inspect` and authored `query` never build; their application-dependent checks require a current selected build. `build-status` recomputes freshness without compiling or selecting a build. See [build effects below](#independent-projects-and-builds) before using project inspection as a polling loop.
 
+With a missing or stale selected build, source-only `inspect` still returns the
+bounded authored scene and its original exact-byte revision. It preserves custom
+component values and prefab references without resolving or validating them,
+reports `validation_catalog:null` and
+`registry_validation:{"status":"not_performed","reason":"build_not_fresh"}`,
+and never substitutes the bundled registry. This is an observation of source,
+not a complete validated guard set for preparation or publication. Build
+explicitly, inspect again with the selected registry, and reconsider the candidate
+against the original observation before using the new catalog. With a current
+application the existing validated source observation remains available and reports
+`registry_validation.status:"passed"`. Source-only inspection always refuses
+pending scene/group recovery and runs no game startup.
+
 Engine commands use `engine.toml` `[build].jobs` (default **2**, range 1–64), so
 you do not need to export `CARGO_BUILD_JOBS` between commands. For a stale build,
 inspect `invalidation.changed_inputs`, `invalidation.configuration_changes`, and

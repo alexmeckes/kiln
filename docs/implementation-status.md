@@ -568,6 +568,12 @@ Studio connects these systems: persistent scene/component edits, raw custom-comp
 
 `examples/workshop-game` is an independent Kinetic Workshop game with its own Rust gameplay plugin, parented marble prefab instances, physics launch/scoring, animated gate/beacon, UI counters/button, keyboard/gamepad bindings, textured assets and an original WAV chime. It exercises the project boundary rather than adding more game rules to the engine.
 
+Its [timed ability authoring trial](timed-ability-trial.md) adds a saved Focus
+ability using existing timers, pause, input and bound UI. Eleven declared
+native/Wasm scenarios and a separate WebGL2/WebGPU development-browser proof
+cover the original game and ability. The trial also repaired stale/unbuilt
+source-only inspection without claiming custom registry validation.
+
 `examples/tactics-game` is Lumen Tactics: a three-mission turn-based campaign with two unit roles, action points, weighted movement, line-of-sight attacks, paced enemy turns, victory/defeat/restart, input controls, UI, audio, and complete saves. All game rules live in its independent Rust crate. Its campaign playthrough uses real logical inputs and clears all three missions; native and Wasm compare complete state, including save continuation during movement and enemy turns.
 
 `examples/action-game` is Signal Run: a hub and two separately authored missions in an independent third-person action game with capsule movement, sprint energy, jumping across a real gap, triangle-mesh ramps, stairs, sentinel combat, three relay checkpoints, defeat/restart and extraction. The dispatch hub unlocks Relay Yard after District completion, with portable progression and fresh local objectives on re-entry. Its character authoring pipeline prepares licensed CesiumMan geometry, skin and imported locomotion; idle is a rest pose and jump/pulse are original poses on the imported joints. An authored animation machine maps the game’s motion parameter to those clips. Game rules remain outside engine crates. Scene, character and original ramp/sound changes go through guarded public MCP operations. [Prior recorded acceptance](action-game-acceptance.json) covers the six-joint articulated placeholder, including five scenarios, exact native/Wasm state and both desktop GPU backends. [Character acceptance](character-acceptance.json) separately records the imported scene: all five exact native/Wasm scenarios, actual WebGPU/WebGL2 full missions, physical controls, and standalone UI save/reload/restart. Prior evidence is not relabeled as new-character evidence.

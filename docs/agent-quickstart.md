@@ -41,6 +41,19 @@ selected application. Use `build-status` for polling. Legacy `schema` selects a
 custom application only when the current directory itself contains `engine.toml`;
 prefer explicit-project `discover`. See [application selection](agent-workflows.md#find-the-right-application).
 
+Source-only inspection also works before the first build or with a stale selected
+application. In that case it decodes authored scene structure and preserves custom
+component values and prefab references without loading or validating them. The
+response has `validation_catalog:null` and
+`registry_validation:{"status":"not_performed","reason":"build_not_fresh"}`;
+its exact-byte `document_revision` is still an original source observation, but
+the response is not a complete validated guard set for preparation or publication.
+Build explicitly, inspect
+again with the current registry, and reconsider the edit against both observations
+before preparing or publishing. With a current application, source-only inspection
+retains registry validation and reports `registry_validation.status:"passed"`.
+Both forms refuse pending transaction recovery and never run game startup.
+
 ## Discover, edit, check
 
 1. **Discover only the needed contract.** Put a request such as

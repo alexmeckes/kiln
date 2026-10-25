@@ -1,0 +1,58 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 140,
+  "seed": 17,
+  "checkpoint_at": 45,
+  "device_inputs": [
+    {
+      "sample": {
+        "keys": [
+          "KeyD"
+        ]
+      },
+      "hold": 20
+    },
+    {
+      "sample": {
+        "keys": [
+          "KeyF",
+          "Space"
+        ]
+      },
+      "hold": 1
+    },
+    {
+      "sample": {
+        "keys": []
+      },
+      "hold": 119
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/resources/workshop.state@1/score",
+      "op": "eq",
+      "value": 1
+    },
+    {
+      "path": "/resources/workshop.state@1/misses",
+      "op": "eq",
+      "value": 0
+    },
+    {
+      "path": "/resources/workshop.state@1/shots",
+      "op": "eq",
+      "value": 1
+    },
+    {
+      "path": "/resources/workshop.state@1/focus_activations",
+      "op": "eq",
+      "value": 1
+    },
+    {
+      "path": "/resources/workshop.state@1/focus_active_ticks",
+      "op": "eq",
+      "value": 61
+    }
+  ]
+}

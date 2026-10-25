@@ -1097,6 +1097,30 @@
               "button": 0,
               "gamepad": 0,
               "kind": "gamepad_button"
+            },
+            {
+              "action": "focus",
+              "code": "KeyF",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "focus",
+              "button": 1,
+              "gamepad": 0,
+              "kind": "gamepad_button"
+            },
+            {
+              "action": "pause",
+              "code": "KeyP",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "pause",
+              "code": "Escape",
+              "kind": "keyboard",
+              "value": 1
             }
           ]
         }
@@ -1457,7 +1481,7 @@
             480,
             32
           ],
-          "text": "A/D aim | Space launch\nGamepad: left stick + A",
+          "text": "A/D aim | Space launch\nF focus | P pause | Pad: A/B",
           "visible": true,
           "z_index": 1
         },
@@ -1482,6 +1506,116 @@
         }
       },
       "label": "Controls legend",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000107": {
+      "components": {
+        "engine.ui@1": {
+          "action": "focus",
+          "anchor": "top_left",
+          "background": [
+            0.03,
+            0.19,
+            0.24,
+            0.95
+          ],
+          "color": [
+            0.88,
+            1,
+            1,
+            1
+          ],
+          "fit_viewport": false,
+          "font_size": 12,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            160,
+            40
+          ],
+          "text": "FOCUS / F",
+          "visible": true,
+          "z_index": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 40
+          },
+          "order": 0,
+          "parent": "10000000-0000-4000-8000-000000008003",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 2,
+          "vertical_align": "center",
+          "wrap": "word"
+        }
+      },
+      "label": "Focus action",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000108": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [
+            0.03,
+            0.19,
+            0.24,
+            0.95
+          ],
+          "binding": {
+            "format": "{value}",
+            "pointer": "/focus_status",
+            "resource": "workshop.state@1"
+          },
+          "color": [
+            0.88,
+            1,
+            1,
+            1
+          ],
+          "fit_viewport": false,
+          "font_size": 12,
+          "kind": "text",
+          "rect": [
+            0,
+            0,
+            160,
+            40
+          ],
+          "text": "",
+          "visible": true,
+          "z_index": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 40
+          },
+          "order": 1,
+          "parent": "10000000-0000-4000-8000-000000008003",
+          "width": {
+            "kind": "fill",
+            "value": 2
+          }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 2,
+          "vertical_align": "center",
+          "wrap": "word"
+        }
+      },
+      "label": "Focus timer",
       "parent": null
     },
     "10000000-0000-4000-8000-000000000200": {
@@ -1898,7 +2032,7 @@
             0,
             0,
             320,
-            102
+            154
           ],
           "visible": true,
           "z_index": 0
@@ -1909,7 +2043,7 @@
           "gap": 6,
           "height": {
             "kind": "px",
-            "value": 102
+            "value": 154
           },
           "max_size": [
             560,
@@ -1987,6 +2121,51 @@
         }
       },
       "label": "Workshop action row",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000008003": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "panel",
+          "rect": [
+            0,
+            0,
+            320,
+            40
+          ],
+          "visible": true,
+          "z_index": 0
+        },
+        "engine.ui_layout@1": {
+          "direction": "row",
+          "gap": 8,
+          "height": {
+            "kind": "px",
+            "value": 40
+          },
+          "order": 2,
+          "parent": "10000000-0000-4000-8000-000000008001",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
+        }
+      },
+      "label": "Focus ability row",
       "parent": null
     },
     "10000000-0000-4000-8000-000000008100": {

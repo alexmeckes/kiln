@@ -331,7 +331,7 @@ own crates.
 
 | Project | What it exercises |
 | --- | --- |
-| [Physics Workshop](examples/workshop-game/README.md) | Independent 3D physics game, mechanisms and imported assets |
+| [Kinetic Workshop](examples/workshop-game/README.md) | Independent 3D physics game, imported assets and a [timed ability authoring trial](docs/timed-ability-trial.md) |
 | [Lumen Tactics](examples/tactics-game/README.md) | 2D movement/combat, enemy turns and a three-mission campaign |
 | [Signal Run](examples/action-game/README.md) | Third-person movement/combat, animated characters, hub travel and progression |
 | [Engine Lab](examples/engine-lab/README.md) | Focused physics, terrain, animation, root-motion, IK and rendering courses |

@@ -770,6 +770,26 @@ impl SceneStore {
         load_scene(read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)?)
     }
 
+    /// Decode authored structure without a component registry. Only source
+    /// inspection may use this; publication and runtime admission still require
+    /// `read_scene` and the selected application's validators.
+    pub(crate) fn read_source_scene(&self) -> Result<LoadedScene, CliError> {
+        let bytes = read_bounded(&self.scene_path, engine_model::MAX_JSON_BYTES as u64)?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|error| CliError::new("invalid_scene", error.to_string(), Value::Null))?;
+        let value = engine_model::parse_unique_json(text, engine_model::MAX_JSON_BYTES)
+            .map_err(|error| CliError::new("invalid_scene", error, Value::Null))?;
+        let model: Scene = serde_json::from_value(value.clone())
+            .map_err(|error| CliError::new("invalid_scene", error.to_string(), Value::Null))?;
+        Ok(LoadedScene {
+            document_id: model.id.clone(),
+            document_revision: digest(&bytes),
+            model,
+            value,
+            bytes,
+        })
+    }
+
     fn request_path(&self, request_id: &str) -> PathBuf {
         self.history
             .join("requests")

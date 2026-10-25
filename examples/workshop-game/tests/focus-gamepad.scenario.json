@@ -1,0 +1,36 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 30,
+  "seed": 17,
+  "checkpoint_at": 10,
+  "device_inputs": [
+    {
+      "sample": {
+        "gamepads": [
+          {
+            "buttons": [
+              0,
+              1
+            ],
+            "axes": [
+              0
+            ]
+          }
+        ]
+      },
+      "hold": 30
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/resources/workshop.state@1/focus_active_ticks",
+      "op": "eq",
+      "value": 151
+    },
+    {
+      "path": "/resources/workshop.state@1/focus_activations",
+      "op": "eq",
+      "value": 1
+    }
+  ]
+}

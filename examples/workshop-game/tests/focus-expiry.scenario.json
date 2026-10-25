@@ -1,0 +1,33 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 181,
+  "seed": 17,
+  "checkpoint_at": 179,
+  "device_inputs": [
+    {
+      "sample": {
+        "keys": [
+          "KeyF"
+        ]
+      },
+      "hold": 181
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/resources/workshop.state@1/focus_active_ticks",
+      "op": "eq",
+      "value": 0
+    },
+    {
+      "path": "/resources/workshop.state@1/focus_cooldown_ticks",
+      "op": "eq",
+      "value": 360
+    },
+    {
+      "path": "/resources/workshop.state@1/focus_activations",
+      "op": "eq",
+      "value": 1
+    }
+  ]
+}
