@@ -176,3 +176,41 @@ and [acceptance record](prefab-composition-acceptance.json).
 This milestone does not add a visual variant editor, automatic dependency
 repinning, atomic source-and-scene rollout, runtime prefab streaming or arbitrary
 scripted parameter expressions.
+
+## UI subtree capture
+
+The existing `engine prefab capture` / `engine_prefab_capture` / HTTP capture
+operation accepts optional `hierarchy: "transform" | "ui"`. Omission preserves
+transform-only descendant selection. For UI mode, select one or more entities
+with `engine.ui@1`; capture follows both UI parent links and transform parent links
+until the complete descendant closure is selected. The usual source-size,
+reference and full-scene validation bounds still apply.
+
+```json
+{
+  "path": "prefabs/menu.prefab.json",
+  "expected_revision": null,
+  "scene": "scenes/main.scene.json",
+  "expected_scene_revision": "ORIGINAL_DOCUMENT_REVISION",
+  "entity_ids": ["41000000-0000-4000-8000-000000000010"],
+  "hierarchy": "ui",
+  "template_id": "41000000-0000-4000-8000-000000000099",
+  "label": "Reusable menu",
+  "request_id": "capture-menu-1"
+}
+```
+
+An explicitly selected UI root with a parent outside the captured selection is
+detached by setting its UI parent to null. Other external entity references reject,
+including an included transform descendant whose UI parent remains external.
+Internal UI parents and declared references retain template-local IDs and are
+remapped by ordinary instantiation/rebase. Capture does not modify the observed
+scene or preserve a detached root's device-specific pixel position.
+
+Keep the original scene revision and source revision guards. Retrying an uncertain
+capture uses the identical request ID and payload, including hierarchy selection;
+a changed scene requires reconsidering the capture rather than refreshing its
+guard blindly. The complete observed graph is validated before hierarchy traversal.
+
+See the [combined intrinsic UI acceptance record](ui-intrinsic-acceptance.json)
+for public capture/instantiate retries and native/Wasm/browser layout checks.

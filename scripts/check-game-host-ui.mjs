@@ -23,6 +23,8 @@ class Node {
         set: (next) => {
           this.writes.push({ group: 'property', key, value: next });
           value = next;
+          if ((key === 'hidden' || key === 'disabled') && next && document.activeElement === this)
+            this.blur();
         },
       });
     }
@@ -213,7 +215,7 @@ try {
   assert.deepEqual(requests[0], { viewport: [320, 480], scroll: {} });
   assert.equal(host.nodes.get('button').style.left, '200px');
   assert.equal(host.nodes.get('child').style.clipPath, 'inset(9px 22px 11px 8px)');
-  assert.equal(host.nodes.get('hold').style.zIndex, '7');
+  assert.equal(host.nodes.get('hold').style.zIndex, '4');
   const observation = host.uiState();
   observation.elements.hold.rect[0] = 999;
   assert.equal(
@@ -575,6 +577,102 @@ try {
     return simulation.ui_layout(request);
   };
   host.renderUi(scene, replacement, 0.5);
+  // Modal policy is supplied by Rust; the host only owns device history.
+  const baseLayout = simulation.ui_layout.bind(simulation);
+  let modal = null;
+  let lifetime = 1;
+  let allowed = ['child', 'button', 'hold'];
+  const modalSimulation = {
+    ...simulation,
+    ui_focus(json) {
+      const { report, state, command } = JSON.parse(json);
+      assert.equal(report.elements, undefined, 'Focus transport excludes rich layout payloads');
+      assert.deepEqual(Object.keys(report).sort(), ['focus_order', 'rectangles', 'routing']);
+      assert(Object.values(report.rectangles).every((rect) => rect.length === 4));
+      const scope = report.routing.active_modal;
+      const scopes = state.scopes || [];
+      const history = state.history || {};
+      let focused = state.focused ?? null;
+      if (scopes.at(-1) !== scope) {
+        if (scope && !scopes.includes(scope)) {
+          history[scope] = focused;
+          scopes.push(scope);
+          focused = null;
+        } else {
+          while (scopes.length && scopes.at(-1) !== scope) focused = history[scopes.pop()];
+        }
+      }
+      if (command.kind === 'set' && report.focus_order.includes(command.value))
+        focused = command.value;
+      if (command.kind === 'clear' && !scope) focused = null;
+      if (focused && !report.focus_order.includes(focused)) focused = null;
+      if (scope && !focused) focused = report.routing.default_focus;
+      return JSON.stringify({ state: { focused, scopes, history }, focused });
+    },
+    ui_layout(request) {
+      const report = JSON.parse(baseLayout(request));
+      report.routing = {
+        lifetimes: Object.fromEntries(Object.keys(report.elements).map((id) => [id, lifetime])),
+        active_scopes: modal ? [modal] : [],
+        active_modal: modal,
+        eligible_controls: modal ? allowed : Object.keys(report.elements),
+        default_focus: modal ? (allowed[0] ?? null) : null,
+      };
+      report.focus_order = report.focus_order.filter((id) => !modal || allowed.includes(id));
+      for (const [id, element] of Object.entries(report.elements))
+        element.interactive &&= !modal || allowed.includes(id);
+      return JSON.stringify(report);
+    },
+  };
+  host.renderUi(scene, modalSimulation);
+  host.ui.focus('button');
+  host.nodes.get('hold').emit('pointerdown', {
+    pointerId: 901,
+    button: 0,
+    clientX: 230,
+    clientY: 330,
+  });
+  host.ui.focus('button');
+  modal = 'outer';
+  allowed = ['child'];
+  host.renderUi(scene, modalSimulation);
+  assert.equal(host.uiState().focused, 'child');
+  assert.equal(host.uiState().active_pointers, 0, 'New scope releases underlying holds');
+  assert.equal(host.uiState().pending_controls, 0);
+  host.nodes.get('button').emit('click');
+  assert.deepEqual(host.input(modalSimulation, { actions: { move: 1 } }).actions, {});
+  assert.equal(canvas.emit('pointerdown', { button: 0 }).defaultPrevented, true);
+  window.emit('keydown', { code: 'Escape' });
+  assert.equal(host.uiState().focused, 'child', 'Escape retains modal focus');
+  modal = 'inner';
+  allowed = ['hold'];
+  host.renderUi(scene, modalSimulation);
+  assert.equal(host.uiState().focused, 'hold');
+  modal = 'outer';
+  allowed = ['child'];
+  host.renderUi(scene, modalSimulation);
+  assert.equal(host.uiState().focused, 'child', 'Nested close restores parent focus');
+  modal = null;
+  visibility.child = false;
+  host.renderUi(scene, modalSimulation);
+  assert.equal(
+    host.uiState().focused,
+    'button',
+    'Synchronous hide blur preserves final scope restoration',
+  );
+  visibility.child = true;
+  const priorHold = host.nodes.get('hold');
+  priorHold.emit('pointerdown', { pointerId: 902, button: 0, clientX: 230, clientY: 330 });
+  host.pulse('stale_incarnation');
+  lifetime++;
+  host.renderUi(scene, modalSimulation);
+  assert.deepEqual(host.pulses, {}, 'New incarnation discards queued action pulses');
+  assert.notEqual(host.nodes.get('hold'), priorHold, 'New incarnation replaces native device node');
+  assert.equal(host.uiState().active_pointers, 0);
+  assert.equal(host.uiState().pending_controls, 0);
+  priorHold.emit('pointerdown', { pointerId: 903, button: 0, clientX: 230, clientY: 330 });
+  assert.equal(host.uiState().active_pointers, 0, 'Detached incarnation cannot reacquire input');
+
   assert.deepEqual(errors, []);
   console.log(
     'Rust-resolved DOM/clipping, multitouch/quick taps/cancellation, keyboard/gamepad focus, scroll routing and scene ownership passed',

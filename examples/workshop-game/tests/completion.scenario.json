@@ -1,0 +1,154 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 1000,
+  "seed": 17,
+  "checkpoint_at": 450,
+  "device_inputs": [
+    {
+      "sample": {
+        "keys": [
+          "Space"
+        ]
+      },
+      "hold": 60
+    },
+    {
+      "sample": {
+        "keys": []
+      },
+      "hold": 60
+    },
+    {
+      "sample": {
+        "keys": [
+          "KeyA"
+        ]
+      },
+      "hold": 40
+    },
+    {
+      "sample": {
+        "keys": [
+          "Space"
+        ]
+      },
+      "hold": 60
+    },
+    {
+      "sample": {
+        "keys": []
+      },
+      "hold": 60
+    },
+    {
+      "sample": {
+        "keys": [
+          "KeyD"
+        ]
+      },
+      "hold": 80
+    },
+    {
+      "sample": {
+        "keys": [
+          "Space"
+        ]
+      },
+      "hold": 60
+    },
+    {
+      "sample": {
+        "keys": []
+      },
+      "hold": 60
+    },
+    {
+      "sample": {
+        "keys": [
+          "KeyA"
+        ]
+      },
+      "hold": 40
+    },
+    {
+      "sample": {
+        "keys": [
+          "Space"
+        ]
+      },
+      "hold": 60
+    },
+    {
+      "sample": {
+        "keys": []
+      },
+      "hold": 60
+    },
+    {
+      "sample": {
+        "keys": [
+          "KeyA"
+        ]
+      },
+      "hold": 40
+    },
+    {
+      "sample": {
+        "keys": [
+          "Space"
+        ]
+      },
+      "hold": 60
+    },
+    {
+      "sample": {
+        "keys": []
+      },
+      "hold": 60
+    },
+    {
+      "sample": {
+        "keys": [
+          "KeyD"
+        ]
+      },
+      "hold": 80
+    },
+    {
+      "sample": {
+        "keys": [
+          "Space"
+        ]
+      },
+      "hold": 60
+    },
+    {
+      "sample": {
+        "keys": []
+      },
+      "hold": 60
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/resources/workshop.state@1/score",
+      "op": "eq",
+      "value": 6
+    },
+    {
+      "path": "/resources/workshop.state@1/shots",
+      "op": "eq",
+      "value": 6
+    },
+    {
+      "path": "/resources/workshop.state@1/misses",
+      "op": "eq",
+      "value": 0
+    },
+    {
+      "path": "/resources/workshop.state@1/completed",
+      "op": "eq",
+      "value": true
+    }
+  ]
+}

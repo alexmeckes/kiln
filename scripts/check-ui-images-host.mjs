@@ -67,3 +67,20 @@ await assert.rejects(
 );
 assert.equal(uiImageUrl(sim, id), previous);
 console.log('UI image admission bounds, hashes, cancellation and retention passed.');
+
+// Offscreen collection images join the same candidate admission ledger.
+let collectionSize = [12, 12];
+const collectionSim = {
+  ui_layout: () =>
+    JSON.stringify({
+      elements: { collection: { collection: { cells: [], images: { [id]: collectionSize } } } },
+    }),
+};
+await prepareUiImages(collectionSim, () => '/fixture');
+assert.equal(uiImageUrl(collectionSim, id), previous);
+collectionSize = [13, 12];
+await assert.rejects(
+  prepareUiImages(collectionSim, () => '/fixture'),
+  /dimensions/,
+);
+assert.equal(uiImageUrl(collectionSim, id), previous);

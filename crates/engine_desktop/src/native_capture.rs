@@ -1,0 +1,487 @@
+//! Read-only native GPU captures shared by feedback and packaged players.
+//!
+//! This module owns rendering and bounded render-asset admission only. Callers
+//! retain complete runtime/session state guards, output paths and build provenance.
+use crate::{Result, native_ui::NativeUi};
+use engine_core::Engine;
+use engine_render::{
+    CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE, PreparedMesh, PreparedTexture,
+    SceneRenderer,
+};
+use engine_runtime::presentation::PresentationHistory;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+/// Immutable content metadata. Bytes returned by the provider must match these
+/// declarations; a caller must retain its original source guards until completion.
+#[derive(Clone, Debug)]
+pub struct CaptureAsset {
+    pub asset_id: String,
+    pub kind: String,
+    pub bytes: u64,
+}
+
+pub trait CaptureAssetProvider {
+    fn assets(&self) -> Result<Vec<CaptureAsset>>;
+    fn read(&self, asset_id: &str) -> Result<Vec<u8>>;
+}
+
+#[derive(Clone, Debug)]
+pub struct CaptureRequest {
+    pub size: [u32; 2],
+    pub alpha: f64,
+    pub camera: Option<Value>,
+    pub observe_entities: Vec<String>,
+}
+impl Default for CaptureRequest {
+    fn default() -> Self {
+        Self {
+            size: [800, 450],
+            alpha: 1.,
+            camera: None,
+            observe_entities: vec![],
+        }
+    }
+}
+impl CaptureRequest {
+    /// CPU-only validation: callers can reject the complete plan before devices
+    /// are created or any simulation callback is invoked.
+    pub fn validate(&self) -> Result<()> {
+        validate_size(self.size)?;
+        if !self.alpha.is_finite() || !(0. ..=1.).contains(&self.alpha) {
+            return Err("Capture alpha requires a finite number in 0..1".into());
+        }
+        if self.observe_entities.len() > 16
+            || self.observe_entities.iter().any(|id| {
+                uuid::Uuid::parse_str(id).map_or(true, |parsed| parsed.to_string() != *id)
+            })
+        {
+            return Err("Capture observations allow at most 16 canonical entity UUIDs".into());
+        }
+        self.normalized_camera()?;
+        Ok(())
+    }
+    fn normalized_camera(&self) -> Result<Option<Value>> {
+        let Some(camera) = &self.camera else {
+            return Ok(None);
+        };
+        let pipeline = engine_model::RenderPipeline::parse_value(json!({
+            "views": [{
+                "id": "capture",
+                "size": [16, 16],
+                "camera": camera,
+                "rect": [0, 0, 1, 1]
+            }]
+        }))?;
+        serde_json::to_value(&pipeline.views[0].camera)
+            .map(Some)
+            .map_err(|error| error.to_string())
+    }
+}
+fn validate_size(size: [u32; 2]) -> Result<()> {
+    if size
+        .iter()
+        .any(|side| *side == 0 || *side > MAX_CAPTURE_SIDE)
+        || u64::from(size[0]) * u64::from(size[1]) > MAX_CAPTURE_PIXELS
+    {
+        return Err(
+            "Offscreen capture dimensions require 1..2048 per side and at most 4,194,304 pixels"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub struct CaptureResult {
+    pub frame: CapturedFrame,
+    /// Rendering receipt only; the caller adds complete-state and source guards.
+    pub receipt: Value,
+}
+
+pub struct NativeCapture {
+    renderer: SceneRenderer,
+    ui: NativeUi,
+}
+impl NativeCapture {
+    /// Creates no window, surface, audio device or event loop.
+    pub fn new(size: [u32; 2]) -> Result<Self> {
+        validate_size(size)?;
+        let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen(size))?;
+        renderer.set_grid(false);
+        renderer.set_gizmos(false);
+        Ok(Self {
+            renderer,
+            ui: NativeUi::default(),
+        })
+    }
+    pub fn capabilities(&self) -> Result<Value> {
+        serde_json::from_str(&self.renderer.capabilities_json()).map_err(|e| e.to_string())
+    }
+    /// Capture completed presentation at the current boundary. For fractional
+    /// interpolation, callers supply their tick-observed history instead.
+    pub fn capture(
+        &mut self,
+        engine: &Engine,
+        provider: &impl CaptureAssetProvider,
+        request: &CaptureRequest,
+    ) -> Result<CaptureResult> {
+        let mut history = PresentationHistory::default();
+        history.set_enabled(true, engine);
+        self.capture_with_history(engine, provider, request, &history)
+    }
+    pub fn capture_with_history(
+        &mut self,
+        engine: &Engine,
+        provider: &impl CaptureAssetProvider,
+        request: &CaptureRequest,
+        history: &PresentationHistory,
+    ) -> Result<CaptureResult> {
+        request.validate()?;
+        if engine_features::needs_chunk_pages(engine.world())? {
+            return Err("Offscreen capture requires admitted terrain/tile pages".into());
+        }
+        let renderer = &mut self.renderer;
+        let images = admit_assets(provider, renderer, engine)?;
+        let [width, height] = request.size;
+        renderer.resize(width, height)?;
+        renderer.set_logical_size([width as f32, height as f32])?;
+        let alpha = request.alpha as f32;
+        let sample = history.sample(engine, alpha, true)?;
+        let entities = sample.entities;
+        renderer.frame_scene(&entities, history.camera(engine, alpha)?);
+        if let Some(camera) = request.normalized_camera()? {
+            renderer.set_camera(&serde_json::to_string(&camera).map_err(|e| e.to_string())?)?;
+        }
+        let projections = world_ui_projections(renderer, engine, sample.matrices.as_ref())?;
+        let frame = self.ui.render_with_projected_images(
+            engine.world(),
+            width,
+            height,
+            &images,
+            &projections,
+        )?;
+        let observations: Vec<_> = request
+            .observe_entities
+            .iter()
+            .map(|id| {
+                let visual = entities
+                    .iter()
+                    .find(|entity| entity.id == *id)
+                    .map(|entity| {
+                        json!({
+                            "translation": entity.translation,
+                            "rotation": entity.rotation,
+                            "scale": entity.scale,
+                            "world_matrix": entity.world_matrix
+                        })
+                    });
+                let element = frame.layout.elements.get(id).map(|element| {
+                    json!({
+                        "rect": element.rect,
+                        "visible": element.visible,
+                        "progress": element.progress
+                    })
+                });
+                json!({"id": id, "visual": visual, "ui": element})
+            })
+            .collect();
+        renderer.set_ui_overlay(width, height, &frame.rgba)?;
+        let tick = engine.tick();
+        renderer.set_presentation_time((tick % 60_000_000) as f32 / engine_core::TICK_HZ as f32)?;
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
+        renderer.draw_entities_with_trails(
+            &entities,
+            &engine_features::extract_particles(engine.world())?,
+            &engine_features::extract_trails(engine.world())?,
+        )?;
+        let frame = renderer.capture_rgba()?;
+        let camera =
+            serde_json::from_str::<Value>(&renderer.camera_json()).map_err(|e| e.to_string())?;
+        let receipt = json!({"width":width,"height":height,"tick":tick,"alpha":alpha,"requested_alpha":request.alpha,"camera":camera,"pixel_sha256":frame.pixel_sha256(),"observations":observations,"ui":"shared_native_ui","window_created":false,"surface_created":false});
+        Ok(CaptureResult { frame, receipt })
+    }
+}
+
+pub(crate) fn world_ui_projections(
+    renderer: &SceneRenderer,
+    engine: &Engine,
+    matrices: Option<&engine_runtime::presentation::PresentationMatrices>,
+) -> Result<engine_features::UiWorldProjections> {
+    let points = engine_features::ui_world_anchor_points(engine.world(), matrices)?;
+    let present: Vec<_> = points
+        .iter()
+        .filter_map(|(id, point)| point.map(|point| (id, point)))
+        .collect();
+    let mut projections: engine_features::UiWorldProjections =
+        points.keys().map(|id| (id.clone(), None)).collect();
+    if !present.is_empty() {
+        let input: Vec<_> = present.iter().map(|(_, point)| point).collect();
+        let projected: Vec<Option<[f32; 3]>> = serde_json::from_str(
+            &renderer
+                .project_world_points(&serde_json::to_string(&input).map_err(|e| e.to_string())?)?,
+        )
+        .map_err(|e| e.to_string())?;
+        for ((id, _), point) in present.into_iter().zip(projected) {
+            projections.insert(id.clone(), point.map(|p| [p[0], p[1]]));
+        }
+    }
+    Ok(projections)
+}
+
+pub(crate) fn declared_assets(engine: &Engine) -> Result<BTreeSet<String>> {
+    let mut ids = BTreeSet::new();
+    for entity in engine.world().scene()?.entities.values() {
+        for reference in engine
+            .model_registry()
+            .entity_asset_references(entity)
+            .map_err(|e| format!("{e:?}"))?
+        {
+            if !matches!(reference.kind.as_str(), "terrain_page" | "tile_chunk") {
+                ids.insert(reference.asset_id);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+fn validate_asset_index(assets: &[CaptureAsset]) -> Result<()> {
+    if assets.len() > 4096 {
+        return Err("Native asset index exceeds 4096 entries".into());
+    }
+    let mut ids = BTreeSet::new();
+    for asset in assets {
+        if !ids.insert(&asset.asset_id) {
+            return Err("Duplicate offscreen resource ID".into());
+        }
+        if !matches!(
+            asset.kind.as_str(),
+            "mesh" | "texture" | "material_program" | "audio" | "terrain_page" | "tile_chunk"
+        ) {
+            return Err(format!("Unsupported offscreen asset kind: {}", asset.kind));
+        }
+    }
+    Ok(())
+}
+
+fn admit_assets(
+    provider: &impl CaptureAssetProvider,
+    renderer: &mut SceneRenderer,
+    engine: &Engine,
+) -> Result<crate::native_ui::NativeUiImages> {
+    let assets = provider.assets()?;
+    validate_asset_index(&assets)?;
+    // Live project captures bypass package admission, so retain its exact typed
+    // reference check here as well. Runtime resource strings are not asset declarations.
+    for entity in engine.world().scene()?.entities.values() {
+        for reference in engine
+            .model_registry()
+            .entity_asset_references(entity)
+            .map_err(|error| format!("{error:?}"))?
+        {
+            if !matches!(reference.kind.as_str(), "terrain_page" | "tile_chunk")
+                && !assets.iter().any(|asset| {
+                    asset.asset_id == reference.asset_id && asset.kind == reference.kind.as_str()
+                })
+            {
+                return Err(format!(
+                    "Offscreen declared resource has no matching admitted kind: {} ({})",
+                    reference.asset_id,
+                    reference.kind.as_str()
+                ));
+            }
+        }
+    }
+    let read = |asset: &CaptureAsset| -> Result<Vec<u8>> {
+        if asset.bytes > 64 * 1024 * 1024 {
+            return Err("Offscreen source exceeds 64 MiB".into());
+        }
+        let bytes = provider.read(&asset.asset_id)?;
+        if bytes.len() as u64 != asset.bytes {
+            return Err("Offscreen asset byte count does not match its immutable index".into());
+        }
+        Ok(bytes)
+    };
+    let mut ids = declared_assets(engine)?;
+    for asset in &assets {
+        if ids.contains(&asset.asset_id) && asset.kind == "material_program" {
+            let source = read(asset)?;
+            let program = engine_assets::MaterialProgram::parse(&source)
+                .map_err(|error| format!("{error:?}"))?;
+            for texture in program.texture_dependencies() {
+                if !assets
+                    .iter()
+                    .any(|asset| asset.asset_id == texture && asset.kind == "texture")
+                {
+                    return Err(format!(
+                        "Offscreen material texture is missing from the admitted source: {texture}"
+                    ));
+                }
+                ids.insert(texture);
+            }
+        }
+    }
+    if ids
+        .iter()
+        .any(|id| !assets.iter().any(|asset| asset.asset_id == *id))
+    {
+        return Err("Offscreen declared resource is missing from the admitted source".into());
+    }
+    let refs = |kind: &str| {
+        assets
+            .iter()
+            .filter(|asset| asset.kind == kind && ids.contains(&asset.asset_id))
+            .map(|asset| asset.asset_id.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    renderer.retain_render_assets(&json!({"meshes":refs("mesh"),"textures":refs("texture"),"programs":refs("material_program")}).to_string())?;
+    let ui_ids = engine_features::ui_texture_ids(engine.world());
+    let mut images = BTreeMap::new();
+    let mut encoded = 0u64;
+    let mut ui_bytes = 0usize;
+    for kind in ["texture", "mesh", "material_program"] {
+        for asset in assets
+            .iter()
+            .filter(|asset| asset.kind == kind && ids.contains(&asset.asset_id))
+        {
+            encoded = encoded
+                .checked_add(asset.bytes)
+                .ok_or("Offscreen source byte overflow")?;
+            if encoded > 64 * 1024 * 1024 {
+                return Err("Offscreen active encoded resources exceed 64 MiB".into());
+            }
+            if kind != "texture" && renderer.has_render_asset(kind, &asset.asset_id)? {
+                continue;
+            }
+            if kind == "texture"
+                && !ui_ids.contains(&asset.asset_id)
+                && renderer.has_render_asset(kind, &asset.asset_id)?
+            {
+                continue;
+            }
+            let bytes = read(asset)?;
+            match kind {
+                "texture" => {
+                    let texture = PreparedTexture::decode(&bytes)?;
+                    if ui_ids.contains(&asset.asset_id) {
+                        let (width, height, rgba) = texture.rgba();
+                        ui_bytes = ui_bytes
+                            .checked_add(rgba.len())
+                            .ok_or("Offscreen UI byte overflow")?;
+                        if ui_bytes > 64 * 1024 * 1024 {
+                            return Err("Offscreen UI image residency exceeds 64 MiB".into());
+                        }
+                        images.insert(
+                            asset.asset_id.clone(),
+                            Arc::new(crate::native_ui::NativeUiImage {
+                                width,
+                                height,
+                                rgba: rgba.to_vec(),
+                            }),
+                        );
+                    }
+                    renderer.import_prepared_texture(&asset.asset_id, texture)?;
+                }
+                "mesh" => {
+                    renderer
+                        .import_prepared_mesh(&asset.asset_id, PreparedMesh::decode(&bytes)?)?;
+                }
+                "material_program" => {
+                    pollster::block_on(renderer.import_material_program(&asset.asset_id, &bytes)?)?;
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+    Ok(images)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn immutable_asset_index_rejects_duplicates_unknown_kinds_and_capacity() {
+        let asset = CaptureAsset {
+            asset_id: "content".into(),
+            kind: "texture".into(),
+            bytes: 4,
+        };
+        validate_asset_index(std::slice::from_ref(&asset)).unwrap();
+        assert!(
+            validate_asset_index(&[asset.clone(), asset.clone()])
+                .unwrap_err()
+                .contains("Duplicate")
+        );
+        assert!(
+            validate_asset_index(&[CaptureAsset {
+                kind: "unknown".into(),
+                ..asset.clone()
+            }])
+            .unwrap_err()
+            .contains("Unsupported")
+        );
+        assert!(
+            validate_asset_index(&vec![asset; 4097])
+                .unwrap_err()
+                .contains("4096")
+        );
+    }
+
+    #[test]
+    fn request_bounds_and_camera_validation_need_no_devices() {
+        assert!(CaptureRequest::default().validate().is_ok());
+        for size in [[0, 1], [1, 0], [2049, 1], [1, 2049], [u32::MAX, u32::MAX]] {
+            assert!(
+                CaptureRequest {
+                    size,
+                    ..Default::default()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        for alpha in [f64::NAN, f64::INFINITY, -0.01, 1.000000001] {
+            assert!(
+                CaptureRequest {
+                    alpha,
+                    ..Default::default()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        let partial = CaptureRequest {
+            camera: Some(json!({"projection":"orthographic"})),
+            ..Default::default()
+        };
+        partial.validate().unwrap();
+        let camera = partial.normalized_camera().unwrap().unwrap();
+        assert!(camera["fov_y"].as_f64().unwrap() > 0.);
+        assert!(camera["near"].as_f64().unwrap() > 0.);
+        assert!(camera["far"].as_f64().unwrap() > 0.);
+        assert!(
+            CaptureRequest {
+                camera: Some(json!({"projection":"invalid"})),
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
+        for observe_entities in [
+            vec!["not-an-id".into()],
+            vec!["cb000000-0000-4000-8000-000000000001".into(); 17],
+        ] {
+            assert!(
+                CaptureRequest {
+                    observe_entities,
+                    ..Default::default()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+    }
+}

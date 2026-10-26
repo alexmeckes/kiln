@@ -31,12 +31,52 @@ pub(super) fn stamp_studio(web: &Path, build_id: &str) -> Result<(), CliError> {
 /// Hash every packaged file, including generated JS, Wasm and non-code assets.
 /// Normalization removes only our own exact stamp to avoid a hash fixed point.
 pub(super) fn web_hash(web: &Path, normalize_build: Option<&str>) -> Result<String, CliError> {
+    let hashes = observe_web(web, normalize_build)?;
+    Ok(if normalize_build.is_some() {
+        hashes.source
+    } else {
+        hashes.payload
+    })
+}
+
+/// Digests from one bounded read of the complete package. This observation is
+/// local to one integrity check: never retain it across operations or freshness
+/// boundaries. The Wasm digest and both tree hashes use the same observed bytes.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct WebHashes {
+    pub payload: String,
+    pub source: String,
+    pub wasm: Option<String>,
+}
+
+pub(super) fn observe_web(
+    web: &Path,
+    normalize_build: Option<&str>,
+) -> Result<WebHashes, CliError> {
     let mut files = BTreeMap::new();
     let mut total_bytes = 0;
-    hash_directory(web, web, normalize_build, &mut files, &mut total_bytes)?;
-    Ok(digest(
-        &serde_json::to_vec(&files).map_err(crate::serialization_error)?,
-    ))
+    let mut normalized_app = None;
+    hash_directory(
+        web,
+        web,
+        normalize_build,
+        &mut files,
+        &mut total_bytes,
+        &mut normalized_app,
+    )?;
+    let payload = digest(&serde_json::to_vec(&files).map_err(crate::serialization_error)?);
+    let wasm = files.get("pkg/engine_web_bg.wasm").cloned();
+    let source = if let Some(hash) = normalized_app {
+        files.insert("app.js".into(), hash);
+        digest(&serde_json::to_vec(&files).map_err(crate::serialization_error)?)
+    } else {
+        payload.clone()
+    };
+    Ok(WebHashes {
+        payload,
+        source,
+        wasm,
+    })
 }
 
 fn hash_directory(
@@ -45,6 +85,7 @@ fn hash_directory(
     normalize_build: Option<&str>,
     files: &mut BTreeMap<String, String>,
     total_bytes: &mut u64,
+    normalized_app: &mut Option<String>,
 ) -> Result<(), CliError> {
     if directory
         .strip_prefix(root)
@@ -73,9 +114,16 @@ fn hash_directory(
             ));
         }
         if kind.is_dir() {
-            hash_directory(root, &path, normalize_build, files, total_bytes)?;
+            hash_directory(
+                root,
+                &path,
+                normalize_build,
+                files,
+                total_bytes,
+                normalized_app,
+            )?;
         } else if kind.is_file() {
-            let mut bytes = read_bounded(&path, MAX_PACKAGE_BYTES)?;
+            let bytes = read_bounded(&path, MAX_PACKAGE_BYTES)?;
             *total_bytes += bytes.len() as u64;
             if *total_bytes > MAX_PACKAGE_BYTES || files.len() >= 10_000 {
                 return Err(CliError::new(
@@ -89,6 +137,7 @@ fn hash_directory(
                 .expect("package child")
                 .to_string_lossy()
                 .replace('\\', "/");
+            let hash = digest(&bytes);
             if relative == "app.js"
                 && let Some(build_id) = normalize_build
             {
@@ -103,9 +152,10 @@ fn hash_directory(
                         json!({"path":path}),
                     ));
                 }
-                bytes = source.replacen(&stamp, STUDIO_MARKER, 1).into_bytes();
+                *normalized_app =
+                    Some(digest(source.replacen(&stamp, STUDIO_MARKER, 1).as_bytes()));
             }
-            files.insert(relative, digest(&bytes));
+            files.insert(relative, hash);
         } else {
             return Err(CliError::new(
                 "build_corrupt",
@@ -146,6 +196,98 @@ pub(super) fn copy_package(source: &Path, target: &Path) -> Result<(), CliError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Paired hashing-only measurement on an already published package. No build,
+    /// source mutation or persistent cache; never substitutes for full verification.
+    #[test]
+    #[ignore = "requires ENGINE_PUBLICATION_BENCH_WEB and ENGINE_PUBLICATION_BENCH_ID"]
+    fn publication_scan_benchmark() {
+        use std::time::Instant;
+        let web = std::path::PathBuf::from(
+            std::env::var_os("ENGINE_PUBLICATION_BENCH_WEB").expect("published web directory"),
+        );
+        let id = std::env::var("ENGINE_PUBLICATION_BENCH_ID").expect("publication ID");
+        let separate = || WebHashes {
+            wasm: Some(digest(
+                &read_bounded(&web.join("pkg/engine_web_bg.wasm"), MAX_PACKAGE_BYTES).unwrap(),
+            )),
+            payload: web_hash(&web, None).unwrap(),
+            source: web_hash(&web, Some(&id)).unwrap(),
+        };
+        let combined = || observe_web(&web, Some(&id)).unwrap();
+        let expected = separate();
+        assert_eq!(combined(), expected);
+        let mut samples = Vec::new();
+        for index in 0..6 {
+            let mut timings = [0.0; 2];
+            for variant in if index % 2 == 0 { [0, 1] } else { [1, 0] } {
+                let start = Instant::now();
+                let result = if variant == 0 { separate() } else { combined() };
+                timings[variant] = start.elapsed().as_secs_f64();
+                assert_eq!(result, expected);
+            }
+            samples.push(json!({"separate_seconds":timings[0],"combined_seconds":timings[1]}));
+        }
+        println!(
+            "{}",
+            json!({"scope":"package hashes only; excludes native payload, source freshness and all gameplay checks", "hashes_equal":true,"samples":samples})
+        );
+    }
+
+    #[test]
+    fn one_scan_preserves_raw_normalized_and_wasm_hashes() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("pkg")).unwrap();
+        fs::write(dir.path().join("app.js"), format!("{STUDIO_MARKER}\n")).unwrap();
+        fs::write(dir.path().join("pkg/engine_web_bg.wasm"), b"wasm\0bytes").unwrap();
+        fs::write(dir.path().join("texture.bin"), [0, 255, 23]).unwrap();
+        let source_files = BTreeMap::from([
+            ("app.js", digest(format!("{STUDIO_MARKER}\n").as_bytes())),
+            ("pkg/engine_web_bg.wasm", digest(b"wasm\0bytes")),
+            ("texture.bin", digest(&[0, 255, 23])),
+        ]);
+        let expected_source = digest(&serde_json::to_vec(&source_files).unwrap());
+        let id = "a".repeat(64);
+        stamp_studio(dir.path(), &id).unwrap();
+        let mut published_files = source_files;
+        published_files.insert(
+            "app.js",
+            digest(format!("{}\n", studio_stamp(&id)).as_bytes()),
+        );
+        let hashes = observe_web(dir.path(), Some(&id)).unwrap();
+        assert_eq!(
+            hashes.payload,
+            digest(&serde_json::to_vec(&published_files).unwrap())
+        );
+        assert_eq!(hashes.source, expected_source);
+        assert_eq!(hashes.wasm, Some(digest(b"wasm\0bytes")));
+        assert_eq!(web_hash(dir.path(), None).unwrap(), hashes.payload);
+        assert_eq!(web_hash(dir.path(), Some(&id)).unwrap(), hashes.source);
+
+        // Every new observation rereads non-code files and inventory too.
+        fs::write(dir.path().join("texture.bin"), [0, 255, 24]).unwrap();
+        assert_ne!(
+            observe_web(dir.path(), Some(&id)).unwrap().payload,
+            hashes.payload
+        );
+        fs::remove_file(dir.path().join("pkg/engine_web_bg.wasm")).unwrap();
+        assert!(observe_web(dir.path(), Some(&id)).unwrap().wasm.is_none());
+        fs::write(
+            dir.path().join("app.js"),
+            format!("{}\n{}", studio_stamp(&id), studio_stamp(&id)),
+        )
+        .unwrap();
+        assert!(observe_web(dir.path(), Some(&id)).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn package_observation_rejects_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("asset"), b"bytes").unwrap();
+        std::os::unix::fs::symlink("asset", dir.path().join("link")).unwrap();
+        assert!(observe_web(dir.path(), None).is_err());
+    }
 
     #[test]
     fn script_stamp_is_part_of_verified_payload_but_not_its_own_build_id() {

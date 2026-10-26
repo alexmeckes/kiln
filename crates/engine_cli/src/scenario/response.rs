@@ -41,7 +41,7 @@ impl ScenarioResponse {
 }
 
 // Count without allocating a second serialization of an oversized selected subtree.
-fn encoded_bytes(value: &Value) -> Result<usize, CliError> {
+pub(super) fn encoded_bytes(value: &Value) -> Result<usize, CliError> {
     struct Counter(usize);
     impl Write for Counter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -112,6 +112,71 @@ fn admit(result: &mut Value, field: &str, row: Value) -> Result<bool, CliError> 
     Ok(true)
 }
 
+fn ui_rows(rows: &Value) -> Value {
+    json!(rows.as_array().unwrap().iter().map(|row| {
+        let assertions = row["assertions"].as_array().unwrap();
+        let passed = assertions.iter().filter(|a| a["passed"] == true).count();
+        json!({"index":row["index"],"at":row["at"],"tick":row["tick"],"passed":row["passed"],
+            "assertion_summary":{"total":assertions.len(),"passed":passed,"failed":assertions.len()-passed},
+            "assertions":[],"omitted_assertions":0})
+    }).collect::<Vec<_>>())
+}
+
+fn admit_ui_assertions(result: &mut Value, full: &Value, pass: bool) -> Result<(), CliError> {
+    for prefix in ["", "/continuation"] {
+        let field = if prefix.is_empty() {
+            "ui_observations"
+        } else {
+            "restored_ui_observations"
+        };
+        let path = format!("{prefix}/{field}");
+        let Some(rows) = full.pointer(&path).and_then(Value::as_array) else {
+            continue;
+        };
+        for (row_index, row) in rows.iter().enumerate() {
+            for (index, assertion) in row["assertions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a["passed"] == pass)
+            {
+                let mut detail = json!({"index":index});
+                for (name, value) in assertion.as_object().unwrap() {
+                    copy_detail(&mut detail, name, value)?;
+                }
+                let truncated = detail.get("omitted").is_some();
+                let target = format!("{path}/{row_index}/assertions");
+                result
+                    .pointer_mut(&target)
+                    .unwrap()
+                    .as_array_mut()
+                    .unwrap()
+                    .push(detail);
+                if encoded_bytes(result)? > ROW_BUDGET {
+                    result
+                        .pointer_mut(&target)
+                        .unwrap()
+                        .as_array_mut()
+                        .unwrap()
+                        .pop();
+                    let row_path = format!("{path}/{row_index}/omitted_assertions");
+                    let count = result.pointer(&row_path).unwrap().as_u64().unwrap();
+                    *result.pointer_mut(&row_path).unwrap() = json!(count + 1);
+                    let count = result["response"]["omitted_ui_assertions"]
+                        .as_u64()
+                        .unwrap();
+                    result["response"]["omitted_ui_assertions"] = json!(count + 1);
+                    result["response"]["truncated"] = json!(true);
+                } else if truncated {
+                    result["response"]["truncated"] = json!(true);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Result<Value, CliError> {
     let Some(ScenarioResponse::Compact { paths }) = selection else {
         return Ok(full);
@@ -159,6 +224,17 @@ pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Resul
             result["response"]["truncated"] = json!(true);
         }
     }
+    if full.get("ui_observations").is_some() {
+        result["ui_observation_summary"] = full["ui_observation_summary"].clone();
+        result["ui_observations"] = ui_rows(&full["ui_observations"]);
+        result["response"]["omitted_ui_assertions"] = json!(0);
+        if let Some(rows) = full["continuation"].get("restored_ui_observations") {
+            result["continuation"]["restored_ui_observations"] = ui_rows(rows);
+            for name in ["ui_observations_match", "restored_ui_observation_summary"] {
+                result["continuation"][name] = full["continuation"][name].clone();
+            }
+        }
+    }
     // Failures get first use of the budget, then requested observations, then passes.
     // Original indices make this ordering explicit without losing assertion identity.
     for pass in [false, true] {
@@ -173,6 +249,7 @@ pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Resul
                 }
             }
         }
+        admit_ui_assertions(&mut result, &full, pass)?;
         for (index, assertion) in assertions
             .iter()
             .enumerate()
@@ -196,6 +273,15 @@ pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Resul
         "scenes",
         "session_status"
     ]);
+    if full.get("ui_observations").is_some() {
+        result["response"]["omitted_state"]
+            .as_array_mut()
+            .unwrap()
+            .extend([
+                json!("ui_observations[].layout"),
+                json!("continuation.restored_ui_observations[].layout"),
+            ]);
+    }
     if encoded_bytes(&result)? > MAX_COMPACT_BYTES {
         return Err(CliError::new(
             "response_limit",
@@ -301,5 +387,68 @@ mod tests {
             serde_json::from_value::<ScenarioResponse>(json!({"mode":"full","paths":["/tick"]}))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn ui_failures_counts_and_continuation_verdicts_survive_compact_bounds() {
+        let assertion = json!({"path":"/visible","op":"eq","expected":true,"actual":false,"actual_exists":true,"passed":false});
+        let row = json!({"index":0,"at":2,"tick":1,"layout":{"big":"x".repeat(100000)},"assertions":vec![assertion;128],"passed":false});
+        let summary = json!({"requested":1,"observed":1,"passed":0,"failed":1,"missing":0});
+        let full = json!({"passed":false,"snapshot":{},"assertions":[],"fault":null,
+            "ui_observations":[row.clone()],"ui_observation_summary":summary,
+            "continuation":{"passed":false,"checkpoint_at":2,"continued_input_frames":1,"fault":null,
+                "ui_observations_match":true,"restored_ui_observation_summary":summary,"restored_ui_observations":[row]}});
+        let compact = select(full, Some(&ScenarioResponse::Compact { paths: vec![] })).unwrap();
+        assert!(encoded_bytes(&compact).unwrap() <= MAX_COMPACT_BYTES);
+        assert_eq!(compact["passed"], false);
+        assert_eq!(compact["ui_observation_summary"], summary);
+        assert_eq!(
+            compact["ui_observations"][0]["assertion_summary"]["failed"],
+            128
+        );
+        assert_eq!(
+            compact["ui_observations"][0]["assertions"][0]["actual"],
+            false
+        );
+        assert_eq!(compact["continuation"]["ui_observations_match"], true);
+        assert_eq!(
+            compact["continuation"]["restored_ui_observation_summary"],
+            summary
+        );
+        assert!(compact["ui_observations"][0].get("layout").is_none());
+        assert!(
+            compact["response"]["omitted_state"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("ui_observations[].layout"))
+        );
+    }
+
+    #[test]
+    fn selected_fields_receive_budget_before_passing_ui_assertion_details() {
+        let assertion = json!({"path":"/text","op":"eq","expected":"x".repeat(1500),"actual":"x".repeat(1500),"actual_exists":true,"passed":true});
+        let full = json!({"passed":true,"snapshot":{"selected":7},"assertions":[],"fault":null,
+            "ui_observation_summary":{"requested":1,"observed":1,"passed":1,"failed":0,"missing":0},
+            "ui_observations":[{"index":0,"at":0,"tick":0,"layout":{},"passed":true,"assertions":vec![assertion;128]}]});
+        let compact = select(
+            full,
+            Some(&ScenarioResponse::Compact {
+                paths: vec!["/selected".into()],
+            }),
+        )
+        .unwrap();
+        assert_eq!(compact["fields"][0]["value"], 7);
+        assert_eq!(compact["response"]["omitted_fields"], 0);
+        assert!(
+            compact["response"]["omitted_ui_assertions"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert_eq!(
+            compact["ui_observations"][0]["assertion_summary"]["passed"],
+            128
+        );
+        assert!(encoded_bytes(&compact).unwrap() <= MAX_COMPACT_BYTES);
     }
 }

@@ -1,0 +1,180 @@
+{
+  "format": "engine-timed-ability-trial-v1",
+  "recorded_date": "2026-10-25",
+  "passed": true,
+  "source_base_commit": "5eb8ea454661d3539bb977b8a4363f165222f534",
+  "project": "examples/workshop-game",
+  "agent_model": "gpt-6.1-sol",
+  "build_id": "2d716e4d7e29cc0fae3f636d211814481a8b8da9af0004733b385ab790c4f4e8",
+  "simulation_identity": "aace81c4701d2b42d5e9f731ca0fde519f08eddad81da07585943c4045b282ae",
+  "fresh_agent": {
+    "recorded_at": "2026-10-25T23:28:44.389713+00:00",
+    "project": "examples/workshop-game",
+    "first_exact_clock": "2026-10-25T23:08:25Z",
+    "first_passing_native_feedback": "2026-10-25T23:17:40.205239Z",
+    "time_to_first_pass_approximately_seconds": 555,
+    "initial_task_start": "approximate23:07Z; not precisely recorded",
+    "first_pass_check": "focus held30frames, active151/cooldown0/activations1; JSON checkpoint10 continuation passed",
+    "cold_native_build_seconds": 327.694367875,
+    "cold_feedback_wall_seconds": 328.65036679105833,
+    "cold_feedback_outcome": "correctly rejected build_inputs_changed caused by coordinator SDK edits during compilation",
+    "warm_native_cargo_seconds": 1.180372791,
+    "warm_feedback_wall_seconds": 3.626153000164777,
+    "remaining_elapsed_approximately_seconds": 226,
+    "remaining_elapsed_scope": "reading/authoring/lock repair/coordinator wait/review/execution; not isolated typing time",
+    "paired_build_wall_seconds": 272.7437140000984,
+    "game_unit_tests": {
+      "passed": 7,
+      "failed": 0,
+      "compile_reported_seconds": 147,
+      "execution_seconds": 5.58,
+      "total_wall_seconds": 154.009689
+    },
+    "authored_scene": {
+      "path": "examples/workshop-game/scenes/main.scene.json",
+      "original_document_revision": "448201a7460af67d6fa82f76df501687439603c2a13994bd101e7e0657ced239",
+      "request": "examples/workshop-game/.engine/scratch/focus-ui-apply.json",
+      "transaction_id": "23d59f81-9cb3-46a7-b18e-601970e77dfe",
+      "guarded_operations": 7
+    },
+    "engine_implementation_inspections": [],
+    "gaps": [
+      {
+        "kind": "engine contract gap",
+        "details": "documented source-only inspect returned build_not_fresh on stale project; coordinator repaired independently"
+      },
+      {
+        "kind": "existing project prerequisite",
+        "details": "Cargo.lock lacked four SDK sha2-asm transitive packages; offline metadata repaired without unrelated upgrades"
+      },
+      {
+        "kind": "existing generator prerequisite",
+        "details": "system Python3.9 lacks tomllib; existing generator needs Python3.11+, documented and used installed Python3.12"
+      }
+    ],
+    "browser_scope": "Completed separately; see browser in this record. Gamepad case uses mapped samples only.",
+    "cleanup": "Complete; see storage in this record. Original agent summary retained unchanged in evidence.",
+    "initial_iteration": {
+      "passed": true,
+      "scenario_count": 11,
+      "full_acceptance": false,
+      "coverage": {
+        "development_build": "passed",
+        "declared_tests": "passed",
+        "authored_ui": "passed",
+        "simulation_parity_and_saves": "passed",
+        "release_export": "skipped",
+        "browser": "skipped",
+        "final_freshness": "passed",
+        "project_diagnostics": "passed"
+      },
+      "wall_seconds": 47.29918420803733,
+      "build_id": "099a482ce096335072c515613f8bb97b4c57b3bb75090d723784e025c5e43f82"
+    },
+    "iteration": {
+      "passed": true,
+      "scenario_count": 11,
+      "full_acceptance": false,
+      "coverage": {
+        "development_build": "passed",
+        "declared_tests": "passed",
+        "authored_ui": "passed",
+        "simulation_parity_and_saves": "passed",
+        "release_export": "skipped",
+        "browser": "skipped",
+        "final_freshness": "passed",
+        "project_diagnostics": "passed"
+      },
+      "wall_seconds": 25.127210666891187,
+      "build_id": "2d716e4d7e29cc0fae3f636d211814481a8b8da9af0004733b385ab790c4f4e8",
+      "report": "test-results/timed-ability-trial-20261025/agent/iteration-02/report.json",
+      "reason": "coordinator browser helper selector repair changed conservative project identity; gameplay sources unchanged"
+    }
+  },
+  "engine_fix": {
+    "operation": "inspect --source-only",
+    "unbuilt_stale_scope": "authored structure with exact revision; no registry validation/startup/build",
+    "focused_observation_tests": 7,
+    "recipe_regression_tests": 6,
+    "clippy": "cargo clippy -p engine_cli --lib --test ui_observation --locked -- -D warnings",
+    "actual_stale_project_seconds": 0.637527
+  },
+  "browser": {
+    "passed": true,
+    "scope": "Development Studio: real keyboard/button input, live HUD, pause and IndexedDB reload; no release or native device claim",
+    "version": "155.0.8059.85",
+    "backends": [
+      {
+        "backend": "webgl",
+        "passed": true,
+        "errors": [],
+        "active_save_tick": 12,
+        "cooldown_save_tick": 192
+      },
+      {
+        "backend": "webgpu",
+        "passed": true,
+        "errors": [],
+        "active_save_tick": 5,
+        "cooldown_save_tick": 185
+      }
+    ]
+  },
+  "source_sha256": {
+    "README.md": "6ebc1e3bb5217eb735e74ee1befd4cf80ffbbe18517818b1c37718a317341b2e",
+    "crates/engine_cli/src/project.rs": "b0bf16e8a0a9e50af2e9d8184c4371ae1359b1f53e60053d949cb57d1733b249",
+    "crates/engine_cli/src/store.rs": "4e2ec91955d34785c92fde5e4017361eacdc683d06b6d630118f8c9210bf5538",
+    "crates/engine_cli/tests/ui_observation.rs": "34e3b7be705da94005ba78e59d9dcb7927b5520ea0d1d3875ea3173503e5cb6e",
+    "docs/agent-quickstart.md": "1fdb10ca2cef89564f00b679edcb32c33fb014abe476285ab681326454aa54e6",
+    "docs/agent-workflows.md": "197584148387c8e1cf35577dea0c17d67a0704d1015084a9818e27ff9156c340",
+    "docs/implementation-status.md": "d83676a0b1a27c5210eda566444d7a358290048c69dbc71848be485c75a3d272",
+    "examples/workshop-game/Cargo.lock": "b79157b21558c2df24ae4b683ec1fadaa99526bee56c93a77f913849f49d32f8",
+    "examples/workshop-game/README.md": "3e9b5e3ea17d232195502444c7519857afda6393a9391abf157501b53e86d379",
+    "examples/workshop-game/engine.toml": "56b6c2cd47a453d95d7c0a91105361b7e6b81195483969c33e87231278657869",
+    "examples/workshop-game/game/src/lib.rs": "d22ac735aecf1b3262595e73132e51b37f7c95a059a0a8b253443f811ba2aecd",
+    "examples/workshop-game/scenes/main.scene.json": "ea716ba93f7b25cc18b9e8fbb54d40b108118ed6bc48e379559925ef1c1e8c02",
+    "examples/workshop-game/tests/focus-active.scenario.json": "9969a6c5ab00aa747ac2919a29f06ee09061f62abceaf01f3fef61fc88c4f467",
+    "examples/workshop-game/tests/focus-delivery.scenario.json": "4e19ba8f3c9dbd7843dda321b8058d749cee4598b4671af7c1fab6e570cda2fe",
+    "examples/workshop-game/tests/focus-expiry.scenario.json": "2006b39e0655a5948feb6903956aad66c212b5a0e14a0fe06a90d9f7dec589f5",
+    "examples/workshop-game/tests/focus-gamepad.scenario.json": "f271f0b6e6b3bee01b8caea42f89f0086d73550c965497461cedebfd2ef7ee44",
+    "examples/workshop-game/tests/focus-held-cooldown.scenario.json": "3dc199493653843dc6b22c2da2a41a9f260676a27cc0f2bd671a896e1d67941c",
+    "examples/workshop-game/tests/focus-pause.scenario.json": "d4b5093af60a4427579ffd7aa8a8124b8497e056c252cfeabab4578703e99054",
+    "examples/workshop-game/tests/focus-rearm.scenario.json": "3818abc00fba1dbacc0ff864f4dcf3ee6a5134b187861cb129702c6a3c37d345",
+    "examples/workshop-game/tools/check-focus.mjs": "9058eb0d029bf1e515fe52f53cb10a0aeb1e988ea7431748b965ebfa62109433",
+    "examples/workshop-game/tools/generate_content.py": "9654c5bf4d1192b2e281b673823b5cdae961f4fa0357197770b44bfd59d23e99"
+  },
+  "evidence": {
+    "root": "test-results/timed-ability-trial-20261025",
+    "native_wasm": "agent/iteration-02/report.json",
+    "browser": "browser-03/report.json",
+    "failed_browser": "browser-01/report.json",
+    "stale_wrapper": "browser-02-run.json",
+    "first_feedback": "agent/warm-feedback.json",
+    "source_fallback": "source-inspection-fixed.json",
+    "fresh_source": "fresh-source-inspection.json",
+    "cleanup": "storage-cleanup.json"
+  },
+  "storage": {
+    "copied_targets": false,
+    "removed": [
+      ".engine/target",
+      ".engine/builds/30ffbb04fa3a54109fabca7805f4d869fcefe7bf557059a5ee1ee8ee5437ec8f",
+      ".engine/builds/9804f33c6fdca0dc227d6c48a601535d3925a488fe1f545222b4231bb0149255",
+      ".engine/builds/fa1e185fa5b49e4b24e59d6b1d2c527436600d19d2e3563d8172206cbd21c5fd"
+    ],
+    "estimated_removed_bytes": 8998866944,
+    "retained_builds": [
+      "099a482ce096335072c515613f8bb97b4c57b3bb75090d723784e025c5e43f82",
+      "2d716e4d7e29cc0fae3f636d211814481a8b8da9af0004733b385ab790c4f4e8",
+      "3355df56331ebecf986e2e7b18c4ceba385ed573cf4e95aac944d83a38f7b228"
+    ],
+    "sdk_cache_policy": "Inventoried SDK target (~28 GiB); retained current CLI and reusable dependencies, no broad clean."
+  },
+  "limitations": [
+    "One agent/task and single timing samples; no latency distribution",
+    "First exact clock is later than imprecisely recorded task start",
+    "Cold admission invalidation was coordinator source concurrency",
+    "First browser selector and subsequent build-pin failure were coordinator proof defects",
+    "Development native/Wasm and real browser scope only; no release/native-device/physical-gamepad acceptance"
+  ]
+}

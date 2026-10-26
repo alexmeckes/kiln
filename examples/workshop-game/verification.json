@@ -1,0 +1,20 @@
+{
+  "browser_check": "tools/check-player.mjs",
+  "ui": {
+    "viewports": [
+      [
+        1280,
+        720
+      ],
+      [
+        390,
+        844
+      ],
+      [
+        844,
+        390
+      ]
+    ],
+    "allow": []
+  }
+}

@@ -14,7 +14,9 @@ player, the [native Rust desktop player](docs/native-player.md), an
 Agents author through structured CLI, MCP and HTTP operations: discover a
 contract, prepare an edit, test it, and publish with the original revision guards.
 Studio uses those same operations. Game rules live in game crates, separate from
-the engine.
+the engine. Exported games run without Studio, an engine service, an agent or
+model credentials. The [architecture guide](docs/agent-first-architecture.md)
+explains shared project operations and guarded edits.
 
 | Task | Start here |
 | --- | --- |
@@ -23,10 +25,13 @@ the engine.
 | Work in an existing game | [Select the application](docs/agent-quickstart.md#find-the-right-application) → [discover its contracts](docs/discovery.md) |
 | Change engine code | [AGENTS.md](AGENTS.md) → [task-based code map](docs/code-map.md#where-to-make-a-change) |
 | Find a feature or its limits | [Capabilities](#capabilities) → [implementation status](docs/implementation-status.md) |
+| Iterate on gameplay | [Fast feedback](#fast-feedback) → [native feedback and batches](docs/native-feedback.md) |
 | Test, debug or ship | [Verify and export](#verify-and-export) → [script prerequisites](scripts/README.md) |
 | Investigate performance | [Profiling API](docs/performance-api.md) → [measured evidence](docs/performance.md) |
 
-Use the selected application's discovered contracts for exact request shapes.
+The [agent quickstart](docs/agent-quickstart.md) is the short entry path; the
+[workflow reference](docs/agent-workflows.md) holds complete examples and recovery
+rules. Use the selected application's discovered contracts for exact request shapes.
 The [design](docs/design.md) describes direction; [implementation status](docs/implementation-status.md)
 describes implemented features and limits. Acceptance records identify the source,
 workload and host they tested; they do not certify later builds or every game.
@@ -102,20 +107,14 @@ execution and store distribution remain unverified. The latest [native macOS
 acceptance](docs/native-verification-closeout.json) also covers three-scene resource
 ownership, staged uploads, terrain/tile paging and packaged save/relaunch.
 
-## What we are building
-
-Exported games run without Studio, an engine service, an agent or model credentials.
-The [agent-first architecture](docs/agent-first-architecture.md) describes shared
-project operations, guarded edits and reproducible checks. Game crates own game
-rules; engine crates own reusable mechanisms.
-
 ## Run the bundled Studio
 
 Install [Rust through rustup](https://rustup.rs/) and a native linker for your
 platform. The repository pins Rust and the Wasm target in `rust-toolchain.toml`.
 On a fresh Mac, install Xcode Command Line Tools (`xcode-select --install`).
-Install Node 22+ and Python 3.9+ for the verification tools. After cloning, run
-`npm ci` and `npx playwright install chromium` before browser verification.
+Install Node 22+ and Python 3.9+ for the verification tools. Browser checks also
+need the pinned npm dependencies and Playwright Chromium; install them after
+cloning as shown below.
 Ensure `~/.cargo/bin` is on `PATH` in the shell running the engine.
 Use a Bash-compatible shell and allow at least 12 GiB of free disk for build
 headroom. Clone the repository, then run:
@@ -123,7 +122,7 @@ headroom. Clone the repository, then run:
 ```sh
 git clone https://github.com/alexmeckes/game-engine.git
 cd game-engine
-cargo build -p engine_cli --locked
+cargo build -p engine_cli --locked -j2
 ./scripts/build-web.sh
 target/debug/engine serve --project . --port 4180 --web web
 ```
@@ -132,6 +131,14 @@ The web build installs the matching `wasm-bindgen` CLI into `.tools/` on first u
 and generates `web/pkg`. First builds download dependencies and can take time.
 Use `./scripts/build-web.sh --dev` for a faster development build with a larger
 Wasm payload.
+
+For browser verification, install the development tools from the checkout in a
+second terminal (the service above stays running):
+
+```sh
+npm ci
+npx playwright install chromium
+```
 
 Open [localhost:4180](http://127.0.0.1:4180). The bundled Physics Workshop includes
 rigid bodies, imported meshes, materials and shadows. Studio can inspect and edit
@@ -148,7 +155,7 @@ rebuild both the native CLI and Wasm, then restart the service.
 
 ## Create an independent game
 
-Build the CLI as above. Independent projects also require the pinned
+Build the CLI as above. Paired native/Wasm project builds also require the pinned
 `wasm-bindgen` executable. The web build installs it, or install it without
 building the bundled Studio:
 
@@ -172,6 +179,11 @@ selects the entry scene, SDK and game crate. Edit `game/src/lib.rs` to register
 components, resources, actions and systems. The build compiles the same game
 factory for native and Wasm; scenarios, Studio, discovery and export use that
 game's registry.
+
+Engine commands default to two Cargo jobs. The optional `[build]` table in
+`engine.toml` accepts `jobs = 2` (range 1–64); caller `CARGO_BUILD_JOBS` values do
+not change freshness. Build status reports the effective setting and named
+file/configuration invalidations. See [build settings](docs/build-identities.md#stable-project-build-settings).
 
 `engine dev` watches code and reloads Studio after a successful build; a failed
 build retains the previous working application and reports compiler diagnostics.
@@ -240,12 +252,47 @@ engine systems:
 | [Interaction](docs/interaction-recipe.md) | Explicit targets, typed completion actions and prompt/progress UI |
 | [Objectives and game flow](docs/objective-game-flow.md) | Objective counters/prerequisites, result HUD and saved run restart |
 
-Choose the smallest feedback tool that answers the question:
+## Fast feedback
+
+Choose a declared scenario and check a gameplay edit without rebuilding Wasm:
+
+```sh
+target/debug/engine feedback --project ../my-game \
+  --request ../my-game/tests/advance.scenario.json
+```
+
+The scenario path is an example; use your project's declared test. Native feedback
+checks assertions and requested save continuation, leaves the selected paired
+build unchanged and reports `acceptance:false`. Add `--batch` with a
+[named batch request](docs/native-feedback.md#check-a-batch-with-one-build) to share
+one build and immutable source preparation while creating a fresh runtime per
+case. Sources are rechecked before returning; there is no persistent worker or
+cross-invocation preparation cache.
+Add [`--captures CAPTURES.json`](docs/native-feedback-capture.md) to a single
+feedback request for native GPU screenshots at chosen input boundaries, without
+packaging or building Wasm. Ordinary feedback remains CPU-only.
+
+To discover and wire newly compiled actions or components before building Wasm,
+use [native authoring](docs/native-authoring.md): `native-authoring --project
+../my-game --request REQUEST.json`. It shares guarded source inspection and scene
+transactions, pins the native catalog, and leaves browser build selection alone.
+Its guarded UI layout batch checks several viewports before Wasm compilation.
+
+Follow with `verify --mode iteration` for matching native/Wasm state and saves,
+then [full target verification](#verify-and-export) for packaging and devices.
+An explicit feedback batch does not claim coverage of the whole declared suite.
+Use `result.passed`, not just `ok` or a successful compile.
+
+Choose the smallest tool that answers the question:
 
 | Question | Tool |
 | --- | --- |
 | Did an authored edit validate? | [Doctor](docs/project-doctor.md), source inspection and the operation's diagnostics |
+| Did a gameplay Rust edit work? | [Native feedback](docs/native-feedback.md), or a named batch for several checks |
+| Can I wire a new Rust contract before building Wasm? | [Native authoring](docs/native-authoring.md): discovery, validated source inspection, guarded apply and UI layout batches |
 | Did gameplay produce the expected state? | [Compact scenarios](docs/scenario-feedback.md) or [isolated debugger experiments](docs/debugger.md) |
+| Does gameplay update the HUD correctly? | [Live scenario UI observations](docs/scenario-feedback.md#observe-live-ui-at-input-boundaries): bound text, layout and eligibility assertions, including save restoration |
+| Need to see a gameplay edit before building Wasm? | [Native feedback screenshots](docs/native-feedback-capture.md): current-state frames with source and unchanged-state evidence |
 | Does the UI or effect look right? | [Visual overrides](docs/visual-preview.md), [combined effects preview](docs/effects-preview.md) or [an exact-frame Studio handoff](docs/debugger.md#direct-agent-handoff-to-an-open-studio) |
 | Can a reported bug recur? | [Playtest recording → regression](docs/playtest-recording.md) |
 | Need many replay frames? | [Headless batch capture](docs/batch-capture.md) or [native offscreen capture](docs/native-offscreen.md) |
@@ -266,17 +313,20 @@ choosing an export. Domain guides describe operations, bounds and verification;
 | --- | --- | --- |
 | Runtime state | Entity incarnations, atomic entity/component/resource/message batches, read-only preconditions, hierarchy, activation and reparenting | [Lifecycle](docs/entity-lifecycle.md) · [Atomic batches](docs/atomic-commands.md) · [Core](docs/core-primitives.md) |
 | Runtime queries | Change journals, typed relationships, stable component queries and retained spatial point/volume queries with enter/exit membership and swept trigger intervals | [Data primitives](docs/core-primitives.md#data-sharing-primitives) · [Typed queries](docs/typed-queries.md) · [Volumes](docs/spatial-volumes.md) · [Overlaps](docs/spatial-overlaps.md) · [Swept triggers](docs/swept-triggers.md) |
-| Work and lifetimes | Time domains, owned timers, nested cancellation scopes, scalar modifiers, budgeted resumable jobs and checked serial systems | [Time](docs/time-domains.md) · [Scopes](docs/ownership-scopes.md) · [Values](docs/value-modifiers.md) · [Jobs](docs/runtime-jobs.md) · [Checked access](docs/system-access.md) |
+| Work and lifetimes | Time domains, owned timers, nested cancellation scopes, scalar modifiers, budgeted resumable jobs with opt-in native parallel steps and checked serial systems | [Time](docs/time-domains.md) · [Scopes](docs/ownership-scopes.md) · [Values](docs/value-modifiers.md) · [Jobs](docs/runtime-jobs.md) · [Checked access](docs/system-access.md) |
 | Gameplay | Typed Rust plugins, hierarchical state machines, behavior trees, sight/hearing memory with opt-in sight budgets and explicit freshness, and reusable character/interaction/objective recipes | [Behaviors](docs/behaviors.md) · [Perception](docs/perception.md) · [Sight budgets](docs/perception-budgeted.md) · [Recipes](#build-games-through-the-agent-interface) |
 | 2D | Sprites/clips, skeletal sprite meshes, animated tilemaps, swept motors, joints, moving platforms, weighted navigation with opt-in saved/budgeted searches and shared destination fields, platformer routes and lighting | [Skeletal sprites](docs/skeletal2d.md) · [Tilesets](docs/tilesets.md) · [Physics](docs/physics2d.md) · [Navigation](docs/navigation-expansion.md) · [Budgeted paths](docs/navigation2d-budgeted.md) · [Shared destinations](docs/navigation2d-shared.md) · [Lighting](docs/lighting2d.md) |
 | 3D | Rigid bodies, hull/compound colliders, capsule movement, joints/ropes, navigation/carriers, terrain, ragdolls and suspension vehicles | [Geometry](docs/physics3d-geometry.md) · [Joints](docs/physics-joints.md) · [Navigation](docs/navigation.md) · [Terrain](docs/terrain3d.md) · [Physical characters](docs/physical-characters.md) |
+| Collision queries | Bounded read-only overlap recovery, hypothetical body motion, sweep-and-slide, relative motion and rotation-aware compound sweeps | [Recovery](docs/recovery-tests.md) · [Motion](docs/motion-tests.md) · [Slide](docs/slide-tests.md) · [Relative motion](docs/relative-motion.md) · [Rotation sweeps](docs/rotation-sweeps.md) |
+| Kinematic movement | Queued one-step movement, teleport, contact-aware sliding/turning, collision-aware platform carry/push and coordinated batches with saved receipts | [Commands](docs/kinematic-commands.md) · [Contacts](docs/contact-motion.md) · [Turns](docs/rotation-moves.md) · [Platforms](docs/platform-moves.md) · [Batches](docs/kinematic-batches.md) |
+| Body control and collision policy | Owned forces/gravity, impulses, velocity/wake controls, materials, mass/inertia, axis locks, CCD, lifetime-safe pair exceptions and typed contact/impulse notices | [Forces](docs/body-controls.md) · [Influences](docs/body-influences.md) · [Materials](docs/physics-materials.md) · [Mass](docs/body-mass-properties.md) · [Motion settings](docs/body-motion-settings.md) · [Pair policy](docs/collision-exceptions.md) · [Contact reports](docs/physics-contacts.md) |
 | Transform constraints | Ordinary-entity aim and weighted world-space position/rotation copying, optional damped position/rotation following, dependency ordering and lifetime-safe saved samples | [Constraints and authority](docs/transform-constraints.md) · [Linear/angular damping](docs/damping.md) |
 | Spatial paths | World-space XY/XYZ Bézier curves, cached distance sampling, saved follower intent and opt-in nonphysical translation | [Paths and movement ownership](docs/spatial-paths.md) |
 | Runtime animation | Owned property tweens with runtime endpoints, explicit replacement, domain clocks and saved continuation | [Tweens](docs/runtime-tweens.md) |
 | Procedural geometry | Bounded runtime triangle meshes with shared materials, bounds, picking and shadows | [Procedural meshes](docs/procedural-geometry.md) |
 | Animation | Rigs/clips, controllers, blend spaces/layers, root motion, retargeting, IK, motion warping, foot planting, morphs and sequences | [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Advanced animation](docs/advanced-animation.md) · [Sequences](docs/sequences.md) |
 | Rendering | PBR, image lighting, probes/lightmaps, local/area shadows, weighted transparency, mesh LOD, perspective/orthographic follow cameras, owned camera overrides/blends/shake with opt-in final obstruction, camera targets, HDR/post-processing, portable fragment/vertex programs and camera-output material textures | [Capabilities](docs/render-capabilities.md) · [Cameras](docs/cameras.md) · [Composition](docs/camera-composition.md) · [Obstruction](docs/camera-obstruction.md) · [Environment](docs/environment-lighting.md) · [Area lights/transparency](docs/area-transparency.md) · [Extensions](docs/renderer-extensibility.md) · [Vertex programs](docs/vertex-programs.md) · [Render textures](docs/render-textures.md) |
-| UI and input | Controller player claims, guarded rebinding, bounded feedback, context stacks, shared action edges/buffering, 3D cursor-plane bindings, responsive layout, world-anchored roots, progress fills, images/nine-slice panels, themes, measured text, focus, virtual controls, form widgets, font shaping and localization | [Controllers](docs/controller-input.md) · [Input contexts](docs/input-contexts.md) · [Pointer planes](docs/pointer-input.md) · [UI](docs/ui.md) · [World roots](docs/ui.md#world-space-roots) · [Progress fills](docs/ui.md#progress-fills) · [Visual styling](docs/ui-visuals.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
+| UI and input | Controller player claims, guarded rebinding, bounded feedback, context stacks, shared action edges/buffering, 3D cursor-plane bindings, responsive layout with intrinsic containers, reusable UI-subtree prefabs, [modal focus scopes](docs/ui-focus.md), [typed drag and drop](docs/ui-drag.md), [anchored popups and delayed tooltips](docs/ui-popups.md) and [virtualized lists/grids with images, badges, touch scrolling and item drag/drop](docs/ui-collections.md), world-anchored roots, progress fills, images/nine-slice panels, themes, measured text, focus, virtual controls, form widgets, font shaping and localization | [Controllers](docs/controller-input.md) · [Input contexts](docs/input-contexts.md) · [Pointer planes](docs/pointer-input.md) · [UI](docs/ui.md) · [World roots](docs/ui.md#world-space-roots) · [Progress fills](docs/ui.md#progress-fills) · [Visual styling](docs/ui-visuals.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
 | Effects | Pooled HDR particles, shaped/timed emission, visual collision responses, sub-emitters, mesh particles, trails, clipped decals and opt-in compute-driven visual particles | [Particles](docs/particles.md) · [Expanded effects](docs/effects-expansion.md) · [Trails](docs/trails.md) · [GPU particles](docs/gpu-particles.md) |
 | Audio | Clip/stream playback, mixing/buses, fades/ducking, synchronized music, spatial audio, room/reverb and occlusion contracts | [Audio and device bounds](docs/audio.md) |
 | Assets and prefabs | Guarded import/reimport, declared asset dependencies, atlas packing, rig mapping, nested prefabs, variants and typed instance parameters | [Assets](docs/asset-pipeline.md) · [Dependencies](docs/asset-dependencies.md) · [Atlases](docs/atlas-packing.md) · [Prefabs](docs/prefab-composition.md) |
@@ -293,7 +343,10 @@ Reviewed rig mapping and retarget calibration are explicit authoring steps. See
 and comparison method for each optimization. Native CPU, browser frame timing and
 GPU checks cover different costs; a result from one does not establish the others
 or mobile readiness. Use the [profiling API](docs/performance-api.md) to locate
-costs in your own game before choosing an optimization.
+costs in your own game before choosing an optimization. The
+[composition fixture](docs/composition-scaling.md) supplies a repeatable CPU
+baseline across 8/32/64 actors, including individual validator costs, allocation
+traffic and exact native/Wasm save continuation.
 
 ## Play and debug the reference games
 
@@ -302,7 +355,7 @@ own crates.
 
 | Project | What it exercises |
 | --- | --- |
-| [Physics Workshop](examples/workshop-game/README.md) | Independent 3D physics game, mechanisms and imported assets |
+| [Kinetic Workshop](examples/workshop-game/README.md) | Independent 3D physics game, imported assets and a [timed ability authoring trial](docs/timed-ability-trial.md) |
 | [Lumen Tactics](examples/tactics-game/README.md) | 2D movement/combat, enemy turns and a three-mission campaign |
 | [Signal Run](examples/action-game/README.md) | Third-person movement/combat, animated characters, hub travel and progression |
 | [Engine Lab](examples/engine-lab/README.md) | Focused physics, terrain, animation, root-motion, IK and rendering courses |
@@ -329,6 +382,8 @@ contracts; source nodes, joint UUIDs and skin palette indices are distinct.
 `engine verify --target macos` checks a native package on the current Mac, including
 GPU presentation and exact pause/save/relaunch/resume. Both reuse declared tests,
 UI checks and native/Wasm save parity. `--mode iteration` skips exports and devices.
+Authored UI checks use [bounded batch inspection](docs/ui.md#batch-authored-observations)
+to share scene admission across viewports while retaining every diagnostic and source guard.
 See [target selection and coverage](docs/game-verification.md#target-selection).
 
 Run a static target check before building or exporting. It reports missing
@@ -402,7 +457,8 @@ Use fresh report paths and run measurements separately from builds. These checks
 measure idle playback on this machine, including CPU frame cost, startup and
 Wasm memory; they do not exercise your game's input or establish native desktop
 performance. For simulation costs, use the [paired release CLI profiler](docs/performance.md#typed-runtime-lookups--2026-10-19)
-or [atomic staging matrix](docs/atomic-staging-performance.md). Each defines its
+the [composed actor workload](docs/composition-scaling.md), or the
+[atomic staging matrix](docs/atomic-staging-performance.md). Each defines its
 fixture, provenance checks, timing scope and reuse limits.
 
 ## Extend the engine in Rust
@@ -431,8 +487,8 @@ Node.js 22+ and `npm ci`; acceptance helpers require Python 3.9+.
 
 ```sh
 cargo fmt --all -- --check
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked -j2
+cargo clippy --workspace --all-targets --locked -j2 -- -D warnings
 npm ci
 npm run format:check
 npm run test:host
@@ -453,6 +509,19 @@ stop; prune only identified unused files and preserve the current CLI and warm
 dependencies. Do not use broad `cargo clean` for routine maintenance.
 [The storage guide](docs/build-storage.md) covers offline proof-project cleanup
 and retention of source, reports, saves and exports.
+
+### Repository workflow
+
+`main` is the integration branch. Start engine work from an up-to-date `main` on
+a short-lived task branch. Inspect the working tree before switching branches;
+keep unrelated edits and local task state intact. Merge completed PRs with their
+history preserved, then retire branches only after confirming their tips are
+ancestors of `main`.
+
+For an agent handoff, report the commit/branch, changed behavior, exact checks
+and evidence paths, remaining limits, and any running services or retained build
+caches. A previous acceptance report describes its recorded build; rerun affected
+checks after changing the implementation.
 
 ## Structure and current scope
 

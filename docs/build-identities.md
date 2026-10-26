@@ -10,9 +10,73 @@ target/debug/engine build-status --project /absolute/game
 target/debug/engine build --project /absolute/game --profile dev
 ```
 
+For the first assertion after a gameplay edit, [native feedback](native-feedback.md)
+compiles only the dev native application into the project-private Cargo cache. It
+uses the same simulation/authoring identities and fresh source observations, but
+never publishes or selects a bundle. Paired build, verification and export remain
+the acceptance routes.
+
 `build-status` is read-only. It reports the selected publication and independently
 checks retained dev/release profiles. `build` may run trusted Cargo code and select
 a publication. Export builds release without replacing the selected preview.
+
+## Stable project build settings
+
+Engine-managed builds default to two Cargo jobs. Set the project's limit once in
+`engine.toml`; integers from 1 through 64 are accepted:
+
+```toml
+[build]
+jobs = 2
+```
+
+Build, test, discovery/status and export use the same effective setting. The
+caller does not need to export `CARGO_BUILD_JOBS`: unset, different or invalid
+caller values do not change freshness. `build_settings.jobs` reports the effective
+limit; `caller_job_limit_overridden` reports whether that caller variable was set.
+Direct `cargo` commands remain outside this engine policy.
+
+The orchestrator sets the Cargo process environment and a `build.jobs` command-line
+configuration override. Explicit Cargo `[env]` declarations can still set a
+build script's environment; those configuration files remain fingerprinted. The
+actual job limit stays pinned. Cargo documents the [configuration precedence](https://doc.rust-lang.org/cargo/reference/config.html#command-line-overrides).
+Jobs remain part of identity because build scripts can observe execution settings.
+Changing the project setting conservatively invalidates native and Wasm builds;
+other compiler flags, profile settings, Cargo configuration and dependency locks
+remain guarded. This is not a hermetic compiler environment.
+
+Freshness reports include bounded `invalidation.changed_inputs` file rows and
+`invalidation.configuration_changes` rows naming compiler/profile/policy keys.
+Values are SHA256 observations, not raw compiler environment values. Each list
+retains at most 32 entries, reports its total and flags truncation. Both kinds can
+change at once. `previous_configuration_available:false` identifies an older
+publication without this diagnostic index; it does not authorize reuse.
+`invalidation.remediation.command` supplies explicit rebuild arguments when stale.
+Read-only stale-build errors carry these findings and the existing rebuild plan.
+Rebuilding never refreshes a pending scene edit's original publication guards.
+
+The execution-policy identity changes once when adopting this version, so old
+publications require an explicit rebuild. Exact checkpoints retain their existing
+simulation-compatibility rules; no save migration is implied.
+
+Repeat the public check using a retained existing counter fixture:
+
+```sh
+python3 scripts/check-build-settings.py --fixture EXISTING_COUNTER_PROJECT \
+  --output test-results/build-settings-new
+```
+
+It copies bounded source only, builds one private native/Wasm bundle, checks
+caller-variable variants and measured no-compile reuse, then probes source,
+manifest, lock and compiler changes and runs iteration verification. The source
+fixture remains untouched. Compiler children are reaped before guarded cleanup;
+reports and publications remain. `--keep-build-cache` is only for an immediate
+follow-up on that owned copy; clean it once the follow-up ends.
+
+The [build-settings acceptance record](build-settings-acceptance.json) contains
+the caller-environment regression, public reuse/invalidation checks, fresh-agent
+edit trial and cleanup receipts. Its wall-clock timings were measured on a shared
+Mac with other compilations running; they are not isolated compiler benchmarks.
 
 ## Read the identities separately
 
@@ -119,6 +183,19 @@ dev and release identities from that observation, with each profile's own compil
 environment. This observation is never cached between requests. Later verification
 stages and publication continue to read and check their own current source bytes.
 
+Within each observation, include/import tokens borrow the file bytes and decode
+literal values only when consumed. Rust keeps the six-token windows required by
+include/path recognition; JavaScript retains full token history for regex
+disambiguation. A conservative Rust prefilter avoids parsing ordinary `path`
+variables, falling back for comments and character literals near attributes.
+Directory inventories, file reads and hashes remain fresh at every boundary;
+there is no metadata-based or cross-request source cache. The repeatable
+`source_observation_benchmark` compares complete build-input digests as well as
+timings; see [measurement commands](../scripts/README.md#warm-verification-measurements).
+The [source-scan acceptance](source-scan-acceptance.json) records paired digest
+equivalence, native/Wasm save checks and complete warm verification timings,
+with background-load limitations stated separately from the isolated scan result.
+
 When dependency inspection proves the authoring/renderer boundaries independent:
 
 | Edit | Native | Wasm | Package | Exact checkpoint | Authoring observation |
@@ -163,6 +240,23 @@ artifacts rather than borrowing an unhashed SDK Cargo library. Both native and
 Wasm payload hashes, the complete browser package, and retained input provenance
 are checked before reuse. Generated bindgen JavaScript and all copied package
 files are part of package verification.
+
+Within each integrity check, one bounded package scan supplies the raw browser
+hash, the hash with only the Studio build stamp normalized, and the individual
+Wasm hash. These digests share the same observed bytes; nothing is cached across
+commands or freshness boundaries. Every subsequent check rereads the files,
+including when size and modification time are unchanged. The native payload,
+input index, provenance, package inventory and identity checks remain required.
+The [verification-loop evidence](verification-loop-acceptance.json) records the
+paired scan timings, complete warm iterations, tamper controls and storage cleanup.
+
+On Apple Silicon macOS, native authoring enables the SHA-256 library's
+CPU-detected accelerated backend. It produces the same SHA-256 bytes and falls
+back to software when the CPU feature is unavailable. Other hosts and Wasm keep
+their existing backend. This changes neither the hash format nor the required
+reads: sources and complete publications are still reobserved at every admission
+boundary. See the [scenario-setup measurement](scenario-setup-acceptance.json)
+and the repeatable profiler in [the scripts guide](../scripts/README.md#warm-verification-measurements).
 
 The build lock serializes publishers. Source observations are checked again
 after compilation and before publication. A concurrent source change rejects the

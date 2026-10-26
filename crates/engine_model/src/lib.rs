@@ -68,7 +68,7 @@ mod validation;
 #[cfg(test)]
 mod validation_equivalence;
 pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap, validate_sprite_geometry};
-pub use validation::ValidationContext;
+pub use validation::{RuntimeValidationValues, ValidationContext};
 
 pub const TRANSFORM: &str = "engine.transform3d@1";
 pub const SHAPE: &str = "engine.shape@1";
@@ -198,6 +198,30 @@ impl Scene {
     }
 
     pub fn validate_with_registry(&self, registry: &ComponentRegistry) -> Vec<Diagnostic> {
+        self.validate_registry_values(registry, None)
+    }
+
+    /// Internal live-validation projection for a trusted runtime caller only.
+    /// Before encoding, the caller must use `runtime_validation_components` to
+    /// prove every consumer is paired and preserve all metadata/membership.
+    /// Every supplied value must match its original registration and be proven
+    /// identical to its JSON roundtrip with all numbers within wire bounds.
+    /// No serializer or semantic callback may execute speculatively and rerun.
+    /// This is not an alternate public scene-admission or transport interface.
+    #[doc(hidden)]
+    pub fn validate_runtime_projection(
+        &self,
+        registry: &ComponentRegistry,
+        values: &RuntimeValidationValues<'_>,
+    ) -> Vec<Diagnostic> {
+        self.validate_registry_values(registry, Some(values))
+    }
+
+    fn validate_registry_values(
+        &self,
+        registry: &ComponentRegistry,
+        live: Option<&RuntimeValidationValues<'_>>,
+    ) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
         if self.schema_version != 1 {
             diagnostics.push(Diagnostic::new(
@@ -263,7 +287,19 @@ impl Scene {
                 component_path.push_str(&pointer_segment(kind));
                 match registry.components.get(kind) {
                     Some(spec) => {
-                        if spec.cache_decode {
+                        if let Some(value) = live.and_then(|live| live.get(id, kind)) {
+                            let Some(typed) = spec.typed.as_ref().filter(|typed| {
+                                spec.runtime_live && typed.type_id == value.type_id()
+                            }) else {
+                                diagnostics.push(Diagnostic::new(
+                                    "invalid_runtime_projection",
+                                    &component_path,
+                                    "Live value does not match its enabled typed registration",
+                                ));
+                                continue;
+                            };
+                            diagnostics.extend((typed.live_validate)(value, &component_path));
+                        } else if spec.cache_decode {
                             let typed = spec
                                 .typed
                                 .as_ref()
@@ -305,9 +341,9 @@ impl Scene {
         }
         self.validate_hierarchy(&mut diagnostics);
         for validator in registry.scene_validators.values() {
-            diagnostics.extend(match validator {
-                RegisteredSceneValidator::Raw(validate) => validate(self),
-                RegisteredSceneValidator::Context(validate) => validate(&context),
+            diagnostics.extend(match &validator.callback {
+                SceneValidatorCallback::Raw(validate) => validate(self),
+                SceneValidatorCallback::Context(validate) => validate(&context),
             });
         }
         diagnostics
@@ -656,21 +692,50 @@ type ContextComponentValidator = std::sync::Arc<
 struct TypedComponentValidation {
     type_id: std::any::TypeId,
     validate: ContextComponentValidator,
+    live_validate: LiveComponentValidator,
 }
+type LiveComponentValidator =
+    std::sync::Arc<dyn Fn(&dyn std::any::Any, &str) -> Vec<Diagnostic> + Send + Sync>;
 
 #[derive(Clone)]
-enum RegisteredSceneValidator {
+enum SceneValidatorCallback {
     Raw(SceneValidator),
     Context(ContextSceneValidator),
 }
 
 #[derive(Clone)]
+struct RegisteredSceneValidator {
+    identity: std::sync::Arc<()>,
+    callback: SceneValidatorCallback,
+    runtime_reads: Option<RuntimeSceneReads>,
+}
+
+#[derive(Clone)]
+struct RuntimeSceneReads {
+    components: BTreeSet<String>,
+    blocked_present: BTreeSet<String>,
+}
+
+/// Opaque identities captured before a trusted registration batch. Cloning a
+/// registry preserves identities; re-registering a callback creates a new one.
+#[doc(hidden)]
+pub struct SceneValidatorRegistrations(BTreeMap<String, std::sync::Arc<()>>);
+
+/// Identity of the exact model registration paired with a live component codec.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct RuntimeComponentRegistration(std::sync::Arc<()>);
+
+#[derive(Clone)]
 struct ComponentSpec {
+    identity: std::sync::Arc<()>,
     descriptor: Value,
     validate: ComponentValidator,
     typed: Option<TypedComponentValidation>,
     cache_decode: bool,
     share_identical_decode: bool,
+    runtime_live: bool,
+    original_typed_semantics: bool,
     asset_references: Option<Vec<AssetReferenceDeclaration>>,
 }
 
@@ -708,11 +773,14 @@ impl ComponentRegistry {
         self.components.insert(
             name.into(),
             ComponentSpec {
+                identity: std::sync::Arc::new(()),
                 descriptor,
                 validate: std::sync::Arc::new(validate),
                 typed: None,
                 cache_decode: false,
                 share_identical_decode: false,
+                runtime_live: false,
+                original_typed_semantics: false,
                 asset_references: None,
             },
         );
@@ -739,6 +807,15 @@ impl ComponentRegistry {
         })?;
         self.components.get_mut(name).unwrap().typed = Some(TypedComponentValidation {
             type_id: std::any::TypeId::of::<T>(),
+            live_validate: std::sync::Arc::new(move |value, path| {
+                let component = value
+                    .downcast_ref::<T>()
+                    .expect("Live component type checked");
+                validate(component)
+                    .err()
+                    .map(|error| vec![Diagnostic::new("invalid_component", path, error)])
+                    .unwrap_or_default()
+            }),
             validate: std::sync::Arc::new(move |context, name, value, path| {
                 match context.decode_value::<T>(name, value) {
                     Ok(component) => validate(&component)
@@ -749,7 +826,156 @@ impl ComponentRegistry {
                 }
             }),
         });
+        self.components
+            .get_mut(name)
+            .unwrap()
+            .original_typed_semantics = true;
         Ok(())
+    }
+
+    /// Trusted experimental opt-in: the live adapter must prove that the
+    /// borrowed value equals its JSON roundtrip and satisfies numeric transport.
+    /// Its serde codecs must be deterministic and have no observable effects;
+    /// opting in explicitly permits skipping those codecs during validation.
+    /// The original semantic validator still runs at its normal ordered slot.
+    /// Raw registrations cannot opt in; removal/re-registration drops this flag.
+    #[doc(hidden)]
+    pub fn enable_runtime_component_validation<T: 'static>(
+        &mut self,
+        name: &str,
+    ) -> Result<(), String> {
+        let spec = self
+            .components
+            .get_mut(name)
+            .ok_or_else(|| format!("Component {name} is not registered."))?;
+        if !spec
+            .typed
+            .as_ref()
+            .is_some_and(|typed| typed.type_id == std::any::TypeId::of::<T>())
+        {
+            return Err(format!(
+                "Component {name} is not registered with the requested Rust type."
+            ));
+        }
+        if !spec.original_typed_semantics {
+            return Err(format!(
+                "Component {name} has an overridden JSON validator and cannot use its original typed callback."
+            ));
+        }
+        spec.runtime_live = true;
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn capture_scene_validator_registrations(&self) -> SceneValidatorRegistrations {
+        SceneValidatorRegistrations(
+            self.scene_validators
+                .iter()
+                .map(|(name, validator)| (name.clone(), validator.identity.clone()))
+                .collect(),
+        )
+    }
+
+    /// Certify only callbacks installed since the captured registration batch.
+    /// Trusted callbacks may inspect all metadata and component membership, but
+    /// promise to read JSON payloads only from `components`. They may receive an
+    /// internal projection with other payloads withheld. `blocked_present`
+    /// disables that projection whenever any listed component exists, including
+    /// owners that can invoke custom callbacks with unrestricted scene access.
+    /// Existing raw/context registrations remain opaque unless explicitly paired
+    /// with this contract. This declaration is not inferred from public names.
+    #[doc(hidden)]
+    pub fn declare_runtime_scene_reads_since(
+        &mut self,
+        before: &SceneValidatorRegistrations,
+        components: &BTreeSet<String>,
+        blocked_present: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        for (name, validator) in &mut self.scene_validators {
+            if before
+                .0
+                .get(name)
+                .is_some_and(|identity| std::sync::Arc::ptr_eq(identity, &validator.identity))
+            {
+                continue;
+            }
+            validator.runtime_reads = Some(RuntimeSceneReads {
+                components: components.clone(),
+                blocked_present: blocked_present.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Determine payloads that every paired callback promises not to inspect.
+    /// An opaque callback or present blocker selects the complete legacy path
+    /// before any serializers or semantic callbacks execute.
+    #[doc(hidden)]
+    pub fn runtime_validation_components(&self, present: &BTreeSet<&str>) -> BTreeSet<String> {
+        let mut candidates: BTreeSet<_> = self
+            .components
+            .iter()
+            .filter(|(name, spec)| {
+                present.contains(name.as_str())
+                    && spec.runtime_live
+                    && spec.asset_references.as_ref().is_none_or(Vec::is_empty)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        if candidates.is_empty() {
+            return candidates;
+        }
+        for validator in self.scene_validators.values() {
+            let Some(reads) = &validator.runtime_reads else {
+                return BTreeSet::new();
+            };
+            if reads
+                .blocked_present
+                .iter()
+                .any(|name| present.contains(name.as_str()))
+            {
+                return BTreeSet::new();
+            }
+            candidates.retain(|name| !reads.components.contains(name));
+            if candidates.is_empty() {
+                break;
+            }
+        }
+        candidates
+    }
+
+    #[doc(hidden)]
+    pub fn runtime_validation_type(&self, name: &str) -> Option<std::any::TypeId> {
+        let spec = self.components.get(name)?;
+        spec.runtime_live.then(|| {
+            spec.typed
+                .as_ref()
+                .expect("Typed runtime component")
+                .type_id
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn capture_runtime_component_registration(
+        &self,
+        name: &str,
+    ) -> Option<RuntimeComponentRegistration> {
+        let spec = self.components.get(name)?;
+        spec.runtime_live
+            .then(|| RuntimeComponentRegistration(spec.identity.clone()))
+    }
+
+    #[doc(hidden)]
+    pub fn runtime_component_registration_matches(
+        &self,
+        name: &str,
+        registration: &RuntimeComponentRegistration,
+    ) -> bool {
+        self.components.get(name).is_some_and(|spec| {
+            spec.runtime_live
+                && spec.asset_references.as_ref().is_none_or(Vec::is_empty)
+                && std::sync::Arc::ptr_eq(&spec.identity, &registration.0)
+        })
     }
 
     /// Reuse this typed decode during one scene validation. Semantic validation
@@ -781,6 +1007,11 @@ impl ComponentRegistry {
         validate: impl Fn(&Value, &str) -> Vec<Diagnostic> + Send + Sync + 'static,
     ) {
         let spec = self.components.get_mut(name).expect("registered built-in");
+        // Replacing even a built-in JSON validation path requires a new live
+        // opt-in; the earlier paired semantic callback is no longer authority.
+        spec.runtime_live = false;
+        spec.identity = std::sync::Arc::new(());
+        spec.original_typed_semantics = false;
         assert!(
             spec.typed.is_some(),
             "borrowed path retains a typed registration"
@@ -816,7 +1047,11 @@ impl ComponentRegistry {
         }
         self.scene_validators.insert(
             name.into(),
-            RegisteredSceneValidator::Raw(std::sync::Arc::new(validate)),
+            RegisteredSceneValidator {
+                identity: std::sync::Arc::new(()),
+                callback: SceneValidatorCallback::Raw(std::sync::Arc::new(validate)),
+                runtime_reads: None,
+            },
         );
         Ok(())
     }
@@ -833,7 +1068,11 @@ impl ComponentRegistry {
         }
         self.scene_validators.insert(
             name.into(),
-            RegisteredSceneValidator::Context(std::sync::Arc::new(validate)),
+            RegisteredSceneValidator {
+                identity: std::sync::Arc::new(()),
+                callback: SceneValidatorCallback::Context(std::sync::Arc::new(validate)),
+                runtime_reads: None,
+            },
         );
         Ok(())
     }
@@ -1021,6 +1260,7 @@ fn validate_legacy_component(
 /// Engine-only authoring types. There is no required player or game rule here.
 pub fn builtin_registry() -> ComponentRegistry {
     let mut registry = ComponentRegistry::new();
+    let runtime_callbacks = registry.capture_scene_validator_registrations();
     let catalog = legacy_catalog();
     for kind in [TRANSFORM, SHAPE, BODY] {
         registry
@@ -1124,6 +1364,19 @@ pub fn builtin_registry() -> ComponentRegistry {
             .collect(),
         )
         .expect("builtin material assets");
+    let mut reads: BTreeSet<String> = registry.catalog()["components"]
+        .as_object()
+        .expect("Component catalog")
+        .keys()
+        .cloned()
+        .collect();
+    // Core installs this type after the model registry. Several model callbacks
+    // already read its active flag, so registration-time catalog keys alone are
+    // not their complete payload-read vocabulary.
+    reads.insert("engine.presentation@1".into());
+    registry
+        .declare_runtime_scene_reads_since(&runtime_callbacks, &reads, &BTreeSet::new())
+        .expect("Builtin scene read contract");
     registry
 }
 
@@ -1268,6 +1521,47 @@ impl<'de> Deserialize<'de> for UniqueJson {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_projection_builtin_reads_include_later_core_presentation_payload() {
+        let mut registry = builtin_registry();
+        registry
+            .register::<Value>("engine.presentation@1", json!({}), |_| Ok(()))
+            .unwrap();
+        registry
+            .enable_runtime_component_validation::<Value>("engine.presentation@1")
+            .unwrap();
+        let present = BTreeSet::from(["engine.presentation@1"]);
+        assert!(registry.runtime_validation_components(&present).is_empty());
+    }
+
+    #[test]
+    fn runtime_projection_borrowed_override_cannot_reenable_original_typed_callback() {
+        let mut registry = ComponentRegistry::new();
+        registry
+            .register::<u64>("test.number@1", json!({}), |_| Ok(()))
+            .unwrap();
+        registry
+            .enable_runtime_component_validation::<u64>("test.number@1")
+            .unwrap();
+        registry.set_borrowed_validator("test.number@1", |_, path| {
+            vec![Diagnostic::new("override", path, "Original JSON override")]
+        });
+        assert!(
+            registry
+                .enable_runtime_component_validation::<u64>("test.number@1")
+                .is_err()
+        );
+        assert_eq!(
+            registry.validate_component("test.number@1", &json!(1)),
+            vec![Diagnostic::new("override", "", "Original JSON override")]
+        );
+        assert!(
+            registry
+                .runtime_validation_components(&BTreeSet::from(["test.number@1"]))
+                .is_empty()
+        );
+    }
 
     fn has_code(scene: &Scene, code: &str) -> bool {
         scene

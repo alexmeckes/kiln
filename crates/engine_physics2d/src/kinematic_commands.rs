@@ -1,0 +1,468 @@
+//! Ordinary kinematic commands use position targets only during their accepted
+//! step. Restore the legacy dimensional body type and hold with zero velocity.
+use engine_core::kinematic_commands::*;
+use engine_core::{EngineWorld, Transform, deferred_commands::EntityLifetime};
+use rapier2d::prelude::*;
+use std::collections::BTreeMap;
+pub(crate) fn eligible(world: &EngineWorld, id: &str) -> bool {
+    world
+        .get::<crate::RigidBody2d>(id)
+        .is_some_and(|b| b.kind == crate::BodyKind2d::Kinematic)
+        && world.get::<crate::CharacterController2d>(id).is_none()
+        && world.get::<crate::TopDownController2d>(id).is_none()
+        && world.get::<crate::CharacterPlatform2d>(id).is_none()
+}
+pub fn queue_kinematic_command(
+    world: &mut EngineWorld,
+    target: &EntityLifetime,
+    command: KinematicCommand,
+) -> Result<KinematicCommandId, String> {
+    if !command_eligible(world, &target.entity_id, &command) {
+        return Err("Kinematic command requires matching ordinary-body or explicit platform authority; controllers remain exclusive".into());
+    }
+    enqueue::<2>(world, target, command)
+}
+pub fn queue_platform_move(
+    world: &mut EngineWorld,
+    target: &EntityLifetime,
+    request: engine_core::rotation_move::RotationMove,
+) -> Result<KinematicCommandId, String> {
+    queue_kinematic_command(world, target, KinematicCommand::MovePlatform { request })
+}
+fn command_eligible(world: &EngineWorld, id: &str, command: &KinematicCommand) -> bool {
+    if matches!(command, KinematicCommand::MovePlatform { .. }) {
+        crate::platform_motion::eligible(world, id)
+    } else if matches!(command, KinematicCommand::Recover { .. }) {
+        eligible(world, id) || crate::platform_motion::eligible(world, id)
+    } else {
+        eligible(world, id)
+    }
+}
+struct StepBody {
+    record: usize,
+    original_type: RigidBodyType,
+    sweep: Option<KinematicSweep>,
+    slide: Option<engine_core::slide_test::SlideTestResult>,
+    rotation: Option<engine_core::rotation_move::RotationMoveResult>,
+    platform: bool,
+}
+pub(crate) struct StepCommands {
+    pub controls: KinematicCommands<2>,
+    bodies: BTreeMap<String, StepBody>,
+    pub batches: crate::kinematic_batches::BatchStep,
+}
+pub(crate) fn apply(world: &mut EngineWorld, dt: f32) -> Result<Option<StepCommands>, String> {
+    let controls = world
+        .resource::<KinematicCommands<2>>()
+        .ok_or("Missing kinematic commands")?;
+    validate(controls)?;
+    if dt <= 0.
+        || (controls.records.iter().all(|r| r.outcome.is_some())
+            && world
+                .resource::<engine_core::kinematic_batches::KinematicBatches<2>>()
+                .is_none_or(|q| q.records.iter().all(|r| r.outcome.is_some())))
+    {
+        return Ok(None);
+    }
+    let state = world
+        .resource::<crate::state::PhysicsState>()
+        .ok_or("Missing physics solver")?;
+    // One bounded schedule for this dimension. Failed or superseded eligible
+    // requests may conservatively increase the count, but cannot decrease safety.
+    let rotation_steps = controls
+        .records
+        .iter()
+        .filter(|r| {
+            r.outcome.is_none()
+                && world.entity_lifetime(&r.target.entity_id).as_ref() == Some(&r.target)
+                && eligible(world, &r.target.entity_id)
+                && world.is_entity_active(&r.target.entity_id)
+        })
+        .filter_map(|r| match &r.command {
+            KinematicCommand::MoveAndRotate { request } => Some(
+                engine_core::rotation_move::rotation_move_steps(request.angle),
+            ),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(1)
+        .max(crate::kinematic_batches::steps(world));
+    let mut plan = StepCommands {
+        controls: controls.clone(),
+        bodies: BTreeMap::new(),
+        batches: crate::kinematic_batches::prepare(world, dt, rotation_steps)?,
+    };
+    let mut staged = BTreeMap::new();
+    for i in 0..plan.controls.records.len() {
+        let r = &mut plan.controls.records[i];
+        if r.outcome.is_some() {
+            continue;
+        }
+        let id = &r.target.entity_id;
+        if world.entity_lifetime(id).as_ref() != Some(&r.target) {
+            r.outcome = Some(KinematicOutcome::TargetExpired);
+            continue;
+        }
+        if !command_eligible(world, id, &r.command) || !state.links.contains_key(id) {
+            r.outcome = Some(KinematicOutcome::UnsupportedBody);
+            continue;
+        }
+        if !world.is_entity_active(id) {
+            continue;
+        }
+        let link = &state.links[id];
+        let mut body = state.world.bodies[link.body].clone();
+        let original_type = body.body_type();
+        let mut next = match &r.command {
+            KinematicCommand::MoveTo { pose } | KinematicCommand::Teleport { pose } => {
+                crate::geometry::pose(&Transform {
+                    translation: pose.translation,
+                    rotation: pose.rotation,
+                    ..Default::default()
+                })
+            }
+            KinematicCommand::MoveAndRotate { .. }
+            | KinematicCommand::MovePlatform { .. }
+            | KinematicCommand::Recover { .. } => *body.position(),
+            KinematicCommand::MoveAndCollide { displacement, .. }
+            | KinematicCommand::MoveAndSlide { displacement, .. } => {
+                let mut next = *body.position();
+                next.translation += Vector::new(displacement[0], displacement[1]);
+                next
+            }
+        };
+        if !next.translation.is_finite() || next.translation.abs().max_element() > 100000. {
+            r.outcome = Some(KinematicOutcome::PoseOutOfRange);
+            continue;
+        }
+        let teleport = matches!(
+            r.command,
+            KinematicCommand::Teleport { .. } | KinematicCommand::Recover { .. }
+        );
+        let check_endpoint = |body: &mut rapier2d::prelude::RigidBody,
+                              next: Pose,
+                              step_dt: f32|
+         -> Result<(), KinematicOutcome> {
+            let local =
+                crate::geometry::local_from_pose(&next, &link.world_template, link.parent_matrix);
+            if crate::geometry::validate_transform(&local).is_err() {
+                return Err(KinematicOutcome::PoseOutOfRange);
+            }
+            if link.config.lock_rotation && next.rotation != body.position().rotation {
+                return Err(KinematicOutcome::UnsupportedBody);
+            }
+            if !teleport {
+                body.recompute_mass_properties_from_colliders(&state.world.colliders);
+                let v = RigidBodyPosition {
+                    position: *body.position(),
+                    next_position: next,
+                }
+                .interpolate_velocity(1. / step_dt, body.mass_properties().local_mprops.local_com);
+                if (engine_core::body_controls::BodyCommand::SetVelocity {
+                    linear: [v.linvel.x, v.linvel.y, 0.],
+                    angular: [0., 0., v.angvel],
+                })
+                .validate::<2>()
+                .is_err()
+                {
+                    return Err(KinematicOutcome::VelocityOutOfRange);
+                }
+            }
+            Ok(())
+        };
+        if let Err(outcome) = check_endpoint(&mut body, next, dt) {
+            r.outcome = Some(outcome);
+            continue;
+        }
+        if let KinematicCommand::Recover {
+            clearance,
+            max_distance,
+            max_iterations,
+        } = &r.command
+        {
+            let request = engine_core::recovery_test::RecoveryTest {
+                from: crate::rotation_move::observed(body.position()),
+                clearance: *clearance,
+                max_distance: *max_distance,
+                max_iterations: *max_iterations,
+            };
+            let result = match crate::test_recovery(world, &r.target, &request) {
+                Ok(result) => result,
+                Err(_) => {
+                    r.outcome = Some(KinematicOutcome::QueryFailed);
+                    continue;
+                }
+            };
+            if result.unresolved {
+                r.recovery = Some(result);
+                r.outcome = Some(KinematicOutcome::RecoveryUnresolved);
+                continue;
+            }
+            next.translation = Vector::new(result.end.translation[0], result.end.translation[1]);
+            if let Err(outcome) = check_endpoint(&mut body, next, dt) {
+                r.outcome = Some(outcome);
+                continue;
+            }
+            r.recovery = Some(result);
+        }
+        let mut sweep = None;
+        if let KinematicCommand::MoveAndCollide {
+            displacement,
+            margin,
+        } = &r.command
+        {
+            let delta = Vector::new(displacement[0], displacement[1]);
+            let (resolved, hit) = match crate::kinematic_sweep::resolve(
+                state,
+                id,
+                *body.position(),
+                delta,
+                *margin,
+            ) {
+                Ok(result) => result,
+                Err(outcome) => {
+                    r.outcome = Some(outcome);
+                    continue;
+                }
+            };
+            next = resolved;
+            sweep = Some(KinematicSweep {
+                start: [body.translation().x, body.translation().y, 0.],
+                travel: [0.; 3],
+                remainder: *displacement,
+                hit,
+            });
+        }
+        let mut slide = None;
+        if let KinematicCommand::MoveAndSlide {
+            displacement,
+            margin,
+            max_slides,
+        } = &r.command
+        {
+            if let Err(outcome) = crate::kinematic_sweep::source_parts(
+                &state.world.colliders[link.collider],
+                *body.position(),
+            ) {
+                r.outcome = Some(outcome);
+                continue;
+            }
+            let request = engine_core::slide_test::SlideTest {
+                from: KinematicPose {
+                    translation: [body.translation().x, body.translation().y, 0.],
+                    rotation: glam::Quat::from_rotation_z(body.rotation().angle()).to_array(),
+                },
+                displacement: *displacement,
+                margin: *margin,
+                max_slides: *max_slides,
+            };
+            let result = match crate::test_slide(world, &r.target, &request) {
+                Ok(result) => result,
+                Err(_) => {
+                    r.outcome = Some(KinematicOutcome::QueryFailed);
+                    continue;
+                }
+            };
+            // Preserve the backend orientation exactly; a quaternion/angle roundtrip
+            // could otherwise introduce angular motion in a translation-only command.
+            next = *body.position();
+            next.translation = Vector::new(result.end.translation[0], result.end.translation[1]);
+            slide = Some(result);
+        }
+        if slide.is_some() {
+            // Sliding can redirect travel into another axis; recheck local-frame
+            // and velocity limits on the resolved endpoint before publication.
+            if let Err(outcome) = check_endpoint(&mut body, next, dt) {
+                r.outcome = Some(outcome);
+                continue;
+            }
+        }
+        let platform = matches!(r.command, KinematicCommand::MovePlatform { .. });
+        let mut rotation = None;
+        if let KinematicCommand::MoveAndRotate { request }
+        | KinematicCommand::MovePlatform { request } = &r.command
+        {
+            body.recompute_mass_properties_from_colliders(&state.world.colliders);
+            let com = body.mass_properties().local_mprops.local_com;
+            if platform
+                && let Err(outcome) = crate::platform_motion::admit(world, id, &body, request, dt)
+            {
+                r.outcome = Some(outcome);
+                continue;
+            }
+            let steps = if platform { 1 } else { rotation_steps };
+            let path = request.path(
+                r.target.clone(),
+                crate::rotation_move::observed(body.position()),
+            );
+            let result =
+                match crate::rotation_move::plan(world, path, request, [com.x, com.y, 0.], steps) {
+                    Ok(result) => result,
+                    Err(_) => {
+                        r.outcome = Some(KinematicOutcome::QueryFailed);
+                        continue;
+                    }
+                };
+            // Check every actual short solver path before publishing any body.
+            let mut probe = body.clone();
+            let mut failure = None;
+            for segment in &result.segments {
+                let end = crate::rotation_move::backend(&segment.end());
+                if let Err(outcome) = check_endpoint(&mut probe, end, dt / steps as f32) {
+                    failure = Some(outcome);
+                    break;
+                }
+                probe.set_position(end, true);
+            }
+            if let Some(outcome) = failure {
+                r.outcome = Some(outcome);
+                continue;
+            }
+            next = crate::rotation_move::backend(&result.end());
+            rotation = Some(result);
+        }
+        body.set_body_type(RigidBodyType::KinematicPositionBased, true);
+        body.set_linvel(Vector::ZERO, true);
+        body.set_angvel(0., true);
+        if teleport {
+            body.set_position(next, true);
+        }
+        body.set_next_kinematic_position(next);
+        if platform {
+            crate::platform_motion::set_resolved_velocity(&mut body, next, dt);
+        }
+        let id = id.clone();
+        staged.insert(id.clone(), body);
+        if let Some(previous) = plan.bodies.insert(
+            id,
+            StepBody {
+                record: i,
+                original_type,
+                sweep,
+                slide,
+                rotation,
+                platform,
+            },
+        ) {
+            plan.controls.records[previous.record].outcome = Some(KinematicOutcome::Superseded);
+        }
+    }
+    let state = world.resource_mut::<crate::state::PhysicsState>().unwrap();
+    plan.batches.publish(state);
+    for (id, body) in staged {
+        *state.world.bodies.get_mut(state.links[&id].body).unwrap() = body;
+    }
+    Ok(Some(plan))
+}
+/// Capture solved motion before clearing the one-step velocity. This runs inside
+/// the solver boundary, before component publication or any checkpoint can occur.
+pub(crate) fn finish(state: &mut crate::state::PhysicsState, plan: &mut Option<StepCommands>) {
+    let Some(plan) = plan else { return };
+    plan.batches.finish(state);
+    for (id, applied) in &mut plan.bodies {
+        let body = &mut state.world.bodies[state.links[id].body];
+        let q = glam::Quat::from_rotation_z(body.rotation().angle());
+        let end = KinematicPose {
+            translation: [body.translation().x, body.translation().y, 0.],
+            rotation: q.to_array(),
+        };
+        let linear = [body.linvel().x, body.linvel().y, 0.];
+        let angular = [0., 0., body.angvel()];
+        let r = &mut plan.controls.records[applied.record];
+        r.outcome = Some(KinematicOutcome::Applied);
+        let mut sweep = applied.sweep.take();
+        if let Some(s) = &mut sweep {
+            let KinematicCommand::MoveAndCollide { displacement, .. } = &r.command else {
+                unreachable!()
+            };
+            for (i, requested) in displacement.iter().enumerate() {
+                s.travel[i] = end.translation[i] - s.start[i];
+                s.remainder[i] = requested - s.travel[i];
+            }
+        }
+        r.motion = Some(KinematicMotion {
+            end,
+            linear,
+            angular,
+            sweep,
+            slide: applied.slide.take(),
+            rotation: applied.rotation.take(),
+        });
+        body.set_body_type(applied.original_type, true);
+        body.set_linvel(Vector::ZERO, true);
+        body.set_angvel(0., true);
+    }
+}
+
+/// A turn subdivides this dimensional solver tick. Preserve every other
+/// position-based body's original COM trajectory; do not make it reach its target
+/// on the first subdivision. Game callbacks and tick-end events still run once.
+pub(crate) fn step_solver(
+    state: &mut crate::state::PhysicsState,
+    plan: &Option<StepCommands>,
+    dt: f32,
+) {
+    let rotating = plan.as_ref().is_some_and(|p| {
+        p.batches.active()
+            || p.bodies
+                .values()
+                .any(|b| !b.platform && b.rotation.is_some())
+    });
+    let filter = crate::collision_exceptions::PairFilter::new(state);
+    if !rotating {
+        state.world.step_with_events(&filter, &());
+        return;
+    }
+    let steps = plan
+        .as_ref()
+        .unwrap()
+        .bodies
+        .values()
+        .filter(|b| !b.platform)
+        .find_map(|b| b.rotation.as_ref().map(|r| r.steps))
+        .unwrap_or_else(|| plan.as_ref().unwrap().batches.steps);
+    let targets: Vec<_> = state
+        .world
+        .bodies
+        .iter()
+        .filter(|(_, b)| b.body_type() == RigidBodyType::KinematicPositionBased)
+        .map(|(h, b)| {
+            let start = *b.position();
+            let end = *b.next_position();
+            let com = b.mass_properties().local_mprops.local_com;
+            let velocity = RigidBodyPosition {
+                position: start,
+                next_position: end,
+            }
+            .interpolate_velocity(1., com);
+            (h, start, end, com, velocity)
+        })
+        .collect();
+    state.world.integration_parameters.dt = dt / steps as f32;
+    for index in 0..steps {
+        let fraction = (index + 1) as f32 / steps as f32;
+        for (handle, start, end, com, velocity) in &targets {
+            let pose = if index + 1 == steps {
+                *end
+            } else {
+                velocity.integrate(fraction, start, com)
+            };
+            state.world.bodies[*handle].set_next_kinematic_position(pose);
+        }
+        if let Some(plan) = plan {
+            plan.batches.target_slice(state, index);
+            for (id, b) in &plan.bodies {
+                if !b.platform
+                    && let Some(rotation) = &b.rotation
+                {
+                    let segment = &rotation.segments[index.min(rotation.segments.len() - 1)];
+                    state.world.bodies[state.links[id].body]
+                        .set_next_kinematic_position(crate::rotation_move::backend(&segment.end()));
+                }
+            }
+        }
+        state.world.step_with_events(&filter, &());
+    }
+    // The saved integration contract remains the fixed tick, not its last slice.
+    state.world.integration_parameters.dt = dt;
+}

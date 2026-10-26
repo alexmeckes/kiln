@@ -8,6 +8,12 @@ pub const BODY: &str = "cb000000-0000-4000-8000-000000000002";
 pub const BUTTON: &str = "cb000000-0000-4000-8000-000000000003";
 pub const LABEL: &str = "cb000000-0000-4000-8000-000000000004";
 pub const AUDIO: &str = "cb000000-0000-4000-8000-000000000005";
+pub const MODAL_OPEN: &str = "cb000000-0000-4000-8000-000000000030";
+pub const MODAL_OUTER: &str = "cb000000-0000-4000-8000-000000000031";
+pub const MODAL_INNER: &str = "cb000000-0000-4000-8000-000000000032";
+pub const MODAL_CLOSE: &str = "cb000000-0000-4000-8000-000000000033";
+pub const DRAG_SOURCE: &str = "cb000000-0000-4000-8000-000000000040";
+pub const DROP_TARGET: &str = "cb000000-0000-4000-8000-000000000041";
 pub const OBSERVATIONS: &str = "fixture.native_observations@1";
 // A standard named type keeps the registered Rust identity identical when this
 // fixture is included by the desktop executable and the Wasm replay example.
@@ -16,6 +22,9 @@ pub fn application() -> Result<EngineBuilder, String> {
     let mut b = EngineBuilder::new();
     b.enable_player_controls("pause")?;
     b.register_action("move", "Native fixture movement", -1., 1.)?;
+    for action in ["modal_open", "modal_nested", "modal_back", "modal_close"] {
+        b.register_action(action, action, 0., 1.)?;
+    }
     b.register_action("confirm", "Native fixture button", 0., 1.)?;
     b.register_action("pad_fire", "Controller fixture button", 0., 1.)?;
     b.register_action(
@@ -33,6 +42,10 @@ pub fn application() -> Result<EngineBuilder, String> {
         contexts: vec![engine_core::input_contexts::InputContext {
             name: "game".into(),
             actions: [
+                "modal_open",
+                "modal_nested",
+                "modal_back",
+                "modal_close",
                 "move",
                 "confirm",
                 "pad_fire",
@@ -71,6 +84,21 @@ pub fn application() -> Result<EngineBuilder, String> {
             .before("physics.step")
             .before("features.ui"),
         |w, c| {
+            for (action, target, active) in [
+                ("modal_open", MODAL_OUTER, true),
+                ("modal_nested", MODAL_INNER, true),
+                ("modal_back", MODAL_INNER, false),
+                ("modal_close", MODAL_OUTER, false),
+            ] {
+                if c.input.action(action) > 0.5 {
+                    w.get_mut::<engine_features::UiFocusScope>(target)
+                        .unwrap()
+                        .active = active;
+                    w.get_mut::<engine_features::UiElement>(target)
+                        .unwrap()
+                        .visible = active;
+                }
+            }
             let pressed = w.action_state("game", "confirm").unwrap().just_pressed;
             w.get_mut::<Transform>(MOVING)
                 .ok_or("Missing moving shape")?
@@ -92,6 +120,29 @@ pub fn scene(audio: &str) -> Scene {
  "engine.input_map@1":{"pointer_lock":true,"bindings":[{"kind":"gamepad_player_button","player":0,"button":2,"action":"pad_fire"},{"kind":"gamepad_player_axis","player":0,"axis":0,"action":"move","deadzone":0.2,"scale":1},{"kind":"mouse_axis","axis":"x","action":"look_x","sensitivity":0.01},{"kind":"mouse_axis","axis":"wheel","action":"wheel","sensitivity":0.01},{"kind":"keyboard","code":"KeyD","action":"move","value":1},{"kind":"keyboard","code":"KeyA","action":"move","value":-1},{"kind":"keyboard","code":"KeyP","action":"pause","value":1},{"kind":"keyboard","code":"Enter","action":"confirm","value":1},{"kind":"pointer_axis","axis":"x","action":"pointer_x","min":-10,"max":10},{"kind":"pointer_plane_axis","normal":[0,1,0],"offset":0,"axis":"x","action":"aim_x","min":-20,"max":20},{"kind":"pointer_plane_axis","normal":[0,1,0],"offset":0,"axis":"z","action":"aim_z","min":-20,"max":20}]}}},
  BODY:{"label":"Solver body","parent":null,"components":{"engine.transform3d@1":{"translation":[1,3,0],"rotation":[0,0,0,1],"scale":[0.7,0.7,0.7]},"engine.shape@1":{"kind":"box","color":[0.9,0.4,0.2]},"engine.rigid_body@1":{"kind":"dynamic","mass":1,"restitution":0.1,"friction":0.5,"velocity":[0,0,0],"gravity_scale":1},"engine.collider@1":{"shape":"box","sensor":false}}},
  BUTTON:{"label":"Native button","parent":null,"components":{"engine.ui@1":{"kind":"button","text":"Confirm","rect":[20,70,180,42],"font_size":20,"background":[0.15,0.25,0.45,1],"action":"confirm"}}},
+ MODAL_OPEN:{"label":"Open modal","parent":null,"components":{"engine.ui@1":{"kind":"button","text":"Open modal","rect":[220,70,160,42],"action":"modal_open"}}},
+ MODAL_OUTER:{"label":"Outer modal","parent":null,"components":{
+    "engine.ui@1":{"kind":"button","text":"Open nested","visible":false,"rect":[220,140,160,42],"action":"modal_nested"},
+    "engine.ui_state@1":{"text":"Open nested","visible":false},
+    "engine.ui_layout@1":{},"engine.ui_focus_scope@1":{"active":false,"default_focus":MODAL_OUTER}
+ }},
+ MODAL_INNER:{"label":"Inner modal","parent":null,"components":{
+    "engine.ui@1":{"kind":"button","text":"Back","visible":false,"rect":[0,60,160,42],"action":"modal_back"},
+    "engine.ui_state@1":{"text":"Back","visible":false},
+    "engine.ui_layout@1":{"parent":MODAL_OUTER},"engine.ui_focus_scope@1":{"active":false,"default_focus":MODAL_INNER}
+ }},
+ MODAL_CLOSE:{"label":"Close modal","parent":null,"components":{
+    "engine.ui@1":{"kind":"button","text":"Close","rect":[180,0,100,42],"action":"modal_close"},
+    "engine.ui_layout@1":{"parent":MODAL_OUTER}
+ }},
+ DRAG_SOURCE:{"label":"Drag fixture source","parent":null,"components":{
+    "engine.ui@1":{"kind":"panel","text":"Drag token","rect":[20,250,120,50],"background":[0.1,0.4,0.5,1]},
+    "engine.ui_drag_source@1":{"payload":{"kind":"fixture","value":"token"},"threshold":8}
+ }},
+ DROP_TARGET:{"label":"Drag fixture target","parent":null,"components":{
+    "engine.ui@1":{"kind":"panel","text":"Drop here","rect":[180,250,140,50],"background":[0.1,0.5,0.2,1]},
+    "engine.ui_drop_target@1":{"accepts":["fixture"]}
+ }},
  LABEL:{"label":"Native status","parent":null,"components":{"engine.ui@1":{"text":"Native fixture — A/D move, P pause, F5 save, F9 load","rect":[20,16,600,42],"font_size":18,"background":[0.04,0.05,0.09,0.9],"binding":{"resource":OBSERVATIONS,"pointer":"/confirmations","format":"Confirmations: {value}"}}}},
  AUDIO:{"label":"Native PCM tone","parent":null,"components":{"engine.audio_source@1":{"asset":audio,"gain":0.08,"looped":true,"spatial":false,"autoplay":true,"duration_ticks":60}}},
  "cb000000-0000-4000-8000-000000000006":{"label":"Orthographic follow camera","parent":null,"components":{"engine.follow_camera@1":{"target":MOVING,"projection":"orthographic","ortho_height":12,"distance":15}}},

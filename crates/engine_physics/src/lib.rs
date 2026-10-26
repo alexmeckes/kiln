@@ -11,6 +11,34 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod material;
+pub use material::{PHYSICS_MATERIAL, PhysicsMaterial3d, physics_material};
+mod mass_properties;
+pub use mass_properties::{BODY_MASS_PROPERTIES, BodyMassProperties3d, body_mass_properties};
+mod motion_settings;
+pub use motion_settings::{BODY_MOTION_SETTINGS, BodyMotionSettings3d};
+mod collision_exceptions;
+pub use collision_exceptions::add_collision_exception;
+mod body_controls;
+mod kinematic_batches;
+mod kinematic_commands;
+mod kinematic_sweep;
+mod motion_test;
+mod recovery_test;
+mod relative_motion;
+mod rotation_move;
+mod rotation_sweep;
+mod slide_test;
+pub use body_controls::{add_body_influence, body_motion, queue_body_command};
+pub use kinematic_batches::queue_kinematic_batch;
+pub use kinematic_commands::{queue_kinematic_command, queue_platform_move};
+pub use motion_test::test_motion;
+pub use recovery_test::test_recovery;
+pub use relative_motion::test_relative_motion;
+pub use rotation_sweep::test_rotation_sweep;
+pub use slide_test::test_slide;
+mod contacts;
+pub use contacts::PhysicsContactsPlugin;
 mod behavior_interaction;
 mod behavior_navigation;
 mod camera;
@@ -39,7 +67,9 @@ pub use character_push::{
     CharacterPushState,
 };
 mod character_motion;
+mod contact_separation;
 mod platform;
+mod platform_motion;
 mod ragdoll;
 mod ragdoll_balance;
 mod ragdoll_fit;
@@ -179,6 +209,9 @@ struct BodyLink {
     body: RigidBodyHandle,
     collider: ColliderHandle,
     config: RigidBody,
+    motion_settings: Option<BodyMotionSettings3d>,
+    mass_properties: Option<BodyMassProperties3d>,
+    physics_material: Option<PhysicsMaterial3d>,
     collider_config: Collider,
     mesh_config: Option<TriMeshCollider>,
     terrain_config: Option<engine_model::TerrainDefinition>,
@@ -197,6 +230,7 @@ struct BodyLink {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PhysicsState {
+    collision_exceptions: Vec<engine_core::collision_exceptions::CollisionException>,
     backend: String,
     #[serde(with = "world_bytes")]
     world: PhysicsWorld,
@@ -208,6 +242,7 @@ struct PhysicsState {
 impl Default for PhysicsState {
     fn default() -> Self {
         Self {
+            collision_exceptions: Vec::new(),
             backend: BACKEND.into(),
             world: PhysicsWorld::default(),
             links: BTreeMap::new(),
@@ -222,6 +257,7 @@ impl Clone for PhysicsState {
         // The builder clones its validated initial resource when creating worlds.
         let bytes = postcard::to_allocvec(&self.world).expect("serializable Rapier world");
         Self {
+            collision_exceptions: self.collision_exceptions.clone(),
             backend: self.backend.clone(),
             world: postcard::from_bytes(&bytes).expect("valid internal Rapier bytes"),
             links: self.links.clone(),
@@ -295,6 +331,7 @@ fn validate_settings(value: &PhysicsSettings) -> Result<(), String> {
     }
 }
 fn validate_state(value: &PhysicsState) -> Result<(), String> {
+    collision_exceptions::validate_applied(value)?;
     if value.backend != BACKEND
         || value.links.len() > MAX_BODIES
         || value.world.bodies.len() != value.links.len()
@@ -304,7 +341,7 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
     }
     let mut bodies = BTreeSet::new();
     let mut colliders = BTreeSet::new();
-    for link in value.links.values() {
+    for (id, link) in &value.links {
         if let Some(receipt) = &link.motion_receipt {
             character_motion::validate_receipt(receipt)?;
             if !link.character
@@ -329,7 +366,8 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
             .colliders
             .get(link.collider)
             .ok_or("Missing physics collider handle")?;
-        if body.is_enabled() != link.enabled
+        if collider.active_hooks() != collision_exceptions::active_hooks_for(value, id)
+            || body.is_enabled() != link.enabled
             || collider.is_enabled() != link.enabled
             || collider.parent() != Some(link.body)
             // Every authored body owns one centered collider. Rapier serializes the
@@ -341,6 +379,8 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
             || !body.rotation().is_finite()
             || !body.linvel().is_finite()
             || !body.angvel().is_finite()
+            || body.user_force() != Vector::ZERO
+            || body.user_torque() != Vector::ZERO
             || !collider.translation().is_finite()
             || !collider.rotation().is_finite()
         {
@@ -357,6 +397,30 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
                     .into(),
             );
         }
+        motion_settings::validate_backend(body, link.motion_settings.as_ref())?;
+        material::validate_backend(
+            collider,
+            link.config.friction,
+            link.config.restitution,
+            link.physics_material.as_ref(),
+        )?;
+        let expected_mass = mass_properties::resolve(
+            collider.shared_shape(),
+            link.config.mass,
+            link.mass_properties.as_ref(),
+        )?;
+        if collider.mass_properties() != expected_mass
+            || body.mass_properties().additional_local_mprops.is_some()
+            || body.mass_properties().local_mprops
+                != if link.enabled {
+                    expected_mass
+                } else {
+                    MassProperties::default()
+                }
+        {
+            return Err("Body mass properties disagree with solver checkpoint".into());
+        }
+
         validate_body(&link.config)?;
         validate_collider(&link.collider_config)?;
         if link.platform {
@@ -419,6 +483,9 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
 pub struct PhysicsTypesPlugin;
 impl Plugin for PhysicsTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        motion_settings::register(builder)?;
+        mass_properties::register(builder)?;
+        material::register(builder)?;
         builder.register_component::<RigidBody>(
             RIGID_BODY,
             json!({
@@ -517,6 +584,11 @@ pub struct PhysicsPlugin;
 impl Plugin for PhysicsPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         PhysicsTypesPlugin.build(builder)?;
+        engine_core::body_controls::register_body_controls::<3>(builder)?;
+        engine_core::kinematic_commands::register_kinematic_commands::<3>(builder)?;
+        engine_core::kinematic_batches::register::<3>(builder)?;
+        engine_core::body_influences::register_body_influences::<3>(builder)?;
+        engine_core::collision_exceptions::register_collision_exceptions::<3>(builder)?;
         audio::register(builder)?;
         perception::register(builder)?;
         particles::register(builder)?;
@@ -532,6 +604,8 @@ impl Plugin for PhysicsPlugin {
         )?;
         builder.add_startup_system(
             SystemDescriptor::new("physics.initialize")
+                .reads(BODY_MASS_PROPERTIES)
+                .reads(PHYSICS_MATERIAL)
                 .reads(RIGID_BODY)
                 .reads(COLLIDER)
                 .reads(TRIMESH_COLLIDER)
@@ -543,10 +617,18 @@ impl Plugin for PhysicsPlugin {
                 .reads(CHARACTER_MOTION)
                 .reads(PHYSICS_JOINT)
                 .writes(JOINT_STATE)
+                .writes(engine_core::collision_exceptions::collision_exceptions_name::<3>())
                 .writes(PHYSICS_STATE),
             initialize,
         )?;
         let mut step_descriptor = SystemDescriptor::new("physics.step")
+            .reads(BODY_MOTION_SETTINGS)
+            .reads(BODY_MASS_PROPERTIES)
+            .reads(PHYSICS_MATERIAL)
+            .writes(engine_core::body_controls::body_controls_name::<3>())
+            .writes(engine_core::kinematic_commands::kinematic_commands_name::<3>())
+            .writes(engine_core::kinematic_batches::kinematic_batches_name::<3>())
+            .writes(engine_core::body_influences::body_influences_name::<3>())
             .reads(PHYSICS_SETTINGS)
             .reads(COLLIDER)
             .reads(TRIMESH_COLLIDER)
@@ -560,6 +642,7 @@ impl Plugin for PhysicsPlugin {
             .writes(CHARACTER_MOTION)
             .writes(RIGID_BODY)
             .writes("engine.transform3d@1")
+            .writes(engine_core::collision_exceptions::collision_exceptions_name::<3>())
             .writes(PHYSICS_STATE);
         if builder.catalog()["systems"]
             .as_array()
@@ -611,6 +694,7 @@ impl Plugin for PhysicsPlugin {
                 .reads(COLLISION_GROUPS)
                 .reads(PHYSICS_JOINT)
                 .writes(JOINT_STATE)
+                .writes(engine_core::collision_exceptions::collision_exceptions_name::<3>())
                 .writes(PHYSICS_STATE),
             reconcile_layers,
         )?;
@@ -619,6 +703,9 @@ impl Plugin for PhysicsPlugin {
     }
 }
 fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
+    motion_settings::validate_world(world)?;
+    mass_properties::validate_world(world)?;
+    material::validate_world(world)?;
     vehicle::validate_restored(world)?;
     vehicle::validate_world(world)?;
     geometry::validate_world(world)?;
@@ -656,6 +743,9 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
                 &physical_world_transform(transform, parent)?,
                 &link.last_transform,
             )
+            || world.get::<BodyMotionSettings3d>(&id) != link.motion_settings.as_ref()
+            || world.get::<BodyMassProperties3d>(&id) != link.mass_properties.as_ref()
+            || world.get::<PhysicsMaterial3d>(&id) != link.physics_material.as_ref()
             || body != &link.config
             || collider != &link.collider_config
             || world.get::<TriMeshCollider>(&id) != link.mesh_config.as_ref()
@@ -796,6 +886,9 @@ enum ReconcileIntent {
 }
 
 fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), String> {
+    motion_settings::validate_world(world)?;
+    mass_properties::validate_world(world)?;
+    material::validate_world(world)?;
     vehicle::validate_world(world)?;
     geometry::validate_world(world)?;
     character::validate_world(world)?;
@@ -886,8 +979,6 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                 || link.last_transform.scale != transform.scale
                 || link.config.kind != config.kind
                 || link.config.mass != config.mass
-                || link.config.restitution != config.restitution
-                || link.config.friction != config.friction
                 || link.config.gravity_scale != config.gravity_scale
                 || link.collider_config != collider
                 || link.mesh_config != mesh
@@ -900,7 +991,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
         });
         if rebuild {
             let angular_velocity = if let Some(old) = physics.links.remove(&id) {
-                // Material/mass/shape edits replace the Rapier allocation, not
+                // Mass/shape edits replace the Rapier allocation, not
                 // the body's motion. Preserve angular velocity for dynamic to
                 // dynamic replacement, just as the component carries linvel.
                 // A change of authority starts with zero angular velocity.
@@ -965,6 +1056,9 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                     body,
                     collider: collider_handle,
                     config,
+                    motion_settings: None,
+                    mass_properties: None,
+                    physics_material: None,
                     collider_config: collider,
                     mesh_config: mesh,
                     terrain_config: terrain,
@@ -1020,6 +1114,10 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
             link.parent_matrix = parent;
         }
     }
+    motion_settings::reconcile(world)?;
+    mass_properties::reconcile(world)?;
+    material::reconcile(world)?;
+    collision_exceptions::reconcile(world)?;
     apply_activation(world);
     joints_backend::reconcile(world)
 }
@@ -1053,6 +1151,8 @@ fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
 }
 fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     reconcile(world, ReconcileIntent::PrepareStep)?;
+    let forced = body_controls::apply(world, context.dt)?;
+    let mut kinematics = kinematic_commands::apply(world, context.dt)?;
     ragdoll_balance::apply(world, context)?;
     vehicle::apply(world, context)?;
     let motion = character::step(world, context)?;
@@ -1066,7 +1166,9 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         physics.world.gravity = Vector::from_array(gravity);
         physics.world.integration_parameters.dt = context.dt;
         joints_backend::begin_step(physics);
-        physics.world.step();
+        kinematic_commands::step_solver(physics, &kinematics, context.dt);
+        body_controls::clear_transient(physics, &forced);
+        kinematic_commands::finish(physics, &mut kinematics);
         let reverse: BTreeMap<_, _> = physics
             .links
             .iter()
@@ -1115,6 +1217,14 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
             link.last_local = physical_local_transform(&link.last_transform, link.parent_matrix);
             updates.push((id.clone(), link.last_local.clone(), link.config.clone()));
         }
+    }
+    if let Some(plan) = kinematics {
+        *world
+            .resource_mut::<engine_core::kinematic_batches::KinematicBatches<3>>()
+            .unwrap() = plan.batches.controls;
+        *world
+            .resource_mut::<engine_core::kinematic_commands::KinematicCommands<3>>()
+            .unwrap() = plan.controls;
     }
     for (id, transform, config) in updates {
         // Fixed/sleeping bodies commonly publish exactly the previous value.

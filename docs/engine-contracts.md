@@ -15,6 +15,23 @@ from design goals.
 
 ## Core state, input and data
 
+Live validation may omit an internal JSON payload only through a trusted typed
+adapter bound to the exact component registration. Its pure eligibility check
+must prove deterministic, side-effect-free serde roundtrip equivalence and numeric
+transport safety. Every scene callback must explicitly declare its payload reads;
+unknown raw/context callbacks and dynamic full-scene consumers retain the original
+projection. Preserve codec/error/callback order, metadata, membership and the
+original semantic validator. Added asset selectors, replaced registrations and
+JSON-validator overrides disable omission. Public scenes, snapshots and saves
+remain complete; no validation result is cached across calls. See the
+[live-validation contract and evidence](composition-scaling.md#live-validation-projection--2026-10-26).
+
+Discard-only component projection admission has no scene consumer. It preserves
+ordinary/custom codec calls and wire-error order while omitting only payloads
+covered by the same pure, exact-registration adapter and eligibility proof. It
+does not run semantic, asset-reference, resource or complete-world validation;
+never substitute its success for those checks.
+
 `docs/input-contexts.md` defines scene-local stack routing, shared action edges,
 release barriers and bounded buffered presses. Sample routes once before systems;
 stack changes apply on the next boundary. Keep raw/routed history and buffers in
@@ -37,7 +54,9 @@ source-local, flattened-local and expanded entity identities separately, and kee
 named arguments distinct from explicit overrides. Preparation is read-only; use
 its original complete source/scene guards for publication, including absence guards
 for dependencies resolved from history. Source updates and scene rollouts remain
-separate decisions.
+separate decisions. Opt-in UI subtree capture follows both UI and transform
+descendants, detaches only explicitly selected external UI roots, and rejects
+other external entity references before source publication.
 
 `docs/behaviors.md` defines bounded gameplay state machines and typed registered
 commands/conditions. UUID references belong in explicit binding tables. Preserve
@@ -55,12 +74,32 @@ state, never the diagnostic ring or device audio. Remembered UUIDs are provenanc
 not live references. Preserve sampled frames across zero-time edits and replay them
 on restore; physics query results remain immutable observations.
 
+`docs/ui.md` defines intrinsic child measurement and explicit sizing-cycle
+rejection. Keep measurement caches local to one immutable observation; hidden
+children retain space and resolved sizes never become authored or saved state. Scenario
+[live UI observations](scenario-feedback.md#observe-live-ui-at-input-boundaries)
+query that same solver after boundary controls/restoration and before the next
+input frame. Keep input boundaries distinct from paused simulation ticks; repeat
+and compare all requested post-checkpoint observations without mutating state.
+Missing observations and bounded-evidence failures cannot become passing results.
+[Native feedback captures](native-feedback-capture.md) observe these same original
+input boundaries through the shared renderer/UI painter. Keep GPU dependencies
+opt-in, pin source assets and verify complete state/save hashes around capture.
+Images from a failed source recheck or incomplete worker are not passing evidence;
+ordinary feedback and profiling must remain CPU-only.
+
 `docs/ui-controls.md` defines widgets, localization and ordered input messages.
 Browser edits carry the observed value revision and commit only at a fixed tick.
 Multi-tick advance repeats held actions but delivers messages only on its first
 tick. Locale selection is explicit checkpoint state; DOM focus and composition
 remain device observations. Keep fallback reports and unsupported shaping limits
 visible to authors.
+
+`docs/ui-collections.md` defines bounded pooled cells with stable item identities.
+Keep geometry and measured cell presentation in Rust; pool slots never identify
+items. Presentation changes participate in source guards. Admit/export all item
+images, including hidden/offscreen ones, against the complete shared UI budget.
+Load discards transient gestures and drafts; restore never repins source hashes.
 
 `docs/lighting2d.md` defines opt-in sprite/tile illumination, normal atlases, bounded soft shadows, masks and polygon
 occluders. Physics-derived silhouettes are read-only presentation and share the complete polygon budget. Rendering remains read-only and preserves geometric picking. Validate
@@ -125,6 +164,9 @@ work quotas and next-boundary receipts. Callbacks are pure bounded units, not
 preemptible threads. Preserve cursor, progress, revisions and incarnation owners;
 reserve terminal metadata capacity and acknowledge receipts explicitly. Producers
 replace changed inputs; never silently resample live dependencies on restore.
+Opt-in native parallel steps use captured data only, join at the boundary and
+admit results in deterministic order. Worker counts are transient; Wasm retains
+the serial algorithm. Never dispatch ordinary systems using this capability.
 `docs/spatial-volumes.md` defines collider-free sphere/affine-box overlaps and
 retained transient indexes. Reject ill-conditioned composed geometry, use AABBs
 only for broadphase, and keep historical hits separate from live references.
@@ -179,6 +221,111 @@ and source configuration; changed sources and expired targets require explicit
 reset. Restore validates captured frames without resampling live transforms or
 rewriting later edits. Physical movement and skeletal joints retain their own
 subsystem authority.
+
+`docs/kinematic-commands.md` defines one-step target motion versus teleport for
+ordinary kinematic bodies. Resolve from the reconciled pose; the last valid target
+wins without intermediate movement. Preserve pins, pending work and historical
+receipts on restore. Stage before mutation, sample solved motion before holding,
+and restore temporary solver body types before publication. Character/platform
+ownership stays exclusive. `MoveAndCollide` sweeps admitted convex/compound geometry
+against reconciled stationary blocker samples; source masks, exceptions and activity
+apply. Initial penetration stops without recovery; tangential/separating touch can
+escape. Preserve endpoint-derived travel, remainder and historical hit incarnations.
+Do not query live obstacles on restore, predict other queued motion or silently add
+sliding/rotational sweeps. Narrow-phase failures reject without partial movement.
+`docs/motion-tests.md` exposes the same resolution read-only from a hypothetical
+body pose. Preserve admitted scale/offsets and sampled filters; never reconcile live
+edits, consume commands or grant movement authority during a query. Validate the
+source incarnation against both the world and admitted backend. Historical results
+do not become reservations or live references and are not refreshed on restore.
+`docs/rotation-moves.md` defines opt-in collision-aware kinematic turns. Plan
+bounded COM segments against one reconciled stationary snapshot, then execute the
+same short signed turns. Preserve winding; endpoint quaternions alone are not paths.
+Reject incomplete plans before movement. Subdivision must preserve other kinematic
+targets over the full tick, accumulate joint peak loads and restore the fixed dt.
+Keep pending intent and historical segments/hits on saves; never resample on restore.
+`docs/platform-moves.md` bridges explicit marked-platform commands to resolved
+carry and swept pushes. Require resting authored velocity and a centered box/COM;
+retain a single clipped path over the full tick even when other commands subdivide.
+Exclude capsule controllers from platform planning, then sweep their carry/push
+against obstacles. A blocked rider produces receipts, not automatic platform stop
+or game damage. Never infer carry from teleports or requery receipts on restore.
+`docs/kinematic-batches.md` defines all-or-none coordinated ordinary movers. Capture
+member paths at one boundary, test member-relative trajectories and truncate every
+member at the shared earliest impact. Preflight complete work and endpoints before
+publishing bodies. Pending batch reservations conflict with individual commands in
+both directions; validate them on restore. External movers remain stationary samples.
+Retain common fractions, historical pins and aggregate budgets without resampling.
+`docs/rotation-sweeps.md` defines explicit translating pivots and signed world-axis
+turns. Preserve full winding and admitted convex children; bound the complete arc,
+not only endpoint shapes. Count complete child pairs and all contact samples;
+exhaustion or lost numerical progress fails without a partial result. Proximity
+candidates expose signed separation and tolerance. Initial contact stops, including
+separating motion. Saved paths/poses validate historically without resampling.
+`docs/relative-motion.md` defines two explicit fixed-orientation body paths over
+a common normalized interval. Validate both live/admitted incarnation pins before
+symmetric filtering. Preserve admitted geometry and transform both witnesses at
+impact. Count complete child-pair work even after an early hit; overflow is an
+error, never a partial earliest result. Saved observations validate historical
+identities without resampling or repinning. The query never applies a response.
+`docs/slide-tests.md` defines bounded retained-plane sweep-and-slide queries and
+queued kinematic endpoint execution. Keep original remainder distinct from projected
+remaining motion, preserve ordered segment/history observations, and distinguish touch
+from penetration without implicit recovery. Restore decisions from retained samples,
+never live geometry. Recheck redirected local/velocity bounds before publication;
+solver endpoint motion does not imply piecewise impulses along the planned path.
+`docs/recovery-tests.md` adds explicit bounded translation suggestions with complete
+initial/final contact samples. Preserve compound children and stable ordering;
+resample the final pose before claiming clearance. Contact/work overflow is an
+error, not partial success. Bound actual cumulative correction length, retain
+unresolved outcomes, and never apply suggestions implicitly or promise a swept path.
+
+`docs/body-controls.md` defines shared queued 2D/3D dynamic-body intent. Apply
+commands after reconciliation and before integration; pins, pending commands,
+receipts and persistent forces survive saves. Force setters replace rather than
+accumulate. Stage body mutations before publication, preserve rejected commands'
+preimages, and clear backend accumulators after each step. Inactive/global-paused
+bodies defer intent. Restore validates historical pins without executing cleanup.
+
+`docs/body-influences.md` defines independent source/target-pinned force and
+priority gravity contributions. Sample at positive solver boundaries, sum in stable
+ID order and stage with legacy commands before publication. Preserve requested vs
+sampled state through pause and restore. Inactivity suspends; expiry removes at the
+next sample. Restore authored backend gravity scale and clear transient forces
+before saves; constant contributions must allow sleep.
+
+`docs/physics-materials.md` defines optional collider-wide friction/restitution
+and combination rules. Preserve independent legacy fallback and fixed precedence.
+Material-only edits retain allocations; invalidate cached/recycled contacts only on
+effective change. No-op and masked legacy edits preserve solver/sleep history.
+Restore validates authored/cache/backend values without setters or contact sampling.
+Character motor policy and per-part materials remain separate.
+
+`docs/body-mass-properties.md` defines optional body-local centers and principal
+inertia. Derive omitted values from the complete scaled collider and total mass;
+custom physical units do not scale with visuals. Keep geometry centered, reconcile
+in place before integration, preserve pose/velocities, and retain exact no-op sleep
+history. Restore verifies authored/cache/backend agreement without setters. Point
+impulses and forces share these properties; locks remain solver authority.
+
+`docs/body-motion-settings.md` defines optional dynamic-body damping, world-axis
+locks, sleep policy and CCD. Preserve legacy defaults and union the 2D rotation
+lock. Reconcile effective edits in place, project locked motion and retain tiny
+solver roundoff on unchanged settings. No-op edits must not reset sleeping history.
+Restore compares authored/cached/backend settings without executing setters.
+
+`docs/collision-exceptions.md` defines bounded incarnation-pinned physical pairs.
+Keep requested and reconciled policy separate through saves; restore never applies
+pending changes. Reconcile before character/solver motion, invalidate changed
+filtering and wake affected bodies. Filter CCD, sensors, character support and
+scratch tile surfaces consistently; generic geometry queries remain explicit.
+Never repin an expired endpoint or let an old removal affect a new incarnation.
+
+`docs/physics-contacts.md` defines opt-in completed 2D/3D solver contact frames.
+Keep historical witnesses and incarnations through zero-time edits and restore.
+Read solved cluster manifolds for impulses; mark merged subshape provenance and
+sleeping impulses unavailable. Stage complete frames and typed notice batches
+together; never use diagnostic events or truncate a capacity overflow.
 
 `docs/physics2d.md` defines swept capsule motors and fixed tile collision. Motor
 inputs belong before `physics2d.step`; button edges belong in the game plugin.
@@ -410,3 +557,31 @@ Exclude consumers from producer views and release draw bindings before retiring
 target allocations. `docs/gpu-particles.md` defines compute-only visual effects:
 saved source/phase inputs are authoritative, GPU buffers never enter saves and
 unsupported devices reject rather than choosing a silent fallback.
+
+`docs/contact-motion.md` defines certified separating contact for turns, platforms
+and batches, with raw sweeps conservative by default. A complete support-plane
+interval certificate is required before skipping contact; retain later re-entry
+checks and charge support extrema to the shared budget. Strict penetration never
+auto-recovers. Explicit `Recover` uses current boundary geometry, publishes only a
+satisfied zero-velocity placement, and retains unresolved results without movement.
+Restore validates historical contacts and outcomes without rerunning recovery.
+
+UI focus scopes share Rust routing and navigation across adapters. Scope admission
+reads current visibility intent before widget commit; device focus/history remain
+transient, and retained controls/scopes pin entity generations. See
+[focus scopes](ui-focus.md).
+
+`docs/ui-drag.md` defines shared single-pointer drag recognition and ordered fixed-tick
+semantic input. Keep physical capture transient; source revisions and incarnation
+guards reject stale/repeated deliveries. Plugins read producer-owned current-tick
+events and own all drop effects. Sample clipping/hits in shared layout; commit
+rechecks live declaration, visibility and modal eligibility. Hard load/session
+replacement discards old queued device input; it never replays physical capture.
+
+`docs/ui-popups.md` defines anchored UI subtrees and transient delayed tooltips.
+Keep logical visibility/modal ownership separate from detached geometry. Rust owns
+placement, point-hit eligibility and delay decisions; hosts supply pointer/focus
+and monotonic elapsed time. Tooltips never capture input or enter saves. Reset
+activation on blur/load, clock reversal and anchor/popup generation or declaration
+changes. Manual controls inherit the anchor scope; popup subtrees cannot own focus
+scopes or anchor another popup.

@@ -8,6 +8,9 @@ use rapier2d::prelude::*;
 use std::collections::BTreeSet;
 
 fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
+    crate::motion_settings::validate_world(world)?;
+    crate::mass_properties::validate_world(world)?;
+    crate::material::validate_world(world)?;
     crate::joints::validate_world(world)?;
     let body_ids = world.query::<RigidBody2d>();
     let characters = world.query::<CharacterController2d>();
@@ -171,7 +174,12 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 || l.config.mass != config.mass
                 || l.config.gravity_scale != config.gravity_scale
                 || l.config.lock_rotation != config.lock_rotation
-                || l.collider_config != collider
+                || l.collider_config.shape != collider.shape
+                || l.collider_config.vertices != collider.vertices
+                || l.collider_config.parts != collider.parts
+                || l.collider_config.sensor != collider.sensor
+                || l.collider_config.memberships != collider.memberships
+                || l.collider_config.filter != collider.filter
                 || l.tiles != tiles
                 || l.platform != platform
                 || l.character.is_some() != character.is_some()
@@ -179,16 +187,26 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 || l.world_template.scale != transform.scale
         });
         let pose_changed = previous.is_none_or(|l| {
-            l.generation != generation || l.last_local != local || l.parent_matrix != parent
+            l.generation != generation
+                || l.last_local.translation != local.translation
+                || l.last_local.rotation != local.rotation
+                || l.parent_matrix != parent
         });
         if rebuild {
-            // Preserve the exact solver pose when only material/mass/filter changes.
+            // Scale changes resize geometry without changing the physical pose.
+            // Preserve Rot2 directly: roundtripping a solved quaternion through
+            // Rot2 can change a bit and invalidate exact saved local poses.
             let pose = previous
                 .filter(|_| !pose_changed)
                 .map(|l| *state.world.bodies[l.body].position())
                 .unwrap_or_else(|| geometry::pose(&transform));
             if let Some(old) = state.links.remove(&id) {
                 state.world.remove_body(old.body);
+                // Removing a collider drops its backend contact/intersection pairs.
+                // Keep the legacy pair cache consistent at zero time as well; the
+                // replacement allocation discovers fresh pairs on the next step.
+                state.contacts.retain(|(a, b)| a != &id && b != &id);
+                state.sensors.retain(|(a, b)| a != &id && b != &id);
             }
             let body = RigidBodyBuilder::new(state::body_kind(
                 &config,
@@ -216,6 +234,9 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     body,
                     collider: handle,
                     config,
+                    motion_settings: None,
+                    mass_properties: None,
+                    physics_material: None,
                     collider_config: collider,
                     world_template: transform,
                     last_local: local,
@@ -254,11 +275,16 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             link.top_down = top_down;
             link.top_down_motor = top_down_motor;
             link.config = config;
+            link.collider_config = collider;
             link.last_local = local;
             link.parent_matrix = parent;
             link.world_template = transform;
         }
     }
+    crate::motion_settings::reconcile(world)?;
+    crate::mass_properties::reconcile(world)?;
+    crate::material::reconcile(world)?;
+    crate::collision_exceptions::reconcile(world)?;
     apply_activation(world);
     Ok(())
 }
@@ -346,6 +372,8 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
     let gravity = validated_gravity(world)?;
     reconcile(world)?;
     crate::joints_backend::reconcile(world)?;
+    let forced = crate::body_controls::apply(world, context.dt)?;
+    let mut kinematics = crate::kinematic_commands::apply(world, context.dt)?;
     crate::character::step(world, context)?;
     crate::top_down::step(world, context)?;
     let mut events = Vec::new();
@@ -354,7 +382,9 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         state.world.gravity = Vector::from_array(gravity);
         state.world.integration_parameters.dt = context.dt;
         crate::joints_backend::begin_step(state);
-        state.world.step();
+        crate::kinematic_commands::step_solver(state, &kinematics, context.dt);
+        crate::body_controls::clear_transient(state, &forced);
+        crate::kinematic_commands::finish(state, &mut kinematics);
         let (contacts, sensors) = state::pairs(state);
         for pair in contacts.difference(&state.contacts) {
             events.push(("physics2d.collision.started", pair.clone()));
@@ -370,6 +400,14 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         }
         state.contacts = contacts;
         state.sensors = sensors;
+    }
+    if let Some(plan) = kinematics {
+        *world
+            .resource_mut::<engine_core::kinematic_batches::KinematicBatches<2>>()
+            .unwrap() = plan.batches.controls;
+        *world
+            .resource_mut::<engine_core::kinematic_commands::KinematicCommands<2>>()
+            .unwrap() = plan.controls;
     }
     crate::joints_backend::complete(world)?;
     crate::top_down::complete(world)?;
@@ -469,10 +507,12 @@ pub fn apply_impulse_at_point(
         geometry::world_transform(local, parent)?
     };
     geometry::validate_shape(collider, &transform)?;
-    let mass = geometry::collision_shape(collider, &transform, None)?
-        .mass(body.mass)
-        .build()
-        .mass_properties();
+    let shape = geometry::collision_shape(collider, &transform, None)?.build();
+    let mass = crate::mass_properties::resolve(
+        shape.shared_shape(),
+        body.mass,
+        world.get::<crate::BodyMassProperties2d>(id),
+    )?;
     let pose = unchanged_pose
         .and_then(|link| {
             world

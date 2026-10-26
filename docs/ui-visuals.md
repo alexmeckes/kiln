@@ -38,7 +38,7 @@ measured content. These are shared layout operations, not CSS-only adjustments.
 
 The runtime produces at most nine local rectangles, and both adapters apply
 ancestor clipping. Images paint behind text. Typed form widgets use a separate image element
-behind them; an image attached directly to a form widget is rejected. Source rectangles must be inside
+behind them; an image attached directly to a form widget is rejected. Virtual collections instead support bounded per-item images through [cell presentation](ui-collections.md#reusable-cell-presentation). Source rectangles must be inside
 the image and retain a nonempty center. Dimensions are 1–4096 with at most 4,194,304 pixels per texture, at most 128
 distinct UI textures and 32 MiB of decoded RGBA across the complete UI.
 Hidden images remain typed asset dependencies and must pass candidate admission.

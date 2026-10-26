@@ -1,5 +1,6 @@
 //! An ordinary game crate: engine registration, game rules and checkpointed state.
 //! No arena module and no changes to the kernel are required.
+use engine_core::time::{PausePolicy, TimeDomain, TimePlugin, TimerId, TimerOutcome};
 use engine_core::{
     Component, EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext, Transform,
 };
@@ -15,6 +16,8 @@ pub const LAUNCHER: &str = "10000000-0000-4000-8000-000000000010";
 pub const TARGET: &str = "10000000-0000-4000-8000-000000000011";
 pub const CHIME: &str = "10000000-0000-4000-8000-000000000012";
 const GOAL: u32 = 6;
+pub const FOCUS_DURATION: u32 = 180;
+pub const FOCUS_COOLDOWN: u32 = 360;
 const LANES: [f32; 3] = [0., -2., 2.];
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize)]
@@ -36,6 +39,12 @@ pub struct WorkshopState {
     pub next_slot: u32,
     pub ready_tick: u64,
     pub launch_held: bool,
+    pub focus_held: bool,
+    pub focus_timer: Option<TimerId>,
+    pub focus_active_ticks: u32,
+    pub focus_cooldown_ticks: u32,
+    pub focus_activations: u32,
+    pub focus_status: String,
     pub completed: bool,
     pub status: String,
 }
@@ -50,6 +59,12 @@ impl Default for WorkshopState {
             next_slot: 0,
             ready_tick: 0,
             launch_held: false,
+            focus_held: false,
+            focus_timer: None,
+            focus_active_ticks: 0,
+            focus_cooldown_ticks: 0,
+            focus_activations: 0,
+            focus_status: "FOCUS READY / F".into(),
             completed: false,
             status: "Aim at the amber gate. Deliver six marbles.".into(),
         }
@@ -84,6 +99,12 @@ impl Plugin for WorkshopPlugin {
                 || !LANES.contains(&state.target_x)
                 || state.next_slot >= 8
                 || state.ready_tick > engine_core::MAX_TICK
+                || state.focus_active_ticks > FOCUS_DURATION
+                || state.focus_cooldown_ticks > FOCUS_COOLDOWN
+                || (state.focus_active_ticks > 0 && state.focus_cooldown_ticks > 0)
+                || state.focus_timer.is_some()
+                    != (state.focus_active_ticks > 0 || state.focus_cooldown_ticks > 0)
+                || state.focus_status.len() > 64
                 || state.status.len() > 256
                 || state.completed != (state.score == GOAL)
             {
@@ -94,6 +115,8 @@ impl Plugin for WorkshopPlugin {
         })?;
         builder.register_action("aim", "Move the launcher horizontally", -1., 1.)?;
         builder.register_action("launch", "Launch one marble on a new press", 0., 1.)?;
+        builder.register_action("focus", "Widen the delivery gate for three seconds", 0., 1.)?;
+        builder.enable_player_controls("pause")?;
         builder.add_startup_system(
             SystemDescriptor::new("workshop.initialize")
                 .after("features.initialize")
@@ -106,6 +129,7 @@ impl Plugin for WorkshopPlugin {
                 .after("features.animation")
                 .before("physics.step")
                 .writes(STATE)
+                .writes("engine.time_domains@1")
                 .writes(MARBLE)
                 .writes("engine.transform3d@1")
                 .writes(engine_physics::RIGID_BODY),
@@ -131,6 +155,13 @@ pub fn build() -> Result<EngineBuilder, String> {
     // This order lets FeaturesPlugin put authored animation before Rapier.
     builder.add_plugin(engine_physics::PhysicsPlugin)?;
     builder.add_plugin(engine_features::FeaturesPlugin)?;
+    builder.add_plugin(TimePlugin {
+        domains: vec![TimeDomain {
+            name: "game".into(),
+            pause_policy: PausePolicy::FollowPlayer,
+            scale: 1024,
+        }],
+    })?;
     builder.add_plugin(WorkshopPlugin)?;
     Ok(builder)
 }
@@ -172,6 +203,59 @@ fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), String
         .resource::<WorkshopState>()
         .ok_or("Missing workshop resource")?
         .clone();
+    // Consume and retire each one-shot before requesting the next. Repeated
+    // activations retain one live timer, without accumulating terminal tickets.
+    // This game keeps its gameplay domain at the registered fixed 1x speed;
+    // remaining tick counts are sampled for the HUD at that same boundary.
+    if let Some(timer) = state.focus_timer {
+        let was_active = state.focus_active_ticks > 0;
+        state.focus_active_ticks = state.focus_active_ticks.saturating_sub(1);
+        state.focus_cooldown_ticks = state.focus_cooldown_ticks.saturating_sub(1);
+        let observation = world.timer(timer).ok_or("Missing focus timer")?;
+        if observation.outcome != TimerOutcome::Active {
+            let outcome = world
+                .take_timer_observation(timer)
+                .ok_or("Missing focus timer")?;
+            state.focus_timer = None;
+            if outcome.pending_firings > 0 && was_active {
+                state.focus_cooldown_ticks = FOCUS_COOLDOWN;
+                state.focus_timer =
+                    Some(world.start_timer("game", FOCUS_COOLDOWN as u64, None, None)?);
+            }
+            state.focus_active_ticks = 0;
+        }
+    }
+    let focus_pressed = context.input.action("focus") > 0.5;
+    if focus_pressed && !state.focus_held && state.focus_timer.is_none() && !state.completed {
+        state.focus_timer = Some(world.start_timer("game", FOCUS_DURATION as u64, None, None)?);
+        state.focus_active_ticks = FOCUS_DURATION;
+        state.focus_activations = state.focus_activations.saturating_add(1);
+        world.emit(
+            "workshop.focus",
+            LAUNCHER,
+            Some(TARGET),
+            "Delivery gate widened",
+        );
+    }
+    state.focus_held = focus_pressed;
+    state.focus_status = if state.focus_active_ticks > 0 {
+        format!("FOCUS ACTIVE / {}s", state.focus_active_ticks.div_ceil(60))
+    } else if state.focus_cooldown_ticks > 0 {
+        format!(
+            "FOCUS RECHARGING / {}s",
+            state.focus_cooldown_ticks.div_ceil(60)
+        )
+    } else {
+        "FOCUS READY / F".into()
+    };
+    world
+        .get_mut::<Transform>(TARGET)
+        .ok_or("Missing target")?
+        .scale[0] = if state.focus_active_ticks > 0 {
+        2.75
+    } else {
+        1.55
+    };
     state.aim_x = (state.aim_x + context.input.action("aim") * 3. * context.dt).clamp(-3., 3.);
     world
         .get_mut::<Transform>(LAUNCHER)
@@ -240,7 +324,12 @@ fn deliveries(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
         }
         marble.live = false;
         world.insert(&id, marble)?;
-        if arrived && (position.x - state.target_x).abs() < 0.65 && !state.completed {
+        let tolerance = if state.focus_active_ticks > 0 {
+            1.25
+        } else {
+            0.65
+        };
+        if arrived && (position.x - state.target_x).abs() < tolerance && !state.completed {
             state.score += 1;
             state.completed = state.score == GOAL;
             state.target_x = LANES[state.score as usize % LANES.len()];
@@ -304,7 +393,8 @@ mod tests {
                 ("aim".into(), aim),
                 ("launch".into(), if launch { 1. } else { 0. }),
             ]),
-         messages: Vec::new(),}
+            messages: Vec::new(),
+        }
     }
     #[test]
     fn a_delivery_updates_custom_state_ui_and_audio() {
@@ -388,6 +478,130 @@ mod tests {
         let state = engine.world().resource::<WorkshopState>().unwrap();
         assert!(state.completed, "game failed to finish: {state:?}");
         assert_eq!((state.score, state.shots, state.misses), (6, 6, 0));
+    }
+
+    fn focus_input(focus: bool) -> InputState {
+        InputState {
+            actions: BTreeMap::from([("focus".into(), if focus { 1. } else { 0. })]),
+            messages: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn focus_widens_delivery_then_expires_and_requires_a_fresh_ready_press() {
+        let mut engine = engine();
+        engine.step(focus_input(true)).unwrap();
+        for _ in 1..180 {
+            engine.step(focus_input(true)).unwrap();
+        }
+        assert_eq!(
+            engine
+                .world()
+                .resource::<WorkshopState>()
+                .unwrap()
+                .focus_active_ticks,
+            1
+        );
+        engine.step(focus_input(true)).unwrap();
+        let state = engine.world().resource::<WorkshopState>().unwrap();
+        assert_eq!(
+            (state.focus_active_ticks, state.focus_cooldown_ticks),
+            (0, 360)
+        );
+        assert_eq!(
+            engine.world().get::<Transform>(TARGET).unwrap().scale[0],
+            1.55
+        );
+        for _ in 0..400 {
+            engine.step(focus_input(true)).unwrap();
+        }
+        assert_eq!(
+            engine
+                .world()
+                .resource::<WorkshopState>()
+                .unwrap()
+                .focus_activations,
+            1
+        );
+        engine.step(focus_input(false)).unwrap();
+        engine.step(focus_input(true)).unwrap();
+        let state = engine.world().resource::<WorkshopState>().unwrap();
+        assert_eq!(
+            (state.focus_active_ticks, state.focus_activations),
+            (180, 2)
+        );
+        assert_eq!(
+            engine.world().get::<Transform>(TARGET).unwrap().scale[0],
+            2.75
+        );
+    }
+
+    #[test]
+    fn focus_turns_an_off_center_miss_into_a_delivery() {
+        for focused in [false, true] {
+            let mut engine = engine();
+            for _ in 0..20 {
+                engine.step(input(1., false)).unwrap();
+            }
+            let mut launch = input(0., true);
+            launch
+                .actions
+                .insert("focus".into(), if focused { 1. } else { 0. });
+            engine.step(launch).unwrap();
+            for _ in 0..119 {
+                engine.step(input(0., false)).unwrap();
+            }
+            assert_eq!(
+                engine.world().resource::<WorkshopState>().unwrap().score,
+                u32::from(focused)
+            );
+        }
+    }
+
+    #[test]
+    fn paused_focus_and_cooldown_saves_continue_exactly() {
+        for checkpoint_tick in [30, 210] {
+            let mut original = engine();
+            original.step(focus_input(true)).unwrap();
+            for _ in 1..checkpoint_tick {
+                original.step(focus_input(true)).unwrap();
+            }
+            original.set_player_paused(true).unwrap();
+            let wire = serde_json::to_string(&original.checkpoint().unwrap()).unwrap();
+            let mut resumed = engine();
+            resumed
+                .restore(serde_json::from_str(&wire).unwrap())
+                .unwrap();
+            let frozen = original.snapshot().unwrap().state_hash;
+            for _ in 0..60 {
+                original.step(focus_input(true)).unwrap();
+                resumed.step(focus_input(true)).unwrap();
+            }
+            assert_eq!(original.tick(), checkpoint_tick);
+            assert_eq!(original.snapshot().unwrap().state_hash, frozen);
+            assert_eq!(
+                original.snapshot().unwrap().state_hash,
+                resumed.snapshot().unwrap().state_hash
+            );
+            original.set_player_paused(false).unwrap();
+            resumed.set_player_paused(false).unwrap();
+            for _ in 0..560 {
+                original.step(focus_input(true)).unwrap();
+                resumed.step(focus_input(true)).unwrap();
+                assert_eq!(
+                    original.snapshot().unwrap().state_hash,
+                    resumed.snapshot().unwrap().state_hash
+                );
+            }
+            assert_eq!(
+                original
+                    .world()
+                    .resource::<WorkshopState>()
+                    .unwrap()
+                    .focus_activations,
+                1
+            );
+        }
     }
 
     #[test]

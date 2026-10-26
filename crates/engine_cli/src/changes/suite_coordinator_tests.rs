@@ -30,6 +30,7 @@ fn fixture(ticks: &[u32]) -> (tempfile::TempDir, Project) {
         game_crate: "game".into(),
         engine_path: "../..".into(),
         tests: paths,
+        build: Default::default(),
     };
     fs::write(
         project.root().join("engine.toml"),

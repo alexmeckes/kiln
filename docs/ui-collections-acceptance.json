@@ -1,0 +1,204 @@
+{
+  "passed": true,
+  "status": "scoped_checks_and_native_followup_passed",
+  "recorded_at": "2026-10-24T05:06:16.777768+00:00",
+  "scope": "Fixed-height virtual lists/grids in the existing typed-widget edit/save path. Existing UI lab fixture, no new game.",
+  "source_sha256": {
+    "README.md": "0146849b28d451f8041edeee59755f2938a78b5ae75edd7e75805c4e9d401322",
+    "crates/engine_desktop/src/native_ui.rs": "09c4088ef833669c9f91d9c871ece3213809c2d0d99207fbf3cdad0c04533ec8",
+    "crates/engine_desktop/src/native_ui_widgets.rs": "5ab5e7de2c160d7b184245ba5f388c0153e7759526b051374fd9cc89fcc4b2b2",
+    "crates/engine_desktop/src/native_ui_collection_tests.rs": "446401c1f726424429c8974c7c2f50a9b022b150ab8c32f6919fb7f7e637b7be",
+    "crates/engine_features/src/lib.rs": "c860cce5dbdddd38f9bf6648895549c76f9e302a60effe2e77f92068fad6c981",
+    "crates/engine_features/src/ui_collection.rs": "54ccdd296acab43cf2f1c190e3508e3970be3100b6f53565679fa34159d5cb21",
+    "crates/engine_features/src/ui_layout.rs": "8e260216a42a09d187154769d6122a42a9a44ae3fd2b534d51600496e964ae06",
+    "crates/engine_features/src/ui_widgets.rs": "1e62d12577d0dcb32d82228c33abc860002e680936e1c67fe0b029abfb3aaebd",
+    "crates/engine_features/tests/ui_collection.rs": "da048da16fbf9c70dbac3daf4958820a21a67add75025f0146f02eacba161066",
+    "crates/engine_runtime/examples/ui_collections.rs": "671cdc7ad719ac6367b46152257add647385ea5530f59c733465815384b8a481",
+    "crates/engine_web/src/lib.rs": "0dfc974813a80c8bb0634dbff9c459f85f0d51449605c71c2b216124d0ea1bc2",
+    "docs/code-map.md": "86633a5f6ebdc9a485416ac80dfb0404475e2fc679e9cbe662c4842008b39fcf",
+    "docs/implementation-status.md": "f33ced5212b80236189fe70fce5909ce52462b4fd779b28da5aaad6ed6c3ffc6",
+    "docs/ui-controls.md": "8cbe111eda905c56da0b07fecf362601b1c56389ee0f5576d6813140d0e66669",
+    "docs/ui.md": "f2b405d39b87615ac0af423c1ec6f50a3c63f678e9f685609125de19d2975105",
+    "docs/ui-collections.md": "6c303e65e3f6d167c65bf6a7798dec2fcc13d3df4c0eeb14204ca388b415a798",
+    "scripts/README.md": "3a49b060dd501cbbcc2db2af344c44bca7515939d5fbc8fbf41a094c07fdfaa7",
+    "scripts/check-ui-collections.mjs": "5c0e99c4b3afc1e486e6745bfe8219171734828f0909bef3bdcfdec6492a9e8d",
+    "scripts/check-ui-collections-browser.mjs": "b363b4066534a491aff64a7f5b0153356c37e09f1994a273d813ad28db19dce0",
+    "scripts/fixtures/ui-collections-browser.html": "912f455f1c70030ae39c562115db5938fb36205e091e8ac44de5029ae557f404",
+    "scripts/fixtures/ui-collections-browser.mjs": "9b4e52c55ba941b8bd9504476b62cdec0244a3ba12c7f40d901e4274e46d70f5",
+    "web/game-host-widgets.js": "29db32e0dec9d002b9e906fbd8169e5d3ec25a98a509ec8d015847a60a41e01a"
+  },
+  "checks": {
+    "shared_ui_tests": {
+      "passed": true,
+      "count": 38,
+      "log": "test-results/ui-collections-20261024/features.log"
+    },
+    "native_ui_adapter_tests": {
+      "passed": true,
+      "count": 30,
+      "log": "test-results/ui-collections-20261024/native-adapter.log"
+    },
+    "native_wasm": {
+      "passed": true,
+      "started_at": "2026-10-24T05:05:15.468Z",
+      "identities": {
+        "target/debug/examples/ui_collections": "4e35abf94546432f1d0f55243c8f56b5e4d2edf9ce31b012dc42b4e35dd4cbdc",
+        "target/wasm32-unknown-unknown/release/examples/ui_collections.wasm": "a2a03b4e4f7c0c9ace694e55a04d8e8947498031925b4b840a57da4744207f30",
+        "examples/ui.scene.json": "620be38384a09fee95e3d0d0d1bccc854401284f00c29ac1650b66d354da38c0",
+        "crates/engine_runtime/examples/ui_collections.rs": "671cdc7ad719ac6367b46152257add647385ea5530f59c733465815384b8a481",
+        "crates/engine_features/src/ui_collection.rs": "54ccdd296acab43cf2f1c190e3508e3970be3100b6f53565679fa34159d5cb21"
+      },
+      "native_ms": 2286.0726250000002,
+      "wasm_ms": 1039.3579579999996,
+      "cases": [
+        "bounded_1_columns",
+        "bounded_4_columns",
+        "bounded_8_columns",
+        "save_continuation",
+        "reorder_preserves_identity_rejects_stale_edit",
+        "removal_cleans_selection"
+      ],
+      "scope": "1000-item fixed-height lists/grids; exact checkpoints and shared projection. Device checks are separate.",
+      "bindings_removed": true,
+      "finished_at": "2026-10-24T05:05:20.885Z"
+    },
+    "browser": {
+      "passed": true,
+      "wasm_sha256": "507e310bc657757a35e8ffe20302ba017ccf2277fa68ea0dab251c8f1c447389",
+      "proof_sha256": "64e5766145ec12f33e1c7a69f0804a6ca98fd1277c8745a31b89c7d1da163e60",
+      "runs": [
+        {
+          "backend": "webgpu",
+          "cases": [
+            "end_select_and_bounded_grid",
+            "real_wheel",
+            "save_restores_selection_focus_anchor",
+            "partial_rows_reuse_cells_and_restore_item_bindings",
+            "recycled_cell_rejects_old_press",
+            "visible_stable_id_click",
+            "reorder_restores_by_id",
+            "scroll_to_stable_id"
+          ],
+          "max_observed_grid_nodes": 32
+        },
+        {
+          "backend": "webgl",
+          "cases": [
+            "end_select_and_bounded_grid",
+            "real_wheel",
+            "save_restores_selection_focus_anchor",
+            "partial_rows_reuse_cells_and_restore_item_bindings",
+            "recycled_cell_rejects_old_press",
+            "visible_stable_id_click",
+            "reorder_restores_by_id",
+            "scroll_to_stable_id"
+          ],
+          "max_observed_grid_nodes": 32
+        }
+      ]
+    },
+    "host": {
+      "passed": true,
+      "checks": 45,
+      "log": "test-results/ui-collections-20261024/host.log"
+    },
+    "clippy": {
+      "passed": true,
+      "scope": [
+        "engine_features and engine_runtime all targets",
+        "engine_desktop native,shell all targets",
+        "engine_web wasm32 webgl"
+      ],
+      "logs": [
+        "clippy-features.log",
+        "clippy-native.log",
+        "clippy-web.log"
+      ]
+    },
+    "formatting": {
+      "passed": true,
+      "log": "test-results/ui-collections-20261024/format.log"
+    },
+    "schema": {
+      "passed": true,
+      "log": "test-results/ui-collections-20261024/schema.json"
+    },
+    "historical_native_window": {
+      "passed": false,
+      "host": "macOS-26.6.2-arm64-arm-64bit",
+      "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
+      "limitations": [
+        "Scripted devices are not physical input evidence",
+        "Audio callback samples do not establish audible speaker output",
+        "State parity does not imply pixel or device-sample identity"
+      ],
+      "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified.",
+      "storage": {
+        "skipped": "Project was not created"
+      }
+    },
+    "native_window": {
+      "passed": true,
+      "record": "docs/ui-native-acceptance.json",
+      "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
+    }
+  },
+  "screenshot_review": {
+    "reviewed": true,
+    "observations": "Visible labels, selected last item, reversed source order and scroll-to-ID are legible in both backend captures. This is a functional fixture, not game artwork.",
+    "files": {
+      "webgl-end.png": "8a2fd166831730fe4171e2f2fcbf11a9779c3ecad4197522b159362be0f9bae9",
+      "webgl-reordered.png": "8022a3604ac56372b7654e2e0240ca5a67bfd513c16acce66e5cb7bb42bba6f5",
+      "webgpu-end.png": "8a2fd166831730fe4171e2f2fcbf11a9779c3ecad4197522b159362be0f9bae9",
+      "webgpu-reordered.png": "8022a3604ac56372b7654e2e0240ca5a67bfd513c16acce66e5cb7bb42bba6f5"
+    }
+  },
+  "storage": {
+    "removed": [
+      {
+        "path": "target/debug/deps/engine_desktop-2ad3d602ead62313",
+        "bytes": 149716624
+      },
+      {
+        "path": "target/debug/deps/ui_collection-f8e14efe2783752c",
+        "bytes": 68043872
+      },
+      {
+        "path": "target/debug/deps/ui_layout-9fc17bdfc61051b8",
+        "bytes": 62750248
+      },
+      {
+        "path": "target/debug/deps/ui_widgets-49396208879290db",
+        "bytes": 69076184
+      }
+    ],
+    "removed_bytes": 408794022,
+    "retained_cli_sha256": "bf0518cc4b233afe90fc796ecaf60e5ad65a5c220a2ce298ac4f32d4fb564f61",
+    "cli_version": "engine 0.1.0",
+    "shared_cache": "34G\t/Users/alexmeckes/Documents/ChatGPT/gameengine/target",
+    "evidence": "15M\t/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/ui-collections-20261024",
+    "private_build_caches_created": 0,
+    "removed_generated_bindings": [
+      {
+        "path": "test-results/ui-collections-20261024/parity/pkg",
+        "bytes": 29603547
+      },
+      {
+        "path": "test-results/ui-collections-20261024/parity-final/pkg",
+        "bytes": 29603547
+      }
+    ]
+  },
+  "limitations": [
+    "The Mac remained locked; no native OS window/GPU/audio/save-relaunch acceptance or physical mobile claim.",
+    "Fixed-height plain-text cells only; no variable-height rows, arbitrary item prefabs, item-level drag handles or swipe/inertial scrolling.",
+    "Items remain resident and declaration validation/hash work scans the bounded source; this is a rendering-node bound, not a remote paging API.",
+    "Exact same-build state replay is not cross-device pixel parity."
+  ],
+  "native_followup": {
+    "passed": true,
+    "record": "docs/ui-native-acceptance.json",
+    "scope": "Current-source native SDK GPU/audio/save/relaunch, modal/drag routing, offscreen and exact Wasm replay. Earlier feature-specific checks retain their original scope."
+  },
+  "historical_next_step": "Unlock the Mac, rerun scripts/check-native-player.py without --skip-build into a fresh output directory, resolve failures, update native acceptance and publish the accumulated local UI commits."
+}

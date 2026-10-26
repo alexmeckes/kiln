@@ -188,7 +188,16 @@ impl McpAdapter {
             "engine_query" => self.project.query(crate::query::QueryRequest::from_json(
                 &serde_json::to_vec(&args["request"]).map_err(crate::serialization_error)?,
             )?),
+            "engine_native_authoring" => self.project.native_authoring(
+                crate::toolchain::native_authoring::NativeAuthoringRequest::from_json(
+                    &serde_json::to_vec(&args["request"]).map_err(crate::serialization_error)?,
+                )?,
+            ),
             "engine_doctor" => self.project.doctor(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
+            "engine_ui_layout_batch" => self.project.ui_layout_batch(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
             ),
@@ -311,6 +320,18 @@ impl McpAdapter {
                 .create_scene(&text("path")?, &text("template")?),
             "engine_assets" => Ok(json!({"assets":self.project.assets()?})),
             "engine_asset_import" => self.project.import_asset_path(&text("path")?),
+            "engine_feedback_batch" => self.project.feedback_batch(
+                serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
+                    .map_err(|error| {
+                        CliError::new("invalid_arguments", error.to_string(), json!({}))
+                    })?,
+            ),
+            "engine_feedback" => self.project.feedback(
+                serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
+                    .map_err(|error| {
+                        CliError::new("invalid_arguments", error.to_string(), json!({}))
+                    })?,
+            ),
             "engine_scenario" => self.project.scenario(
                 serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
                     .map_err(|error| {
@@ -421,6 +442,13 @@ pub fn tool_definitions() -> Vec<Value> {
             json!({}),
             vec![],
             true,
+        ),
+        (
+            "engine_native_authoring",
+            "Compile only the native dev application, then discover contracts, inspect source scenes, resolve guarded UI layout batches or apply guarded single-scene edits in a supervised worker. Never selects a paired publication or runs game startup. Preserve the original native context and document/catalog guards for apply and UI batches. Writes Cargo artifacts; apply writes scenes. Native authoring is not acceptance evidence.",
+            json!({"request":crate::toolchain::native_authoring::request_schema()}),
+            vec!["request"],
+            false,
         ),
         (
             "engine_change",
@@ -570,6 +598,13 @@ pub fn tool_definitions() -> Vec<Value> {
             true,
         ),
         (
+            "engine_ui_layout_batch",
+            "Resolve 1..16 authored UI queries with one observation guard, reusing scene admission. Optional original scene/catalog guards reject stale observations. No startup or writes; no partial results on failure. Maximum request 64 KiB and results 8 MiB.",
+            json!({"request":crate::ui::batch_request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
             "engine_ui_layout",
             "Resolve authored UI at a viewport without executing startup: rectangles, clipping, scroll limits, focus order and bounded diagnostics. Optionally map virtual-control samples; does not write scenes or advance simulation.",
             json!({"request":crate::ui::request_schema()}),
@@ -608,6 +643,20 @@ pub fn tool_definitions() -> Vec<Value> {
             "engine_debug",
             "Create isolated paused game experiments, step with guards, query bounded state, inspect event provenance, replay, restore checkpoints, and export evidence. Game callbacks execute in deadline-supervised processes.",
             json!({"request":crate::debug::schema::request_schema()}),
+            vec!["request"],
+            false,
+        ),
+        (
+            "engine_feedback_batch",
+            "Compile native dev once, pin 1–50 named scenarios and run each in a fresh runtime under one worker deadline. Rechecks all sources before returning. Native feedback only; not full verification or device evidence.",
+            json!({"request":crate::toolchain::feedback::batch_schema()}),
+            vec!["request"],
+            false,
+        ),
+        (
+            "engine_feedback",
+            "Compile only the native dev application and run a deadline-supervised scenario with save continuation and optional native GPU captures at input boundaries. Never selects or publishes a native/Wasm bundle. Check passed; this is not full verification.",
+            json!({"request":crate::toolchain::feedback::request_schema()}),
             vec!["request"],
             false,
         ),

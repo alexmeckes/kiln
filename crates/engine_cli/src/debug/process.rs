@@ -79,8 +79,31 @@ fn invoke_supervised(
     request: &WorkerRequest,
     timeout_ms: u64,
     maximum_timeout_ms: u64,
-    mut control: Option<&mut dyn FnMut(WorkerProgress) -> Result<WorkerControl, CliError>>,
+    control: Option<&mut dyn FnMut(WorkerProgress) -> Result<WorkerControl, CliError>>,
 ) -> Result<WorkerResult, CliError> {
+    let result = invoke_json(
+        executable,
+        expected_hash,
+        "debug-worker",
+        request,
+        timeout_ms,
+        maximum_timeout_ms,
+        control,
+    )?;
+    serde_json::from_value(result).map_err(crate::serialization_error)
+}
+
+/// Shared bounded process protocol for debugger and native feedback workers.
+/// A control callback enables the lifetime pipe before any trusted registration.
+pub(crate) fn invoke_json<T: serde::Serialize>(
+    executable: &Path,
+    expected_hash: &str,
+    worker_command: &str,
+    request: &T,
+    timeout_ms: u64,
+    maximum_timeout_ms: u64,
+    mut control: Option<&mut dyn FnMut(WorkerProgress) -> Result<WorkerControl, CliError>>,
+) -> Result<Value, CliError> {
     if !(100..=maximum_timeout_ms).contains(&timeout_ms) {
         return Err(error(
             "invalid_timeout",
@@ -101,7 +124,7 @@ fn invoke_supervised(
     }
     let parent_watch = control.is_some();
     let mut command = Command::new(executable);
-    command.arg("debug-worker");
+    command.arg(worker_command);
     if parent_watch {
         command.arg("--parent-watch");
     }
@@ -169,6 +192,20 @@ fn invoke_supervised(
     let diagnostics = stderr
         .recv_timeout(Duration::from_millis(100))
         .unwrap_or_else(|_| Ok(Vec::new()))?;
+    // CLI workers exit nonzero for a declared rejection as well as a panic.
+    // Preserve the bounded structured cause before falling back to crash text;
+    // an ok:true envelope can never override a failing process status.
+    let envelope = serde_json::from_slice::<Value>(&output);
+    if let Ok(envelope) = &envelope
+        && envelope["ok"] == false
+        && envelope["error"].is_object()
+    {
+        return Err(CliError::new(
+            "debug_worker_rejected",
+            "Game worker rejected the request",
+            envelope["error"].clone(),
+        ));
+    }
     if !status.success() {
         return Err(CliError::new(
             "debug_worker_fault",
@@ -176,8 +213,7 @@ fn invoke_supervised(
             json!({"status":status.code(),"stderr":String::from_utf8_lossy(&diagnostics)}),
         ));
     }
-    let envelope: Value = serde_json::from_slice(&output)
-        .map_err(|e| error("debug_worker_protocol", e.to_string()))?;
+    let envelope = envelope.map_err(|e| error("debug_worker_protocol", e.to_string()))?;
     if envelope["ok"] != true {
         return Err(CliError::new(
             "debug_worker_rejected",
@@ -185,7 +221,7 @@ fn invoke_supervised(
             envelope["error"].clone(),
         ));
     }
-    serde_json::from_value(envelope["result"].clone()).map_err(crate::serialization_error)
+    Ok(envelope["result"].clone())
 }
 
 fn poll_control(
@@ -254,6 +290,62 @@ fn reader(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn shared_worker_protocol_preserves_failed_assertions_and_command_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("feedback");
+        let bytes = b"#!/bin/sh\n[ \"$1\" = feedback-worker ] || exit 12\n[ \"$2\" = --parent-watch ] || exit 13\nprintf '%s' '{\"ok\":true,\"result\":{\"passed\":false,\"scope\":\"fixture\"}}'\n";
+        fs::write(&executable, bytes).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = invoke_json(
+            &executable,
+            &digest(bytes),
+            "feedback-worker",
+            &json!({}),
+            1000,
+            1000,
+            Some(&mut |_| Ok(WorkerControl::Continue)),
+        )
+        .unwrap();
+        assert_eq!(result, json!({"passed":false,"scope":"fixture"}));
+    }
+
+    #[test]
+    fn structured_rejections_survive_nonzero_exit_but_success_cannot_mask_a_crash() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("reject");
+        for (body, expected) in [
+            (
+                "printf '%s' '{\"ok\":false,\"error\":{\"code\":\"fixture_rejection\"}}'; exit 1",
+                "debug_worker_rejected",
+            ),
+            (
+                "printf '%s' '{\"ok\":true,\"result\":{\"passed\":true}}'; exit 1",
+                "debug_worker_fault",
+            ),
+            ("exit 1", "debug_worker_fault"),
+            ("printf invalid-json", "debug_worker_protocol"),
+        ] {
+            let bytes = format!("#!/bin/sh\n{body}\n");
+            fs::write(&executable, bytes.as_bytes()).unwrap();
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+            let cause = invoke_json(
+                &executable,
+                &digest(bytes.as_bytes()),
+                "feedback-worker",
+                &json!({}),
+                1000,
+                1000,
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(cause.code, expected);
+            if expected == "debug_worker_rejected" {
+                assert_eq!(cause.details["code"], "fixture_rejection");
+            }
+        }
+    }
 
     fn request() -> WorkerRequest {
         serde_json::from_value(json!({"scene":{},"seed":1,"checkpoint":null,

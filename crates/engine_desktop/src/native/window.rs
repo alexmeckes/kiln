@@ -147,34 +147,7 @@ enum CameraPlacement {
     FrameScene,
 }
 
-/// Startup, restored saves and world transitions use identical device admission.
-/// The UI and audio projections remain detached until the runtime accepts the
-/// candidate. Rendering checks may warm immutable GPU caches but never step it.
-pub(super) fn world_ui_projections(
-    renderer: &SceneRenderer,
-    engine: &Engine,
-    matrices: Option<&engine_runtime::presentation::PresentationMatrices>,
-) -> Result<engine_features::UiWorldProjections> {
-    let points = engine_features::ui_world_anchor_points(engine.world(), matrices)?;
-    let present: Vec<_> = points
-        .iter()
-        .filter_map(|(id, point)| point.map(|point| (id, point)))
-        .collect();
-    let mut projections: engine_features::UiWorldProjections =
-        points.keys().map(|id| (id.clone(), None)).collect();
-    if !present.is_empty() {
-        let input: Vec<_> = present.iter().map(|(_, point)| point).collect();
-        let projected: Vec<Option<[f32; 3]>> = serde_json::from_str(
-            &renderer
-                .project_world_points(&serde_json::to_string(&input).map_err(|e| e.to_string())?)?,
-        )
-        .map_err(|e| e.to_string())?;
-        for ((id, _), point) in present.into_iter().zip(projected) {
-            projections.insert(id.clone(), point.map(|p| [p[0], p[1]]));
-        }
-    }
-    Ok(projections)
-}
+use crate::native_capture::world_ui_projections;
 
 fn prepare_devices(
     renderer: &mut SceneRenderer,
@@ -318,8 +291,7 @@ impl Player {
         self.pointer_locked = false;
         self.pointer_motion_origin = None;
         self.input.reset();
-        self.input
-            .set_keyboard_captured(self.ui.focused().is_some());
+        self.input.set_keyboard_captured(self.ui.input_captured());
         self.shift = [false; 2];
     }
 
@@ -329,7 +301,7 @@ impl Player {
         self.controller_ui.reset();
         self.scripted_gamepads.reset();
         self.reset_pointer_device();
-        self.ui.clear_input();
+        self.ui.cancel_input();
         self.input.set_keyboard_captured(false);
     }
 
@@ -337,7 +309,7 @@ impl Player {
         if !self.capture_trace || self.trace_truncated {
             return Ok(());
         }
-        let entry = json!({"operation":operation,"state":self.runtime.observation()?,"resources":self.resources.ledger.status(),"audio":self.audio.stats()});
+        let entry = json!({"operation":operation,"ui_focus":self.ui.focused(),"ui_modal":self.ui.frame_modal(),"state":self.runtime.observation()?,"resources":self.resources.ledger.status(),"audio":self.audio.stats()});
         let remaining = MAX_TRACE_BYTES.saturating_sub(self.trace_bytes);
         let size = measured_json_size(&entry, remaining);
         if self.trace.len() >= 4096 || size.is_err() {
@@ -402,11 +374,10 @@ impl Player {
         }
         self.refresh_pointer_world()?;
         let ui = self.ui.take_input(self.runtime.engine().world())?;
-        let mapped = self.input.sample(
-            self.runtime.engine().world(),
-            ui,
-            self.ui.focused().is_some(),
-        )?;
+        self.input.set_modal_captured(self.ui.modal_active());
+        let mapped =
+            self.input
+                .sample(self.runtime.engine().world(), ui, self.ui.input_captured())?;
         let skipped = self.host_paused && self.runtime.engine().player_controls().is_none();
         if !skipped {
             self.runtime.step(mapped.clone())?;
@@ -892,9 +863,6 @@ impl Player {
     }
 
     fn key(&mut self, code: &str, down: bool, repeat: bool) -> Result<()> {
-        if code == "Escape" && down && !repeat {
-            self.reset_capture();
-        }
         if code == "Escape" && down && !repeat && self.pending.is_some() {
             return self.cancel_admission();
         }
@@ -907,10 +875,12 @@ impl Player {
         let shift = self.shift.iter().any(|held| *held);
         if code == "Escape" {
             let captured = self.ui.key(code, down, repeat, shift);
-            self.input
-                .set_keyboard_captured(self.ui.focused().is_some());
+            self.input.set_keyboard_captured(self.ui.input_captured());
             if captured {
                 return Ok(());
+            }
+            if down && !repeat {
+                self.reset_capture();
             }
         }
         if down && !repeat {
@@ -927,8 +897,7 @@ impl Player {
             }
         }
         let captured = self.ui.key(code, down, repeat, shift);
-        self.input
-            .set_keyboard_captured(self.ui.focused().is_some());
+        self.input.set_keyboard_captured(self.ui.input_captured());
         if !captured || !down {
             self.input.key(code, down, repeat)?;
         }
@@ -987,9 +956,12 @@ impl Player {
     }
 
     fn button(&mut self, button: u8, down: bool) -> Result<bool> {
-        let captured = button == 0 && self.ui.pointer_button(down);
-        self.input
-            .set_keyboard_captured(self.ui.focused().is_some());
+        let captured = if button == 0 {
+            self.ui.pointer_button(down)
+        } else {
+            self.ui.modal_active()
+        };
+        self.input.set_keyboard_captured(self.ui.input_captured());
         if !captured || !down {
             self.input.mouse_button(button, down)?;
         }
@@ -1038,8 +1010,7 @@ impl Player {
         )?;
         self.renderer
             .set_ui_overlay(frame.width, frame.height, &frame.rgba)?;
-        self.input
-            .set_keyboard_captured(self.ui.focused().is_some());
+        self.input.set_keyboard_captured(self.ui.input_captured());
         self.renderer.set_presentation_time(
             (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32,
         )?;
@@ -1115,7 +1086,7 @@ impl HostLoop {
             && !self.player.paused()
             && self.player.pending.is_none()
             && !self.player.ui.pointer_captured()
-            && self.player.ui.focused().is_none()
+            && !self.player.ui.input_captured()
             && self
                 .player
                 .runtime
@@ -1247,6 +1218,7 @@ impl HostLoop {
                 (position.y / self.player.scale) as f32,
             ])?,
             WindowEvent::CursorLeft { .. } if !self.player.pointer_locked => {
+                self.player.ui.pointer_leave();
                 self.player.pointer_seen = false;
                 self.player.pointer_motion_origin = None;
                 self.player.input.pointer_world(None)?;
@@ -1357,7 +1329,7 @@ impl HostLoop {
                     self.player.input.clear_controllers();
                 }
                 let controller_captured = self.player.paused()
-                    || self.player.ui.focused().is_some()
+                    || self.player.ui.input_captured()
                     || previous_focus != self.player.ui.focused().map(str::to_owned);
                 self.player.input.player_gamepads(if controller_captured {
                     Vec::new()
@@ -1366,7 +1338,7 @@ impl HostLoop {
                 })?;
                 self.player.input.gamepads(
                     if self.player.paused()
-                        || self.player.ui.focused().is_some()
+                        || self.player.ui.input_captured()
                         || previous_focus != self.player.ui.focused().map(str::to_owned)
                     {
                         Vec::new()
@@ -1440,7 +1412,7 @@ impl HostLoop {
                 }
                 self.player.input.player_gamepads(
                     if self.player.paused()
-                        || self.player.ui.focused().is_some()
+                        || self.player.ui.input_captured()
                         || previous_focus != self.player.ui.focused().map(str::to_owned)
                     {
                         Vec::new()
@@ -1450,7 +1422,7 @@ impl HostLoop {
                 )?;
                 self.player.input.gamepads(
                     if self.player.paused()
-                        || self.player.ui.focused().is_some()
+                        || self.player.ui.input_captured()
                         || previous_focus != self.player.ui.focused().map(str::to_owned)
                     {
                         Vec::new()

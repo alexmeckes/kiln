@@ -21,21 +21,80 @@ try {
   const discovery = JSON.parse(await readFile(args.get('discovery'), 'utf8')).result;
   assert(Array.isArray(discovery.scenes) && discovery.scenes.length > 0, 'No discovered scenes');
   let catalog;
-  for (const scene of discovery.scenes) {
+  report.query_processes = 0;
+  const cases = discovery.scenes.flatMap((scene) => {
     assert.equal(scene.valid, true, `Invalid scene ${scene.path}`);
-    for (const viewport of policy.viewports) {
-      const name = String(report.cases.length).padStart(4, '0');
-      const request = resolve(output, `${name}-request.json`);
-      await writeFile(request, JSON.stringify({ scene: scene.path, viewport }));
-      const response = JSON.parse(
-        execFileSync(
-          resolve(args.get('engine')),
-          ['ui-layout', '--project', resolve(args.get('project')), '--request', request],
-          { encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024 },
-        ),
+    return policy.viewports.map((viewport) => ({ scene, viewport }));
+  });
+
+  async function runQuery(operation, body) {
+    const batch = String(report.query_processes++).padStart(4, '0');
+    const request = resolve(output, `batch-${batch}-request.json`);
+    await writeFile(request, JSON.stringify(body));
+    let stdout;
+    let processFailed = false;
+    try {
+      stdout = execFileSync(
+        resolve(args.get('engine')),
+        [operation, '--project', resolve(args.get('project')), '--request', request],
+        { encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024 },
       );
-      assert.equal(response.ok, true, `UI query failed for ${scene.path}`);
-      const result = response.result;
+    } catch (error) {
+      processFailed = true;
+      if (operation === 'ui-layout-batch' && error.code === 'ENOBUFS') {
+        // Pretty CLI framing can exceed the transport allowance even when the
+        // compact Rust result fits. Preserve guards while splitting this case.
+        stdout = JSON.stringify({
+          ok: false,
+          error: {
+            code: 'ui_batch_response_limit',
+            message: 'Verifier batch transport exceeded 16 MiB',
+            details: { source: 'verifier_transport', max_bytes: 16 * 1024 * 1024 },
+          },
+        });
+      } else {
+        if (!error.stdout) throw error;
+        stdout = error.stdout;
+      }
+    }
+    await writeFile(resolve(output, `batch-${batch}-response.json`), stdout);
+    const response = JSON.parse(stdout);
+    if (processFailed)
+      assert.equal(response.ok, false, 'UI query process failed despite a successful envelope');
+    return response;
+  }
+
+  async function inspectBatch(items) {
+    let response = await runQuery('ui-layout-batch', {
+      validation_catalog: catalog,
+      queries: items.map(({ scene, viewport }) => ({
+        query: { scene: scene.path, viewport },
+        document_revision: scene.document_revision,
+      })),
+    });
+    // Split only capacity failures; never retry a stale observation with new guards.
+    if (!response.ok && response.error?.code === 'ui_batch_response_limit' && items.length > 1) {
+      const middle = Math.ceil(items.length / 2);
+      await inspectBatch(items.slice(0, middle));
+      await inspectBatch(items.slice(middle));
+      return;
+    }
+    if (!response.ok && response.error?.code === 'ui_batch_response_limit' && items.length === 1) {
+      // Preserve the pre-batch 16 MiB single-query transport allowance. The same
+      // original revision/catalog comparisons below still gate this observation.
+      const { scene, viewport } = items[0];
+      const single = await runQuery('ui-layout', { scene: scene.path, viewport });
+      if (single.ok)
+        response = { ok: true, result: { scope: single.result.scope, results: [single.result] } };
+      else response = single;
+    }
+    assert.equal(response.ok, true, `UI batch failed: ${JSON.stringify(response.error)}`);
+    assert.equal(response.result.scope, 'authored_ui_without_startup');
+    assert.equal(response.result.results.length, items.length);
+    for (const [index, result] of response.result.results.entries()) {
+      const { scene, viewport } = items[index];
+      const name = String(report.cases.length).padStart(4, '0');
+      assert.equal(result.path, scene.path);
       assert.equal(result.scope, 'authored_ui_without_startup');
       assert.equal(
         result.document_revision,
@@ -52,6 +111,8 @@ try {
       report.cases.push({ scene: scene.path, viewport, ...check, evidence });
     }
   }
+  for (let start = 0; start < cases.length; start += 16)
+    await inspectBatch(cases.slice(start, start + 16));
   report.passed = report.cases.every((item) => item.passed);
 } catch (error) {
   report.error = String(error);

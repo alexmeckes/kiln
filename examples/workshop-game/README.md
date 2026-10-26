@@ -17,7 +17,41 @@ Open the URL reported by `dev`. The command builds the project's native and brow
 
 Press **Play**, use **A/D** or **left/right arrows** to aim and **Space/Enter** to launch. On a gamepad, use the **left stick** and **button 0** (A on an Xbox layout). The authored **Launch** button emits the same action. Each new press launches one marble, with a 45-tick cooldown; holding launch does not fire repeatedly. The engine host's save/load controls retain score, aim, inputs held at save time, the marble pool, animation, audio transport and Rapier state. Release launch before firing again after restoring a save captured while it was held.
 
+Press **F**, gamepad **button 1** (B), or the **Focus** button to widen the amber delivery gate for **180 gameplay ticks (3 seconds)**. The wider gate accepts deliveries up to 1.25 units from its center, making an off-center shot easier to recover; the ordinary limit is 0.65. Focus then recharges for **360 ticks (6 seconds)**. Its HUD shows ready, active and recharge time, and the gate visibly widens while active. Holding Focus cannot retrigger it: release and press again after it is ready. A press during recharge is consumed rather than queued.
+
+**P/Escape** pauses and resumes through the engine's shared player controls. Pause freezes the ability, recharge, physics and simulation clock. Exact saves retain its timer and held-input latch, including saves during active Focus or recharge; releasing and pressing again is still required after a held-input restore. Focus uses the engine's saved one-shot timers on a fixed 1x gameplay domain and retires each completed timer before starting the next. Restart resets the ability along with the game.
+
 The browser must receive a user gesture before audio can play. Audio output and physical gamepad hardware require browser/device testing; deterministic input mapping and audio transport run in Rust. The scene supports WebGPU and the renderer's WebGL2 profile.
+
+## Verify a change and package it
+
+Engine commands use the project's stable build settings, with two Cargo jobs by
+default. There is no need to carry `CARGO_BUILD_JOBS` between build, discovery and
+verification. Set `[build].jobs` in `engine.toml` to change that limit; genuine
+compiler configuration changes still invalidate the build.
+
+```sh
+target/debug/engine verify --project examples/workshop-game --mode iteration \
+  --output test-results/workshop-iteration-01
+target/debug/engine verify --project examples/workshop-game \
+  --output test-results/workshop-web-01
+```
+
+Each output directory must be new. Iteration runs the declared tests, measured
+HUD checks at desktop/portrait/landscape sizes, and exact native/Wasm save
+continuation. Full web verification also exports a release package and runs
+`tools/check-player.mjs` on WebGPU and WebGL: real aim/launch input, six deliveries,
+a paused save across page reload, continuation to victory, and restart.
+A separate developer browser proof, [`tools/check-focus.mjs`](tools/check-focus.mjs), checks physical F/button input, visible Focus feedback, pause, IndexedDB save/reload, recharge and restart against a current dev Studio service. It complements the headless native/Wasm scenarios and does not claim full release-package acceptance.
+
+The hook retains a short instrumented frame profile; it is not a sustained
+performance benchmark or physical mobile-device test.
+
+For native macOS packaging and GPU/save/relaunch acceptance, run the same command
+with `--target macos` and a fresh output while the Mac is unlocked. Neither web
+acceptance nor headless native tests establish native window acceptance. After
+all proof processes stop, inspect this example's generated storage with
+`python3 scripts/clean-build-artifacts.py --project examples/workshop-game`.
 
 ## What lives where
 
@@ -25,8 +59,8 @@ The browser must receive a user gesture before audio can play. Audio output and 
 - `scenes/main.scene.json`: authored playfield, rails, three delivery lanes, a launcher, keyframed beacon and target, bound HUD text, action button, keyboard/gamepad map, external PNG material, and a two-mesh GLB with embedded textures.
 - `prefabs/marble.prefab.json`: reusable marble template. Eight expanded instances retain stable prefab metadata and explicit slot overrides. Dynamic bodies sit below nonphysical anchors; physics converts between their local poses and world space.
 - `assets/`: content-addressed original PNG, GLB and WAV. The GLB demonstrates shared images with independent primitive materials and sampler modes. The spatial C-major delivery chime is synthesized locally; no network services or third-party art are needed.
-- `tests/*.scenario.json`: native project scenarios for a successful launch, analog aim limits and idle animation. Rust tests additionally check all six deliveries, held-input behavior, physics checkpoint continuation, and canonical prefab expansion metadata/children. `tools/check_conformance.mjs` compares the built native and Wasm applications, exercises input mapping, and resumes a JSON-roundtripped mid-flight save.
-- `tools/generate_content.py`: deterministic scene, prefab and scenario authoring plus WAV synthesis. It copies the original renderer texture fixtures from the SDK's `assets/` directory. Running it replaces this example's authored content, so preserve any edits first.
+- `tests/*.scenario.json`: native project scenarios for a successful launch, analog aim limits, idle animation, and a complete six-delivery keyboard tape with a partial-run save boundary. The Focus scenarios cover active/expiry boundaries, cooldown rejection, held-input rearm, mapped pause, off-center deliveries, gamepad input and exact saves. Rust tests additionally check held-input behavior, physics checkpoint continuation, and canonical prefab expansion metadata/children. `engine verify` replays the complete declared suite in native and Wasm. The older `tools/check_conformance.mjs` remains a focused three-case comparison with a mid-flight save.
+- `tools/generate_content.py` (Python 3.11+): deterministic scene, prefab and scenario authoring plus WAV synthesis. It copies the original renderer texture fixtures from the SDK's `assets/` directory. Running it replaces this example's authored content, so preserve any edits first.
 
 The pool contains eight physical marbles and is reused in stable slot order. Scoring uses the marble's world position crossing a delivery plane; the three target bases are visual guides, not sensor geometry. This is a deliberately small complete ruleset that keeps physics, rendering, input mapping, assets, persistence and UI supplied by the engine.
 

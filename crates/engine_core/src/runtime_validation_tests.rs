@@ -1,0 +1,463 @@
+use super::*;
+use serde::ser::{Error as _, SerializeStruct};
+
+const ENTITY: &str = "bc200000-0000-4000-8000-000000000001";
+const PAYLOAD: &str = "test.a_payload@1";
+const LATER: &str = "test.z_later@1";
+const BLOCKER: &str = "test.blocker@1";
+
+thread_local! {
+    static CALLS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    static LATER_PROJECTIONS: std::cell::Cell<(usize, Option<usize>)> = const { std::cell::Cell::new((0, None)) };
+}
+
+fn record(call: &'static str) {
+    CALLS.with(|calls| calls.borrow_mut().push(call));
+}
+
+fn calls() -> Vec<&'static str> {
+    CALLS.with(|calls| std::mem::take(&mut *calls.borrow_mut()))
+}
+
+// Test-only instrumentation observes actual codec calls. The adapter's
+// eligibility remains a promise about roundtrip values and numeric transport.
+#[derive(Component, Clone, Deserialize)]
+struct Payload {
+    number: f32,
+    wide: u64,
+    text: String,
+    fail: bool,
+}
+
+impl Serialize for Payload {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        record("encode_payload");
+        let mut fields = serializer.serialize_struct("Payload", 4)?;
+        fields.serialize_field("number", &self.number)?;
+        fields.serialize_field("wide", &self.wide)?;
+        if self.fail {
+            return Err(S::Error::custom(
+                "payload codec failed after numeric fields",
+            ));
+        }
+        fields.serialize_field("text", &self.text)?;
+        fields.serialize_field("fail", &self.fail)?;
+        fields.end()
+    }
+}
+
+fn validate_payload(value: &Payload) -> Result<(), String> {
+    record("validate_payload");
+    if value.number < 0. {
+        Err("Payload number must be nonnegative".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn eligible(value: &Payload) -> bool {
+    !value.fail
+        && value.number.is_finite()
+        && f64::from(value.number).abs() <= 9_007_199_254_740_991.
+        && value.wide <= 9_007_199_254_740_991
+}
+
+#[derive(Component, Clone, Deserialize)]
+struct Later {
+    fail: bool,
+}
+
+impl Serialize for Later {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        record("encode_later");
+        let fail_this_projection = LATER_PROJECTIONS.with(|projections| {
+            let (calls, fail_at) = projections.get();
+            projections.set((calls + 1, fail_at));
+            fail_at == Some(calls + 1)
+        });
+        if fail_this_projection {
+            return Err(S::Error::custom(
+                "later codec failed at selected projection",
+            ));
+        }
+        if self.fail {
+            return Err(S::Error::custom("later codec failed"));
+        }
+        json!({"fail":false}).serialize(serializer)
+    }
+}
+
+#[derive(Component, Clone, Deserialize, Serialize)]
+struct Blocker {}
+
+fn builder() -> EngineBuilder {
+    let mut builder = EngineBuilder::new();
+    builder
+        .register_component::<Payload>(PAYLOAD, json!({}), validate_payload)
+        .unwrap();
+    builder
+        .enable_runtime_component_validation::<Payload>(PAYLOAD, eligible)
+        .unwrap();
+    builder
+        .register_component::<Later>(LATER, json!({}), |_| {
+            record("validate_later");
+            Ok(())
+        })
+        .unwrap();
+    builder
+        .register_component::<Blocker>(BLOCKER, json!({}), |_| Ok(()))
+        .unwrap();
+    builder
+}
+
+fn source() -> Scene {
+    Scene {
+        schema_version: 1,
+        id: "bc200000-0000-4000-8000-000000000000".into(),
+        label: "Live projection contract".into(),
+        entities: BTreeMap::from([(
+            ENTITY.into(),
+            EntityDef {
+                label: "Complete metadata".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        PAYLOAD.into(),
+                        json!({"number":1.,"wide":1,"text":"a".repeat(64),"fail":false}),
+                    ),
+                    (LATER.into(), json!({"fail":false})),
+                ]),
+            },
+        )]),
+    }
+}
+
+fn legacy(world: &EngineWorld) -> Result<(), String> {
+    let errors = world.scene()?.validate_with_registry(&world.registry.model);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(serde_json::to_string(&errors).unwrap())
+    }
+}
+
+#[test]
+fn runtime_projection_omits_only_internal_payload_and_public_observations_stay_complete() {
+    let mut engine = builder().build(source(), 3).unwrap();
+    calls();
+    engine.world.validate().unwrap();
+    assert_eq!(
+        calls(),
+        ["encode_later", "validate_payload", "validate_later"]
+    );
+    let scene = engine.world.scene().unwrap();
+    assert_eq!(calls(), ["encode_payload", "encode_later"]);
+    assert_eq!(scene.entities[ENTITY].components[PAYLOAD]["wide"], json!(1));
+    assert_eq!(engine.snapshot().unwrap().scene, scene);
+    assert!(calls().contains(&"encode_payload"));
+    let checkpoint = engine.checkpoint().unwrap();
+    assert_eq!(checkpoint.scene, scene);
+    assert_eq!(
+        calls()
+            .iter()
+            .filter(|call| **call == "encode_payload")
+            .count(),
+        1
+    );
+
+    // Ordinary mutable access need not opt into change tracking. A new
+    // immutable observation always borrows the current value.
+    engine.world.get_mut::<Payload>(ENTITY).unwrap().number = -2.;
+    assert_eq!(engine.world.validate(), legacy(&engine.world));
+    engine.world.get_mut::<Payload>(ENTITY).unwrap().number = 0.5;
+    engine.world.validate().unwrap();
+    assert_eq!(
+        engine.world.scene().unwrap().entities[ENTITY].components[PAYLOAD]["number"],
+        json!(0.5)
+    );
+    engine.restore(checkpoint.clone()).unwrap();
+    assert_eq!(engine.checkpoint().unwrap(), checkpoint);
+}
+
+#[test]
+fn runtime_projection_opaque_raw_and_context_callbacks_get_full_original_values() {
+    for context in [false, true] {
+        let mut builder = builder();
+        if context {
+            builder
+                .model_registry_mut()
+                .register_context_scene_validator("custom.context", |context| {
+                    let scene = context.scene();
+                    assert!(scene.entities[ENTITY].components[PAYLOAD].is_object());
+                    assert_eq!(
+                        context
+                            .decode::<Payload>(ENTITY, PAYLOAD)
+                            .unwrap()
+                            .unwrap()
+                            .wide,
+                        1
+                    );
+                    record("custom");
+                    Vec::new()
+                })
+                .unwrap();
+        } else {
+            builder
+                .model_registry_mut()
+                .register_scene_validator("custom.raw", |scene| {
+                    assert!(scene.entities[ENTITY].components[PAYLOAD].is_object());
+                    record("custom");
+                    Vec::new()
+                })
+                .unwrap();
+        }
+        // Certifying a later callback batch must never certify an earlier
+        // unknown callback, even after cloning the registry/builder.
+        let before = builder
+            .model_registry_mut()
+            .capture_scene_validator_registrations();
+        builder
+            .model_registry_mut()
+            .register_scene_validator("paired.later", |_| Vec::new())
+            .unwrap();
+        builder
+            .model_registry_mut()
+            .declare_runtime_scene_reads_since(&before, &BTreeSet::new(), &BTreeSet::new())
+            .unwrap();
+        let engine = builder.clone().build(source(), 0).unwrap();
+        calls();
+        engine.world.validate().unwrap();
+        assert_eq!(
+            calls(),
+            [
+                "encode_payload",
+                "encode_later",
+                "validate_payload",
+                "validate_later",
+                "custom"
+            ]
+        );
+    }
+}
+
+#[test]
+fn runtime_projection_paired_metadata_blockers_and_declared_reads_are_conservative() {
+    for reads_payload in [false, true] {
+        let mut builder = builder();
+        let before = builder
+            .model_registry_mut()
+            .capture_scene_validator_registrations();
+        builder
+            .model_registry_mut()
+            .register_scene_validator("paired.metadata", |scene| {
+                assert_eq!(scene.entities[ENTITY].label, "Complete metadata");
+                assert_eq!(scene.entities[ENTITY].parent, None);
+                assert!(scene.entities[ENTITY].components.contains_key(PAYLOAD));
+                record("paired");
+                Vec::new()
+            })
+            .unwrap();
+        let reads = if reads_payload {
+            BTreeSet::from([PAYLOAD.into()])
+        } else {
+            BTreeSet::new()
+        };
+        builder
+            .model_registry_mut()
+            .declare_runtime_scene_reads_since(&before, &reads, &BTreeSet::from([BLOCKER.into()]))
+            .unwrap();
+        let mut engine = builder.build(source(), 0).unwrap();
+        calls();
+        engine.world.validate().unwrap();
+        assert_eq!(calls().contains(&"encode_payload"), reads_payload);
+        engine.world.insert(ENTITY, Blocker {}).unwrap();
+        calls();
+        engine.world.validate().unwrap();
+        assert!(calls().contains(&"encode_payload"));
+        engine.world.remove_component::<Blocker>(ENTITY).unwrap();
+        calls();
+        engine.world.validate().unwrap();
+        assert_eq!(calls().contains(&"encode_payload"), reads_payload);
+    }
+}
+
+#[test]
+fn runtime_projection_and_component_projection_replaced_specs_and_assets_disable_adapter() {
+    for replacement in ["assets", "raw", "typed", "typed_reenabled"] {
+        let mut builder = builder();
+        if replacement == "assets" {
+            builder
+                .register_component_asset_references(
+                    PAYLOAD,
+                    vec![AssetReferenceDeclaration::new(
+                        AssetKind::Texture,
+                        [AssetPathSegment::field("text")],
+                    )],
+                )
+                .unwrap();
+        } else {
+            let registry = builder.model_registry_mut();
+            registry.remove(PAYLOAD);
+            if replacement == "raw" {
+                registry
+                    .register_raw(PAYLOAD, json!({}), |value, _| {
+                        assert!(value.is_object());
+                        record("replacement");
+                        Vec::new()
+                    })
+                    .unwrap();
+            } else {
+                registry
+                    .register::<Payload>(PAYLOAD, json!({}), |_| {
+                        record("replacement");
+                        Ok(())
+                    })
+                    .unwrap();
+                if replacement == "typed_reenabled" {
+                    // A model-only flag cannot reattach the core codec's guard
+                    // to a newly registered semantic callback accidentally.
+                    registry
+                        .enable_runtime_component_validation::<Payload>(PAYLOAD)
+                        .unwrap();
+                }
+            }
+        }
+        let engine = builder.build(source(), 0).unwrap();
+        calls();
+        engine.world.validate().unwrap();
+        assert!(calls().contains(&"encode_payload"), "{replacement}");
+        engine.world.check_component_projection().unwrap();
+        assert_eq!(calls(), ["encode_payload", "encode_later"], "{replacement}");
+    }
+}
+
+#[test]
+fn component_projection_has_no_scene_consumers_or_semantic_callbacks() {
+    let mut builder = builder();
+    builder
+        .model_registry_mut()
+        .register_scene_validator("opaque.raw", |scene| {
+            assert!(scene.entities[ENTITY].components[PAYLOAD].is_object());
+            record("raw_scene");
+            Vec::new()
+        })
+        .unwrap();
+    builder
+        .model_registry_mut()
+        .register_context_scene_validator("opaque.context", |context| {
+            assert!(context.scene().entities[ENTITY].components[PAYLOAD].is_object());
+            record("context_scene");
+            Vec::new()
+        })
+        .unwrap();
+    let mut engine = builder.build(source(), 0).unwrap();
+    let before = engine.snapshot().unwrap();
+    calls();
+    engine.world.check_component_projection().unwrap();
+    assert_eq!(calls(), ["encode_later"]);
+    assert_eq!(engine.snapshot().unwrap(), before);
+    assert_eq!(calls(), ["encode_payload", "encode_later"]);
+
+    // Projection admission deliberately does not claim semantic validity.
+    engine.world.get_mut::<Payload>(ENTITY).unwrap().number = -1.;
+    engine.world.check_component_projection().unwrap();
+    assert_eq!(calls(), ["encode_later"]);
+    assert!(engine.world.validate().is_err());
+}
+
+#[test]
+fn component_projection_ineligible_numbers_preserve_public_codec_and_wire_results() {
+    let mut engine = builder().build(source(), 0).unwrap();
+    for (number, wide, fail) in [
+        (f32::NAN, 1, false),
+        (f32::INFINITY, 1, false),
+        (f32::NEG_INFINITY, 1, false),
+        (f32::MAX, 1, false),
+        (-f32::MAX, 1, false),
+        (1., u64::MAX, false),
+        (1., u64::MAX, true),
+    ] {
+        let payload = engine.world.get_mut::<Payload>(ENTITY).unwrap();
+        payload.number = number;
+        payload.wide = wide;
+        payload.fail = fail;
+        calls();
+        let expected = engine.world.scene().map(|_| ());
+        let expected_calls = calls();
+        assert_eq!(engine.world.check_component_projection(), expected);
+        assert_eq!(calls(), expected_calls);
+        // The codec is never speculatively executed and then restarted.
+        assert_eq!(
+            expected_calls
+                .iter()
+                .filter(|call| **call == "encode_payload")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn component_projection_retains_custom_codec_failure_on_a_second_projection() {
+    let engine = builder().build(source(), 0).unwrap();
+    let before = engine.snapshot().unwrap();
+    calls();
+    LATER_PROJECTIONS.with(|projections| projections.set((0, Some(2))));
+    engine.world.validate().unwrap();
+    assert_eq!(
+        calls(),
+        ["encode_later", "validate_payload", "validate_later"]
+    );
+    assert_eq!(
+        engine.world.check_component_projection(),
+        Err("later codec failed at selected projection".into())
+    );
+    assert_eq!(calls(), ["encode_later"]);
+    assert_eq!(LATER_PROJECTIONS.with(|projections| projections.get().0), 2);
+    LATER_PROJECTIONS.with(|projections| projections.set((0, None)));
+    assert_eq!(engine.snapshot().unwrap(), before);
+}
+
+#[test]
+fn runtime_projection_ineligible_values_keep_original_error_and_codec_order_without_restart() {
+    let mut engine = builder().build(source(), 0).unwrap();
+    for (number, wide, fail) in [
+        (f32::NAN, 1, false),
+        (f32::INFINITY, 1, false),
+        (f32::NEG_INFINITY, 1, false),
+        (1., u64::MAX, false),
+        (1., u64::MAX, true),
+    ] {
+        let payload = engine.world.get_mut::<Payload>(ENTITY).unwrap();
+        payload.number = number;
+        payload.wide = wide;
+        payload.fail = fail;
+        calls();
+        let actual = engine.world.validate();
+        let observed = calls();
+        assert_eq!(
+            observed
+                .iter()
+                .filter(|call| **call == "encode_payload")
+                .count(),
+            1
+        );
+        assert_eq!(actual, legacy(&engine.world));
+        if wide == u64::MAX {
+            assert!(
+                !observed.contains(&"encode_later"),
+                "first codec/wire failure must stop projection"
+            );
+        }
+    }
+    let payload = engine.world.get_mut::<Payload>(ENTITY).unwrap();
+    payload.number = 1.;
+    payload.wide = 1;
+    payload.fail = false;
+    engine.world.get_mut::<Later>(ENTITY).unwrap().fail = true;
+    calls();
+    assert_eq!(engine.world.validate().unwrap_err(), "later codec failed");
+    assert_eq!(calls(), ["encode_later"]);
+    engine.world.get_mut::<Later>(ENTITY).unwrap().fail = false;
+    engine.world.validate().unwrap();
+}

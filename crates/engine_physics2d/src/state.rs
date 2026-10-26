@@ -23,6 +23,9 @@ pub(crate) struct BodyLink {
     pub body: RigidBodyHandle,
     pub collider: ColliderHandle,
     pub config: RigidBody2d,
+    pub motion_settings: Option<crate::BodyMotionSettings2d>,
+    pub mass_properties: Option<crate::BodyMassProperties2d>,
+    pub physics_material: Option<crate::PhysicsMaterial2d>,
     pub collider_config: Collider2d,
     /// World scale/depth used by the collider and presentation conversion.
     pub world_template: Transform,
@@ -38,6 +41,7 @@ pub(crate) struct BodyLink {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PhysicsState {
+    pub collision_exceptions: Vec<engine_core::collision_exceptions::CollisionException>,
     backend: String,
     #[serde(with = "world_bytes")]
     pub world: PhysicsWorld,
@@ -49,6 +53,7 @@ pub(crate) struct PhysicsState {
 impl Default for PhysicsState {
     fn default() -> Self {
         Self {
+            collision_exceptions: Vec::new(),
             backend: BACKEND.into(),
             world: PhysicsWorld::default(),
             links: BTreeMap::new(),
@@ -62,6 +67,7 @@ impl Clone for PhysicsState {
     fn clone(&self) -> Self {
         let bytes = postcard::to_allocvec(&self.world).expect("serializable Rapier2d state");
         Self {
+            collision_exceptions: self.collision_exceptions.clone(),
             backend: self.backend.clone(),
             world: postcard::from_bytes(&bytes).expect("valid internal Rapier2d state"),
             links: self.links.clone(),
@@ -119,6 +125,7 @@ pub(crate) fn locked_axes(config: &RigidBody2d) -> LockedAxes {
     }
 }
 pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
+    crate::collision_exceptions::validate_applied(state)?;
     if state.backend != BACKEND
         || state.links.len() > MAX_BODIES2D
         || state.world.bodies.len() != state.links.len()
@@ -147,6 +154,11 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             .colliders
             .get(link.collider)
             .ok_or("2D physics missing collider handle")?;
+        crate::motion_settings::validate_backend(
+            body,
+            link.motion_settings.as_ref(),
+            &link.config,
+        )?;
         validate_body(&link.config)?;
         validate_collider(&link.collider_config)?;
         geometry::validate_shape(&link.collider_config, &link.world_template)?;
@@ -274,13 +286,31 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                 );
             }
         }
-        let expected = geometry::collision_shape(
+        let mut expected = geometry::collision_shape(
             &link.collider_config,
             &link.world_template,
             link.tiles.as_ref(),
         )?
         .mass(link.config.mass)
         .build();
+        let expected_mass = crate::mass_properties::resolve(
+            expected.shared_shape(),
+            link.config.mass,
+            link.mass_properties.as_ref(),
+        )?;
+        if link
+            .mass_properties
+            .as_ref()
+            .is_some_and(|s| *s != crate::BodyMassProperties2d::default())
+        {
+            expected.set_mass_properties(expected_mass);
+        }
+        crate::material::validate_backend(
+            collider,
+            link.collider_config.friction,
+            link.collider_config.restitution,
+            link.physics_material.as_ref(),
+        )?;
         let same_shape = postcard::to_allocvec(expected.shared_shape())
             .map_err(|e| e.to_string())?
             == postcard::to_allocvec(collider.shared_shape()).map_err(|e| e.to_string())?;
@@ -296,10 +326,7 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                     &link.config,
                     link.character.is_some() || link.top_down.is_some(),
                 )
-            || body.locked_axes() != locked_axes(&link.config)
             || body.gravity_scale() != link.config.gravity_scale
-            || body.linear_damping() != 0.
-            || body.angular_damping() != 0.
             || body.dominance_group() != 0
             || body.additional_solver_iterations() != 0
             || body.soft_ccd_prediction() != 0.
@@ -313,19 +340,14 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                     MassProperties::default()
                 }
             || body.is_enabled() != link.enabled
-            || !body.is_ccd_enabled()
             || body.colliders() != [link.collider]
             || collider.parent() != Some(link.body)
             || collider.position_wrt_parent() != Some(&Pose::IDENTITY)
             || collider.position() != body.position()
             || !same_shape
             || collider.mass_properties() != expected.mass_properties()
-            || collider.friction() != link.collider_config.friction
-            || collider.restitution() != link.collider_config.restitution
             || collider.contact_skin() != expected.contact_skin()
-            || collider.friction_combine_rule() != expected.friction_combine_rule()
-            || collider.restitution_combine_rule() != expected.restitution_combine_rule()
-            || collider.active_hooks() != expected.active_hooks()
+            || collider.active_hooks() != crate::collision_exceptions::active_hooks_for(state, id)
             || collider.active_events() != expected.active_events()
             || collider.contact_force_event_threshold() != expected.contact_force_event_threshold()
             || collider.is_sensor() != link.collider_config.sensor
@@ -341,7 +363,7 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                 )
         {
             return Err(format!(
-                "2D physics checkpoint backend disagrees with authored state: entity={id}, enabled={}, body_enabled={}, collider_enabled={}, mass_matches={}, pose_matches={}",
+                "2D physics checkpoint backend disagrees with authored state: entity={id}, enabled={}, body_enabled={}, collider_enabled={}, mass_matches={}, pose_matches={}, local_pose_matches={}, collider_mass_matches={}, additional_mass={}",
                 link.enabled,
                 body.is_enabled(),
                 collider.is_enabled(),
@@ -351,7 +373,15 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                     } else {
                         MassProperties::default()
                     },
-                collider.position() == body.position()
+                collider.position() == body.position(),
+                link.last_local
+                    == geometry::local_from_pose(
+                        body.position(),
+                        &link.world_template,
+                        link.parent_matrix
+                    ),
+                collider.mass_properties() == expected.mass_properties(),
+                body.mass_properties().additional_local_mprops.is_some()
             ));
         }
     }
@@ -376,6 +406,9 @@ fn one_way_tile_exists(state: &PhysicsState, entity: &str, cell: [u32; 2]) -> bo
 }
 
 pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
+    crate::motion_settings::validate_world(world)?;
+    crate::mass_properties::validate_world(world)?;
+    crate::material::validate_world(world)?;
     crate::joints_backend::validate_restored(world)?;
     let state = world
         .resource::<PhysicsState>()
@@ -409,6 +442,9 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         }
         if world.is_entity_active(&id) != link.enabled
             || world.entity_generation(&id) != Some(link.generation)
+            || world.get::<crate::BodyMotionSettings2d>(&id) != link.motion_settings.as_ref()
+            || world.get::<crate::BodyMassProperties2d>(&id) != link.mass_properties.as_ref()
+            || world.get::<crate::PhysicsMaterial2d>(&id) != link.physics_material.as_ref()
             || world.get::<RigidBody2d>(&id) != Some(&link.config)
             || world.get::<Collider2d>(&id) != Some(&link.collider_config)
             || world.get::<Transform>(&id) != Some(&link.last_local)

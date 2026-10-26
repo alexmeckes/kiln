@@ -54,13 +54,15 @@ def compose(scene, game):
         }}
 
     if game == "workshop":
-        header = group(8000, "Workshop status column", 226, maximum=470, padding=12, overflow="scroll")
-        header["height"] = length("percent", 44)
-        header["max_size"][1] = 226
-        for order, (number, height) in enumerate([(100, 36), (101, 36), (102, 38), (103, 26), (106, 38)]):
-            item(number, 8000, order, height, font=13 if number != 100 else 22)
-        group(8001, "Workshop actions and feedback", 114, anchor="bottom_left", maximum=560, padding=12)
-        item(104, 8001, 0, 40, font=13)
+        # Keep the HUD readable on short viewports without hiding instructions
+        # inside a scroll area. Shared text metrics make overflow observable.
+        header = group(8000, "Workshop status column", 152, maximum=470, padding=8, gap=3)
+        header["height"] = length("auto", 0)
+        for order, (number, height) in enumerate([(100, 28), (101, 20), (102, 24), (103, 20), (106, 32)]):
+            item(number, 8000, order, height, font=13 if number != 100 else 20)
+        entities[uid(106)]["components"][UI]["text"] = "A/D aim | Space launch\nGamepad: left stick + A"
+        group(8001, "Workshop actions and feedback", 102, anchor="bottom_left", maximum=560, padding=8)
+        item(104, 8001, 0, 36, font=13)
         group(8002, "Workshop action row", 44, parent=8001, direction="row", gap=8)
         entities[uid(8002)]["components"][LAYOUT]["order"] = 1
         hold(8100, "Aim −", "aim", -1)
@@ -68,6 +70,11 @@ def compose(scene, game):
         item(8100, 8002, 0, 44)
         item(105, 8002, 1, 44, width=length("fill", 2), font=13)
         item(8101, 8002, 2, 44)
+        for number in [100, 101, 102, 103, 104, 105, 106, 8100, 8101]:
+            entities[uid(number)]["components"]["engine.ui_text@1"] = {
+                "wrap": "word", "align": "start", "vertical_align": "center",
+                "line_height": 1.2, "max_lines": 4,
+            }
     elif game == "tactics":
         # Preserve the existing panel identity as the responsive header container.
         group(300, "Tactics header", 108, maximum=520, padding=12, gap=2)

@@ -76,6 +76,11 @@ export class GameHost extends AudioDevice {
     window.addEventListener('keydown', (event) => {
       if (event.code === 'Escape') this.releasePointerLock();
       if (editing(event)) return;
+      if (this.ui.modalActive() && this.ui.keyDown(event)) return;
+      if (this.ui.modalActive()) {
+        event.preventDefault();
+        return;
+      }
       // The player may route a registered pause command while gameplay input is
       // disabled. Rust still maps the physical sample to its logical action.
       if (this.onControlSample?.({ keys: [event.code] }, event.repeat)) {
@@ -104,6 +109,10 @@ export class GameHost extends AudioDevice {
       this.keys.delete(event.code);
     });
     canvas.addEventListener('pointerdown', (event) => {
+      if (this.ui.modalActive()) {
+        event.preventDefault();
+        return;
+      }
       if (this.enabled && !event.defaultPrevented) {
         this.ui.leaveFocus();
         if (
@@ -145,6 +154,7 @@ export class GameHost extends AudioDevice {
       this.ray = null;
     });
     canvas.addEventListener('pointermove', (event) => {
+      if (this.ui.modalActive()) return;
       if (this.enabled && !event.defaultPrevented) {
         if (this.pointerLocked) {
           // Captured motion is relative and does not stop at the viewport edge.
@@ -168,7 +178,7 @@ export class GameHost extends AudioDevice {
     canvas.addEventListener(
       'wheel',
       (event) => {
-        if (!this.enabled) return;
+        if (!this.enabled || this.ui.modalActive()) return;
         this.wheel = clamp(
           this.wheel + wheelPixels(event, this.canvas.getBoundingClientRect?.().height),
           -10000,
@@ -232,6 +242,7 @@ export class GameHost extends AudioDevice {
       !this.pointerLockAllowed ||
       this.pointerLocked ||
       this.pointerLockError ||
+      this.ui.modalActive() ||
       this.ui.focused ||
       this.ui.pointers.size ||
       this.ui.widgets.active()
@@ -273,7 +284,10 @@ export class GameHost extends AudioDevice {
   releasePointerForUi() {
     if (
       (this.pointerLocked || (this.pointerLockRequest && !this.pointerLockRequest.cancelled)) &&
-      (this.ui.focused || this.ui.pointers.size || this.ui.widgets.active())
+      (this.ui.modalActive() ||
+        this.ui.focused ||
+        this.ui.pointers.size ||
+        this.ui.widgets.active())
     ) {
       this.releasePointerLock();
       this.clearInput(false, true); // Retain the UI focus/edit that took ownership.
@@ -547,7 +561,7 @@ export class GameHost extends AudioDevice {
     this.refreshPointer();
     const pads = this.sampleGamepads();
     const beforeUi = pads.map((pad) => [...pad.buttons]);
-    const uiOwned = Boolean(this.ui.focused || this.ui.navigationScroll);
+    const uiOwned = Boolean(this.ui.modalActive() || this.ui.focused || this.ui.navigationScroll);
     this.ui.gamepads(
       pads,
       performance.now(),
@@ -556,7 +570,8 @@ export class GameHost extends AudioDevice {
     pads.forEach((pad, slot) =>
       pad.buttons.forEach((value, button) => {
         const key = `${slot}:${button}`;
-        if (beforeUi[slot][button] > 0.5 && value === 0) this.controllerUiHeld.add(key);
+        if (beforeUi[slot][button] > 0.5 && (value === 0 || this.ui.modalActive()))
+          this.controllerUiHeld.add(key);
         if (!(beforeUi[slot][button] > 0.5)) this.controllerUiHeld.delete(key);
         if (this.controllerUiHeld.has(key)) pad.buttons[button] = 0;
       }),
@@ -576,6 +591,11 @@ export class GameHost extends AudioDevice {
           pad.axes[axis] = 0;
       }),
     );
+    if (this.ui.modalActive())
+      for (const pad of pads) {
+        pad.buttons.fill(0);
+        pad.axes.fill(0);
+      }
     if (simulation) this.syncControllers(simulation, pads);
     const sample = {
       // Preserve a complete press/release between fixed ticks for one sample.
@@ -583,11 +603,13 @@ export class GameHost extends AudioDevice {
         ? []
         : [...new Set([...this.keys, ...this.keysPressed])]
       ).filter((code) => !this.ui.capturesKey(code)),
-      mouse_buttons: [...new Set([...this.buttons, ...this.pointerButtons])],
-      pointer_world: this.pointer,
-      pointer_ray: this.ray,
-      mouse_delta: [...this.delta],
-      wheel: this.wheel,
+      mouse_buttons: this.ui.modalActive()
+        ? []
+        : [...new Set([...this.buttons, ...this.pointerButtons])],
+      pointer_world: this.ui.modalActive() ? null : this.pointer,
+      pointer_ray: this.ui.modalActive() ? null : this.ray,
+      mouse_delta: this.ui.modalActive() ? [0, 0] : [...this.delta],
+      wheel: this.ui.modalActive() ? 0 : this.wheel,
       gamepads: pads,
     };
     this.delta = [0, 0];
@@ -600,7 +622,7 @@ export class GameHost extends AudioDevice {
     const sample = this.sample(simulation);
     const result = this.mapsPresent
       ? JSON.parse(simulation.map_input(JSON.stringify(sample)))
-      : { actions: { ...fallback.actions } };
+      : { actions: this.ui.modalActive() ? {} : { ...fallback.actions } };
     const controls = this.ui.controls();
     if (controls.controls.length) {
       if (!simulation.map_ui_input)
@@ -613,7 +635,11 @@ export class GameHost extends AudioDevice {
       result.actions[action] = clamp((result.actions[action] || 0) + value, -1, 1);
     this.pulses = {};
     const resetCapture = this.captureResetPending && simulation.has_input_contexts?.();
-    const messages = this.ui.widgets.messages(resetCapture ? 31 : 32);
+    const messages = this.ui.dragMessages();
+    const editBytes = 48 * 1024 - new TextEncoder().encode(JSON.stringify(messages)).byteLength;
+    messages.push(
+      ...this.ui.widgets.messages((resetCapture ? 31 : 32) - messages.length, editBytes),
+    );
     if (resetCapture) {
       messages.unshift({
         channel: 'engine.input_capture_reset@1',
@@ -627,8 +653,8 @@ export class GameHost extends AudioDevice {
   }
   reset() {
     this.resetAudio();
-    this.clearInput();
     this.ui.reset();
+    this.clearInput();
   }
   update(
     snapshot,
@@ -654,7 +680,26 @@ export class GameHost extends AudioDevice {
     this.updateAudio(snapshot, { running: audioRunning, playing, camera });
   }
   renderUi(scene, simulation, alpha = 1) {
+    const previousModal = this.ui.report.routing?.active_modal;
+    const previousLifetimes = this.ui.report.routing?.lifetimes;
     this.ui.render(scene, simulation, this.projectWorldPoints, alpha);
+    const currentLifetimes = this.ui.report.routing?.lifetimes;
+    if (
+      previousLifetimes &&
+      Object.entries(previousLifetimes).some(
+        ([id, generation]) => currentLifetimes?.[id] !== generation,
+      )
+    )
+      this.pulses = {};
+    if (this.ui.report.routing?.active_modal !== previousModal) {
+      this.keys.clear();
+      this.keysPressed.clear();
+      this.buttons.clear();
+      this.pointerButtons.clear();
+      this.pulses = {};
+      this.delta = [0, 0];
+      this.wheel = 0;
+    }
     this.releasePointerForUi();
   }
 }

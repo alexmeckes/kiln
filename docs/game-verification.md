@@ -30,9 +30,10 @@ For the development loop, use an explicit iteration run:
 | Rust tests and declared scenarios | Required | Required |
 | Authored UI at configured viewports | Required | Required |
 | Exact native/Wasm parity and JSON save continuation | Required | Required |
+| Requested live scenario UI observations, including save restoration | Required when declared | Required when declared |
 | Final authored-source and selected-build freshness | Required | Required |
 | Release export | Skipped | Required |
-| Web: live UI, rendering and project browser hook | Skipped | Required |
+| Web: device UI, rendering and project browser hook | Skipped | Required |
 | macOS: native integrity, GPU frames and save/relaunch/resume | Skipped | Required |
 
 Iteration requires Python, Node and the Rust/Wasm/bindgen tools, but does not launch
@@ -98,6 +99,37 @@ reused; full mode also runs export and browser checks.
 Individual scenario calls support [compact selected feedback](scenario-feedback.md).
 Verification always requests full snapshots and saves for exact parity, regardless
 of the response preference in a declared scenario.
+
+## Choose the smallest useful feedback loop
+
+Use native headless scenarios for gameplay assertions, physics state and save
+continuation. They advance simulation without waiting for a display frame and
+do not launch a browser or open GPU/audio devices. Use a meaningful game Rust
+test for an isolated code contract; a successful test command with zero tests
+does not establish gameplay behavior.
+
+| Feedback needed | Existing path | Coverage limit |
+| --- | --- | --- |
+| First assertion after a Rust edit | `engine feedback --project GAME --request REQUEST.json` | Native dev compilation and supervised scenario/save checks; no paired publication |
+| One gameplay regression | `engine scenario --project GAME --request REQUEST.json` | Native scenario assertions and requested save continuation |
+| Game Rust tests and declared scenarios | `engine test --project GAME` | Native logic; no rendered or device behavior |
+| Cross-runtime state and save compatibility | `engine verify --project GAME --mode iteration --output NEW_EVIDENCE` | Includes Node Wasm replay, but no browser or export |
+| Actual target player | Full verification for web or native macOS | Target-specific rendering, input and device checks remain necessary |
+
+The regular `scenario`/`test` paths still ensure a current, matching native/Wasm
+project build after gameplay source edits. Iteration verification also builds
+both runtimes. Selecting `--target macos` does not remove that shared build cost.
+Use [native feedback](native-feedback.md) to avoid Wasm compilation and packaging
+during the first local gameplay assertion. It leaves selected publications and
+Studio unchanged. Separate source-edit-to-result time from already-built execution when
+comparing native and browser feedback. Headless execution avoids browser startup
+and reload work, but does not prove a particular end-to-end speedup.
+
+Do not invoke a retained project executable as a shortcut to testing changed
+source: it can run the last-good factory. Use the public project commands so
+build freshness and selected application identity remain checked. Browser tests
+are still needed for DOM focus, input capture, renderer admission and Web Audio;
+native headless results do not substitute for them.
 
 ## Target selection
 

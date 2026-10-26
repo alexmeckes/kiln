@@ -200,6 +200,28 @@ try {
     /Invalid font bytes/,
   );
   assert.throws(() => host.render(scene, simulation('constructor-error')), /Invalid font bytes/);
+  const collectionOnly = {
+    ui_layout: () =>
+      JSON.stringify({
+        elements: {
+          owner: {
+            collection: {
+              cells: [{ presentation: { texts: [{ text: text('collection-only') }] } }],
+            },
+          },
+        },
+      }),
+    ui_font_data: () => new Uint8Array([1, 2, 3]),
+  };
+  let collectionReady = false;
+  const collectionAdmission = prepareMeasuredUiFonts(collectionOnly).then(() => {
+    collectionReady = true;
+  });
+  await flush();
+  assert.equal(collectionReady, false);
+  for (const font of pending.get('collection-only')) font.resolve();
+  await collectionAdmission;
+  assert.equal(collectionReady, true);
   const shaped = {
     ...text('outline'),
     fragments: [],

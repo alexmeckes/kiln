@@ -73,7 +73,7 @@ pub(super) fn verify(root: &Path, native: &Path, expected: &Identities) -> Resul
     validate(&response.expect("checked response")["result"], expected)
 }
 
-fn validate(actual: &Value, expected: &Identities) -> Result<(), CliError> {
+pub(super) fn validate(actual: &Value, expected: &Identities) -> Result<(), CliError> {
     if actual["simulation"] != expected.simulation || actual["authoring"] != expected.authoring {
         return Err(CliError::new(
             "application_identity_mismatch",

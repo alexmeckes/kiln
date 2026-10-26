@@ -4,8 +4,13 @@ mod application_identity;
 mod cache_seed;
 mod cargo;
 mod desktop;
+pub mod feedback;
+pub mod native_authoring;
+mod native_build;
 pub(crate) use android::{build_android_player, package_android_apk};
 mod identity;
+mod settings;
+pub use settings::BuildSettings;
 mod ios;
 pub(crate) use ios::{build_ios_player, package_ios_app};
 mod publication;
@@ -107,6 +112,8 @@ pub struct Manifest {
     pub engine_path: PathBuf,
     #[serde(default)]
     pub tests: Vec<String>,
+    #[serde(default)]
+    pub build: BuildSettings,
 }
 
 pub fn has_manifest(root: &Path) -> bool {
@@ -246,6 +253,7 @@ pub fn manifest(root: &Path) -> Result<(PathBuf, Manifest), CliError> {
             json!({}),
         ));
     }
+    manifest.build.validate()?;
     manifest_input(&root, "entry_scene", &manifest.entry_scene)?;
     manifest_input(&root, "game_crate", &manifest.game_crate)?;
     if manifest.game_crate != "game" {
@@ -470,6 +478,8 @@ fn refresh_status_from_inputs(
 ) -> Result<Value, CliError> {
     let profile = selected_profile(&value);
     value["profile"] = json!(profile);
+    value["build_settings"] = json!(current.build_settings);
+    value["caller_job_limit_overridden"] = json!(std::env::var_os("CARGO_BUILD_JOBS").is_some());
     value["current_source_hash"] = json!(current.source_hash);
     value["current_identities"] = json!(current.identities);
     value["stale"] = json!(value["source_hash"].as_str() != Some(&current.source_hash));
@@ -517,30 +527,47 @@ fn input_changes(
         });
     let empty = BTreeMap::new();
     let before = old.as_ref().map(|inputs| &inputs.files).unwrap_or(&empty);
+    let files = input_difference(before, &current.files, "path");
+    let old_configuration = old
+        .as_ref()
+        .map(|inputs| &inputs.configuration)
+        .unwrap_or(&empty);
+    let configuration = input_difference(old_configuration, &current.configuration, "key");
+    let configuration_available = !old_configuration.is_empty();
+    Ok(json!({
+        "changed_inputs":files["changed_inputs"],"total_changed":files["total_changed"],"truncated":files["truncated"],
+        "previous_input_index_available":old.is_some(),
+        "configuration_changes":configuration,
+        "previous_configuration_available":configuration_available,
+        "environment_or_policy_changed":if configuration_available { configuration["total_changed"] != 0 } else { previous["source_hash"] != current.source_hash && files["total_changed"] == 0 },
+        "remediation":if previous["source_hash"] != current.source_hash { json!({"command":["engine","build","--project",root,"--profile",selected_profile(previous).name()],"note":"Rebuild explicitly after reviewing the changed inputs; original scene/edit guards still require reconsideration."}) } else { Value::Null }
+    }))
+}
+
+/// Keep provenance diagnostics bounded and disclose hashes, never compiler values.
+fn input_difference(
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+    label: &str,
+) -> Value {
     let paths = before
         .keys()
-        .chain(current.files.keys())
+        .chain(after.keys())
         .collect::<std::collections::BTreeSet<_>>();
     let changed = paths
         .into_iter()
-        .filter(|path| before.get(*path) != current.files.get(*path))
+        .filter(|path| before.get(*path) != after.get(*path))
         .collect::<Vec<_>>();
     let rows = changed
         .iter()
         .take(32)
         .map(|path| {
-            json!({
-                "path": path.chars().take(1024).collect::<String>(),
-                "path_truncated":path.chars().count() > 1024,
-                "before":before.get(*path),"after":current.files.get(*path)
-            })
+            json!({label:path.chars().take(1024).collect::<String>(),
+            "path_truncated":path.chars().count()>1024,
+            "before":before.get(*path),"after":after.get(*path)})
         })
         .collect::<Vec<_>>();
-    Ok(
-        json!({"changed_inputs":rows,"total_changed":changed.len(),"truncated":changed.len()>32,
-        "previous_input_index_available":old.is_some(),
-        "environment_or_policy_changed":previous["source_hash"] != current.source_hash && changed.is_empty()}),
-    )
+    json!({"changed_inputs":rows,"total_changed":changed.len(),"truncated":changed.len()>32})
 }
 
 /// Recompute freshness without compiling, selecting a build, or writing status.
@@ -681,6 +708,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         .args(["metadata", "--format-version", "1"])
         .env_remove(cache_seed::SOURCE_VARIABLE)
         .current_dir(&root);
+    manifest.build.apply(&mut metadata_command);
     let metadata = metadata_command
         .output()
         .map_err(|e| prerequisites::start_error("cargo_metadata", &metadata_command, e))?;
@@ -706,18 +734,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
     }
     let graph: Value =
         serde_json::from_slice(&metadata.stdout).map_err(crate::serialization_error)?;
-    for package in graph["packages"].as_array().into_iter().flatten() {
-        if package["source"].is_null() {
-            let file = Path::new(package["manifest_path"].as_str().unwrap_or(""));
-            if !file.starts_with(&root) && !file.starts_with(&manifest.engine_path) {
-                return Err(CliError::new(
-                    "untracked_path_dependency",
-                    "Path dependencies must be inside the project or selected SDK for build provenance",
-                    json!({"path":file}),
-                ));
-            }
-        }
-    }
+    validate_dependency_roots(&root, &manifest, &graph)?;
     let observing = PhaseProgress::start("source_observation");
     let inputs = identity::observe(&root, &manifest, profile)?;
     drop(observing);
@@ -925,7 +942,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                 "cargo_output":{"native":native_artifacts.report.summary(),"wasm":wasm_artifacts.report.summary()},
                 "artifact_actions":{"native":if compile_native {"compiled"} else {"reused"},"wasm":if compile_wasm {"compiled"} else {"reused"},"web":"packaged"},
                 "last_build_plan":plan,"build_changes":input_changes(&root, &previous, &inputs)?,"build_reused":false,
-                "status":"ready","profile":profile,"build_id":build_id,"source_hash":inputs.source_hash,
+                "status":"ready","profile":profile,"build_settings":inputs.build_settings,"caller_job_limit_overridden":std::env::var_os("CARGO_BUILD_JOBS").is_some(),"build_id":build_id,"source_hash":inputs.source_hash,
                 "identities":inputs.identities,"current_identities":inputs.identities,"current_source_hash":inputs.source_hash,
                 "stale":false,"diagnostics":diagnostics,
                 "successful_build_timings_ms":{"native_cargo":native_ms,"wasm_cargo":wasm_ms,"bindgen_and_staging":staging_started.elapsed().as_secs_f64()*1000.0},
@@ -965,6 +982,26 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
             ))
         }
     }
+}
+
+fn validate_dependency_roots(
+    root: &Path,
+    manifest: &Manifest,
+    graph: &Value,
+) -> Result<(), CliError> {
+    for package in graph["packages"].as_array().into_iter().flatten() {
+        if package["source"].is_null() {
+            let file = Path::new(package["manifest_path"].as_str().unwrap_or(""));
+            if !file.starts_with(root) && !file.starts_with(&manifest.engine_path) {
+                return Err(CliError::new(
+                    "untracked_path_dependency",
+                    "Path dependencies must be inside the project or selected SDK for build provenance",
+                    json!({"path":file}),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn require_unchanged_inputs(
@@ -1076,6 +1113,11 @@ fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
         ("native", base.join(executable_name("engine_project"))),
         ("wasm", base.join("web/pkg/engine_web_bg.wasm")),
     ] {
+        // Versioned publications obtain Wasm's digest from the complete browser
+        // scan below. Legacy publications still need this independent payload read.
+        if name == "wasm" && status["provenance"]["format_version"] == 2 {
+            continue;
+        }
         let bytes = fs::read(&file).map_err(|e| CliError::io(&file, e))?;
         if status["provenance"]["payloads"][name] != digest(&bytes) {
             return Err(CliError::new(
@@ -1131,8 +1173,11 @@ fn verify_publication(base: &Path, status: &Value, id: &str) -> Result<(), CliEr
         return Err(corrupt());
     }
     let web = base.join("web");
-    if provenance["payloads"]["web"] != publication::web_hash(&web, None)?
-        || provenance["web_source_hash"] != publication::web_hash(&web, Some(id))?
+    let hashes = publication::observe_web(&web, Some(id))?;
+    if provenance["payloads"]["web"] != hashes.payload
+        || provenance["web_source_hash"] != hashes.source
+        || hashes.wasm.as_deref() != provenance["payloads"]["wasm"].as_str()
+        || hashes.wasm.is_none()
         || publication_identity(
             &inputs.source_hash,
             &digest(&input_bytes),
@@ -1185,7 +1230,7 @@ pub(crate) fn observe_current_build(root: &Path) -> Result<Value, CliError> {
         return Err(CliError::new(
             "build_not_fresh",
             "This read-only operation requires a fresh selected build; run engine build explicitly first",
-            json!({"status":build["status"],"stale":build["stale"]}),
+            json!({"status":build["status"],"stale":build["stale"],"invalidation":build["invalidation"],"rebuild_plan":build["rebuild_plan"],"build_settings":build["build_settings"]}),
         ));
     }
     verified_build(root, &build)?;
@@ -1212,6 +1257,9 @@ fn dispatch_operation(
     args: Value,
     read_only: bool,
 ) -> Option<Result<Value, CliError>> {
+    if let Some(result) = native_authoring::local_dispatch(root, operation) {
+        return result;
+    }
     if !has_manifest(root) {
         return None;
     }
@@ -1376,6 +1424,8 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         "ui_layout" => {
             project.ui_layout(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
+        "ui_layout_batch" => project
+            .ui_layout_batch(serde_json::from_value(args).map_err(crate::serialization_error)?),
         "prefab" => project.prefab_operation(text("operation")?, args["arguments"].clone()),
         "schema" => execute(Cli {
             command: Command::Schema,
@@ -1644,6 +1694,7 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         game_crate: "game".into(),
         engine_path: sdk.clone(),
         tests: vec!["tests/advance.scenario.json".into()],
+        build: Default::default(),
     };
     let sdk_crate = |name: &str| {
         toml::to_string(&BTreeMap::from([(
@@ -1822,6 +1873,37 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
 mod tests {
     use super::*;
 
+    /// Profile independent admission costs without compiling a game. A retained
+    /// publication may be stale: integrity is checked, but these timings do not
+    /// establish current-source admission or gameplay correctness. Use absolute
+    /// paths because Cargo runs this test from the crate directory.
+    #[test]
+    #[ignore = "requires ENGINE_SETUP_BENCH_PROJECT with a retained publication"]
+    fn scenario_setup_benchmark() {
+        let path = PathBuf::from(std::env::var_os("ENGINE_SETUP_BENCH_PROJECT").unwrap());
+        let (root, manifest) = manifest(&path).unwrap();
+        let saved = saved_status(&root);
+        for _ in 0..4 {
+            let start = Instant::now();
+            let sources = identity::observe_sources(&root, &manifest).unwrap();
+            let source_seconds = start.elapsed().as_secs_f64();
+            let start = Instant::now();
+            let inputs = sources.for_profile(selected_profile(&saved));
+            let identity_seconds = start.elapsed().as_secs_f64();
+            let start = Instant::now();
+            refresh_status_from_inputs(&root, saved.clone(), &inputs).unwrap();
+            let status_seconds = start.elapsed().as_secs_f64();
+            let start = Instant::now();
+            verified_build(&root, &saved).unwrap();
+            let integrity_seconds = start.elapsed().as_secs_f64();
+            println!(
+                "{}",
+                json!({"sources":source_seconds,"identities":identity_seconds,
+                "status":status_seconds,"integrity":integrity_seconds})
+            );
+        }
+    }
+
     #[test]
     fn missing_manifest_input_identifies_the_field_without_weakening_confinement() {
         let directory = tempfile::tempdir().unwrap();
@@ -1903,6 +1985,7 @@ mod tests {
             game_crate: "game".into(),
             engine_path: sdk,
             tests: Vec::new(),
+            build: Default::default(),
         };
         let before = fingerprint(&root, &manifest, BuildProfile::Dev).unwrap();
         fs::write(&source, "reserved worker allocation").unwrap();
@@ -1933,6 +2016,7 @@ mod tests {
             game_crate: "game".into(),
             engine_path: sdk,
             tests: Vec::new(),
+            build: Default::default(),
         };
         let previous = fingerprint(&root, &manifest, BuildProfile::Dev).unwrap();
         fs::write(root.join("scene.json"), r#"{"name":"Edited"}"#).unwrap();
@@ -1971,6 +2055,7 @@ mod tests {
             game_crate: "game".into(),
             engine_path: sdk,
             tests: Vec::new(),
+            build: Default::default(),
         };
         let dev = fingerprint(&root, &manifest, BuildProfile::Dev).unwrap();
         let release = fingerprint(&root, &manifest, BuildProfile::Release).unwrap();
@@ -2182,7 +2267,9 @@ mod tests {
         fs::rename(&stage, &bundle).unwrap();
         let status = json!({"build_id":id,"source_hash":hash,"identities":identities,"provenance":provenance,"native":bundle.join(executable_name("engine_project")),"web":bundle.join("web")});
         assert_eq!(verified_build(&root, &status).unwrap(), bundle);
+        let native_name = executable_name("engine_project");
         for relative in [
+            native_name.as_str(),
             "inputs.json",
             "provenance.json",
             "web/app.js",
@@ -2192,16 +2279,30 @@ mod tests {
         ] {
             let path = bundle.join(relative);
             let original = fs::read(&path).unwrap();
+            let modified = fs::metadata(&path).unwrap().modified().unwrap();
             let mut corrupt = original.clone();
-            corrupt.extend_from_slice(b" ");
+            corrupt[0] ^= 1;
             fs::write(&path, corrupt).unwrap();
-            // Whitespace preserves parsed JSON, so provenance byte formatting is
-            // not identity; input bytes and every executable/browser byte are.
-            if relative != "provenance.json" {
-                assert!(verified_build(&root, &status).is_err(), "{relative}");
-            }
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            // Same size and mtime cannot authorize reuse on the next check.
+            assert!(verified_build(&root, &status).is_err(), "{relative}");
             fs::write(&path, original).unwrap();
+            assert_eq!(verified_build(&root, &status).unwrap(), bundle);
         }
+        let wasm_path = bundle.join("web/pkg/engine_web_bg.wasm");
+        let wasm = fs::read(&wasm_path).unwrap();
+        fs::remove_file(&wasm_path).unwrap();
+        assert!(verified_build(&root, &status).is_err());
+        fs::write(&wasm_path, wasm).unwrap();
+        fs::write(bundle.join("web/extra.bin"), b"unregistered").unwrap();
+        assert!(verified_build(&root, &status).is_err());
+        fs::remove_file(bundle.join("web/extra.bin")).unwrap();
+        assert_eq!(verified_build(&root, &status).unwrap(), bundle);
         let mut wrong = status.clone();
         wrong["identities"]["simulation"] = json!(digest(b"other"));
         assert_eq!(

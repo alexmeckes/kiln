@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
 };
 
@@ -121,8 +122,36 @@ pub struct UiLayoutRequest {
     #[serde(default)]
     pub scroll: BTreeMap<String, [f32; 2]>,
 }
+impl UiLayoutRequest {
+    /// Validate device observation bounds without reading a scene or executing startup.
+    /// Scroll-container membership is checked against the observed live tree later.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.viewport.iter().all(|v| bounded(*v, 1., MAX_SIZE))
+            || self.scroll.len() > MAX_UI_ELEMENTS
+        {
+            return Err("UI layout requires viewport dimensions in [1,32768] and at most256 scroll requests".into());
+        }
+        for (id, scroll) in &self.scroll {
+            if scroll
+                .iter()
+                .any(|v| !bounded(*v, -1000000000., 1000000000.))
+            {
+                return Err(format!(
+                    "UI scroll request {id} requires finite bounded offsets"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiResolvedElement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<crate::UiCollectionView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag_source: Option<crate::UiDragSourceReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop_target: Option<crate::UiDropTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<crate::UiProgressReport>,
     /// Host-only paint for an explicit visual preview; absent in ordinary queries.
@@ -162,6 +191,12 @@ pub struct UiLayoutDiagnostic {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiLayoutReport {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub popup_hover_surfaces: BTreeMap<String, crate::UiPopupHoverSurface>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub popups: BTreeMap<String, crate::UiPopupReport>,
+    #[serde(default)]
+    pub routing: crate::UiFocusRouting,
     pub viewport: [f32; 2],
     pub elements: BTreeMap<String, UiResolvedElement>,
     pub focus_order: Vec<String>,
@@ -219,9 +254,12 @@ pub fn validate_ui_layout(layout: &UiLayout) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone)]
 struct Node<'a> {
+    id: String,
     progress: Option<crate::UiProgress>,
     world_anchor: Option<crate::UiWorldAnchor>,
+    popup: Option<crate::UiPopup>,
     visual: Option<crate::UiVisualReport>,
     image: Option<crate::UiImage>,
     widget: Option<Cow<'a, UiWidget>>,
@@ -232,6 +270,7 @@ struct Node<'a> {
     has_layout: bool,
     visible: bool,
     control: Option<Cow<'a, UiControl>>,
+    drag_source_enabled: bool,
     children: Vec<String>,
     text: Option<Cow<'a, UiText>>,
     plain_text: String,
@@ -241,6 +280,7 @@ struct Node<'a> {
 struct Tree<'a> {
     nodes: BTreeMap<String, Node<'a>>,
     roots: Vec<String>,
+    heights: RefCell<BTreeMap<(String, u32), f32>>,
 }
 impl<'a> Tree<'a> {
     fn read(source: UiSource<'a>) -> Result<Self, String> {
@@ -250,6 +290,7 @@ impl<'a> Tree<'a> {
         source: UiSource<'a>,
         overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
     ) -> Result<Self, String> {
+        crate::ui_popup::validate_source(source)?;
         let mut nodes = BTreeMap::new();
         let mut fonts = BTreeMap::new();
         let mut image_sizes = BTreeMap::new();
@@ -300,6 +341,9 @@ impl<'a> Tree<'a> {
                 }
             }
             let world_anchor = crate::ui_world_anchor::read(source, &id)?;
+            let popup = source
+                .component::<crate::UiPopup>(&id, crate::UI_POPUP)?
+                .map(Cow::into_owned);
             let progress = crate::ui_progress::resolve(source, &id)?;
             if progress.is_some()
                 && source
@@ -325,6 +369,23 @@ impl<'a> Tree<'a> {
                     }
                 } else {
                     image_bytes += u64::from(image.size[0]) * u64::from(image.size[1]) * 4;
+                }
+                if image_sizes.len() > 128 || image_bytes > 32 * 1024 * 1024 {
+                    return Err("UI images exceed 128 textures or 32 MiB decoded pixels".into());
+                }
+            }
+            if let Some(widget) = source.component::<UiWidget>(&id, crate::UI_WIDGET)?
+                && let crate::UiWidgetKind::Collection { collection } = &widget.control
+            {
+                collection.validate()?;
+                for (texture, size) in collection.image_declarations()? {
+                    if let Some(prior) = image_sizes.insert(texture, size) {
+                        if prior != size {
+                            return Err("Conflicting UI image dimensions".into());
+                        }
+                    } else {
+                        image_bytes += u64::from(size[0]) * u64::from(size[1]) * 4;
+                    }
                 }
                 if image_sizes.len() > 128 || image_bytes > 32 * 1024 * 1024 {
                     return Err("UI images exceed 128 textures or 32 MiB decoded pixels".into());
@@ -416,14 +477,6 @@ impl<'a> Tree<'a> {
                 })
                 .transpose()?
                 .unwrap_or([ui.rect[2], ui.rect[3]]);
-            if [layout.width, layout.height]
-                .into_iter()
-                .flatten()
-                .any(|l| l.kind == UiLengthKind::Auto)
-                && text.is_none()
-            {
-                return Err(format!("UI intrinsic sizing {id} requires {UI_TEXT}"));
-            }
             let control = source
                 .component::<UiControl>(&id, UI_CONTROL)
                 .map_err(|e| format!("UI control {id}: {e}"))?;
@@ -436,6 +489,14 @@ impl<'a> Tree<'a> {
                 }
             }
             let widget = source.component::<UiWidget>(&id, UI_WIDGET)?;
+            let drag_source_enabled = source
+                .component::<crate::UiDragSource>(&id, crate::UI_DRAG_SOURCE)?
+                .map(|drag| {
+                    crate::validate_ui_drag_source(&drag)?;
+                    Ok::<_, String>(!drag.disabled)
+                })
+                .transpose()?
+                .unwrap_or(false);
             let widget_state = widget
                 .as_ref()
                 .map(|widget| -> Result<UiWidgetState, String> {
@@ -451,9 +512,11 @@ impl<'a> Tree<'a> {
                 })
                 .transpose()?;
             nodes.insert(
-                id.into_owned(),
+                id.to_string(),
                 Node {
+                    id: id.to_string(),
                     world_anchor,
+                    popup,
                     progress,
                     visual,
                     image,
@@ -465,6 +528,7 @@ impl<'a> Tree<'a> {
                     has_layout,
                     visible,
                     control,
+                    drag_source_enabled,
                     children: Vec::new(),
                     text,
                     plain_text,
@@ -493,7 +557,16 @@ impl<'a> Tree<'a> {
         }
         let edges = nodes
             .iter()
-            .map(|(id, node)| (id.clone(), node.layout.parent.clone()))
+            .map(|(id, node)| {
+                (
+                    id.clone(),
+                    if node.popup.is_some() {
+                        None
+                    } else {
+                        node.layout.parent.clone()
+                    },
+                )
+            })
             .collect::<Vec<_>>();
         let mut roots = Vec::new();
         for (id, parent) in edges {
@@ -511,7 +584,97 @@ impl<'a> Tree<'a> {
         for node in nodes.values_mut() {
             node.children.sort_by_key(|id| (order[id], id.clone()));
         }
-        Ok(Self { nodes, roots })
+        let mut tree = Self {
+            nodes,
+            roots,
+            heights: RefCell::new(BTreeMap::new()),
+        };
+        tree.measure_containers()?;
+        Ok(tree)
+    }
+    fn measure_containers(&mut self) -> Result<(), String> {
+        // A bounded postorder pass supplies natural widths before top-down allocation.
+        // Reject parent-dependent lengths instead of iterating a circular equation.
+        fn visit(tree: &mut Tree<'_>, id: &str) -> Result<(), String> {
+            let children = tree.nodes[id].children.clone();
+            for child in &children {
+                visit(tree, child)?;
+            }
+            let node = &tree.nodes[id];
+            for axis in 0..2 {
+                if ![node.layout.width, node.layout.height][axis]
+                    .is_some_and(|l| l.kind == UiLengthKind::Auto)
+                {
+                    continue;
+                }
+                if node.layout.direction == UiDirection::Column && node.layout.wrap {
+                    return Err(format!(
+                        "UI intrinsic sizing {id}: wrapped column requires explicit width and height"
+                    ));
+                }
+                for child_id in &children {
+                    let child = &tree.nodes[child_id];
+                    let length = [child.layout.width, child.layout.height][axis];
+                    let stretched = length.is_none()
+                        && node.layout.align == UiAlign::Stretch
+                        && match node.layout.direction {
+                            UiDirection::Row => axis == 1 && !node.layout.wrap,
+                            UiDirection::Column => axis == 0 && !node.layout.wrap,
+                            UiDirection::Grid => axis == 0,
+                            UiDirection::Overlay => false,
+                        };
+                    if length.is_some_and(|l| {
+                        matches!(l.kind, UiLengthKind::Percent | UiLengthKind::Fill)
+                    }) || stretched
+                    {
+                        return Err(format!(
+                            "UI intrinsic sizing cycle: parent {id} auto axis {axis} depends on child {child_id} percent/fill/stretch"
+                        ));
+                    }
+                }
+            }
+            let mut content = if node.text.is_some() {
+                node.intrinsic
+            } else {
+                [0.; 2]
+            };
+            let mut widths = Vec::new();
+            for child_id in &children {
+                let child = &tree.nodes[child_id];
+                widths.push(dimension(child, 0, 0., false) + child.ui.rect[0].max(0.));
+            }
+            let natural_width = match node.layout.direction {
+                UiDirection::Row => {
+                    let mut cursor: f32 = 0.;
+                    let mut extent: f32 = 0.;
+                    for child_id in &children {
+                        let child = &tree.nodes[child_id];
+                        let width = dimension(child, 0, 0., false);
+                        extent = extent.max(cursor + child.ui.rect[0] + width);
+                        cursor += width + node.layout.gap;
+                    }
+                    extent
+                }
+                UiDirection::Grid if !widths.is_empty() => {
+                    let columns = node.layout.columns.len();
+                    let unit = widths
+                        .iter()
+                        .enumerate()
+                        .map(|(i, width)| width / node.layout.columns[i % columns])
+                        .fold(0., f32::max);
+                    unit * node.layout.columns.iter().sum::<f32>()
+                        + node.layout.gap * columns.saturating_sub(1) as f32
+                }
+                _ => widths.into_iter().fold(0., f32::max),
+            };
+            content[0] = content[0].max(natural_width);
+            tree.nodes.get_mut(id).unwrap().intrinsic = content;
+            Ok(())
+        }
+        for id in self.roots.clone() {
+            visit(self, &id)?;
+        }
+        Ok(())
     }
 }
 
@@ -589,6 +752,7 @@ fn flow_sizes(
         } else {
             sizes[index] = if axis == 1 {
                 height_at_width(
+                    tree,
                     node,
                     available,
                     dimension(node, 0, cross_available, stretch),
@@ -650,27 +814,74 @@ fn measure_text(
         measure_ui_text(text, plain, size, color, width)
     }
 }
-fn height_at_width(node: &Node, available: f32, width: f32, stretch: bool) -> Result<f32, String> {
+fn height_at_width(
+    tree: &Tree,
+    node: &Node,
+    available: f32,
+    width: f32,
+    stretch: bool,
+) -> Result<f32, String> {
     if node
         .layout
         .height
         .is_some_and(|length| length.kind == UiLengthKind::Auto)
     {
+        // Auto height is independent of the offered height. Memoization bounds
+        // repeated flow basis/allocation queries across deep nested containers.
+        let key = (node.id.clone(), width.to_bits());
+        if let Some(height) = tree.heights.borrow().get(&key) {
+            return Ok(*height);
+        }
         let inner_width =
             (width - node.layout.padding[1] - node.layout.padding[3]).clamp(0., MAX_SIZE);
-        // Tree::read validates this immutable text and its measurement inputs.
-        let report = measure_text(
-            node.text.as_ref().unwrap(),
-            &node.plain_text,
-            node.ui.font_size,
-            node.ui.color,
-            inner_width,
-            node.font.as_ref(),
-        )?;
-        Ok(
-            (report.size[1] + node.layout.padding[0] + node.layout.padding[2])
-                .clamp(node.layout.min_size[1], node.layout.max_size[1]),
-        )
+        let text_height = node
+            .text
+            .as_ref()
+            .map(|text| {
+                measure_text(
+                    text,
+                    &node.plain_text,
+                    node.ui.font_size,
+                    node.ui.color,
+                    inner_width,
+                    node.font.as_ref(),
+                )
+                .map(|report| report.size[1])
+            })
+            .transpose()?
+            .unwrap_or(0.);
+        // Measurement ignores alignment/justification surplus and overlay anchors:
+        // those position content after its natural size is known.
+        let child_height = if node.layout.direction == UiDirection::Overlay {
+            let mut height: f32 = 0.;
+            for id in &node.children {
+                let child = &tree.nodes[id];
+                let child_width = dimension(child, 0, inner_width, false);
+                height = height.max(
+                    height_at_width(tree, child, 0., child_width, false)?
+                        + child.ui.rect[1].max(0.),
+                );
+            }
+            height
+        } else {
+            let mut measured = Node {
+                layout: Cow::Owned(node.layout.as_ref().clone()),
+                ..node.clone()
+            };
+            if node.layout.direction == UiDirection::Row {
+                measured.layout.to_mut().align = UiAlign::Start;
+            }
+            measured.layout.to_mut().justify = UiJustify::Start;
+            child_rects(tree, &measured, [0., 0., inner_width, 0.])?
+                .into_iter()
+                .map(|(_, rect)| rect[1] + rect[3])
+                .fold(0., f32::max)
+        };
+        let height =
+            (text_height.max(child_height) + node.layout.padding[0] + node.layout.padding[2])
+                .clamp(node.layout.min_size[1], node.layout.max_size[1]);
+        tree.heights.borrow_mut().insert(key, height);
+        Ok(height)
     } else {
         Ok(dimension(node, 1, available, stretch))
     }
@@ -688,7 +899,7 @@ fn child_rects(
             .map(|id| {
                 let child = &tree.nodes[id];
                 let width = dimension(child, 0, inner[2], false);
-                let size = [width, height_at_width(child, inner[3], width, false)?];
+                let size = [width, height_at_width(tree, child, inner[3], width, false)?];
                 let mut rect = crate::ui::anchored_rect(&child.ui, [inner[2], inner[3]], size);
                 rect[0] += inner[0];
                 rect[1] += inner[1];
@@ -730,7 +941,7 @@ fn grid_rects(
                     widths[column],
                     node.layout.align == UiAlign::Stretch,
                 );
-                height_at_width(child, inner[3], width, false)
+                height_at_width(tree, child, inner[3], width, false)
             })
             .collect::<Result<_, String>>()?;
         let height = heights.iter().copied().fold(0., f32::max);
@@ -782,7 +993,7 @@ fn flow_rects(
             child.layout.min_size[axis]
         } else if axis == 1 {
             let width = dimension(child, 0, inner[2], stretch_cross);
-            height_at_width(child, inner[3], width, false)?
+            height_at_width(tree, child, inner[3], width, false)?
         } else {
             dimension(child, axis, inner[axis + 2], false)
         };
@@ -821,7 +1032,7 @@ fn flow_rects(
                     .is_some_and(|l| l.kind == UiLengthKind::Auto)
                 {
                     let width = dimension(child, 0, inner[2], stretch_cross);
-                    sizes[index] = height_at_width(child, inner[3], width, false)?;
+                    sizes[index] = height_at_width(tree, child, inner[3], width, false)?;
                 }
             }
         }
@@ -831,7 +1042,7 @@ fn flow_rects(
             .map(|(index, id)| {
                 let child = &tree.nodes[id];
                 if cross == 1 {
-                    height_at_width(child, inner[3], sizes[index], stretch_cross)
+                    height_at_width(tree, child, inner[3], sizes[index], stretch_cross)
                 } else {
                     Ok(dimension(child, cross, inner[cross + 2], stretch_cross))
                 }
@@ -1015,10 +1226,14 @@ impl Resolver<'_, '_> {
         });
         let interactive = visible
             && !node.visual.as_ref().is_some_and(|v| v.disabled)
-            && (actionable || node.control.is_some() || widget_active);
+            && (actionable || node.control.is_some() || widget_active || node.drag_source_enabled);
+        // Drag owns pointer gestures exclusively, but may still receive device
+        // focus. Admit it before scope routing so defaults and restoration use
+        // the same visibility, clipping and modal rules as other focus targets.
         let focusable = interactive
             && (actionable
                 || widget_active
+                || node.drag_source_enabled
                 || matches!(node.control.as_deref(), Some(UiControl::Hold { .. })));
         let wanted = self.request.scroll.get(id).copied().unwrap_or([0.; 2]);
         let scrollable = node.layout.overflow == UiOverflow::Scroll;
@@ -1041,6 +1256,8 @@ impl Resolver<'_, '_> {
         self.report.elements.insert(
             id.into(),
             UiResolvedElement {
+                drag_source: None,
+                drop_target: None,
                 progress: node
                     .progress
                     .as_ref()
@@ -1054,6 +1271,7 @@ impl Resolver<'_, '_> {
                     .image
                     .as_ref()
                     .map(|image| image.resolve([rect[2], rect[3]])),
+                collection: None,
                 widget: node.widget_state.clone(),
                 localization: node.localization.clone(),
                 text: geometry.text.clone().map(|mut text| {
@@ -1218,23 +1436,13 @@ fn resolve_from_source_projected(
     {
         return Err("World UI projections exceed bounded normalized coordinates".into());
     }
-    if !request.viewport.iter().all(|v| bounded(*v, 1., MAX_SIZE))
-        || request.scroll.len() > MAX_UI_ELEMENTS
-    {
-        return Err(
-            "UI layout requires viewport dimensions in [1,32768] and at most256 scroll requests"
-                .into(),
-        );
-    }
+    request.validate()?;
     let tree = Tree::read_preview(source, overrides)?;
-    for (id, scroll) in &request.scroll {
+    for id in request.scroll.keys() {
         if tree
             .nodes
             .get(id)
             .is_none_or(|node| node.layout.overflow != UiOverflow::Scroll)
-            || scroll
-                .iter()
-                .any(|v| !bounded(*v, -1000000000., 1000000000.))
         {
             return Err(format!(
                 "UI scroll request {id} requires a scroll container and finite bounded offsets"
@@ -1245,19 +1453,23 @@ fn resolve_from_source_projected(
     for id in &tree.roots {
         let node = &tree.nodes[id];
         let mut rect = if node.has_layout {
-            crate::ui::anchored_rect(
-                &node.ui,
-                request.viewport,
-                [
+            let size = [
+                dimension(node, 0, request.viewport[0], false),
+                height_at_width(
+                    &tree,
+                    node,
+                    request.viewport[1],
                     dimension(node, 0, request.viewport[0], false),
-                    height_at_width(
-                        node,
-                        request.viewport[1],
-                        dimension(node, 0, request.viewport[0], false),
-                        false,
-                    )?,
-                ],
-            )
+                    false,
+                )?,
+            ];
+            if node.popup.is_some() {
+                // Popup placement owns position. Legacy fit_viewport must not
+                // shrink it: oversized subtrees retain size and viewport clip.
+                [0., 0., size[0], size[1]]
+            } else {
+                crate::ui::anchored_rect(&node.ui, request.viewport, size)
+            }
         } else {
             layout_ui(&node.ui, request.viewport)?
         };
@@ -1273,19 +1485,75 @@ fn resolve_from_source_projected(
         geometry: &boxes,
         request,
         report: UiLayoutReport {
+            popup_hover_surfaces: BTreeMap::new(),
+            popups: BTreeMap::new(),
+            routing: crate::UiFocusRouting::default(),
             viewport: request.viewport,
             elements: BTreeMap::new(),
             focus_order: Vec::new(),
             diagnostics: Vec::new(),
         },
     };
-    for id in &tree.roots {
+    for id in tree
+        .roots
+        .iter()
+        .filter(|id| tree.nodes[*id].popup.is_none())
+    {
         resolver.resolve(
             id,
             [0.; 2],
             [0., 0., request.viewport[0], request.viewport[1]],
             tree.nodes[id].world_anchor.is_none()
                 || projections.get(id).is_some_and(Option::is_some),
+        );
+    }
+    // Popup roots have logical parents but no flow/measurement edges. Resolve
+    // their anchor first, then rebuild only their detached subtree at its shared
+    // placed rectangle. Local overflow clips remain; ancestor clips do not.
+    let popup_roots: Vec<_> = tree
+        .roots
+        .iter()
+        .filter(|id| tree.nodes[*id].popup.is_some())
+        .cloned()
+        .collect();
+    let Resolver { report, .. } = resolver;
+    for id in &popup_roots {
+        let node = &tree.nodes[id];
+        let popup = node.popup.as_ref().unwrap();
+        let anchor = &report.elements[&popup.anchor];
+        let size = [boxes[id].rect[2], boxes[id].rect[3]];
+        let rect = crate::ui_popup::placed_rect(
+            popup,
+            anchor.rect,
+            size,
+            [node.ui.rect[0], node.ui.rect[1]],
+            request.viewport,
+        );
+        geometry(&tree, id, rect, &mut boxes)?;
+    }
+    let mut resolver = Resolver {
+        tree: &tree,
+        geometry: &boxes,
+        request,
+        report,
+    };
+    for id in &popup_roots {
+        let popup = tree.nodes[id].popup.as_ref().unwrap();
+        let anchor = &resolver.report.elements[&popup.anchor];
+        let enabled = !anchor.visual.as_ref().is_some_and(|v| v.disabled)
+            && !tree.nodes[&popup.anchor]
+                .widget
+                .as_ref()
+                .is_some_and(|v| v.disabled)
+            && !source
+                .component::<crate::UiDragSource>(&popup.anchor, crate::UI_DRAG_SOURCE)?
+                .is_some_and(|v| v.disabled);
+        let visible = anchor.visible && enabled;
+        resolver.resolve(
+            id,
+            [0.; 2],
+            [0., 0., request.viewport[0], request.viewport[1]],
+            visible,
         );
     }
     let active = resolver
@@ -1308,19 +1576,153 @@ fn resolve_from_source_projected(
             }
         }
     }
+    crate::ui_focus::apply(source, &mut resolver.report)?;
+    crate::ui_drag::apply(source, &mut resolver.report)?;
+    for id in popup_roots {
+        let popup = tree.nodes[&id].popup.as_ref().unwrap();
+        let mut members = Vec::new();
+        fn collect(tree: &Tree<'_>, id: &str, members: &mut Vec<String>) {
+            members.push(id.to_owned());
+            for child in &tree.nodes[id].children {
+                collect(tree, child, members);
+            }
+        }
+        collect(&tree, &id, &mut members);
+        let mut trigger_members = Vec::new();
+        collect(&tree, &popup.anchor, &mut trigger_members);
+        trigger_members.retain(|member| {
+            resolver.report.routing.eligible_controls.contains(member)
+                && resolver.report.elements[member].visible
+        });
+        let allowed = crate::ui_focus::eligible(source, &popup.anchor, &resolver.report.routing)?;
+        let available = allowed && resolver.report.elements[&id].visible;
+        let visible_members = members
+            .iter()
+            .filter(|member| allowed && resolver.report.elements[*member].visible)
+            .cloned()
+            .collect();
+        for member in &members {
+            if !allowed || popup.mode == crate::UiPopupMode::Tooltip {
+                let element = resolver.report.elements.get_mut(member).unwrap();
+                element.visible = false;
+                element.interactive = false;
+                resolver.report.focus_order.retain(|id| id != member);
+                resolver
+                    .report
+                    .routing
+                    .eligible_controls
+                    .retain(|id| id != member);
+                resolver
+                    .report
+                    .routing
+                    .restorable_controls
+                    .retain(|id| id != member);
+            }
+        }
+        let generation = |id: &str| match source {
+            UiSource::Scene(_) => 0,
+            UiSource::World(world) => world.entity_lifetime(id).map_or(0, |v| v.generation),
+        };
+        resolver.report.popups.insert(
+            id.clone(),
+            crate::UiPopupReport {
+                declaration: popup.clone(),
+                generation: generation(&id),
+                anchor_generation: generation(&popup.anchor),
+                available,
+                trigger_members,
+                members,
+                visible_members,
+            },
+        );
+    }
+    if !resolver.report.popups.is_empty() {
+        let triggers: BTreeSet<_> = resolver
+            .report
+            .popups
+            .values()
+            .flat_map(|popup| popup.trigger_members.iter())
+            .collect();
+        let tooltip_members: BTreeSet<_> = resolver
+            .report
+            .popups
+            .values()
+            .filter(|popup| popup.declaration.mode == crate::UiPopupMode::Tooltip)
+            .flat_map(|popup| popup.members.iter())
+            .collect();
+        resolver.report.popup_hover_surfaces = resolver
+            .report
+            .elements
+            .iter()
+            .filter(|(id, element)| {
+                element.visible
+                    && resolver.report.routing.eligible_controls.contains(id)
+                    && (element.interactive || triggers.contains(id))
+                    && !tooltip_members.contains(id)
+            })
+            .map(|(id, element)| {
+                (
+                    id.clone(),
+                    crate::UiPopupHoverSurface {
+                        clip: element.clip,
+                        z_index: element.z_index,
+                    },
+                )
+            })
+            .collect();
+    }
+    let mut collection_glyphs = 0usize;
+    for (id, resolved) in &mut resolver.report.elements {
+        let node = &tree.nodes[id];
+        if let (
+            Some(UiWidget {
+                control: crate::UiWidgetKind::Collection { collection },
+                ..
+            }),
+            Some(UiWidgetState {
+                value: crate::UiValue::Collection(value),
+                ..
+            }),
+        ) = (node.widget.as_deref(), node.widget_state.as_ref())
+        {
+            let mut view = collection.view(value, [resolved.rect[2], resolved.rect[3]])?;
+            crate::ui_collection_presentation::present(source, id, collection, &mut view)?;
+            for part in view
+                .cells
+                .iter()
+                .filter_map(|c| c.presentation.as_ref())
+                .flat_map(|p| &p.texts)
+            {
+                collection_glyphs += part.text.shaped.as_ref().map_or_else(
+                    || {
+                        part.text
+                            .fragments
+                            .iter()
+                            .map(|f| f.text.chars().count())
+                            .sum()
+                    },
+                    |s| s.glyphs.len(),
+                );
+            }
+            if collection_glyphs > 32768 {
+                return Err("UI collections exceed 32768 visible glyphs".into());
+            }
+            resolved.collection = Some(view);
+        }
+    }
     Ok(resolver.report)
 }
 
 fn length_schema() -> serde_json::Value {
     json!({"type":"object_or_null","default":null,"fields":{
         "kind":{"type":"string","enum":["auto","px","percent","fill"]},
-        "value":{"type":"number","description":"auto value0 requires ui_text, px0..32768, percent0..100, fill weight0.0001..1000000"}
+        "value":{"type":"number","description":"auto value0 measures text and children, px0..32768, percent0..100, fill weight0.0001..1000000"}
     }})
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiLayout>(UI_LAYOUT,json!({
         "requires":[UI],"entity_references":["/parent"],
-        "description":"Presentation-only CSS-pixel tree. Roots use UI anchor/offsets; overlay children anchor inside padded parent. Row/column use stable(order,UUID) flow and rect x/y relative offsets. Intrinsic text sizing requires ui_text. Grid uses fractional columns; row/column can wrap. Hidden elements retain layout space.",
+        "description":"Presentation-only CSS-pixel tree. Roots use UI anchor/offsets; overlay children anchor inside padded parent. Row/column use stable(order,UUID) flow and rect x/y relative offsets. Intrinsic sizing measures text and children; circular auto/percent/fill/stretch dependencies are rejected. Grid uses fractional columns; row/column can wrap. Hidden elements retain layout space.",
         "limits":{"elements":MAX_UI_ELEMENTS,"depth":MAX_UI_DEPTH,"diagnostics":MAX_UI_DIAGNOSTICS},
         "fields":{
             "wrap":{"type":"boolean","default":false},
@@ -1347,4 +1749,56 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             }
         })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod intrinsic_tests {
+    use super::*;
+    use engine_model::EntityDef;
+
+    #[test]
+    fn deepest_auto_columns_measure_each_width_once() {
+        let mut scene = Scene {
+            schema_version: 1,
+            id: "82000000-0000-4000-8000-000000000100".into(),
+            label: "bounded intrinsic measurement".into(),
+            entities: BTreeMap::new(),
+        };
+        let id = |i| format!("82000000-0000-4000-8000-{i:012x}");
+        for i in 0..MAX_UI_DEPTH {
+            let layout = UiLayout {
+                parent: (i > 0).then(|| id(i - 1)),
+                direction: UiDirection::Column,
+                width: Some(UiLength {
+                    kind: UiLengthKind::Px,
+                    value: 100.,
+                }),
+                height: Some(UiLength {
+                    kind: UiLengthKind::Auto,
+                    value: 0.,
+                }),
+                ..Default::default()
+            };
+            scene.entities.insert(
+                id(i),
+                EntityDef {
+                    label: format!("level {i}"),
+                    parent: None,
+                    components: BTreeMap::from([
+                        (
+                            UI.into(),
+                            serde_json::to_value(UiElement::default()).unwrap(),
+                        ),
+                        (UI_LAYOUT.into(), serde_json::to_value(layout).unwrap()),
+                    ]),
+                },
+            );
+        }
+        let tree = Tree::read(UiSource::Scene(&scene)).unwrap();
+        let root = &tree.nodes[&id(0)];
+        assert_eq!(height_at_width(&tree, root, 240., 100., false).unwrap(), 0.);
+        assert_eq!(tree.heights.borrow().len(), MAX_UI_DEPTH);
+        assert_eq!(height_at_width(&tree, root, 500., 100., false).unwrap(), 0.);
+        assert_eq!(tree.heights.borrow().len(), MAX_UI_DEPTH);
+    }
 }

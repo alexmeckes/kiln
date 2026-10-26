@@ -179,18 +179,24 @@ pub(super) fn state(value: &NavigationAgentState2d) -> Result<(), String> {
 pub(super) fn scene(scene: &Scene) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     let mut count = 0;
+    // Followers often share a grid. Reuse only its built-in typed decode in
+    // this immutable scene observation, including failed/missing decodes. Every
+    // follower's reference, exclusion and motor checks still run in UUID order;
+    // registered component/source validators retain their independent callbacks.
+    let mut maps = std::collections::BTreeMap::<String, Option<GridMap>>::new();
     for (id, entity) in &scene.entities {
         let Some(value) = entity.components.get(NAVIGATION_AGENT2D) else {
             continue;
         };
         count += 1;
-        let Ok(agent) = serde_json::from_value::<NavigationAgent2d>(value.clone()) else {
+        let Ok(agent) = NavigationAgent2d::deserialize(value) else {
             continue;
         };
         let grid = scene.entities.get(&agent.grid);
-        let map = grid
-            .and_then(|e| e.components.get(engine_features::GRID_MAP))
-            .and_then(|v| serde_json::from_value::<GridMap>(v.clone()).ok());
+        let map = maps.entry(agent.grid.clone()).or_insert_with(|| {
+            grid.and_then(|e| e.components.get(engine_features::GRID_MAP))
+                .and_then(|v| GridMap::deserialize(v).ok())
+        });
         if grid.is_none_or(|e| {
             !e.components
                 .contains_key(engine_features::NAVIGATION_GRID2D)
@@ -207,7 +213,7 @@ pub(super) fn scene(scene: &Scene) -> Vec<Diagnostic> {
         if entity
             .components
             .get(crate::TOP_DOWN_CONTROLLER2D)
-            .and_then(|v| serde_json::from_value::<TopDownController2d>(v.clone()).ok())
+            .and_then(|v| TopDownController2d::deserialize(v).ok())
             .is_none_or(|controller| agent.speed > controller.max_speed)
         {
             errors.push(Diagnostic::new(
@@ -360,4 +366,453 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod scene_validation_tests {
+    use super::*;
+    use engine_model::EntityDef;
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    // Preserve the original per-follower decoding loop as an independent oracle.
+    // Compare complete diagnostics, including their text and original ordering.
+    fn reference(scene: &Scene) -> Vec<Diagnostic> {
+        let mut errors = Vec::new();
+        let mut count = 0;
+        for (id, entity) in &scene.entities {
+            let Some(value) = entity.components.get(NAVIGATION_AGENT2D) else {
+                continue;
+            };
+            count += 1;
+            let Ok(agent) = serde_json::from_value::<NavigationAgent2d>(value.clone()) else {
+                continue;
+            };
+            let grid = scene.entities.get(&agent.grid);
+            let map = grid
+                .and_then(|e| e.components.get(engine_features::GRID_MAP))
+                .and_then(|v| serde_json::from_value::<GridMap>(v.clone()).ok());
+            if grid.is_none_or(|e| {
+                !e.components
+                    .contains_key(engine_features::NAVIGATION_GRID2D)
+            }) || map
+                .as_ref()
+                .is_none_or(|m| agent.excluded_cells.iter().any(|c| !m.contains(*c)))
+            {
+                errors.push(Diagnostic::new(
+                    "navigation2d_grid_reference",
+                    format!("/entities/{id}/components/{NAVIGATION_AGENT2D}/grid"),
+                    "Navigation2D requires an existing framed GridMap and in-bounds excluded cells",
+                ));
+            }
+            if entity
+                .components
+                .get(crate::TOP_DOWN_CONTROLLER2D)
+                .and_then(|v| serde_json::from_value::<TopDownController2d>(v.clone()).ok())
+                .is_none_or(|controller| agent.speed > controller.max_speed)
+            {
+                errors.push(Diagnostic::new(
+                    "navigation2d_motor",
+                    format!("/entities/{id}/components/{NAVIGATION_AGENT2D}"),
+                    "Navigation2D requires top-down controller and speed within its limit",
+                ));
+            }
+        }
+        if count > MAX_NAVIGATION_AGENTS2D {
+            errors.push(Diagnostic::new(
+                "navigation2d_capacity",
+                "/entities",
+                "At most 64 Navigation2D followers",
+            ));
+        }
+        errors
+    }
+
+    fn id(index: usize) -> String {
+        format!("d5f00000-0000-4000-8000-{index:012x}")
+    }
+
+    fn grid(width: u16) -> EntityDef {
+        EntityDef {
+            label: "Differential grid".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_features::GRID_MAP.into(),
+                    json!(GridMap {
+                        width,
+                        height: 2,
+                        costs: vec![1; usize::from(width) * 2],
+                    }),
+                ),
+                (
+                    engine_features::NAVIGATION_GRID2D.into(),
+                    json!(NavigationGrid2d {
+                        origin: [0.; 2],
+                        cell_size: [1.; 2],
+                    }),
+                ),
+            ]),
+        }
+    }
+
+    fn follower(grid: &str) -> EntityDef {
+        EntityDef {
+            label: "Differential follower".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    NAVIGATION_AGENT2D.into(),
+                    json!(NavigationAgent2d {
+                        grid: grid.into(),
+                        speed: 1.,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    crate::TOP_DOWN_CONTROLLER2D.into(),
+                    json!(TopDownController2d::default()),
+                ),
+            ]),
+        }
+    }
+
+    fn fixture(count: usize) -> Scene {
+        let grid_id = id(0);
+        let mut entities = BTreeMap::from([(grid_id.clone(), grid(4))]);
+        for index in 1..=count {
+            entities.insert(id(index), follower(&grid_id));
+        }
+        Scene {
+            schema_version: 1,
+            id: id(1000),
+            label: "Navigation scene validation differential".into(),
+            entities,
+        }
+    }
+
+    fn check(source: &Scene) -> Vec<Diagnostic> {
+        let actual = scene(source);
+        assert_eq!(actual, reference(source));
+        actual
+    }
+
+    fn codes(errors: &[Diagnostic]) -> Vec<&str> {
+        errors.iter().map(|error| error.code.as_str()).collect()
+    }
+
+    #[test]
+    #[ignore = "Native release diagnostic; run alone with --ignored --nocapture --test-threads=1"]
+    fn scene_validation_benchmark() {
+        use std::{hint::black_box, time::Instant};
+
+        const CALLS: usize = 100;
+        const SAMPLES: usize = 7;
+        if cfg!(debug_assertions) {
+            panic!("Run the ignored scene validation benchmark with --release");
+        }
+
+        fn measure(
+            source: &Scene,
+            validate: fn(&Scene) -> Vec<Diagnostic>,
+            expected: &[Diagnostic],
+        ) -> f64 {
+            // Retain each complete result for comparison after stopping the
+            // clock. Both arms include the same bounded result-vector writes.
+            let mut results = Vec::with_capacity(CALLS);
+            let started = Instant::now();
+            for _ in 0..CALLS {
+                results.push(black_box(validate(black_box(source))));
+            }
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.;
+            for result in results {
+                assert_eq!(result, expected, "A measured call changed diagnostics");
+            }
+            elapsed_ms
+        }
+
+        fn median(values: impl Iterator<Item = f64>) -> f64 {
+            let mut values: Vec<_> = values.collect();
+            values.sort_by(f64::total_cmp);
+            values[values.len() / 2]
+        }
+
+        let mut trials = Vec::new();
+        for count in [8, 32, 64] {
+            let mut source = fixture(count);
+            source.entities.get_mut(&id(0)).unwrap().components.insert(
+                engine_features::GRID_MAP.into(),
+                json!(GridMap {
+                    width: 8,
+                    height: 66,
+                    costs: vec![1; 8 * 66],
+                }),
+            );
+            let expected = check(&source);
+            assert!(expected.is_empty());
+
+            // One complete warmup pair is excluded from retained samples.
+            measure(&source, reference, &expected);
+            measure(&source, scene, &expected);
+            let mut samples = Vec::with_capacity(SAMPLES);
+            let mut reference_times = Vec::with_capacity(SAMPLES);
+            let mut candidate_times = Vec::with_capacity(SAMPLES);
+            for sample in 0..SAMPLES {
+                let order = if sample % 2 == 0 {
+                    ["reference", "candidate"]
+                } else {
+                    ["candidate", "reference"]
+                };
+                let mut reference_ms = 0.;
+                let mut candidate_ms = 0.;
+                for arm in order {
+                    if arm == "reference" {
+                        reference_ms = measure(&source, reference, &expected);
+                    } else {
+                        candidate_ms = measure(&source, scene, &expected);
+                    }
+                }
+                reference_times.push(reference_ms / CALLS as f64);
+                candidate_times.push(candidate_ms / CALLS as f64);
+                samples.push(json!({
+                    "sample":sample,"order":order,"calls_per_arm":CALLS,
+                    "reference_batch_ms":reference_ms,"candidate_batch_ms":candidate_ms,
+                    "reference_ms_per_call":reference_ms/CALLS as f64,
+                    "candidate_ms_per_call":candidate_ms/CALLS as f64,
+                }));
+            }
+            trials.push(json!({
+                "actors":count,"grid":[8,66],"warmup_pairs":1,"samples":samples,
+                "reference_median_ms_per_call":median(reference_times.into_iter()),
+                "candidate_median_ms_per_call":median(candidate_times.into_iter()),
+                "complete_diagnostics_equal":true,
+            }));
+        }
+        println!(
+            "NAVIGATION2D_SCENE_BENCHMARK {}",
+            json!({
+                "passed":true,"profile":"release","trials":trials,
+                "scope":"Same-process native release navigation scene-validator calls only. One warmup pair, then seven alternating-order pairs of 100 calls per arm, on 8/32/64 followers sharing one 8x66 grid. Every complete diagnostic result equals the preserved original loop; comparisons and report serialization are outside timing. Elapsed time includes preemption and unrelated host load. No full-engine tick, allocation, save, renderer or device speedup claim.",
+            })
+        );
+    }
+
+    #[test]
+    fn shared_grid_retains_each_followers_exclusion_and_speed_checks() {
+        let mut source = fixture(3);
+        source
+            .entities
+            .get_mut(&id(2))
+            .unwrap()
+            .components
+            .get_mut(NAVIGATION_AGENT2D)
+            .unwrap()["excluded_cells"] = json!([[4, 0]]);
+        source
+            .entities
+            .get_mut(&id(2))
+            .unwrap()
+            .components
+            .get_mut(NAVIGATION_AGENT2D)
+            .unwrap()["speed"] = json!(100.);
+        let errors = check(&source);
+        assert_eq!(
+            codes(&errors),
+            ["navigation2d_grid_reference", "navigation2d_motor"]
+        );
+        assert!(errors.iter().all(|error| error.path.contains(&id(2))));
+    }
+
+    #[test]
+    fn malformed_agents_maps_and_controllers_preserve_diagnostics() {
+        for value in [
+            Value::Null,
+            json!([true]),
+            json!({"unknown": true}),
+            json!({"speed": "fast"}),
+        ] {
+            let mut source = fixture(2);
+            source
+                .entities
+                .get_mut(&id(1))
+                .unwrap()
+                .components
+                .insert(NAVIGATION_AGENT2D.into(), value);
+            // Malformed agents are counted but their cross-component checks skip.
+            assert!(check(&source).is_empty());
+        }
+        for value in [
+            Value::Null,
+            json!({}),
+            json!({"width": 4, "height": 2, "costs": ["bad"]}),
+            json!({"width": 4, "height": 2, "costs": [-1]}),
+        ] {
+            let mut source = fixture(2);
+            source
+                .entities
+                .get_mut(&id(0))
+                .unwrap()
+                .components
+                .insert(engine_features::GRID_MAP.into(), value);
+            assert_eq!(
+                codes(&check(&source)),
+                ["navigation2d_grid_reference", "navigation2d_grid_reference"]
+            );
+        }
+        for value in [Value::Null, json!([true]), json!({"unknown": true})] {
+            let mut source = fixture(2);
+            source
+                .entities
+                .get_mut(&id(1))
+                .unwrap()
+                .components
+                .insert(crate::TOP_DOWN_CONTROLLER2D.into(), value);
+            assert_eq!(codes(&check(&source)), ["navigation2d_motor"]);
+        }
+        // Serde's defaulted structs also accept an empty positional sequence.
+        // Keep that existing decode behavior separate from malformed sequences.
+        let mut source = fixture(1);
+        source
+            .entities
+            .get_mut(&id(1))
+            .unwrap()
+            .components
+            .insert(NAVIGATION_AGENT2D.into(), json!([]));
+        assert_eq!(codes(&check(&source)), ["navigation2d_grid_reference"]);
+        source.entities.insert(id(1), follower(&id(0)));
+        source
+            .entities
+            .get_mut(&id(1))
+            .unwrap()
+            .components
+            .insert(crate::TOP_DOWN_CONTROLLER2D.into(), json!([]));
+        assert!(check(&source).is_empty());
+    }
+
+    #[test]
+    fn repeated_missing_grid_and_missing_map_each_report_per_follower() {
+        for remove_entity in [true, false] {
+            let mut source = fixture(3);
+            if remove_entity {
+                source.entities.remove(&id(0));
+            } else {
+                source
+                    .entities
+                    .get_mut(&id(0))
+                    .unwrap()
+                    .components
+                    .remove(engine_features::GRID_MAP);
+            }
+            assert_eq!(codes(&check(&source)), ["navigation2d_grid_reference"; 3]);
+        }
+    }
+
+    #[test]
+    fn grid_payload_semantics_remain_owned_by_the_registered_grid_validator() {
+        let mut source = fixture(2);
+        for value in [
+            json!({"width": 0, "height": 0, "costs": []}),
+            json!({"width": 4, "height": 2, "costs": []}),
+            json!({"width": 4, "height": 2, "costs": [65000]}),
+        ] {
+            source
+                .entities
+                .get_mut(&id(0))
+                .unwrap()
+                .components
+                .insert(engine_features::GRID_MAP.into(), value);
+            // Cross-component reference checks require a decode, not a second
+            // invocation of the map's independent semantic validator.
+            assert!(check(&source).is_empty());
+        }
+    }
+
+    #[test]
+    fn frame_check_retains_presence_semantics_without_validating_frame_payload() {
+        let mut source = fixture(2);
+        for value in [Value::Null, json!({"unknown": true}), json!("invalid")] {
+            source
+                .entities
+                .get_mut(&id(0))
+                .unwrap()
+                .components
+                .insert(engine_features::NAVIGATION_GRID2D.into(), value);
+            // The frame's own registered validator owns its payload diagnostics.
+            assert!(check(&source).is_empty());
+        }
+        source
+            .entities
+            .get_mut(&id(0))
+            .unwrap()
+            .components
+            .remove(engine_features::NAVIGATION_GRID2D);
+        assert_eq!(codes(&check(&source)), ["navigation2d_grid_reference"; 2]);
+    }
+
+    #[test]
+    fn distinct_grid_sources_and_later_invocations_are_independent() {
+        let mut source = fixture(2);
+        source.entities.insert(id(100), grid(1));
+        source
+            .entities
+            .get_mut(&id(1))
+            .unwrap()
+            .components
+            .get_mut(NAVIGATION_AGENT2D)
+            .unwrap()["excluded_cells"] = json!([[3, 0]]);
+        source
+            .entities
+            .get_mut(&id(2))
+            .unwrap()
+            .components
+            .get_mut(NAVIGATION_AGENT2D)
+            .unwrap()["grid"] = json!(id(100));
+        source
+            .entities
+            .get_mut(&id(2))
+            .unwrap()
+            .components
+            .get_mut(NAVIGATION_AGENT2D)
+            .unwrap()["excluded_cells"] = json!([[3, 0]]);
+        let errors = check(&source);
+        assert_eq!(codes(&errors), ["navigation2d_grid_reference"]);
+        assert!(errors[0].path.contains(&id(2)));
+        source.entities.insert(id(100), grid(4));
+        assert!(check(&source).is_empty());
+        source.entities.insert(id(0), grid(1));
+        let errors = check(&source);
+        assert_eq!(codes(&errors), ["navigation2d_grid_reference"]);
+        assert!(errors[0].path.contains(&id(1)));
+    }
+
+    #[test]
+    fn malformed_followers_count_toward_capacity_and_errors_keep_uuid_order() {
+        let mut source = fixture(MAX_NAVIGATION_AGENTS2D + 1);
+        source.entities.remove(&id(0));
+        source
+            .entities
+            .get_mut(&id(1))
+            .unwrap()
+            .components
+            .remove(crate::TOP_DOWN_CONTROLLER2D);
+        source
+            .entities
+            .get_mut(&id(2))
+            .unwrap()
+            .components
+            .insert(NAVIGATION_AGENT2D.into(), Value::Null);
+        let errors = check(&source);
+        assert_eq!(errors.len(), MAX_NAVIGATION_AGENTS2D + 2);
+        assert_eq!(
+            codes(&errors[..3]),
+            [
+                "navigation2d_grid_reference",
+                "navigation2d_motor",
+                "navigation2d_grid_reference",
+            ]
+        );
+        assert!(errors[0].path.contains(&id(1)));
+        assert!(errors[1].path.contains(&id(1)));
+        assert!(errors[2].path.contains(&id(3)));
+        assert_eq!(errors.last().unwrap().code, "navigation2d_capacity");
+    }
 }

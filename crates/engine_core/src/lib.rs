@@ -24,11 +24,28 @@ pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub mod activation;
 pub mod atomic_commands;
+pub mod body_controls;
+pub mod body_influences;
+pub mod body_mass_properties;
+pub mod body_motion_settings;
 pub mod change_tracking;
+pub mod collision_exceptions;
+pub mod contact_observations;
+#[doc(hidden)]
+pub mod contact_separation;
 pub mod damping;
 pub mod deferred_commands;
 mod entity_lifecycle;
 mod hierarchy;
+pub mod kinematic_batches;
+pub mod kinematic_commands;
+pub mod motion_test;
+pub mod physics_material;
+pub mod recovery_test;
+pub mod relative_motion;
+pub mod rotation_move;
+pub mod rotation_sweep;
+pub mod slide_test;
 pub use hierarchy::HierarchyStats;
 pub mod input_contexts;
 pub mod jobs;
@@ -420,7 +437,16 @@ struct ComponentBinding {
     normalize: fn(Value) -> Result<Value, String>,
     insert: fn(&mut EcsWorld, Entity, Value) -> Result<(), String>,
     encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
+    read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world dyn Any>,
+    runtime_eligible: Option<RuntimeComponentBinding>,
 }
+
+#[derive(Clone)]
+struct RuntimeComponentBinding {
+    registration: engine_model::RuntimeComponentRegistration,
+    eligible: RuntimeComponentEligibility,
+}
+type RuntimeComponentEligibility = Arc<dyn Fn(&dyn Any) -> bool + Send + Sync>;
 /// Scene resources are rebuilt on entry. Session resources explicitly opt into
 /// carrying portable, typed domain state between independently constructed worlds.
 /// Session scope does not make scene-local entity IDs or backend handles portable.
@@ -516,6 +542,7 @@ impl EngineBuilder {
             reconcile: vec![],
             restore_validators: vec![],
         };
+        let runtime_callbacks = out.registry.model.capture_scene_validator_registrations();
         out.register_resource(
             ENTITY_LIFECYCLE,
             entity_lifecycle::EntityLifecycle::default(),
@@ -564,6 +591,16 @@ impl EngineBuilder {
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
         out.bind_component::<Camera2d>("engine.camera2d@1").unwrap();
         out.register_component::<Presentation>("engine.presentation@1",json!({"fields":{"active":{"type":"boolean"},"role":{"type":"string","max_length":96}}}),|v|if v.role.len()<=96{Ok(())}else{Err("Presentation role too long".into())}).unwrap();
+        let reads = out.registry.model.catalog()["components"]
+            .as_object()
+            .expect("Component catalog")
+            .keys()
+            .cloned()
+            .collect();
+        out.registry
+            .model
+            .declare_runtime_scene_reads_since(&runtime_callbacks, &reads, &BTreeSet::new())
+            .expect("Builtin core scene read contract");
         out
     }
     fn bind_component<T: Component<Mutability = Mutable> + Clone + Serialize + DeserializeOwned>(
@@ -583,6 +620,8 @@ impl EngineBuilder {
             name.into(),
             ComponentBinding {
                 ty: TypeId::of::<T>(),
+                read: |world, entity| world.get::<T>(entity).map(|value| value as &dyn Any),
+                runtime_eligible: None,
                 normalize: |value| {
                     let value: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
                     serde_json::to_value(value).map_err(|e| e.to_string())
@@ -628,6 +667,50 @@ impl EngineBuilder {
             .model
             .register::<T>(name, descriptor, validator)?;
         self.bind_component::<T>(name)?;
+        Ok(self)
+    }
+
+    /// Trusted experimental live-validation adapter for a built-in component.
+    /// `eligible` must be pure and prove that JSON serialization/deserialization
+    /// preserves the typed value and that every encoded number is wire-safe.
+    /// The codecs must be deterministic and have no observable effects; this
+    /// opt-in explicitly permits skipping them during validation.
+    /// Ineligible values use their original codec at the original ordered slot.
+    /// Public scene/snapshot/checkpoint projection remains complete. Removing or
+    /// replacing the model registration or adding asset selectors disables
+    /// payload omission. An unpaired scene callback also disables omission when
+    /// a validation projection is supplied to scene consumers.
+    #[doc(hidden)]
+    pub fn enable_runtime_component_validation<T: Component>(
+        &mut self,
+        name: &str,
+        eligible: fn(&T) -> bool,
+    ) -> Result<&mut Self, String> {
+        let binding = self
+            .registry
+            .components
+            .get_mut(name)
+            .ok_or_else(|| format!("Unknown component {name}"))?;
+        if binding.ty != TypeId::of::<T>() {
+            return Err(format!("Component {name} has a different Rust type"));
+        }
+        self.registry
+            .model
+            .enable_runtime_component_validation::<T>(name)?;
+        binding.runtime_eligible = Some(RuntimeComponentBinding {
+            registration: self
+                .registry
+                .model
+                .capture_runtime_component_registration(name)
+                .expect("Enabled runtime registration"),
+            eligible: Arc::new(move |value| {
+                eligible(
+                    value
+                        .downcast_ref::<T>()
+                        .expect("Registered component type"),
+                )
+            }),
+        });
         Ok(self)
     }
     pub fn register_resource<T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static>(
@@ -1616,11 +1699,32 @@ impl EngineWorld {
         &self.events
     }
     pub fn scene(&self) -> Result<Scene, String> {
+        self.scene_projection::<true>(None)
+            .map(|(scene, _)| scene.expect("Materialized scene projection"))
+    }
+
+    /// Admit the component serialization that a scene projection would perform,
+    /// without constructing a document that no caller will consume. Ordinary
+    /// codecs still run exactly once in entity/component order, with their wire
+    /// checks at the same positions. Only exact-registration, side-effect-free
+    /// live adapters may omit an eligible payload. No scene callbacks consume
+    /// this pass, so their payload-read declarations do not constrain omission.
+    /// This checks neither semantic validators, assets, resources nor the world.
+    #[doc(hidden)]
+    pub fn check_component_projection(&self) -> Result<(), String> {
+        self.scene_projection::<false>(None).map(|_| ())
+    }
+
+    fn scene_projection<const MATERIALIZE: bool>(
+        &self,
+        live_components: Option<&BTreeSet<String>>,
+    ) -> Result<(Option<Scene>, engine_model::RuntimeValidationValues<'_>), String> {
         #[cfg(all(test, not(target_arch = "wasm32")))]
         let _staging_phase = entity_lifecycle::staging_bench::enter(
             entity_lifecycle::staging_bench::Phase::SceneEncoding,
         );
         let mut entities = BTreeMap::new();
+        let mut live = engine_model::RuntimeValidationValues::default();
         // Resolve codecs against actual ECS membership once per archetype, for
         // this immutable call only. Keeping registry order preserves error order.
         // Never retain this across inserts/removals, restoration or world swaps.
@@ -1648,26 +1752,51 @@ impl EngineWorld {
             });
             let mut components = BTreeMap::new();
             for &(name, binding) in codecs.iter() {
+                if (!MATERIALIZE || live_components.is_some_and(|names| names.contains(name)))
+                    && let Some(adapter) = &binding.runtime_eligible
+                    && self.registry.model.runtime_validation_type(name) == Some(binding.ty)
+                    && self
+                        .registry
+                        .model
+                        .runtime_component_registration_matches(name, &adapter.registration)
+                    && let Some(value) = (binding.read)(&self.ecs, meta.entity)
+                    && (adapter.eligible)(value)
+                {
+                    if MATERIALIZE {
+                        // Membership remains complete. Only explicitly paired
+                        // callbacks see this private, withheld payload slot.
+                        components.insert(name.clone(), Value::Null);
+                        live.insert(id, name, value);
+                    }
+                    continue;
+                }
                 if let Some(value) = (binding.encode)(&self.ecs, meta.entity)? {
                     validate_wire_numbers(&value).map_err(|e| format!("Component {name}: {e}"))?;
-                    components.insert(name.clone(), value);
+                    if MATERIALIZE {
+                        components.insert(name.clone(), value);
+                    }
                 }
             }
-            entities.insert(
-                id.clone(),
-                EntityDef {
-                    label: meta.label.clone(),
-                    parent: meta.parent.clone(),
-                    components,
-                },
-            );
+            if MATERIALIZE {
+                entities.insert(
+                    id.clone(),
+                    EntityDef {
+                        label: meta.label.clone(),
+                        parent: meta.parent.clone(),
+                        components,
+                    },
+                );
+            }
         }
-        Ok(Scene {
-            schema_version: 1,
-            id: self.scene_id.clone(),
-            label: self.scene_label.clone(),
-            entities,
-        })
+        Ok((
+            MATERIALIZE.then(|| Scene {
+                schema_version: 1,
+                id: self.scene_id.clone(),
+                label: self.scene_label.clone(),
+                entities,
+            }),
+            live,
+        ))
     }
     fn resource_values(&self) -> Result<BTreeMap<String, Value>, String> {
         self.registry
@@ -1689,13 +1818,42 @@ impl EngineWorld {
         swept_triggers::validate_world(self)?;
         self.validate_relationships()?;
         self.validate_change_tracking()?;
-        let scene = self.scene()?;
+        let live_components = if self
+            .registry
+            .components
+            .values()
+            .any(|binding| binding.runtime_eligible.is_some())
+        {
+            let present = self
+                .registry
+                .components
+                .iter()
+                .filter_map(|(name, binding)| {
+                    let id = self.ecs.components().get_id(binding.ty)?;
+                    self.ecs
+                        .archetypes()
+                        .iter()
+                        .any(|archetype| !archetype.is_empty() && archetype.contains(id))
+                        .then_some(name.as_str())
+                })
+                .collect();
+            let names = self.registry.model.runtime_validation_components(&present);
+            (!names.is_empty()).then_some(names)
+        } else {
+            None
+        };
+        let (scene, live) = self.scene_projection::<true>(live_components.as_ref())?;
+        let scene = scene.expect("Materialized validation projection");
         let errors = {
             #[cfg(all(test, not(target_arch = "wasm32")))]
             let _staging_phase = entity_lifecycle::staging_bench::enter(
                 entity_lifecycle::staging_bench::Phase::ModelValidation,
             );
-            scene.validate_with_registry(&self.registry.model)
+            if live.is_empty() {
+                scene.validate_with_registry(&self.registry.model)
+            } else {
+                scene.validate_runtime_projection(&self.registry.model, &live)
+            }
         };
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
@@ -1883,6 +2041,28 @@ impl Engine {
     }
     pub fn application_identity(&self) -> Option<&str> {
         self.registry.application_identity.as_deref()
+    }
+
+    /// Number of callbacks in this engine's ordered complete-world restore
+    /// validation pass. Indices are local to this exact constructed engine.
+    #[doc(hidden)]
+    pub fn restore_validator_count(&self) -> usize {
+        self.restore_validators.len()
+    }
+
+    /// Run one actual registered restore callback for read-only diagnostics.
+    /// This partial check does not run startup, step, ordinary world validation,
+    /// or any other restore callback. Its success does not establish that the
+    /// complete world or a checkpoint is valid. Normal validation is unchanged.
+    #[doc(hidden)]
+    pub fn validate_restore_validator(&self, index: usize) -> Result<(), String> {
+        let validate = self.restore_validators.get(index).ok_or_else(|| {
+            format!(
+                "Restore validator index {index} is out of range for {} callbacks",
+                self.restore_validators.len()
+            )
+        })?;
+        validate(&self.world)
     }
     pub fn presentation(&self) -> Vec<RenderEntity> {
         self.presentation.clone()
@@ -2409,3 +2589,9 @@ fn validate_wire_numbers(value: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod wire_numbers_tests;
+
+#[cfg(test)]
+mod runtime_validation_tests;

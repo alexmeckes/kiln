@@ -1,0 +1,1728 @@
+{
+  "date": "2026-10-26",
+  "passed": true,
+  "baseline_commit": "bb50e2cbbdf3a49932fc16fb96160fb0425262e6",
+  "runtime_candidate_accepted": true,
+  "decision": "Retain the narrow navigation-state live-validation adapter: aggregate complete-tick median and p95 improve at every workload size, with exact state and deterministic allocation reductions. Three of four 64-actor median pairs improve; one regresses and all evidence is retained. Startup is slower. No general frame-rate claim.",
+  "scope": "Native release CPU performance on unchanged composition fixture; native/Node-Wasm exact snapshots, checkpoints and save continuations. No GPU/device/browser frame-time claim.",
+  "raw_evidence_root": "test-results/composition-live-validation-20261026",
+  "experiment_plan": {
+    "pairs": 4,
+    "acceptance": "Exact complete baseline/candidate states and diagnostics; native/Wasm/save continuation; prove actual omitted serialization; consistent material complete-tick improvement at64 actors including p95 with no meaningful smaller-workload regression. Reject if merely isolated improvement, noisy/flat whole ticks or unsafe fallback. No selective repeat replaces failing comparisons.",
+    "storage": "Shared SDK cache only, no new games or private targets. Keep evidence; inventory generated artifacts after owned processes stop.",
+    "fallback": "Unknown/custom raw or context callback, replaced builtin registration, new asset selectors, unsupported/unsafe typed state must use original JSON path without repeated callbacks/serializers."
+  },
+  "baseline_identities": {
+    "head": "bb50e2cbbdf3a49932fc16fb96160fb0425262e6",
+    "sha256": {
+      "crates/engine_core/src/lib.rs": "17c36108082e9559601a9157bf1ada680d166bd760816f69effb80db01250976",
+      "crates/engine_model/src/lib.rs": "e0d17ba37ff5d55416c6b484bcdb22264ce52eba6711233dc9e1c66c87efc517",
+      "crates/engine_model/src/validation.rs": "5290f26dee410ed24df2dcbdd565febe70a292d71ad3c1ee91ab5dc50a3475bb",
+      "crates/engine_physics2d/examples/composition_scaling_bench.rs": "3d04735060eefd8c8d68f74d65496b0a2a17181ded1aba622de568b3a261f75a",
+      "crates/engine_physics2d/examples/composition_validation_bench.rs": "a7225f8bf0d437c54e01794b927160f2ab18fb7573b71aa1eb5aa8aad44bf09c",
+      "crates/engine_physics2d/examples/support/composition_scaling.rs": "05bda71a0a0a5dfe379e91181040cfd4d13f254aa531c0aea065a758d25f815c",
+      "test-results/composition-live-validation-20261026/baseline-tick-bin": "59f754fc0997e144f48de5600adadc315b1f801881c72d2f7937b67e28c68a55",
+      "test-results/composition-live-validation-20261026/baseline-diagnostic-bin": "ba7e4f89b01db20d811da59e46481f25b8d978fd6282ab3191c0a04ba1852298"
+    },
+    "scope": "Baseline retained from final rebuilt warm SDK examples of preceding audit; unchanged fixture, no game or private cache. Prototype only navigation-state projection omission with explicit trusted consumer contracts and legacy fallback."
+  },
+  "fixture_identities": {
+    "crates/engine_physics2d/examples/composition_scaling_bench.rs": "3d04735060eefd8c8d68f74d65496b0a2a17181ded1aba622de568b3a261f75a",
+    "crates/engine_physics2d/examples/support/composition_scaling.rs": "05bda71a0a0a5dfe379e91181040cfd4d13f254aa531c0aea065a758d25f815c",
+    "crates/engine_physics2d/examples/composition_validation_bench.rs": "a7225f8bf0d437c54e01794b927160f2ab18fb7573b71aa1eb5aa8aad44bf09c"
+  },
+  "candidate_source_identities": {
+    "crates/engine_core/src/body_mass_properties.rs": "82aacda826389eac5dbfc0b129b6cbbe918ecf9a496b52242fe98df7a2cde3e8",
+    "crates/engine_core/src/body_motion_settings.rs": "9b84ed312cb3094d45978cf59d7a0af12267422a114fa0eabb7a928d7a83a2b7",
+    "crates/engine_core/src/lib.rs": "6f2403b28f536f28f858b58053d69963862bfd80c011e0373111c15720f72f14",
+    "crates/engine_core/src/physics_material.rs": "8e88b3cd5604191decaaeb137c0d4ebb5cf33cacc9283bffd5f991c7e2683e00",
+    "crates/engine_core/src/runtime_validation_tests.rs": "b64318947e7653835e4980655845af531c7a0ca1fd1d763fbf6a38348c4f73f5",
+    "crates/engine_features/src/lib.rs": "21d5917b944373b921316e37f0383f827d1f9d38e07d64363d1618f2353727ab",
+    "crates/engine_features/src/runtime_validation.rs": "bd39900779579f9180b5f5334680bcddd3ae32df3863afb77149bc17e671322e",
+    "crates/engine_features/tests/runtime_validation_projection.rs": "2236e6045edd61b10c7ba64c078c8772f7c19c3864bac4799c811eece7b1eb62",
+    "crates/engine_model/src/lib.rs": "04a4ff8510c2a46525af263bec414e22df1eb28fd6bda13d8f098026dad718b9",
+    "crates/engine_model/src/validation.rs": "a2186acf41581bfaad79fa722fa4b931845568eb82a6227f5ec01690d0d099d3",
+    "crates/engine_model/src/validation_equivalence.rs": "96e4c5b5d1dd7d5a7dcdf84878debd1b61a24959434da2502f44290eaeddc16b",
+    "crates/engine_physics2d/src/lib.rs": "df9e3c98ef42c8d6076184115e202946501bf9a14b77968028d9f0ce20c3a057",
+    "crates/engine_physics2d/src/navigation2d.rs": "7001097b5cf2f147ead6995005fb97287a9d83f2cf69b53607f361ce21b83f2d",
+    "crates/engine_physics2d/src/navigation2d_live_validation.rs": "225e0042abd0b40f0feb11699b936403965ac49fb6652a9d87ab75b8b1d374ab",
+    "crates/engine_physics2d/src/navigation2d_live_validation_tests.rs": "7729f1ca1437405506e2abda0666536a03377fb9b8045edf2a2a5dfd5f049ec8"
+  },
+  "candidate_binary_identities": {
+    "candidate-tick-bin": "223723522eee6346637517554020d5a0d5e22aa107f70cc96ef8cc254ec55b80",
+    "candidate-diagnostic-bin": "2bef30fc69e02b8def897e38cb8a05304200d83806ea0b5f0b922cd97072886f"
+  },
+  "native_wasm": {
+    "passed": true,
+    "scope": "Native release/Node-Wasm release exact complete snapshots and checkpoints at every tick of 8/32/64-actor composed workloads, including every continuation tick after five save points. Timing is excluded. CPU-only sprite source; no renderer/device claim.",
+    "storage": {
+      "shared_sdk_target": "target",
+      "disposable_projects": 0
+    },
+    "wasm_worker": {
+      "timeout_ms": 600000,
+      "max_stdout_bytes": 268435456,
+      "status": "completed"
+    },
+    "evidence": [
+      "native.json.gz",
+      "wasm.json.gz"
+    ],
+    "trials": [
+      {
+        "actors": 8,
+        "assertions": {
+          "animation_samples": 412,
+          "arrived_samples": 172,
+          "destroyed": 4,
+          "moved_samples": 272,
+          "pulse_firings": 28,
+          "spawned": 8
+        },
+        "restore_points": [
+          1,
+          12,
+          33,
+          34,
+          60
+        ],
+        "complete_samples": 72,
+        "compared_restored_continuation_ticks": 220
+      },
+      {
+        "actors": 32,
+        "assertions": {
+          "animation_samples": 1648,
+          "arrived_samples": 688,
+          "destroyed": 16,
+          "moved_samples": 1088,
+          "pulse_firings": 112,
+          "spawned": 32
+        },
+        "restore_points": [
+          1,
+          12,
+          33,
+          34,
+          60
+        ],
+        "complete_samples": 72,
+        "compared_restored_continuation_ticks": 220
+      },
+      {
+        "actors": 64,
+        "assertions": {
+          "animation_samples": 3296,
+          "arrived_samples": 1376,
+          "destroyed": 32,
+          "moved_samples": 2176,
+          "pulse_firings": 224,
+          "spawned": 64
+        },
+        "restore_points": [
+          1,
+          12,
+          33,
+          34,
+          60
+        ],
+        "complete_samples": 72,
+        "compared_restored_continuation_ticks": 220
+      }
+    ],
+    "native_sha256": "f4adf7a97e710d1b13e8c449ef36b938cfcbb133e9fd9687f6e7069c42e8f412",
+    "wasm_sha256": "b383d92fb342fa62e3768c486e147daed57580de39802f9a8311f2d6228fb71d"
+  },
+  "tick_comparison": {
+    "passed": true,
+    "executable_sha256": {
+      "baseline": "59f754fc0997e144f48de5600adadc315b1f801881c72d2f7937b67e28c68a55",
+      "candidate": "223723522eee6346637517554020d5a0d5e22aa107f70cc96ef8cc254ec55b80"
+    },
+    "pairs": 4,
+    "platform": "macOS-26.6.2-arm64-arm-64bit",
+    "order": [
+      "baseline-1",
+      "candidate-1",
+      "candidate-2",
+      "baseline-2",
+      "baseline-3",
+      "candidate-3",
+      "candidate-4",
+      "baseline-4"
+    ],
+    "scope": "Native release CPU fixture only. Alternating retained binaries, one warmup and one measured round per actor count/process. Each round separates wall time, allocation requests and profiler attribution. Summaries are medians of process statistics, not confidence intervals. Allocation bytes are requested, not live heap/RSS. Lifecycle spikes remain separate. No builds, GPU or device evidence. Both executables must be built from identical fixture/benchmark sources.",
+    "summary": {
+      "baseline": [
+        {
+          "actors": 8,
+          "stage": "spawn",
+          "metrics": {
+            "tick_median_ms": 1.059208,
+            "tick_p95_ms": 1.059208,
+            "allocation_calls": 15208.0,
+            "requested_allocation_bytes": 1894096.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.19195800000000007,
+            "phases.restore_validation": 0.1588544999999999,
+            "systems.features.sprite_animation": 0.09375,
+            "systems.navigation2d.follow": 0.18447900000000003,
+            "systems.physics2d.step": 0.06656249999999997,
+            "systems.navigation2d.complete": 0.05466650000000001
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 1.0325,
+              "tick_p95_ms": 1.0325,
+              "allocation_calls": 15208,
+              "requested_allocation_bytes": 1894096
+            },
+            {
+              "tick_median_ms": 1.059458,
+              "tick_p95_ms": 1.059458,
+              "allocation_calls": 15208,
+              "requested_allocation_bytes": 1894096
+            },
+            {
+              "tick_median_ms": 1.065792,
+              "tick_p95_ms": 1.065792,
+              "allocation_calls": 15208,
+              "requested_allocation_bytes": 1894096
+            },
+            {
+              "tick_median_ms": 1.058958,
+              "tick_p95_ms": 1.058958,
+              "allocation_calls": 15208,
+              "requested_allocation_bytes": 1894096
+            }
+          ]
+        },
+        {
+          "actors": 8,
+          "stage": "all_actors",
+          "metrics": {
+            "tick_median_ms": 0.631,
+            "tick_p95_ms": 0.7410209999999999,
+            "allocation_calls": 11173.0,
+            "requested_allocation_bytes": 1196605.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.1816834193548387,
+            "phases.restore_validation": 0.15241595161290322,
+            "systems.features.sprite_animation": 0.020253403225806453,
+            "systems.navigation2d.follow": 0.1097646935483871,
+            "systems.physics2d.step": 0.04417206451612903,
+            "systems.navigation2d.complete": 0.052711016129032257
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.6799590000000001,
+              "tick_p95_ms": 0.835417,
+              "allocation_calls": 11173,
+              "requested_allocation_bytes": 1196605
+            },
+            {
+              "tick_median_ms": 0.6249170000000001,
+              "tick_p95_ms": 0.748,
+              "allocation_calls": 11173,
+              "requested_allocation_bytes": 1196605
+            },
+            {
+              "tick_median_ms": 0.6332920000000001,
+              "tick_p95_ms": 0.718875,
+              "allocation_calls": 11173,
+              "requested_allocation_bytes": 1196605
+            },
+            {
+              "tick_median_ms": 0.6287079999999999,
+              "tick_p95_ms": 0.734042,
+              "allocation_calls": 11173,
+              "requested_allocation_bytes": 1196605
+            }
+          ]
+        },
+        {
+          "actors": 8,
+          "stage": "queue_destruction",
+          "metrics": {
+            "tick_median_ms": 0.8936875,
+            "tick_p95_ms": 0.8936875,
+            "allocation_calls": 14525.0,
+            "requested_allocation_bytes": 1665810.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.1761045,
+            "phases.restore_validation": 0.15429200000000004,
+            "systems.features.sprite_animation": 0.015103999999999979,
+            "systems.navigation2d.follow": 0.10729149999999998,
+            "systems.physics2d.step": 0.04268749999999996,
+            "systems.navigation2d.complete": 0.05295800000000003
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.897,
+              "tick_p95_ms": 0.897,
+              "allocation_calls": 14525,
+              "requested_allocation_bytes": 1665810
+            },
+            {
+              "tick_median_ms": 0.889208,
+              "tick_p95_ms": 0.889208,
+              "allocation_calls": 14525,
+              "requested_allocation_bytes": 1665810
+            },
+            {
+              "tick_median_ms": 0.890375,
+              "tick_p95_ms": 0.890375,
+              "allocation_calls": 14525,
+              "requested_allocation_bytes": 1665810
+            },
+            {
+              "tick_median_ms": 0.951208,
+              "tick_p95_ms": 0.951208,
+              "allocation_calls": 14525,
+              "requested_allocation_bytes": 1665810
+            }
+          ]
+        },
+        {
+          "actors": 8,
+          "stage": "destruction",
+          "metrics": {
+            "tick_median_ms": 0.6371665,
+            "tick_p95_ms": 0.6371665,
+            "allocation_calls": 9968.0,
+            "requested_allocation_bytes": 1199358.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.100521,
+            "phases.restore_validation": 0.09766649999999996,
+            "systems.features.sprite_animation": 0.010479000000000016,
+            "systems.navigation2d.follow": 0.05550000000000002,
+            "systems.physics2d.step": 0.030228499999999964,
+            "systems.navigation2d.complete": 0.02699950000000001
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.64425,
+              "tick_p95_ms": 0.64425,
+              "allocation_calls": 9968,
+              "requested_allocation_bytes": 1199358
+            },
+            {
+              "tick_median_ms": 0.5990840000000001,
+              "tick_p95_ms": 0.5990840000000001,
+              "allocation_calls": 9968,
+              "requested_allocation_bytes": 1199358
+            },
+            {
+              "tick_median_ms": 0.691,
+              "tick_p95_ms": 0.691,
+              "allocation_calls": 9968,
+              "requested_allocation_bytes": 1199358
+            },
+            {
+              "tick_median_ms": 0.6300830000000001,
+              "tick_p95_ms": 0.6300830000000001,
+              "allocation_calls": 9968,
+              "requested_allocation_bytes": 1199358
+            }
+          ]
+        },
+        {
+          "actors": 8,
+          "stage": "survivors",
+          "metrics": {
+            "tick_median_ms": 0.36264575,
+            "tick_p95_ms": 0.430667,
+            "allocation_calls": 6618.0,
+            "requested_allocation_bytes": 731997.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.10344244736842105,
+            "phases.restore_validation": 0.09803188157894736,
+            "systems.features.sprite_animation": 0.014099842105263157,
+            "systems.navigation2d.follow": 0.05572039473684211,
+            "systems.physics2d.step": 0.023066394736842105,
+            "systems.navigation2d.complete": 0.027085078947368422
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.379208,
+              "tick_p95_ms": 0.469583,
+              "allocation_calls": 6618.0,
+              "requested_allocation_bytes": 731997.0
+            },
+            {
+              "tick_median_ms": 0.3633955,
+              "tick_p95_ms": 0.41350000000000003,
+              "allocation_calls": 6618.0,
+              "requested_allocation_bytes": 731997.0
+            },
+            {
+              "tick_median_ms": 0.361896,
+              "tick_p95_ms": 0.421167,
+              "allocation_calls": 6618.0,
+              "requested_allocation_bytes": 731997.0
+            },
+            {
+              "tick_median_ms": 0.3593545,
+              "tick_p95_ms": 0.440167,
+              "allocation_calls": 6618.0,
+              "requested_allocation_bytes": 731997.0
+            }
+          ]
+        },
+        {
+          "actors": 32,
+          "stage": "spawn",
+          "metrics": {
+            "tick_median_ms": 3.394646,
+            "tick_p95_ms": 3.394646,
+            "allocation_calls": 52111.0,
+            "requested_allocation_bytes": 6314216.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.6473329999999999,
+            "phases.restore_validation": 0.4876875000000003,
+            "systems.features.sprite_animation": 0.31075000000000014,
+            "systems.navigation2d.follow": 0.5177705,
+            "systems.physics2d.step": 0.19737550000000015,
+            "systems.navigation2d.complete": 0.21195849999999983
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 3.38225,
+              "tick_p95_ms": 3.38225,
+              "allocation_calls": 52111,
+              "requested_allocation_bytes": 6314216
+            },
+            {
+              "tick_median_ms": 3.4477499999999996,
+              "tick_p95_ms": 3.4477499999999996,
+              "allocation_calls": 52111,
+              "requested_allocation_bytes": 6314216
+            },
+            {
+              "tick_median_ms": 3.255,
+              "tick_p95_ms": 3.255,
+              "allocation_calls": 52111,
+              "requested_allocation_bytes": 6314216
+            },
+            {
+              "tick_median_ms": 3.4070419999999997,
+              "tick_p95_ms": 3.4070419999999997,
+              "allocation_calls": 52111,
+              "requested_allocation_bytes": 6314216
+            }
+          ]
+        },
+        {
+          "actors": 32,
+          "stage": "all_actors",
+          "metrics": {
+            "tick_median_ms": 2.2868545,
+            "tick_p95_ms": 2.6564375,
+            "allocation_calls": 38470.5,
+            "requested_allocation_bytes": 4022607.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.648378370967742,
+            "phases.restore_validation": 0.49289919354838707,
+            "systems.features.sprite_animation": 0.07229438709677419,
+            "systems.navigation2d.follow": 0.44466877419354844,
+            "systems.physics2d.step": 0.1789073064516129,
+            "systems.navigation2d.complete": 0.21215256451612902
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 2.332125,
+              "tick_p95_ms": 2.6567499999999997,
+              "allocation_calls": 38469,
+              "requested_allocation_bytes": 4021791
+            },
+            {
+              "tick_median_ms": 2.284834,
+              "tick_p95_ms": 2.61625,
+              "allocation_calls": 38471,
+              "requested_allocation_bytes": 4022879
+            },
+            {
+              "tick_median_ms": 2.271583,
+              "tick_p95_ms": 2.656125,
+              "allocation_calls": 38471,
+              "requested_allocation_bytes": 4022879
+            },
+            {
+              "tick_median_ms": 2.288875,
+              "tick_p95_ms": 2.67975,
+              "allocation_calls": 38470,
+              "requested_allocation_bytes": 4022335
+            }
+          ]
+        },
+        {
+          "actors": 32,
+          "stage": "queue_destruction",
+          "metrics": {
+            "tick_median_ms": 3.0107085,
+            "tick_p95_ms": 3.0107085,
+            "allocation_calls": 49007.5,
+            "requested_allocation_bytes": 5252370.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.6259170000000001,
+            "phases.restore_validation": 0.49412500000000037,
+            "systems.features.sprite_animation": 0.0430835,
+            "systems.navigation2d.follow": 0.42322950000000004,
+            "systems.physics2d.step": 0.17406250000000012,
+            "systems.navigation2d.complete": 0.21068750000000003
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 2.944042,
+              "tick_p95_ms": 2.944042,
+              "allocation_calls": 49008,
+              "requested_allocation_bytes": 5252642
+            },
+            {
+              "tick_median_ms": 2.858667,
+              "tick_p95_ms": 2.858667,
+              "allocation_calls": 49011,
+              "requested_allocation_bytes": 5254466
+            },
+            {
+              "tick_median_ms": 3.1181669999999997,
+              "tick_p95_ms": 3.1181669999999997,
+              "allocation_calls": 49007,
+              "requested_allocation_bytes": 5252098
+            },
+            {
+              "tick_median_ms": 3.077375,
+              "tick_p95_ms": 3.077375,
+              "allocation_calls": 49007,
+              "requested_allocation_bytes": 5252098
+            }
+          ]
+        },
+        {
+          "actors": 32,
+          "stage": "destruction",
+          "metrics": {
+            "tick_median_ms": 1.9448539999999999,
+            "tick_p95_ms": 1.9448539999999999,
+            "allocation_calls": 30810.5,
+            "requested_allocation_bytes": 3353169.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.326917,
+            "phases.restore_validation": 0.2620625,
+            "systems.features.sprite_animation": 0.024270999999999987,
+            "systems.navigation2d.follow": 0.22087500000000015,
+            "systems.physics2d.step": 0.10443800000000014,
+            "systems.navigation2d.complete": 0.10827050000000005
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 1.9239579999999998,
+              "tick_p95_ms": 1.9239579999999998,
+              "allocation_calls": 30811,
+              "requested_allocation_bytes": 3353441
+            },
+            {
+              "tick_median_ms": 1.837625,
+              "tick_p95_ms": 1.837625,
+              "allocation_calls": 30810,
+              "requested_allocation_bytes": 3352897
+            },
+            {
+              "tick_median_ms": 1.96575,
+              "tick_p95_ms": 1.96575,
+              "allocation_calls": 30810,
+              "requested_allocation_bytes": 3352897
+            },
+            {
+              "tick_median_ms": 1.9763340000000003,
+              "tick_p95_ms": 1.9763340000000003,
+              "allocation_calls": 30811,
+              "requested_allocation_bytes": 3353441
+            }
+          ]
+        },
+        {
+          "actors": 32,
+          "stage": "survivors",
+          "metrics": {
+            "tick_median_ms": 1.18960425,
+            "tick_p95_ms": 1.4209375,
+            "allocation_calls": 20309.5,
+            "requested_allocation_bytes": 2143790.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.33427853947368424,
+            "phases.restore_validation": 0.2630301842105263,
+            "systems.features.sprite_animation": 0.03966665789473684,
+            "systems.navigation2d.follow": 0.22449015789473684,
+            "systems.physics2d.step": 0.08937440789473684,
+            "systems.navigation2d.complete": 0.10674669736842107
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 1.1929165,
+              "tick_p95_ms": 1.4301249999999999,
+              "allocation_calls": 20309.5,
+              "requested_allocation_bytes": 2143790.0
+            },
+            {
+              "tick_median_ms": 1.1805625,
+              "tick_p95_ms": 1.434583,
+              "allocation_calls": 20310.0,
+              "requested_allocation_bytes": 2144062.0
+            },
+            {
+              "tick_median_ms": 1.1999170000000001,
+              "tick_p95_ms": 1.41175,
+              "allocation_calls": 20309.5,
+              "requested_allocation_bytes": 2143694.0
+            },
+            {
+              "tick_median_ms": 1.186292,
+              "tick_p95_ms": 1.397125,
+              "allocation_calls": 20309.5,
+              "requested_allocation_bytes": 2143790.0
+            }
+          ]
+        },
+        {
+          "actors": 64,
+          "stage": "spawn",
+          "metrics": {
+            "tick_median_ms": 6.2573335,
+            "tick_p95_ms": 6.2573335,
+            "allocation_calls": 101030.5,
+            "requested_allocation_bytes": 12171232.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 1.2625414999999998,
+            "phases.restore_validation": 0.9319789999999992,
+            "systems.features.sprite_animation": 0.6218960000000001,
+            "systems.navigation2d.follow": 0.9677915000000001,
+            "systems.physics2d.step": 0.381958,
+            "systems.navigation2d.complete": 0.4201459999999997
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 6.379041,
+              "tick_p95_ms": 6.379041,
+              "allocation_calls": 101028,
+              "requested_allocation_bytes": 12169872
+            },
+            {
+              "tick_median_ms": 6.245208000000001,
+              "tick_p95_ms": 6.245208000000001,
+              "allocation_calls": 101030,
+              "requested_allocation_bytes": 12170960
+            },
+            {
+              "tick_median_ms": 6.248125,
+              "tick_p95_ms": 6.248125,
+              "allocation_calls": 101031,
+              "requested_allocation_bytes": 12171504
+            },
+            {
+              "tick_median_ms": 6.266542,
+              "tick_p95_ms": 6.266542,
+              "allocation_calls": 101032,
+              "requested_allocation_bytes": 12172048
+            }
+          ]
+        },
+        {
+          "actors": 64,
+          "stage": "all_actors",
+          "metrics": {
+            "tick_median_ms": 4.5355834999999995,
+            "tick_p95_ms": 5.2682495,
+            "allocation_calls": 74804.0,
+            "requested_allocation_bytes": 7774503.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 1.283774193548387,
+            "phases.restore_validation": 0.9479932580645162,
+            "systems.features.sprite_animation": 0.14161766129032258,
+            "systems.navigation2d.follow": 0.907820564516129,
+            "systems.physics2d.step": 0.35630235483870965,
+            "systems.navigation2d.complete": 0.42244622580645164
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 4.516291000000001,
+              "tick_p95_ms": 5.130834,
+              "allocation_calls": 74804,
+              "requested_allocation_bytes": 7774503
+            },
+            {
+              "tick_median_ms": 4.5552079999999995,
+              "tick_p95_ms": 5.314291,
+              "allocation_calls": 74802,
+              "requested_allocation_bytes": 7773319
+            },
+            {
+              "tick_median_ms": 4.554584,
+              "tick_p95_ms": 5.222208,
+              "allocation_calls": 74804,
+              "requested_allocation_bytes": 7774503
+            },
+            {
+              "tick_median_ms": 4.516583,
+              "tick_p95_ms": 5.319,
+              "allocation_calls": 74805,
+              "requested_allocation_bytes": 7775047
+            }
+          ]
+        },
+        {
+          "actors": 64,
+          "stage": "queue_destruction",
+          "metrics": {
+            "tick_median_ms": 5.7934795,
+            "tick_p95_ms": 5.7934795,
+            "allocation_calls": 94830.0,
+            "requested_allocation_bytes": 9992394.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 1.247062,
+            "phases.restore_validation": 0.9368335000000001,
+            "systems.features.sprite_animation": 0.08037499999999986,
+            "systems.navigation2d.follow": 0.875417,
+            "systems.physics2d.step": 0.3549585000000002,
+            "systems.navigation2d.complete": 0.42127099999999973
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 5.816292,
+              "tick_p95_ms": 5.816292,
+              "allocation_calls": 94832,
+              "requested_allocation_bytes": 9993482
+            },
+            {
+              "tick_median_ms": 5.911625,
+              "tick_p95_ms": 5.911625,
+              "allocation_calls": 94829,
+              "requested_allocation_bytes": 9991754
+            },
+            {
+              "tick_median_ms": 5.753666,
+              "tick_p95_ms": 5.753666,
+              "allocation_calls": 94830,
+              "requested_allocation_bytes": 9992394
+            },
+            {
+              "tick_median_ms": 5.770667,
+              "tick_p95_ms": 5.770667,
+              "allocation_calls": 94830,
+              "requested_allocation_bytes": 9992394
+            }
+          ]
+        },
+        {
+          "actors": 64,
+          "stage": "destruction",
+          "metrics": {
+            "tick_median_ms": 3.7228755,
+            "tick_p95_ms": 3.7228755,
+            "allocation_calls": 58468.0,
+            "requested_allocation_bytes": 6228953.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.6213960000000003,
+            "phases.restore_validation": 0.4874789999999998,
+            "systems.features.sprite_animation": 0.042916500000000024,
+            "systems.navigation2d.follow": 0.4493959999999999,
+            "systems.physics2d.step": 0.20843699999999976,
+            "systems.navigation2d.complete": 0.21216650000000015
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 3.769584,
+              "tick_p95_ms": 3.769584,
+              "allocation_calls": 58468,
+              "requested_allocation_bytes": 6228953
+            },
+            {
+              "tick_median_ms": 3.676167,
+              "tick_p95_ms": 3.676167,
+              "allocation_calls": 58468,
+              "requested_allocation_bytes": 6228953
+            },
+            {
+              "tick_median_ms": 3.789916,
+              "tick_p95_ms": 3.789916,
+              "allocation_calls": 58468,
+              "requested_allocation_bytes": 6228953
+            },
+            {
+              "tick_median_ms": 3.641583,
+              "tick_p95_ms": 3.641583,
+              "allocation_calls": 58464,
+              "requested_allocation_bytes": 6226585
+            }
+          ]
+        },
+        {
+          "actors": 64,
+          "stage": "survivors",
+          "metrics": {
+            "tick_median_ms": 2.31570825,
+            "tick_p95_ms": 2.7182085,
+            "allocation_calls": 38505.0,
+            "requested_allocation_bytes": 4026062.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.6443443289473684,
+            "phases.restore_validation": 0.48943253947368426,
+            "systems.features.sprite_animation": 0.0731101447368421,
+            "systems.navigation2d.follow": 0.4453508947368421,
+            "systems.physics2d.step": 0.17861676315789476,
+            "systems.navigation2d.complete": 0.21189197368421053
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 2.3203125,
+              "tick_p95_ms": 2.671667,
+              "allocation_calls": 38503.5,
+              "requested_allocation_bytes": 4025150.0
+            },
+            {
+              "tick_median_ms": 2.288062,
+              "tick_p95_ms": 2.76475,
+              "allocation_calls": 38505.0,
+              "requested_allocation_bytes": 4026062.0
+            },
+            {
+              "tick_median_ms": 2.3778535,
+              "tick_p95_ms": 2.834125,
+              "allocation_calls": 38505.0,
+              "requested_allocation_bytes": 4026062.0
+            },
+            {
+              "tick_median_ms": 2.3111040000000003,
+              "tick_p95_ms": 2.626791,
+              "allocation_calls": 38505.0,
+              "requested_allocation_bytes": 4026062.0
+            }
+          ]
+        }
+      ],
+      "candidate": [
+        {
+          "actors": 8,
+          "stage": "spawn",
+          "metrics": {
+            "tick_median_ms": 1.1118545,
+            "tick_p95_ms": 1.1118545,
+            "allocation_calls": 14306.0,
+            "requested_allocation_bytes": 1820793.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.188083,
+            "phases.restore_validation": 0.15935399999999988,
+            "systems.features.sprite_animation": 0.09506199999999998,
+            "systems.navigation2d.follow": 0.18706249999999994,
+            "systems.physics2d.step": 0.06891700000000006,
+            "systems.navigation2d.complete": 0.05429149999999999
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 1.081084,
+              "tick_p95_ms": 1.081084,
+              "allocation_calls": 14306,
+              "requested_allocation_bytes": 1820793
+            },
+            {
+              "tick_median_ms": 1.164917,
+              "tick_p95_ms": 1.164917,
+              "allocation_calls": 14306,
+              "requested_allocation_bytes": 1820793
+            },
+            {
+              "tick_median_ms": 1.084792,
+              "tick_p95_ms": 1.084792,
+              "allocation_calls": 14306,
+              "requested_allocation_bytes": 1820793
+            },
+            {
+              "tick_median_ms": 1.138917,
+              "tick_p95_ms": 1.138917,
+              "allocation_calls": 14306,
+              "requested_allocation_bytes": 1820793
+            }
+          ]
+        },
+        {
+          "actors": 8,
+          "stage": "all_actors",
+          "metrics": {
+            "tick_median_ms": 0.6029795,
+            "tick_p95_ms": 0.7026874999999999,
+            "allocation_calls": 10247.0,
+            "requested_allocation_bytes": 1121614.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.16252753225806452,
+            "phases.restore_validation": 0.1553844193548387,
+            "systems.features.sprite_animation": 0.020829241935483873,
+            "systems.navigation2d.follow": 0.11138574193548387,
+            "systems.physics2d.step": 0.045821935483870965,
+            "systems.navigation2d.complete": 0.05340722580645162
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.597375,
+              "tick_p95_ms": 0.700542,
+              "allocation_calls": 10247,
+              "requested_allocation_bytes": 1121614
+            },
+            {
+              "tick_median_ms": 0.6701670000000001,
+              "tick_p95_ms": 0.780333,
+              "allocation_calls": 10247,
+              "requested_allocation_bytes": 1121614
+            },
+            {
+              "tick_median_ms": 0.608584,
+              "tick_p95_ms": 0.7048329999999999,
+              "allocation_calls": 10247,
+              "requested_allocation_bytes": 1121614
+            },
+            {
+              "tick_median_ms": 0.597291,
+              "tick_p95_ms": 0.683667,
+              "allocation_calls": 10247,
+              "requested_allocation_bytes": 1121614
+            }
+          ]
+        },
+        {
+          "actors": 8,
+          "stage": "queue_destruction",
+          "metrics": {
+            "tick_median_ms": 0.923208,
+            "tick_p95_ms": 0.923208,
+            "allocation_calls": 13599.0,
+            "requested_allocation_bytes": 1590819.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.1533750000000001,
+            "phases.restore_validation": 0.1546455,
+            "systems.features.sprite_animation": 0.015312499999999979,
+            "systems.navigation2d.follow": 0.105604,
+            "systems.physics2d.step": 0.04395850000000007,
+            "systems.navigation2d.complete": 0.05322899999999994
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.9791660000000001,
+              "tick_p95_ms": 0.9791660000000001,
+              "allocation_calls": 13599,
+              "requested_allocation_bytes": 1590819
+            },
+            {
+              "tick_median_ms": 0.965916,
+              "tick_p95_ms": 0.965916,
+              "allocation_calls": 13599,
+              "requested_allocation_bytes": 1590819
+            },
+            {
+              "tick_median_ms": 0.8805,
+              "tick_p95_ms": 0.8805,
+              "allocation_calls": 13599,
+              "requested_allocation_bytes": 1590819
+            },
+            {
+              "tick_median_ms": 0.8681249999999999,
+              "tick_p95_ms": 0.8681249999999999,
+              "allocation_calls": 13599,
+              "requested_allocation_bytes": 1590819
+            }
+          ]
+        },
+        {
+          "actors": 8,
+          "stage": "destruction",
+          "metrics": {
+            "tick_median_ms": 0.639833,
+            "tick_p95_ms": 0.639833,
+            "allocation_calls": 9510.0,
+            "requested_allocation_bytes": 1162915.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.10091699999999995,
+            "phases.restore_validation": 0.09845850000000006,
+            "systems.features.sprite_animation": 0.010603999999999975,
+            "systems.navigation2d.follow": 0.05575000000000002,
+            "systems.physics2d.step": 0.03139599999999995,
+            "systems.navigation2d.complete": 0.027500499999999956
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.663083,
+              "tick_p95_ms": 0.663083,
+              "allocation_calls": 9510,
+              "requested_allocation_bytes": 1162915
+            },
+            {
+              "tick_median_ms": 0.616583,
+              "tick_p95_ms": 0.616583,
+              "allocation_calls": 9510,
+              "requested_allocation_bytes": 1162915
+            },
+            {
+              "tick_median_ms": 0.5885,
+              "tick_p95_ms": 0.5885,
+              "allocation_calls": 9510,
+              "requested_allocation_bytes": 1162915
+            },
+            {
+              "tick_median_ms": 0.767958,
+              "tick_p95_ms": 0.767958,
+              "allocation_calls": 9510,
+              "requested_allocation_bytes": 1162915
+            }
+          ]
+        },
+        {
+          "actors": 8,
+          "stage": "survivors",
+          "metrics": {
+            "tick_median_ms": 0.358073,
+            "tick_p95_ms": 0.42816699999999996,
+            "allocation_calls": 6160.0,
+            "requested_allocation_bytes": 695538.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.1023727894736842,
+            "phases.restore_validation": 0.0991206052631579,
+            "systems.features.sprite_animation": 0.01452907894736842,
+            "systems.navigation2d.follow": 0.05699128947368421,
+            "systems.physics2d.step": 0.024145868421052628,
+            "systems.navigation2d.complete": 0.027220368421052632
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.35668750000000005,
+              "tick_p95_ms": 0.420416,
+              "allocation_calls": 6160.0,
+              "requested_allocation_bytes": 695538.0
+            },
+            {
+              "tick_median_ms": 0.380396,
+              "tick_p95_ms": 0.463833,
+              "allocation_calls": 6160.0,
+              "requested_allocation_bytes": 695538.0
+            },
+            {
+              "tick_median_ms": 0.3578125,
+              "tick_p95_ms": 0.422459,
+              "allocation_calls": 6160.0,
+              "requested_allocation_bytes": 695538.0
+            },
+            {
+              "tick_median_ms": 0.35833349999999997,
+              "tick_p95_ms": 0.433875,
+              "allocation_calls": 6160.0,
+              "requested_allocation_bytes": 695538.0
+            }
+          ]
+        },
+        {
+          "actors": 32,
+          "stage": "spawn",
+          "metrics": {
+            "tick_median_ms": 3.2055835000000004,
+            "tick_p95_ms": 3.2055835000000004,
+            "allocation_calls": 48476.5,
+            "requested_allocation_bytes": 6016785.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.5498539999999998,
+            "phases.restore_validation": 0.5090414999999999,
+            "systems.features.sprite_animation": 0.3116245,
+            "systems.navigation2d.follow": 0.5270624999999999,
+            "systems.physics2d.step": 0.20910399999999996,
+            "systems.navigation2d.complete": 0.22077100000000016
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 3.2116670000000003,
+              "tick_p95_ms": 3.2116670000000003,
+              "allocation_calls": 48476,
+              "requested_allocation_bytes": 6016513
+            },
+            {
+              "tick_median_ms": 3.215875,
+              "tick_p95_ms": 3.215875,
+              "allocation_calls": 48477,
+              "requested_allocation_bytes": 6017057
+            },
+            {
+              "tick_median_ms": 3.1995,
+              "tick_p95_ms": 3.1995,
+              "allocation_calls": 48477,
+              "requested_allocation_bytes": 6017057
+            },
+            {
+              "tick_median_ms": 3.17725,
+              "tick_p95_ms": 3.17725,
+              "allocation_calls": 48475,
+              "requested_allocation_bytes": 6015969
+            }
+          ]
+        },
+        {
+          "actors": 32,
+          "stage": "all_actors",
+          "metrics": {
+            "tick_median_ms": 2.198125,
+            "tick_p95_ms": 2.544,
+            "allocation_calls": 34740.0,
+            "requested_allocation_bytes": 3718424.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.5349274516129032,
+            "phases.restore_validation": 0.4943938225806451,
+            "systems.features.sprite_animation": 0.07314446774193548,
+            "systems.navigation2d.follow": 0.44805909677419353,
+            "systems.physics2d.step": 0.17913922580645164,
+            "systems.navigation2d.complete": 0.21255979032258066
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 2.229708,
+              "tick_p95_ms": 2.609208,
+              "allocation_calls": 34739,
+              "requested_allocation_bytes": 3717880
+            },
+            {
+              "tick_median_ms": 2.409667,
+              "tick_p95_ms": 2.789042,
+              "allocation_calls": 34740,
+              "requested_allocation_bytes": 3718424
+            },
+            {
+              "tick_median_ms": 2.166542,
+              "tick_p95_ms": 2.446459,
+              "allocation_calls": 34740,
+              "requested_allocation_bytes": 3718424
+            },
+            {
+              "tick_median_ms": 2.1648750000000003,
+              "tick_p95_ms": 2.478792,
+              "allocation_calls": 34741,
+              "requested_allocation_bytes": 3718968
+            }
+          ]
+        },
+        {
+          "actors": 32,
+          "stage": "queue_destruction",
+          "metrics": {
+            "tick_median_ms": 2.930167,
+            "tick_p95_ms": 2.930167,
+            "allocation_calls": 45277.0,
+            "requested_allocation_bytes": 4948187.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.5192920000000001,
+            "phases.restore_validation": 0.5073124999999998,
+            "systems.features.sprite_animation": 0.04375049999999997,
+            "systems.navigation2d.follow": 0.437125,
+            "systems.physics2d.step": 0.17647899999999994,
+            "systems.navigation2d.complete": 0.2148954999999999
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 2.944375,
+              "tick_p95_ms": 2.944375,
+              "allocation_calls": 45277,
+              "requested_allocation_bytes": 4948187
+            },
+            {
+              "tick_median_ms": 3.1762919999999997,
+              "tick_p95_ms": 3.1762919999999997,
+              "allocation_calls": 45277,
+              "requested_allocation_bytes": 4948187
+            },
+            {
+              "tick_median_ms": 2.915959,
+              "tick_p95_ms": 2.915959,
+              "allocation_calls": 45278,
+              "requested_allocation_bytes": 4948731
+            },
+            {
+              "tick_median_ms": 2.806125,
+              "tick_p95_ms": 2.806125,
+              "allocation_calls": 45277,
+              "requested_allocation_bytes": 4948187
+            }
+          ]
+        },
+        {
+          "actors": 32,
+          "stage": "destruction",
+          "metrics": {
+            "tick_median_ms": 1.9203124999999999,
+            "tick_p95_ms": 1.9203124999999999,
+            "allocation_calls": 28950.5,
+            "requested_allocation_bytes": 3202362.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.2952715,
+            "phases.restore_validation": 0.2741040000000001,
+            "systems.features.sprite_animation": 0.026228999999999947,
+            "systems.navigation2d.follow": 0.2302499999999999,
+            "systems.physics2d.step": 0.1145210000000001,
+            "systems.navigation2d.complete": 0.10733349999999997
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 1.932292,
+              "tick_p95_ms": 1.932292,
+              "allocation_calls": 28950,
+              "requested_allocation_bytes": 3202090
+            },
+            {
+              "tick_median_ms": 1.906166,
+              "tick_p95_ms": 1.906166,
+              "allocation_calls": 28951,
+              "requested_allocation_bytes": 3202634
+            },
+            {
+              "tick_median_ms": 1.954,
+              "tick_p95_ms": 1.954,
+              "allocation_calls": 28950,
+              "requested_allocation_bytes": 3202090
+            },
+            {
+              "tick_median_ms": 1.9083329999999998,
+              "tick_p95_ms": 1.9083329999999998,
+              "allocation_calls": 28951,
+              "requested_allocation_bytes": 3202634
+            }
+          ]
+        },
+        {
+          "actors": 32,
+          "stage": "survivors",
+          "metrics": {
+            "tick_median_ms": 1.1390935,
+            "tick_p95_ms": 1.3580005000000002,
+            "allocation_calls": 18449.5,
+            "requested_allocation_bytes": 1992919.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.28155977631578943,
+            "phases.restore_validation": 0.2656420657894737,
+            "systems.features.sprite_animation": 0.03962884210526316,
+            "systems.navigation2d.follow": 0.2243338552631579,
+            "systems.physics2d.step": 0.09020835526315787,
+            "systems.navigation2d.complete": 0.10710471052631579
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 1.1378119999999998,
+              "tick_p95_ms": 1.336292,
+              "allocation_calls": 18449.5,
+              "requested_allocation_bytes": 1992919.0
+            },
+            {
+              "tick_median_ms": 1.2468335000000002,
+              "tick_p95_ms": 1.451792,
+              "allocation_calls": 18450.0,
+              "requested_allocation_bytes": 1993191.0
+            },
+            {
+              "tick_median_ms": 1.1335,
+              "tick_p95_ms": 1.3084170000000002,
+              "allocation_calls": 18449.5,
+              "requested_allocation_bytes": 1992919.0
+            },
+            {
+              "tick_median_ms": 1.1403750000000001,
+              "tick_p95_ms": 1.379709,
+              "allocation_calls": 18449.0,
+              "requested_allocation_bytes": 1992647.0
+            }
+          ]
+        },
+        {
+          "actors": 64,
+          "stage": "spawn",
+          "metrics": {
+            "tick_median_ms": 6.0889785,
+            "tick_p95_ms": 6.0889785,
+            "allocation_calls": 93752.5,
+            "requested_allocation_bytes": 11574745.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 1.0531665000000001,
+            "phases.restore_validation": 0.9865209999999993,
+            "systems.features.sprite_animation": 0.5981455000000001,
+            "systems.navigation2d.follow": 0.966896,
+            "systems.physics2d.step": 0.38168749999999996,
+            "systems.navigation2d.complete": 0.4262085000000002
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 6.071666,
+              "tick_p95_ms": 6.071666,
+              "allocation_calls": 93755,
+              "requested_allocation_bytes": 11576105
+            },
+            {
+              "tick_median_ms": 6.832000000000001,
+              "tick_p95_ms": 6.832000000000001,
+              "allocation_calls": 93750,
+              "requested_allocation_bytes": 11573289
+            },
+            {
+              "tick_median_ms": 5.978292,
+              "tick_p95_ms": 5.978292,
+              "allocation_calls": 93753,
+              "requested_allocation_bytes": 11575017
+            },
+            {
+              "tick_median_ms": 6.106291,
+              "tick_p95_ms": 6.106291,
+              "allocation_calls": 93752,
+              "requested_allocation_bytes": 11574473
+            }
+          ]
+        },
+        {
+          "actors": 64,
+          "stage": "all_actors",
+          "metrics": {
+            "tick_median_ms": 4.312687,
+            "tick_p95_ms": 5.012729,
+            "allocation_calls": 67334.5,
+            "requested_allocation_bytes": 7164784.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 1.0452795806451611,
+            "phases.restore_validation": 0.9708245161290322,
+            "systems.features.sprite_animation": 0.14423124193548387,
+            "systems.navigation2d.follow": 0.9188427419354839,
+            "systems.physics2d.step": 0.3623481290322581,
+            "systems.navigation2d.complete": 0.4293595483870968
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 4.300666,
+              "tick_p95_ms": 5.101333,
+              "allocation_calls": 67333,
+              "requested_allocation_bytes": 7163968
+            },
+            {
+              "tick_median_ms": 4.733041,
+              "tick_p95_ms": 5.30975,
+              "allocation_calls": 67336,
+              "requested_allocation_bytes": 7165600
+            },
+            {
+              "tick_median_ms": 4.245333,
+              "tick_p95_ms": 4.915374999999999,
+              "allocation_calls": 67334,
+              "requested_allocation_bytes": 7164512
+            },
+            {
+              "tick_median_ms": 4.324708,
+              "tick_p95_ms": 4.924125,
+              "allocation_calls": 67335,
+              "requested_allocation_bytes": 7165056
+            }
+          ]
+        },
+        {
+          "actors": 64,
+          "stage": "queue_destruction",
+          "metrics": {
+            "tick_median_ms": 5.7831045,
+            "tick_p95_ms": 5.7831045,
+            "allocation_calls": 87363.5,
+            "requested_allocation_bytes": 9384307.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.9628960000000002,
+            "phases.restore_validation": 0.9399790000000006,
+            "systems.features.sprite_animation": 0.08124999999999993,
+            "systems.navigation2d.follow": 0.8678965,
+            "systems.physics2d.step": 0.3544580000000004,
+            "systems.navigation2d.complete": 0.42608400000000013
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 5.993167,
+              "tick_p95_ms": 5.993167,
+              "allocation_calls": 87367,
+              "requested_allocation_bytes": 9386403
+            },
+            {
+              "tick_median_ms": 5.6055410000000006,
+              "tick_p95_ms": 5.6055410000000006,
+              "allocation_calls": 87362,
+              "requested_allocation_bytes": 9383491
+            },
+            {
+              "tick_median_ms": 5.934209,
+              "tick_p95_ms": 5.934209,
+              "allocation_calls": 87363,
+              "requested_allocation_bytes": 9384035
+            },
+            {
+              "tick_median_ms": 5.632,
+              "tick_p95_ms": 5.632,
+              "allocation_calls": 87364,
+              "requested_allocation_bytes": 9384579
+            }
+          ]
+        },
+        {
+          "actors": 64,
+          "stage": "destruction",
+          "metrics": {
+            "tick_median_ms": 3.632,
+            "tick_p95_ms": 3.632,
+            "allocation_calls": 54735.0,
+            "requested_allocation_bytes": 5923346.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.5103755000000003,
+            "phases.restore_validation": 0.4892915,
+            "systems.features.sprite_animation": 0.04350049999999994,
+            "systems.navigation2d.follow": 0.447396,
+            "systems.physics2d.step": 0.20225049999999967,
+            "systems.navigation2d.complete": 0.21202050000000017
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 3.60875,
+              "tick_p95_ms": 3.60875,
+              "allocation_calls": 54736,
+              "requested_allocation_bytes": 5923890
+            },
+            {
+              "tick_median_ms": 3.6365,
+              "tick_p95_ms": 3.6365,
+              "allocation_calls": 54735,
+              "requested_allocation_bytes": 5923346
+            },
+            {
+              "tick_median_ms": 3.629584,
+              "tick_p95_ms": 3.629584,
+              "allocation_calls": 54734,
+              "requested_allocation_bytes": 5922802
+            },
+            {
+              "tick_median_ms": 3.6344160000000003,
+              "tick_p95_ms": 3.6344160000000003,
+              "allocation_calls": 54735,
+              "requested_allocation_bytes": 5923346
+            }
+          ]
+        },
+        {
+          "actors": 64,
+          "stage": "survivors",
+          "metrics": {
+            "tick_median_ms": 2.21026025,
+            "tick_p95_ms": 2.6573744999999995,
+            "allocation_calls": 34773.5,
+            "requested_allocation_bytes": 3721239.0
+          },
+          "profile_means_ms": {
+            "phases.world_validation": 0.5287423815789474,
+            "phases.restore_validation": 0.49540290789473684,
+            "systems.features.sprite_animation": 0.07450385526315789,
+            "systems.navigation2d.follow": 0.448251697368421,
+            "systems.physics2d.step": 0.1821797763157895,
+            "systems.navigation2d.complete": 0.21322375
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 2.24425,
+              "tick_p95_ms": 2.84175,
+              "allocation_calls": 34772.0,
+              "requested_allocation_bytes": 3720327.0
+            },
+            {
+              "tick_median_ms": 2.3560005000000004,
+              "tick_p95_ms": 2.746958,
+              "allocation_calls": 34773.5,
+              "requested_allocation_bytes": 3721239.0
+            },
+            {
+              "tick_median_ms": 2.162688,
+              "tick_p95_ms": 2.5677909999999997,
+              "allocation_calls": 34773.5,
+              "requested_allocation_bytes": 3721239.0
+            },
+            {
+              "tick_median_ms": 2.1762705,
+              "tick_p95_ms": 2.5321670000000003,
+              "allocation_calls": 34773.5,
+              "requested_allocation_bytes": 3721239.0
+            }
+          ]
+        }
+      ]
+    },
+    "complete_state_equal": true,
+    "portable_summary_note": "Retains every stage and per-process elapsed/allocation statistic; selected phase attribution only. Complete phase/system measurements remain in the raw report and per-process JSON."
+  },
+  "attribution_comparison": {
+    "passed": true,
+    "executable_sha256": {
+      "baseline-diagnostic": "ba7e4f89b01db20d811da59e46481f25b8d978fd6282ab3191c0a04ba1852298",
+      "candidate-diagnostic": "2bef30fc69e02b8def897e38cb8a05304200d83806ea0b5f0b922cd97072886f"
+    },
+    "order": [
+      "baseline-diagnostic-1",
+      "candidate-diagnostic-1",
+      "candidate-diagnostic-2",
+      "baseline-diagnostic-2",
+      "baseline-diagnostic-3",
+      "candidate-diagnostic-3",
+      "candidate-diagnostic-4",
+      "baseline-diagnostic-4"
+    ],
+    "scope": "Four alternating native release pairs on immutable tick16; 100 samples per phase, separate allocation measurement. Inclusive world row contains encoding/model; component timing is nonadditive. Complete frozen and final state compared across all executions.",
+    "summary": {
+      "baseline-diagnostic": [
+        {
+          "actors": 8,
+          "scene_encoding": {
+            "median_ms": 0.08608350000000001,
+            "allocation_calls": 2290.0,
+            "requested_allocation_bytes": 246328.0
+          },
+          "model_validation": {
+            "median_ms": 0.078,
+            "allocation_calls": 305.0,
+            "requested_allocation_bytes": 68227.0
+          },
+          "world_validation_inclusive": {
+            "median_ms": 0.1691565,
+            "allocation_calls": 2641.0,
+            "requested_allocation_bytes": 316235.0
+          }
+        },
+        {
+          "actors": 32,
+          "scene_encoding": {
+            "median_ms": 0.33078124999999997,
+            "allocation_calls": 9087.0,
+            "requested_allocation_bytes": 925654.0
+          },
+          "model_validation": {
+            "median_ms": 0.25498975,
+            "allocation_calls": 801.5,
+            "requested_allocation_bytes": 111491.0
+          },
+          "world_validation_inclusive": {
+            "median_ms": 0.60433375,
+            "allocation_calls": 10066.0,
+            "requested_allocation_bytes": 1043865.0
+          }
+        },
+        {
+          "actors": 64,
+          "scene_encoding": {
+            "median_ms": 0.6579062499999999,
+            "allocation_calls": 18147.0,
+            "requested_allocation_bytes": 1828438.0
+          },
+          "model_validation": {
+            "median_ms": 0.49655225,
+            "allocation_calls": 1461.0,
+            "requested_allocation_bytes": 168579.0
+          },
+          "world_validation_inclusive": {
+            "median_ms": 1.1934270000000002,
+            "allocation_calls": 19960.0,
+            "requested_allocation_bytes": 2010313.0
+          }
+        }
+      ],
+      "candidate-diagnostic": [
+        {
+          "actors": 8,
+          "scene_encoding": {
+            "median_ms": 0.08336475,
+            "allocation_calls": 2290.0,
+            "requested_allocation_bytes": 246328.0
+          },
+          "model_validation": {
+            "median_ms": 0.07817725,
+            "allocation_calls": 305.0,
+            "requested_allocation_bytes": 68227.0
+          },
+          "world_validation_inclusive": {
+            "median_ms": 0.1453335,
+            "allocation_calls": 1731.0,
+            "requested_allocation_bytes": 242876.0
+          }
+        },
+        {
+          "actors": 32,
+          "scene_encoding": {
+            "median_ms": 0.3261455,
+            "allocation_calls": 9087.0,
+            "requested_allocation_bytes": 925654.0
+          },
+          "model_validation": {
+            "median_ms": 0.2530515,
+            "allocation_calls": 802.0,
+            "requested_allocation_bytes": 111763.0
+          },
+          "world_validation_inclusive": {
+            "median_ms": 0.480719,
+            "allocation_calls": 6400.0,
+            "requested_allocation_bytes": 746482.0
+          }
+        },
+        {
+          "actors": 64,
+          "scene_encoding": {
+            "median_ms": 0.649896,
+            "allocation_calls": 18147.0,
+            "requested_allocation_bytes": 1828438.0
+          },
+          "model_validation": {
+            "median_ms": 0.49323949999999994,
+            "allocation_calls": 1462.0,
+            "requested_allocation_bytes": 169171.0
+          },
+          "world_validation_inclusive": {
+            "median_ms": 0.939438,
+            "allocation_calls": 12619.5,
+            "requested_allocation_bytes": 1414194.0
+          }
+        }
+      ]
+    },
+    "complete_state_equal": true
+  },
+  "limits": [
+    "One median pair regressed; no timing pair was selectively replaced.",
+    "Unrelated GUI/audio workloads remained active; all owned builds and proofs stopped during timing.",
+    "Requested allocation bytes are cumulative traffic, not retained memory or RSS.",
+    "Complete public-scene encoding and standalone model JSON validation remain unchanged in scope.",
+    "Hidden trusted adapter/read-declaration APIs require audited deterministic side-effect-free serde; default/custom callbacks remain full-scene consumers."
+  ],
+  "startup_checkpoint_restore": {
+    "baseline": {
+      "8": {
+        "startup_ms": 23.057499999999997,
+        "checkpoint_ms": 0.8879794999999999,
+        "restore_ms": 4.8545625
+      },
+      "32": {
+        "startup_ms": 23.568583500000003,
+        "checkpoint_ms": 2.2463335,
+        "restore_ms": 6.638937500000001
+      },
+      "64": {
+        "startup_ms": 22.902875,
+        "checkpoint_ms": 4.0766670000000005,
+        "restore_ms": 8.929083
+      }
+    },
+    "candidate": {
+      "8": {
+        "startup_ms": 24.9590835,
+        "checkpoint_ms": 0.9015630000000001,
+        "restore_ms": 5.053457999999999
+      },
+      "32": {
+        "startup_ms": 25.174041499999998,
+        "checkpoint_ms": 2.217104,
+        "restore_ms": 6.762979
+      },
+      "64": {
+        "startup_ms": 25.55775,
+        "checkpoint_ms": 3.95575,
+        "restore_ms": 8.96475
+      }
+    }
+  },
+  "checks": {
+    "runtime_library_tests": 102,
+    "existing_explicitly_ignored_library_benchmarks": 2,
+    "core_and_physics_integration_tests": 54,
+    "model_differential_tests": 5,
+    "model_context_diagnostic_asset_tests": 23,
+    "model_adapter_policy_tests": 2,
+    "feature_callback_policy_tests": 4,
+    "unique_focused_tests_passed": 190,
+    "clippy": "cargo clippy -p engine_core -p engine_model -p engine_features -p engine_physics2d --all-targets --locked -j2 -- -D warnings",
+    "format": "cargo fmt --all -- --check",
+    "bundled_cli_build": "cargo build -p engine_cli --locked -j2",
+    "bundled_wasm_build": "CARGO_BUILD_JOBS=2 ./scripts/build-web.sh",
+    "retained_cli_help": true,
+    "final_sol_read_only_review": "No must-fix correctness issues; source identity, codec order, numerical eligibility, complete-scene fallback and documented measurement limits reviewed.",
+    "workspace_suite": "Not run; focused changed-domain checks only.",
+    "scope": "CPU simulation and actual native/Node-Wasm execution; no browser renderer or device behavior claim."
+  },
+  "storage": {
+    "disposable_projects": 0,
+    "private_target_directories": 0,
+    "shared_sdk_cache": "target",
+    "sdk_cache_decision": "Inventoried SDK cache after owned processes exited; preserve current CLI/Wasm outputs and reusable dependencies. No identified unused SDK artifact was deleted and no broad cargo clean was run.",
+    "generated_proof_bindings_removed": "test-results/composition-live-validation-20261026/parity/pkg",
+    "generated_proof_bindings_bytes_removed": 22152945,
+    "cleanup_succeeded": true,
+    "retained": "Fixture sources, logs, reports, compressed complete traces, candidate source archive and baseline/candidate measurement executables.",
+    "allocated_bytes": {
+      "target": 35584901120,
+      "test-results": 17558626304,
+      "test-results/composition-live-validation-20261026": 168210432
+    },
+    "sdk_inventory": {
+      "target/debug/deps": {
+        "files": 9134,
+        "allocated_bytes": 21204000768
+      },
+      "target/debug/examples": {
+        "files": 1987,
+        "allocated_bytes": 726196224
+      },
+      "target/release/deps": {
+        "files": 589,
+        "allocated_bytes": 1497346048
+      },
+      "target/release/examples": {
+        "files": 48,
+        "allocated_bytes": 365522944
+      },
+      "target/wasm32-unknown-unknown/release": {
+        "files": 3323,
+        "allocated_bytes": 5786939392
+      }
+    },
+    "free_bytes": 174064738304
+  },
+  "final_artifacts_sha256": {
+    "target/debug/engine": "dcdc027a014df9d26a72b4fe04284201347db15e86e4143c0728138fea07429e",
+    "target/wasm32-unknown-unknown/release/engine_web.wasm": "23c86dd2efaf8b8983f0f36340f36095cd546396b0c37d91b5551e56d00d54ba",
+    "web/pkg/engine_web_bg.wasm": "982ed96a90ea5e26cbaf0a82bdff7be6d24ab5ea2ef6f96ebae4995bf90a4488"
+  },
+  "raw_report_sha256": {
+    "test-results/composition-live-validation-20261026/tick-pairs/report.json": "0afaa153a2263664102296b27f07b694954ea30cccc9a4f395a7ff283fe6f7ff",
+    "test-results/composition-live-validation-20261026/attribution-pairs/report.json": "856f8fbe94da7febcabddc2fb39b79f906b16c2e809215c604afc54afbaa91bc",
+    "test-results/composition-live-validation-20261026/parity/report.json": "5e4fbbca989b8a89f0fc28af0348901fa2264be5cd2ea9b6d86f5e9f32361491",
+    "test-results/composition-live-validation-20261026/candidate-sources.tar.gz": "d3d52d0937de2e480d40733ac3c88740259363a2bf60ce8ab069d88e20562dff",
+    "test-results/composition-live-validation-20261026/candidate.patch": "d864f3e6604eb335302b0ba35a6ab3e28fca81afd89dc428b59023020138090d"
+  }
+}

@@ -580,3 +580,197 @@ fn contained_fractional_spans_preserve_bits_without_false_clipping() {
             .any(|item| item.code == "ui_clipped")
     );
 }
+
+#[test]
+fn intrinsic_containers_measure_nested_hidden_children_and_padding() {
+    let mut scene = scene();
+    let auto = json!({"kind":"auto","value":0});
+    add(
+        &mut scene,
+        1,
+        [0., 0., 1., 1.],
+        Some(json!({"direction":"column","width":auto,"height":auto,"padding":[2,3,4,5],"gap":7})),
+    );
+    add(
+        &mut scene,
+        2,
+        [0., 0., 1., 1.],
+        Some(json!({"parent":id(1),"direction":"row","width":auto,"height":auto,"gap":3})),
+    );
+    add(
+        &mut scene,
+        3,
+        [0., 0., 20., 10.],
+        Some(json!({"parent":id(2)})),
+    );
+    add(
+        &mut scene,
+        4,
+        [0., 0., 30., 15.],
+        Some(json!({"parent":id(2)})),
+    );
+    component(&mut scene, 4, UI)["visible"] = json!(false);
+    add(
+        &mut scene,
+        5,
+        [0., 0., 40., 8.],
+        Some(json!({"parent":id(1),"order":1})),
+    );
+    let report = resolve(&scene, [320., 240.]);
+    assert_eq!(report.elements[&id(1)].rect, [0., 0., 61., 36.]);
+    assert_eq!(report.elements[&id(2)].rect, [5., 2., 53., 15.]);
+    assert!(!report.elements[&id(4)].visible);
+}
+
+#[test]
+fn intrinsic_height_remeasures_nested_wrapped_text_at_final_width() {
+    let mut scene = scene();
+    let auto = json!({"kind":"auto","value":0});
+    add(
+        &mut scene,
+        1,
+        [0., 0., 1., 1.],
+        Some(
+            json!({"direction":"column","width":{"kind":"px","value":90},"height":auto,"align":"stretch","padding":[4,5,4,5]}),
+        ),
+    );
+    add(
+        &mut scene,
+        2,
+        [0., 0., 1., 1.],
+        Some(json!({"parent":id(1),"direction":"column","height":auto,"align":"stretch"})),
+    );
+    add(
+        &mut scene,
+        3,
+        [0., 0., 1., 1.],
+        Some(json!({"parent":id(2),"height":auto})),
+    );
+    component(&mut scene, 3, UI)["text"] = json!("A long line that wraps across several lines");
+    scene
+        .entities
+        .get_mut(&id(3))
+        .unwrap()
+        .components
+        .insert(UI_TEXT.into(), json!({"wrap":"word"}));
+    let report = resolve(&scene, [320., 240.]);
+    let text = &report.elements[&id(3)];
+    assert_eq!(text.rect[2], 80.);
+    assert!(text.text.as_ref().unwrap().line_count > 1);
+    assert_eq!(report.elements[&id(2)].rect[3], text.rect[3]);
+    assert_eq!(report.elements[&id(1)].rect[3], text.rect[3] + 8.);
+}
+
+#[test]
+fn intrinsic_grid_overlay_and_wrapped_row_have_bounded_natural_sizes() {
+    for (direction, expected) in [
+        ("grid", [64., 34.]),
+        ("overlay", [30., 15.]),
+        ("row", [68., 15.]),
+    ] {
+        let mut scene = scene();
+        let auto = json!({"kind":"auto","value":0});
+        add(
+            &mut scene,
+            1,
+            [0., 0., 1., 1.],
+            Some(json!({"direction":direction,"width":auto,"height":auto,"gap":4,"columns":[1,2]})),
+        );
+        for (index, width) in [(2, 20.), (3, 30.), (4, 10.)] {
+            add(
+                &mut scene,
+                index,
+                [0., 0., width, 15.],
+                Some(json!({"parent":id(1)})),
+            );
+        }
+        let report = resolve(&scene, [320., 240.]);
+        assert_eq!(&report.elements[&id(1)].rect[2..], &expected, "{direction}");
+    }
+    let mut scene = scene();
+    add(
+        &mut scene,
+        1,
+        [0., 0., 1., 1.],
+        Some(
+            json!({"direction":"row","wrap":true,"width":{"kind":"px","value":50},"height":{"kind":"auto","value":0},"gap":4}),
+        ),
+    );
+    for index in 2..5 {
+        add(
+            &mut scene,
+            index,
+            [0., 0., 30., 10.],
+            Some(json!({"parent":id(1)})),
+        );
+    }
+    assert_eq!(resolve(&scene, [320., 240.]).elements[&id(1)].rect[3], 38.);
+}
+
+#[test]
+fn intrinsic_parent_dependencies_fail_with_entity_and_axis() {
+    for length in [
+        json!({"kind":"percent","value":50}),
+        json!({"kind":"fill","value":1}),
+        Value::Null,
+    ] {
+        let mut scene = scene();
+        add(
+            &mut scene,
+            1,
+            [0., 0., 1., 1.],
+            Some(json!({"direction":"column","align":"stretch","width":{"kind":"auto","value":0}})),
+        );
+        add(
+            &mut scene,
+            2,
+            [0., 0., 10., 10.],
+            Some(json!({"parent":id(1),"width":length})),
+        );
+        let error = resolve_ui_layout(
+            &scene,
+            &UiLayoutRequest {
+                viewport: [320., 240.],
+                scroll: BTreeMap::new(),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(&id(1)) && error.contains(&id(2)) && error.contains("axis 0"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn wrapped_columns_reject_auto_width_with_definite_height() {
+    let mut scene = scene();
+    add(
+        &mut scene,
+        1,
+        [0., 0., 1., 1.],
+        Some(
+            json!({"direction":"column","wrap":true,"width":{"kind":"auto","value":0},"height":{"kind":"px","value":24},"gap":4}),
+        ),
+    );
+    for index in 2..5 {
+        add(
+            &mut scene,
+            index,
+            [0., 0., 30., 10.],
+            Some(json!({"parent":id(1)})),
+        );
+    }
+    let error = resolve_ui_layout(
+        &scene,
+        &UiLayoutRequest {
+            viewport: [320., 240.],
+            scroll: BTreeMap::new(),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        error.contains(&id(1)) && error.contains("explicit width and height"),
+        "{error}"
+    );
+}

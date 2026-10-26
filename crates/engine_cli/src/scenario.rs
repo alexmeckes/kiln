@@ -4,10 +4,14 @@ use engine_core::InputState;
 use engine_runtime::Simulation;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub(crate) mod device;
+mod preparation;
 mod response;
+mod ui;
 pub use response::ScenarioResponse;
+pub use ui::UiObservation;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +33,9 @@ pub struct ScenarioRequest {
     )]
     pub device_inputs: Option<Vec<engine_features::InputSample>>,
     pub assertions: Vec<Assertion>,
+    /// Immutable live layout queries at input-frame boundaries, after controls.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ui_observations: Vec<UiObservation>,
     /// Input-frame boundary for an exact JSON save/restore continuation proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint_at: Option<u32>,
@@ -114,7 +121,7 @@ pub struct PlaytestPause {
     pub paused: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum ScenarioMode {
     #[default]
@@ -156,10 +163,11 @@ pub enum Operator {
 
 /// Pin authored inputs once so repeated measurements cannot silently observe a
 /// different document or world between runs. Runtime construction remains fresh.
+#[derive(Clone)]
 pub(crate) struct PreparedScenario {
     project: Project,
     pub request: ScenarioRequest,
-    source: ScenarioSource,
+    source: Arc<ScenarioSource>,
     metadata: Value,
 }
 
@@ -180,6 +188,8 @@ pub(crate) struct ScenarioRun {
     pub runtime: ScenarioRuntime,
     metadata: Value,
     pub fault: Option<Value>,
+    ui_observations: Vec<Value>,
+    ui_start_boundary: u32,
 }
 
 pub(crate) fn validate_request(request: &ScenarioRequest) -> Result<(), CliError> {
@@ -237,6 +247,7 @@ pub(crate) fn validate_request(request: &ScenarioRequest) -> Result<(), CliError
         response.validate()?;
     }
     validate_assertions(&request.assertions)?;
+    ui::validate(request)?;
     for action in &request.actions {
         action
             .validate()
@@ -310,13 +321,13 @@ impl PreparedScenario {
         Ok(Self {
             project: project.clone(),
             request,
-            source,
+            source: Arc::new(source),
             metadata,
         })
     }
 
     pub fn start(&self) -> Result<ScenarioRun, CliError> {
-        let runtime = match &self.source {
+        let runtime = match self.source.as_ref() {
             ScenarioSource::Scene(scene) => ScenarioRuntime::Scene(Box::new(
                 match self
                     .request
@@ -341,6 +352,8 @@ impl PreparedScenario {
             runtime,
             metadata: self.metadata.clone(),
             fault: None,
+            ui_observations: vec![],
+            ui_start_boundary: 0,
         };
         run.admit_pages().map_err(|fault| {
             CliError::new("chunk_pages", "Initial source page admission failed", fault)
@@ -353,9 +366,31 @@ impl PreparedScenario {
     }
 
     pub fn execute(&self) -> Result<Value, CliError> {
+        self.execute_observed(&mut |_, _| Ok(()))
+    }
+
+    /// Observe only the original run after controls, save creation and UI queries.
+    /// The immutable runtime reference prevents observers from ticking or restoring it.
+    pub(crate) fn execute_selected_observed(
+        &self,
+        observer: &mut impl FnMut(u32, &ScenarioRuntime) -> Result<(), CliError>,
+    ) -> Result<Value, CliError> {
+        response::select(
+            self.execute_observed(observer)?,
+            self.request.response.as_ref(),
+        )
+    }
+
+    fn execute_observed(
+        &self,
+        observer: &mut impl FnMut(u32, &ScenarioRuntime) -> Result<(), CliError>,
+    ) -> Result<Value, CliError> {
         let mut run = self.start()?;
         let mut continuation: Option<ScenarioRun> = None;
         let mut save = Value::Null;
+        // One budget covers both retained executions, including assertion evidence.
+        // Reserve framing and bounded summaries as well as the encoded rows.
+        let mut ui_bytes = 4096usize;
         for boundary in 0..=self.request.ticks {
             if let Some(tape) = &self.request.playtest {
                 for pause in tape.pauses.iter().filter(|p| p.at == boundary) {
@@ -388,8 +423,15 @@ impl PreparedScenario {
                     runtime,
                     metadata: self.metadata.clone(),
                     fault: None,
+                    ui_observations: vec![],
+                    ui_start_boundary: boundary,
                 });
             }
+            run.observe_ui(&self.request, boundary, &mut ui_bytes)?;
+            if let Some(restored) = &mut continuation {
+                restored.observe_ui(&self.request, boundary, &mut ui_bytes)?;
+            }
+            observer(boundary, &run.runtime)?;
             if boundary == self.request.ticks {
                 break;
             }
@@ -409,13 +451,34 @@ impl PreparedScenario {
         let mut result = run.finish(&self.request)?;
         if let Some(restored) = continuation {
             let restored = restored.finish(&self.request)?;
-            let passed = restored["passed"] == true
+            let mut passed = restored["passed"] == true
                 && semantic_equal(&result["snapshot"], &restored["snapshot"]);
             result["continuation"] = json!({
                 "passed":passed, "checkpoint_at":self.request.checkpoint_at,
                 "continued_input_frames":self.request.ticks - self.request.checkpoint_at.unwrap(),
                 "save":save, "restored_snapshot":restored["snapshot"], "fault":restored["fault"]
             });
+            if !self.request.ui_observations.is_empty() {
+                let original: Vec<_> = result["ui_observations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| {
+                        row["at"].as_u64().unwrap()
+                            >= u64::from(self.request.checkpoint_at.unwrap())
+                    })
+                    .cloned()
+                    .collect();
+                let matches = semantic_equal(&json!(original), &restored["ui_observations"])
+                    && restored["ui_observation_summary"]["missing"] == 0;
+                result["continuation"]["restored_ui_observations"] =
+                    restored["ui_observations"].clone();
+                result["continuation"]["restored_ui_observation_summary"] =
+                    restored["ui_observation_summary"].clone();
+                result["continuation"]["ui_observations_match"] = json!(matches);
+                passed &= matches;
+                result["continuation"]["passed"] = json!(passed);
+            }
             result["passed"] = json!(result["passed"] == true && passed);
         }
         Ok(result)
@@ -548,6 +611,20 @@ impl ScenarioRuntime {
 }
 
 impl ScenarioRun {
+    fn observe_ui(
+        &mut self,
+        request: &ScenarioRequest,
+        boundary: u32,
+        bytes: &mut usize,
+    ) -> Result<(), CliError> {
+        ui::observe(
+            &self.runtime,
+            request,
+            boundary,
+            &mut self.ui_observations,
+            bytes,
+        )
+    }
     pub(crate) fn admit_pages(&mut self) -> Result<(), Value> {
         self.runtime.admit_pages(&self.project)
     }
@@ -608,8 +685,14 @@ impl ScenarioRun {
             }
         };
         let assertions = evaluate_assertions(&snapshot, &request.assertions, self.fault.is_some());
+        let ui_passed = ui::finish(
+            &mut self.metadata,
+            request,
+            self.ui_start_boundary,
+            self.ui_observations,
+        );
         let fields = json!({
-            "passed": self.fault.is_none() && assertions.iter().all(|a| a["passed"] == true),
+            "passed": self.fault.is_none() && ui_passed && assertions.iter().all(|a| a["passed"] == true),
             "assertions": assertions,
             "tick": tick,
             "requested_ticks": request.ticks,
@@ -739,7 +822,7 @@ pub fn request_schema() -> Value {
     );
     actions["items"]["properties"]["hold"] =
         json!({"type":"integer","minimum":1,"maximum":100000,"default":1});
-    json!({
+    let mut schema = json!({
         "type": "object",
         "additionalProperties": false,
         "required": [
@@ -880,7 +963,13 @@ pub fn request_schema() -> Value {
                 }
             }
         }
-    })
+    });
+    let mut assertions = schema["properties"]["assertions"].clone();
+    assertions["items"]["properties"]["path"]["description"] = json!(
+        "JSON pointer into the complete live UI layout report, e.g. /elements/<uuid>/text/plain_text, /elements/<uuid>/visible, /elements/<uuid>/clip or /elements/<uuid>/interactive"
+    );
+    schema["properties"]["ui_observations"] = ui::request_schema(assertions);
+    schema
 }
 
 // Match the engine's browser-compatible JSON identity: 1 and 1.0 (also

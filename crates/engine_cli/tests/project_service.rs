@@ -97,6 +97,127 @@ fn ui_layout_transports_observe_the_same_guarded_authored_scene_without_writes()
 }
 
 #[test]
+fn ui_layout_batch_matches_single_queries_and_rejects_stale_or_invalid_batches() {
+    let fixture = Fixture::new();
+    fixture
+        .apply(fixture.request(
+            "batch-panel",
+            vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{
+                "label":"Oversized panel","parent":null,"components":{
+                    "engine.ui@1":{"kind":"panel","rect":[0,0,2000,2000],"anchor":"top_left"}
+                }
+            }})],
+        ))
+        .unwrap();
+    let queries = [[400, 300], [800, 600], [400, 300]]
+        .map(|viewport| json!({"scene":"scenes/test.scene.json","viewport":viewport}));
+    let expected: Vec<_> = queries
+        .iter()
+        .map(|query| {
+            fixture
+                .project
+                .ui_layout(serde_json::from_value(query.clone()).unwrap())
+                .unwrap()
+        })
+        .collect();
+    assert!(
+        !expected[0]["layout"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "Negative layout must actually produce diagnostics"
+    );
+    let request = json!({"validation_catalog":expected[0]["validation_catalog"],"queries":queries.iter().map(|query|json!({"query":query,"document_revision":expected[0]["document_revision"]})).collect::<Vec<_>>()});
+    let before = fixture.inspected();
+    let batch = fixture
+        .project
+        .ui_layout_batch(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(batch["results"], json!(expected));
+    let server = HttpServer::new(&fixture);
+    let (status, bytes) = server.request(
+        "POST",
+        "/api/ui-layout-batch",
+        "application/json",
+        &serde_json::to_vec(&request).unwrap(),
+        "",
+    );
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["result"],
+        batch
+    );
+    let path = fixture.root.join("ui-batch.json");
+    fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["ui-layout-batch", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cli.stdout).unwrap()["result"],
+        batch
+    );
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let reply=mcp.handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"engine_ui_layout_batch","arguments":{"request":request}}})).unwrap();
+    assert_eq!(reply["result"]["structuredContent"]["result"], batch);
+    for (pointer, value, code) in [
+        (
+            "/validation_catalog",
+            json!("stale"),
+            "ui_batch_catalog_changed",
+        ),
+        (
+            "/queries/1/document_revision",
+            json!("stale"),
+            "ui_batch_scene_changed",
+        ),
+        (
+            "/queries/1/query/viewport",
+            json!([0, 300]),
+            "ui_layout_invalid",
+        ),
+        ("/queries", json!([]), "ui_batch_limit"),
+        (
+            "/queries",
+            json!(vec![request["queries"][0].clone(); 17]),
+            "ui_batch_limit",
+        ),
+        (
+            "/queries/1/query/scene",
+            json!("x".repeat(65536)),
+            "ui_batch_limit",
+        ),
+    ] {
+        let mut invalid = request.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        let error = fixture
+            .project
+            .ui_layout_batch(serde_json::from_value(invalid).unwrap())
+            .unwrap_err();
+        assert_eq!(error.code, code);
+    }
+    let mut outside = request.clone();
+    outside["queries"][1]["query"]["scene"] = json!("../outside.scene.json");
+    assert!(
+        fixture
+            .project
+            .ui_layout_batch(serde_json::from_value(outside).unwrap())
+            .is_err()
+    );
+    assert_eq!(fixture.inspected(), before);
+}
+
+#[test]
 fn character_http_and_cli_share_the_project_inspection_result() {
     let fixture = Fixture::new();
     let asset = fixture
@@ -327,7 +448,8 @@ fn compact_scenario_selection_is_shared_by_cli_http_and_mcp() {
         .arg(path)
         .output()
         .unwrap();
-    assert!(cli.status.success());
+    // Failed assertions retain a valid result envelope and a failing process status.
+    assert!(!cli.status.success());
     let cli: Value = serde_json::from_slice(&cli.stdout).unwrap();
     assert_eq!(cli["result"], expected);
     let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
@@ -580,7 +702,7 @@ fn component_remove_and_scene_replace_enforce_their_preconditions() {
 }
 
 pub fn triangle_glb() -> Vec<u8> {
-    let value = json!({"asset":{"version":"2.0"},"buffers":[{"byteLength":44}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0});
+    let value = json!({"asset":{"version":"2.0"},"buffers":[{"byteLength":44}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0});
     let mut json = serde_json::to_vec(&value).unwrap();
     while !json.len().is_multiple_of(4) {
         json.push(b' ');
@@ -1555,4 +1677,316 @@ fn network_visibility_has_guarded_authoring_and_rejects_invalid_audiences() {
     let mut stale = request;
     stale["request_id"] = json!("stale-visibility");
     assert!(fixture.apply(stale).is_err());
+}
+
+#[test]
+fn native_feedback_transports_share_preflight_and_discovery() {
+    let fixture = Fixture::new();
+    let before = fixture.inspected();
+    let scenario = json!({"path":"scenes/test.scene.json","ticks":1,"assertions":[{"path":"/tick","op":"eq","value":1}]});
+    let request = json!({"scenario":scenario,"timeout_ms":99});
+    let expected = fixture
+        .project
+        .feedback(serde_json::from_value(request.clone()).unwrap())
+        .unwrap_err();
+    assert_eq!(expected.code, "invalid_timeout");
+    let server = HttpServer::new(&fixture);
+    let (_, http) = server.json("POST", "/api/feedback", request.clone());
+    assert_eq!(http["ok"], false);
+    assert_eq!(http["error"]["code"], expected.code);
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let tools = mcp
+        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .unwrap();
+    let tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "engine_feedback")
+        .unwrap();
+    assert_eq!(tool["annotations"]["readOnlyHint"], false);
+    assert_eq!(
+        tool["inputSchema"]["properties"]["request"]["properties"]["captures"]["maxItems"],
+        16
+    );
+    let reply = mcp.handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"engine_feedback","arguments":{"request":request}}})).unwrap();
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"]["code"],
+        expected.code
+    );
+    let path = fixture.root.join("feedback-request.json");
+    fs::write(&path, serde_json::to_vec(&scenario).unwrap()).unwrap();
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["feedback", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(&path)
+        .args(["--timeout-ms", "99"])
+        .output()
+        .unwrap();
+    assert!(!cli.status.success());
+    let response: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(response["error"]["code"], expected.code);
+    let captures =
+        json!([{"at":0,"output":fixture.root.join("capture.png"),"width":0,"height":17}]);
+    let capture_request = json!({"scenario":scenario,"captures":captures});
+    let capture_error = fixture
+        .project
+        .feedback(serde_json::from_value(capture_request.clone()).unwrap())
+        .unwrap_err();
+    assert_eq!(capture_error.code, "invalid_feedback_capture");
+    let (_, http) = server.json("POST", "/api/feedback", capture_request.clone());
+    assert_eq!(http["error"]["code"], capture_error.code);
+    let reply = mcp.handle(json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"engine_feedback","arguments":{"request":capture_request}}})).unwrap();
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"]["code"],
+        capture_error.code
+    );
+    let capture_path = fixture.root.join("captures.json");
+    fs::write(&capture_path, serde_json::to_vec(&captures).unwrap()).unwrap();
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["feedback", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(&path)
+        .arg("--captures")
+        .arg(&capture_path)
+        .output()
+        .unwrap();
+    assert!(!cli.status.success());
+    let response: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(response["error"]["code"], capture_error.code);
+    let batch_cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["feedback", "--batch", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(&path)
+        .arg("--captures")
+        .arg(&capture_path)
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&batch_cli.stdout).unwrap();
+    assert_eq!(response["error"]["code"], "invalid_feedback_capture");
+    assert!(!fixture.root.join("capture.png").exists());
+    assert_eq!(fixture.inspected(), before);
+    assert!(!fixture.root.join(".engine/target").exists());
+}
+
+#[test]
+fn native_authoring_transports_share_preflight_and_exact_request_contract() {
+    use engine_cli::toolchain::native_authoring::{NativeAuthoringRequest, request_schema};
+
+    let fixture = Fixture::new();
+    let before = fixture.inspected();
+    let server = HttpServer::new(&fixture);
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let tools = mcp
+        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .unwrap();
+    let tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "engine_native_authoring")
+        .unwrap();
+    assert_eq!(tool["annotations"]["readOnlyHint"], false);
+    assert_eq!(
+        tool["inputSchema"]["properties"]["request"],
+        request_schema()
+    );
+    assert_eq!(
+        fixture.project.schema().unwrap()["native_authoring_schema"],
+        request_schema()
+    );
+    let discovered = fixture
+        .project
+        .discover(
+            engine_cli::discovery::DiscoveryRequest::from_json(
+                br#"{"operation":"get","kind":"operation","name":"native-authoring"}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(discovered["value"], request_schema());
+
+    let mut apply = fixture.request("native-context-conflict", vec![]);
+    apply["params"]["validation_catalog"] = before["validation_catalog"].clone();
+    let mismatched_context = json!({
+        "operation":"apply",
+        "path":"scenes/test.scene.json",
+        "context":{
+            "project_id":"0".repeat(64),
+            "source_hash":"0".repeat(64),
+            "native_sha256":"0".repeat(64),
+            "identities":{}
+        },
+        "request":apply
+    });
+    let batch = json!({"operation":"ui_layout_batch","context":mismatched_context["context"],"request":{
+        "validation_catalog":before["validation_catalog"],"queries":[{
+            "query":{"scene":"scenes/test.scene.json","viewport":[390,844]},
+            "document_revision":before["document_revision"]
+        }]
+    }});
+    let mut missing_catalog = batch.clone();
+    missing_catalog["request"]
+        .as_object_mut()
+        .unwrap()
+        .remove("validation_catalog");
+    let mut missing_document = batch.clone();
+    missing_document["request"]["queries"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("document_revision");
+    let mut empty_batch = batch.clone();
+    empty_batch["request"]["queries"] = json!([]);
+    let mut oversized_batch = batch.clone();
+    oversized_batch["request"]["queries"] = json!(vec![batch["request"]["queries"][0].clone(); 17]);
+    let mut unsupported_query = batch.clone();
+    unsupported_query["request"]["queries"][0]["query"]["operation"] = json!("scenario");
+
+    // These fail before Cargo or factory registration in every transport.
+    // The ordinary scene authoring surfaces remain available on this fixture.
+    for request in [
+        json!({"operation":"discover","request":{"operation":"list"},"timeout_ms":99}),
+        json!({"operation":"inspect","path":"scenes/test.scene.json","timeout_ms":120001}),
+        json!({"operation":"scenario","path":"scenes/test.scene.json"}),
+        json!({"operation":"inspect","path":"scenes/test.scene.json","unexpected":true}),
+        mismatched_context,
+        batch,
+        missing_catalog,
+        missing_document,
+        empty_batch,
+        oversized_batch,
+        unsupported_query,
+    ] {
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let expected = NativeAuthoringRequest::from_json(&bytes)
+            .and_then(|request| fixture.project.native_authoring(request))
+            .unwrap_err();
+        let (status, http) = server.json("POST", "/api/native-authoring", request.clone());
+        assert_eq!(
+            status,
+            if expected.code == "native_authoring_context_conflict" {
+                409
+            } else {
+                400
+            }
+        );
+        assert_eq!(http["ok"], false);
+        assert_eq!(http["error"]["code"], expected.code);
+        let reply = mcp.handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"engine_native_authoring","arguments":{"request":request}}})).unwrap();
+        assert_eq!(
+            reply["result"]["structuredContent"]["error"]["code"],
+            expected.code
+        );
+        let path = fixture.root.join("native-authoring-request.json");
+        fs::write(&path, &bytes).unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+            .args(["native-authoring", "--project"])
+            .arg(&fixture.root)
+            .arg("--request")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(response["error"]["code"], expected.code);
+    }
+    assert_eq!(fixture.inspected(), before);
+    assert!(!fixture.root.join(".engine/target").exists());
+}
+
+#[test]
+fn native_authoring_rejects_duplicate_wire_fields_before_compilation() {
+    use engine_cli::toolchain::native_authoring::NativeAuthoringRequest;
+
+    let fixture = Fixture::new();
+    let before = fixture.inspected();
+    let bytes = br#"{"operation":"inspect","path":"scenes/test.scene.json","timeout_ms":100,"timeout_ms":10000}"#;
+    let expected = NativeAuthoringRequest::from_json(bytes).unwrap_err();
+    let server = HttpServer::new(&fixture);
+    let (_, response) = server.request(
+        "POST",
+        "/api/native-authoring",
+        "application/json",
+        bytes,
+        "",
+    );
+    let response: Value = serde_json::from_slice(&response).unwrap();
+    assert_eq!(response["error"]["code"], expected.code);
+    let path = fixture.root.join("native-authoring-duplicate.json");
+    fs::write(&path, bytes).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["native-authoring", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["error"]["code"], expected.code);
+    assert_eq!(fixture.inspected(), before);
+    assert!(!fixture.root.join(".engine/target").exists());
+}
+
+#[test]
+fn native_feedback_batch_transports_share_bounds_and_discovery() {
+    let fixture = Fixture::new();
+    let request = json!({"cases":[]});
+    let expected = fixture
+        .project
+        .feedback_batch(serde_json::from_value(request.clone()).unwrap())
+        .unwrap_err();
+    assert_eq!(expected.code, "invalid_feedback_batch");
+    let server = HttpServer::new(&fixture);
+    let (_, http) = server.json("POST", "/api/feedback/batch", request.clone());
+    assert_eq!(http["error"]["code"], expected.code);
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let tools = mcp
+        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .unwrap();
+    let tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "engine_feedback_batch")
+        .unwrap();
+    assert_eq!(tool["annotations"]["readOnlyHint"], false);
+    assert_eq!(
+        tool["inputSchema"]["properties"]["request"]["properties"]["cases"]["maxItems"],
+        50
+    );
+    let reply = mcp.handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"engine_feedback_batch","arguments":{"request":request}}})).unwrap();
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"]["code"],
+        expected.code
+    );
+    let path = fixture.root.join("feedback-batch.json");
+    fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["feedback", "--batch", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(!cli.status.success());
+    let response: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(response["error"]["code"], expected.code);
+    let scenario = json!({"path":"scenes/test.scene.json","ticks":6000,"assertions":[{"path":"/tick","op":"eq","value":6000}]});
+    let (_, http) = server.json(
+        "POST",
+        "/api/feedback/batch",
+        json!({"cases":[{"id":"a","scenario":scenario},{"id":"b","scenario":scenario}]}),
+    );
+    assert_eq!(http["error"]["code"], "invalid_ticks");
+    assert!(!fixture.root.join(".engine/target").exists());
 }

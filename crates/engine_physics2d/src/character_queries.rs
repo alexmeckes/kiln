@@ -222,6 +222,15 @@ impl QueryScene {
             .then(|| ignored.clone())
     }
 
+    /// Include scratch tile-run handles, which differ from the persistent map collider.
+    pub fn exception_handles(&self, physics: &PhysicsState, id: &str) -> BTreeSet<(u32, u32)> {
+        self.surfaces
+            .iter()
+            .filter(|s| crate::collision_exceptions::excludes(physics, id, &s.entity))
+            .map(|s| s.handle.into_raw_parts())
+            .collect()
+    }
+
     pub fn exclusions(
         &self,
         shape: &dyn Shape,

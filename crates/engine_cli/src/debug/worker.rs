@@ -33,6 +33,17 @@ pub fn run_stdio_with_parent_watch() -> Result<Value, CliError> {
 pub(crate) fn run_stdio_with_parent_watch_and_application(
     factory: Option<engine_runtime::ApplicationFactory>,
 ) -> Result<Value, CliError> {
+    let bytes = read_parent_watched_input()?;
+    let request: WorkerRequest =
+        serde_json::from_slice(&bytes).map_err(crate::serialization_error)?;
+    if let Some(factory) = factory {
+        engine_runtime::install_application(factory).map_err(crate::runtime_error)?;
+    }
+    wire_value(&run(request)?)
+}
+
+/// Read one framed request and arm process-lifetime supervision before callbacks.
+pub(crate) fn read_parent_watched_input() -> Result<Vec<u8>, CliError> {
     let mut input = std::io::stdin();
     let bytes = read_parent_watched_frame(&mut input)?;
     std::thread::Builder::new()
@@ -44,12 +55,7 @@ pub(crate) fn run_stdio_with_parent_watch_and_application(
             std::process::exit(74);
         })
         .map_err(|cause| super::error("debug_input", cause.to_string()))?;
-    let request: WorkerRequest =
-        serde_json::from_slice(&bytes).map_err(crate::serialization_error)?;
-    if let Some(factory) = factory {
-        engine_runtime::install_application(factory).map_err(crate::runtime_error)?;
-    }
-    wire_value(&run(request)?)
+    Ok(bytes)
 }
 
 fn read_parent_watched_frame(input: &mut impl Read) -> Result<Vec<u8>, CliError> {

@@ -222,6 +222,20 @@ for (let index = 10; index < 44; index++) {
 }
 assert(host.ui.widgets.pending.size < 32);
 assert(errors.some((error) => error.includes('48 KiB')));
+// A newly blocked native widget loses pending edits and IME drafts immediately.
+const blocked = id(10);
+host.ui.focused = blocked;
+const blockedNode = host.nodes.get(blocked);
+blockedNode.emit('compositionstart');
+report.elements[blocked].interactive = false;
+host.renderUi(scene, runtime);
+assert.equal(host.ui.widgets.pending.has(blocked), false);
+assert.equal(host.ui.widgets.composing.has(blocked), false);
+assert.equal(blockedNode.disabled, true);
+blockedNode.emit('compositionstart');
+blockedNode.emit('compositionend');
+assert.equal(host.ui.widgets.pending.has(blocked), false);
+assert.equal(host.ui.widgets.composing.has(blocked), false);
 const before = host.ui.widgets.pending.size;
 host.reset();
 assert(before > 0);
@@ -230,3 +244,43 @@ assert.equal(host.ui.widgets.signatures.size, 0);
 console.log(
   'Typed UI device drafts, IME, focus isolation, queue bounds, detached events, read-only and cancellation passed',
 );
+
+// Reused revisions cannot make pending collection drafts cross content/incarnations.
+const { WidgetDevices } = await import('../web/game-host-widgets.js');
+const currentCollection = { source: 'new', owner_generation: 2, anchor: 'current' };
+let sampled;
+const collectionHost = {
+  report: {
+    elements: {
+      owner: {
+        rect: [0, 0, 100, 100],
+        widget: { revision: 0, value: { kind: 'collection', value: currentCollection } },
+      },
+    },
+  },
+  simulation: {
+    ui_collection(request) {
+      sampled = JSON.parse(request).value;
+      return JSON.stringify({ view: { cells: [] } });
+    },
+  },
+};
+const drafts = new WidgetDevices(collectionHost);
+for (const stale of [
+  { ...currentCollection, source: 'old' },
+  { ...currentCollection, owner_generation: 1 },
+]) {
+  drafts.pending.set('owner', {
+    payload: { expected_revision: 0, value: { kind: 'collection', value: stale } },
+  });
+  drafts.collectionView('owner');
+  assert.deepEqual(sampled, currentCollection);
+}
+drafts.pending.set('owner', {
+  payload: {
+    expected_revision: 0,
+    value: { kind: 'collection', value: { ...currentCollection, anchor: 'draft' } },
+  },
+});
+drafts.collectionView('owner');
+assert.equal(sampled.anchor, 'draft');

@@ -17,6 +17,8 @@ struct Draft {
     option: usize,
     first_row: usize,
     pending: bool,
+    size: [f32; 2],
+    pressed_item: Option<(String, u64)>,
 }
 #[derive(Default)]
 pub(super) struct Widgets {
@@ -69,8 +71,12 @@ impl Widgets {
                 option: 0,
                 first_row: 0,
                 pending: false,
+                size: [element.rect[2], element.rect[3]],
+                pressed_item: None,
             });
+            draft.size = [element.rect[2], element.rect[3]];
             if state.revision != draft.revision {
+                draft.pressed_item = None;
                 // A completed external edit wins. Never silently retarget an old
                 // pending edit to the newer revision.
                 if draft.value != state.value {
@@ -80,6 +86,32 @@ impl Widgets {
                 draft.value = state.value;
                 draft.revision = state.revision;
                 draft.pending = false;
+            }
+        }
+    }
+    /// Hit testing and painting must observe the same uncommitted scroll draft.
+    pub fn project_collections(&self, layout: &mut UiLayoutReport) {
+        for (id, draft) in &self.drafts {
+            let (UiWidgetKind::Collection { collection }, UiValue::Collection(value)) =
+                (&draft.definition.control, &draft.value)
+            else {
+                continue;
+            };
+            let Some(element) = layout.elements.get_mut(id) else {
+                continue;
+            };
+            if element
+                .widget
+                .as_ref()
+                .is_some_and(|widget| widget.value == draft.value)
+            {
+                continue;
+            }
+            if let Ok(view) = collection.view(value, [element.rect[2], element.rect[3]]) {
+                element.collection = Some(view);
+                if let Some(widget) = &mut element.widget {
+                    widget.value = draft.value.clone();
+                }
             }
         }
     }
@@ -146,7 +178,65 @@ impl Widgets {
         d.pending = true;
         true
     }
+    pub fn collection_command(
+        &mut self,
+        id: &str,
+        command: engine_features::UiCollectionCommand,
+    ) -> bool {
+        let Some(d) = self.drafts.get_mut(id) else {
+            return false;
+        };
+        let (UiWidgetKind::Collection { collection }, UiValue::Collection(value)) =
+            (&d.definition.control, &d.value)
+        else {
+            return false;
+        };
+        if d.definition.read_only {
+            return true;
+        }
+        match collection.command(value, d.size, command) {
+            Ok(next) if &next != value => {
+                d.value = UiValue::Collection(next);
+                d.pending = true;
+            }
+            Ok(_) => (),
+            Err(_) => self.rejected += 1,
+        }
+        true
+    }
+    pub fn pointer_down(&mut self, id: &str, point: [f32; 2], rect: [f32; 4]) {
+        let Some(d) = self.drafts.get_mut(id) else {
+            return;
+        };
+        let (UiWidgetKind::Collection { collection }, UiValue::Collection(value)) =
+            (&d.definition.control, &d.value)
+        else {
+            return;
+        };
+        d.pressed_item = collection
+            .view(value, d.size)
+            .ok()
+            .and_then(|view| {
+                view.cells.into_iter().find(|cell| {
+                    let r = cell.rect;
+                    point[0] >= rect[0] + r[0]
+                        && point[0] < rect[0] + r[0] + r[2]
+                        && point[1] >= rect[1] + r[1]
+                        && point[1] < rect[1] + r[1] + r[3]
+                })
+            })
+            .map(|cell| (cell.id, d.revision));
+    }
     pub fn key(&mut self, id: &str, code: &str, down: bool, shift: bool, shortcut: bool) -> bool {
+        if down
+            && self.collection_command(
+                id,
+                engine_features::UiCollectionCommand::Key { code: code.into() },
+            )
+        {
+            return true;
+        }
+
         let Some(d) = self.drafts.get_mut(id) else {
             return false;
         };
@@ -306,6 +396,29 @@ impl Widgets {
         if d.definition.read_only {
             return;
         }
+        if let (UiWidgetKind::Collection { collection }, UiValue::Collection(value)) =
+            (&d.definition.control, &d.value)
+        {
+            let current = collection.view(value, d.size).ok().and_then(|view| {
+                view.cells.into_iter().find(|cell| {
+                    let r = cell.rect;
+                    point[0] >= rect[0] + r[0]
+                        && point[0] < rect[0] + r[0] + r[2]
+                        && point[1] >= rect[1] + r[1]
+                        && point[1] < rect[1] + r[1] + r[3]
+                })
+            });
+            if let (Some((pressed, revision)), Some(cell)) = (d.pressed_item.take(), current)
+                && revision == d.revision
+                && pressed == cell.id
+            {
+                self.collection_command(
+                    id,
+                    engine_features::UiCollectionCommand::Select { id: pressed },
+                );
+            }
+            return;
+        }
         match (&d.definition.control, &mut d.value) {
             (UiWidgetKind::Slider { min, max, step, .. }, UiValue::Number(value)) => {
                 let ratio = f64::from(((point[0] - rect[0]) / rect[2]).clamp(0., 1.));
@@ -388,7 +501,11 @@ impl Widgets {
         }
         label(widget, value)
     }
-    pub fn messages(&mut self) -> Result<Vec<InputMessage>, String> {
+    pub fn messages(
+        &mut self,
+        max_messages: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<InputMessage>, String> {
         let mut messages = Vec::new();
         let mut bytes = 0;
         for (id, d) in &mut self.drafts {
@@ -403,8 +520,9 @@ impl Widgets {
             let size = serde_json::to_vec(&message)
                 .map_err(|e| e.to_string())?
                 .len();
-            // Reserve a slot for NativeInput's capture-reset message.
-            if messages.len() == 31 || bytes + size > 48 * 1024 {
+            // The caller reserves transport space for ordered drag observations
+            // and NativeInput's capture-reset message. Keep remaining drafts.
+            if messages.len() == max_messages || bytes + size > max_bytes {
                 break;
             }
             bytes += size;

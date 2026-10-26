@@ -56,12 +56,14 @@ supported surface than the browser player:
 | Area | Native contract |
 | --- | --- |
 | Input | Keyboard, mouse and normalized controllers use authored `InputMap` bindings and the shared Rust mapper. Short presses survive until one fixed sample. World-XY PointerAxis values are available only with a 2D camera; a perspective or general orthographic 3D camera produces no XY pointer. Separate [camera-ray/plane bindings](pointer-input.md) support 3D aiming. Unlocked mouse deltas and downward-positive wheel use logical pixels. Explicit opt-in [relative capture](pointer-input.md#optional-relative-pointer-capture) uses device-relative units after a primary gesture; it is released by Escape, focus/UI capture, pause and save/load. Focus loss, load and pause clear captured input; stale OS key repeats cannot resurrect a cleared key. [Controllers](controller-input.md) add explicit player claims, rebinding and capability-checked feedback; macOS rumble and desktop touch are unsupported. |
-| UI | Shared Rust layout, clipping, scrolling, resource-bound text and embedded-font rich text; button, hold and stick controls, pointer hit testing and keyboard focus. Typed text/toggle/slider/select/list widgets submit shared guarded edits; authored fonts use shared Rust glyphs. Images, nine-slice panels and state themes share layout with the browser. Committed OS text is supported; no clipboard integration or accessibility tree. See [UI visuals and bounds](ui-visuals.md). |
+| UI | Shared Rust layout, clipping, scrolling, resource-bound text and embedded-font rich text; button, hold and stick controls, pointer hit testing and keyboard focus. Shared [focus scopes](ui-focus.md) constrain nested dialogs and block background input; device focus resets on load. [Anchored popups and tooltips](ui-popups.md) share Rust placement and hover/focus delays; device activation resets on load, blur and pointer departure. Typed text/toggle/slider/select/list widgets and [virtualized collections with item drag/drop](ui-collections.md) submit shared guarded input; authored fonts use shared Rust glyphs. Images, nine-slice panels and state themes share layout with the browser. Committed OS text is supported; no clipboard integration or accessibility tree. See [UI visuals and bounds](ui-visuals.md). |
 | Audio | Immutable mono/stereo WAV, FLAC, MP3, AAC-LC ADTS and Ogg Opus mapping-family-0 clips; [shared codec bounds](audio.md#compressed-formats-imported-impulses-and-explicit-rooms) apply. Shared resolved mixer/legacy-source gain, pitch, loop phase and music-group admission. Spatial sound uses explicit equal-power stereo panning and the shared distance law, with explicit listener or camera/origin fallback. Immutable segmented streams use [bounded background loading](audio.md#native-desktop-streaming). [High/low-pass, compression and shared resolved occlusion](audio.md#native-desktop-dsp) are supported. Independent speed, reverb and rooms are rejected, including dormant cues. Device envelopes and PCM are not identical to Web Audio. |
 | Saves | Existing runtime envelopes and app-scoped atomic native storage. Candidate simulation, assets and device capabilities are admitted before replacing the current runtime. A successful load pauses and resets device capture/audio phase. |
 
 The shared UI overlay is limited to 4,096 pixels per side, 32 MiB RGBA and
-32,768 glyphs. Native windows cap each logical side at 2,896 pixels so every
+32,768 glyphs (including 32 reserved for a drag caption when sources are present).
+Shared [drag feedback](ui-drag.md#transient-feedback) paints captured identity and
+compatible destination/placement without changing simulation. Native windows cap each logical side at 2,896 pixels so every
 allowed resize fits that budget; HiDPI framebuffer size follows GPU limits.
 Audio shares a 64-voice pool across legacy sources and the mixer, with a 128 MiB
 decoded/reserved clip cache and the shared 32 MiB per-file bounds. Missing output
@@ -95,7 +97,7 @@ verifies all packaged pages and admits initial geometry before opening the windo
 
 - **F5** writes the `quick` slot without changing the running/paused state.
 - **F9** validates and loads that slot, then leaves the game paused.
-- **Escape** cancels pending travel/save/page loading; otherwise it releases UI focus first, then toggles global pause.
+- **Escape** cancels pending travel/save/page loading; an active modal consumes it. Otherwise it releases UI focus first, then toggles global pause.
 
 The window title shows the paused state and the resume control. Missing,
 corrupted or incompatible saves leave the current game intact and display an
@@ -172,6 +174,14 @@ callbacks with nonzero samples and no device errors. It saves to disk, exits,
 relaunches, loads paused and resumes. Captured inputs and controls are replayed
 in Wasm with exact complete checkpoint/snapshot comparisons. A corrupted package
 must fail before device startup.
+
+Step traces pair post-step simulation state with the last painted UI frame.
+Observe modal/focus changes on the next sample after redraw; do not assume those
+device observations already describe a component changed by the same step.
+Focus, save/load and controller-ownership resets also require a neutral input
+boundary before a fresh press, preserving the shared release barrier. The
+[UI native follow-up](ui-native-acceptance.json) records nested-modal, drag,
+save/relaunch and exact replay evidence using these boundaries.
 
 With `--script`, the tape exclusively supplies gameplay keyboard/pointer input;
 ambient OS keyboard, mouse and wheel events cannot contaminate acceptance.

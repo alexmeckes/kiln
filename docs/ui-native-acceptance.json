@@ -1,0 +1,209 @@
+{
+  "passed": true,
+  "host": "macOS-26.6.2-arm64-arm-64bit",
+  "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
+  "limitations": [
+    "Scripted devices are not physical input evidence",
+    "Audio callback samples do not establish audible speaker output",
+    "State parity does not imply pixel or device-sample identity"
+  ],
+  "source_sha256": {
+    "crates/engine_runtime/examples/support/native_player.rs": "8d59a4d45b572875819e99673a9069553a62ec98b1f4d00e79aac45ab3b2ffa1",
+    "crates/engine_runtime/examples/native_player.rs": "89c485ac99eb38b390be2e46f3d89de6140e23390696d3f8296a62d279df0f93",
+    "crates/engine_desktop/examples/native_fixture.rs": "2bf19bd9d1693b187ab0e268c7f2eeb777b614708a352d475f85e39e2bee72ee",
+    "scripts/check-native-player.py": "902715cdedd58361e40547cbd75b998b7b1465c9ba7d354406bd6c5f1ad13e47",
+    "Cargo.lock": "2b18f63e1bc5d14d41194cb1395ba270d1fb3dc6878fc56a59cffbd16f9aac14",
+    "crates/engine_desktop/src/native/offscreen.rs": "6e11181ee95ec16ec82a05c7d2cc72616e17bd550cbe8c038781f7678797e9b9",
+    "crates/engine_desktop/src/native/window.rs": "d1aa2d2eaeb7c32099b3cc292071ae194b1ff5fe9fe9604e443f36f360bad2b0",
+    "crates/engine_desktop/src/native_gamepad.rs": "689890edb287e8c5e4f2f6d0e28cc824be1e362ad80a258ba271bc91353c665d",
+    "crates/engine_desktop/src/native_input.rs": "55f234318e896b2825283915778ac16dec8418f2e0294c880941d37ea0bc8967",
+    "crates/engine_desktop/src/native_ui.rs": "7c9786c170ada1f6473395c69197d8c3ab0db0723a1359aeb53a00f346df1345",
+    "crates/engine_desktop/src/native_ui_widgets.rs": "ea64909c20d94ff8bc7d9bb7e1fcbaa1f60593357789df5fb85bcdfd9d7b5368",
+    "crates/engine_desktop/src/native_ui_drag.rs": "01bebd1fa49ee7c9551c6059d0991f25de9eaa2a02084c64a07a538242212c08",
+    "crates/engine_desktop/src/native_ui_collection_touch.rs": "ad6b86e2dbd5b201c8204eacb1c7b0c2ed10b50c3f4612756e3f9b3a471b3def",
+    "crates/engine_features/src/ui_collection_touch.rs": "8edf9f6a5e0b12194cae6caa43e9220ae226269e2bb469b660bf2ce844ce90ac",
+    "crates/engine_features/src/ui_collection_presentation.rs": "5ae7d4c87b644a6941d4378dd8213a7c93644ee73a04f6f3ca9b8963718c3b4d",
+    "crates/engine_features/src/ui_drag.rs": "f2fe5e85782d9e1ef37929b2f514320b6b494ecf2c76dc488b3e8677f9d5e0b1",
+    "crates/engine_features/src/ui_focus.rs": "82e71adad25460151ae2d5234afa201f28cea8d7b05f3f8e9344915bd2645d26",
+    "crates/engine_features/src/ui_popup.rs": "de424fdc15e93b7ebfa77200ae35da7c7244bc9370926d9980dc4747f16ea1b9",
+    "crates/engine_features/src/ui_source.rs": "c540dbd969b075c5e68be7f99a82eb9dea9fa5a3291e7d512352c189af5800cb",
+    "crates/engine_features/src/ui_layout.rs": "8a5a102d8fc8cb3b73c604a95ceda263f8101938f6295f68a1e9506d40b315c2",
+    "crates/engine_features/src/ui_control.rs": "49340472a7ce41f687a4c4a17f1cc1199e0a9b26613499e9620a6af178083f91",
+    "crates/engine_features/src/ui_widgets.rs": "1f086fc882a8a1b335c23812dbf85710399a8ff254f2f3dce40e646331c716d7",
+    "crates/engine_features/src/lib.rs": "3069779209efadb7d404b174b5d9b3713271418a50485ea7b7b9dcf90d7347fb",
+    "crates/engine_features/src/input/controllers.rs": "caa0950018670422958d61b8a93795889abfd2fe608926207a5c204a66f7cc42",
+    "crates/engine_render/src/renderer_capture.rs": "15a9f561d906ed5775370368da5a03815a4f74317da958119a00650aa612663e"
+  },
+  "artifacts": {
+    "native_player": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/examples/native_fixture",
+      "bytes": 167136592,
+      "sha256": "cafcbbf60694d6f2d396066f03251046fb0c79e6472156a2f29e06511a7c6488"
+    },
+    "native_replay": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/examples/native_player",
+      "bytes": 95272288,
+      "sha256": "6a32fdd55f2a0efa994862af7fb4cc80b02cc03093cae96974dc021a7acd1bcc"
+    },
+    "wasm_source": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/wasm32-unknown-unknown/release/examples/native_player.wasm",
+      "bytes": 21418085,
+      "sha256": "bab06bba0a95a1d3dee817a4cae17fb4382b798db3b8e5e265568d1b01130e06"
+    },
+    "wasm_bound": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/workshop-shipping-20261024/native-sdk-settled/pkg/native_player_bg.wasm",
+      "bytes": 22038733,
+      "sha256": "0f0cda9ae3f12fd4c062bcad8380a944ac8d88c81494917cc02d40003eb2e7ed"
+    }
+  },
+  "build_ran": true,
+  "build_freshness": "Built fixture executables and release Wasm during this proof",
+  "parity": {
+    "passed": true,
+    "reports": [
+      {
+        "file": "native.json",
+        "states": 46
+      },
+      {
+        "file": "relaunch.json",
+        "states": 8
+      },
+      {
+        "file": "modal.json",
+        "states": 19
+      },
+      {
+        "file": "drag.json",
+        "states": 15
+      }
+    ]
+  },
+  "offscreen": {
+    "passed": true,
+    "captures": 6,
+    "odd_width_readback": true,
+    "fractional_pose_and_ui": true,
+    "complete_native_wasm_state": true,
+    "unchanged_ticks": true,
+    "fresh_output_negative_controls": true
+  },
+  "modal_routing": {
+    "passed": true,
+    "nested_scopes": true,
+    "save_load_focus_reset": true,
+    "background_devices_blocked": true,
+    "physical_input_tested": false
+  },
+  "drag_routing": {
+    "passed": true,
+    "threshold": true,
+    "ordered_fixed_tick_delivery": true,
+    "invalid_target_cancelled": true,
+    "focus_loss_cancelled": true,
+    "load_discarded_pending_drag": true,
+    "modal_blocked_background_drag": true,
+    "game_specific_transfer": false,
+    "physical_input_tested": false
+  },
+  "frames": 196,
+  "storage_relaunch": true,
+  "corrupt_package_rejected": true,
+  "complete_traces": true,
+  "controller_device_injection": true,
+  "physical_controller_tested": false,
+  "date": "2026-10-24",
+  "evidence_directory": "test-results/workshop-shipping-20261024",
+  "native_sdk_report": "native-sdk-settled/report.json",
+  "report_sha256": "22f9655c2617a0a539b977387917f8a77c5c6a391f536a18210f70555c8721b6",
+  "checked_sdk_commit": "4045781",
+  "changes_since_sdk_commit": [
+    "scripts/check-native-player.py: settle reset samples and observe modal/focus after repaint; no runtime changes."
+  ],
+  "verification_fix": {
+    "original_failure": "Native modal routing did not follow nested/save/load transitions",
+    "cause": "The tape coalesced fresh presses with capture reset and compared post-step runtime to pre-paint UI fields.",
+    "repair": "Named observations settle focus/save resets and inspect modal/focus after repaint; background blocking, nested transitions, save restoration and exact replay assertions remain required.",
+    "failed_attempts": [
+      "native-sdk-retry/report.json",
+      "native-sdk-final/report.json"
+    ]
+  },
+  "scope_note": "This is current-source native host regression acceptance for the accumulated UI changes. Earlier fixture, browser and mobile records retain their original source hashes and coverage. This does not claim each historical feature fixture was rerun in a native window.",
+  "format_check": "native-format.log",
+  "native_package": {
+    "passed": true,
+    "target": "macos",
+    "architecture": "arm64",
+    "backend": "native",
+    "scope": "native-rust-save-relaunch",
+    "checks": [
+      "public export produces a native package",
+      "receipt hashes account for every delivered file",
+      "existing output is never replaced",
+      "moved application verifies all packaged content",
+      "actual native Rust player presents the shared renderer on the OS GPU backend",
+      "native quick save survives process exit and relaunch from the moved package",
+      "load restores the exact complete paused checkpoint, snapshot and session",
+      "a third process resumes exactly one tick without overwriting the source save",
+      "corrupt packaged content is rejected before gameplay"
+    ],
+    "started_at": 1792858346.50719,
+    "limitations": [
+      "No signing/notarization or installer distribution claim",
+      "Scripted native controls do not establish physical input, audible output or human playability"
+    ],
+    "executable_sha256": "699995d91e57f29114d474f08a57394973ef9dfce8af56538950fdcc0bc0920a",
+    "finished_at": 1792858714.876022,
+    "report": "native-package-retry/report.json",
+    "report_sha256": "7910a810eeb98e80d7ffc66e94fc5a4de45c6a06cb3d5a6bc6e2ae462ec6afd6",
+    "native": {
+      "exact_complete_restore": true,
+      "saved_tick": 2,
+      "resumed_tick": 3,
+      "source_save_unchanged": true,
+      "save_slots_sha256": {
+        "38b50209b3bd9fe27f830f7f073b8b20fadbdd637ba0720e518639e175747690.json": "cb065775e374473fbf0e57574b73cc6a492f2f56351c4e0de3aa98ef5be3f59a"
+      },
+      "scope": "native GPU presentation and exact same-build save/relaunch/continuation; no Wasm comparison in this check"
+    },
+    "runs": [
+      {
+        "phase": "save",
+        "frames": 12,
+        "presented_frames": 12,
+        "passed": true,
+        "runtime": "native",
+        "paused": true
+      },
+      {
+        "phase": "restore",
+        "frames": 20,
+        "presented_frames": 21,
+        "passed": true,
+        "runtime": "native",
+        "paused": true
+      },
+      {
+        "phase": "resume",
+        "frames": 30,
+        "presented_frames": 30,
+        "passed": true,
+        "runtime": "native",
+        "paused": false
+      }
+    ]
+  },
+  "storage": {
+    "removed_desktop_cache_allocated_bytes": 1614802944,
+    "path": "examples/workshop-game/.engine/desktop-target",
+    "cleanup_report": "test-results/workshop-shipping-20261024/native-storage-cleanup.json",
+    "selected_publications_retained": true,
+    "sdk_target": "34 GiB at rounded precision; retained current fixtures, CLI and reusable dependencies",
+    "private_caches_remaining": false
+  },
+  "publication": {
+    "branch": "codex/physics-contact-observations",
+    "pull_request": "https://github.com/alexmeckes/game-engine/pull/7"
+  }
+}

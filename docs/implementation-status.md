@@ -1,5 +1,20 @@
 # Implementation status
 
+Use this inventory to distinguish implemented contracts from planned work. Start
+with the [README capability table](../README.md#capabilities) for a feature, then
+read its domain guide for exact bounds and target support. This page also retains
+historical verification notes; those describe the named build and fixture.
+
+| Need | Read |
+| --- | --- |
+| Current limits and unsupported behavior | [Current boundaries](#current-boundaries) and the feature's guide |
+| Where to implement or test a change | [Code map](code-map.md#where-to-make-a-change) |
+| Agent commands and recovery | [Quickstart](agent-quickstart.md) |
+| Recorded checks and their scope | [Verification](#verification), linked acceptance records and [performance evidence](performance.md) |
+| Unfinished product work | [Remaining roadmap](#remaining-roadmap) |
+
+## Runtime primitives
+
 Four opt-in [data primitives](core-primitives.md#data-sharing-primitives) add
 bounded incremental mutation journals with independent saved cursors,
 registered typed entity relationships with deletion policies, collider-free
@@ -47,8 +62,9 @@ expired owners produce durable rejected/cancelled receipts. The existing queue
 orders batches and preserves them through pause and saves. This is bounded staged
 publication, with no rollback of arbitrary callbacks or later systems.
 
-[Budgeted runtime jobs](runtime-jobs.md) add opt-in serial typed computations
-with captured input/progress, deterministic per-tick work quotas, a saved fair
+[Budgeted runtime jobs](runtime-jobs.md) add typed captured computations, serial
+by default with opt-in bounded native parallel steps and serial Wasm fallback.
+They preserve deterministic per-tick work quotas, a saved fair
 cursor, incarnation cancellation and next-boundary completion receipts. Producers
 explicitly replace stale input revisions; the engine does not infer dependencies.
 Callbacks remain trusted and cannot be preempted by a wall-time deadline.
@@ -292,6 +308,13 @@ native endpoint snapshots and saves. Jobs without that oracle explicitly report
 restore-only verification. This is browser offscreen capture, not native desktop
 GPU evidence or a general game-performance guarantee.
 
+[Live scenario UI observations](scenario-feedback.md#observe-live-ui-at-input-boundaries)
+resolve bound text, visibility, geometry and interaction eligibility from the
+running world at explicit input boundaries. Shared assertions and complete
+post-checkpoint layout comparisons contribute to scenario success. Native feedback
+and native/Wasm verification use this same bounded primitive; device rendering
+remains separate evidence.
+
 [Compact scenario feedback](scenario-feedback.md) provides opt-in bounded assertion
 and JSON-pointer projections through CLI/MCP/HTTP. Selection follows complete
 execution and save-continuation checks; full output remains the default and the
@@ -311,6 +334,13 @@ Workspace crates separate generic engine behavior from example-game rules. `engi
 
 An `engine.toml` project has its own game crate and matching native/Wasm applications. `engine new --template game`, `build`, `dev` and `test` cover scaffolding, compilation, watch/reload and verification. Builds collect Cargo JSON diagnostics with source spans, fingerprint project/SDK source, lockfiles and declared compiler environment, stage payloads, and publish only coherent successful builds. The fingerprint does not discover arbitrary external inputs read by trusted build scripts. Compiled artifacts stay in each project’s `.engine/target`; sharing the SDK target can overwrite the unhashed `engine_web.rlib` and link two runtime registries. Cargo downloads remain shared, but a project’s first compile is cold. Simulation changes invalidate prior exact-checkpoint compatibility; compatible renderer/Studio changes retain it, while durable progress uses an explicit game-owned migration contract. Explicit dev/release profiles compile coherent native/Wasm pairs; the dev watcher uses incremental builds. Export retains preview selection while packaging release, verifies the compiled worker identity, and publishes Cargo-reported artifact paths. Applicable Cargo configuration and compiler/target environment participate in source identity. A failed compile leaves the previous successful application available. Read-only build status recomputes freshness independently for the selected publication and both retained profiles; an old release artifact is reported stale even while a current dev preview is selected. CLI/MCP project operations dispatch to the compiled native application, so discovery, validation and scenarios see custom types without modifying the engine.
 
+[Project build settings](build-identities.md#stable-project-build-settings) pin
+Cargo parallelism in `engine.toml` (`[build].jobs`, default 2, range 1–64) across
+builds, tests and device exports. Caller `CARGO_BUILD_JOBS` no longer changes
+freshness; actual settings remain identity inputs. Status names bounded file and
+configuration changes with hashed values and explicit rebuild arguments. The
+repeatable existing-fixture check covers reuse and invalidation without adding a game.
+
 [Dependency-aware builds](build-identities.md) expose separate simulation,
 authoring, presentation, editor, native and Wasm identities. Structured status
 explains current source changes, compatibility and the required artifact work.
@@ -321,6 +351,45 @@ simulation identity. Cargo/include dependencies can promote excluded sources;
 unsupported generators fall back conservatively. Immutable native/Wasm and full
 browser-package verification precedes reuse. Studio reload compares its executing
 script's publication stamp, independently of the selected service metadata.
+Each integrity check derives browser, normalized-source and Wasm hashes from
+one bounded package scan, without retaining hashes across checks. The warm
+verification-loop helper measures all stages and rejects samples that compile
+or omit required coverage; see [scripts](../scripts/README.md).
+Apple Silicon macOS authoring uses the SHA-256 library's CPU-detected accelerated
+backend, preserving every source/publication check and the existing digests.
+The [setup profiler](../scripts/README.md#warm-verification-measurements) separates
+source, identity, status and integrity costs without building a game.
+Source scanning borrows lexical data, decodes only consumed include/import
+literals and retains bounded Rust directive windows. A conservative prefilter
+skips unrelated path variables; every observation still inventories and hashes
+current files. Tests cover same-size/same-mtime edits, additions, deletions and
+missing include files. The source benchmark compares complete build-input
+digests, including dependency promotions and fallback decisions. The
+[source-scan acceptance](source-scan-acceptance.json) records the paired scan and
+complete warm verification measurements, exact native/Wasm saves and negative
+freshness controls, together with host-load and storage limits.
+[Native feedback](native-feedback.md) provides an explicit dev-only compile and
+supervised scenario route through CLI, MCP and HTTP. It reuses the project-private
+Cargo cache, checks compiled identities and original source observations, runs
+the existing assertions/save continuation, and leaves paired publication/selection
+unchanged. Named batches compile once, pin all cases before execution, create a fresh
+runtime per case and recheck the complete source set under one supervised worker
+deadline. Repeated mode/path pairs share immutable preparation within the admission;
+scene rechecks reread exact byte hashes and session rechecks retain graph/asset
+validation. The declared test suite shares this path. Runtime state is isolated;
+trusted Rust process-global state is shared.
+Optional [native feedback screenshots](native-feedback-capture.md) render chosen
+input boundaries through the shared native GPU/UI path, without a paired build
+or export. Ordinary feedback remains CPU-only; capture opts into GPU dependencies
+in the same private dev cache. Original source/assets and unchanged complete
+state/save hashes bind the images. It does not establish Wasm or full device acceptance.
+[Native authoring](native-authoring.md) extends this opt-in native build path to
+focused discovery, validated source inspection, guarded single-scene apply and
+authored UI layout batches. UI batches reuse the shared solver, require original
+context/catalog/document guards and recheck the complete scene read set.
+Original source/executable/context and catalog/document guards bind new writes;
+exact retries use the existing durable scene journal. Neither native workflow
+selects a paired browser publication.
 The identity format changes once for legacy exact saves; it does not migrate
 checkpoints. [Focused acceptance](build-identities-acceptance.json) passes the
 four-domain build matrix, exact checkpoint continuation/rejection, authoring guard
@@ -329,6 +398,131 @@ reload/save continuation on both GPU backends. Measured results and limits are
 recorded in [performance evidence](performance.md).
 
 `engine_physics` integrates Rapier 0.36 with fixed/dynamic/kinematic bodies, rotated box/sphere colliders, gravity, mass, friction, restitution, CCD, contacts, sensors and ray queries. Capsule controllers add swept planar movement, grounded jumps, gravity, slopes, autosteps, snap and ceiling response. Bounded indexed triangle meshes support fixed collision geometry. Sensor events describe tick-end overlaps; sufficiently fast crossings of thin sensors can be missed. Checkpoints retain solver state. Bodies may be children of nonphysical prefab anchors with positive uniform composed scale and no shear. Physics updates local transforms from world poses and validates the cached relationship on restore.
+
+[Kinematic commands](kinematic-commands.md) provide shared one-step world-pose
+movement and teleport for ordinary 2D/3D kinematics. Bounded incarnation-pinned
+queues retain pending work and solved motion receipts across pause and saves;
+cancellation, supersession and authority changes are explicit. Target motion can
+push dynamic bodies and then holds. `MoveAndCollide` additionally sweeps the admitted
+collider at fixed orientation and returns actual travel, remainder and historical
+hit identity/geometry. It respects masks, exclusions and activation, handles compound
+gaps and uses reconciled stationary blocker samples. `MoveAndCollide` has no automatic sliding,
+depenetration, relative-motion prediction, rotational sweep or platform carry policy.
+
+[Motion tests](motion-tests.md) expose the same sweep resolution as a read-only
+2D/3D query from an explicit hypothetical body pose. They preserve admitted collider
+scale, compound offsets, masks and exceptions; results include travel, remainder
+and historical hit identity. Queries never reconcile live edits, consume commands
+or grant movement authority. Source incarnation checks reject expired/unreconciled
+replacements. Repeated queries preserve complete snapshots/checkpoints.
+
+[Collision-aware rotation commands](rotation-moves.md) add explicit `MoveAndRotate`
+for ordinary 2D/3D kinematics. Angle-dependent bounded solver segments preserve signed
+turns and approximate off-center pivot arcs using the actual COM paths checked by
+rotation sweeps. Global planning budgets reject before movement. Retained segments,
+impact geometry and angular progress survive saves. Other kinematic targets keep
+their full-tick trajectories; blockers remain stationary samples, and subdivision
+adds solver cost. No automatic dynamic prediction, carry or crush policy.
+
+[Contact-aware movement](contact-motion.md) now allows certified separating and
+tangential contact for turns, platforms and coordinated batches while retaining
+later re-entry detection. Raw queries keep a conservative default. Explicit bounded
+`Recover` applies only fully satisfied zero-velocity placement; unresolved receipts
+publish no correction. Automatic/coupled recovery remains outside the contract.
+
+[Platform commands](platform-moves.md) connect bounded collision-aware movement
+to marked 2D/3D box supports. Capsule carry and swept pushes consume the resolved
+path, with retained obstruction receipts and saved continuation. A blocked rider
+does not automatically stop its platform; game policy reads the receipts. The
+bridge requires resting authored velocity, a centered COM and bounded centered
+turns; ordinary batches still exclude platforms.
+
+[Coordinated kinematic batches](kinematic-batches.md) check 2..16 ordinary movers
+against each other over shared bounded COM segments and stop the entire batch at
+the earliest pair impact. Global work budgets and all-member endpoint checks reject
+before movement. Pending member reservations, cancellation, historical receipts
+and save continuation are explicit. Bodies outside the batch remain stationary
+planning samples; this does not predict dynamic-body motion.
+
+[Rotation-aware sweeps](rotation-sweeps.md) query two explicitly translating pivots
+and signed fixed-world-axis turns, including a complete revolution. Shared 2D/3D
+convex/compound results retain conservative proximity candidates, both impact poses
+and world witnesses. Complete child-pair and contact-sample budgets are explicit;
+exhaustion or numerical stalls fail instead of returning partial clearance. Initial
+touch stops conservatively. Saved observations retain old incarnations without
+resampling. The primitive is read-only and applies no collision response.
+
+[Relative-motion queries](relative-motion.md) sweep two explicit fixed-orientation
+translation paths over a common unit interval. Shared 2D/3D results retain both
+impact poses, world witnesses/normals, compound child indices and incarnation pins.
+Symmetric activation/sensor/group/exception filtering is explicit; complete child
+work is bounded and errors never return a partial hit. Saved observations survive
+replacement without resampling. This read-only pair primitive leaves collision
+response to callers and does not change stationary-world command execution.
+
+[Slide tests](slide-tests.md) add shared bounded 2D/3D sweep-and-slide planning
+and explicit `MoveAndSlide` commands for ordinary kinematics. Retained contact planes
+resolve wall/corner/crease residuals; ordered segments, limits and unresolved status
+remain inspectable. Touch is distinguished from penetration without hidden recovery.
+Queued execution supplies one solver endpoint, not per-segment dynamic impulses.
+Saved plans replay their decisions without resampling live obstacles.
+
+[Recovery tests](recovery-tests.md) add explicit read-only 2D/3D separation
+suggestions with initial/final closest contacts per shape pair, compound-part
+identity, bounded correction paths and unresolved status. Every final pose is
+resampled; capacity failures cannot return partial success. Application remains
+explicit, and existing motion/sweep queries do not recover implicitly.
+
+[Rigid-body controls](body-controls.md) provide shared queued 2D/3D center and
+point impulses, angular impulses, velocity replacement, persistent force/torque
+replacement, clear and wake. Commands pin incarnations and retain receipts until
+acknowledged; pause/inactivity defer execution. Complete saves preserve intent and
+solver state without applying forces twice. Ordinary dynamic bodies are supported;
+kinematic/controller adapters retain their own authority. Existing immediate 2D
+helpers remain available.
+
+[Owned body influences](body-influences.md) add bounded independent force/torque
+contributions and per-body gravity vectors to both dimensional solvers. Source and
+target incarnations, deterministic summation/priority, update/cancellation, sampled
+inspection and exact saves are shared. Constant contributions allow sleeping;
+changed intent wakes at the solver boundary. Spatial areas and force-at-point game
+policy remain explicit consumers of existing primitives.
+
+[Physics materials](physics-materials.md) add optional collider-wide 2D/3D friction
+and restitution overrides with explicit average/min/multiply/max combination.
+Independent fallback preserves legacy values. Material-only edits update in place,
+refresh cached contacts and preserve no-op sleep history. Inspection and saves
+retain resolved values and incarnation ownership; per-part materials and character
+motor friction policy are outside this contract.
+
+[Mass distribution](body-mass-properties.md) supports independent automatic/custom
+centers of mass and rotational inertia in 2D/3D, including oriented principal axes.
+Read-only inspection exposes resolved physical values; edits preserve pose and
+velocities while waking effective changes. Collider rebuilds reapply overrides,
+point impulses use the selected center, and saves validate authored/cache/backend
+agreement. Custom values use physical units independent of visual scale.
+
+[Body motion settings](body-motion-settings.md) optionally configure 2D/3D linear
+and angular damping, world-axis translation/rotation locks, sleep policy and CCD.
+Defaults retain existing behavior. Effective settings changes update dynamic bodies
+in place; unchanged settings preserve solver/sleep history. Saved backend values
+must agree with authored and cached settings. Controller/kinematic/fixed ownership
+is excluded, and CCD remains a bounded solver capability rather than a guarantee
+for arbitrary fast or sensor crossings.
+
+[Pairwise collision exceptions](collision-exceptions.md) now provide bounded
+2D/3D incarnation-pinned pairs, explicit removal and endpoint cleanup. They filter
+solver contacts, CCD, sensor intersections and character movement/support; generic
+geometric queries retain explicit exclusions. Requested and applied policy remain
+separate through exact save restoration. Native/Wasm fixtures cover crossings,
+replacement, sensors, sleep, pause and capsule/top-down movement.
+
+[Structured contact observations](physics-contacts.md) optionally expose bounded
+completed 2D/3D solver witnesses, canonical normals and measured normal impulses.
+Typed next-boundary begin/persist/end notices preserve independent readers and
+historical incarnations through saves. Sleeping impulses are unavailable; merged
+solver contacts do not invent subshape provenance. These are solver observations,
+not a damage/effect policy or exact time-of-impact API.
 
 [Jointed mechanisms](physics-joints.md) add fixed, revolute, prismatic and spherical
 impulse constraints on stable-ID entities. Hinges and sliders support bounded
@@ -406,6 +600,12 @@ replays and 68 functional checks across both browser backends.
 Studio connects these systems: persistent scene/component edits, raw custom-component JSON with discovered schemas, mesh/texture/audio import, atomic character preparation/application, prefab capture/placement/update, undo/redo, separate edit/play worlds, build diagnostics/reload, native scenario comparison, UI, Web Audio and IndexedDB save slots. Game input mapping executes in Rust. Save files and slots restore complete validated state, including physics and feature transports, then pause for inspection. A static export runs the same compiled game factory and assets.
 
 `examples/workshop-game` is an independent Kinetic Workshop game with its own Rust gameplay plugin, parented marble prefab instances, physics launch/scoring, animated gate/beacon, UI counters/button, keyboard/gamepad bindings, textured assets and an original WAV chime. It exercises the project boundary rather than adding more game rules to the engine.
+
+Its [timed ability authoring trial](timed-ability-trial.md) adds a saved Focus
+ability using existing timers, pause, input and bound UI. Eleven declared
+native/Wasm scenarios and a separate WebGL2/WebGPU development-browser proof
+cover the original game and ability. The trial also repaired stale/unbuilt
+source-only inspection without claiming custom registry validation.
 
 `examples/tactics-game` is Lumen Tactics: a three-mission turn-based campaign with two unit roles, action points, weighted movement, line-of-sight attacks, paced enemy turns, victory/defeat/restart, input controls, UI, audio, and complete saves. All game rules live in its independent Rust crate. Its campaign playthrough uses real logical inputs and clears all three missions; native and Wasm compare complete state, including save continuation during movement and enemy turns.
 
@@ -614,7 +814,13 @@ earlier platform acceptance.
 
 Native `engine profile`, MCP `engine_profile` and HTTP `/api/profile` measure the normal scene/session scenario path with named system and validation timings, bounded statistics, source/build/workload provenance, assertions and exact comparison against an uninstrumented reference. They require an already fresh selected build and never compile or select one. See [the profiling API](performance-api.md). Studio and player expose bounded browser/runtime profiling with explicit clock accounting and lifecycle scopes; measurements are excluded from game state.
 
-Play presentation interpolates local transforms, joint palettes and follow cameras between fixed ticks, preserving composed hierarchy shear. Restore, scene activation, topology changes and explicit teleport hints snap history. Simulation, collision, saves and replay use the original fixed-tick state. Typed animation validation reuses decoding only within each validation call; all validators still execute. Saved candidates reuse pinned authored data and skip fresh-game startup, while retaining checkpoint validation and separate live ownership.
+Play presentation interpolates local transforms, joint palettes and follow cameras between fixed ticks, preserving composed hierarchy shear. Restore, scene activation, topology changes and explicit teleport hints snap history. Simulation, collision, saves and replay use the original fixed-tick state. Typed animation validation reuses decoding only within each validation call; all validators still execute. Eligible built-in navigation state can use a [typed live-validation projection](composition-scaling.md#live-validation-projection--2026-10-26) under explicit callback read contracts; custom/full-scene consumers retain JSON fallback, and public scenes and saves remain complete. Saved candidates reuse pinned authored data and skip fresh-game startup, while retaining checkpoint validation and separate live ownership.
+
+[Batched authored UI inspection](ui.md#batch-authored-observations) accepts 1..16
+guarded observations over one project lock, dispatch and per-scene admission.
+CLI, MCP and HTTP share complete single-query results, 64 KiB request and 8 MiB
+response bounds, and all-or-error failures. Verification batches viewport checks
+without removing cases or diagnostics; no persistent result cache is involved.
 
 The read-only `engine ui-layout` / `engine_ui_layout` / `/api/ui-layout` operation resolves authored geometry at a requested viewport without running startup, returning source revisions, clipped rectangles, scroll bounds, focus order and bounded diagnostics. Wasm uses the same solver against current live UI; optional native virtual-control samples use the same Rust mapping. Neither query advances simulation.
 
@@ -655,12 +861,13 @@ input commits in Rust; lighting never changes physics or picking.
 
 The [acceptance record](gameplay-ui-lighting-acceptance.json) records passing
 focused checks, native/Wasm comparisons and both browser rendering backends.
-Full native validation remains incomplete: worker deadline assertions failed and
-later test/export processes stalled before `main`. That earlier native desktop
-acceptance was incomplete. The subsequent [macOS packaged performance pass](desktop-exports.md#packaged-performance-on-macos)
-now covers a small stress fixture with real WKWebView execution, native
-save/relaunch and exact restoration; it does not close Windows or full-campaign
-native acceptance.
+That historical native attempt was incomplete: worker deadline assertions failed
+and later test/export processes stalled before `main`. Subsequent evidence covers
+[WKWebView stress playback and save/relaunch](desktop-exports.md#packaged-performance-on-macos),
+the [native macOS resource/UI/audio/save closeout](native-verification-closeout.json),
+and [native feedback capture with packaged-player regression](native-feedback-capture-acceptance.json).
+These records cover their specific fixtures and builds; they do not establish
+Windows execution or acceptance of every game's campaign.
 
 | Area | Current contract and limit |
 | --- | --- |
@@ -673,7 +880,7 @@ native acceptance.
 | Gameplay behavior | Up to 128 owners, 32 states/128 transitions per owner, typed scalar parameters and explicit entity bindings. Registered Rust commands/conditions, input edges, timers, next-tick signals, sequence/animation occurrences, 2D/3D navigation request/status adapters and optional 2D/3D contact/sensor subscriptions (256 pairs per dimension); one transition per owner per tick. State, pending signals and decisions are checkpointed. CLI/MCP/HTTP inspection and preparation retain original publication guards. Optional parent/default-child hierarchies (depth8) retain parent timers and inherited transitions. Separate bounded memory behavior trees (32 nodes/depth8) reuse typed capabilities, task statuses, cancellation, timeouts and complete saves. Guarded reactive selectors/sequences cancel displaced work before replacement; cooperative parallel all/any nodes latch completion and cancel remaining tasks. No arbitrary expressions or parallel state regions; physics/navigation-specific commands stay in optional plugins. See [behaviors](behaviors.md). |
 | UI controls/localization | Shared browser/native [world-anchored roots](ui.md#world-space-roots) and read-only numeric [progress fills](ui.md#progress-fills), plus typed text entry, toggles, stepped sliders, single/multiple selections with revision-guarded fixed-tick edits and checkpoints. Explicit catalogs admit up to 16 locales, 512 keys per dictionary, four fallbacks and 256 KiB of text; reports identify selected and resolved locale. Literal named interpolation plus cardinal plural forms with pinned CLDR37 rules and explicit category/rule-locale reports; [authored fonts/shaping](text-shaping.md) adds opt-in bidi. Device input admits 32 ordered messages/64 KiB per tick. See [controls](ui-controls.md). |
 | 2D lighting | Eight enabled point lights, 32 polygon occluders and 128 edges, one ambient environment, explicit receiver/shadow masks and painter-layer ranges. Opt-in sprite/tile receivers, composed planar transforms and hard shadows; material-program emission remains independent. Legacy sprites and particles retain unlit rendering. Optional fixed eight-tap soft shadows, linear tangent-space normal atlases and explicit physics-derived box/circle/capsule/polygon outlines; shared capacity admission and actual WebGPU/WebGL fixture checks. See [lighting](lighting2d.md). |
-| Scheduling | Fixed 60 Hz, serial ordered systems with shared native/Wasm local-TRS play interpolation. Incarnation/ancestor/rig/skin/ownership compatibility snaps affected pose chains across lifecycle edits; global teleport/load resets remain barriers. Access declarations are advisory. No parallel scheduler. |
+| Scheduling | Fixed 60 Hz, serial ordered systems with shared native/Wasm local-TRS play interpolation. Incarnation/ancestor/rig/skin/ownership compatibility snaps affected pose chains across lifecycle edits; global teleport/load resets remain barriers. Legacy access declarations are advisory; checked callbacks enforce typed access. No parallel system scheduler. Opt-in captured runtime jobs support bounded native fork/join steps with deterministic admission and serial Wasm fallback. |
 | Failures | Returned system errors quarantine a runtime. Direct in-process callbacks do not roll writes back. Debugger workers contain returned errors, panics and deadline failures; only valid completed worker state is committed. The supervisor kills the direct worker, not arbitrary game-spawned descendants. |
 | Physics | Box/sphere/capsule colliders, 4–64-point convex hulls, compounds of up to 16 convex parts, bounded static triangle meshes, mutual collision groups and filtered shape/ray/overlap queries; at most 2,048 bodies, 128 character controllers and 1,024 fixed/revolute/prismatic/spherical/rope impulse joints. Hinge/slider limits and motors use explicit body-local meter frames. Nested rigid-body authority and nonuniform/sheared physical parents are rejected. Sphere size uses the largest scale axis. Optional per-tick displacement mode accepts bounded planar travel and yaw, retaining requested/actual motion receipts with exact backend consistency. A separate root-motion bridge submits graph intent through the pre-turn visual frame; the capsule remains the sole movement authority. Optional peak-solver-impulse thresholds latch breakage with explicit repair and complete save state. Explicit quaternion frames support arbitrary-gravity capsules and foot probes. Virtual-mass pushing uses actual own-motion sweep contacts and a total force cap with saved receipts. World-Y navigation/root-motion/displacement/balance adapters reject nonidentity frames. No multibody articulations or guaranteed dense-crowd resolution. See `crates/engine_physics/README.md` for bounds and sensor semantics. |
 | 3D navigation | Up to 512 convex world-space regions, 1,024 shared-boundary portals, directed jump/drop links and 2,561 visited search states. Preparation accepts rectangular floors or up to 4,096 vertices/512 floor triangles, including explicit static GLB primitive selection. Capsule envelopes, slope and blockers remain explicit. Up to 128 physical followers retain routes, launch/airborne/landing phases and exact receipts. Up to 128 sampled AABB obstacles close whole regions; opt-in local velocity sampling exposes neighbor/corridor observations. Public preparation is read-only and returns original publication guards. Opt-in runtime AABB subtraction preserves corridors and reconstructs sampled geometry on restore. Explicit3D carrier bindings support dock/board/ride/leave with physical support/carry receipts; optional bounded world-Y yaw preserves swept rider anchors and requires aligned docks. No full volumetric bake, arbitrary-axis3D carrier attachment, continuous funnel optimization or deadlock-free crowd guarantee. See [navigation](navigation.md). |
@@ -683,7 +890,7 @@ native acceptance.
 | 2D content | Explicit rectangular sprite frames (256), clips (64), 1,024 total steps and 216,000 ticks/clip; 4,096 animated sprites. Integer clocks, source identity and flips are checkpointed; read-only previews allow 600 ticks. Named maps allow 4,096 cells/map, 16 maps/16,384 cells/scene, 256 tile definitions and 64 reusable stamps. Visual/collision projections must agree exactly; optional solid-tile overrides select normalized convex polygons (3–8 vertices) or character-only one-way tops. Legacy boolean tile grids remain valid. Tilesets are serializable inline values, with no implicit shared-asset updates. Optional terrain rules resolve complete 16-mask cardinal or 47-mask gated-diagonal tables from explicit connection groups. Source cells, tags and collision stay semantic; inspection explains every frame and guarded preparation reports all changed neighbors. Optional [animated tiles](animated-tiles.md) select frames after terrain using one source-bound integer clock per map: 64 clips, 1,024 total steps and 216,000 ticks/clip. Typed play/pause/restart/seek behavior commands and guarded 600-tick isolated previews preserve source/collision projections. [Chunked worlds](chunked-worlds.md) add bounded geometry/collision residency and semantic neighbor resolution across source chunks. Inline grids remain memory-resident; immutable external tile pages load on demand with a terrain halo, guarded admission and bounded saved residency. [Skeletal2D](skeletal2d.md) adds explicit weighted planar Sprite meshes driven by existing rig/graph/controller bone poses, guarded rest binding, deformed bounds/picking and interpolated palettes on both browser backends. Read-only [atlas packing](atlas-packing.md) adds deterministic single-page packing, extruded padding and pivot-preserving trimming with original-guard publication. Image-driven single-chain sprite rig preparation now generates bounded alpha-grid geometry and nearest-segment weights under original guards; no anatomical limb inference, proprietary skeletal import, rotated stamps or implicit connections between independent maps. See [sprites](sprites.md) and [tilesets](tilesets.md). |
 | Animation | [Scene sequences](sequences.md) coordinate registered typed properties across entities with weighted tracks, sections and ordered cues. The legacy clip retains self-targeted translation/rotation/scale/color/roughness/metallic keyframes, looping, markers and playback controls. Rotation uses normalized shortest-arc interpolation. Named joint hierarchies and fixed-tick pose crossfades are implemented. Imported LINEAR/STEP/CUBICSPLINE channels bake at 60 Hz. Rigs allow 128 nodes, 4,096 keys/track and 131,072 total keys; the 8 MiB scene limit still applies. Bounded DAG pose graphs add 1D and explicit convex triangulated 2D blend spaces, exact-joint masked override and rest-relative additive layers, with observable leaf clocks/weights and pause/seek/restart. Optional graph root motion extracts translation, Y-axis yaw or opt-in full XYZ quaternion intent from one direct-child joint, integrates loop seams per leaf, removes the extracted visual motion and exposes checkpointed deltas for a game consumer. Turning requires a centered locomotion root; translation is converted into each leaf’s previous heading before blending. A read-only consumer helper proposes translation in the old owner frame followed by the local turn, with duplicate/stale consumption guards. An optional physics bridge resolves that intent through upright capsule collision and exposes requested/actual displacement, while the descendant visual rig follows the resolved body. Standalone graph playback emits no markers and remains exclusive with state-machine/legacy rig playback. A separate bounded unified controller selects embedded graphs, supports interruptible frozen-pose crossfades, explicit integer phase synchronization and declared event-source leaves with typed admission conditions and optional marker-name deduplication. Selected transition, sampled parameters, condition results, fade progress and marker/loop/finish observations are checkpointed. Only the destination graph supplies root motion during visual fades; IK runs after the reconstructed base pose. Explicit local-rest retargeting prepares target-rig tracks from reviewed node maps and translation policies. Bounded two-bone IK modifies legacy and graph poses with checkpointed targets and exact reconstruction. Sampled world-space foot locks and ordered aim/copy-rotation/rest-relative XYZ-limit constraints integrate with reconstructed legacy/graph/controller poses. Bounded GLB morph targets and baked weight clips feed independent fixed-tick weight playback with frozen crossfades. [Advanced animation](advanced-animation.md) adds bounded planar motion warping, shared-tree multi-effector IK and explicit moving-surface foot anchors, with sampled-input replay and physics receipts. [Character environment interaction](character-environment.md) adds prior-physics ground probes, normal-aligned feet, local surface anchors and exclusive capped capsule balance against an explicit contact hull. Conservative [rig mapping](rig-mapping.md) proposes selected-skin correspondences; explicit local-rest retargeting remains a separate operation. Reviewed anatomical rest frames now align axes and optional local bone-length translation ratios; full XYZ extraction uses shortest rotation-vector blending and explicit capable consumers. No automatic anatomical inference, standalone/state-machine root-motion extraction or implicit morph/skeletal clock sharing. |
 | Prefabs | Bounded nested sources, single-parent variants, typed named instance parameters, field provenance and stable flattened instance identities. Explicit tested dependency-aware rollouts retain parameters and overrides and reject untracked edits. Source updates and scene publication remain separate; dependencies stay pinned until explicitly repinned. No automatic propagation or scripted parameter expressions. Custom entity references must be declared. See [composition](prefab-composition.md) and [tested rollouts](prefab-changes.md). |
-| UI/input | Up to 256 UI elements, 32 layout levels and 256 input maps. Text/panel/button with scalar resource binding; shared Rust row/column/overlay/grid layout, wrapped flow, measured intrinsic text sizes, bounded constraints and clip/scroll diagnostics. Opt-in rich text uses bundled hash-bound Roboto metrics and literal styled spans, up to 128 spans/8192 UTF-8 bytes/256 lines per element. Player/Studio candidates preload matching FontFaces. Keyboard/gamepad focus and up to ten independent virtual hold/stick controls support simultaneous input. Existing keyboard/mouse/eight-gamepad/world-pointer maps remain available. Opt-in embedded hash-bound OpenType fonts use Rust shaping/bidi and browser SVG glyph paths. See [text shaping](text-shaping.md) for font/outline bounds. No system-font fallback, general gesture recognition or physical-mobile support claim. See [UI contracts](ui.md). |
+| UI/input | Up to 256 UI elements, 32 layout levels and 256 input maps. Text/panel/button with scalar resource binding; shared Rust row/column/overlay/grid layout, wrapped flow, measured intrinsic text/container sizes with explicit sizing-cycle rejection, UI-subtree prefab capture, shared modal focus scopes with lifetime-safe transient restoration, typed single-pointer drag/drop with fixed-tick revision-guarded events and shared transient identity/placement feedback, [anchored popups and delayed passive tooltips](ui-popups.md) with shared viewport placement and transient hover/focus state, [virtualized fixed-height lists/grids](ui-collections.md) with up to 4,096 stable item IDs, 128 visible cells, optional shared image/secondary-text/badge presentation with complete dormant asset admission, shared touch tap/swipe/hold arbitration with bounded inertia, and source-guarded item dragging to typed entity/item targets with before/onto/after placement, bounded constraints and clip/scroll diagnostics. Opt-in rich text uses bundled hash-bound Roboto metrics and literal styled spans, up to 128 spans/8192 UTF-8 bytes/256 lines per element. Player/Studio candidates preload matching FontFaces. Keyboard/gamepad focus and up to ten independent virtual hold/stick controls support simultaneous input. Existing keyboard/mouse/eight-gamepad/world-pointer maps remain available. Opt-in embedded hash-bound OpenType fonts use Rust shaping/bidi and browser SVG glyph paths. See [text shaping](text-shaping.md) for font/outline bounds. No system-font fallback, general gesture recognition or physical-mobile support claim. See [UI contracts](ui.md). |
 | Camera obstruction | Optional source sphere sweeps resolve follow distance. The separate final composition bridge checks blended/impulse views and prior-eye movement, caps recovery, and saves requested/resolved views plus hit/overlap diagnostics. Protected presentation uses completed samples at every alpha. Sensors and explicit exclusions are skipped; unresolved placement conflicts remain explicit. No whole-frustum sweep, moving-obstacle continuous sweep or automatic depenetration. See [final obstruction](camera-obstruction.md). |
 | Audio | One deterministic mixer with 16 buses, 128 named cues, 16 weighted variants/cue, 64 overlapping voices, priority/concurrency/cooldown receipts, private seeded variation, gain/mute/solo, fixed-tick fades and activity ducking. Up to 16 equal-duration music layers and 32 states preserve phase through quantized crossfades and complete saves. Shared agent/Studio guarded previews and isolated audition; all dormant assets export. Legacy source transports remain supported. PCM/float WAV and shared Rust FLAC decoding; bounded immutable stream manifests (512 complete segments, one hour), three-segment lookahead and eviction; 16 stream voices within the 64-voice device pool. Explicit persistent mixer roots retain compatible music graphs across world travel. Gesture unlock, 128 MiB decoded/reserved cache, 32 MiB per file and four concurrent loads. Quantized deterministic 0.5–2x cue pitch with fractional source phase, explicit listener, 64 masked acoustic boxes and opt-in filtered 2D/3D physics occlusion rays, per-voice high/low-pass and compressor (three nodes). Stream schedules honor pitch. Bounded finite cue convolution provides seeded stereo reverb with predelay, damping and controlled tails. Shared MP3/AAC-LC ADTS/Ogg Opus decoding, immutable <=2s impulse responses, sixteen explicit rectangular acoustic rooms with six first reflections/Sabine tails, and independent speed for <=5s effect clips are implemented. No MP4/M4A, multichannel codecs, portal propagation or streaming/music time stretching. Authored clocks drive simulation; device output is not sample-identical across platforms. See [audio](audio.md). |
 | Saves | Exact full checkpoints retain their compatible-simulation/catalog/content rules and 8 MiB limit. Separate 1 MiB durable progress envelopes use stable game IDs, up to 32 explicit schema versions, validated adjacent migrations and typed pre-startup resources. CLI/MCP/HTTP expose guarded inspection, preparation, capture and isolated verification. Studio/player progress slots use exact-byte revisions and compare-and-swap in IndexedDB or native desktop storage. Loading starts current authored content at its entry, with game-owned checkpoint selection, and leaves the original save untouched. Guarded cloud progress synchronization adds authenticated account/game slots, explicit two-sided review and durable retries. No arbitrary checkpoint migration or automatic repair of missing game content. Checksums detect corruption, not authenticity. See [progress saves](progress-saves.md). |
@@ -701,6 +908,18 @@ native acceptance.
 | Performance/platforms | Explicit resource bounds and reproducible measurement scripts; no physical-mobile loading/frame-time SLO. Full snapshots retain physics bytes and authored animation. A separate typed device projection sends only input/UI/audio components, presentation and events to the browser host; complete agent observations remain available. Broader mobile, Safari/Firefox, accessibility and GPU-loss testing remain open. |
 
 ## Verification
+
+The [runtime composition fixture](composition-scaling.md) combines 8/32/64
+runtime-spawned actors, physical navigation, sprite animation, owned timers and
+deferred destruction, with complete native/Wasm state and saved continuation.
+Its separate release benchmark distinguishes lifecycle spikes, ordinary tick
+cost, allocation requests and profiler attribution. The
+[validator diagnostic](composition-scaling.md#immutable-validation-attribution)
+separates scene encoding, model validation, live world validation and the actual
+registered invariant callbacks. The [empty-tween optimization](composition-scaling.md#complete-world-invariant-checks--2026-10-26)
+avoids an unused scene allocation while retaining custom codec/wire failures and
+full active-tween checks. This evidence does not establish GPU
+performance, dense-crowd behavior or a general parallel-system scheduler.
 
 Run the checks in [README](../README.md). They cover registration/scheduling, numeric transport, physics replay, parented bodies, save corruption/compatibility, prefab expansion/reference remapping/overrides/rebase/recovery, animation/audio/UI/input contracts, transaction journals, HTTP/MCP operations, asset paths and export integrity.
 

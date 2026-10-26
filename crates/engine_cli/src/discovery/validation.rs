@@ -15,7 +15,7 @@ impl DiscoveryRequest {
         Ok(request)
     }
 
-    pub(super) fn validate(&self) -> Result<(), CliError> {
+    pub(crate) fn validate(&self) -> Result<(), CliError> {
         if serde_json::to_vec(self)
             .map_err(crate::serialization_error)?
             .len()

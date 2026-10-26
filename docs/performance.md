@@ -1,5 +1,51 @@
 # Web packaging and performance evidence
 
+## Composed runtime primitives — 2026-10-26
+
+The [composition scaling fixture](composition-scaling.md) combines runtime spawn,
+physical navigation, sprite animation, owned timers, deferred destruction and
+save restoration at 8/32/64 actors. Reusing a shared grid decode within one scene
+validation call reduced 64-actor requested allocation traffic by about 12.5%.
+The balanced release repeat measured 4.8716 → 4.7689 ms per ordinary tick, while
+an earlier comparison under other CPU load regressed. Both runs and the much
+larger isolated validator improvement are retained with their limits; no general
+FPS or parallel-scheduler claim follows. See the
+[acceptance record](composition-scaling-acceptance.json) for complete-state
+equivalence, negative controls, raw evidence locations and storage discipline.
+
+The [validation follow-up](composition-scaling.md#validation-follow-up--2026-10-26)
+separates scene encoding from model and inclusive world validation. Removing
+JSON clones in raw physics2d/navigation validators reduced the 64-actor model
+validation median by 17.7% and complete-tick allocation traffic by 5.2%. Full-tick
+latency was mixed: median improved 1.3% while p95 worsened 1.8%. Encoding remains
+a major cost. See the [follow-up record](composition-validation-acceptance.json)
+for unchanged-state checks and the limits of these local CPU measurements.
+
+The subsequent [serialization audit](composition-scaling.md#serialization-audit--2026-10-26)
+attributes component encoding allocations without changing the runtime. A smaller
+numeric-check experiment improved isolated encoding slightly but failed the
+complete-tick median/p95 gate and was reverted. The per-component diagnostic,
+serialization contract tests and [rejected-experiment evidence](composition-encoding-audit.json)
+remain; no speedup is claimed for that pass.
+
+The [live-validation follow-up](composition-scaling.md#live-validation-projection--2026-10-26)
+borrows eligible navigation state only when every scene consumer has an audited
+read contract. Four alternating native release pairs improved the 64-actor tick
+median/p95 by about 4.9% and requested allocation bytes by 7.8%; inclusive world
+validation improved 21.3%. One median pair regressed, and factory/build startup
+rose about 2.7 ms. Custom callbacks and unsafe values retain complete JSON
+validation; public scenes and saves remain complete. See the
+[acceptance record](composition-live-validation-acceptance.json) for scope and limits.
+
+The [invariant-check follow-up](composition-scaling.md#complete-world-invariant-checks--2026-10-26)
+measures individual registered restore callbacks and avoids an unused scene
+allocation when tween state is empty. Four alternating pairs improved the
+64-actor tick median by 9.0%, p95 by 6.3% and requested bytes by 9.6%; the isolated
+invariant pass improved 32.7%. Custom serializer order/errors, active tween
+validation and complete public scene/save projections remain intact. The
+[acceptance record](composition-invariants-acceptance.json) retains every pair,
+smaller-workload results and exact native/Wasm save continuation.
+
 ## First project dependency reuse — 2026-10-20
 
 One local macOS counter-fixture pair measured an empty private target at 127.629
@@ -1779,3 +1825,86 @@ The allocator instrumentation also contributes to timed allocation paths.
 [Acceptance evidence](typed-queries-acceptance.json) includes every trial,
 pre-implementation legacy baseline, source/binary hashes, exact native/Wasm save
 continuation and storage inventory. Reproduce using [the core contract's commands](core-primitives.md#typed-rows-and-checked-structural-commands).
+
+## Native gameplay feedback — 2026-10-25
+
+`engine feedback` removes Wasm compilation and packaging from the first headless
+assertion after a gameplay Rust edit. On the existing 60-tick counter fixture,
+three same-SDK changed-code samples measured a median **3.262 s**, compared with
+**5.406 s** through ordinary paired `scenario` (39.7% lower observed wall time).
+Each sample includes native compilation, assertions and JSON save continuation;
+cold warmup is excluded. Host load varied, so this is a shared-host observation,
+not an isolated speedup guarantee. It does not measure runtime frame rate.
+
+The fast path retains current-source and compiled-identity checks, supervised
+callbacks and original scene observations. It never selects a publication. See
+[the contract and repeatable check](native-feedback.md) and
+[recorded evidence](native-feedback-acceptance.json) for failure controls,
+matching native/Wasm acceptance and cleanup.
+
+## Native feedback batches — 2026-10-25
+
+`engine feedback --batch` amortizes one native build check and one supervised
+worker across explicit named scenarios. On the existing 60-tick counter fixture,
+three warm samples per route measured:
+
+| Cases | Separate feedback commands (median) | One batch (median) | Observed speedup |
+| --- | --- | --- | --- |
+| 1 | 2.740 s | 2.568 s | 1.07× |
+| 10 | 28.219 s | 4.634 s | 6.09× |
+| 50 | 143.164 s | 11.583 s | 12.36× |
+
+Route order alternated between samples on the same SDK and project-private cache.
+Every timed call compiled zero artifacts; the initial cold native build took
+474.7 seconds and is excluded. The repeated scenario isolates setup amortization;
+it does not establish diverse-game coverage, isolated host performance or frame
+rate. Every case retained exact state-hash equality and JSON save continuation.
+
+The batch pins all sources before callbacks, creates fresh runtime state per case,
+continues after assertion/returned runtime errors and rechecks the entire read set
+before returning. One deadline covers the worker; cancellation, timeouts and
+invalidation return no completed batch. Trusted Rust process-global state is
+shared. Full native/Wasm acceptance remains separate.
+
+See [the contract and repeatable comparison](native-feedback.md#check-a-batch-with-one-build)
+and [recorded batch evidence](native-feedback-batch-acceptance.json).
+
+
+## Batch-local source preparation — 2026-10-25
+
+Native feedback and declared test suites now share validated immutable scene or
+world preparation for repeated mode/path pairs within one admission. Each case
+still constructs a fresh runtime and retains its own inputs, seed, assertions
+and checkpoint request. Admission and final checks reread every distinct original
+observation; scene byte hashes avoid redundant parsing/registry validation, while
+session checks retain full graph and asset validation. Nothing persists across
+invocations.
+
+Three warm samples on the same existing counter/stress fixture measured:
+
+| Workload | Cases | Before median | After median |
+| --- | --- | --- | --- |
+| Repeated counter | 10 | 3.900 s | 2.837 s |
+| Repeated counter | 50 | 10.325 s | 5.192 s |
+| Alternating counter/stress | 10 | 5.728 s | 7.136 s |
+| Alternating counter/stress | 50 | 19.918 s | 27.155 s |
+
+The repeated 50-case batch used 49.7% less observed wall time. Its combined
+admission/final-check median fell from 6.226 s to 0.736 s; preparation itself
+measured 39.3 ms and the admission scene-byte recheck 0.28 ms. Build/executable
+integrity checks remain in admission and final-check timings.
+
+The mixed run establishes correctness, not an end-to-end speedup: the one-minute
+host load rose from about 6 before to 38–93 during the 50-case after samples, with
+an unrelated compute workload consuming most CPU capacity. Combined admission
+and final checks fell from 6.679 s to 1.781 s, but execution slowed and total wall
+time increased. All samples are retained; these sequential shared-host results
+are not an isolated benchmark or a frame-rate claim. Cold compilation is excluded,
+and every timed sample compiled zero artifacts.
+
+Repeat with `scripts/check-native-feedback-batch.py --mode batch`; add
+`--mixed-scene scenes/stress.scene.json` for the alternating workload. Each case
+must match its own single-case state hash and pass JSON save continuation.
+See [the source reuse contract](native-feedback.md) and
+[recorded acceptance](scene-preparation-acceptance.json) for source invalidation,
+matching native/Wasm checks and storage cleanup.

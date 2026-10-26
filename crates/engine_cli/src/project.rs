@@ -80,12 +80,39 @@ impl Project {
             "inspect_source",
             json!({"path":relative}),
         ) {
-            return result;
+            match result {
+                // Source discovery must remain usable before an application's
+                // first build and after code changes. Never validate custom
+                // components using this host's unrelated bundled registry.
+                Err(error) if error.code == "build_not_fresh" => {
+                    let loaded = {
+                        let _guard = self.observation_guard()?;
+                        SceneStore::open_for_observation(&self.scene_path(relative)?)?
+                            .read_source_scene()?
+                    };
+                    return Ok(json!({
+                        "path": relative,
+                        "scope": "authored_source_without_startup",
+                        "read_only": true,
+                        "document_id": loaded.document_id,
+                        "document_revision": loaded.document_revision,
+                        "scene_revision": loaded.model.revision(),
+                        "scene": loaded.value,
+                        "validation_catalog": null,
+                        "registry_validation": {
+                            "status": "not_performed",
+                            "reason": "build_not_fresh"
+                        },
+                    }));
+                }
+                result => return result,
+            }
         }
         let observed = self.observe_authoring_scene(relative)?;
         let mut response = observed.response(relative, "authored_source_without_startup");
         response["scene"] =
             serde_json::to_value(&observed.model).map_err(crate::serialization_error)?;
+        response["registry_validation"] = json!({"status": "passed"});
         Ok(response)
     }
 
@@ -218,6 +245,30 @@ impl Project {
     /// Debug coordination runs outside the selected game's worker process.
     pub fn debug(&self, request: crate::debug::types::DebugRequest) -> Result<Value, CliError> {
         crate::debug::execute(self, request)
+    }
+
+    /// Explicit private-native authoring; never selects a paired browser build.
+    pub fn native_authoring(
+        &self,
+        request: crate::toolchain::native_authoring::NativeAuthoringRequest,
+    ) -> Result<Value, CliError> {
+        crate::toolchain::native_authoring::run(self, request)
+    }
+
+    /// Native development feedback deliberately bypasses selected-build dispatch.
+    pub fn feedback(
+        &self,
+        request: crate::toolchain::feedback::FeedbackRequest,
+    ) -> Result<Value, CliError> {
+        crate::toolchain::feedback::run(self, request)
+    }
+
+    /// Compile once and run a bounded batch against one pinned observation.
+    pub fn feedback_batch(
+        &self,
+        request: crate::toolchain::feedback::FeedbackBatchRequest,
+    ) -> Result<Value, CliError> {
+        crate::toolchain::feedback::run_batch(self, request)
     }
 
     pub fn scenario(&self, request: crate::scenario::ScenarioRequest) -> Result<Value, CliError> {

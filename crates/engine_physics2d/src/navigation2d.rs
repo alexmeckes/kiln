@@ -32,6 +32,8 @@ pub use shared::{
 };
 #[path = "navigation2d_cache.rs"]
 mod cache;
+#[path = "navigation2d_live_validation.rs"]
+mod live_validation;
 #[path = "navigation2d_ownership.rs"]
 mod ownership;
 #[path = "navigation2d_runtime.rs"]
@@ -203,6 +205,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "/sample/tick",
             "/last_motion/tick",
         ]),
+    )?;
+    builder.enable_runtime_component_validation::<NavigationAgentState2d>(
+        NAVIGATION_AGENT_STATE2D,
+        live_validation::eligible,
     )?;
     builder
         .model_registry_mut()

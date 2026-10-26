@@ -66,8 +66,30 @@ fn assert_equal_views(world: &EngineWorld) {
     for viewport in [[1280., 800.], [320., 568.], [479.75, 221.125], [1., 1.]] {
         for scroll in [[0., 0.], [0., 31.25], [9000., 9000.]] {
             let request = request(viewport, scroll);
-            let authored = resolve_ui_layout(&scene, &request);
+            let mut authored = resolve_ui_layout(&scene, &request);
             let typed = resolve_world_ui_layout(world, &request);
+            if let (Ok(authored), Ok(typed)) = (&mut authored, &typed) {
+                // A Scene has no incarnation history. Verify both provenance
+                // contracts before comparing the complete reports with the
+                // expected live generations (including UUID reuse/restore).
+                let initial_lifetimes = scene
+                    .entities
+                    .iter()
+                    .filter(|(_, entity)| entity.components.contains_key(UI))
+                    .map(|(id, _)| (id.clone(), 0))
+                    .collect::<BTreeMap<_, _>>();
+                let live_lifetimes = world
+                    .query::<UiElement>()
+                    .into_iter()
+                    .map(|id| {
+                        let generation = world.entity_generation(&id).unwrap();
+                        (id, generation)
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                assert_eq!(authored.routing.lifetimes, initial_lifetimes);
+                assert_eq!(typed.routing.lifetimes, live_lifetimes);
+                authored.routing.lifetimes = live_lifetimes;
+            }
             assert_eq!(typed, authored);
             // This is also the native/Wasm wire's promoted-f32 representation.
             assert_eq!(
@@ -119,6 +141,7 @@ fn edit_live_ui(world: &mut EngineWorld, context: &TickContext) -> Result<(), St
         value: -0.75,
     };
     assert_equal_views(world);
+    let previous_generation = world.entity_generation(LEGACY).unwrap();
     world.despawn(LEGACY)?;
     assert_equal_views(world);
     let replacement: EntityDef = serde_json::from_value(json!({
@@ -129,6 +152,7 @@ fn edit_live_ui(world: &mut EngineWorld, context: &TickContext) -> Result<(), St
     }))
     .unwrap();
     world.spawn(LEGACY, replacement)?;
+    assert!(world.entity_generation(LEGACY).unwrap() > previous_generation);
     assert_equal_views(world);
     Ok(())
 }
@@ -236,7 +260,7 @@ fn authored_tree_limit_precedes_decoding_the_first_excess_element() {
     }
     assert_eq!(
         resolve_ui_layout(&scene, &request([320., 568.], [0., 0.])).unwrap_err(),
-        "UI tree exceeds256 elements"
+        "UI popup tree exceeds 256 elements"
     );
 }
 

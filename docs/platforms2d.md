@@ -39,6 +39,10 @@ add a second physics integrator or teleport a platform along its path. Authored
 transform edits are teleports; support is reconsidered after reconciliation and
 teleport distance is never supplied as rider carry.
 
+For collision-aware targets instead of a velocity driver, use
+[platform commands](platform-moves.md). They feed the resolved path into the same
+carry/push queries and retain a command receipt. Do not mix both motion drivers.
+
 ## Character input and evidence
 
 A character uses the existing upright capsule controller described in

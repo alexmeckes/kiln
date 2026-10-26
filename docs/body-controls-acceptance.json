@@ -1,0 +1,165 @@
+{
+  "date": "2026-10-22",
+  "base_commit": "f301a6fc7f5a8778c71da0a658e3a2124559c0e7",
+  "scope": "Shared queued 2D/3D ordinary dynamic-body controls, persistent forces and saved lifetime-safe receipts. No new game or device/performance claim.",
+  "passed": true,
+  "conformance": {
+    "passed": true,
+    "scope": "Complete native-dev/release-Node-Wasm 2D/3D body controls: mass/inertia oracles, forces, pause, cancellation, destruction, wake and saved continuation. No game, GPU, device or performance claim.",
+    "trials": [
+      {
+        "dimension": 2,
+        "boundaries": 14
+      },
+      {
+        "dimension": 3,
+        "boundaries": 16
+      }
+    ],
+    "sleeping": [
+      {
+        "dimension": 2,
+        "boundaries": 3
+      },
+      {
+        "dimension": 3,
+        "boundaries": 3
+      }
+    ],
+    "assertions": [
+      "mass and centered/off-center/angular impulse oracles",
+      "3D orthogonal force and torque",
+      "persistent force and torque integrate once per tick",
+      "force replacement and clear",
+      "pause and activation",
+      "cancellation and receipt acknowledgement",
+      "incarnation-safe destruction and replacement",
+      "bounded velocity rejection",
+      "sleeping-body wake",
+      "static JSON saves and exact continued solver state"
+    ],
+    "native_sha256": "f4a1e8425e1f5be6c218ac93e16474e587d01272488b5fc35f1bccf93745acdf",
+    "wasm_sha256": "157d7bfb10158c3b23ef754d71ef568fcd81b829494972f44141bfa9a94685e1"
+  },
+  "contact_regression": {
+    "passed": true,
+    "scope": "Complete native-dev/release-Node-Wasm 2D/3D solver contacts: independent geometry, compound clustering, sleeping impulses, pause, notifications, destruction and saved continuation. No game, GPU, device or performance claim.",
+    "trials": [
+      {
+        "dimension": 2,
+        "boundaries": 9
+      },
+      {
+        "dimension": 3,
+        "boundaries": 9
+      }
+    ],
+    "geometry": [
+      {
+        "dimension": 2,
+        "cases": [
+          "reversed_uuid",
+          "compound_offset",
+          "sleeping"
+        ]
+      },
+      {
+        "dimension": 3,
+        "cases": [
+          "reversed_uuid",
+          "compound_offset",
+          "sleeping"
+        ]
+      }
+    ],
+    "assertions": [
+      "independent floor normal and completed-pose witnesses",
+      "sensor exclusion",
+      "next-boundary independent acknowledged readers",
+      "pause freezes sampling but delivers pending notices",
+      "same UUID incarnation replacement",
+      "zero-time teleport/destruction history",
+      "twice JSON static restore and full next-step solver continuation"
+    ],
+    "native_sha256": "d3b5d2cfacb47c7976d60cc35f4e1b3a916f6155a2bcc93434a9a0cb889b67eb",
+    "wasm_sha256": "6cc98f6db0ec0186f387cceacf5128a029da614729a85d7ff190908a8943651a"
+  },
+  "tests": {
+    "core_body_controls": 5,
+    "runtime_body_controls": 3,
+    "runtime_physics_contacts": 1,
+    "physics3d_library": 18,
+    "physics2d_library": 11,
+    "physics2d_integration": 10,
+    "physics2d_joints": 10
+  },
+  "clippy": "cargo clippy -p engine_core -p engine_physics -p engine_physics2d -p engine_runtime --all-targets --locked -- -D warnings",
+  "format": "cargo fmt --all -- --check",
+  "evidence_directory": "test-results/body-controls-20261022",
+  "source_sha256": {
+    "crates/engine_core/src/body_controls.rs": "e52dd293b0f4601d749567992b61ab9c3ced161271863af425ada1e3756fe7be",
+    "crates/engine_core/tests/body_controls.rs": "cf9ca307df6c68a52ecfe2d68e9860ad769c981c62b11972f6ee45c283915b15",
+    "crates/engine_physics/src/body_controls.rs": "7f4192d0be3988a40b6dd9c401d28d30974a3e344cdaa7231766f7d2249454ef",
+    "crates/engine_physics2d/src/body_controls.rs": "629fd33ae6f5af8a4104ae7e2094c7402d838a88c1a6f62ccd598a03be0c341d",
+    "crates/engine_runtime/examples/support/body_controls.rs": "211914414b148ef2ce0566e3ab0f8178f559d11d4b00059cef96365331fa7aae",
+    "crates/engine_runtime/tests/body_controls.rs": "be45be5f67de851667f993ea94962b2f8c029cae5a1da7737c53a5ec2da5273f",
+    "crates/engine_runtime/examples/verify_body_controls.mjs": "11de033c978239c93742fc777ef71ea0e081194c99d8b457fa5ec9516ab22bbf"
+  },
+  "bundled_builds": {
+    "native_cli": true,
+    "web_release_webgpu_webgl": true,
+    "cli_help": true,
+    "cli_sha256": "79176e9e1ee79113d94b0731f019888bdbecceeabd30e283de16c7521a58003f",
+    "web_wasm_sha256": "8548d9a1dfb34f219f0e4cff4910e2a3b56675c988cbfc8951464741983235be"
+  },
+  "storage": {
+    "passed": true,
+    "scope": "Only seven completed, lsof-verified closed test executables from this task. Retained shared dependencies, CLI, Wasm, fixture executables and evidence.",
+    "removed": [
+      {
+        "path": "target/debug/deps/body_controls-ea5157b8a31b640b",
+        "bytes": 14873856,
+        "links": 1,
+        "sha256": "ccbc9dac195d806b7b67bbdb3f60238c3dd0dc09c9a6d5813abae7752db45862"
+      },
+      {
+        "path": "target/debug/deps/body_controls-134c2ae802bea24a",
+        "bytes": 58200432,
+        "links": 1,
+        "sha256": "f0695fe88b1e3bedfb9a411a52a845034d4b589ebc93d80e2b3739a4c303c4c4"
+      },
+      {
+        "path": "target/debug/deps/physics_contacts-0408b4e2a98754a1",
+        "bytes": 60394400,
+        "links": 1,
+        "sha256": "1ed512f618575b997e5771fc5aa10d943688ba22dc79ce248ec021d58f4ff559"
+      },
+      {
+        "path": "target/debug/deps/engine_physics-4fe7d27ca07e81fd",
+        "bytes": 37151552,
+        "links": 1,
+        "sha256": "4e2a25a47d4933a0ccf54866931e97a1fbec3be19c2e4626853ef04d60a4a073"
+      },
+      {
+        "path": "target/debug/deps/engine_physics2d-ff4af61029d8d486",
+        "bytes": 33844928,
+        "links": 1,
+        "sha256": "21b3d96c81803e44238c60b60b2d287555734c569a53c4b680f0da2dd956f9dc"
+      },
+      {
+        "path": "target/debug/deps/joints-b1a4fec3ddef4ebd",
+        "bytes": 80962888,
+        "links": 1,
+        "sha256": "20b0312989f3289947ba9283eff1bac2a7015b906c81fbc67da7a04deb743636"
+      },
+      {
+        "path": "target/debug/deps/physics2d-48f57ea94bcf4814",
+        "bytes": 80596104,
+        "links": 1,
+        "sha256": "3c13af192bd230eac1721890c8ac2998182139ec13172dff1eae8bd8c38176a8"
+      }
+    ],
+    "removed_bytes": 366024160,
+    "sdk_target_rounded_size": "23 GiB before and after task (shared warm cache)"
+  }
+}

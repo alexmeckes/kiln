@@ -58,6 +58,7 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
                 Command::Doctor { .. }
                     | Command::Test { .. }
                     | Command::Scenario { .. }
+                    | Command::Feedback { .. }
                     | Command::Profile { .. }
                     | Command::Verify(_)
             );
@@ -133,9 +134,23 @@ pub(crate) fn execute_with_application(
     let _attestation = ApplicationEntryAttestation::enter(factory.is_some());
     if matches!(
         &cli.command,
-        Command::ChangeJobWorker { .. } | Command::Verify(_) | Command::TestSuite { .. }
+        Command::ChangeJobWorker { .. }
+            | Command::Verify(_)
+            | Command::TestSuite { .. }
+            | Command::Feedback { .. }
+            | Command::NativeAuthoring { .. }
     ) {
         return execute(cli);
+    }
+    if matches!(&cli.command, Command::FeedbackWorker { parent_watch: true }) {
+        return crate::toolchain::feedback::worker(factory);
+    }
+    if let Command::NativeAuthoringWorker { parent_watch } = &cli.command {
+        return if *parent_watch {
+            crate::toolchain::native_authoring::worker(factory)
+        } else {
+            execute(cli)
+        };
     }
     if matches!(&cli.command, Command::DebugWorker { parent_watch: true }) {
         return crate::debug::worker::run_stdio_with_parent_watch_and_application(factory);
@@ -178,6 +193,51 @@ mod tests {
             execute_with_application(cli, Some(forbidden_factory)).unwrap()["case_count"],
             0
         );
+    }
+
+    #[test]
+    fn native_feedback_coordinates_without_registering_the_game() {
+        let temporary = tempfile::tempdir().unwrap();
+        let cli = Cli {
+            command: Command::Feedback {
+                project: temporary.path().to_owned(),
+                request: temporary.path().join("missing-request.json"),
+                timeout_ms: Some(1000),
+                batch: false,
+                captures: None,
+            },
+        };
+        assert!(execute_with_application(cli, Some(forbidden_factory)).is_err());
+    }
+
+    #[test]
+    fn native_authoring_coordinates_without_registering_the_game() {
+        let temporary = tempfile::tempdir().unwrap();
+        let request = temporary.path().join("request.json");
+        std::fs::write(
+            &request,
+            r#"{"operation":"discover","request":{"operation":"list"}}"#,
+        )
+        .unwrap();
+        let cli = Cli::try_parse_from([
+            "engine",
+            "native-authoring",
+            "--project",
+            temporary.path().to_str().unwrap(),
+            "--request",
+            request.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert!(execute_with_application(cli, Some(forbidden_factory)).is_err());
+        assert!(!engine_runtime::has_application());
+    }
+
+    #[test]
+    fn unsupervised_native_authoring_worker_rejects_before_factory_registration() {
+        let cli = Cli::try_parse_from(["engine", "native-authoring-worker"]).unwrap();
+        let cause = execute_with_application(cli, Some(forbidden_factory)).unwrap_err();
+        assert_eq!(cause.code, "native_authoring_protocol");
+        assert!(!engine_runtime::has_application());
     }
 
     fn empty_factory() -> Result<engine_core::EngineBuilder, String> {

@@ -1,0 +1,171 @@
+{
+  "date": "2026-10-26",
+  "scope": "Native development feedback GPU captures on the existing Focus fixture; shared packaged offscreen regression",
+  "focused_acceptance_passed": true,
+  "full_native_player_acceptance": "blocked: desktop locked; window/input/audio/save-relaunch checks not run",
+  "fixture": "examples/workshop-game",
+  "new_game": false,
+  "build_id": "690e9f1fac35ed07a3899476fe461b5bc1f5d553560917de6eb67e30b35a6a3b",
+  "suite_id": "f12d0b635d9e10f596178540b82ca179f7ccb6a313dfe038b81742a46e349789",
+  "source_hash": "e4eb1dc852089285f67632fee5dbc292a5e3a308e83c193056d6f8576d75c7e4",
+  "identities": {
+    "authoring": "89aba00f33c3143e181dc7635342f50821cf88303f39b166eda7c57192a1b70a",
+    "editor": "3feb96b7814b840688f7528e795cda235ccaf80f59d6825aeef1d60ef003b8a1",
+    "native": "910084ac60035a78dd583aae7c2a86c1604b4f064648e518ba8432de000d3fce",
+    "presentation": "3dd2f246ea65123f3c37ce167433b95c07920b3cfd256f28a97b0b7659cf4242",
+    "simulation": "b75e75300ed8ba94616f6ef648a8a3c7b47e11b746dfc5d2090a635cdd956de0",
+    "wasm": "89aba00f33c3143e181dc7635342f50821cf88303f39b166eda7c57192a1b70a"
+  },
+  "native_capture_sha256": "23822dd6b986521ebb98c52413b00cb3fc1236b4797127c72b8cb305fe73a10e",
+  "engine_sha256": "8f2e62b22033f0c6e7f13e45b1f795ec54c95ba4349dafe55a3b59b73f8ac6be",
+  "proof_sha256": "db5bbf4806654e96c35c1c007fa0da9b4041bb24a08058d401d56c4b6ea153fd",
+  "gpu": {
+    "adapter": "Apple M5 Pro",
+    "backend": "Metal"
+  },
+  "verification": {
+    "gpu_checks": {
+      "boundaries": [
+        0,
+        1,
+        30
+      ],
+      "odd_viewport": [
+        801,
+        450
+      ],
+      "requested_order_preserved": [
+        30,
+        0,
+        30,
+        1
+      ],
+      "duplicate_pixels_equal": true,
+      "focus_ui_pixels_changed": true,
+      "paused_boundary_ticks": [
+        30,
+        30,
+        30,
+        31
+      ]
+    },
+    "exact_cpu_capture_state_and_save": true,
+    "controls": {
+      "zero-width": "invalid_feedback_capture",
+      "zero-height": "invalid_feedback_capture",
+      "oversized-width": "invalid_feedback_capture",
+      "out-of-range": "invalid_feedback_capture",
+      "over-count": "invalid_feedback_capture",
+      "duplicate-path": "invalid_feedback_capture",
+      "missing-parent": "io_error",
+      "occupied": "feedback_capture_exists"
+    },
+    "max_16_captures_passed": true,
+    "native_wasm_scenarios": 11,
+    "native_wasm_state_and_saves": true,
+    "coverage": {
+      "development_build": "passed",
+      "declared_tests": "passed",
+      "authored_ui": "passed",
+      "simulation_parity_and_saves": "passed",
+      "release_export": "skipped",
+      "browser": "skipped",
+      "final_freshness": "passed",
+      "project_diagnostics": "passed"
+    },
+    "packaged_offscreen": {
+      "passed": true,
+      "captures": 6,
+      "odd_width_readback": true,
+      "fractional_pose_and_ui": true,
+      "complete_native_wasm_state": true,
+      "unchanged_ticks": true,
+      "fresh_output_negative_controls": true
+    },
+    "focused_checks": {
+      "desktop_capture_tests": 59,
+      "desktop_native_shell_tests": 128,
+      "cli_cpu_feedback_tests": 7,
+      "cli_capture_feedback_tests": 8,
+      "cli_transport_tests": 1,
+      "scenario_ui_tests": 3,
+      "playtest_regression_tests": 1,
+      "clippy": [
+        "engine_desktop capture all-targets",
+        "engine_desktop native,shell all-targets",
+        "engine_cli default all-targets",
+        "engine_cli native-capture all-targets"
+      ],
+      "format": "passed",
+      "python_syntax": "passed",
+      "scope": "Focused tests and warning-denied Clippy; actual GPU/native/Wasm acceptance retained separately"
+    },
+    "native_selection_preserved": true,
+    "publication_payloads_preserved": true,
+    "authored_bytes_restored": true,
+    "retained_doctor_passed": true
+  },
+  "measurement": {
+    "controlled_host": false,
+    "cold_capture_seconds": 388.837977458,
+    "warm_cpu_command_median_seconds": 2.8399962920000235,
+    "warm_capture_command_median_seconds": 3.6097699160000047,
+    "warm_edit_to_image_median_seconds": 4.861046666999982,
+    "changed_code_samples": [
+      {
+        "edit_to_image_seconds": 5.043455249999965,
+        "source_hash": "bbe0f17f2a24cbb8111e72a612cf2b14404860e51931d11db1a83ac7e7f0c6a3",
+        "native_sha256": "e25aa3a00a1dc739201e19597a16986c83676c07713e0d4bf935f274f592acbc"
+      },
+      {
+        "edit_to_image_seconds": 4.861046666999982,
+        "source_hash": "8c58610db02676dc185bd3ef664ba349994415d22f0bc52f56cf1c7055cc99ce",
+        "native_sha256": "f12f86e78515fb6f4b481ff78d54052336514ee823d57609c503e05d6862d3d1"
+      },
+      {
+        "edit_to_image_seconds": 4.611062667000056,
+        "source_hash": "7cadaebc1029837a5966f8f804111730ee4c61a3a7652e9611f9b4982eccf958",
+        "native_sha256": "b04b87c1f370e01e4c7b1559297d7dfeb83e2536791939072e017f7a785726e0"
+      }
+    ],
+    "scope": "Native command wall latency through a real GPU PNG; initial setup separate. No paired/browser speedup claim.",
+    "first_process_capture_ms": 3647.9534999999996,
+    "later_capture_ms": [
+      34.637875,
+      35.141332999999996,
+      33.33475000000001
+    ]
+  },
+  "storage": {
+    "removed_generated_bytes": 10287329280,
+    "removed": [
+      ".engine/target",
+      ".engine/builds/b207f65ee6ca393caa121aa752b9c6aa0eab3b8c48ce5b783ba8500ac1afe9c0"
+    ],
+    "retained_builds": [
+      "0919fcde888aa4c645ddcead713214e6afa7f4432541e8edd3f55ef58b5bdf67",
+      "3355df56331ebecf986e2e7b18c4ceba385ed573cf4e95aac944d83a38f7b228",
+      "690e9f1fac35ed07a3899476fe461b5bc1f5d553560917de6eb67e30b35a6a3b"
+    ],
+    "warnings": [],
+    "final_plan_empty": true,
+    "sdk_cache": "33 GiB inventoried. Obsolete executable cleanup deferred because another Cargo process is active; current CLI and reusable dependencies preserved."
+  },
+  "evidence": {
+    "acceptance": "test-results/native-feedback-capture-20261025/acceptance-01/report.json",
+    "capture": "test-results/native-feedback-capture-20261025/acceptance-01/initial-capture.json",
+    "iteration": "test-results/native-feedback-capture-20261025/acceptance-01/iteration/report.json",
+    "simulation": "test-results/native-feedback-capture-20261025/acceptance-01/iteration/simulation/report.json",
+    "packaged_offscreen": "test-results/native-feedback-capture-20261025/packaged-offscreen/report.json",
+    "blocked_full_native": "test-results/native-feedback-capture-20261025/native-player-02/report.json",
+    "focused_checks": "test-results/native-feedback-capture-20261025/focused-checks.json",
+    "cleanup": "test-results/native-feedback-capture-20261025/cleanup.json",
+    "retained_doctor": "test-results/native-feedback-capture-20261025/retained-doctor.json"
+  },
+  "limits": [
+    "No full native window/input/audio/save-relaunch acceptance while the Mac remains locked.",
+    "Screenshots use current completed state (alpha=1); no browser/mobile or cross-GPU pixel parity claim.",
+    "Cold optional-GPU and CPU feature variants require compilation; warm timings are three shared-host samples, not an isolated benchmark or browser/export speedup claim.",
+    "Native capture operations do not build Wasm or publish/select a paired bundle. The final independent iteration gate does."
+  ]
+}

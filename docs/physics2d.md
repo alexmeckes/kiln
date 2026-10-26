@@ -5,6 +5,14 @@ bodies. `Physics2dTypesPlugin` registers the same authoring schemas and ownershi
 checks without a solver. The system is named `physics2d.step` and uses the engine's
 fixed 60 Hz tick. This is Rapier **2D**, not a constrained 3D simulation.
 
+For opt-in completed solver points, normals, measured normal impulses and reliable
+lifetime-aware notifications, see [structured contacts](physics-contacts.md).
+
+For queued forces, torque, center/off-center impulses, velocity and wake controls
+on ordinary dynamic bodies, see [shared body controls](body-controls.md).
+Configure damping, axis locks, sleep and CCD through optional
+[body motion settings](body-motion-settings.md).
+
 ## Authoring and coordinates
 
 Sprites and physical bodies share `engine.transform3d@1`: X points right, Y points
@@ -125,9 +133,13 @@ instead of `set_velocity`. Off-center impulses and joints use the explicit
 contracts in [2D mechanisms](joints2d.md).
 
 An authored pose change teleports the body. A kinematic body's velocity is then
-integrated by Rapier and can push dynamic bodies. Shape, mass, material, filtering
+integrated by Rapier and can push dynamic bodies. Shape, mass, filtering
 or authority changes replace the backend allocation while retaining the supplied
-linear/angular velocities. Unchanged configuration retains contact/sleeping state.
+linear/angular velocities. [Material-only edits](physics-materials.md) update in
+place, including legacy friction/restitution fields. Unchanged configuration retains
+contact/sleeping state. Rebuilding a collider discards its old backend contact and
+sensor pairs, including at zero time; the new allocation discovers pairs on its
+next physics step.
 Spawn, despawn, reparent and settings changes are reconciled before the solver step.
 All these operations must be complete before `physics2d.step`: editing physical
 state afterward fails the completed-world consistency check rather than creating
@@ -389,3 +401,14 @@ cargo run -p engine_physics2d --example physics2d_demo -- --scene
 Publish that draft through guarded `Project` authoring operations, adding sprite
 assets and a camera as needed. The generator intentionally does not write files or
 bypass the project journal. Native checks do not establish browser rendering.
+
+## Explicit kinematic targets
+
+Ordinary kinematic bodies support the shared [kinematic command queue](kinematic-commands.md)
+for one-step world-pose movement, fixed-orientation collider sweeps and teleport.
+Commands are saved, incarnation-pinned
+and report actual solver motion. They hold at the endpoint after one accepted step;
+existing character and marked platform movement retain exclusive authority.
+
+Use [body motion tests](motion-tests.md) to predict travel with an existing body's
+admitted collider from a hypothetical world pose without stepping or mutating state.

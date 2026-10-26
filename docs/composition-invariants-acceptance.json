@@ -1,0 +1,2523 @@
+{
+  "date": "2026-10-26",
+  "passed": true,
+  "baseline_commit": "3cce672c43646b6caa5711fe8bb53cddd081bb8d",
+  "runtime_candidate_accepted": true,
+  "decision": "Retain discard-only projection for empty tween invariant validation. Aggregate ordinary tick median/p95 improve at 8/32/64 actors, with exact complete state, ordered custom-codec failure preservation and allocation reductions. All four medians improve at every size. One 8-actor ordinary p95 pair regresses 9.53%; 8-survivor aggregate p95 regresses 1.02%. No selective replacement.",
+  "scope": "Native release CPU timings on existing composition fixture. Exact native/Node-Wasm snapshots, checkpoints and save continuation. No renderer, device, browser FPS, RSS or arbitrary-game speed claim.",
+  "raw_evidence_root": "test-results/composition-invariants-20261026",
+  "experiment_plan": {
+    "pairs": 4,
+    "gate": "Exact complete per-tick states and native/Wasm save continuation; preserve ordered failure behavior and malformed state rejection; meaningful aggregate64actor complete-tick median/p95 improvement with no meaningful smaller-workload regression. Retain all pairs, no selective replacement.",
+    "measurement": "Measure real registered complete-world callbacks on frozen tick16 before selecting optimization. Same instrumented diagnostic for baseline/candidate. Keep fulltick benchmark and fixture unchanged. Separate elapsed/allocation measurements; shared SDK target only.",
+    "storage": "No new game or private target. Preserve evidence and reusable dependencies; remove owned temporary proof bindings after children exit."
+  },
+  "baseline_identities": {
+    "head": "3cce672c43646b6caa5711fe8bb53cddd081bb8d",
+    "source_sha256": {
+      "crates/engine_physics2d/examples/support/composition_scaling.rs": "05bda71a0a0a5dfe379e91181040cfd4d13f254aa531c0aea065a758d25f815c",
+      "crates/engine_physics2d/examples/composition_scaling_bench.rs": "3d04735060eefd8c8d68f74d65496b0a2a17181ded1aba622de568b3a261f75a"
+    },
+    "baseline_tick_sha256": "223723522eee6346637517554020d5a0d5e22aa107f70cc96ef8cc254ec55b80"
+  },
+  "diagnostic_baseline_identities": {
+    "sources": {
+      "crates/engine_core/src/lib.rs": "34e4d41079f2770bb25b4fe4f4c58719892661eedb2ccda37bbfec89c2654fb5",
+      "crates/engine_physics2d/examples/composition_validation_bench.rs": "29ba44de02e0f29f4b16ac9c6f00ccc8a2f73116a305a1e8d8e2b4c5ee56edef"
+    },
+    "binary_sha256": "5a0d2d8e2890d2fb51d22146c4f4e4d6188647d98da67cd3dd41717714bbe7f1",
+    "note": "Baseline core reconstructed from pinned HEAD plus the exact diagnostic accessor block; candidate runtime edits excluded. Benchmark source frozen at instrumentation."
+  },
+  "candidate_source_identities": {
+    "crates/engine_core/src/lib.rs": "fe019712d68f0d5f63be16f516a183d07b51edf3d32333ab25576de39ad26a29",
+    "crates/engine_core/src/runtime_validation_tests.rs": "3e913078d8047f597217bf062691d1814e124706413f3e19ed50346158d2c131",
+    "crates/engine_core/tests/restore_validation_diagnostics.rs": "18d2625e377e8aaebfafa900781a890186512892ce8c5ba03e82b8755b2954d6",
+    "crates/engine_features/src/runtime_tweens.rs": "932be634cedfc92d54934f3c0dade4c5b95359bd3023910a8a41c1ee13db1445",
+    "crates/engine_features/src/runtime_tweens_validation_tests.rs": "48ab1f2afe23d334f0abc4283e79b56755adf995ca2bb10c2398253b3f0599b9",
+    "crates/engine_model/src/lib.rs": "f5bc6bd38a044afc22b3a5b1085d9bc0f3ffff55f93a396d748a6ab4bc57c250",
+    "crates/engine_physics2d/examples/composition_validation_bench.rs": "29ba44de02e0f29f4b16ac9c6f00ccc8a2f73116a305a1e8d8e2b4c5ee56edef"
+  },
+  "binary_identities": {
+    "baseline-diagnostic-bin": "5a0d2d8e2890d2fb51d22146c4f4e4d6188647d98da67cd3dd41717714bbe7f1",
+    "candidate-tick-bin": "01e6f4f118499a80e247dc358e29cbc32429e2c70a31320e1146aa03c6395e42",
+    "baseline-tick-bin": "223723522eee6346637517554020d5a0d5e22aa107f70cc96ef8cc254ec55b80",
+    "candidate-diagnostic-bin": "e60b89e83941faf81753de3e2dc815127b6eeedc3153dfd5dd8060f1ced0fb4c"
+  },
+  "native_wasm": {
+    "passed": true,
+    "scope": "Native release/Node-Wasm release exact complete snapshots and checkpoints at every tick of 8/32/64-actor composed workloads, including every continuation tick after five save points. Timing is excluded. CPU-only sprite source; no renderer/device claim.",
+    "storage": {
+      "shared_sdk_target": "target",
+      "disposable_projects": 0
+    },
+    "wasm_worker": {
+      "timeout_ms": 600000,
+      "max_stdout_bytes": 268435456,
+      "status": "completed"
+    },
+    "evidence": [
+      "native.json.gz",
+      "wasm.json.gz"
+    ],
+    "trials": [
+      {
+        "actors": 8,
+        "assertions": {
+          "animation_samples": 412,
+          "arrived_samples": 172,
+          "destroyed": 4,
+          "moved_samples": 272,
+          "pulse_firings": 28,
+          "spawned": 8
+        },
+        "restore_points": [
+          1,
+          12,
+          33,
+          34,
+          60
+        ],
+        "complete_samples": 72,
+        "compared_restored_continuation_ticks": 220
+      },
+      {
+        "actors": 32,
+        "assertions": {
+          "animation_samples": 1648,
+          "arrived_samples": 688,
+          "destroyed": 16,
+          "moved_samples": 1088,
+          "pulse_firings": 112,
+          "spawned": 32
+        },
+        "restore_points": [
+          1,
+          12,
+          33,
+          34,
+          60
+        ],
+        "complete_samples": 72,
+        "compared_restored_continuation_ticks": 220
+      },
+      {
+        "actors": 64,
+        "assertions": {
+          "animation_samples": 3296,
+          "arrived_samples": 1376,
+          "destroyed": 32,
+          "moved_samples": 2176,
+          "pulse_firings": 224,
+          "spawned": 64
+        },
+        "restore_points": [
+          1,
+          12,
+          33,
+          34,
+          60
+        ],
+        "complete_samples": 72,
+        "compared_restored_continuation_ticks": 220
+      }
+    ],
+    "native_sha256": "fe83eafe498e57292ed2d0420ea5aab2f1179adf8226127eea5c09bd41ba4e8d",
+    "wasm_sha256": "0e9589a632b008745d286e62b1562838f526ab8eb3ab019f8113ae09774d430f"
+  },
+  "tick_comparison": {
+    "passed": true,
+    "executable_sha256": {
+      "baseline": "223723522eee6346637517554020d5a0d5e22aa107f70cc96ef8cc254ec55b80",
+      "candidate": "01e6f4f118499a80e247dc358e29cbc32429e2c70a31320e1146aa03c6395e42"
+    },
+    "pairs": 4,
+    "platform": "macOS-26.6.2-arm64-arm-64bit",
+    "order": [
+      "baseline-1",
+      "candidate-1",
+      "candidate-2",
+      "baseline-2",
+      "baseline-3",
+      "candidate-3",
+      "candidate-4",
+      "baseline-4"
+    ],
+    "scope": "Native release CPU fixture only. Alternating retained binaries, one warmup and one measured round per actor count/process. Each round separates wall time, allocation requests and profiler attribution. Summaries are medians of process statistics, not confidence intervals. Allocation bytes are requested, not live heap/RSS. Lifecycle spikes remain separate. No builds, GPU or device evidence. Both executables must be built from identical fixture/benchmark sources.",
+    "summary": {
+      "baseline": [
+        {
+          "actors": 8,
+          "stage": "spawn",
+          "metrics": {
+            "tick_median_ms": 1.002646,
+            "tick_p95_ms": 1.002646,
+            "allocation_calls": 14306.0,
+            "requested_allocation_bytes": 1820793.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.984417,
+              "tick_p95_ms": 0.984417,
+              "allocation_calls": 14306,
+              "requested_allocation_bytes": 1820793
+            },
+            {
+              "tick_median_ms": 1.025375,
+              "tick_p95_ms": 1.025375,
+              "allocation_calls": 14306,
+              "requested_allocation_bytes": 1820793
+            },
+            {
+              "tick_median_ms": 0.949166,
+              "tick_p95_ms": 0.949166,
+              "allocation_calls": 14306,
+              "requested_allocation_bytes": 1820793
+            },
+            {
+              "tick_median_ms": 1.020875,
+              "tick_p95_ms": 1.020875,
+              "allocation_calls": 14306,
+              "requested_allocation_bytes": 1820793
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0007085,
+            "phases.deferred_commands": 0.00024950000000000005,
+            "phases.time_domains": 0.0007915000000000001,
+            "phases.world_validation": 0.1847915,
+            "phases.restore_validation": 0.15835449999999995,
+            "phases.presentation": 0.01562550000000018
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "all_actors",
+          "metrics": {
+            "tick_median_ms": 0.5809585,
+            "tick_p95_ms": 0.669313,
+            "allocation_calls": 10247.0,
+            "requested_allocation_bytes": 1121614.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.5802080000000001,
+              "tick_p95_ms": 0.665584,
+              "allocation_calls": 10247,
+              "requested_allocation_bytes": 1121614
+            },
+            {
+              "tick_median_ms": 0.579709,
+              "tick_p95_ms": 0.673042,
+              "allocation_calls": 10247,
+              "requested_allocation_bytes": 1121614
+            },
+            {
+              "tick_median_ms": 0.597917,
+              "tick_p95_ms": 0.736709,
+              "allocation_calls": 10247,
+              "requested_allocation_bytes": 1121614
+            },
+            {
+              "tick_median_ms": 0.581709,
+              "tick_p95_ms": 0.665042,
+              "allocation_calls": 10247,
+              "requested_allocation_bytes": 1121614
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.00020420967741935483,
+            "phases.deferred_commands": 0.00016398387096774192,
+            "phases.time_domains": 0.004949548387096775,
+            "phases.world_validation": 0.15321703225806452,
+            "phases.restore_validation": 0.14966795161290322,
+            "phases.presentation": 0.013335354838709672
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "queue_destruction",
+          "metrics": {
+            "tick_median_ms": 0.8413955,
+            "tick_p95_ms": 0.8413955,
+            "allocation_calls": 13599.0,
+            "requested_allocation_bytes": 1590819.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.8325,
+              "tick_p95_ms": 0.8325,
+              "allocation_calls": 13599,
+              "requested_allocation_bytes": 1590819
+            },
+            {
+              "tick_median_ms": 0.8438329999999999,
+              "tick_p95_ms": 0.8438329999999999,
+              "allocation_calls": 13599,
+              "requested_allocation_bytes": 1590819
+            },
+            {
+              "tick_median_ms": 0.846292,
+              "tick_p95_ms": 0.846292,
+              "allocation_calls": 13599,
+              "requested_allocation_bytes": 1590819
+            },
+            {
+              "tick_median_ms": 0.838958,
+              "tick_p95_ms": 0.838958,
+              "allocation_calls": 13599,
+              "requested_allocation_bytes": 1590819
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.000271,
+            "phases.deferred_commands": 0.00016700000000000005,
+            "phases.time_domains": 0.005228999999999999,
+            "phases.world_validation": 0.15718700000000008,
+            "phases.restore_validation": 0.1493954999999999,
+            "phases.presentation": 0.014165999999999901
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "destruction",
+          "metrics": {
+            "tick_median_ms": 0.5760004999999999,
+            "tick_p95_ms": 0.5760004999999999,
+            "allocation_calls": 9510.0,
+            "requested_allocation_bytes": 1162915.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.6199169999999999,
+              "tick_p95_ms": 0.6199169999999999,
+              "allocation_calls": 9510,
+              "requested_allocation_bytes": 1162915
+            },
+            {
+              "tick_median_ms": 0.569167,
+              "tick_p95_ms": 0.569167,
+              "allocation_calls": 9510,
+              "requested_allocation_bytes": 1162915
+            },
+            {
+              "tick_median_ms": 0.582834,
+              "tick_p95_ms": 0.582834,
+              "allocation_calls": 9510,
+              "requested_allocation_bytes": 1162915
+            },
+            {
+              "tick_median_ms": 0.568666,
+              "tick_p95_ms": 0.568666,
+              "allocation_calls": 9510,
+              "requested_allocation_bytes": 1162915
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.00018800000000000002,
+            "phases.deferred_commands": 0.23422900000000002,
+            "phases.time_domains": 0.00385400000000001,
+            "phases.world_validation": 0.09579199999999999,
+            "phases.restore_validation": 0.09552100000000002,
+            "phases.presentation": 0.010396000000000016
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "survivors",
+          "metrics": {
+            "tick_median_ms": 0.34357275000000004,
+            "tick_p95_ms": 0.391583,
+            "allocation_calls": 6160.0,
+            "requested_allocation_bytes": 695538.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.34243749999999995,
+              "tick_p95_ms": 0.38466599999999995,
+              "allocation_calls": 6160.0,
+              "requested_allocation_bytes": 695538.0
+            },
+            {
+              "tick_median_ms": 0.35577099999999995,
+              "tick_p95_ms": 0.450334,
+              "allocation_calls": 6160.0,
+              "requested_allocation_bytes": 695538.0
+            },
+            {
+              "tick_median_ms": 0.34450000000000003,
+              "tick_p95_ms": 0.38941600000000004,
+              "allocation_calls": 6160.0,
+              "requested_allocation_bytes": 695538.0
+            },
+            {
+              "tick_median_ms": 0.34264550000000005,
+              "tick_p95_ms": 0.39375,
+              "allocation_calls": 6160.0,
+              "requested_allocation_bytes": 695538.0
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.00015673684210526316,
+            "phases.deferred_commands": 0.00015130263157894737,
+            "phases.time_domains": 0.002556513157894737,
+            "phases.world_validation": 0.09682072368421052,
+            "phases.restore_validation": 0.09456196052631578,
+            "phases.presentation": 0.009785644736842103
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "spawn",
+          "metrics": {
+            "tick_median_ms": 3.1170420000000005,
+            "tick_p95_ms": 3.1170420000000005,
+            "allocation_calls": 48477.0,
+            "requested_allocation_bytes": 6017057.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 3.1710000000000003,
+              "tick_p95_ms": 3.1710000000000003,
+              "allocation_calls": 48480,
+              "requested_allocation_bytes": 6018881
+            },
+            {
+              "tick_median_ms": 3.498208,
+              "tick_p95_ms": 3.498208,
+              "allocation_calls": 48477,
+              "requested_allocation_bytes": 6017057
+            },
+            {
+              "tick_median_ms": 3.0630840000000004,
+              "tick_p95_ms": 3.0630840000000004,
+              "allocation_calls": 48477,
+              "requested_allocation_bytes": 6017057
+            },
+            {
+              "tick_median_ms": 3.052916,
+              "tick_p95_ms": 3.052916,
+              "allocation_calls": 48476,
+              "requested_allocation_bytes": 6016513
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0006249999999999999,
+            "phases.deferred_commands": 0.0002500000000000002,
+            "phases.time_domains": 0.0008124999999999999,
+            "phases.world_validation": 0.5102080000000002,
+            "phases.restore_validation": 0.4776250000000002,
+            "phases.presentation": 0.03570799999999963
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "all_actors",
+          "metrics": {
+            "tick_median_ms": 2.132396,
+            "tick_p95_ms": 2.5323335,
+            "allocation_calls": 34740.0,
+            "requested_allocation_bytes": 3718424.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 2.15925,
+              "tick_p95_ms": 2.570459,
+              "allocation_calls": 34740,
+              "requested_allocation_bytes": 3718424
+            },
+            {
+              "tick_median_ms": 2.057083,
+              "tick_p95_ms": 2.414209,
+              "allocation_calls": 34740,
+              "requested_allocation_bytes": 3718424
+            },
+            {
+              "tick_median_ms": 2.1454579999999996,
+              "tick_p95_ms": 2.494208,
+              "allocation_calls": 34741,
+              "requested_allocation_bytes": 3718968
+            },
+            {
+              "tick_median_ms": 2.1193340000000003,
+              "tick_p95_ms": 2.6,
+              "allocation_calls": 34740,
+              "requested_allocation_bytes": 3718424
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0005006774193548388,
+            "phases.deferred_commands": 0.00032188709677419356,
+            "phases.time_domains": 0.020083983870967742,
+            "phases.world_validation": 0.5122493870967741,
+            "phases.restore_validation": 0.48430449999999997,
+            "phases.presentation": 0.03519756451612899
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "queue_destruction",
+          "metrics": {
+            "tick_median_ms": 2.716896,
+            "tick_p95_ms": 2.716896,
+            "allocation_calls": 45277.0,
+            "requested_allocation_bytes": 4948187.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 2.791875,
+              "tick_p95_ms": 2.791875,
+              "allocation_calls": 45277,
+              "requested_allocation_bytes": 4948187
+            },
+            {
+              "tick_median_ms": 2.603291,
+              "tick_p95_ms": 2.603291,
+              "allocation_calls": 45277,
+              "requested_allocation_bytes": 4948187
+            },
+            {
+              "tick_median_ms": 2.822792,
+              "tick_p95_ms": 2.822792,
+              "allocation_calls": 45277,
+              "requested_allocation_bytes": 4948187
+            },
+            {
+              "tick_median_ms": 2.6419170000000003,
+              "tick_p95_ms": 2.6419170000000003,
+              "allocation_calls": 45278,
+              "requested_allocation_bytes": 4948731
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.00041700000000000005,
+            "phases.deferred_commands": 0.000312,
+            "phases.time_domains": 0.019770499999999996,
+            "phases.world_validation": 0.48539600000000005,
+            "phases.restore_validation": 0.47052099999999997,
+            "phases.presentation": 0.03302050000000012
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "destruction",
+          "metrics": {
+            "tick_median_ms": 1.79875,
+            "tick_p95_ms": 1.79875,
+            "allocation_calls": 28951.0,
+            "requested_allocation_bytes": 3202634.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 1.931875,
+              "tick_p95_ms": 1.931875,
+              "allocation_calls": 28950,
+              "requested_allocation_bytes": 3202090
+            },
+            {
+              "tick_median_ms": 1.779708,
+              "tick_p95_ms": 1.779708,
+              "allocation_calls": 28951,
+              "requested_allocation_bytes": 3202634
+            },
+            {
+              "tick_median_ms": 1.8177919999999999,
+              "tick_p95_ms": 1.8177919999999999,
+              "allocation_calls": 28951,
+              "requested_allocation_bytes": 3202634
+            },
+            {
+              "tick_median_ms": 1.7026249999999998,
+              "tick_p95_ms": 1.7026249999999998,
+              "allocation_calls": 28951,
+              "requested_allocation_bytes": 3202634
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0004994999999999999,
+            "phases.deferred_commands": 0.677,
+            "phases.time_domains": 0.013353999999999977,
+            "phases.world_validation": 0.26420849999999996,
+            "phases.restore_validation": 0.25254149999999986,
+            "phases.presentation": 0.020895999999999915
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "survivors",
+          "metrics": {
+            "tick_median_ms": 1.08748975,
+            "tick_p95_ms": 1.2980420000000001,
+            "allocation_calls": 18449.75,
+            "requested_allocation_bytes": 1993055.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 1.091375,
+              "tick_p95_ms": 1.342708,
+              "allocation_calls": 18449.5,
+              "requested_allocation_bytes": 1992919.0
+            },
+            {
+              "tick_median_ms": 1.0669795,
+              "tick_p95_ms": 1.289584,
+              "allocation_calls": 18450.0,
+              "requested_allocation_bytes": 1993191.0
+            },
+            {
+              "tick_median_ms": 1.0836045,
+              "tick_p95_ms": 1.279792,
+              "allocation_calls": 18450.0,
+              "requested_allocation_bytes": 1993191.0
+            },
+            {
+              "tick_median_ms": 1.1133545,
+              "tick_p95_ms": 1.3065,
+              "allocation_calls": 18449.5,
+              "requested_allocation_bytes": 1992919.0
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.00030531578947368425,
+            "phases.deferred_commands": 0.00024388157894736842,
+            "phases.time_domains": 0.009850855263157895,
+            "phases.world_validation": 0.2718706447368421,
+            "phases.restore_validation": 0.25892488157894733,
+            "phases.presentation": 0.021655118421052624
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "spawn",
+          "metrics": {
+            "tick_median_ms": 5.98625,
+            "tick_p95_ms": 5.98625,
+            "allocation_calls": 93751.5,
+            "requested_allocation_bytes": 11574201.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 6.044542,
+              "tick_p95_ms": 6.044542,
+              "allocation_calls": 93751,
+              "requested_allocation_bytes": 11573833
+            },
+            {
+              "tick_median_ms": 5.805791999999999,
+              "tick_p95_ms": 5.805791999999999,
+              "allocation_calls": 93754,
+              "requested_allocation_bytes": 11575561
+            },
+            {
+              "tick_median_ms": 6.005834,
+              "tick_p95_ms": 6.005834,
+              "allocation_calls": 93751,
+              "requested_allocation_bytes": 11573929
+            },
+            {
+              "tick_median_ms": 5.966666,
+              "tick_p95_ms": 5.966666,
+              "allocation_calls": 93752,
+              "requested_allocation_bytes": 11574473
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0007295,
+            "phases.deferred_commands": 0.00043749999999999995,
+            "phases.time_domains": 0.0009795,
+            "phases.world_validation": 0.9561455000000001,
+            "phases.restore_validation": 0.9273329999999995,
+            "phases.presentation": 0.06116699999999975
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "all_actors",
+          "metrics": {
+            "tick_median_ms": 4.165312500000001,
+            "tick_p95_ms": 4.8438335,
+            "allocation_calls": 67334.0,
+            "requested_allocation_bytes": 7164464.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 4.241792,
+              "tick_p95_ms": 4.962791999999999,
+              "allocation_calls": 67333,
+              "requested_allocation_bytes": 7163872
+            },
+            {
+              "tick_median_ms": 4.116375000000001,
+              "tick_p95_ms": 4.823499999999999,
+              "allocation_calls": 67335,
+              "requested_allocation_bytes": 7165056
+            },
+            {
+              "tick_median_ms": 4.20975,
+              "tick_p95_ms": 4.747167,
+              "allocation_calls": 67333,
+              "requested_allocation_bytes": 7163872
+            },
+            {
+              "tick_median_ms": 4.120875000000001,
+              "tick_p95_ms": 4.864167,
+              "allocation_calls": 67335,
+              "requested_allocation_bytes": 7165056
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0009616290322580646,
+            "phases.deferred_commands": 0.0005988064516129032,
+            "phases.time_domains": 0.042053806451612906,
+            "phases.world_validation": 0.9850597419354838,
+            "phases.restore_validation": 0.9298414516129032,
+            "phases.presentation": 0.062284887096774155
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "queue_destruction",
+          "metrics": {
+            "tick_median_ms": 5.38125,
+            "tick_p95_ms": 5.38125,
+            "allocation_calls": 87362.0,
+            "requested_allocation_bytes": 9383491.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 5.358875,
+              "tick_p95_ms": 5.358875,
+              "allocation_calls": 87360,
+              "requested_allocation_bytes": 9382307
+            },
+            {
+              "tick_median_ms": 5.403625,
+              "tick_p95_ms": 5.403625,
+              "allocation_calls": 87362,
+              "requested_allocation_bytes": 9383491
+            },
+            {
+              "tick_median_ms": 5.351666,
+              "tick_p95_ms": 5.351666,
+              "allocation_calls": 87364,
+              "requested_allocation_bytes": 9384579
+            },
+            {
+              "tick_median_ms": 5.4257919999999995,
+              "tick_p95_ms": 5.4257919999999995,
+              "allocation_calls": 87362,
+              "requested_allocation_bytes": 9383491
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0008750000000000001,
+            "phases.deferred_commands": 0.0006669999999999998,
+            "phases.time_domains": 0.041624999999999995,
+            "phases.world_validation": 0.9662709999999997,
+            "phases.restore_validation": 0.9416249999999997,
+            "phases.presentation": 0.060812499999999936
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "destruction",
+          "metrics": {
+            "tick_median_ms": 3.4585835,
+            "tick_p95_ms": 3.4585835,
+            "allocation_calls": 54735.5,
+            "requested_allocation_bytes": 5923618.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 3.447458,
+              "tick_p95_ms": 3.447458,
+              "allocation_calls": 54735,
+              "requested_allocation_bytes": 5923346
+            },
+            {
+              "tick_median_ms": 3.3965419999999997,
+              "tick_p95_ms": 3.3965419999999997,
+              "allocation_calls": 54735,
+              "requested_allocation_bytes": 5923346
+            },
+            {
+              "tick_median_ms": 3.473,
+              "tick_p95_ms": 3.473,
+              "allocation_calls": 54740,
+              "requested_allocation_bytes": 5926258
+            },
+            {
+              "tick_median_ms": 3.469709,
+              "tick_p95_ms": 3.469709,
+              "allocation_calls": 54736,
+              "requested_allocation_bytes": 5923890
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.000958,
+            "phases.deferred_commands": 1.2869165,
+            "phases.time_domains": 0.027582999999999802,
+            "phases.world_validation": 0.49756199999999984,
+            "phases.restore_validation": 0.4826039999999998,
+            "phases.presentation": 0.0366460000000004
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "survivors",
+          "metrics": {
+            "tick_median_ms": 2.0837397500000003,
+            "tick_p95_ms": 2.5045830000000002,
+            "allocation_calls": 34774.25,
+            "requested_allocation_bytes": 3721631.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 2.073229,
+              "tick_p95_ms": 2.4770410000000003,
+              "allocation_calls": 34773.5,
+              "requested_allocation_bytes": 3721239.0
+            },
+            {
+              "tick_median_ms": 2.0942505000000002,
+              "tick_p95_ms": 2.534708,
+              "allocation_calls": 34772.0,
+              "requested_allocation_bytes": 3720327.0
+            },
+            {
+              "tick_median_ms": 2.066896,
+              "tick_p95_ms": 2.462,
+              "allocation_calls": 34775.5,
+              "requested_allocation_bytes": 3722423.0
+            },
+            {
+              "tick_median_ms": 2.098854,
+              "tick_p95_ms": 2.532125,
+              "allocation_calls": 34775.0,
+              "requested_allocation_bytes": 3722023.0
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0004928684210526316,
+            "phases.deferred_commands": 0.0003228684210526316,
+            "phases.time_domains": 0.020020276315789474,
+            "phases.world_validation": 0.4997538684210526,
+            "phases.restore_validation": 0.4725268421052632,
+            "phases.presentation": 0.034946855263157925
+          }
+        }
+      ],
+      "candidate": [
+        {
+          "actors": 8,
+          "stage": "spawn",
+          "metrics": {
+            "tick_median_ms": 0.9833959999999999,
+            "tick_p95_ms": 0.9833959999999999,
+            "allocation_calls": 13155.0,
+            "requested_allocation_bytes": 1719809.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.941083,
+              "tick_p95_ms": 0.941083,
+              "allocation_calls": 13155,
+              "requested_allocation_bytes": 1719809
+            },
+            {
+              "tick_median_ms": 1.0147089999999999,
+              "tick_p95_ms": 1.0147089999999999,
+              "allocation_calls": 13155,
+              "requested_allocation_bytes": 1719809
+            },
+            {
+              "tick_median_ms": 0.985709,
+              "tick_p95_ms": 0.985709,
+              "allocation_calls": 13155,
+              "requested_allocation_bytes": 1719809
+            },
+            {
+              "tick_median_ms": 0.981083,
+              "tick_p95_ms": 0.981083,
+              "allocation_calls": 13155,
+              "requested_allocation_bytes": 1719809
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0006039999999999999,
+            "phases.deferred_commands": 0.0002915000000000001,
+            "phases.time_domains": 0.0007084999999999999,
+            "phases.world_validation": 0.1701455,
+            "phases.restore_validation": 0.11262499999999992,
+            "phases.presentation": 0.01460399999999995
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "all_actors",
+          "metrics": {
+            "tick_median_ms": 0.540708,
+            "tick_p95_ms": 0.648479,
+            "allocation_calls": 9072.0,
+            "requested_allocation_bytes": 1019038.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.537291,
+              "tick_p95_ms": 0.650125,
+              "allocation_calls": 9072,
+              "requested_allocation_bytes": 1019038
+            },
+            {
+              "tick_median_ms": 0.5689580000000001,
+              "tick_p95_ms": 0.737167,
+              "allocation_calls": 9072,
+              "requested_allocation_bytes": 1019038
+            },
+            {
+              "tick_median_ms": 0.537333,
+              "tick_p95_ms": 0.646833,
+              "allocation_calls": 9072,
+              "requested_allocation_bytes": 1019038
+            },
+            {
+              "tick_median_ms": 0.544083,
+              "tick_p95_ms": 0.645042,
+              "allocation_calls": 9072,
+              "requested_allocation_bytes": 1019038
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.00019358064516129033,
+            "phases.deferred_commands": 0.0001801290322580645,
+            "phases.time_domains": 0.0049166774193548386,
+            "phases.world_validation": 0.15317067741935486,
+            "phases.restore_validation": 0.10758529032258066,
+            "phases.presentation": 0.013298419354838716
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "queue_destruction",
+          "metrics": {
+            "tick_median_ms": 0.788,
+            "tick_p95_ms": 0.788,
+            "allocation_calls": 12424.0,
+            "requested_allocation_bytes": 1488243.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.766625,
+              "tick_p95_ms": 0.766625,
+              "allocation_calls": 12424,
+              "requested_allocation_bytes": 1488243
+            },
+            {
+              "tick_median_ms": 0.957125,
+              "tick_p95_ms": 0.957125,
+              "allocation_calls": 12424,
+              "requested_allocation_bytes": 1488243
+            },
+            {
+              "tick_median_ms": 0.7609589999999999,
+              "tick_p95_ms": 0.7609589999999999,
+              "allocation_calls": 12424,
+              "requested_allocation_bytes": 1488243
+            },
+            {
+              "tick_median_ms": 0.809375,
+              "tick_p95_ms": 0.809375,
+              "allocation_calls": 12424,
+              "requested_allocation_bytes": 1488243
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.00014600000000000003,
+            "phases.deferred_commands": 0.00012499999999999998,
+            "phases.time_domains": 0.0048955000000000005,
+            "phases.world_validation": 0.14733349999999995,
+            "phases.restore_validation": 0.10768750000000005,
+            "phases.presentation": 0.01293800000000006
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "destruction",
+          "metrics": {
+            "tick_median_ms": 0.5489170000000001,
+            "tick_p95_ms": 0.5489170000000001,
+            "allocation_calls": 8827.0,
+            "requested_allocation_bytes": 1101323.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.528541,
+              "tick_p95_ms": 0.528541,
+              "allocation_calls": 8827,
+              "requested_allocation_bytes": 1101323
+            },
+            {
+              "tick_median_ms": 0.620125,
+              "tick_p95_ms": 0.620125,
+              "allocation_calls": 8827,
+              "requested_allocation_bytes": 1101323
+            },
+            {
+              "tick_median_ms": 0.539,
+              "tick_p95_ms": 0.539,
+              "allocation_calls": 8827,
+              "requested_allocation_bytes": 1101323
+            },
+            {
+              "tick_median_ms": 0.558834,
+              "tick_p95_ms": 0.558834,
+              "allocation_calls": 8827,
+              "requested_allocation_bytes": 1101323
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.00014600000000000003,
+            "phases.deferred_commands": 0.2218125,
+            "phases.time_domains": 0.0036459999999999965,
+            "phases.world_validation": 0.0931045,
+            "phases.restore_validation": 0.069771,
+            "phases.presentation": 0.009645499999999974
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "survivors",
+          "metrics": {
+            "tick_median_ms": 0.3229375,
+            "tick_p95_ms": 0.3955835,
+            "allocation_calls": 5477.0,
+            "requested_allocation_bytes": 633930.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.31895799999999996,
+              "tick_p95_ms": 0.370917,
+              "allocation_calls": 5477.0,
+              "requested_allocation_bytes": 633930.0
+            },
+            {
+              "tick_median_ms": 0.34589549999999997,
+              "tick_p95_ms": 0.411667,
+              "allocation_calls": 5477.0,
+              "requested_allocation_bytes": 633930.0
+            },
+            {
+              "tick_median_ms": 0.31885399999999997,
+              "tick_p95_ms": 0.3795,
+              "allocation_calls": 5477.0,
+              "requested_allocation_bytes": 633930.0
+            },
+            {
+              "tick_median_ms": 0.326917,
+              "tick_p95_ms": 0.420666,
+              "allocation_calls": 5477.0,
+              "requested_allocation_bytes": 633930.0
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.00013813157894736845,
+            "phases.deferred_commands": 0.00014689473684210524,
+            "phases.time_domains": 0.0025230789473684213,
+            "phases.world_validation": 0.09561842105263157,
+            "phases.restore_validation": 0.07261126315789475,
+            "phases.presentation": 0.009602499999999996
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "spawn",
+          "metrics": {
+            "tick_median_ms": 2.990063,
+            "tick_p95_ms": 2.990063,
+            "allocation_calls": 44440.0,
+            "requested_allocation_bytes": 5669019.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 3.017209,
+              "tick_p95_ms": 3.017209,
+              "allocation_calls": 44440,
+              "requested_allocation_bytes": 5669019
+            },
+            {
+              "tick_median_ms": 2.882416,
+              "tick_p95_ms": 2.882416,
+              "allocation_calls": 44440,
+              "requested_allocation_bytes": 5669019
+            },
+            {
+              "tick_median_ms": 2.962917,
+              "tick_p95_ms": 2.962917,
+              "allocation_calls": 44441,
+              "requested_allocation_bytes": 5669563
+            },
+            {
+              "tick_median_ms": 3.020417,
+              "tick_p95_ms": 3.020417,
+              "allocation_calls": 44440,
+              "requested_allocation_bytes": 5669019
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.000771,
+            "phases.deferred_commands": 0.0003749999999999999,
+            "phases.time_domains": 0.0007294999999999999,
+            "phases.world_validation": 0.5043124999999999,
+            "phases.restore_validation": 0.3138749999999999,
+            "phases.presentation": 0.034791499999999864
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "all_actors",
+          "metrics": {
+            "tick_median_ms": 1.9194585000000002,
+            "tick_p95_ms": 2.3020205000000002,
+            "allocation_calls": 30608.5,
+            "requested_allocation_bytes": 3364834.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 1.9105839999999998,
+              "tick_p95_ms": 2.261083,
+              "allocation_calls": 30608,
+              "requested_allocation_bytes": 3364562
+            },
+            {
+              "tick_median_ms": 1.919167,
+              "tick_p95_ms": 2.306333,
+              "allocation_calls": 30608,
+              "requested_allocation_bytes": 3364562
+            },
+            {
+              "tick_median_ms": 1.91975,
+              "tick_p95_ms": 2.312833,
+              "allocation_calls": 30609,
+              "requested_allocation_bytes": 3365106
+            },
+            {
+              "tick_median_ms": 1.959708,
+              "tick_p95_ms": 2.297708,
+              "allocation_calls": 30609,
+              "requested_allocation_bytes": 3365106
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.00048658064516129035,
+            "phases.deferred_commands": 0.00032725806451612907,
+            "phases.time_domains": 0.019690935483870967,
+            "phases.world_validation": 0.5040524193548388,
+            "phases.restore_validation": 0.322056435483871,
+            "phases.presentation": 0.03479841935483868
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "queue_destruction",
+          "metrics": {
+            "tick_median_ms": 2.5523955000000003,
+            "tick_p95_ms": 2.5523955000000003,
+            "allocation_calls": 41145.5,
+            "requested_allocation_bytes": 4594597.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 2.561,
+              "tick_p95_ms": 2.561,
+              "allocation_calls": 41145,
+              "requested_allocation_bytes": 4594325
+            },
+            {
+              "tick_median_ms": 2.609875,
+              "tick_p95_ms": 2.609875,
+              "allocation_calls": 41145,
+              "requested_allocation_bytes": 4594325
+            },
+            {
+              "tick_median_ms": 2.457291,
+              "tick_p95_ms": 2.457291,
+              "allocation_calls": 41146,
+              "requested_allocation_bytes": 4594869
+            },
+            {
+              "tick_median_ms": 2.543791,
+              "tick_p95_ms": 2.543791,
+              "allocation_calls": 41146,
+              "requested_allocation_bytes": 4594869
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0006245,
+            "phases.deferred_commands": 0.00043749999999999995,
+            "phases.time_domains": 0.019416999999999997,
+            "phases.world_validation": 0.4952289999999999,
+            "phases.restore_validation": 0.3217494999999999,
+            "phases.presentation": 0.03656250000000005
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "destruction",
+          "metrics": {
+            "tick_median_ms": 1.7316034999999999,
+            "tick_p95_ms": 1.7316034999999999,
+            "allocation_calls": 26790.0,
+            "requested_allocation_bytes": 3015935.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 1.727166,
+              "tick_p95_ms": 1.727166,
+              "allocation_calls": 26789,
+              "requested_allocation_bytes": 3015391
+            },
+            {
+              "tick_median_ms": 1.6364999999999998,
+              "tick_p95_ms": 1.6364999999999998,
+              "allocation_calls": 26791,
+              "requested_allocation_bytes": 3016479
+            },
+            {
+              "tick_median_ms": 1.786958,
+              "tick_p95_ms": 1.786958,
+              "allocation_calls": 26790,
+              "requested_allocation_bytes": 3015935
+            },
+            {
+              "tick_median_ms": 1.736041,
+              "tick_p95_ms": 1.736041,
+              "allocation_calls": 26790,
+              "requested_allocation_bytes": 3015935
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.000521,
+            "phases.deferred_commands": 0.687646,
+            "phases.time_domains": 0.013979000000000075,
+            "phases.world_validation": 0.26139599999999996,
+            "phases.restore_validation": 0.17660399999999998,
+            "phases.presentation": 0.02127099999999993
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "survivors",
+          "metrics": {
+            "tick_median_ms": 0.99818725,
+            "tick_p95_ms": 1.1871665,
+            "allocation_calls": 16288.25,
+            "requested_allocation_bytes": 1806004.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 0.9973955000000001,
+              "tick_p95_ms": 1.184333,
+              "allocation_calls": 16288.5,
+              "requested_allocation_bytes": 1806124.0
+            },
+            {
+              "tick_median_ms": 1.0204995000000001,
+              "tick_p95_ms": 1.1900000000000002,
+              "allocation_calls": 16289.0,
+              "requested_allocation_bytes": 1806428.0
+            },
+            {
+              "tick_median_ms": 0.9863545,
+              "tick_p95_ms": 1.200542,
+              "allocation_calls": 16288.0,
+              "requested_allocation_bytes": 1805884.0
+            },
+            {
+              "tick_median_ms": 0.998979,
+              "tick_p95_ms": 1.154417,
+              "allocation_calls": 16288.0,
+              "requested_allocation_bytes": 1805884.0
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0003207894736842105,
+            "phases.deferred_commands": 0.0002363421052631579,
+            "phases.time_domains": 0.009913907894736843,
+            "phases.world_validation": 0.26826044736842103,
+            "phases.restore_validation": 0.1788229342105263,
+            "phases.presentation": 0.021122750000000003
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "spawn",
+          "metrics": {
+            "tick_median_ms": 5.5330625,
+            "tick_p95_ms": 5.5330625,
+            "allocation_calls": 85870.5,
+            "requested_allocation_bytes": 10900467.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 5.353708,
+              "tick_p95_ms": 5.353708,
+              "allocation_calls": 85872,
+              "requested_allocation_bytes": 10901283
+            },
+            {
+              "tick_median_ms": 5.716292,
+              "tick_p95_ms": 5.716292,
+              "allocation_calls": 85871,
+              "requested_allocation_bytes": 10900739
+            },
+            {
+              "tick_median_ms": 5.4658750000000005,
+              "tick_p95_ms": 5.4658750000000005,
+              "allocation_calls": 85870,
+              "requested_allocation_bytes": 10900099
+            },
+            {
+              "tick_median_ms": 5.60025,
+              "tick_p95_ms": 5.60025,
+              "allocation_calls": 85870,
+              "requested_allocation_bytes": 10900195
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0008125000000000001,
+            "phases.deferred_commands": 0.000438,
+            "phases.time_domains": 0.0007504999999999999,
+            "phases.world_validation": 0.9663545000000004,
+            "phases.restore_validation": 0.6065205000000007,
+            "phases.presentation": 0.06081249999999949
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "all_actors",
+          "metrics": {
+            "tick_median_ms": 3.7919165,
+            "tick_p95_ms": 4.5402915,
+            "allocation_calls": 59262.0,
+            "requested_allocation_bytes": 6478586.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 3.800958,
+              "tick_p95_ms": 4.560665999999999,
+              "allocation_calls": 59262,
+              "requested_allocation_bytes": 6478586
+            },
+            {
+              "tick_median_ms": 3.779,
+              "tick_p95_ms": 4.499041,
+              "allocation_calls": 59262,
+              "requested_allocation_bytes": 6478586
+            },
+            {
+              "tick_median_ms": 3.782875,
+              "tick_p95_ms": 4.519917,
+              "allocation_calls": 59262,
+              "requested_allocation_bytes": 6478586
+            },
+            {
+              "tick_median_ms": 3.883792,
+              "tick_p95_ms": 4.718083,
+              "allocation_calls": 59263,
+              "requested_allocation_bytes": 6479130
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0009267741935483871,
+            "phases.deferred_commands": 0.0006425,
+            "phases.time_domains": 0.041085387096774194,
+            "phases.world_validation": 0.9850839193548387,
+            "phases.restore_validation": 0.6149973709677419,
+            "phases.presentation": 0.06098919354838705
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "queue_destruction",
+          "metrics": {
+            "tick_median_ms": 4.9386244999999995,
+            "tick_p95_ms": 4.9386244999999995,
+            "allocation_calls": 79289.5,
+            "requested_allocation_bytes": 8697293.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 4.896916,
+              "tick_p95_ms": 4.896916,
+              "allocation_calls": 79290,
+              "requested_allocation_bytes": 8697565
+            },
+            {
+              "tick_median_ms": 4.864667,
+              "tick_p95_ms": 4.864667,
+              "allocation_calls": 79289,
+              "requested_allocation_bytes": 8697021
+            },
+            {
+              "tick_median_ms": 5.119417,
+              "tick_p95_ms": 5.119417,
+              "allocation_calls": 79291,
+              "requested_allocation_bytes": 8698109
+            },
+            {
+              "tick_median_ms": 4.980333,
+              "tick_p95_ms": 4.980333,
+              "allocation_calls": 79288,
+              "requested_allocation_bytes": 8696381
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0010205,
+            "phases.deferred_commands": 0.0006039999999999999,
+            "phases.time_domains": 0.0413125,
+            "phases.world_validation": 0.9716249999999995,
+            "phases.restore_validation": 0.6306880000000006,
+            "phases.presentation": 0.062229000000000756
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "destruction",
+          "metrics": {
+            "tick_median_ms": 3.2492505,
+            "tick_p95_ms": 3.2492505,
+            "allocation_calls": 50603.5,
+            "requested_allocation_bytes": 5569879.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 3.072,
+              "tick_p95_ms": 3.072,
+              "allocation_calls": 50607,
+              "requested_allocation_bytes": 5571975
+            },
+            {
+              "tick_median_ms": 3.239542,
+              "tick_p95_ms": 3.239542,
+              "allocation_calls": 50603,
+              "requested_allocation_bytes": 5569607
+            },
+            {
+              "tick_median_ms": 3.3900829999999997,
+              "tick_p95_ms": 3.3900829999999997,
+              "allocation_calls": 50604,
+              "requested_allocation_bytes": 5570151
+            },
+            {
+              "tick_median_ms": 3.258959,
+              "tick_p95_ms": 3.258959,
+              "allocation_calls": 50603,
+              "requested_allocation_bytes": 5569607
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0009795000000000001,
+            "phases.deferred_commands": 1.3605625,
+            "phases.time_domains": 0.02687499999999987,
+            "phases.world_validation": 0.4917084999999999,
+            "phases.restore_validation": 0.32250000000000023,
+            "phases.presentation": 0.03747900000000004
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "survivors",
+          "metrics": {
+            "tick_median_ms": 1.93119775,
+            "tick_p95_ms": 2.32575,
+            "allocation_calls": 30641.5,
+            "requested_allocation_bytes": 3367372.0
+          },
+          "per_process": [
+            {
+              "tick_median_ms": 1.895625,
+              "tick_p95_ms": 2.280584,
+              "allocation_calls": 30640.0,
+              "requested_allocation_bytes": 3366460.0
+            },
+            {
+              "tick_median_ms": 1.9601039999999998,
+              "tick_p95_ms": 2.3714589999999998,
+              "allocation_calls": 30641.5,
+              "requested_allocation_bytes": 3367372.0
+            },
+            {
+              "tick_median_ms": 1.9838955,
+              "tick_p95_ms": 2.352375,
+              "allocation_calls": 30643.0,
+              "requested_allocation_bytes": 3368284.0
+            },
+            {
+              "tick_median_ms": 1.9022915,
+              "tick_p95_ms": 2.299125,
+              "allocation_calls": 30641.5,
+              "requested_allocation_bytes": 3367372.0
+            }
+          ],
+          "phase_means_ms": {
+            "phases.input_admission": 0.0004840789473684211,
+            "phases.deferred_commands": 0.0003459868421052632,
+            "phases.time_domains": 0.02008775,
+            "phases.world_validation": 0.5029868684210527,
+            "phases.restore_validation": 0.32245503947368426,
+            "phases.presentation": 0.03498576315789473
+          }
+        }
+      ]
+    },
+    "complete_state_equal": true
+  },
+  "secondary_measurements": {
+    "baseline": [
+      {
+        "actors": 8,
+        "medians": {
+          "startup_ms": 24.036958,
+          "checkpoint_ms": 0.8769785000000001,
+          "restore_ms": 4.6573755
+        },
+        "per_process": {
+          "startup_ms": [
+            23.963959,
+            24.056791,
+            24.017125,
+            24.593542
+          ],
+          "checkpoint_ms": [
+            0.968875,
+            0.890166,
+            0.838625,
+            0.8637910000000001
+          ],
+          "restore_ms": [
+            4.600292,
+            4.891959000000001,
+            4.714459,
+            4.59925
+          ]
+        }
+      },
+      {
+        "actors": 32,
+        "medians": {
+          "startup_ms": 24.604312500000002,
+          "checkpoint_ms": 2.1262290000000004,
+          "restore_ms": 6.228959
+        },
+        "per_process": {
+          "startup_ms": [
+            24.528375,
+            26.940875,
+            24.565875000000002,
+            24.642750000000003
+          ],
+          "checkpoint_ms": [
+            2.113125,
+            2.114916,
+            2.155834,
+            2.1375420000000003
+          ],
+          "restore_ms": [
+            6.257709,
+            6.1715,
+            6.394334,
+            6.200209
+          ]
+        }
+      },
+      {
+        "actors": 64,
+        "medians": {
+          "startup_ms": 24.3096665,
+          "checkpoint_ms": 3.799521,
+          "restore_ms": 8.5158335
+        },
+        "per_process": {
+          "startup_ms": [
+            24.150000000000002,
+            24.283042000000002,
+            24.336291,
+            24.706167
+          ],
+          "checkpoint_ms": [
+            3.789542,
+            3.825667,
+            3.7418329999999997,
+            3.8095
+          ],
+          "restore_ms": [
+            8.220125,
+            8.558584,
+            8.613707999999999,
+            8.473082999999999
+          ]
+        }
+      }
+    ],
+    "candidate": [
+      {
+        "actors": 8,
+        "medians": {
+          "startup_ms": 24.928687500000002,
+          "checkpoint_ms": 0.858854,
+          "restore_ms": 4.722728999999999
+        },
+        "per_process": {
+          "startup_ms": [
+            24.111250000000002,
+            26.395417000000002,
+            25.452708,
+            24.404667
+          ],
+          "checkpoint_ms": [
+            0.8572080000000001,
+            0.8303339999999999,
+            0.8605,
+            0.9146249999999999
+          ],
+          "restore_ms": [
+            4.710875,
+            4.602459,
+            4.734583,
+            4.8084169999999995
+          ]
+        }
+      },
+      {
+        "actors": 32,
+        "medians": {
+          "startup_ms": 24.6232085,
+          "checkpoint_ms": 2.1239165,
+          "restore_ms": 6.326708
+        },
+        "per_process": {
+          "startup_ms": [
+            25.465334,
+            24.063792,
+            23.981917,
+            25.182625
+          ],
+          "checkpoint_ms": [
+            2.098167,
+            2.1496660000000003,
+            2.738125,
+            2.024958
+          ],
+          "restore_ms": [
+            6.0901250000000005,
+            6.510707999999999,
+            6.515125,
+            6.142708
+          ]
+        }
+      },
+      {
+        "actors": 64,
+        "medians": {
+          "startup_ms": 24.2454165,
+          "checkpoint_ms": 3.61025,
+          "restore_ms": 8.3418125
+        },
+        "per_process": {
+          "startup_ms": [
+            23.827625,
+            24.961666,
+            24.337500000000002,
+            24.153333
+          ],
+          "checkpoint_ms": [
+            3.7083749999999998,
+            3.614958,
+            3.596625,
+            3.6055420000000002
+          ],
+          "restore_ms": [
+            8.111708,
+            8.907625000000001,
+            8.381124999999999,
+            8.3025
+          ]
+        }
+      }
+    ]
+  },
+  "diagnostic_comparison": {
+    "passed": true,
+    "executable_sha256": {
+      "baseline-diagnostic": "5a0d2d8e2890d2fb51d22146c4f4e4d6188647d98da67cd3dd41717714bbe7f1",
+      "candidate-diagnostic": "e60b89e83941faf81753de3e2dc815127b6eeedc3153dfd5dd8060f1ced0fb4c"
+    },
+    "order": [
+      "baseline-diagnostic-1",
+      "candidate-diagnostic-1",
+      "candidate-diagnostic-2",
+      "baseline-diagnostic-2",
+      "baseline-diagnostic-3",
+      "candidate-diagnostic-3",
+      "candidate-diagnostic-4",
+      "baseline-diagnostic-4"
+    ],
+    "scope": "Four alternating native release pairs on immutable tick16; 100 samples per phase, separate allocation measurement. Inclusive world row contains encoding/model; component timing is nonadditive. Complete frozen and final state compared across all executions.",
+    "summary": {
+      "baseline-diagnostic": [
+        {
+          "actors": 8,
+          "scene_encoding": {
+            "median_ms": 0.084146,
+            "allocation_calls": 2290.0,
+            "requested_allocation_bytes": 246328.0
+          },
+          "model_validation": {
+            "median_ms": 0.07730200000000001,
+            "allocation_calls": 305.0,
+            "requested_allocation_bytes": 68227.0
+          },
+          "world_validation_inclusive": {
+            "median_ms": 0.14215650000000002,
+            "allocation_calls": 1731.0,
+            "requested_allocation_bytes": 242876.0
+          }
+        },
+        {
+          "actors": 32,
+          "scene_encoding": {
+            "median_ms": 0.322979,
+            "allocation_calls": 9087.0,
+            "requested_allocation_bytes": 925654.0
+          },
+          "model_validation": {
+            "median_ms": 0.251667,
+            "allocation_calls": 802.0,
+            "requested_allocation_bytes": 111763.0
+          },
+          "world_validation_inclusive": {
+            "median_ms": 0.47837475,
+            "allocation_calls": 6399.5,
+            "requested_allocation_bytes": 746210.0
+          }
+        },
+        {
+          "actors": 64,
+          "scene_encoding": {
+            "median_ms": 0.64495825,
+            "allocation_calls": 18147.0,
+            "requested_allocation_bytes": 1828438.0
+          },
+          "model_validation": {
+            "median_ms": 0.49559349999999996,
+            "allocation_calls": 1462.0,
+            "requested_allocation_bytes": 169171.0
+          },
+          "world_validation_inclusive": {
+            "median_ms": 0.94973975,
+            "allocation_calls": 12618.0,
+            "requested_allocation_bytes": 1413378.0
+          }
+        }
+      ],
+      "candidate-diagnostic": [
+        {
+          "actors": 8,
+          "scene_encoding": {
+            "median_ms": 0.085979,
+            "allocation_calls": 2290.0,
+            "requested_allocation_bytes": 246328.0
+          },
+          "model_validation": {
+            "median_ms": 0.0776665,
+            "allocation_calls": 305.0,
+            "requested_allocation_bytes": 68227.0
+          },
+          "world_validation_inclusive": {
+            "median_ms": 0.145156,
+            "allocation_calls": 1731.0,
+            "requested_allocation_bytes": 242876.0
+          }
+        },
+        {
+          "actors": 32,
+          "scene_encoding": {
+            "median_ms": 0.32731224999999997,
+            "allocation_calls": 9087.0,
+            "requested_allocation_bytes": 925654.0
+          },
+          "model_validation": {
+            "median_ms": 0.25383325,
+            "allocation_calls": 803.0,
+            "requested_allocation_bytes": 112403.0
+          },
+          "world_validation_inclusive": {
+            "median_ms": 0.48057300000000003,
+            "allocation_calls": 6400.0,
+            "requested_allocation_bytes": 746482.0
+          }
+        },
+        {
+          "actors": 64,
+          "scene_encoding": {
+            "median_ms": 0.65186475,
+            "allocation_calls": 18147.0,
+            "requested_allocation_bytes": 1828438.0
+          },
+          "model_validation": {
+            "median_ms": 0.4925,
+            "allocation_calls": 1461.0,
+            "requested_allocation_bytes": 168627.0
+          },
+          "world_validation_inclusive": {
+            "median_ms": 0.93325,
+            "allocation_calls": 12617.5,
+            "requested_allocation_bytes": 1413106.0
+          }
+        }
+      ]
+    },
+    "restore_summary": {
+      "baseline-diagnostic": [
+        {
+          "actors": 8,
+          "ordered_pass_inclusive": {
+            "median_ms": 0.14722875,
+            "allocation_calls": 3968.0,
+            "requested_allocation_bytes": 393564.0
+          },
+          "callbacks": [
+            {
+              "index": 0,
+              "median_ms": 0.000354,
+              "allocation_calls": 10.0,
+              "requested_allocation_bytes": 576.0
+            },
+            {
+              "index": 1,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 2,
+              "median_ms": 2.05e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 3,
+              "median_ms": 4.175e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 4,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 5,
+              "median_ms": 0.0,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 6,
+              "median_ms": 0.0026875000000000002,
+              "allocation_calls": 20.0,
+              "requested_allocation_bytes": 1072.0
+            },
+            {
+              "index": 7,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 1.0,
+              "requested_allocation_bytes": 32.0
+            },
+            {
+              "index": 8,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 9,
+              "median_ms": 0.024833,
+              "allocation_calls": 1218.0,
+              "requested_allocation_bytes": 102280.0
+            },
+            {
+              "index": 10,
+              "median_ms": 0.09668750000000001,
+              "allocation_calls": 2596.0,
+              "requested_allocation_bytes": 277480.0
+            },
+            {
+              "index": 11,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 12,
+              "median_ms": 0.015125,
+              "allocation_calls": 106.0,
+              "requested_allocation_bytes": 11420.0
+            },
+            {
+              "index": 13,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 1.0,
+              "requested_allocation_bytes": 128.0
+            },
+            {
+              "index": 14,
+              "median_ms": 0.0011250000000000001,
+              "allocation_calls": 16.0,
+              "requested_allocation_bytes": 576.0
+            }
+          ]
+        },
+        {
+          "actors": 32,
+          "ordered_pass_inclusive": {
+            "median_ms": 0.46884375,
+            "allocation_calls": 11290.0,
+            "requested_allocation_bytes": 1123074.0
+          },
+          "callbacks": [
+            {
+              "index": 0,
+              "median_ms": 0.001229,
+              "allocation_calls": 36.0,
+              "requested_allocation_bytes": 2592.0
+            },
+            {
+              "index": 1,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 2,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 3,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 4,
+              "median_ms": 3.075e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 5,
+              "median_ms": 2.05e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 6,
+              "median_ms": 0.010385249999999999,
+              "allocation_calls": 46.0,
+              "requested_allocation_bytes": 3088.0
+            },
+            {
+              "index": 7,
+              "median_ms": 4.125e-05,
+              "allocation_calls": 1.0,
+              "requested_allocation_bytes": 32.0
+            },
+            {
+              "index": 8,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 9,
+              "median_ms": 0.025667,
+              "allocation_calls": 1218.0,
+              "requested_allocation_bytes": 102280.0
+            },
+            {
+              "index": 10,
+              "median_ms": 0.357479,
+              "allocation_calls": 9521.0,
+              "requested_allocation_bytes": 966406.0
+            },
+            {
+              "index": 11,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 12,
+              "median_ms": 0.062625,
+              "allocation_calls": 403.0,
+              "requested_allocation_bytes": 46244.0
+            },
+            {
+              "index": 13,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 1.0,
+              "requested_allocation_bytes": 128.0
+            },
+            {
+              "index": 14,
+              "median_ms": 0.004417,
+              "allocation_calls": 64.0,
+              "requested_allocation_bytes": 2304.0
+            }
+          ]
+        },
+        {
+          "actors": 64,
+          "ordered_pass_inclusive": {
+            "median_ms": 0.9029165,
+            "allocation_calls": 21034.0,
+            "requested_allocation_bytes": 2092362.0
+          },
+          "callbacks": [
+            {
+              "index": 0,
+              "median_ms": 0.002334,
+              "allocation_calls": 69.0,
+              "requested_allocation_bytes": 5280.0
+            },
+            {
+              "index": 1,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 2,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 3,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 4,
+              "median_ms": 2.05e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 5,
+              "median_ms": 1.025e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 6,
+              "median_ms": 0.024604,
+              "allocation_calls": 79.0,
+              "requested_allocation_bytes": 5776.0
+            },
+            {
+              "index": 7,
+              "median_ms": 4.125e-05,
+              "allocation_calls": 1.0,
+              "requested_allocation_bytes": 32.0
+            },
+            {
+              "index": 8,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 9,
+              "median_ms": 0.0249585,
+              "allocation_calls": 1218.0,
+              "requested_allocation_bytes": 102280.0
+            },
+            {
+              "index": 10,
+              "median_ms": 0.7060937500000001,
+              "allocation_calls": 18745.0,
+              "requested_allocation_bytes": 1881990.0
+            },
+            {
+              "index": 11,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 12,
+              "median_ms": 0.12985425,
+              "allocation_calls": 793.0,
+              "requested_allocation_bytes": 92268.0
+            },
+            {
+              "index": 13,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 1.0,
+              "requested_allocation_bytes": 128.0
+            },
+            {
+              "index": 14,
+              "median_ms": 0.0087705,
+              "allocation_calls": 128.0,
+              "requested_allocation_bytes": 4608.0
+            }
+          ]
+        }
+      ],
+      "candidate-diagnostic": [
+        {
+          "actors": 8,
+          "ordered_pass_inclusive": {
+            "median_ms": 0.106875,
+            "allocation_calls": 2809.0,
+            "requested_allocation_bytes": 292524.0
+          },
+          "callbacks": [
+            {
+              "index": 0,
+              "median_ms": 0.000375,
+              "allocation_calls": 10.0,
+              "requested_allocation_bytes": 576.0
+            },
+            {
+              "index": 1,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 2,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 3,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 4,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 5,
+              "median_ms": 0.0,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 6,
+              "median_ms": 0.00275,
+              "allocation_calls": 20.0,
+              "requested_allocation_bytes": 1072.0
+            },
+            {
+              "index": 7,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 1.0,
+              "requested_allocation_bytes": 32.0
+            },
+            {
+              "index": 8,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 9,
+              "median_ms": 0.0256875,
+              "allocation_calls": 1218.0,
+              "requested_allocation_bytes": 102280.0
+            },
+            {
+              "index": 10,
+              "median_ms": 0.05848975,
+              "allocation_calls": 1437.0,
+              "requested_allocation_bytes": 176440.0
+            },
+            {
+              "index": 11,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 12,
+              "median_ms": 0.015625,
+              "allocation_calls": 106.0,
+              "requested_allocation_bytes": 11420.0
+            },
+            {
+              "index": 13,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 1.0,
+              "requested_allocation_bytes": 128.0
+            },
+            {
+              "index": 14,
+              "median_ms": 0.001167,
+              "allocation_calls": 16.0,
+              "requested_allocation_bytes": 576.0
+            }
+          ]
+        },
+        {
+          "actors": 32,
+          "ordered_pass_inclusive": {
+            "median_ms": 0.31185450000000003,
+            "allocation_calls": 7222.0,
+            "requested_allocation_bytes": 775356.0
+          },
+          "callbacks": [
+            {
+              "index": 0,
+              "median_ms": 0.0012085,
+              "allocation_calls": 36.0,
+              "requested_allocation_bytes": 2592.0
+            },
+            {
+              "index": 1,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 2,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 3,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 4,
+              "median_ms": 3.075e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 5,
+              "median_ms": 2.05e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 6,
+              "median_ms": 0.010499999999999999,
+              "allocation_calls": 46.0,
+              "requested_allocation_bytes": 3088.0
+            },
+            {
+              "index": 7,
+              "median_ms": 4.125e-05,
+              "allocation_calls": 1.0,
+              "requested_allocation_bytes": 32.0
+            },
+            {
+              "index": 8,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 9,
+              "median_ms": 0.0246875,
+              "allocation_calls": 1218.0,
+              "requested_allocation_bytes": 102280.0
+            },
+            {
+              "index": 10,
+              "median_ms": 0.20390625,
+              "allocation_calls": 5453.0,
+              "requested_allocation_bytes": 618688.0
+            },
+            {
+              "index": 11,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 12,
+              "median_ms": 0.06275,
+              "allocation_calls": 403.0,
+              "requested_allocation_bytes": 46244.0
+            },
+            {
+              "index": 13,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 1.0,
+              "requested_allocation_bytes": 128.0
+            },
+            {
+              "index": 14,
+              "median_ms": 0.0043955,
+              "allocation_calls": 64.0,
+              "requested_allocation_bytes": 2304.0
+            }
+          ]
+        },
+        {
+          "actors": 64,
+          "ordered_pass_inclusive": {
+            "median_ms": 0.607802,
+            "allocation_calls": 13090.0,
+            "requested_allocation_bytes": 1418724.0
+          },
+          "callbacks": [
+            {
+              "index": 0,
+              "median_ms": 0.002354,
+              "allocation_calls": 69.0,
+              "requested_allocation_bytes": 5280.0
+            },
+            {
+              "index": 1,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 2,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 3,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 4,
+              "median_ms": 3.075e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 5,
+              "median_ms": 3.075e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 6,
+              "median_ms": 0.0249375,
+              "allocation_calls": 79.0,
+              "requested_allocation_bytes": 5776.0
+            },
+            {
+              "index": 7,
+              "median_ms": 4.175e-05,
+              "allocation_calls": 1.0,
+              "requested_allocation_bytes": 32.0
+            },
+            {
+              "index": 8,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 9,
+              "median_ms": 0.02522925,
+              "allocation_calls": 1218.0,
+              "requested_allocation_bytes": 102280.0
+            },
+            {
+              "index": 10,
+              "median_ms": 0.40787475,
+              "allocation_calls": 10801.0,
+              "requested_allocation_bytes": 1208352.0
+            },
+            {
+              "index": 11,
+              "median_ms": 4.1e-05,
+              "allocation_calls": 0.0,
+              "requested_allocation_bytes": 0.0
+            },
+            {
+              "index": 12,
+              "median_ms": 0.13048949999999998,
+              "allocation_calls": 793.0,
+              "requested_allocation_bytes": 92268.0
+            },
+            {
+              "index": 13,
+              "median_ms": 4.2e-05,
+              "allocation_calls": 1.0,
+              "requested_allocation_bytes": 128.0
+            },
+            {
+              "index": 14,
+              "median_ms": 0.00875,
+              "allocation_calls": 128.0,
+              "requested_allocation_bytes": 4608.0
+            }
+          ]
+        }
+      ]
+    },
+    "complete_state_equal": true
+  },
+  "callback_index_scope": "Indices refer only to the exact constructed fixture registry, not stable engine API identifiers. All 15 actual callbacks execute; index 10 is the feature aggregate. Diagnostic methods execute one callback without quarantine and do not establish world validity.",
+  "contracts": [
+    "Empty tween state and target registry are checked before component projection; nonempty tween entries retain full scene construction and target callback execution.",
+    "Discard-only projection uses the same UUID/component traversal. Custom serializers and wire checks run once in original order, including failures on the second projection in a tick.",
+    "Only exact-registration trusted pure adapters can omit an eligible payload. Changed registration, asset selectors and unsafe numbers fall back to full codec/wire checks.",
+    "Discard-only admission checks neither semantic validity, assets, resources nor complete-world invariants. Public scenes, snapshots and checkpoints remain complete."
+  ],
+  "checks": [
+    {
+      "command": "cargo test -p engine_core --test restore_validation_diagnostics --locked -j2",
+      "log": "diagnostic-tests.log",
+      "passed_tests": 1
+    },
+    {
+      "command": "cargo test -p engine_core --lib runtime_validation_tests --locked -j2",
+      "log": "projection-tests.log",
+      "passed_tests": 8
+    },
+    {
+      "command": "cargo test -p engine_features --lib runtime_tweens --locked -j2",
+      "log": "tween-unit-tests-passed.log",
+      "passed_tests": 3
+    },
+    {
+      "command": "cargo test -p engine_features --test runtime_tweens --locked -j2",
+      "log": "tween-integration-tests.log",
+      "passed_tests": 12
+    },
+    {
+      "command": "cargo test -p engine_core --test scene_projection --test plugins --locked -j2",
+      "log": "public-projection-tests.log",
+      "passed_tests": 16
+    },
+    {
+      "command": "cargo clippy -p engine_core -p engine_model -p engine_features -p engine_physics2d --all-targets --locked -j2 -- -D warnings",
+      "log": "clippy.log",
+      "passed_tests": null
+    },
+    {
+      "command": "cargo fmt --all -- --check",
+      "log": "format.log",
+      "passed_tests": null
+    },
+    {
+      "command": "cargo build -p engine_cli --locked -j2",
+      "log": "cli-build.log",
+      "passed_tests": null
+    },
+    {
+      "command": "CARGO_BUILD_JOBS=2 ./scripts/build-web.sh",
+      "log": "web-build.log",
+      "passed_tests": null
+    }
+  ],
+  "test_setup_failures": "Retained initial unit-test attempts exposed invalid test resource admission and a captured closure where the API requires a function pointer. Test setup was corrected; final unit tests pass. No runtime checks were weakened.",
+  "review": "Independent Sol review found no runtime or documentation correctness blocker.",
+  "measurement_environment": "Owned builds/proofs stopped during alternating timing runs. Unrelated GUI/audio workloads remained active; process inventory retained. Summaries are medians of process statistics, not confidence intervals; requested allocations are traffic, not retained heap.",
+  "storage": {
+    "shared_sdk_target": "target",
+    "disposable_projects": 0,
+    "private_build_caches_created": 0,
+    "owned_build_and_proof_processes_exited": true,
+    "maintenance_trigger_exceeded": true,
+    "inventory_allocated_bytes": {
+      "target": 35678646272,
+      "target/debug/deps": 21297778688,
+      "target/debug/examples": 726196224,
+      "target/debug/build": 131309568,
+      "target/release/deps": 1497415680,
+      "target/release/examples": 365563904,
+      "target/wasm32-unknown-unknown/release": 5786722304,
+      "target/wasm32-unknown-unknown/debug": 659120128,
+      "test-results": 17726959616,
+      "test-results/composition-invariants-20261026": 171958272
+    },
+    "removed_paths": [
+      {
+        "path": "test-results/composition-invariants-20261026/parity/pkg",
+        "logical_bytes": 22154913
+      }
+    ],
+    "free_bytes": 173779476480,
+    "decision": "Removed only task-owned temporary Node-Wasm bindings after proof exit. Inspected SDK output above the 8 GiB trigger; retained current CLI, reusable dependencies and shared dev/release/native/Wasm caches for active engine development. No other path identified as unused with sufficient evidence; no broad clean. No disposable project was created, so finish_proof/offline project cleanup is not applicable. Reports, compressed state traces, source patch/archive and retained timing binaries remain."
+  },
+  "evidence_sha256": {
+    "baseline-identities.json": "1d5adb931fc3a658738831daf8b6072830aa416a16573799694c258c82475565",
+    "storage-final.json": "3a06127fd180674ef8a517ee82025e1fdaf781ef98be85867a3d456963cd2e21",
+    "experiment-plan.json": "2a9cfb38c6403f6e3dadb461cf52b0ff4684a666304a237f73a82154643de28f",
+    "diagnostic-baseline-identities.json": "5e49d2badef2b0e55326d159da310dea8c97827db0af17334d4f5dad83821773",
+    "binary-identities.json": "bbf7258f5202506c6a8d41bbbda416140dfb2433775e12f32c2470b9c88653ab",
+    "candidate-source-identities.json": "1a51a1be12d825084468a47d3aa0f51fda80fd601110fe97d6b49561a50579ec",
+    "baseline-attribution.json": "ae9e46cb1ca9591070848f9c1192b5ad89f9ea4608afd75ea57d7f48c729d221",
+    "tween-unit-tests.log": "e51e927b1a228c4710ccfbe3fd4d3c2fd72ced0a80227a3dc41c484f918fc09b",
+    "tween-unit-tests-final.log": "62886ed9cce9b4a54d20ea22a84b288eec52409d5b3715d2fe50a698eaef7251",
+    "tween-integration-tests.log": "8b599b7904a4503bde5b40502a77df09a7d1819a2c0eea72121af5f79d561ce1",
+    "tick-pairs.log": "f546294ade1bcb397c0a4252cb55fd2f69305efec23b2a8349001ab7b5df14a7",
+    "projection-tests.log": "77d05c85092fee9d811a1e74e1550196c31351ebfa923152f3e4cc934dbdfba2",
+    "public-projection-tests.log": "785f6afbae440c68c210d8cc552f4ed63a79d32dd396513d87c45d0a9e4046ed",
+    "format.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "cli-help.log": "348cd3f3be5e8ea5df0e6ed5af0ef4fe71b976f9af2f7dc77877cc484eed8ebd",
+    "candidate-build.log": "619700aceb2646353b9bb8f251bfaef1a45300c21a7f075915ec5b07e4f0d900",
+    "clippy.log": "9b4ddf1923c93aa9c3f0d7b69764ccac44d6a9b4854058452f081c134cb40116",
+    "diagnostic-tests.log": "b13fce360af806ad48a23e8401103b79f66dde824b0547649ebdabe6088550ad",
+    "tween-unit-tests-passed.log": "7ed113ae26f98e999c0c463bf8d8c498ea2e857c54d6bcde02732a9ec8fb9cb9",
+    "attribution-pairs.log": "a27c9689234c4bed516ded0b6542641ad0904f680c18c093a77726454cb298ad",
+    "web-build.log": "3f664b461c31c8fbc93c10eb87102169d48c308751a0168598feb09992cd36ca",
+    "measurement-processes.log": "4a2394f2228b08b30d8683f047195016e955615a2ba88b59520952349b79914c",
+    "cli-build.log": "c663584897b0bcdf4a5252430438f68b87852c2bce1963dfcafff864c2389c8f",
+    "baseline-diagnostic-build.log": "54b117b9df1de64e4cd79f892cab81ae8f670aa713de9eea719edcdfc7cd25f9",
+    "baseline-attribution.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "parity.log": "ae5c234a6338dd579d27d25686deb9e619b9c5bef19e5256bb9ae41dd1c6b0cc",
+    "candidate.patch": "dc8992d49244e18ff5554f253f2d52547d05355daca28e5849d3ffcb55f0cc18",
+    "diagnostic-instrumentation.patch": "61253d8ddbaeb790011f3e8177cb2d48b5fa44751a75be968a881497e6d4ec8d",
+    "candidate-sources.tar.gz": "e499ae50254f1381906407603abad918d815d6c8f485adaadd232b738534c6c3",
+    "tick-pairs/candidate-2.json": "145d6f623d63c6844bd455ec3d4b5e87974a1ed9d39d09e58dbc771086615547",
+    "tick-pairs/baseline-4.json": "851e47ccce3b35f644513925bff96997dea0ed1eb9cd0c17287918559a489b98",
+    "tick-pairs/report.json": "87c17a7325f818727df71b4702d9f490c6fcab43c70b71ecb6f431c5b4e1ad6a",
+    "tick-pairs/candidate-3.json": "7de8902c0e8068f638de5476c3c25b5dc8f34b59024cce95d184113e9e8ff96e",
+    "tick-pairs/baseline-2.json": "477105686ce77ada3c7967abdc2aa3e3862ddbe19e3d065676b714e727f5bda4",
+    "tick-pairs/candidate-4.json": "b84456a8193cc4b783284e99c3f2aaafc90426d9093fae92bd6487a185a93660",
+    "tick-pairs/baseline-3.json": "8e5f540b45ede4f59ec6f80013fe4087e414bd40970ea6530fda5f22efe96d16",
+    "tick-pairs/baseline-1.json": "9a5722673e4ecce760bef96470f93df34f2526a7ecd26035bbf44e711421fc00",
+    "tick-pairs/candidate-1.json": "a3a6086d71028d89eb6b9fc222b08511b91c6fcc3d8b2b073c1ddaecb4e63bd7",
+    "attribution-pairs/baseline-diagnostic-3.json": "ffddbc6ab3e351bbce1040b9f3e09df1065bf57f0d8ecd69e3fb426a9867cd06",
+    "attribution-pairs/candidate-diagnostic-1.json": "25fea892c5135153cbcea298eb8b730b571a795cacc87e91624452e7c627f83b",
+    "attribution-pairs/report.json": "a225d775b7f2c5ec688d498475b10c090b4859deb3e11247d47ecdea59f10f52",
+    "attribution-pairs/baseline-diagnostic-2.json": "385feeb6f826e68abcaa7750a23a0b693d15ddbdd5c7b5c1ed72d0f6da33df95",
+    "attribution-pairs/baseline-diagnostic-4.json": "b4d52eed59f35afa98fce5921950dec77cfd7d2bbea2cdf52ddda3ccdeb66889",
+    "attribution-pairs/candidate-diagnostic-4.json": "9c4998152cfcc34e401d270f247a61f5d40864ee9a8ce3247dfa30bd1fe9bba6",
+    "attribution-pairs/baseline-diagnostic-1.json": "decf98a2aa1b6a41b222348bdd70c9fedd07b9a7b8e8893a144ec3239396f38a",
+    "attribution-pairs/candidate-diagnostic-2.json": "77ea24048066d2b7d7337ef361d3e346a98ab93b066f507bac3f81f3481db6c9",
+    "attribution-pairs/candidate-diagnostic-3.json": "c1d567c5f4bc028585dd754dc171841612b48ee4c075b799db7797f40067a35d",
+    "parity/report.json": "6aceb665627275b12e5212055ac49d820fd9e6993cba06fcda1ce16fbbe59567",
+    "parity/native.json.gz": "3edccacdadedd954719d768bf2a9408f950434fccd2407265562078b4565e3df",
+    "parity/wasm.json.gz": "cfe69d7be0fde447c27d9cb3fb94ea77a7dd7a216f908fe1acf504fc3f246ad4"
+  }
+}

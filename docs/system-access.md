@@ -138,7 +138,9 @@ other readers/writers of the same declaration. Existing before/after ordering is
 unchanged. Checked versus trusted registration participates in catalog/save
 identity; applications using only legacy systems retain their previous catalog.
 
-Execution remains **serial**. This is not a parallel scheduler or a proof that
+System execution remains **serial**. Opt-in [captured jobs](runtime-jobs.md#opt-in-native-parallel-execution)
+can use bounded native workers without receiving a system/world view. This access
+report is not a parallel scheduler or a proof that
 callbacks can safely run concurrently. Rust plugins remain trusted code: globals,
 external effects, unsafe code and interior mutability are not sandboxed by a
 borrowed API. The report describes declared data access, not all possible Rust

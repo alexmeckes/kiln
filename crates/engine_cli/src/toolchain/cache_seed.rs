@@ -121,7 +121,9 @@ fn seed_from(
         return Err(skip("cache_seed_source_stale"));
     }
     verified_build(&source, &status)?;
-    if compatibility_files(&source_inputs) != compatibility_files(inputs) {
+    if source_inputs.configuration != inputs.configuration
+        || compatibility_files(&source_inputs) != compatibility_files(inputs)
+    {
         return Err(skip("cache_seed_inputs_mismatch"));
     }
     check_compiler(&source_target)?;
@@ -410,6 +412,7 @@ mod tests {
             game_crate: "game".into(),
             engine_path: root.to_owned(),
             tests: vec![],
+            build: Default::default(),
         }
     }
 
@@ -430,6 +433,8 @@ mod tests {
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect(),
             boundary: identity::BoundaryEvidence::default(),
+            configuration: BTreeMap::new(),
+            build_settings: Default::default(),
         }
     }
 

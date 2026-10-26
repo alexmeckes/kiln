@@ -3,8 +3,37 @@
 #[cfg(test)]
 extern crate self as engine_physics2d;
 mod audio;
+mod material;
+pub use material::{PHYSICS_MATERIAL, PhysicsMaterial2d, physics_material};
+mod mass_properties;
+pub use mass_properties::{BODY_MASS_PROPERTIES, BodyMassProperties2d, body_mass_properties};
+mod motion_settings;
+pub use motion_settings::{BODY_MOTION_SETTINGS, BodyMotionSettings2d};
+mod collision_exceptions;
+pub use collision_exceptions::add_collision_exception;
+mod body_controls;
+mod kinematic_batches;
+mod kinematic_commands;
+mod kinematic_sweep;
+mod motion_test;
+mod recovery_test;
+mod relative_motion;
+mod rotation_move;
+mod rotation_sweep;
+mod slide_test;
+pub use body_controls::{add_body_influence, body_motion, queue_body_command};
+pub use kinematic_batches::queue_kinematic_batch;
+pub use kinematic_commands::{queue_kinematic_command, queue_platform_move};
+pub use motion_test::test_motion;
+pub use recovery_test::test_recovery;
+pub use relative_motion::test_relative_motion;
+pub use rotation_sweep::test_rotation_sweep;
+pub use slide_test::test_slide;
+mod contacts;
+pub use contacts::Physics2dContactsPlugin;
 mod behavior_interaction;
 mod character;
+mod contact_separation;
 mod geometry;
 mod joints;
 mod joints_backend;
@@ -13,6 +42,7 @@ mod navigation2d;
 mod particles;
 mod perception;
 mod platform;
+mod platform_motion;
 mod platformer_navigation;
 mod queries;
 mod simulation;
@@ -48,7 +78,13 @@ use engine_core::{EngineBuilder, Plugin, SystemDescriptor};
 pub struct Physics2dTypesPlugin;
 impl Plugin for Physics2dTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        let scene_validators = builder
+            .model_registry()
+            .capture_scene_validator_registrations();
         types::register(builder)?;
+        motion_settings::register(builder)?;
+        mass_properties::register(builder)?;
+        material::register(builder)?;
         joints::register(builder)?;
         character::register(builder)?;
         top_down::register(builder)?;
@@ -60,6 +96,25 @@ impl Plugin for Physics2dTypesPlugin {
         builder
             .model_registry_mut()
             .register_scene_validator("engine.physics2d.scene@1", validation::scene)?;
+        // These built-in callbacks inspect geometry, sources and membership,
+        // never the navigation follower's historical state payload. Certify
+        // only the exact callbacks installed here, preserving earlier custom
+        // callbacks as complete-scene consumers. Keep this deliberately broad
+        // read set for the other registered component payloads.
+        let reads = builder.model_registry().catalog()["components"]
+            .as_object()
+            .expect("Component catalog is an object")
+            .keys()
+            .filter(|name| name.as_str() != NAVIGATION_AGENT_STATE2D)
+            .cloned()
+            .collect();
+        builder
+            .model_registry_mut()
+            .declare_runtime_scene_reads_since(
+                &scene_validators,
+                &reads,
+                &std::collections::BTreeSet::new(),
+            )?;
         Ok(())
     }
 }
@@ -68,6 +123,11 @@ pub struct Physics2dPlugin;
 impl Plugin for Physics2dPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         Physics2dTypesPlugin.build(builder)?;
+        engine_core::body_controls::register_body_controls::<2>(builder)?;
+        engine_core::kinematic_commands::register_kinematic_commands::<2>(builder)?;
+        engine_core::kinematic_batches::register::<2>(builder)?;
+        engine_core::body_influences::register_body_influences::<2>(builder)?;
+        engine_core::collision_exceptions::register_collision_exceptions::<2>(builder)?;
         audio::register(builder)?;
         perception::register(builder)?;
         particles::register(builder)?;
@@ -93,6 +153,8 @@ impl Plugin for Physics2dPlugin {
                     .any(|system| system["name"] == "features.chunks.initialize")
             });
         let initialize_descriptor = SystemDescriptor::new("physics2d.initialize")
+            .reads(BODY_MASS_PROPERTIES)
+            .reads(PHYSICS_MATERIAL)
             .reads(PHYSICS_JOINT2D)
             .writes(JOINT_STATE2D)
             .reads(COLLIDER2D)
@@ -105,6 +167,7 @@ impl Plugin for Physics2dPlugin {
             .reads(PHYSICS2D_SETTINGS)
             .writes(RIGID_BODY2D)
             .writes("engine.transform3d@1")
+            .writes(engine_core::collision_exceptions::collision_exceptions_name::<2>())
             .writes(PHYSICS2D_STATE);
         builder.add_startup_system(
             if chunks {
@@ -115,6 +178,13 @@ impl Plugin for Physics2dPlugin {
             simulation::initialize,
         )?;
         let mut step_descriptor = SystemDescriptor::new("physics2d.step")
+            .reads(BODY_MOTION_SETTINGS)
+            .reads(BODY_MASS_PROPERTIES)
+            .reads(PHYSICS_MATERIAL)
+            .writes(engine_core::body_controls::body_controls_name::<2>())
+            .writes(engine_core::kinematic_commands::kinematic_commands_name::<2>())
+            .writes(engine_core::kinematic_batches::kinematic_batches_name::<2>())
+            .writes(engine_core::body_influences::body_influences_name::<2>())
             .reads(PHYSICS_JOINT2D)
             .writes(JOINT_STATE2D)
             .reads(COLLIDER2D)
@@ -127,6 +197,7 @@ impl Plugin for Physics2dPlugin {
             .reads(PHYSICS2D_SETTINGS)
             .writes(RIGID_BODY2D)
             .writes("engine.transform3d@1")
+            .writes(engine_core::collision_exceptions::collision_exceptions_name::<2>())
             .writes(PHYSICS2D_STATE);
         if builder.catalog()["systems"]
             .as_array()
@@ -177,6 +248,7 @@ impl Plugin for Physics2dPlugin {
             .reads(TILE_COLLIDER2D)
             .reads(PHYSICS_JOINT2D)
             .writes(JOINT_STATE2D)
+            .writes(engine_core::collision_exceptions::collision_exceptions_name::<2>())
             .writes(PHYSICS2D_STATE);
         builder.add_reconcile_system(
             if chunks {

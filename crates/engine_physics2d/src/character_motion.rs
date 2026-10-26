@@ -172,7 +172,8 @@ fn move_character(
         start,
         config.skin_width,
     );
-    let initial_excluded = before.exclusions(shape, start, config, motor);
+    let mut initial_excluded = before.exclusions(shape, start, config, motor);
+    initial_excluded.extend(before.exception_handles(physics, id));
     let initial_filter =
         |handle: ColliderHandle, _: &Collider| !initial_excluded.contains(&handle.into_raw_parts());
     let initial_queries = before.queries(physics, id, &initial_filter);
@@ -208,6 +209,9 @@ fn move_character(
     // Gravity may cross the jump apex this tick. Use the resolved velocity for
     // the sweep, otherwise a descending capsule can pass through a thin top.
     let mut excluded = before.exclusions(shape, start, config, motor);
+    excluded.extend(before.exception_handles(physics, id));
+    excluded.extend(after.exception_handles(physics, id));
+    excluded.extend(crate::collision_exceptions::excluded_colliders(physics, id));
 
     // Only explicit platform components participate in the carry contract.
     // Pre-step pose edits are teleports, never inferred platform displacement.

@@ -102,7 +102,7 @@ impl UiVisualReport {
     }
 }
 impl UiPaint {
-    fn overlay(&mut self, other: &Self) {
+    pub(crate) fn overlay(&mut self, other: &Self) {
         if other.color.is_some() {
             self.color = other.color;
         }
@@ -118,7 +118,7 @@ impl UiPaint {
     }
 }
 impl UiStyleRule {
-    fn overlay(&mut self, other: &Self) {
+    pub(crate) fn overlay(&mut self, other: &Self) {
         if other.font_size.is_some() {
             self.font_size = other.font_size;
         }
@@ -138,7 +138,7 @@ impl UiStyleRule {
 fn bounded(v: f32, max: f32) -> bool {
     v.is_finite() && (0.0..=max).contains(&v)
 }
-fn validate_rule(rule: &UiStyleRule) -> Result<(), String> {
+pub(crate) fn validate_rule(rule: &UiStyleRule) -> Result<(), String> {
     if rule
         .font_size
         .is_some_and(|v| !v.is_finite() || !(6.0..=256.0).contains(&v))
@@ -342,13 +342,27 @@ pub(crate) fn resolve_style(
     }))
 }
 pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
-    world
+    let mut ids = world
         .query::<UiImage>()
         .iter()
         .filter_map(|id| world.get::<UiImage>(id).map(|i| i.texture.clone()))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+        .collect::<BTreeSet<_>>();
+    for id in world.query::<crate::UiWidget>() {
+        if let Some(crate::UiWidget {
+            control: crate::UiWidgetKind::Collection { collection },
+            ..
+        }) = world.get::<crate::UiWidget>(&id)
+            && let Some(p) = &collection.presentation
+        {
+            ids.extend(
+                p.items
+                    .values()
+                    .filter_map(|i| i.image.as_ref())
+                    .map(|i| i.texture.clone()),
+            );
+        }
+    }
+    ids.into_iter().collect()
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiImage>(UI_IMAGE,json!({"requires":[crate::UI],"description":"Atlas image or nine-slice panel; texture dimensions checked by devices; nearest sampling; insets top/right/bottom/left. All sources remain asset dependencies while hidden.","fields":{"texture":{"type":"string","format":"sha256"},"size":{"type":"integer_array","length":2},"source":{"type":"integer_array","length":4},"insets":{"type":"integer_array","length":4,"default":[0,0,0,0]},"tint":{"type":"float_array","length":4,"range":[0,1],"default":[1,1,1,1]}}}),validate_ui_image)?;

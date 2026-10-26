@@ -243,3 +243,291 @@ assert.throws(
   () => replayCase(BadDeviceRestore, '{}', physicalRequest, deviceNative, () => {}),
   /continuation.*mismatch/,
 );
+
+// Live UI evidence is tied to input boundaries, including repeated paused ticks.
+// This stub tests verifier coverage and evidence integrity, not the Rust solver.
+function uiLayout(snapshot, query) {
+  return {
+    viewport: query.viewport.map(Math.fround),
+    routing: { scopes: [] },
+    elements: {
+      counter: { text: String(snapshot.resources.n), visible: !snapshot.paused },
+      scroll: { scroll: query.scroll.scroll ?? [0, 0] },
+    },
+    focus_order: [],
+    diagnostics: [],
+  };
+}
+class UiSimulation extends Simulation {
+  static owners = [];
+  constructor() {
+    super();
+    this.paused = false;
+    this.queries = [];
+    UiSimulation.owners.push(this);
+  }
+  set_player_paused(paused) {
+    this.paused = paused;
+  }
+  action_step(...args) {
+    if (!this.paused) super.action_step(...args);
+  }
+  state_json() {
+    return JSON.stringify({ ...JSON.parse(super.state_json()), paused: this.paused });
+  }
+  saved_candidate(json) {
+    const candidate = super.saved_candidate(json);
+    candidate.paused = JSON.parse(json).paused;
+    candidate.restored = true;
+    return candidate;
+  }
+  ui_layout(json) {
+    this.queries.push({ tick: this.tick, paused: this.paused, n: this.n });
+    return JSON.stringify(uiLayout(JSON.parse(this.state_json()), JSON.parse(json)));
+  }
+}
+const uiRequest = {
+  ...request,
+  playtest: {
+    pauses: [
+      { at: 1, paused: true },
+      { at: 3, paused: false },
+    ],
+  },
+  // Deliberately unsorted, with two viewport/scroll observations at checkpoint.
+  ui_observations: [4, 0, 2, 1, 3, 2].map((at, index) => ({
+    at,
+    viewport: index === 5 ? [320, 568] : [1280, 720],
+    scroll: { scroll: [0, index] },
+    assertions: [
+      { path: '/elements/counter/text', op: 'eq', value: at === 0 ? '0' : at === 4 ? '5' : '1' },
+      { path: '/elements/counter/visible', op: 'exists' },
+      { path: '/absent', op: 'exists', value: false },
+    ],
+  })),
+};
+const uiStates = [
+  { tick: 0, resources: { n: 0 }, paused: false },
+  { tick: 1, resources: { n: 1 }, paused: true },
+  { tick: 1, resources: { n: 1 }, paused: true },
+  { tick: 1, resources: { n: 1 }, paused: false },
+  { tick: 2, resources: { n: 5 }, paused: false },
+];
+const uiRows = uiRequest.ui_observations.map((observation, index) => {
+  const snapshot = uiStates[observation.at];
+  return {
+    index,
+    at: observation.at,
+    tick: snapshot.tick,
+    layout: uiLayout(snapshot, observation),
+    assertions: [
+      {
+        path: '/elements/counter/text',
+        op: 'eq',
+        expected: String(snapshot.resources.n),
+        actual: String(snapshot.resources.n),
+        actual_exists: true,
+        passed: true,
+      },
+      {
+        path: '/elements/counter/visible',
+        op: 'exists',
+        expected: true,
+        actual: !snapshot.paused,
+        actual_exists: true,
+        passed: true,
+      },
+      {
+        path: '/absent',
+        op: 'exists',
+        expected: false,
+        actual: null,
+        actual_exists: false,
+        passed: true,
+      },
+    ],
+    passed: true,
+  };
+});
+const summary = (count) => ({
+  requested: count,
+  observed: count,
+  passed: count,
+  failed: 0,
+  missing: 0,
+});
+const uiNative = {
+  passed: true,
+  snapshot: uiStates[4],
+  ui_observations: uiRows,
+  ui_observation_summary: summary(6),
+  continuation: {
+    passed: true,
+    checkpoint_at: 2,
+    save: uiStates[2],
+    restored_snapshot: uiStates[4],
+    restored_ui_observations: uiRows.filter((row) => row.at >= 2),
+    restored_ui_observation_summary: summary(4),
+    ui_observations_match: true,
+  },
+};
+const uiProof = replayCase(UiSimulation, '{}', uiRequest, uiNative, () => {});
+assert.deepEqual(uiProof.ui_observations, {
+  coverage: 'passed',
+  requested: 6,
+  original: 6,
+  native_save_restored: 4,
+  wasm_save_restored: 4,
+  native_save_loaded_in_wasm: 4,
+  repeated_queries: true,
+  read_only_queries: true,
+});
+assert.deepEqual(
+  UiSimulation.owners.map((owner) => owner.queries.length),
+  [12, 8, 8],
+);
+for (const owner of UiSimulation.owners.slice(1))
+  assert.deepEqual(owner.queries[0], { tick: 1, paused: true, n: 1 });
+assert.equal(
+  replayCase(Simulation, '{}', request, native, () => {}).ui_observations.coverage,
+  'not_requested',
+);
+for (const tamper of [
+  (value) => delete value.ui_observations,
+  (value) => delete value.ui_observation_summary,
+  (value) => value.ui_observations.pop(),
+  (value) => value.ui_observations.reverse(),
+  (value) => {
+    value.ui_observations[0].at = 3;
+  },
+  (value) => {
+    value.ui_observations[0].tick = 1;
+  },
+  (value) => {
+    value.ui_observations[0].layout = null;
+  },
+  (value) => {
+    value.ui_observations[0].assertions = [];
+  },
+  (value) => {
+    delete value.ui_observations[0].assertions[0].passed;
+  },
+  (value) => {
+    value.ui_observations[0].assertions[0].actual = 'tampered';
+  },
+  (value) => {
+    value.ui_observations[0].assertions[0].actual_exists = false;
+  },
+  (value) => {
+    value.ui_observations[0].assertions[0].expected = 'tampered';
+  },
+  (value) => {
+    value.ui_observations[0].assertions[0].path = '/absent';
+  },
+  (value) => {
+    value.ui_observations[0].assertions[0].op = 'exists';
+  },
+  (value) => delete value.continuation.restored_ui_observations,
+  (value) => delete value.continuation.restored_ui_observation_summary,
+  (value) => {
+    value.continuation.ui_observations_match = false;
+  },
+  (value) => value.continuation.restored_ui_observations.pop(),
+  (value) => {
+    value.continuation.restored_ui_observations[0].layout.extra = true;
+  },
+  (value) => {
+    value.ui_observations[1].layout.extra = true;
+  },
+]) {
+  const changed = structuredClone(uiNative);
+  tamper(changed);
+  assert.throws(() => replayCase(UiSimulation, '{}', uiRequest, changed, () => {}));
+}
+class MutatingUi extends UiSimulation {
+  ui_layout(json) {
+    const result = super.ui_layout(json);
+    this.n++;
+    return result;
+  }
+}
+assert.throws(() => replayCase(MutatingUi, '{}', uiRequest, uiNative, () => {}), /read-only/);
+class DivergentRestoredUi extends UiSimulation {
+  ui_layout(json) {
+    const result = JSON.parse(super.ui_layout(json));
+    if (this.restored) result.elements.counter.visible = false;
+    return JSON.stringify(result);
+  }
+}
+assert.throws(
+  () => replayCase(DivergentRestoredUi, '{}', uiRequest, uiNative, () => {}),
+  /ui-4-owner-1-frame-3-layout/,
+);
+class UnstableUi extends UiSimulation {
+  ui_layout(json) {
+    const result = JSON.parse(super.ui_layout(json));
+    if (this.queries.length % 2 === 0)
+      result.elements.counter.visible = !result.elements.counter.visible;
+    return JSON.stringify(result);
+  }
+}
+assert.throws(() => replayCase(UnstableUi, '{}', uiRequest, uiNative, () => {}), /layout-1/);
+// Complete layout comparison uses the same JSON numeric semantics as snapshots.
+const zeroUiNative = structuredClone(uiNative);
+zeroUiNative.ui_observations[1].layout.elements.scroll.scroll[0] = -0;
+assert(replayCase(UiSimulation, '{}', uiRequest, zeroUiNative, () => {}).passed);
+// Accepted fractional dimensions pass through the shared f32 request type. The
+// authored JS number need not equal the normalized native/Wasm layout dimension.
+const fractionalRequest = structuredClone(uiRequest);
+const fractionalNative = structuredClone(uiNative);
+fractionalRequest.ui_observations[1].viewport = [1280.1, 720.2];
+fractionalNative.ui_observations[1].layout.viewport = [1280.1, 720.2].map(Math.fround);
+assert(replayCase(UiSimulation, '{}', fractionalRequest, fractionalNative, () => {}).passed);
+for (const checkpoint_at of [0, 4]) {
+  const changed = structuredClone(uiNative);
+  changed.continuation.checkpoint_at = checkpoint_at;
+  changed.continuation.save = uiStates[checkpoint_at];
+  changed.continuation.restored_ui_observations = changed.ui_observations.filter(
+    (row) => row.at >= checkpoint_at,
+  );
+  changed.continuation.restored_ui_observation_summary = summary(
+    changed.continuation.restored_ui_observations.length,
+  );
+  const proof = replayCase(UiSimulation, '{}', { ...uiRequest, checkpoint_at }, changed, () => {});
+  assert.equal(proof.ui_observations.wasm_save_restored, checkpoint_at === 0 ? 6 : 1);
+}
+// Session layout is queried from the active scene. Its engine tick differs from
+// the session clock, so this catches accidentally comparing the wrong boundary.
+const sessionState = (active) => ({ session_tick: active.tick + 100, active });
+class SessionUi extends UiSimulation {
+  state_json() {
+    return JSON.stringify(sessionState(JSON.parse(super.state_json())));
+  }
+  saved_candidate(json) {
+    const saved = JSON.parse(json).active;
+    const candidate = new this.constructor();
+    candidate.n = saved.resources.n;
+    candidate.tick = saved.tick;
+    candidate.paused = saved.paused;
+    candidate.restored = true;
+    return candidate;
+  }
+  session_status_json() {
+    return JSON.stringify({ phase: 'active' });
+  }
+  ui_layout(json) {
+    return JSON.stringify(uiLayout(JSON.parse(this.state_json()).active, JSON.parse(json)));
+  }
+}
+const sessionNative = structuredClone(uiNative);
+sessionNative.snapshot = sessionState(sessionNative.snapshot);
+sessionNative.continuation.save = sessionState(sessionNative.continuation.save);
+sessionNative.continuation.restored_snapshot = sessionState(
+  sessionNative.continuation.restored_snapshot,
+);
+assert(
+  replayCase(SessionUi, '{}', { ...uiRequest, mode: 'session' }, sessionNative, () => {}).passed,
+);
+console.log(
+  'Live UI verifier: boundary order, paused checkpoint, repeated read-only queries, complete layout parity and missing/tampered evidence controls passed.',
+);

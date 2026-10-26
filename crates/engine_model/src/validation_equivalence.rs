@@ -106,9 +106,9 @@ fn reference_validate(scene: &Scene, registry: &ComponentRegistry) -> Vec<Diagno
     }
     reference_hierarchy(scene, &mut diagnostics);
     for validator in registry.scene_validators.values() {
-        diagnostics.extend(match validator {
-            RegisteredSceneValidator::Raw(validate) => validate(scene),
-            RegisteredSceneValidator::Context(validate) => validate(&context),
+        diagnostics.extend(match &validator.callback {
+            SceneValidatorCallback::Raw(validate) => validate(scene),
+            SceneValidatorCallback::Context(validate) => validate(&context),
         });
     }
     diagnostics

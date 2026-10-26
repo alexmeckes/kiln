@@ -27,6 +27,11 @@ fn contracts() -> Vec<OperationContract> {
         ("doctor", "doctor_schema", crate::doctor::request_schema),
         ("scenario", "scenario_schema", scenario::request_schema),
         ("profile", "profile_schema", profile::request_schema),
+        (
+            "native-authoring",
+            "native_authoring_schema",
+            crate::toolchain::native_authoring::request_schema,
+        ),
         ("debug", "debug_schema", debug::schema::request_schema),
         ("character", "character_schema", character::request_schema),
         ("material", "material_schema", material::request_schema),
@@ -58,6 +63,11 @@ fn contracts() -> Vec<OperationContract> {
         ("change", "change_schema", changes::request_schema),
         ("world", "world_schema", world::request_schema),
         ("ui-layout", "ui_layout_schema", ui::request_schema),
+        (
+            "ui-layout-batch",
+            "ui_layout_batch_schema",
+            ui::batch_request_schema,
+        ),
         (
             "transact",
             "transaction_schema",
@@ -135,6 +145,9 @@ pub(crate) fn operation_description(name: &str) -> Option<&'static str> {
         "ui-layout" => "Resolve authored UI rectangles, clipping, focus and input observations.",
         "transact" => "Publish, inspect, recover or undo coordinated guarded project edits.",
         "discover" => "Search registered application contracts and read exact descriptor fields.",
+        "native-authoring" => {
+            "Compile the native dev application for bounded discovery, source inspection and guarded scene edits."
+        }
         _ => return None,
     })
 }

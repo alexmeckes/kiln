@@ -436,6 +436,142 @@ impl WasmSimulation {
         serde_json::to_string(&serde_json::to_value(report).map_err(error)?).map_err(error)
     }
 
+    /// Pure shared focus policy over a compact, transient layout observation.
+    pub fn ui_focus(&self, request_json: &str) -> Result<String, JsValue> {
+        if request_json.len() > 2 * 1024 * 1024 {
+            return Err(error("UI focus request exceeds 2 MiB"));
+        }
+        #[derive(serde::Deserialize)]
+        struct Request {
+            report: engine_features::UiFocusObservation,
+            state: engine_features::UiFocusState,
+            command: engine_features::UiFocusCommand,
+        }
+        let mut request: Request = serde_json::from_str(request_json).map_err(error)?;
+        let focused = engine_features::ui_focus_observation_transition(
+            &request.report,
+            &mut request.state,
+            request.command,
+        );
+        serde_json::to_string(&serde_json::json!({"state":request.state,"focused":focused}))
+            .map_err(error)
+    }
+
+    /// Pure bounded collection touch policy; hosts own drafts and clocks.
+    pub fn ui_collection_touch(&self, request_json: &str) -> Result<String, JsValue> {
+        if request_json.len() > 65536 {
+            return Err(error("Collection touch request exceeds 64 KiB"));
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            observation: Option<engine_features::UiCollectionTouchObservation>,
+            state: engine_features::UiCollectionTouchState,
+            command: engine_features::UiCollectionTouchCommand,
+        }
+        let mut request: Request = serde_json::from_str(request_json).map_err(error)?;
+        let output = engine_features::ui_collection_touch_transition(
+            request.observation.as_ref(),
+            &mut request.state,
+            request.command,
+        );
+        serde_json::to_string(&serde_json::json!({"state":request.state,"output":output}))
+            .map_err(error)
+    }
+
+    /// Embedded family for bounded device decorations such as drag captions.
+    pub fn ui_default_font_family(&self) -> String {
+        engine_features::ui_font_family().into()
+    }
+
+    /// Pure shared drag policy; device capture and queued inputs remain host-owned.
+    pub fn ui_drag(&self, request_json: &str) -> Result<String, JsValue> {
+        // At most 256 owners x 128 compact cells. Labels/source declarations
+        // are not transported; the byte cap also bounds malformed JSON decoding.
+        if request_json.len() > 16 * 1024 * 1024 {
+            return Err(error("UI drag request exceeds 16 MiB"));
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            report: engine_features::UiDragObservation,
+            state: engine_features::UiDragState,
+            command: engine_features::UiDragCommand,
+        }
+        let mut request: Request = serde_json::from_str(request_json).map_err(error)?;
+        let output = engine_features::ui_drag_observation_transition(
+            &request.report,
+            &mut request.state,
+            request.command,
+        );
+        serde_json::to_string(&serde_json::json!({"state":request.state,"messages":output.messages,"events":output.events,"feedback":output.feedback})).map_err(error)
+    }
+
+    /// Shared bounded collection projection and device draft transition. No live writes.
+    pub fn ui_collection(&self, request_json: &str) -> Result<String, JsValue> {
+        if request_json.len() > 16384 {
+            return Err(error("Collection request exceeds 16 KiB"));
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            entity: String,
+            value: engine_features::UiCollectionValue,
+            size: [f32; 2],
+            command: Option<engine_features::UiCollectionCommand>,
+        }
+        let request: Request = serde_json::from_str(request_json).map_err(error)?;
+        let widget = self
+            .simulation()
+            .engine()
+            .world()
+            .get::<engine_features::UiWidget>(&request.entity)
+            .ok_or_else(|| error("Collection widget missing"))?;
+        let engine_features::UiWidgetKind::Collection { collection } = &widget.control else {
+            return Err(error("Not a collection widget"));
+        };
+        let value = match request.command {
+            Some(command) => collection
+                .command(&request.value, request.size, command)
+                .map_err(error)?,
+            None => request.value,
+        };
+        let mut view = collection.view(&value, request.size).map_err(error)?;
+        engine_features::present_world_ui_collection(
+            self.simulation().engine().world(),
+            &request.entity,
+            collection,
+            &mut view,
+        )
+        .map_err(error)?;
+        serde_json::to_string(&serde_json::json!({"value":value,"view":view})).map_err(error)
+    }
+
+    /// Shared transient popup activation over already positioned Rust layout.
+    pub fn ui_popup(&self, request_json: &str) -> Result<String, JsValue> {
+        if request_json.len() > 2 * 1024 * 1024 {
+            return Err(error("UI popup request exceeds 2 MiB"));
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            report: engine_features::UiPopupObservation,
+            state: engine_features::UiPopupState,
+            sample: engine_features::UiPopupSample,
+        }
+        let mut request: Request = serde_json::from_str(request_json).map_err(error)?;
+        let update = engine_features::ui_popup_observation_transition(
+            &request.report,
+            &mut request.state,
+            request.sample,
+        );
+        serde_json::to_string(&serde_json::json!({
+            "state": request.state,
+            "visibility": update.visibility,
+        }))
+        .map_err(error)
+    }
+
     /// World-anchor points use the same transient local-TRS bracket as drawing.
     pub fn ui_world_anchor_points(&self, alpha: f32) -> Result<String, JsValue> {
         let engine = self.simulation().engine();

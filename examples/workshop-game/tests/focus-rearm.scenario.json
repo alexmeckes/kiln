@@ -1,0 +1,607 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 550,
+  "seed": 17,
+  "checkpoint_at": 540,
+  "device_inputs": [
+    {
+      "sample": {
+        "keys": [
+          "KeyF"
+        ]
+      },
+      "hold": 1
+    },
+    {
+      "sample": {
+        "keys": []
+      },
+      "hold": 539
+    },
+    {
+      "sample": {
+        "keys": [
+          "KeyF"
+        ]
+      },
+      "hold": 10
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/resources/workshop.state@1/focus_active_ticks",
+      "op": "eq",
+      "value": 171
+    },
+    {
+      "path": "/resources/workshop.state@1/focus_cooldown_ticks",
+      "op": "eq",
+      "value": 0
+    },
+    {
+      "path": "/resources/workshop.state@1/focus_activations",
+      "op": "eq",
+      "value": 2
+    }
+  ],
+  "ui_observations": [
+    {
+      "at": 0,
+      "viewport": [
+        1280,
+        720
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/plain_text",
+          "op": "eq",
+          "value": "FOCUS READY / F"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/truncated",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",
+          "op": "gt",
+          "value": 0
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/3",
+          "op": "eq",
+          "value": 40
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        },
+        {
+          "path": "/viewport",
+          "op": "eq",
+          "value": [
+            1280,
+            720
+          ]
+        }
+      ]
+    },
+    {
+      "at": 0,
+      "viewport": [
+        390,
+        844
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/plain_text",
+          "op": "eq",
+          "value": "FOCUS READY / F"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/truncated",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",
+          "op": "gt",
+          "value": 0
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/3",
+          "op": "eq",
+          "value": 40
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        },
+        {
+          "path": "/viewport",
+          "op": "eq",
+          "value": [
+            390,
+            844
+          ]
+        }
+      ]
+    },
+    {
+      "at": 0,
+      "viewport": [
+        844,
+        390
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/plain_text",
+          "op": "eq",
+          "value": "FOCUS READY / F"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/truncated",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",
+          "op": "gt",
+          "value": 0
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/3",
+          "op": "eq",
+          "value": 40
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        },
+        {
+          "path": "/viewport",
+          "op": "eq",
+          "value": [
+            844,
+            390
+          ]
+        }
+      ]
+    },
+    {
+      "at": 540,
+      "viewport": [
+        1280,
+        720
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/plain_text",
+          "op": "eq",
+          "value": "FOCUS RECHARGING / 1s"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/truncated",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",
+          "op": "gt",
+          "value": 0
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/3",
+          "op": "eq",
+          "value": 40
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        },
+        {
+          "path": "/viewport",
+          "op": "eq",
+          "value": [
+            1280,
+            720
+          ]
+        }
+      ]
+    },
+    {
+      "at": 540,
+      "viewport": [
+        390,
+        844
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/plain_text",
+          "op": "eq",
+          "value": "FOCUS RECHARGING / 1s"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/truncated",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",
+          "op": "gt",
+          "value": 0
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/3",
+          "op": "eq",
+          "value": 40
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        },
+        {
+          "path": "/viewport",
+          "op": "eq",
+          "value": [
+            390,
+            844
+          ]
+        }
+      ]
+    },
+    {
+      "at": 540,
+      "viewport": [
+        844,
+        390
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/plain_text",
+          "op": "eq",
+          "value": "FOCUS RECHARGING / 1s"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/truncated",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",
+          "op": "gt",
+          "value": 0
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/3",
+          "op": "eq",
+          "value": 40
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        },
+        {
+          "path": "/viewport",
+          "op": "eq",
+          "value": [
+            844,
+            390
+          ]
+        }
+      ]
+    },
+    {
+      "at": 550,
+      "viewport": [
+        1280,
+        720
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/plain_text",
+          "op": "eq",
+          "value": "FOCUS ACTIVE / 3s"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/truncated",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",
+          "op": "gt",
+          "value": 0
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/3",
+          "op": "eq",
+          "value": 40
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        },
+        {
+          "path": "/viewport",
+          "op": "eq",
+          "value": [
+            1280,
+            720
+          ]
+        }
+      ]
+    },
+    {
+      "at": 550,
+      "viewport": [
+        390,
+        844
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/plain_text",
+          "op": "eq",
+          "value": "FOCUS ACTIVE / 3s"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/truncated",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",
+          "op": "gt",
+          "value": 0
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/3",
+          "op": "eq",
+          "value": 40
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        },
+        {
+          "path": "/viewport",
+          "op": "eq",
+          "value": [
+            390,
+            844
+          ]
+        }
+      ]
+    },
+    {
+      "at": 550,
+      "viewport": [
+        844,
+        390
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/plain_text",
+          "op": "eq",
+          "value": "FOCUS ACTIVE / 3s"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/text/truncated",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",
+          "op": "gt",
+          "value": 0
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000108/clip/3",
+          "op": "eq",
+          "value": 40
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        },
+        {
+          "path": "/viewport",
+          "op": "eq",
+          "value": [
+            844,
+            390
+          ]
+        }
+      ]
+    }
+  ]
+}

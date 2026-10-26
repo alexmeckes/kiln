@@ -16,6 +16,7 @@ pub struct NativeInput {
     pending_buttons: BTreeSet<u8>,
     reset_pending: bool,
     keyboard_captured: bool,
+    modal_captured: bool,
 }
 
 impl NativeInput {
@@ -185,6 +186,20 @@ impl NativeInput {
         }
     }
 
+    /// Modal routing owns every gameplay device, including background pointer
+    /// observations. Clearing both edges prevents an old hold from resuming.
+    pub fn set_modal_captured(&mut self, captured: bool) {
+        if self.modal_captured != captured {
+            self.physical = InputSample::default();
+            self.pending_keys.clear();
+            self.pending_buttons.clear();
+            self.clear_controllers();
+            self.pad_barriers = [true; 8];
+            self.player_pad_barriers = [true; 8];
+            self.modal_captured = captured;
+        }
+    }
+
     pub fn sample(
         &mut self,
         world: &EngineWorld,
@@ -209,6 +224,9 @@ impl NativeInput {
         if keyboard_captured {
             physical.gamepads.clear();
             physical.player_gamepads.clear();
+        }
+        if self.modal_captured {
+            physical = InputSample::default();
         }
         let mut input = map_inputs(&maps, &physical)?;
         for (action, value) in ui.actions {
@@ -486,6 +504,43 @@ mod tests {
             0.
         );
         assert_eq!(engine.checkpoint().unwrap(), before);
+    }
+
+    #[test]
+    fn modal_capture_blocks_pointer_and_keys_without_replaying_old_holds() {
+        let engine = engine();
+        let mut input = NativeInput::default();
+        input.key("KeyW", true, false).unwrap();
+        input.mouse_button(0, true).unwrap();
+        input.set_modal_captured(true);
+        input.key("KeyW", true, false).unwrap();
+        input.mouse_button(0, true).unwrap();
+        input.motion([100., 50.]).unwrap();
+        input.wheel(100.).unwrap();
+        input.pointer_world(Some([3., 4.])).unwrap();
+        let sample = input
+            .sample(
+                engine.world(),
+                InputState {
+                    actions: [("fire".into(), 1.)].into(),
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+        assert_eq!(sample.actions["move"], 0.);
+        // Explicit authored UI actions still reach the simulation.
+        assert_eq!(sample.actions["fire"], 1.);
+        input.set_modal_captured(false);
+        input.key("KeyW", true, true).unwrap();
+        let sample = input
+            .sample(engine.world(), Default::default(), false)
+            .unwrap();
+        assert_eq!(sample.actions["move"], 0.);
+        assert_eq!(sample.actions["fire"], 0.);
+        assert!(input.physical.pointer_world.is_none());
+        assert_eq!(input.physical.mouse_delta, [0.; 2]);
+        assert_eq!(input.physical.wheel, 0.);
     }
 
     #[test]

@@ -1,0 +1,456 @@
+{
+  "passed": true,
+  "recorded_at": "2026-10-23T14:07:09.822663+00:00",
+  "scope": "Shared 2D/3D read-only overlap recovery, closest contacts and bounded translation suggestions; CPU/runtime parity, not device or performance evidence.",
+  "base_commit": "186c8facd95f50e27ba05752e1e792d5b213b7ea",
+  "source_sha256": {
+    "README.md": "3e01c85e0cc8f13f216bdd0bbfe300e9588b9ee770d8e71449c80158c7a41258",
+    "crates/engine_core/src/lib.rs": "9ba21105ef71bc11792e27fb9817d1698bf3cea3ffbbe45e18007f0f64da946b",
+    "crates/engine_core/src/kinematic_commands.rs": "f1c23c2409812add65aaf6b57d5e79b5c882a79b82e4229ccbcc6ab166cddc53",
+    "crates/engine_core/src/recovery_test.rs": "e76e7d54e800a82691b129d9a5f8279d9bca2ab0e6362c15eee9fd051b3f4021",
+    "crates/engine_physics/src/lib.rs": "a9d7acba45cf6201c32259e13dd02534bb1670bd10c9ac048bed39b5b26628da",
+    "crates/engine_physics/src/motion_test.rs": "828336f874728d865582f659ee69eab358c49bcdb010b41569db5ace695e22cf",
+    "crates/engine_physics/src/kinematic_sweep.rs": "86e37297d22bf0430a1719f925b7552a1f2a4b90b053d427170ca84d4c0ec436",
+    "crates/engine_physics/src/recovery_test.rs": "966bb02f9cbbe20b526564e0afcc01e70025cf1eaa3158343b83a9c169a2acfe",
+    "crates/engine_physics2d/src/lib.rs": "10a7c48e85d7481019be8a9b1a76f4f4ac51be28a6b12b316a2b67c1b26b1ece",
+    "crates/engine_physics2d/src/motion_test.rs": "ddcba5ac9f8a5241e34738bd93f6cfdfb8ef61c6b9dbd4d9c250c11ed167dbb0",
+    "crates/engine_physics2d/src/kinematic_sweep.rs": "b3f29de81c4a32c1ad8752572b1ae0fad95076feff72f3f65e63c09b19a6deaf",
+    "crates/engine_physics2d/src/recovery_test.rs": "4b4945b95e1c3b0e81cb71ed63de67dfa4f121241ee7be3aa68732c300c6100f",
+    "crates/engine_runtime/examples/recovery_test.rs": "160deea842e7ff5e79795d9026310e4eefbece8c9454a71e5eef449f1bf237c4",
+    "crates/engine_runtime/examples/support/recovery_test.rs": "807570c41771c27504c9c1463dbef94112580d02fc4c4a1fd5cca002a5fb90ab",
+    "crates/engine_runtime/examples/verify_recovery_test.mjs": "d2ce93510259f7bfb1593c7ef21d178523fcdc724a9dab557173081ab34a19d9",
+    "crates/engine_runtime/tests/recovery_test.rs": "3439117567a0960204a4276b1928c284f2f8c774cd980d5d2ad88a6d500b8dc2",
+    "docs/recovery-tests.md": "993f5e46bef3639c0b4468d858dda6083f4737fcbc96aa821e408e108c26b3c1",
+    "docs/motion-tests.md": "840168382de3095e3e0319c37b58f1b3984db7a292b6e677928903e1bee67771",
+    "docs/kinematic-commands.md": "4080bebfe948065f45480f8da294493674672555de2645ad6880635f2c19a641",
+    "docs/body-controls.md": "aa56bf3f0a128b6704d11d54429e872e8bc4ca44b143d30f070623d4153de72a",
+    "docs/code-map.md": "70c313e7afb67fff99c8ba3ebe42385b88be8cda8edb1ed85695ee81a822c3b7",
+    "docs/engine-contracts.md": "c7aac301620e10559191852934c0613bc12c1a35286353994d6b963033b3fd2b",
+    "docs/implementation-status.md": "af055084a3f33db15202e93e8a1f884bce48dc79e7048753c2d26192028bf9ff",
+    "scripts/README.md": "86d7341734cb730342ba810333410df1fe6c726ce1137fd181cc69d150020e00"
+  },
+  "checks": [
+    {
+      "name": "format",
+      "command": [
+        "cargo",
+        "fmt",
+        "--all"
+      ],
+      "exit_code": 0,
+      "seconds": 9.9
+    },
+    {
+      "name": "runtime-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_runtime",
+        "--test",
+        "kinematic_commands",
+        "--test",
+        "kinematic_sweeps",
+        "--test",
+        "motion_test",
+        "--test",
+        "recovery_test",
+        "--test",
+        "physics_material",
+        "--test",
+        "body_mass_properties",
+        "--test",
+        "body_influences",
+        "--test",
+        "body_controls",
+        "--test",
+        "body_motion",
+        "--test",
+        "collision_exceptions",
+        "--test",
+        "physics_contacts"
+      ],
+      "exit_code": 0,
+      "seconds": 181.36
+    },
+    {
+      "name": "physics3d-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_physics",
+        "--lib",
+        "--test",
+        "character",
+        "--test",
+        "character_motion",
+        "--test",
+        "platform_rotation",
+        "--test",
+        "entity_lifecycle",
+        "--test",
+        "joints",
+        "--test",
+        "geometry_queries",
+        "--test",
+        "physical_characters",
+        "--test",
+        "ragdoll_expansion",
+        "--test",
+        "vehicle_expansion",
+        "--test",
+        "terrain"
+      ],
+      "exit_code": 0,
+      "seconds": 86.08
+    },
+    {
+      "name": "physics2d-tests",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "engine_physics2d",
+        "--lib",
+        "--test",
+        "physics2d",
+        "--test",
+        "top_down",
+        "--test",
+        "character_tiles",
+        "--test",
+        "tile_surfaces",
+        "--test",
+        "platform_regressions",
+        "--test",
+        "joints",
+        "--test",
+        "geometry_queries",
+        "--test",
+        "entity_lifecycle"
+      ],
+      "exit_code": 0,
+      "seconds": 22.99
+    },
+    {
+      "name": "clippy",
+      "command": [
+        "cargo",
+        "clippy",
+        "--locked",
+        "-p",
+        "engine_core",
+        "-p",
+        "engine_physics",
+        "-p",
+        "engine_physics2d",
+        "-p",
+        "engine_runtime",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "seconds": 41.16
+    },
+    {
+      "name": "recovery-parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_recovery_test.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/recovery-test-20261023/recovery-parity-final"
+      ],
+      "exit_code": 0,
+      "seconds": 454.44
+    },
+    {
+      "name": "motion-parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_motion_test.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/recovery-test-20261023/motion-parity"
+      ],
+      "exit_code": 0,
+      "seconds": 137.35
+    },
+    {
+      "name": "sweep-parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_kinematic_sweeps.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/recovery-test-20261023/sweep-parity"
+      ],
+      "exit_code": 0,
+      "seconds": 158.02
+    },
+    {
+      "name": "kinematic-parity",
+      "command": [
+        "node",
+        "crates/engine_runtime/examples/verify_kinematic_commands.mjs",
+        "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/recovery-test-20261023/kinematic-parity"
+      ],
+      "exit_code": 0,
+      "seconds": 55.83
+    },
+    {
+      "name": "cli-build",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "-p",
+        "engine_cli"
+      ],
+      "exit_code": 0,
+      "seconds": 82.28
+    },
+    {
+      "name": "web-build",
+      "command": [
+        "bash",
+        "scripts/build-web.sh"
+      ],
+      "exit_code": 0,
+      "seconds": 150.99
+    },
+    {
+      "name": "format-check",
+      "command": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "seconds": 7.74
+    },
+    {
+      "name": "prettier",
+      "command": [
+        "node_modules/.bin/prettier",
+        "--check",
+        "crates/engine_runtime/examples/verify_kinematic_commands.mjs",
+        "crates/engine_runtime/examples/verify_kinematic_sweeps.mjs",
+        "crates/engine_runtime/examples/verify_motion_test.mjs",
+        "crates/engine_runtime/examples/verify_recovery_test.mjs"
+      ],
+      "exit_code": 0,
+      "seconds": 0.18
+    }
+  ],
+  "unique_rust_tests": 239,
+  "test_counts": {
+    "runtime-tests.log": 52,
+    "physics3d-tests.log": 98,
+    "physics2d-tests.log": 89
+  },
+  "parity": {
+    "recovery-parity-final": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm read-only overlap recovery: contacts, bounded correction, unresolved tight spaces, compounds, filters, explicit application and save restoration. No game, GPU, device or performance claim.",
+      "trials": [
+        {
+          "dimension": 2,
+          "boundaries": 22
+        },
+        {
+          "dimension": 3,
+          "boundaries": 22
+        }
+      ],
+      "native_sha256": "bebc5bc64d697987d0fdd6270ee6f54e324d91529da9c594c654b57599dffbf1",
+      "wasm_sha256": "213870948d75beedd11ec2182d2a1d14b86470070084e2e2e52271a9d7228861"
+    },
+    "motion-parity": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm read-only body motion queries: hypothetical poses, chaining, admitted geometry, lifetime history and save restoration. No game, GPU, device or performance claim.",
+      "trials": [
+        {
+          "dimension": 2,
+          "boundaries": 10
+        },
+        {
+          "dimension": 3,
+          "boundaries": 10
+        }
+      ],
+      "native_sha256": "f128e13b2332b9562b125582c3911c02f818d7cd781928babaf098e1839df37c",
+      "wasm_sha256": "dceab9499e030e0cae5991e2b4685272870358044232296b19c9d6f92c598baa"
+    },
+    "sweep-parity": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm kinematic sweeps: thin walls, filters, compounds, initial overlap, touching escape, lifetime history, pause and saved continuation. No game, GPU, device or performance claim.",
+      "trials": [
+        {
+          "dimension": 2,
+          "boundaries": 25
+        },
+        {
+          "dimension": 3,
+          "boundaries": 25
+        }
+      ],
+      "native_sha256": "a3fcac9f6fbd138300497f058a6a126d4224c5e2d41ec01e9cd4dd8fa4927907",
+      "wasm_sha256": "b96762f118ea95e0c726c8aea49a35744ba98943ea6682a2330c46c84354ca8c"
+    },
+    "kinematic-parity": {
+      "passed": true,
+      "scope": "Complete native-dev/release-Node-Wasm kinematic commands: target versus teleport, dynamic pushing, rotation, pause, inactivity, cancellation, stale lifetimes and saved continuation. No game, GPU, device or performance claim.",
+      "trials": [
+        {
+          "dimension": 2,
+          "boundaries": 15
+        },
+        {
+          "dimension": 3,
+          "boundaries": 15
+        }
+      ],
+      "native_sha256": "13ac0a7fbdd1373636bb6db4d9ca75422f3cc19c9a52bce2d21ba4f8f0f951c9",
+      "wasm_sha256": "545816c8d72f128735d7ac68d1a3233a7c0fa50ba0a6d06653654083bd322ef6"
+    }
+  },
+  "discovery": {
+    "passed": true,
+    "command": "target/debug/engine schema",
+    "contracts": {
+      "3": {
+        "authority": "ordinary_kinematic_only",
+        "commands": [
+          "move_to",
+          "move_and_collide",
+          "teleport"
+        ],
+        "completion": "one_step_then_hold",
+        "coordinates": "world_xyz_xy_z_zero",
+        "dimension": 3,
+        "max_commands": 128,
+        "motion_test": {
+          "authority": "query_only_no_velocity_or_movement_admission",
+          "function": "test_motion",
+          "pose": "explicit_world_origin_and_orientation_admitted_scale",
+          "request": "engine_core::motion_test::MotionTest",
+          "result": "engine_core::motion_test::MotionTestResult",
+          "source": "incarnation_pinned_nonsensor_convex_or_compound",
+          "state": "read_only_admitted_physics_snapshot"
+        },
+        "receipts": "explicit_acknowledgement",
+        "recovery_test": {
+          "clearance_meters": [
+            0,
+            1
+          ],
+          "correction": "explicit_translation_suggestion_not_swept_or_applied",
+          "function": "test_recovery",
+          "max_contacts": 64,
+          "max_distance_meters": 10,
+          "max_iterations": 16,
+          "max_pair_tests": 65536,
+          "overflow": "error_never_partial_success",
+          "request": "engine_core::recovery_test::RecoveryTest",
+          "result": "engine_core::recovery_test::RecoveryTestResult",
+          "state": "read_only_admitted_physics_snapshot",
+          "tolerance_meters": 1e-05
+        },
+        "sweep": {
+          "blockers": "reconciled_stationary_snapshot",
+          "filters": "source_collision_masks_pair_exclusions_enabled_nonsensors",
+          "geometry": "admitted_collider_convex_or_compound_fixed_orientation",
+          "hit_identity": "historical_entity_incarnation",
+          "margin": "backoff_along_displacement_0_to_1_meters",
+          "penetration": "stop_without_recovery",
+          "touching": "allow_tangential_or_separating_motion"
+        },
+        "timing": "next_positive_solver_step",
+        "version": 4
+      },
+      "2": {
+        "authority": "ordinary_kinematic_only",
+        "commands": [
+          "move_to",
+          "move_and_collide",
+          "teleport"
+        ],
+        "completion": "one_step_then_hold",
+        "coordinates": "world_xyz_xy_z_zero",
+        "dimension": 2,
+        "max_commands": 128,
+        "motion_test": {
+          "authority": "query_only_no_velocity_or_movement_admission",
+          "function": "test_motion",
+          "pose": "explicit_world_origin_and_orientation_admitted_scale",
+          "request": "engine_core::motion_test::MotionTest",
+          "result": "engine_core::motion_test::MotionTestResult",
+          "source": "incarnation_pinned_nonsensor_convex_or_compound",
+          "state": "read_only_admitted_physics_snapshot"
+        },
+        "receipts": "explicit_acknowledgement",
+        "recovery_test": {
+          "clearance_meters": [
+            0,
+            1
+          ],
+          "correction": "explicit_translation_suggestion_not_swept_or_applied",
+          "function": "test_recovery",
+          "max_contacts": 64,
+          "max_distance_meters": 10,
+          "max_iterations": 16,
+          "max_pair_tests": 65536,
+          "overflow": "error_never_partial_success",
+          "request": "engine_core::recovery_test::RecoveryTest",
+          "result": "engine_core::recovery_test::RecoveryTestResult",
+          "state": "read_only_admitted_physics_snapshot",
+          "tolerance_meters": 1e-05
+        },
+        "sweep": {
+          "blockers": "reconciled_stationary_snapshot",
+          "filters": "source_collision_masks_pair_exclusions_enabled_nonsensors",
+          "geometry": "admitted_collider_convex_or_compound_fixed_orientation",
+          "hit_identity": "historical_entity_incarnation",
+          "margin": "backoff_along_displacement_0_to_1_meters",
+          "penetration": "stop_without_recovery",
+          "touching": "allow_tangential_or_separating_motion"
+        },
+        "timing": "next_positive_solver_step",
+        "version": 4
+      }
+    }
+  },
+  "storage": {
+    "cache": "Existing repository target; no private cache or new game",
+    "before_rounded": {
+      "target": "25 GiB",
+      "test-results": "13 GiB",
+      "free": "270 GiB"
+    },
+    "after": [
+      "25G\ttarget",
+      " 14G\ttest-results"
+    ],
+    "cleanup_removed_files": 31,
+    "cleanup_removed_bytes": 1798588304,
+    "cleanup_sha256": "abbb39073b6de93557b6af2fe4b7dbb07d5e560858dbfb47f4349fca52d646ee"
+  },
+  "artifact_sha256": {
+    "target/debug/engine": "02ffcde16860c26398323861b54ee8464e07b1714e8305427b1100a2d1ac36d3",
+    "web/pkg/engine_web_bg.wasm": "ef0d094dc07adab38e04d12462247d5fa100c9cdc448273dc6b27d747689eab6"
+  },
+  "limits": [
+    "Queries read admitted physics state without reconciling live edits; blockers are stationary samples, not predictions of concurrent motion.",
+    "Explicit translation suggestions only; no automatic application, swept correction path or global placement guarantee.",
+    "Closest contacts per source/blocker shape pair, not full solver manifolds. Overflow/work exhaustion errors cannot return partial success.",
+    "Exact save compatibility changes with catalog/simulation identity."
+  ],
+  "evidence_directory": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/recovery-test-20261023",
+  "documentation": {
+    "passed": true,
+    "checked_links": 688
+  }
+}

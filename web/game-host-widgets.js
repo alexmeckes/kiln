@@ -3,6 +3,8 @@
 export const WIDGET = 'engine.ui_widget@1';
 export function widgetTag(widget) {
   switch (widget?.control.kind) {
+    case 'collection':
+      return 'DIV';
     case 'text_entry':
       return widget.control.multiline ? 'TEXTAREA' : 'INPUT';
     case 'toggle':
@@ -51,10 +53,14 @@ export class WidgetDevices {
     return this.host.scene?.entities[id]?.components[WIDGET];
   }
   bind(id, node, listen) {
+    if (this.definition(id)?.control.kind === 'collection') {
+      bindCollection(this, id, node, listen);
+      return;
+    }
     const local = (event) => event.stopPropagation?.();
     listen('compositionstart', (event) => {
       local(event);
-      this.composing.add(id);
+      if (this.host.enabled && this.host.report.elements[id]?.interactive) this.composing.add(id);
     });
     listen('compositionend', (event) => {
       local(event);
@@ -81,6 +87,10 @@ export class WidgetDevices {
     listen('keyup', local);
     listen('pointerdown', (event) => {
       local(event);
+      if (!this.host.enabled || !this.host.report.elements[id]?.interactive) {
+        event.preventDefault?.();
+        return;
+      }
       this.host.focus(id, false);
     });
     for (const event of ['click', 'pointerup', 'pointermove']) listen(event, local);
@@ -129,6 +139,16 @@ export class WidgetDevices {
       default:
         throw new Error('Unknown widget kind');
     }
+    this.queueValue(id, value);
+  }
+  collectionCommand(id, command) {
+    collectionCommand(this, id, command);
+  }
+  collectionView(id) {
+    return collectionProjection(this, id).view;
+  }
+  queueValue(id, value) {
+    const state = this.host.report.elements[id].widget;
     if (value.kind === 'number' && !Number.isFinite(value.value)) {
       this.rejected++;
       return;
@@ -166,8 +186,14 @@ export class WidgetDevices {
     }
     this.pending.set(id, message);
   }
-  messages(limit = 32) {
-    const messages = [...this.pending.values()].slice(0, limit);
+  messages(limit = 32, byteLimit = 48 * 1024) {
+    const messages = [];
+    for (const message of this.pending.values()) {
+      if (messages.length >= limit) break;
+      if (new TextEncoder().encode(JSON.stringify([...messages, message])).byteLength > byteLimit)
+        break;
+      messages.push(message);
+    }
     for (const message of messages) {
       this.submitted.set(message.entity, message);
       this.pending.delete(message.entity);
@@ -197,6 +223,10 @@ export class WidgetDevices {
       widget.disabled ||
       (widget.read_only && control.kind !== 'text_entry');
     node.readOnly = widget.read_only;
+    if (control.kind === 'collection') {
+      renderCollection(this, id, node);
+      return;
+    }
     if (control.kind === 'text_entry') {
       if (!control.multiline) node.type = 'text';
       node.autocomplete = 'off';
@@ -232,5 +262,384 @@ export class WidgetDevices {
     } else if (control.kind === 'list') {
       for (const option of node.options) option.selected = state.value.value.includes(option.value);
     } else if (node.value !== String(state.value.value)) node.value = String(state.value.value);
+  }
+}
+
+// Fixed-size cell pool. Rust owns range, stable identities and all navigation.
+function collectionProjection(devices, id, command = null) {
+  const resolved = devices.host.report.elements[id];
+  const pending = devices.pending.get(id) || devices.submitted.get(id);
+  const state = resolved.widget;
+  if (!command && !pending && resolved.collection)
+    return { value: state.value.value, view: resolved.collection };
+  // A recreated owner can reuse revision zero. Drafts also pin collection
+  // content and incarnation; feedback may sample before DOM bindings reconcile.
+  const draft = pending?.payload.value;
+  const current = state.value.value;
+  const value =
+    pending?.payload.expected_revision === state.revision &&
+    draft?.kind === 'collection' &&
+    draft.value.source === current.source &&
+    draft.value.owner_generation === current.owner_generation
+      ? draft.value
+      : current;
+  return JSON.parse(
+    devices.host.simulation.ui_collection(
+      JSON.stringify({ entity: id, value, size: resolved.rect.slice(2), command }),
+    ),
+  );
+}
+
+function collectionCommand(devices, id, command) {
+  const widget = devices.definition(id);
+  if (
+    !devices.host.enabled ||
+    !devices.host.report.elements[id]?.interactive ||
+    widget.disabled ||
+    widget.read_only
+  )
+    return;
+  try {
+    const { value } = collectionProjection(devices, id, command);
+    devices.queueValue(id, { kind: 'collection', value });
+    const node = devices.host.nodes.get(id);
+    if (node) renderCollection(devices, id, node);
+  } catch (error) {
+    devices.rejected++;
+    devices.host.onError(error);
+  }
+}
+
+function bindCollection(devices, id, node, listen) {
+  let pressed = null;
+  const stop = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  listen('pointerdown', (event) => {
+    if (devices.host.collectionTouch.event(id, event, 'down')) {
+      pressed = null;
+      return;
+    }
+    stop(event);
+    if (!devices.host.enabled || !devices.host.report.elements[id]?.interactive) return;
+    devices.host.focus(id);
+    if (devices.host.report.elements[id]?.drag_source) {
+      devices.host.pointerDown(id, event);
+      if (devices.host.dragState.pointer !== `pointer:${event.pointerId}`) return;
+    }
+    const cell = event.target.closest('[data-item-id]');
+    pressed =
+      cell && node.contains(cell)
+        ? { id: cell.dataset.itemId, revision: devices.host.report.elements[id].widget.revision }
+        : null;
+  });
+  listen('pointermove', (event) => {
+    if (!devices.host.collectionTouch.event(id, event, 'move')) devices.host.pointerMove(event);
+  });
+  listen('pointerup', (event) => {
+    if (devices.host.collectionTouch.event(id, event, 'up')) return;
+    const host = devices.host;
+    if (!host.report.elements[id]?.drag_source) return;
+    host.flushDragPoint();
+    const owned =
+      host.dragState.source === id && host.dragState.pointer === `pointer:${event.pointerId}`;
+    if (!owned) return;
+    const output = host.transitionDrag({
+      kind: 'up',
+      pointer: `pointer:${event.pointerId}`,
+      point: host.dragCoordinates(event),
+    });
+    const captured = pressed;
+    pressed = null;
+    const cell = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-item-id]');
+    if (
+      owned &&
+      output.events.length === 0 &&
+      captured &&
+      captured.revision === host.report.elements[id]?.widget.revision &&
+      node.contains(cell) &&
+      cell?.dataset.itemId === captured.id
+    )
+      collectionCommand(devices, id, { kind: 'select', id: captured.id });
+    host.suppressClick.delete(id);
+  });
+  listen('lostpointercapture', (event) => {
+    if (!devices.host.collectionTouch.event(id, event, 'cancel'))
+      devices.host.pointerEnd(event, true);
+  });
+  listen('click', (event) => {
+    stop(event);
+    if (devices.host.report.elements[id]?.drag_source) return;
+    const cell = event.target.closest('[data-item-id]');
+    const captured = pressed;
+    pressed = null;
+    if (
+      captured &&
+      captured.revision === devices.host.report.elements[id]?.widget.revision &&
+      cell?.dataset.itemId === captured.id
+    )
+      collectionCommand(devices, id, { kind: 'select', id: captured.id });
+  });
+  listen('pointercancel', (event) => {
+    if (devices.host.collectionTouch.event(id, event, 'cancel')) return;
+    pressed = null;
+    devices.host.pointerEnd(event, true);
+  });
+  listen('blur', () => {
+    if (devices.host.collectionTouch.state.entity === id) devices.host.collectionTouch.cancel();
+    pressed = null;
+  });
+  listen('keydown', (event) => {
+    devices.host.collectionTouch.cancel();
+    if (['Tab', 'Escape'].includes(event.code)) {
+      if (event.code === 'Escape') devices.cancel(id);
+      devices.host.keyDown(event);
+      event.stopPropagation();
+      return;
+    }
+    stop(event);
+    collectionCommand(devices, id, { kind: 'key', code: event.code });
+  });
+  listen('keyup', (event) => event.stopPropagation());
+  listen(
+    'wheel',
+    (event) => {
+      stop(event);
+      const unit =
+        event.deltaMode === 1
+          ? 16
+          : event.deltaMode === 2
+            ? devices.host.report.elements[id].rect[3]
+            : 1;
+      devices.host.collectionTouch.cancel();
+      collectionCommand(devices, id, { kind: 'scroll', delta: event.deltaY * unit });
+    },
+    { passive: false },
+  );
+}
+
+function renderCollection(devices, id, node) {
+  const { view } = collectionProjection(devices, id);
+  node.setAttribute('role', 'listbox');
+  node.setAttribute(
+    'aria-multiselectable',
+    String(devices.definition(id).control.collection.max_selected > 1),
+  );
+  node.style.overflow = 'hidden';
+  node.style.touchAction = 'none';
+  let pool = node.querySelector('[data-collection-pool]');
+  if (!pool) {
+    pool = document.createElement('div');
+    pool.dataset.collectionPool = '';
+    Object.assign(pool.style, { position: 'absolute', inset: '0', overflow: 'hidden' });
+    node.append(pool);
+  }
+  // Slots are reused. Event handlers live on the owner and capture stable IDs,
+  // never a row index or a DOM node's previous occupant.
+  while (pool.children.length < view.cells.length) {
+    const cell = document.createElement('div');
+    cell.setAttribute('role', 'option');
+    Object.assign(cell.style, {
+      position: 'absolute',
+      overflow: 'hidden',
+      whiteSpace: 'nowrap',
+      boxSizing: 'border-box',
+      padding: '2px 4px',
+    });
+    pool.append(cell);
+  }
+  let active = '';
+  for (let slot = 0; slot < pool.children.length; slot++) {
+    const cell = pool.children[slot],
+      item = view.cells[slot];
+    cell.hidden = !item;
+    if (!item) {
+      delete cell.dataset.itemId;
+      delete cell.dataset.paint;
+      continue;
+    }
+    if (item.focused) active = `collection-${id}-${slot}`;
+    const signature = JSON.stringify(item);
+    if (cell.dataset.paint === signature) {
+      if (item.presentation) paintCollectionCell(devices.host, cell, item.presentation);
+      continue;
+    }
+    cell.dataset.paint = signature;
+    cell.id = `collection-${id}-${slot}`;
+    cell.dataset.itemId = item.id;
+    if (item.presentation) {
+      paintCollectionCell(devices.host, cell, item.presentation);
+    } else {
+      devices.host.writeImage(cell, null, devices.host.simulation);
+      cell.textContent = item.label;
+      cell.style.padding = '2px 4px';
+      cell.style.border = 'none';
+      cell.style.boxShadow = 'none';
+    }
+    cell.setAttribute('aria-selected', String(item.selected));
+    cell.setAttribute('aria-disabled', String(item.disabled));
+    cell.setAttribute('aria-posinset', String(item.index + 1));
+    cell.setAttribute('aria-setsize', String(view.total));
+    const [x, y, w, h] = item.rect;
+    Object.assign(cell.style, {
+      left: `${x}px`,
+      top: `${y}px`,
+      width: `${w}px`,
+      height: `${h}px`,
+      opacity: item.presentation ? String(item.presentation.opacity) : item.disabled ? '0.45' : '1',
+      background: item.presentation
+        ? collectionColor(item.presentation.paint.background)
+        : item.selected
+          ? '#285b85'
+          : 'transparent',
+      outline: item.presentation ? 'none' : item.focused ? '1px solid #8bd5ff' : 'none',
+      outlineOffset: '-1px',
+    });
+  }
+  if (active) node.setAttribute('aria-activedescendant', active);
+  else node.removeAttribute('aria-activedescendant');
+}
+
+// Shared Rust reports own cell geometry, glyphs, atlas sampling and state paint.
+function collectionColor(c) {
+  return `rgba(${c[0] * 255},${c[1] * 255},${c[2] * 255},${c[3]})`;
+}
+function paintCollectionCell(host, cell, presentation) {
+  cell.style.padding = '0';
+  // Inset shadow paints a border without changing the shared content coordinates.
+  cell.style.border = 'none';
+  cell.style.boxShadow = `inset 0 0 0 ${presentation.paint.border_width}px ${collectionColor(presentation.paint.border_color)}`;
+  let parts = [...cell.querySelectorAll(':scope > [data-collection-text]')];
+  if (!parts.length) cell.textContent = '';
+  while (parts.length < presentation.texts.length) {
+    const node = document.createElement('div');
+    node.dataset.collectionText = '';
+    Object.assign(node.style, { position: 'absolute', overflow: 'hidden', pointerEvents: 'none' });
+    cell.append(node);
+    parts.push(node);
+  }
+  parts.forEach((node, index) => {
+    const part = presentation.texts[index];
+    node.hidden = !part;
+    if (!part) {
+      host.writeText(node, null, '', host.simulation);
+      return;
+    }
+    const [x, y, w, h] = part.rect;
+    Object.assign(node.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+    host.writeText(node, part.text, part.text.plain_text, host.simulation);
+  });
+  host.writeImage(cell, presentation.image, host.simulation);
+}
+
+// Device clocks and pointer capture only. Rust owns tap/scroll/hold arbitration.
+export class CollectionTouch {
+  constructor(host) {
+    this.host = host;
+    this.state = {};
+    this.capture = null;
+  }
+  observation(id) {
+    const host = this.host;
+    const e = host.report.elements[id];
+    if (!e?.collection || e.widget?.value.kind !== 'collection') return null;
+    const view = host.widgets.collectionView(id);
+    return {
+      entity: id,
+      generation: host.report.routing.lifetimes[id],
+      source: e.widget.value.value.source,
+      rect: e.rect,
+      clip: e.clip,
+      enabled:
+        host.enabled &&
+        e.visible &&
+        e.interactive &&
+        host.report.routing.eligible_controls.includes(id),
+      drag_enabled: !!e.drag_source && !e.drag_source.disabled,
+      cells: view.cells.map(({ id, rect, disabled }) => ({ id, rect, disabled })),
+      scroll: view.scroll,
+      scroll_max: view.scroll_max,
+    };
+  }
+  transition(command, id = this.state.entity) {
+    const host = this.host;
+    const pointer = this.state.pointer;
+    const result = JSON.parse(
+      host.simulation.ui_collection_touch(
+        JSON.stringify({
+          observation: id ? this.observation(id) : null,
+          state: this.state,
+          command,
+        }),
+      ),
+    );
+    this.state = result.state;
+    const output = result.output;
+    if (output.scroll_delta)
+      host.widgets.collectionCommand(output.entity, { kind: 'scroll', delta: output.scroll_delta });
+    if (output.select)
+      host.widgets.collectionCommand(output.entity, { kind: 'select', id: output.select });
+    for (const command of output.drag) {
+      if (command.kind === 'cancel' && host.dragState.pointer !== pointer) continue;
+      if (host.dragBlocked && command.kind !== 'cancel') continue;
+      host.transitionDrag(command);
+    }
+    if (this.state.phase === 'drag' && host.dragState.pointer !== this.state.pointer)
+      this.state = {};
+    if (!this.state.pointer) this.release();
+    return output.handled;
+  }
+  frame() {
+    if (this.state.entity)
+      this.transition({ kind: 'frame', elapsed_ms: Math.floor(performance.now()) });
+  }
+  event(id, event, kind) {
+    if (event.pointerType !== 'touch') return false;
+    event.preventDefault();
+    event.stopPropagation();
+    const host = this.host;
+    const pointer = `pointer:${event.pointerId}`;
+    if (kind !== 'down' && this.state.pointer !== pointer) return true;
+    if (kind === 'down' && (!host.enabled || host.pointers.size >= 10 || host.dragState.source))
+      return true;
+    const handled = this.transition(
+      kind === 'cancel'
+        ? { kind }
+        : {
+            kind,
+            pointer,
+            point: host.dragCoordinates(event),
+            elapsed_ms: Math.floor(performance.now()),
+          },
+      kind === 'down' ? id : undefined,
+    );
+    if (kind === 'down' && handled) {
+      this.capture = { id, pointerId: event.pointerId };
+      host.pointers.set(event.pointerId, { entity: id, collectionTouch: true });
+      host.focus(id);
+      host.unlock();
+      try {
+        host.nodes.get(id)?.setPointerCapture(event.pointerId);
+      } catch (error) {
+        this.cancel();
+        host.onError(error);
+      }
+    }
+    return true;
+  }
+  release() {
+    const capture = this.capture;
+    this.capture = null;
+    if (!capture) return;
+    this.host.pointers.delete(capture.pointerId);
+    try {
+      this.host.nodes.get(capture.id)?.releasePointerCapture(capture.pointerId);
+    } catch {}
+  }
+  cancel(discard = false) {
+    if (!discard && this.state.entity) this.transition({ kind: 'cancel' });
+    this.state = {};
+    this.release();
   }
 }

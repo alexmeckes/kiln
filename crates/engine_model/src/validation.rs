@@ -19,6 +19,30 @@ type DecodeKey = (*const Value, TypeId);
 type Decoded = Result<Rc<dyn Any>, String>;
 type SharedDecode<'scene> = Option<(&'scene Value, Decoded)>;
 
+/// Borrowed values withheld only in an internal live-validation projection.
+/// Public scenes, snapshots and checkpoints always encode complete payloads.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct RuntimeValidationValues<'world> {
+    values: BTreeMap<(&'world str, &'world str), &'world dyn Any>,
+}
+
+impl<'world> RuntimeValidationValues<'world> {
+    #[doc(hidden)]
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    #[doc(hidden)]
+    pub fn insert(&mut self, entity: &'world str, component: &'world str, value: &'world dyn Any) {
+        self.values.insert((entity, component), value);
+    }
+
+    pub(crate) fn get(&self, entity: &str, component: &str) -> Option<&dyn Any> {
+        self.values.get(&(entity, component)).copied()
+    }
+}
+
 /// An ephemeral view supplied to opt-in scene validators. `decode` reuses a
 /// component's deserialization, not its semantic validation result. Successfully
 /// decoded components remain readable even when their semantic validator failed.

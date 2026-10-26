@@ -1,5 +1,5 @@
 import { uiImageUrl } from './game-host-ui-images.js';
-import { WidgetDevices, WIDGET, widgetTag } from './game-host-widgets.js';
+import { CollectionTouch, WidgetDevices, WIDGET, widgetTag } from './game-host-widgets.js';
 // DOM/device adapter for Rust's resolved UI. This module never resolves authored
 // layout or maps controls to game actions; those operations belong to Wasm.
 const measuredFonts = new Map();
@@ -64,9 +64,15 @@ export async function prepareMeasuredUiFonts(simulation, { signal } = {}) {
     simulation.ui_layout(JSON.stringify({ viewport: [1024, 768], scroll: {} })),
   );
   const families = new Set(
-    Object.values(report.elements).flatMap((element) =>
-      element.text && !element.text.shaped ? [element.text.font] : [],
-    ),
+    Object.values(report.elements).flatMap((element) => {
+      const texts = [
+        element.text,
+        ...(element.collection?.cells || []).flatMap((cell) =>
+          (cell.presentation?.texts || []).map((part) => part.text),
+        ),
+      ];
+      return texts.filter((text) => text && !text.shaped).map((text) => text.font);
+    }),
   );
   const ready = Promise.all(
     [...families].map((family) => measuredFont(family, simulation).promise),
@@ -95,6 +101,7 @@ export class GameHostUi {
     this.onError = onError;
     this.nodes = new Map();
     this.widgets = new WidgetDevices(this);
+    this.collectionTouch = new CollectionTouch(this);
     // Cache only values this adapter has written, never authored/layout state.
     // Every render still obtains a fresh Rust report, including at the same tick.
     this.nodeValues = new WeakMap();
@@ -111,17 +118,61 @@ export class GameHostUi {
     this.enabled = false;
     this.hovered = null;
     this.focused = null;
+    this.focusState = {};
+    this.popupState = {};
+    this.popupPoint = null;
     this.navigationScroll = null;
     this.padNavigation = new Map();
     this.suppressClick = new Set();
     this.rejectedControls = 0;
+    this.dragState = {};
+    this.dragFeedback = null;
+    this.dragQueue = [];
+    this.dragPoint = null;
+    this.dragBlocked = false;
+    this.dragDrainTick = null;
+    // Observe the physical pointer independently of DOM interception. Rust's
+    // compact surfaces decide whether a passive descendant or control owns it.
+    // Capture runs before UI controls and native widgets stop propagation.
+    globalThis.window?.addEventListener(
+      'pointermove',
+      (event) => {
+        this.popupPoint =
+          this.enabled && event.pointerType !== 'touch' ? this.dragCoordinates(event) : null;
+        if (this.simulation) this.transitionPopup();
+      },
+      true,
+    );
+    globalThis.window?.addEventListener(
+      'pointerout',
+      (event) => {
+        if (event.relatedTarget !== null) return;
+        this.popupPoint = null;
+        if (this.simulation) this.transitionPopup();
+      },
+      true,
+    );
+    globalThis.window?.addEventListener(
+      'pointerdown',
+      (event) => {
+        if (event.pointerType !== 'touch') return;
+        if (this.collectionTouch.state.phase === 'coast') this.collectionTouch.cancel();
+        this.popupPoint = null;
+        if (this.simulation) this.transitionPopup();
+      },
+      true,
+    );
   }
   setEnabled(enabled) {
     if (this.enabled && !enabled) this.clearInput();
     this.enabled = enabled;
   }
-  clearInput() {
+  clearInput(cancelDrag = true) {
+    this.collectionTouch.cancel(!cancelDrag);
+    this.dragPoint = null;
+    if (cancelDrag && this.dragState.source) this.transitionDrag({ kind: 'cancel' });
     this.hovered = null;
+    this.popupPoint = null;
     // Remove ownership before releasePointerCapture: lostcapture can dispatch
     // synchronously, and it must never cancel a different/new owner.
     const pointers = [...this.pointers];
@@ -131,7 +182,9 @@ export class GameHostUi {
     this.keyHolds.clear();
     this.padNavigation.clear();
     this.suppressClick.clear();
-    this.focus(null);
+    this.focusState = {};
+    this.focus(null, true, true, true);
+    this.popupState = {};
     this.navigationScroll = null;
     for (const [pointer, owner] of pointers) {
       this.resetStick(owner.entity);
@@ -141,8 +194,17 @@ export class GameHostUi {
     }
   }
   reset() {
-    this.clearInput();
+    // A replaced runtime may already be freed. Drop old device work without
+    // asking it to publish cancellation into the newly admitted session.
+    this.clearInput(false);
     this.widgets.reset();
+    this.paintDragFeedback(null);
+    this.dragState = {};
+    this.dragQueue = [];
+    this.dragPoint = null;
+    this.dragBlocked = false;
+    this.dragDrainTick = null;
+    this.focusState = {};
     for (const node of this.nodes.values()) node.remove();
     this.nodes.clear();
     this.nodeValues = new WeakMap();
@@ -164,9 +226,25 @@ export class GameHostUi {
       rejected_controls: this.rejectedControls,
       pending_edits: this.widgets.pending.size,
       rejected_edits: this.widgets.rejected,
+      drag: structuredClone(this.dragState),
+      collection_touch: structuredClone(this.collectionTouch.state),
+      drag_feedback: structuredClone(this.dragFeedback),
+      pending_drag_messages: this.dragQueue.length,
+      popup: structuredClone(this.popupState),
     };
   }
   render(scene, simulation, projectWorldPoints = null, alpha = 1) {
+    // Hiding, disabling or replacing a DOM node can synchronously dispatch blur.
+    // Those device notifications must not issue Clear against the new report
+    // before shared reconciliation restores a closing scope's saved focus.
+    this.rendering = true;
+    try {
+      return this.renderObservation(scene, simulation, projectWorldPoints, alpha);
+    } finally {
+      this.rendering = false;
+    }
+  }
+  renderObservation(scene, simulation, projectWorldPoints, alpha) {
     if (
       (this.scene && this.scene.id !== scene.id) ||
       (this.simulation && this.simulation !== simulation)
@@ -199,6 +277,7 @@ export class GameHostUi {
         projections[id] = projected[index]?.slice(0, 2) ?? null;
       });
     }
+    const previousLifetimes = this.report.routing?.lifetimes;
     this.report = !hasUi
       ? emptyReport()
       : JSON.parse(
@@ -206,7 +285,44 @@ export class GameHostUi {
             ? simulation.ui_layout_projected(request, JSON.stringify(projections))
             : simulation.ui_layout(request),
         );
+    if (
+      this.dragDrainTick !== null &&
+      this.dragQueue.length === 0 &&
+      simulation.current_tick?.() !== this.dragDrainTick
+    ) {
+      this.transitionDrag({ kind: 'synchronize' });
+      this.dragDrainTick = null;
+    }
+    this.collectionTouch.frame();
+    this.flushDragPoint();
+    if (this.dragState.source) this.transitionDrag({ kind: 'reconcile' });
     this.focusIds = new Set(this.report.focus_order);
+    if (
+      this.hovered &&
+      previousLifetimes &&
+      previousLifetimes[this.hovered] !== this.report.routing?.lifetimes?.[this.hovered]
+    )
+      this.hovered = null;
+    // Resolve scope/lifetime focus before sampling tooltip activation. DOM focus
+    // is reconciled again after new nodes exist below.
+    if (this.report.routing && Object.keys(this.report.popups || {}).length)
+      this.transitionFocus({ kind: 'reconcile' });
+    this.transitionPopup();
+    // All controls are sibling DOM nodes. Stable ranks preserve Rust's paint/hit
+    // order even when a lower UUID is spawned or its device node is recreated.
+    const stackOrder = new Map(
+      Object.entries(this.report.elements)
+        .sort(([leftId, left], [rightId, right]) =>
+          left.z_index !== right.z_index
+            ? left.z_index - right.z_index
+            : leftId < rightId
+              ? -1
+              : leftId > rightId
+                ? 1
+                : 0,
+        )
+        .map(([id], index) => [id, index]),
+    );
     this.scrollTargets.clear();
     const alive = new Set();
     for (const [id, resolved] of Object.entries(this.report.elements)) {
@@ -222,7 +338,9 @@ export class GameHostUi {
       const widget = entity.components[WIDGET];
       const tag = widgetTag(widget) || (ui.kind === 'button' || control ? 'BUTTON' : 'DIV');
       let node = this.nodes.get(id);
-      if (node && node.tagName !== tag) {
+      const reincarnated =
+        previousLifetimes && previousLifetimes[id] !== this.report.routing?.lifetimes?.[id];
+      if (node && (node.tagName !== tag || reincarnated)) {
         this.cancelEntity(id);
         node.remove();
         this.nodes.delete(id);
@@ -316,19 +434,27 @@ export class GameHostUi {
       );
       this.writeProgress(node, resolved.progress);
       this.writeImage(node, resolved.image, simulation);
-      this.write(node, 'style', 'zIndex', String(resolved.z_index));
+      this.write(node, 'style', 'zIndex', String(stackOrder.get(id)));
       const scrollTarget = this.scrollTarget(id);
       this.write(
         node,
         'style',
         'pointerEvents',
-        this.enabled && resolved.visible && (resolved.interactive || scrollTarget)
+        this.enabled &&
+          !this.tooltipMember(id) &&
+          this.eligible(id) &&
+          resolved.visible &&
+          (resolved.interactive || resolved.drag_source || resolved.drop_target || scrollTarget)
           ? 'auto'
           : 'none',
       );
       if (entity.components[LAYOUT]?.overflow === 'scroll') this.scroll[id] = [...resolved.scroll];
-      if (!resolved.visible || (!resolved.interactive && !scrollTarget))
-        this.cancelEntity(id, true);
+      if (
+        !this.eligible(id) ||
+        !resolved.visible ||
+        (!resolved.interactive && !resolved.drag_source && !resolved.drop_target && !scrollTarget)
+      )
+        this.cancelEntity(id, this.eligible(id));
     }
     for (const [id, node] of this.nodes)
       if (!alive.has(id)) {
@@ -339,7 +465,220 @@ export class GameHostUi {
         this.widgets.forget(id);
         delete this.scroll[id];
       }
-    if (this.focused && !this.focusIds.has(this.focused)) this.focus(null);
+    if (this.report.routing) this.transitionFocus({ kind: 'reconcile' });
+    else if (this.focused && !this.focusIds.has(this.focused)) this.focus(null);
+  }
+  transitionFocus(command) {
+    if (!this.simulation?.ui_focus)
+      throw new Error('This runtime does not provide shared UI focus routing');
+    const result = JSON.parse(
+      this.simulation.ui_focus(
+        JSON.stringify({
+          report: {
+            focus_order: this.report.focus_order,
+            routing: this.report.routing,
+            rectangles: Object.fromEntries(
+              Object.entries(this.report.elements).map(([id, element]) => [id, element.rect]),
+            ),
+          },
+          state: this.focusState,
+          command,
+        }),
+      ),
+    );
+    this.focusState = result.state;
+    this.focus(result.focused, true, true);
+    return Boolean(result.focused);
+  }
+
+  tooltipMember(id) {
+    return Object.values(this.report.popups || {}).some(
+      (popup) => popup.declaration.mode === 'tooltip' && popup.members.includes(id),
+    );
+  }
+  transitionPopup() {
+    if (!Object.keys(this.report.popups || {}).length) {
+      this.popupState = {};
+      return;
+    }
+    if (!this.simulation?.ui_popup)
+      throw new Error('This runtime does not provide shared UI popup routing');
+    const result = JSON.parse(
+      this.simulation.ui_popup(
+        JSON.stringify({
+          report: {
+            popups: this.report.popups,
+            hover_surfaces: this.report.popup_hover_surfaces || {},
+          },
+          state: this.popupState,
+          sample: {
+            elapsed_ms: Math.floor(performance.now()),
+            hovered: null,
+            focused: this.enabled ? this.focused : null,
+            pointer: this.enabled ? this.popupPoint : null,
+          },
+        }),
+      ),
+    );
+    this.popupState = result.state;
+    // Placement, eligibility, delay and lifetime decisions all come from Rust.
+    for (const [id, visible] of Object.entries(result.visibility))
+      if (this.report.elements[id]) this.report.elements[id].visible = visible;
+  }
+
+  dragObservation(command = {}) {
+    return {
+      elements: Object.fromEntries(
+        Object.entries(this.report.elements).map(([id, element]) => [
+          id,
+          {
+            rect: element.rect,
+            clip: element.clip,
+            z_index: element.z_index,
+            visible: element.visible,
+            interactive: element.interactive === true,
+            eligible: this.eligible(id),
+            generation: this.report.routing?.lifetimes?.[id] ?? 0,
+            source: element.drag_source ?? null,
+            target: element.drop_target ?? null,
+            collection:
+              element.widget?.value.kind === 'collection'
+                ? {
+                    source: element.widget.value.value.source,
+                    // Feedback and release share the same sampled destination cells.
+                    // Compact observations never transport labels or the full declaration.
+                    cells:
+                      (command.kind === 'down' && command.entity === id) ||
+                      (element.drop_target?.item_axis &&
+                        (this.dragState.source || command.kind === 'up'))
+                        ? this.widgets
+                            .collectionView(id)
+                            .cells.map(({ id, rect, disabled }) => ({ id, rect, disabled }))
+                        : [],
+                  }
+                : null,
+          },
+        ]),
+      ),
+    };
+  }
+  transitionDrag(command) {
+    if (!this.simulation?.ui_drag)
+      throw new Error('This runtime does not provide shared UI drag routing');
+    const invoke = (next) =>
+      JSON.parse(
+        this.simulation.ui_drag(
+          JSON.stringify({
+            report: this.dragObservation(next),
+            state: this.dragState,
+            command: next,
+          }),
+        ),
+      );
+    let result = invoke(command);
+    const bytes = (messages) => new TextEncoder().encode(JSON.stringify(messages)).byteLength;
+    // Keep one message and 4 KiB for terminal cancellation. Physical moves coalesce before
+    // invoking Rust, while every emitted semantic message stays in FIFO order.
+    if (
+      command.kind !== 'cancel' &&
+      (this.dragQueue.length + result.messages.length > 15 ||
+        bytes([...this.dragQueue, ...result.messages]) > 8 * 1024)
+    ) {
+      result = invoke({ kind: 'cancel' });
+      this.dragBlocked = true;
+      this.onError(new Error('UI drag queue reached its bounded capacity; capture canceled'));
+    }
+    this.dragState = result.state;
+    this.paintDragFeedback(result.feedback ?? null);
+    this.dragQueue.push(...result.messages);
+    if (!this.dragState.source) {
+      this.dragPoint = null;
+      for (const [pointer, owner] of this.pointers) {
+        if (!owner.drag) continue;
+        this.pointers.delete(pointer);
+        try {
+          this.nodes.get(owner.entity)?.releasePointerCapture?.(pointer);
+        } catch {}
+      }
+    }
+    return result;
+  }
+  paintDragFeedback(feedback) {
+    this.dragFeedback = feedback;
+    if (!feedback) {
+      this.dragGhost?.remove();
+      this.dragMarker?.remove();
+      this.dragGhost = this.dragMarker = null;
+      return;
+    }
+    const node = (kind) => {
+      const element = document.createElement('div');
+      element.dataset.dragFeedback = kind;
+      element.setAttribute('aria-hidden', 'true');
+      Object.assign(element.style, {
+        position: 'absolute',
+        pointerEvents: 'none',
+        zIndex: '2147483647',
+        boxSizing: 'border-box',
+        overflow: 'hidden',
+      });
+      return element;
+    };
+    const place = (element, rect) =>
+      Object.assign(element.style, {
+        left: `${rect[0]}px`,
+        top: `${rect[1]}px`,
+        width: `${rect[2]}px`,
+        height: `${rect[3]}px`,
+      });
+    this.dragGhost ??= node('ghost');
+    this.dragGhost.textContent = feedback.caption;
+    const font = this.simulation.ui_default_font_family();
+    const fontReady = this.ensureMeasuredFont({ font }, this.simulation);
+    Object.assign(this.dragGhost.style, {
+      background: 'rgba(15,26,41,0.95)',
+      color: 'white',
+      font: `14px/1.2 "${font}"`,
+      visibility: fontReady ? '' : 'hidden',
+      fontOpticalSizing: 'none',
+      padding: '4px',
+      whiteSpace: 'nowrap',
+    });
+    place(this.dragGhost, feedback.ghost);
+    if (feedback.target) {
+      this.dragMarker ??= node('target');
+      this.dragMarker.style.background = 'rgba(51,230,153,0.6)';
+      place(this.dragMarker, feedback.target.marker);
+      this.layer.appendChild(this.dragMarker);
+    } else {
+      this.dragMarker?.remove();
+      this.dragMarker = null;
+    }
+    this.layer.appendChild(this.dragGhost);
+  }
+  dragCoordinates(event) {
+    const rect = this.layer.getBoundingClientRect?.() || { left: 0, top: 0 };
+    return [event.clientX - rect.left, event.clientY - rect.top];
+  }
+  flushDragPoint() {
+    if (!this.dragPoint || !this.dragState.source) return;
+    const command = this.dragPoint;
+    this.dragPoint = null;
+    this.transitionDrag(command);
+  }
+  dragMessages() {
+    this.flushDragPoint();
+    const messages = this.dragQueue;
+    if (messages.length) this.dragDrainTick = this.simulation.current_tick?.() ?? null;
+    this.dragQueue = [];
+    this.dragBlocked = false;
+    return messages;
+  }
+  modalActive() {
+    return Boolean(this.enabled && this.report.routing?.active_modal);
+  }
+  eligible(id) {
+    return !this.report.routing || this.report.routing.eligible_controls.includes(id);
   }
   writeProgress(node, progress) {
     const values = this.values(node);
@@ -397,7 +736,7 @@ export class GameHostUi {
       node.style.isolation = 'isolate';
       const defs = document.createElementNS(namespace, 'defs');
       const bitmap = document.createElementNS(namespace, 'image');
-      const imageId = `engine-ui-image-${node.dataset.entityId}`;
+      const imageId = `engine-ui-image-${node.dataset.entityId || node.id}`;
       bitmap.setAttribute('id', imageId);
       bitmap.setAttribute('href', uiImageUrl(simulation, image.texture));
       bitmap.setAttribute('width', image.size[0]);
@@ -616,9 +955,11 @@ export class GameHostUi {
       if (this.hovered === id) this.hovered = null;
     });
     listen('focus', () => {
+      if (this.rendering) return;
       if (this.enabled) this.focus(id, false);
     });
     listen('blur', () => {
+      if (this.rendering) return;
       if (this.focused === id) this.focus(null, false);
       for (const [key, owner] of this.keyHolds)
         if (owner.entity === id) {
@@ -644,7 +985,7 @@ export class GameHostUi {
       'wheel',
       (event) => {
         consume(event);
-        if (!this.enabled) return;
+        if (!this.enabled || !this.eligible(id)) return;
         const target = this.scrollTarget(id);
         if (!target) return;
         const unit =
@@ -695,7 +1036,31 @@ export class GameHostUi {
     consume(event);
     if (!this.enabled || this.pointers.size >= 10 || this.pointers.has(event.pointerId)) return;
     const resolved = this.report.elements[id];
-    if (!resolved?.visible) return;
+    if (resolved?.drag_source) {
+      if (this.dragBlocked) return;
+      if (event.button !== undefined && event.button !== 0) return;
+      this.transitionDrag({
+        kind: 'down',
+        entity: id,
+        pointer: `pointer:${event.pointerId}`,
+        point: this.dragCoordinates(event),
+      });
+      if (this.dragState.source === id && this.dragState.pointer === `pointer:${event.pointerId}`) {
+        this.suppressClick.add(id);
+        this.pointers.set(event.pointerId, { entity: id, drag: true });
+        this.focus(id);
+        try {
+          this.nodes.get(id)?.setPointerCapture?.(event.pointerId);
+        } catch (error) {
+          this.transitionDrag({ kind: 'cancel' });
+          this.onError(error);
+          return;
+        }
+        this.unlock();
+      }
+      return;
+    }
+    if (!resolved?.visible || !resolved.interactive || !this.eligible(id)) return;
     const control = this.scene.entities[id].components[CONTROL];
     if (event.button !== undefined && event.button !== 0) return;
     if (
@@ -751,7 +1116,13 @@ export class GameHostUi {
     consume(event);
     const owner = this.pointers.get(event.pointerId);
     if (!owner || !this.enabled) return;
-    if (owner.control === 'stick') this.stick(owner, event);
+    if (owner.drag) {
+      this.dragPoint = {
+        kind: 'move',
+        pointer: `pointer:${event.pointerId}`,
+        point: this.dragCoordinates(event),
+      };
+    } else if (owner.control === 'stick') this.stick(owner, event);
     else if (owner.scroll) {
       const dx = owner.point[0] - event.clientX,
         dy = owner.point[1] - event.clientY;
@@ -767,6 +1138,19 @@ export class GameHostUi {
     consume(event);
     const owner = this.pointers.get(event.pointerId);
     if (!owner) return;
+    if (owner.drag) {
+      this.flushDragPoint();
+      if (this.dragState.source)
+        this.transitionDrag(
+          canceled
+            ? { kind: 'cancel' }
+            : {
+                kind: 'up',
+                pointer: `pointer:${event.pointerId}`,
+                point: this.dragCoordinates(event),
+              },
+        );
+    }
     this.pointers.delete(event.pointerId);
     if (canceled) this.pending.delete(event.pointerId);
     const node = this.nodes.get(owner.entity);
@@ -783,6 +1167,8 @@ export class GameHostUi {
     }
   }
   cancelEntity(id, preserveScroll = false) {
+    if (this.hovered === id) this.hovered = null;
+    if (this.dragState.source === id) this.transitionDrag({ kind: 'cancel' });
     this.widgets.cancel(id);
     for (const [pointer, owner] of this.pointers)
       if (owner.entity === id) {
@@ -797,7 +1183,9 @@ export class GameHostUi {
     for (const [pointer, owner] of this.pending)
       if (owner.entity === id) this.pending.delete(pointer);
     for (const [key, owner] of this.keyHolds) if (owner.entity === id) this.keyHolds.delete(key);
-    if (this.focused === id) this.focus(null);
+    // Keep the shared prior observation until reconcile can restore a closing
+    // scope. Clearing it here would erase history when the old node is removed.
+    if (this.focused === id) this.focus(null, true, Boolean(this.report.routing));
   }
   admitControl(id, pendingKey = null) {
     const active = new Set(
@@ -828,15 +1216,21 @@ export class GameHostUi {
     return { controls: [...values.values()] };
   }
   leaveFocus() {
+    if (this.modalActive()) return;
     this.focus(null);
     this.navigationScroll = null;
     for (const key of this.keyHolds.keys()) this.pending.delete(key);
     this.keyHolds.clear();
   }
-  focus(id, moveDom = true) {
+  focus(id, moveDom = true, resolved = false, skipPopup = false) {
+    if (this.report.routing && !resolved) {
+      this.transitionFocus(id ? { kind: 'set', value: id } : { kind: 'clear' });
+      return;
+    }
     if (id && !this.focusIds.has(id)) return;
     const previous = this.focused;
     this.focused = id;
+    if (!this.rendering && !skipPopup) this.transitionPopup();
     if (id) this.navigationScroll = this.scrollTarget(id);
     if (previous) {
       const node = this.nodes.get(previous);
@@ -850,6 +1244,12 @@ export class GameHostUi {
       this.nodes.get(previous)?.blur?.();
   }
   navigate(direction) {
+    if (this.report.routing) {
+      const vector = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[direction];
+      return this.transitionFocus(
+        vector ? { kind: 'direction', value: vector } : { kind: direction },
+      );
+    }
     const order = this.report.focus_order;
     if (!order.length) return false;
     let next = order[0];
@@ -901,26 +1301,31 @@ export class GameHostUi {
   capturesKey(code) {
     return (
       this.enabled &&
-      (code === 'Tab'
-        ? this.report.focus_order.length > 0
-        : (this.focused || this.navigationScroll) &&
-          [
-            'ArrowLeft',
-            'ArrowRight',
-            'ArrowUp',
-            'ArrowDown',
-            'Space',
-            'Enter',
-            'Escape',
-            'PageUp',
-            'PageDown',
-            'Home',
-            'End',
-          ].includes(code))
+      (this.modalActive() ||
+        (code === 'Tab'
+          ? this.report.focus_order.length > 0
+          : (this.focused || this.navigationScroll) &&
+            [
+              'ArrowLeft',
+              'ArrowRight',
+              'ArrowUp',
+              'ArrowDown',
+              'Space',
+              'Enter',
+              'Escape',
+              'PageUp',
+              'PageDown',
+              'Home',
+              'End',
+            ].includes(code)))
     );
   }
   keyDown(event) {
     if (!this.enabled) return false;
+    if (this.modalActive() && event.code === 'Escape') {
+      consume(event);
+      return true;
+    }
     if (event.code === 'Escape' && (this.focused || this.navigationScroll)) {
       this.leaveFocus();
       consume(event);

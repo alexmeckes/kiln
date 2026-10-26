@@ -48,6 +48,7 @@ pub mod root_motion;
 pub use motion_warp::*;
 pub mod background;
 pub mod runtime_tweens;
+mod runtime_validation;
 pub mod scene_layers;
 pub mod sequence;
 pub mod sequence_preview;
@@ -60,8 +61,11 @@ pub mod trails;
 pub mod transform_constraints;
 pub mod ui;
 pub mod ui_control;
+pub mod ui_drag;
+pub mod ui_focus;
 pub mod ui_layout;
 pub mod ui_locale;
+pub mod ui_popup;
 pub mod ui_progress;
 pub mod ui_shaping;
 mod ui_source;
@@ -69,6 +73,9 @@ pub mod ui_text;
 pub mod ui_visual;
 pub mod ui_world_anchor;
 pub use ui_shaping::*;
+pub mod ui_collection;
+mod ui_collection_presentation;
+pub use ui_collection_presentation::*;
 pub mod ui_widgets;
 pub mod visual_preview;
 pub mod world;
@@ -112,9 +119,13 @@ pub use tiles::*;
 pub use trails::*;
 pub use transform_constraints::*;
 pub use ui::*;
+pub use ui_collection::*;
 pub use ui_control::*;
+pub use ui_drag::*;
+pub use ui_focus::*;
 pub use ui_layout::*;
 pub use ui_locale::*;
+pub use ui_popup::*;
 pub use ui_progress::*;
 pub use ui_text::*;
 pub use ui_visual::*;
@@ -418,6 +429,9 @@ fn descriptor(name: &str) -> Value {
 pub struct FeaturesTypesPlugin;
 impl Plugin for FeaturesTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        let scene_validators = builder
+            .model_registry()
+            .capture_scene_validator_registrations();
         rig::register(builder)?;
         morph_animation::register(builder)?;
         ik::register(builder)?;
@@ -463,6 +477,9 @@ impl Plugin for FeaturesTypesPlugin {
         ui_progress::register(builder)?;
         ui_world_anchor::register(builder)?;
         ui_layout::register(builder)?;
+        ui_focus::register(builder)?;
+        ui_popup::register(builder)?;
+        ui_drag::register(builder)?;
         ui_text::register(builder)?;
         ui_shaping::register(builder)?;
         ui_control::register(builder)?;
@@ -559,6 +576,34 @@ impl Plugin for FeaturesTypesPlugin {
         transform_constraints::register(builder)?;
         behavior::register(builder)?;
         dormancy::register(builder)?;
+        // Pair only the callbacks installed above with their audited runtime
+        // payload contract. Older custom callbacks keep unrestricted scene
+        // access, including when they use the same public validator name.
+        let reads = runtime_validation::scene_reads();
+        let blocked_present = [
+            // Capability and target admission can transitively call arbitrary
+            // user code with &Scene. Include orphan states as well as owners.
+            BEHAVIOR,
+            BEHAVIOR_STATE,
+            behavior::tree::BEHAVIOR_TREE,
+            behavior::tree::BEHAVIOR_TREE_STATE,
+            SEQUENCE,
+            SEQUENCE_STATE,
+            // Generated-content validators compare complete projections. A
+            // withheld payload must never change their ownership diagnostics.
+            CHUNKED_LEVEL_MAP,
+            CHUNK_STREAM_STATE,
+            LEVEL_CHUNK,
+            terrain::stream::TERRAIN_STREAM,
+            terrain::stream::TERRAIN_STREAM_STATE,
+            terrain::stream::TERRAIN_CHUNK,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        builder
+            .model_registry_mut()
+            .declare_runtime_scene_reads_since(&scene_validators, &reads, &blocked_present)?;
         Ok(())
     }
 }
@@ -857,6 +902,10 @@ impl Plugin for FeaturesPlugin {
             audio_mixer::update,
         )?;
         builder.add_system(
+            SystemDescriptor::new("features.ui_drag").before("features.ui"),
+            ui_drag::update,
+        )?;
+        builder.add_system(
             SystemDescriptor::new("features.ui_widgets")
                 .before("features.ui")
                 .reads(UI_WIDGET)
@@ -987,6 +1036,8 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     tile_animation::validate_world(world)?;
     behavior_animation::validate_world(world)?;
     ui_widgets::validate_world(world)?;
+    ui_drag::validate_world(world)?;
+    ui_popup::validate_world(world)?;
     ui_locale::validate_world(world)?;
     ui::validate_actions(world)?;
     ui_control::validate_actions(world)
@@ -998,6 +1049,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
 fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     paths::initialize(world)?;
     ui_widgets::initialize(world)?;
+    ui_drag::initialize(world)?;
     ui_locale::initialize(world)?;
     ui::validate_actions(world)?;
     ui_control::validate_actions(world)?;

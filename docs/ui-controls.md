@@ -6,6 +6,9 @@ enter `InputState.messages`, validate at a fixed tick and update a checkpointed
 value. Plugins can read that value or the current-tick `ui.changed` event. No
 browser callback writes arbitrary components or resources.
 
+[Virtualized collections](ui-collections.md) add fixed-height lists/grids with up to
+4,096 stable items and a bounded visible cell pool using the same edit/save path.
+
 ## Author controls
 
 Attach `engine.ui_widget@1` alongside `engine.ui@1`. The UI text is its accessible
@@ -107,6 +110,9 @@ editing arrows and selection; Tab/Escape use the engine focus order. Native
 checkbox/range/select widgets supply platform accessibility and keyboard behavior;
 this is not a complete accessibility certification. Read-only nontext controls
 are disabled in the DOM; read-only text remains selectable.
+
+[Modal focus scopes](ui-focus.md) also gate widget edits at commit time. Covered
+controls reject already queued edits; device drafts are cancelled when blocked.
 
 ## Localized labels
 

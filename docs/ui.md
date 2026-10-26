@@ -27,15 +27,29 @@ messages with the observed value revision; querying layout remains read-only.
 [Images, nine-slice panels and reusable themes](ui-visuals.md) add shared visual
 styles and native typed-widget painting. State paints leave hit geometry stable.
 
+[Shared drag and drop](ui-drag.md) adds typed sources/targets, shared pointer
+recognition and revision-guarded fixed-tick delivery. Game plugins own drop effects.
+
+[Anchored popups and tooltips](ui-popups.md) share placement, viewport edge handling
+and delayed hover/focus activation in Rust. Tooltips are passive presentation;
+manual popup controls use ordinary authored visibility and the anchor’s focus scope.
+
+[Virtualized collections](ui-collections.md) keep large lists/grids within a bounded
+visible cell pool, with saved selection and scroll anchors identified by item ID.
+
 ## Layout contract
 
 Add `engine.ui_layout@1` to a UI entity. Its `parent` is another UI UUID, independent
 of the transform hierarchy. A parent must itself have `engine.ui@1`. Cycles,
 missing parents, depth above 32 and more than 256 UI elements are rejected.
 
-Prefab capture follows transform descendants, not UI ancestry. Select every UI
-node explicitly when capturing a UI group; incomplete UI references are rejected.
-Instantiation and rebase remap the explicit parent UUIDs.
+Prefab capture defaults to transform descendants. Use `hierarchy: "ui"` on the
+existing guarded `capture` operation to include the complete UI subtree and its
+transform descendants. Explicit roots must have `engine.ui@1`. An explicitly
+selected root detaches from an external UI parent; other external references still
+reject rather than being silently severed. Instantiation and rebase remap internal
+UI parent UUIDs through the existing declared-reference machinery. See
+[UI subtree capture](prefab-composition.md#ui-subtree-capture).
 
 ```json
 {
@@ -56,10 +70,11 @@ Instantiation and rebase remap the explicit parent UUIDs.
 
 - `direction` is `overlay`, `row`, `column` or `grid`. Children sort by `order`, then UUID.
 - Width and height use `px`, `percent` (0–100), `fill` (positive weight), or
-  `auto` (`value:0`, requires `engine.ui_text@1`). Auto width uses unwrapped font
-  advances; auto height measures wrapped text at the resolved inner width. Padding
-  participates in both dimensions. Auto does not measure child containers. Missing
-  lengths use the legacy rectangle size, except cross-axis stretch in flow.
+  `auto` (`value:0`). Auto measures both optional rich text and child containers.
+  Auto width uses natural unwrapped content width; auto height measures content at
+  its resolved inner width, including wrapped text and flow/grid rows. Padding
+  participates in both dimensions; an empty auto container measures its padding.
+  Missing lengths use the legacy rectangle size, except cross-axis stretch in flow.
 - Padding is top/right/bottom/left. `align` is start/center/end/stretch;
   `justify` is start/center/end/space_between.
 - Root anchors retain their legacy meaning. Overlay children anchor inside the
@@ -77,6 +92,34 @@ Instantiation and rebase remap the explicit parent UUIDs.
 
 There are no automatic breakpoints. Changing a box does not reduce its font size.
 Inspect and capture narrow and short viewports before claiming that a HUD fits.
+
+## Intrinsic container sizing
+
+Use an explicit width with `height: {"kind":"auto","value":0}` for a panel that
+grows with wrapped labels. Nested auto containers measure their children before
+placement. Row natural widths sum child widths and gaps; column and overlay widths
+use the largest child extent. Grid widths respect authored fractional column
+weights. Content sizes include positive trailing offsets and padding, then apply
+min/max constraints. Text and children share the same content region; their
+extents combine by maximum rather than stacking text implicitly above children.
+
+Hidden children still occupy space. Scroll containers retain their authored or
+clamped viewport while the measured content determines their scroll range. Layout
+queries remain read-only: they neither advance animation/gameplay nor write UI
+sizes into authored data or saves.
+
+Circular sizing is rejected explicitly rather than solved by repeated guesses.
+On a parent's auto axis, a direct child's percentage/fill length or implicit
+parent-driven stretch is invalid. Use an explicit child size, an intrinsic child,
+or a definite parent size. Wrapped columns require non-auto width and height;
+wrapped rows can use auto height at a definite width. Overlay intrinsic measurement uses natural
+child sizes; anchoring and alignment apply afterward and may produce overflow.
+Existing geometry/overflow reports remain the source of truth.
+
+The [intrinsic UI acceptance record](ui-intrinsic-acceptance.json) covers public
+subtree capture/instantiation, native/Wasm layout, locale save restoration and
+WebGPU/WebGL browser geometry. Repeat with the commands in the
+[scripts guide](../scripts/README.md).
 
 ## Measured and rich text
 
@@ -157,6 +200,66 @@ scene revision and validation catalog; `scope` is `authored_ui_without_startup`.
 requires a current selected application and refuses pending authoring recovery.
 It does not build, recover journals or mutate source.
 
+For gameplay-driven UI, use [scenario live observations](scenario-feedback.md#observe-live-ui-at-input-boundaries).
+They resolve the running world's bound state at specified input boundaries, apply
+ordinary assertions and compare the reports after save restoration. Native feedback
+runs them before Wasm compilation; paired verification compares the same live reports.
+
+### Batch authored observations
+
+Use `engine ui-layout-batch --project PROJECT --request ui-batch.json` (HTTP
+`POST /api/ui-layout-batch`, MCP `engine_ui_layout_batch`) for up to 16 observations:
+
+```json
+{
+  "validation_catalog": "ORIGINAL_CATALOG_HASH",
+  "queries": [
+    {
+      "query": { "scene": "scenes/main.scene.json", "viewport": [390, 844] },
+      "document_revision": "ORIGINAL_DOCUMENT_HASH"
+    },
+    {
+      "query": { "scene": "scenes/main.scene.json", "viewport": [1280, 720] },
+      "document_revision": "ORIGINAL_DOCUMENT_HASH"
+    }
+  ]
+}
+```
+
+Replace the hash placeholders with original observations. Guards are optional for
+exploratory reads; verification supplies them and never refreshes a stale guard
+silently. Discover the exact contract as operation `ui-layout-batch`.
+
+The response's ordered `results` contain the complete single-query envelopes,
+including revisions, layout, diagnostics and mapped input. The operation dispatches
+to the current application once, holds one project observation guard, and admits
+each distinct scene path once. Layout measurement remains local to each immutable
+query. There is no retained cache, startup, simulation advance or authored write.
+The observation guard coordinates public project operations; arbitrary external
+file writes remain outside that locking contract.
+
+Requests are limited to 1..16 queries and 64 KiB; retained results are limited to
+8 MiB of compact JSON. Invalid queries, pending recovery, stale builds or supplied guards fail the
+complete call without partial results. A response-capacity error names the failing
+index; split the original request while preserving its guards.
+
+The verifier batches the same scene/viewport cases, retains individual layout
+reports and applies the same UI policy. It reports `query_processes` and preserves
+batch requests/responses, including failures. Only response-capacity failures may
+be split automatically; a single oversized result uses the original single-query
+transport limit and the same revision/catalog comparisons. Stale observations
+remain failures.
+
+Repeat exact single/batch comparisons and deliberately broken UI checks with
+`scripts/check-ui-layout-batch.py`; see the [scripts guide](../scripts/README.md).
+Measured evidence is recorded in [batch acceptance](ui-layout-batch-acceptance.json).
+
+After a Rust edit, [native authoring](native-authoring.md#check-authored-ui-before-wasm)
+exposes this same batch solver without compiling Wasm or selecting a publication.
+That wrapper requires the complete original native context, catalog and every
+document revision, and rechecks the scene read set before returning. Ordinary
+`ui-layout-batch` retains its current paired-build and optional-guard behavior.
+
 Wasm `ui_layout(JSON.stringify({viewport, scroll}))` returns the layout report
 for the current simulation. `map_ui_input(JSON.stringify({controls}))` maps virtual
 controls. Live resource bindings and visibility can differ from authored values;
@@ -223,6 +326,9 @@ nearest focused scroll container. Sticks are interactive but not focusable.
 Gamepad View/Select (button 8) toggles UI focus only when no authored input map
 claims it. D-pad/A route to UI only while focused, preserving unfocused gameplay.
 An authored click action remains a one-sample pulse; hold controls remain held.
+
+See [focus scopes and modal routing](ui-focus.md) for nested dialogs, shared
+keyboard navigation, background input blocking and lifetime-safe focus restoration.
 
 ## Examples and verification
 

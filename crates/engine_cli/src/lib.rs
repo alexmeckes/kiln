@@ -99,6 +99,18 @@ pub enum Command {
         #[arg(long)]
         request: PathBuf,
     },
+    /// Compile the native dev application for discovery, inspection, guarded UI batches or scene edits.
+    NativeAuthoring {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    #[command(hide = true)]
+    NativeAuthoringWorker {
+        #[arg(long)]
+        parent_watch: bool,
+    },
     /// Query bounded authored entities and asset consumers without building or running startup.
     Query {
         #[arg(long, default_value = ".")]
@@ -199,6 +211,13 @@ pub enum Command {
     },
     /// Resolve authored UI rectangles, clipping, focus and input diagnostics.
     UiLayout {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// Resolve up to sixteen guarded authored UI observations in one call.
+    UiLayoutBatch {
         #[arg(long, default_value = ".")]
         project: PathBuf,
         #[arg(long)]
@@ -398,6 +417,27 @@ pub enum Command {
         #[arg(long)]
         request: PathBuf,
     },
+    /// Compile only the native dev application and check scenarios; never publishes a paired build.
+    Feedback {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+        /// Interpret --request as a batch of named scenarios.
+        #[arg(long)]
+        batch: bool,
+        /// Optional JSON array of native frame captures; requires a single scenario.
+        #[arg(long)]
+        captures: Option<PathBuf>,
+        /// Entire game worker deadline (including every batch case); compilation is outside it.
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
+    #[command(hide = true)]
+    FeedbackWorker {
+        #[arg(long)]
+        parent_watch: bool,
+    },
     /// Measure a pinned scenario on a fresh selected build without rebuilding.
     Profile {
         #[arg(long, default_value = ".")]
@@ -486,6 +526,18 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 &read_bounded(&request, discovery::MAX_REQUEST_BYTES as u64)?,
             )?)
         }
+        Command::NativeAuthoring { project, request } => project::Project::open(&project)?
+            .native_authoring(
+                toolchain::native_authoring::NativeAuthoringRequest::from_json(&read_bounded(
+                    &request,
+                    toolchain::native_authoring::MAX_REQUEST_BYTES as u64,
+                )?)?,
+            ),
+        Command::NativeAuthoringWorker { .. } => Err(CliError::new(
+            "native_authoring_protocol",
+            "Native authoring workers require a supervised parent-watch channel",
+            json!({}),
+        )),
         Command::Query { project, request } => {
             project::Project::open(&project)?.query(query::QueryRequest::from_json(&read_bounded(
                 &request,
@@ -521,6 +573,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 .map_err(|e| CliError::new("invalid_ui_request", e.to_string(), json!({})))?;
             project::Project::open(&project)?.ui_layout(request)
         }
+        Command::UiLayoutBatch { project, request } => {
+            let request = serde_json::from_slice(&read_bounded(&request, 64 * 1024)?)
+                .map_err(|e| CliError::new("invalid_ui_request", e.to_string(), json!({})))?;
+            project::Project::open(&project)?.ui_layout_batch(request)
+        }
         Command::Schema => schema::full_schema(),
         Command::Capabilities => {
             let mut value = json!({
@@ -545,6 +602,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "profile_limits": profile::limits(),
             "progress_limits": progress::limits(),
             "progress_schema": progress::request_schema(),
+            "native_authoring_schema": toolchain::native_authoring::request_schema(),
             "transaction_limits": transaction::limits(),
             "validation_catalog": catalog_revision(),
             "build_profiles": {
@@ -574,12 +632,17 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             value["operations"] = json!([
                 "schema",
                 "discover",
+                "native_authoring.discover",
+                "native_authoring.inspect",
+                "native_authoring.apply",
+                "native_authoring.ui_layout_batch",
                 "debug",
                 "new",
                 "project",
                 "check",
                 "inspect",
                 "ui_layout",
+                "ui_layout_batch",
                 "simulate",
                 "project.apply",
                 "project.undo",
@@ -634,6 +697,9 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "world.inspect",
                 "world.bundle",
                 "scenario.session",
+                "feedback.native_scenario",
+                "feedback.native_batch",
+                "feedback.native_captures",
                 "export",
                 "scenario",
                 "profile",
@@ -688,6 +754,50 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 .map_err(|error| CliError::new("invalid_request", error.to_string(), json!({})))?;
             project::Project::open(&project)?.scenario(request)
         }
+        Command::Feedback {
+            project,
+            request,
+            timeout_ms,
+            batch,
+            captures,
+        } => {
+            let bytes = read_bounded(&request, MAX_DOCUMENT_BYTES)?;
+            if batch {
+                if captures.is_some() {
+                    return Err(CliError::new(
+                        "invalid_feedback_capture",
+                        "Frame captures require a single feedback scenario",
+                        json!({}),
+                    ));
+                }
+                let mut request: toolchain::feedback::FeedbackBatchRequest =
+                    serde_json::from_slice(&bytes).map_err(|error| {
+                        CliError::new("invalid_request", error.to_string(), json!({}))
+                    })?;
+                request.timeout_ms = timeout_ms.unwrap_or(request.timeout_ms);
+                return project::Project::open(&project)?.feedback_batch(request);
+            }
+            let scenario = serde_json::from_slice(&bytes)
+                .map_err(|error| CliError::new("invalid_request", error.to_string(), json!({})))?;
+            let captures = captures
+                .map(|path| {
+                    serde_json::from_slice(&read_bounded(&path, MAX_DOCUMENT_BYTES)?).map_err(
+                        |error| CliError::new("invalid_request", error.to_string(), json!({})),
+                    )
+                })
+                .transpose()?
+                .unwrap_or_default();
+            project::Project::open(&project)?.feedback(toolchain::feedback::FeedbackRequest {
+                scenario,
+                captures,
+                timeout_ms: timeout_ms.unwrap_or(10_000),
+            })
+        }
+        Command::FeedbackWorker { .. } => Err(CliError::new(
+            "feedback_protocol",
+            "Feedback workers require a supervised parent-watch channel",
+            json!({}),
+        )),
         Command::Profile { project, request } => {
             let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(|error| {

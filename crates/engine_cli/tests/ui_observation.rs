@@ -41,6 +41,13 @@ fn source(project: &Project) -> (Vec<u8>, Value) {
     (bytes, value)
 }
 
+fn independent_manifest(root: &Path) {
+    fs::create_dir_all(root.join("game")).unwrap();
+    fs::create_dir_all(root.join("sdk/crates")).unwrap();
+    fs::create_dir_all(root.join("sdk/web")).unwrap();
+    fs::write(root.join("engine.toml"),"format_version = 1\nname = \"UI observation\"\nentry_scene = \"ui.scene.json\"\ngame_crate = \"game\"\nengine_path = \"sdk\"\n").unwrap();
+}
+
 fn replace(project: &Project, request_id: &str, value: Value) -> Value {
     let (before, old) = source(project);
     project.apply(SCENE, serde_json::from_value(json!({
@@ -105,6 +112,9 @@ fn pending_single_scene_is_not_recovered_by_ui_observation() {
         project.ui_layout(query()).unwrap_err().code,
         "pending_recovery"
     );
+    assert_eq!(files(project.root()), protected);
+    independent_manifest(project.root());
+    let protected = files(project.root());
     assert_eq!(
         project.inspect_source(SCENE).unwrap_err().code,
         "pending_recovery"
@@ -144,6 +154,14 @@ fn pending_group_is_not_recovered_by_ui_observation() {
         "pending_recovery"
     );
     assert_eq!(files(project.root()), protected);
+    independent_manifest(project.root());
+    let protected = files(project.root());
+    assert_eq!(
+        project.inspect_source(SCENE).unwrap_err().code,
+        "pending_recovery"
+    );
+    assert_eq!(files(project.root()), protected);
+    fs::remove_file(project.root().join("engine.toml")).unwrap();
     project
         .transaction(serde_json::from_value(json!({"operation":"recover"})).unwrap())
         .unwrap();
@@ -178,6 +196,99 @@ fn unbuilt_or_stale_independent_project_never_builds_or_selects_a_profile() {
         assert_eq!(files(root), protected);
         assert!(!root.join(".engine/target").exists());
         assert!(!root.join(".engine/build-status-dev.json").exists());
+    }
+}
+
+#[test]
+fn unbuilt_and_stale_source_inspection_preserves_custom_content_without_validation_or_build() {
+    for stale in [false, true] {
+        let (_dir, project) = fixture();
+        independent_manifest(project.root());
+        let (_, mut value) = source(&project);
+        value["entities"] = json!({PANEL:{"label":"Custom source","parent":null,"components":{
+            "fixture.unknown@1":{"amount":7,"nested":{"unchanged":true}},
+            "engine.prefab@1":{"source":"prefabs/not-loaded.prefab.json","overrides":[]}
+        }}});
+        let bytes = serde_json::to_vec_pretty(&value).unwrap();
+        fs::write(project.root().join(SCENE), &bytes).unwrap();
+        if stale {
+            fs::write(project.root().join(".engine/build-status.json"), serde_json::to_vec(&json!({
+                "status":"ready","profile":"dev","source_hash":"old-source","build_id":"old-build",
+                "native":"must-never-launch","web":"must-never-build"
+            })).unwrap()).unwrap();
+        }
+        let protected = files(project.root());
+        let result = project.inspect_source(SCENE).unwrap();
+        assert_eq!(result["document_revision"], digest(&bytes));
+        assert_eq!(result["document_id"], value["id"]);
+        assert_eq!(result["scene"], value);
+        assert!(result["validation_catalog"].is_null());
+        assert_eq!(
+            result["registry_validation"],
+            json!({"status":"not_performed","reason":"build_not_fresh"})
+        );
+        assert!(result.get("runtime_catalog").is_none());
+        assert!(result.get("runtime_diagnostic").is_none());
+        for explicit in [false, true] {
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_engine"));
+            command.args(["inspect", "--source-only"]);
+            if explicit {
+                command.arg("--project").arg(project.root()).arg(SCENE);
+            } else {
+                command.arg(project.root().join(SCENE));
+            }
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(envelope["result"], result);
+        }
+        assert_eq!(files(project.root()), protected);
+        assert!(!project.root().join(".engine/target").exists());
+        assert!(
+            !project
+                .root()
+                .join(".engine/build-status-dev.json")
+                .exists()
+        );
+        // Normal inspection still rejects components outside its registry.
+        fs::remove_file(project.root().join("engine.toml")).unwrap();
+        assert_eq!(
+            project.inspect(SCENE).unwrap_err().code,
+            "validation_failed"
+        );
+    }
+}
+
+#[test]
+fn source_fallback_still_rejects_duplicate_keys_invalid_structure_and_unconfined_paths() {
+    let (_dir, project) = fixture();
+    independent_manifest(project.root());
+    assert_eq!(
+        project.inspect_source("../ui.scene.json").unwrap_err().code,
+        "path_outside_project"
+    );
+    for text in ["{\"entities\":{},\"entities\":{}}", "{\"id\":7}"] {
+        fs::write(project.root().join(SCENE), text).unwrap();
+        assert_eq!(
+            project.inspect_source(SCENE).unwrap_err().code,
+            "invalid_scene"
+        );
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(
+            project.root().join(SCENE),
+            project.root().join("alias.scene.json"),
+        )
+        .unwrap();
+        assert_eq!(
+            project.inspect_source("alias.scene.json").unwrap_err().code,
+            "source_symlink"
+        );
     }
 }
 

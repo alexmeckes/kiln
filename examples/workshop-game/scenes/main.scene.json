@@ -1097,6 +1097,30 @@
               "button": 0,
               "gamepad": 0,
               "kind": "gamepad_button"
+            },
+            {
+              "action": "focus",
+              "code": "KeyF",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "focus",
+              "button": 1,
+              "gamepad": 0,
+              "kind": "gamepad_button"
+            },
+            {
+              "action": "pause",
+              "code": "KeyP",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "pause",
+              "code": "Escape",
+              "kind": "keyboard",
+              "value": 1
             }
           ]
         }
@@ -1121,13 +1145,13 @@
             1
           ],
           "fit_viewport": false,
-          "font_size": 22,
+          "font_size": 20,
           "kind": "text",
           "rect": [
             0,
             0,
             285,
-            36
+            28
           ],
           "text": "KINETIC / WORKSHOP",
           "visible": true,
@@ -1136,7 +1160,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 36
+            "value": 28
           },
           "order": 0,
           "parent": "10000000-0000-4000-8000-000000008000",
@@ -1144,6 +1168,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Game title",
@@ -1172,7 +1203,7 @@
             0,
             0,
             285,
-            36
+            20
           ],
           "text": "Aim at amber. Deliver six marbles.",
           "visible": true,
@@ -1181,7 +1212,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 36
+            "value": 20
           },
           "order": 1,
           "parent": "10000000-0000-4000-8000-000000008000",
@@ -1189,6 +1220,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Rules",
@@ -1222,7 +1260,7 @@
             0,
             0,
             285,
-            38
+            24
           ],
           "text": "",
           "visible": true,
@@ -1231,7 +1269,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 38
+            "value": 24
           },
           "order": 2,
           "parent": "10000000-0000-4000-8000-000000008000",
@@ -1239,6 +1277,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Score binding",
@@ -1272,7 +1317,7 @@
             0,
             0,
             285,
-            26
+            20
           ],
           "text": "",
           "visible": true,
@@ -1281,7 +1326,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 26
+            "value": 20
           },
           "order": 3,
           "parent": "10000000-0000-4000-8000-000000008000",
@@ -1289,6 +1334,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Shot binding",
@@ -1322,7 +1374,7 @@
             0,
             0,
             430,
-            40
+            36
           ],
           "text": "",
           "visible": true,
@@ -1331,7 +1383,7 @@
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 40
+            "value": 36
           },
           "order": 0,
           "parent": "10000000-0000-4000-8000-000000008001",
@@ -1339,6 +1391,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Delivery feedback",
@@ -1385,6 +1444,13 @@
             "kind": "fill",
             "value": 2
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Launch action",
@@ -1413,16 +1479,16 @@
             0,
             0,
             480,
-            38
+            32
           ],
-          "text": "A / D or ← / → aim  ·  Space launch  ·  Gamepad: left stick + A",
+          "text": "A/D aim | Space launch\nF focus | P pause | Pad: A/B",
           "visible": true,
           "z_index": 1
         },
         "engine.ui_layout@1": {
           "height": {
             "kind": "px",
-            "value": 38
+            "value": 32
           },
           "order": 4,
           "parent": "10000000-0000-4000-8000-000000008000",
@@ -1430,9 +1496,126 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Controls legend",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000107": {
+      "components": {
+        "engine.ui@1": {
+          "action": "focus",
+          "anchor": "top_left",
+          "background": [
+            0.03,
+            0.19,
+            0.24,
+            0.95
+          ],
+          "color": [
+            0.88,
+            1,
+            1,
+            1
+          ],
+          "fit_viewport": false,
+          "font_size": 12,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            160,
+            40
+          ],
+          "text": "FOCUS / F",
+          "visible": true,
+          "z_index": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 40
+          },
+          "order": 0,
+          "parent": "10000000-0000-4000-8000-000000008003",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 2,
+          "vertical_align": "center",
+          "wrap": "word"
+        }
+      },
+      "label": "Focus action",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000108": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [
+            0.03,
+            0.19,
+            0.24,
+            0.95
+          ],
+          "binding": {
+            "format": "{value}",
+            "pointer": "/focus_status",
+            "resource": "workshop.state@1"
+          },
+          "color": [
+            0.88,
+            1,
+            1,
+            1
+          ],
+          "fit_viewport": false,
+          "font_size": 12,
+          "kind": "text",
+          "rect": [
+            0,
+            0,
+            160,
+            40
+          ],
+          "text": "",
+          "visible": true,
+          "z_index": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 40
+          },
+          "order": 1,
+          "parent": "10000000-0000-4000-8000-000000008003",
+          "width": {
+            "kind": "fill",
+            "value": 2
+          }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 2,
+          "vertical_align": "center",
+          "wrap": "word"
+        }
+      },
+      "label": "Focus timer",
       "parent": null
     },
     "10000000-0000-4000-8000-000000000200": {
@@ -1793,7 +1976,7 @@
             0,
             0,
             320,
-            226
+            152
           ],
           "visible": true,
           "z_index": 0
@@ -1801,21 +1984,21 @@
         "engine.ui_layout@1": {
           "align": "stretch",
           "direction": "column",
-          "gap": 6,
+          "gap": 3,
           "height": {
-            "kind": "percent",
-            "value": 44
+            "kind": "auto",
+            "value": 0
           },
           "max_size": [
             470,
-            226
+            32768
           ],
-          "overflow": "scroll",
+          "overflow": "visible",
           "padding": [
-            12,
-            12,
-            12,
-            12
+            8,
+            8,
+            8,
+            8
           ],
           "parent": null,
           "width": {
@@ -1849,7 +2032,7 @@
             0,
             0,
             320,
-            114
+            154
           ],
           "visible": true,
           "z_index": 0
@@ -1860,7 +2043,7 @@
           "gap": 6,
           "height": {
             "kind": "px",
-            "value": 114
+            "value": 154
           },
           "max_size": [
             560,
@@ -1868,10 +2051,10 @@
           ],
           "overflow": "visible",
           "padding": [
-            12,
-            12,
-            12,
-            12
+            8,
+            8,
+            8,
+            8
           ],
           "parent": null,
           "width": {
@@ -1940,6 +2123,51 @@
       "label": "Workshop action row",
       "parent": null
     },
+    "10000000-0000-4000-8000-000000008003": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "panel",
+          "rect": [
+            0,
+            0,
+            320,
+            40
+          ],
+          "visible": true,
+          "z_index": 0
+        },
+        "engine.ui_layout@1": {
+          "direction": "row",
+          "gap": 8,
+          "height": {
+            "kind": "px",
+            "value": 40
+          },
+          "order": 2,
+          "parent": "10000000-0000-4000-8000-000000008001",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
+        }
+      },
+      "label": "Focus ability row",
+      "parent": null
+    },
     "10000000-0000-4000-8000-000000008100": {
       "components": {
         "engine.ui@1": {
@@ -1984,6 +2212,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Aim −",
@@ -2033,6 +2268,13 @@
             "kind": "fill",
             "value": 1
           }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "line_height": 1.2,
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
         }
       },
       "label": "Aim +",

@@ -451,3 +451,57 @@ fn whole_input_envelope_includes_message_routing_and_actions_in_transport_bound(
     input.messages[0].payload = json!("x".repeat(64_000));
     assert!(input.validate().is_ok());
 }
+
+#[test]
+fn modal_rechecks_queued_widget_edits_and_scope_state_restores() {
+    let queued = edit(0, UiValue::Toggle(true));
+    let mut source = scene(json!({"kind":"toggle","initial":false}));
+    let modal = "b9000000-0000-4000-8000-000000000003";
+    source.entities.insert(
+        modal.into(),
+        serde_json::from_value(json!({
+            "label":"Modal", "parent":null,"components":{UI:{},UI_FOCUS_SCOPE:{"active":true}}
+        }))
+        .unwrap(),
+    );
+    let mut engine = build(source.clone()).unwrap();
+    engine.step(queued.clone()).unwrap();
+    assert_eq!(state(&engine).value, UiValue::Toggle(false));
+    assert_eq!(state(&engine).revision, 0);
+    assert!(!state(&engine).last_edit.as_ref().unwrap().accepted);
+    let checkpoint = engine.checkpoint().unwrap();
+    let mut restored = build(source).unwrap();
+    restored.restore(checkpoint).unwrap();
+    assert!(restored.world().get::<UiFocusScope>(modal).unwrap().active);
+    restored.step(queued).unwrap();
+    assert_eq!(state(&restored).value, UiValue::Toggle(false));
+    assert_eq!(restored.checkpoint().unwrap(), {
+        engine.step(edit(0, UiValue::Toggle(true))).unwrap();
+        engine.checkpoint().unwrap()
+    });
+}
+
+#[test]
+fn opening_scope_before_widget_commit_blocks_queued_background_edit_same_tick() {
+    const MODAL: &str = "b9000000-0000-4000-8000-000000000003";
+    let mut source = scene(json!({"kind":"toggle","initial":false}));
+    source.entities.insert(MODAL.into(),serde_json::from_value(json!({"label":"Modal","parent":null,"components":{UI:{"visible":false},UI_FOCUS_SCOPE:{"active":false}}})).unwrap());
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder
+        .add_system(
+            engine_core::SystemDescriptor::new("test.open_scope").before("features.ui_widgets"),
+            |world, _| {
+                world.get_mut::<UiElement>(MODAL).unwrap().visible = true;
+                world.get_mut::<UiFocusScope>(MODAL).unwrap().active = true;
+                // Deliberately leave UiState hidden: features.ui has not run yet.
+                assert!(!world.get::<UiState>(MODAL).unwrap().visible);
+                Ok(())
+            },
+        )
+        .unwrap();
+    let mut engine = builder.build(source, 17).unwrap();
+    engine.step(edit(0, UiValue::Toggle(true))).unwrap();
+    assert_eq!(state(&engine).value, UiValue::Toggle(false));
+    assert!(!state(&engine).last_edit.as_ref().unwrap().accepted);
+}

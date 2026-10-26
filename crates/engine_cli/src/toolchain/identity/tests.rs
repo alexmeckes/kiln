@@ -107,6 +107,7 @@ impl Fixture {
                 game_crate: "game".into(),
                 engine_path: self.sdk.clone(),
                 tests: vec![],
+                build: Default::default(),
             },
             profile,
             environment,
@@ -122,6 +123,95 @@ fn previous(inputs: &BuildInputs) -> Value {
 }
 
 #[test]
+fn caller_jobs_do_not_change_identity_but_project_jobs_and_compiler_flags_do() {
+    let fixture = Fixture::new();
+    let before = fixture.observe();
+    for caller in ["1", "2", "64", "invalid"] {
+        let observed = fixture
+            .with(
+                BuildProfile::Dev,
+                BTreeMap::from([("CARGO_BUILD_JOBS".into(), Some(caller.into()))]),
+            )
+            .unwrap();
+        assert_eq!(previous(&before), previous(&observed));
+    }
+    let mut sources = SourceObservation {
+        files: before.files.clone(),
+        domains: before
+            .files
+            .keys()
+            .map(|key| (key.clone(), domain(key)))
+            .collect(),
+        boundary: Default::default(),
+        settings: super::super::BuildSettings { jobs: 3 },
+    };
+    let jobs = sources.with_environment(BuildProfile::Dev, BTreeMap::new());
+    assert_ne!(before.identities.simulation, jobs.identities.simulation);
+    sources.settings = Default::default();
+    let flags = sources.with_environment(
+        BuildProfile::Dev,
+        BTreeMap::from([(
+            "RUSTFLAGS".into(),
+            Some("--cfg diagnostic_secret_value".into()),
+        )]),
+    );
+    assert_ne!(before.identities.simulation, flags.identities.simulation);
+    assert!(
+        !serde_json::to_string(&flags)
+            .unwrap()
+            .contains("diagnostic_secret_value")
+    );
+}
+
+#[test]
+fn invalidation_names_configuration_and_source_changes_without_disclosing_values() {
+    let fixture = Fixture::new();
+    let before = fixture.observe();
+    let id = "a".repeat(64);
+    let bytes = serde_json::to_vec(&before).unwrap();
+    write(
+        &fixture
+            .root
+            .join(".engine/builds")
+            .join(&id)
+            .join("inputs.json"),
+        std::str::from_utf8(&bytes).unwrap(),
+    );
+    let saved = json!({"build_id":id,"source_hash":before.source_hash,"profile":"dev",
+        "provenance":{"input_hash":digest(&bytes)}});
+    fixture.project("game/src/lib.rs", "pub fn changed() {}");
+    let after = fixture
+        .with(
+            BuildProfile::Dev,
+            BTreeMap::from([(
+                "RUSTFLAGS".into(),
+                Some("--cfg diagnostic_secret_value".into()),
+            )]),
+        )
+        .unwrap();
+    let changes = super::super::input_changes(&fixture.root, &saved, &after).unwrap();
+    assert_eq!(
+        changes["changed_inputs"][0]["path"],
+        "project/game/src/lib.rs"
+    );
+    assert_eq!(
+        changes["configuration_changes"]["changed_inputs"][0]["key"],
+        "environment/RUSTFLAGS"
+    );
+    assert_eq!(changes["environment_or_policy_changed"], true);
+    assert_eq!(changes["previous_configuration_available"], true);
+    assert_eq!(changes["remediation"]["command"][5], "dev");
+    assert!(!changes.to_string().contains("diagnostic_secret_value"));
+    let many = (0..40)
+        .map(|i| (format!("input-{i}"), "a".repeat(64)))
+        .collect();
+    let bounded = super::super::input_difference(&BTreeMap::new(), &many, "key");
+    assert_eq!(bounded["total_changed"], 40);
+    assert_eq!(bounded["changed_inputs"].as_array().unwrap().len(), 32);
+    assert_eq!(bounded["truncated"], true);
+}
+
+#[test]
 fn one_source_observation_derives_profiles_but_next_observation_reads_edits() {
     let fixture = Fixture::new();
     let manifest = Manifest {
@@ -131,6 +221,7 @@ fn one_source_observation_derives_profiles_but_next_observation_reads_edits() {
         game_crate: "game".into(),
         engine_path: fixture.sdk.clone(),
         tests: vec![],
+        build: Default::default(),
     };
     let sources = observe_sources(&fixture.root, &manifest).unwrap();
     let dev = sources.with_environment(BuildProfile::Dev, BTreeMap::new());
@@ -416,6 +507,127 @@ include_str!("one.data"); include_bytes!(r#"two.data"#,); include!(concat!("thre
 }
 
 #[test]
+fn include_windows_preserve_overlaps_literals_and_conservative_fallbacks() {
+    for (source, expected) in [
+        (
+            r###"#[path = r##"é/模块.rs"##] mod child;
+                include!(include_str!("inner.rs"));
+                include_bytes! /* comment */ (r#"tail.bin"#,);"###,
+            vec![Some("é/模块.rs"), None, Some("inner.rs"), Some("tail.bin")],
+        ),
+        (
+            r###"let path = "include!(fake)"; let r = r##"#[path="fake"]"##;
+                # /* gap */ [path /* gap */ = "real.rs"] mod real;
+                include_str!("one\u002edata"); include_str!("bad\x2edata");"###,
+            vec![Some("real.rs"), Some("one.data"), None],
+        ),
+        (
+            "include_str!(\"bad\npath\"); include!(dynamic!());",
+            vec![None, None],
+        ),
+        ("include_str!(\"unterminated", vec![None]),
+    ] {
+        assert_eq!(
+            rust_includes(source),
+            expected
+                .into_iter()
+                .map(|value| value.map(str::to_owned))
+                .collect::<Vec<_>>(),
+            "{source}"
+        );
+    }
+    // Disjoint windows must not combine into a fabricated include or path.
+    assert_eq!(
+        rust_includes(
+            "include a b c d e ignored ! (\"fake\"); # a b c d e ignored [path=\"fake\"]; include!(\"real\");"
+        ),
+        vec![Some("real".into())]
+    );
+}
+
+#[test]
+fn path_attribute_prefilter_keeps_lexer_whitespace_and_skipped_tokens() {
+    for source in [
+        "# [ path = \"child.rs\"] mod child;",
+        "#/*outer /*nested*/ */[path=\"child.rs\"] mod child;",
+        "#[// comment\npath=\"child.rs\"] mod child;",
+        // Character literals are skipped by the existing lexical contract even
+        // in text that the Rust compiler itself would not admit as an attribute.
+        "#'x'[path=\"child.rs\"]",
+        "#['é'path=\"child.rs\"]",
+    ] {
+        assert_eq!(
+            rust_includes(source),
+            vec![Some("child.rs".into())],
+            "{source}"
+        );
+    }
+    assert!(rust_includes("#[derive(Debug)] struct Path { path: String }").is_empty());
+}
+
+#[test]
+fn deferred_javascript_literals_preserve_import_and_regex_decisions() {
+    assert_eq!(
+        javascript_imports(
+            r#"const text = "import 'fake'";
+            if (ready) /"/.test(value); import "./a\u002ejs";
+            export { x } from './b.js'; import(`./c.js`); import('./d.js', {});"#
+        ),
+        ["./a.js", "./b.js", "./c.js", "./d.js"].map(|value| Some(value.into()))
+    );
+    for source in [
+        "import(`./${name}.js`)",
+        r"import('./bad\x2ejs')",
+        "import(unknown)",
+    ] {
+        assert_eq!(javascript_imports(source), vec![None], "{source}");
+    }
+}
+
+#[test]
+fn each_source_observation_rechecks_bytes_inventory_and_include_existence() {
+    let fixture = Fixture::new();
+    fixture.project(
+        "game/src/lib.rs",
+        "const DATA: &str = include_str!(\"rules.data\");",
+    );
+    fixture.project("game/src/rules.data", "first");
+    let before = fixture.observe();
+    let path = fixture.root.join("game/src/rules.data");
+    let metadata = fs::metadata(&path).unwrap();
+    fs::write(&path, b"other").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(metadata.modified().unwrap()))
+        .unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), metadata.len());
+    assert_eq!(
+        fs::metadata(&path).unwrap().modified().unwrap(),
+        metadata.modified().unwrap()
+    );
+    let edited = fixture.observe();
+    assert_ne!(edited.source_hash, before.source_hash);
+    assert_ne!(edited.identities.simulation, before.identities.simulation);
+    fixture.project("game/src/added.rs", "pub const ADDED: u32 = 1;");
+    let added = fixture.observe();
+    assert_ne!(added.source_hash, edited.source_hash);
+    fs::remove_file(fixture.root.join("game/src/added.rs")).unwrap();
+    assert_eq!(fixture.observe().source_hash, edited.source_hash);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(
+        fixture
+            .with(BuildProfile::Dev, BTreeMap::new())
+            .unwrap_err()
+            .code,
+        "io_error"
+    );
+    fixture.project("game/src/rules.data", "first");
+    assert_eq!(fixture.observe().source_hash, before.source_hash);
+}
+
+#[test]
 fn unversioned_previous_build_requires_rebuild_and_rejects_compatibility() {
     let current = Fixture::new().observe();
     let plan = rebuild_plan(&json!({"source_hash":current.source_hash}), &current);
@@ -441,6 +653,7 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
             game_crate: "game".into(),
             engine_path: sdk,
             tests: vec![],
+            build: Default::default(),
         },
         BuildProfile::Dev,
         BTreeMap::new(),
@@ -587,5 +800,34 @@ fn regex_quotes_do_not_hide_shared_imports_and_url_suffixes_resolve_source() {
     assert!(
         !fixture.observe().boundary.fallback_reasons.is_empty(),
         "ambiguous statement/expression slash must not silently hide imports"
+    );
+}
+
+/// Compare observations from retained before/after test executables on identical
+/// live sources. Digests cover all inputs, identities, promotions and fallbacks.
+#[test]
+#[ignore = "requires ENGINE_SETUP_BENCH_PROJECT; read-only source benchmark"]
+fn source_observation_benchmark() {
+    let (root, manifest) = super::super::manifest(&PathBuf::from(
+        std::env::var_os("ENGINE_SETUP_BENCH_PROJECT").unwrap(),
+    ))
+    .unwrap();
+    let mut samples = Vec::new();
+    let mut expected = None;
+    for _ in 0..6 {
+        let started = std::time::Instant::now();
+        let sources = observe_sources(&root, &manifest).unwrap();
+        let seconds = started.elapsed().as_secs_f64();
+        let inputs = sources.for_profile(BuildProfile::Dev);
+        let identity = hash(serde_json::to_value(&inputs).unwrap());
+        if let Some(expected) = &expected {
+            assert_eq!(&identity, expected);
+        }
+        expected = Some(identity);
+        samples.push(seconds);
+    }
+    println!(
+        "{}",
+        json!({"observation_digest":expected,"samples_seconds":samples})
     );
 }

@@ -19,10 +19,11 @@ assert(
         '--hierarchy-spatial',
         '--query-commands',
         '--jobs-volumes',
+        '--parallel-jobs',
         '--spatial-overlaps',
         '--swept-triggers',
       ].includes(process.argv[3])),
-  'Usage: node scripts/check-entity-lifecycle.mjs NEW_OUTPUT [--deferred|--time-domains|--core-primitives|--input-contexts|--data-primitives|--hierarchy-spatial|--query-commands|--jobs-volumes|--spatial-overlaps|--swept-triggers]',
+  'Usage: node scripts/check-entity-lifecycle.mjs NEW_OUTPUT [--deferred|--time-domains|--core-primitives|--input-contexts|--data-primitives|--hierarchy-spatial|--query-commands|--jobs-volumes|--parallel-jobs|--spatial-overlaps|--swept-triggers]',
 );
 const fixture =
   {
@@ -34,6 +35,7 @@ const fixture =
     '--hierarchy-spatial': 'hierarchy_spatial',
     '--query-commands': 'query_commands',
     '--jobs-volumes': 'jobs_volumes',
+    '--parallel-jobs': 'parallel_jobs',
     '--spatial-overlaps': 'spatial_overlaps',
     '--swept-triggers': 'swept_triggers',
   }[process.argv[3]] || 'entity_lifecycle';
@@ -43,6 +45,7 @@ const coreFixture = [
   'hierarchy_spatial',
   'query_commands',
   'jobs_volumes',
+  'parallel_jobs',
   'spatial_overlaps',
   'swept_triggers',
 ].includes(fixture);
@@ -57,6 +60,7 @@ const run = (program, args, capture = false) =>
   execFileSync(program, args, {
     cwd: root,
     encoding: 'utf8',
+    env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || '2' },
     stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
     timeout: 600_000,
     maxBuffer: 64 * 1024 * 1024,

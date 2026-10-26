@@ -4,6 +4,14 @@
 compound collision. All geometry belongs to the engine. Renderer mesh selection
 never silently changes a body's collision shape.
 
+For opt-in completed solver points, normals, measured normal impulses and reliable
+lifetime-aware notifications, see [structured contacts](physics-contacts.md).
+
+For queued forces, torque, center/off-center impulses, velocity and wake controls
+on ordinary dynamic bodies, see [shared body controls](body-controls.md).
+Configure damping, axis locks, sleep and CCD through optional
+[body motion settings](body-motion-settings.md).
+
 ## Authored geometry
 
 `engine.collider@1` retains its existing `{shape, sensor}` format. Set `shape` to
@@ -33,7 +41,7 @@ Part/query shape variants are `box` (`size`), `sphere` (`radius`), `capsule`
 (`radius`, total `height`), and `hull` (`vertices`). Primitive dimensions are
 0.001–1000 meters; capsule height must be at least twice its radius. Compounds
 require positive uniform world scale to prevent rotated parts from shearing.
-Each compound remains one physical body with one material, sensor and group
+Each compound remains one physical body with one [physical material](physics-materials.md), sensor and group
 policy; gaps remain empty and overlapping parts contribute to mass properties.
 At most 32,768 authored hull points exist in one physics world, alongside the
 existing body and triangle budgets.
@@ -92,7 +100,7 @@ world-space `query_point`, outward collider normal and `started_overlapping`.
 Touching counts as overlap; initial overlap returns distance zero even when
 moving away. Nearest equal-distance hits resolve by UUID. Overlaps return one
 UUID per body, sorted by UUID, with `total_matches` and explicit `truncated`.
-There is no rotational sweep; the supplied orientation stays fixed. Bounds and
+These free-shape casts keep the supplied orientation fixed. Bounds and
 unsupported/nonconvergent geometry fail explicitly. Legacy `sphere_cast` remains
 a compatible camera wrapper; legacy `ray_cast` retains its existing signature.
 
@@ -148,3 +156,18 @@ native/Wasm geometry, snapshots and solver-checkpoint continuation. The fixture
 is engine-only and contains no game rules. Retained evidence lives under
 `target/geometry3d-conformance`; it does not establish GPU behavior, decomposition,
 rotational casts or unlimited cooking capacity.
+
+## Explicit kinematic targets
+
+Ordinary kinematic bodies support the shared [kinematic command queue](kinematic-commands.md)
+for one-step world-pose movement, fixed-orientation collider sweeps and teleport.
+Commands are saved, incarnation-pinned
+and report actual solver motion. They hold at the endpoint after one accepted step;
+existing character and marked platform movement retain exclusive authority.
+
+Use [body motion tests](motion-tests.md) to predict travel with an existing body's
+admitted collider from a hypothetical world pose without stepping or mutating state.
+
+For two explicit paths that also rotate, use [rotation-aware sweeps](rotation-sweeps.md).
+They are a separate read-only pair query with conservative proximity/touch handling
+and explicit work limits; they do not change this API's movement semantics.

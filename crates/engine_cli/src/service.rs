@@ -134,6 +134,7 @@ impl ProjectService {
                     | "stale_query_cursor"
                     | "stale_discovery_cursor"
                     | "stale_discovery_catalog"
+                    | "native_authoring_context_conflict"
                     | "character_recipe_conflict"
                     | "game_flow_recipe_conflict"
                     | "interaction_recipe_conflict"
@@ -231,6 +232,14 @@ impl ProjectService {
                     request,
                     crate::query::MAX_REQUEST_BYTES as u64,
                 )?)?,
+            )?)),
+            ("POST", "/api/native-authoring") => Ok(Reply::Json(self.project.native_authoring(
+                crate::toolchain::native_authoring::NativeAuthoringRequest::from_json(
+                    &read_json_body(
+                        request,
+                        crate::toolchain::native_authoring::MAX_REQUEST_BYTES as u64,
+                    )?,
+                )?,
             )?)),
             ("POST", "/api/debug") => Ok(Reply::Json(self.project.debug(read_json(request)?)?)),
             ("POST", "/api/transact") => {
@@ -334,6 +343,9 @@ impl ProjectService {
                 Ok(Reply::Json(self.project.character(read_json(request)?)?))
             }
             ("POST", "/api/world") => Ok(Reply::Json(self.project.world(read_json(request)?)?)),
+            ("POST", "/api/ui-layout-batch") => Ok(Reply::Json(
+                self.project.ui_layout_batch(read_json(request)?)?,
+            )),
             ("POST", "/api/ui-layout") => {
                 Ok(Reply::Json(self.project.ui_layout(read_json(request)?)?))
             }
@@ -354,6 +366,29 @@ impl ProjectService {
                 Ok(Reply::Json(
                     self.project.create_scene(&body.path, &body.template)?,
                 ))
+            }
+            ("POST", "/api/feedback/batch") => {
+                let body: crate::toolchain::feedback::FeedbackBatchRequest = read_json(request)?;
+                body.validate()?;
+                if body.total_ticks() > 10000 {
+                    return Err(CliError::new(
+                        "invalid_ticks",
+                        "HTTP feedback batches are limited to 10000 total ticks",
+                        json!({}),
+                    ));
+                }
+                Ok(Reply::Json(self.project.feedback_batch(body)?))
+            }
+            ("POST", "/api/feedback") => {
+                let body: crate::toolchain::feedback::FeedbackRequest = read_json(request)?;
+                if body.scenario.ticks > 10000 {
+                    return Err(CliError::new(
+                        "invalid_ticks",
+                        "HTTP feedback is limited to 10000 ticks",
+                        json!({}),
+                    ));
+                }
+                Ok(Reply::Json(self.project.feedback(body)?))
             }
             ("POST", "/api/scenario") => {
                 let body: crate::scenario::ScenarioRequest = read_json(request)?;

@@ -15,6 +15,7 @@ struct Obstacle {
     shape: SharedShape,
     groups: InteractionGroups,
     sensor: bool,
+    ignored_by: BTreeSet<String>,
 }
 
 struct Hit {
@@ -31,7 +32,10 @@ struct MovingCircle<'a> {
 }
 
 fn allows(obstacle: &Obstacle, id: &str, groups: InteractionGroups) -> bool {
-    obstacle.id != id && !obstacle.sensor && groups.test(obstacle.groups)
+    obstacle.id != id
+        && !obstacle.sensor
+        && !obstacle.ignored_by.contains(id)
+        && groups.test(obstacle.groups)
 }
 
 fn first_hit(
@@ -236,6 +240,12 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                     shape: collider.shared_shape().clone(),
                     groups: collider.collision_groups(),
                     sensor: collider.is_sensor(),
+                    ignored_by: physics
+                        .collision_exceptions
+                        .iter()
+                        .filter_map(|p| p.other(id))
+                        .map(|p| p.entity_id.clone())
+                        .collect(),
                 }
             })
             .collect();

@@ -1,9 +1,11 @@
 # Budgeted runtime computations
 
 `engine_core::jobs` supplies opt-in typed, resumable computations for deterministic
-runtime work such as bounded graph search. These run serially on the simulation
-thread. They do not use OS threads, I/O jobs, a parallel scheduler or wall-clock
-budgets. Game rules and application graph formats stay in the application plugin.
+runtime work such as bounded graph search. Jobs run serially by default. Explicitly
+registered parallel jobs can execute independent captured steps on bounded native
+workers, with the same serial fallback on Wasm. This is not a parallel system
+scheduler, asynchronous I/O service or wall-clock budget. Game rules and application
+graph formats stay in the application plugin.
 The separate [resource-loading contract](resource-loading.md) owns host I/O.
 
 ## Registration and work units
@@ -41,6 +43,45 @@ quotas bound the number of callback calls, not CPU time or temporary allocations
 Version changes to callback semantics in the registration descriptor or compiled
 application identity. Names and Rust marker types are unique; at most 64 types
 can be registered. Descriptor JSON is bounded to 64 KiB and exact transport numbers.
+
+## Opt-in native parallel execution
+
+Register a reviewed pure implementation with
+`builder.register_parallel_job::<Search>("game.search@1", descriptor)` and configure
+`builder.set_job_worker_limit(4)?` after installing `RuntimeJobsPlugin`. Ordinary
+`register_job` implementations retain serial execution. The worker limit defaults to one and accepts 1–8; it is a
+transient host setting, not saved gameplay state. Parallel eligibility is explicit
+in the catalog: switching registration mode changes checkpoint compatibility.
+Changing only worker count does not; Wasm uses the same logical algorithm with
+serial execution.
+
+The boundary selects deterministic waves containing at most one step per distinct
+job, preserving ascending-ticket round-robin order and the existing unit quota.
+Native workers receive only captured input/progress, never the live world. All
+workers join before the boundary continues; results are admitted in logical order,
+not completion order. A job's next step cannot overlap its previous step. Ordinary
+serial jobs are barriers to parallel work.
+
+This is fork/join computation inside a tick, not background work spanning ticks.
+A slow callback still delays that tick. Choose substantial independent work units;
+thread startup and result admission can cost more than parallel execution saves
+for small units. The callback purity contract also covers serialization and
+validation: no thread-local randomness, shared mutable state, I/O or external effects.
+Rust plugins remain trusted code rather than a sandbox.
+
+Workers may compute later selected units before an earlier unit's result fails
+admission. Such speculative results are discarded; complete queue publication
+remains atomic. Application code must never depend on callback invocation counts
+or completion timing. Native unwinding panics become job errors; process aborts
+and Wasm traps cannot be recovered this way. Failure to create a native worker
+also fails the boundary without publishing its candidate queue.
+
+Cancellation, replacement, owner expiry and deadlines retain their existing
+boundary rules. There is no concurrent live-world cancellation while a boundary
+is running and no forced interruption of a callback. Running and pending saves
+contain only the existing captured continuation and results, never worker handles.
+Restore validates without executing steps; the next admitted boundary resumes the
+saved work under the selected host worker count.
 
 ## Submit, revise and consume
 
@@ -182,8 +223,9 @@ These caches are never serialized and do not affect scheduling or publication.
 
 Captured input/progress and every returned continuation/result pass JSON number,
 byte, typed decoding and registered validation checks. The complete queue byte
-budget is checked before another unit and before boundary publication. Failed
-submission/replacement is atomic and consumes no ticket. A callback error,
+budget is checked in logical unit order and before boundary publication. Parallel
+waves may already have computed later pure units when an earlier result fails.
+Failed submission/replacement is atomic and consumes no ticket. A callback error,
 invalid continuation/result, unsafe JSON number, exhausted counter or exceeded
 work-output byte bound quarantines the session under the normal kernel contract.
 The candidate job queue does not publish partial boundary changes on failure;
@@ -236,3 +278,22 @@ build, operation counts and exact native/Wasm continuation scope.
 For one nested action lifetime shared with other subsystem work, use the explicit
 [ownership-scope adapters](ownership-scopes.md). Cancellation preserves prior
 observations and completed effects; each subsystem retains its existing bounds.
+
+Parallel execution checks use `cargo test -p engine_core --test parallel_jobs
+--test parallel_jobs_fixture --test parallel_jobs_restore --locked -j 2` and
+`node scripts/check-parallel-jobs.mjs NEW_DIRECTORY`. Native probes establish
+concurrent execution, serial barriers, ordered failure, worker joining and atomic
+queue rejection. The shared fixture compares complete native/Wasm checkpoints and
+continuation, including serial versus four-worker native execution.
+
+Run `cargo run --release -p engine_core --example parallel_jobs --locked -j 2 --
+--benchmark` for small and expensive captured-work measurements. It compares exact
+results and reports complete boundary timing, including worker creation and result
+validation; it is not a rendering or general frame-time benchmark.
+
+The [recorded parallel-job acceptance](parallel-jobs-acceptance.json) includes a
+five-sample native release measurement across 11 boundaries: the expensive fixture
+fell from 147.97 ms serial to 119.77 ms with four workers (19% less elapsed time),
+while the small fixture rose from 0.47 ms to 1.71 ms. Validation remains serial and
+is deliberately included. These are workload/host measurements, not a general
+frame-rate guarantee; serial execution remains the default.
