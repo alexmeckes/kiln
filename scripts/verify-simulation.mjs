@@ -50,10 +50,143 @@ function step(simulation, input, session) {
 export function fullEvidenceRequest(request) {
   return { ...request, response: { mode: 'full' } };
 }
+function jsonPointer(value, path) {
+  if (path === '') return { exists: true, value };
+  for (const part of path.slice(1).split('/')) {
+    const key = part.replaceAll('~1', '/').replaceAll('~0', '~');
+    if (
+      value === null ||
+      typeof value !== 'object' ||
+      (Array.isArray(value) && !/^(0|[1-9][0-9]*)$/.test(key)) ||
+      !Object.hasOwn(value, key)
+    )
+      return { exists: false, value: null };
+    value = value[key];
+  }
+  return { exists: true, value };
+}
+function uiEvidence(request, native, retain) {
+  const observations = request.ui_observations ?? [];
+  assert(Array.isArray(observations) && observations.length <= 16, 'Invalid UI observations');
+  if (!observations.length) return [];
+  for (const observation of observations) {
+    assert(
+      Number.isInteger(observation.at) && observation.at >= 0 && observation.at <= request.ticks,
+      'Invalid UI observation boundary',
+    );
+    assert(
+      Array.isArray(observation.assertions) && observation.assertions.length > 0,
+      'UI observation assertions are missing',
+    );
+  }
+  const original = observations.map((observation, index) => ({ observation, index }));
+  const resumed = original.filter(({ observation }) => observation.at >= request.checkpoint_at);
+  function validate(rows, expected, summary, label) {
+    assert(Array.isArray(rows), `${label}: UI evidence is missing`);
+    assert.equal(rows.length, expected.length, `${label}: UI evidence count`);
+    same(
+      {
+        requested: expected.length,
+        observed: expected.length,
+        passed: expected.length,
+        failed: 0,
+        missing: 0,
+      },
+      summary,
+      `${label}-summary`,
+      retain,
+    );
+    for (const [position, { observation, index }] of expected.entries()) {
+      const row = rows[position];
+      assert(row && typeof row === 'object', `${label}: Invalid UI observation`);
+      assert.equal(row.index, index, `${label}: UI observation order`);
+      assert.equal(row.at, observation.at, `${label}: UI observation boundary`);
+      assert(Number.isInteger(row.tick) && row.tick >= 0, `${label}: Invalid UI observation tick`);
+      assert.equal(row.passed, true, `${label}: UI observation failed`);
+      assert(
+        row.layout &&
+          typeof row.layout === 'object' &&
+          !Array.isArray(row.layout) &&
+          row.layout.elements &&
+          typeof row.layout.elements === 'object' &&
+          !Array.isArray(row.layout.elements) &&
+          Array.isArray(row.layout.viewport) &&
+          row.layout.viewport.length === 2 &&
+          row.layout.viewport.every(Number.isFinite) &&
+          Array.isArray(row.layout.focus_order) &&
+          Array.isArray(row.layout.diagnostics),
+        `${label}: UI layout is missing or malformed`,
+      );
+      assert(Array.isArray(row.assertions), `${label}: UI assertion evidence is missing`);
+      assert.equal(
+        row.assertions.length,
+        observation.assertions.length,
+        `${label}: UI assertion count`,
+      );
+      for (const [assertionIndex, declared] of observation.assertions.entries()) {
+        const result = row.assertions[assertionIndex];
+        assert(result && typeof result === 'object', `${label}: Invalid UI assertion evidence`);
+        assert.equal(result.path, declared.path, `${label}: UI assertion path`);
+        assert.equal(result.op, declared.op, `${label}: UI assertion operator`);
+        const expected = declared.op === 'exists' ? (declared.value ?? true) : declared.value;
+        same(
+          expected,
+          result.expected,
+          `${label}-assertion-expected-${index}-${assertionIndex}`,
+          retain,
+        );
+        const actual = jsonPointer(row.layout, declared.path);
+        assert.equal(result.actual_exists, actual.exists, `${label}: UI assertion existence`);
+        same(
+          actual.value,
+          result.actual,
+          `${label}-assertion-actual-${index}-${assertionIndex}`,
+          retain,
+        );
+        assert.equal(result.passed, true, `${label}: UI assertion failed`);
+      }
+    }
+  }
+  validate(native.ui_observations, original, native.ui_observation_summary, 'native-ui');
+  validate(
+    native.continuation.restored_ui_observations,
+    resumed,
+    native.continuation.restored_ui_observation_summary,
+    'native-restored-ui',
+  );
+  assert.equal(native.continuation.ui_observations_match, true, 'Native UI continuation failed');
+  same(
+    resumed.map(({ index }) => native.ui_observations[index]),
+    native.continuation.restored_ui_observations,
+    'native-ui-continuation',
+    retain,
+  );
+  return observations;
+}
+function observeUi(simulation, observation, expected, session, label, retain) {
+  const before = state(simulation);
+  assert.equal(expected.tick, session ? before.active.tick : before.tick, `${label}: UI tick`);
+  const query = JSON.stringify({
+    viewport: observation.viewport,
+    scroll: observation.scroll ?? {},
+  });
+  let first;
+  for (let repeat = 0; repeat < 2; repeat++) {
+    const layout = JSON.parse(simulation.ui_layout(query));
+    same(before, state(simulation), `${label}-read-only-${repeat}`, retain);
+    same(expected.layout, layout, `${label}-layout-${repeat}`, retain);
+    if (repeat === 0) first = layout;
+    else same(first, layout, `${label}-repeat`, retain);
+  }
+}
 export function replayCase(Simulation, source, request, native, retain) {
   assert.equal(native.passed, true, 'Native assertions or continuation failed');
   assert.equal(native.continuation?.passed, true, 'Native continuation proof is missing or failed');
   assert.equal(native.continuation.checkpoint_at, request.checkpoint_at);
+  const observations = uiEvidence(request, native, retain);
+  const resumedObservationCount = observations.filter(
+    (observation) => observation.at >= request.checkpoint_at,
+  ).length;
   const tape = expandScenarioInputs(request);
   const simulation = request.playtest?.checkpoint
       ? Simulation.from_checkpoint(source, JSON.stringify(request.playtest.checkpoint))
@@ -79,6 +212,18 @@ export function replayCase(Simulation, source, request, native, retain) {
         for (const [i, candidate] of restored.entries())
           same(state(simulation), state(candidate), `restore-${i}-frame-${frame}`, retain);
       }
+      for (const [index, observation] of observations.entries()) {
+        if (observation.at !== frame) continue;
+        for (const [ownerIndex, owner] of [simulation, ...restored].entries())
+          observeUi(
+            owner,
+            observation,
+            native.ui_observations[index],
+            request.mode === 'session',
+            `ui-${index}-owner-${ownerIndex}-frame-${frame}`,
+            retain,
+          );
+      }
       if (frame === request.ticks) break;
       for (const owner of [simulation, ...restored])
         step(owner, scenarioInputAt(owner, tape, frame), request.mode === 'session');
@@ -101,6 +246,16 @@ export function replayCase(Simulation, source, request, native, retain) {
       native_save_continuation: true,
       wasm_save_continuation: true,
       native_save_loaded_in_wasm: true,
+      ui_observations: {
+        coverage: observations.length ? 'passed' : 'not_requested',
+        requested: observations.length,
+        original: observations.length,
+        native_save_restored: resumedObservationCount,
+        wasm_save_restored: resumedObservationCount,
+        native_save_loaded_in_wasm: resumedObservationCount,
+        repeated_queries: observations.length > 0,
+        read_only_queries: observations.length > 0,
+      },
       snapshot_sha256: sha(JSON.stringify(actual)),
     };
   } finally {
@@ -144,7 +299,7 @@ async function main() {
   const report = {
     passed: false,
     scope:
-      'Exact final native/Wasm snapshots, native and Wasm JSON save continuation, and native-save import in Wasm. No numeric tolerance or removed fields; no GPU claim.',
+      'Exact final native/Wasm snapshots, declared live UI at input boundaries, native and Wasm JSON save continuation, and native-save import in Wasm. No numeric tolerance or removed fields; no GPU claim.',
     cases: [],
   };
   const retain = (name, value) => {

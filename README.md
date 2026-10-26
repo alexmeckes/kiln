@@ -279,6 +279,7 @@ Choose the smallest tool that answers the question:
 | Did a gameplay Rust edit work? | [Native feedback](docs/native-feedback.md), or a named batch for several checks |
 | Can I wire a new Rust contract before building Wasm? | [Native authoring](docs/native-authoring.md): discovery, validated source inspection, guarded apply and UI layout batches |
 | Did gameplay produce the expected state? | [Compact scenarios](docs/scenario-feedback.md) or [isolated debugger experiments](docs/debugger.md) |
+| Does gameplay update the HUD correctly? | [Live scenario UI observations](docs/scenario-feedback.md#observe-live-ui-at-input-boundaries): bound text, layout and eligibility assertions, including save restoration |
 | Does the UI or effect look right? | [Visual overrides](docs/visual-preview.md), [combined effects preview](docs/effects-preview.md) or [an exact-frame Studio handoff](docs/debugger.md#direct-agent-handoff-to-an-open-studio) |
 | Can a reported bug recur? | [Playtest recording → regression](docs/playtest-recording.md) |
 | Need many replay frames? | [Headless batch capture](docs/batch-capture.md) or [native offscreen capture](docs/native-offscreen.md) |

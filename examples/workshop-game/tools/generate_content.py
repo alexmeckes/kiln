@@ -136,11 +136,41 @@ def focus_ui(scene):
 
 def focus_scenarios():
     resource = '/resources/workshop.state@1/'
+    ready = 'FOCUS READY / F'
+    # Boundaries count completed input frames, including while the player is paused.
+    # Each existing ability scenario checks the shared live report at every HUD size.
+    phases = {
+        'focus-active': [(0, ready), (10, 'FOCUS ACTIVE / 3s'), (30, 'FOCUS ACTIVE / 3s')],
+        'focus-expiry': [(0, ready), (179, 'FOCUS ACTIVE / 1s'), (181, 'FOCUS RECHARGING / 6s')],
+        'focus-held-cooldown': [(0, ready), (210, 'FOCUS RECHARGING / 6s'), (541, ready), (600, ready)],
+        'focus-rearm': [(0, ready), (540, 'FOCUS RECHARGING / 1s'), (550, 'FOCUS ACTIVE / 3s')],
+        'focus-pause': [(31, 'FOCUS ACTIVE / 3s'), (60, 'FOCUS ACTIVE / 3s'), (92, 'FOCUS ACTIVE / 3s')],
+        'focus-delivery': [(0, ready), (45, 'FOCUS ACTIVE / 3s'), (140, 'FOCUS ACTIVE / 2s')],
+        'focus-gamepad': [(0, ready), (10, 'FOCUS ACTIVE / 3s'), (30, 'FOCUS ACTIVE / 3s')],
+    }
+    def observe(at, text, viewport):
+        timer, button = '/elements/' + uid(108), '/elements/' + uid(107)
+        expected = [
+            (timer + '/text/plain_text', 'eq', text),
+            (timer + '/visible', 'eq', True),
+            (timer + '/interactive', 'eq', False),
+            (timer + '/text/truncated', 'eq', False),
+            (button + '/visible', 'eq', True),
+            (button + '/interactive', 'eq', True),
+            (timer + '/clip/2', 'gt', 0),
+            (timer + '/clip/3', 'eq', 40),
+            ('/diagnostics', 'eq', []),
+            ('/viewport', 'eq', viewport),
+        ]
+        return dict(at=at, viewport=viewport,
+            assertions=[dict(path=path, op=op, value=value) for path, op, value in expected])
     def case(name, ticks, tape, expected, checkpoint):
         save(f'tests/{name}.scenario.json', dict(path='scenes/main.scene.json', ticks=ticks,
             seed=17, checkpoint_at=checkpoint, device_inputs=tape,
             assertions=[dict(path=resource+key if key != '/tick' else key, op='eq', value=value)
-                for key, value in expected.items()]))
+                for key, value in expected.items()],
+            ui_observations=[observe(at, text, viewport) for at, text in phases[name]
+                for viewport in [[1280, 720], [390, 844], [844, 390]]]))
     def keys(*keys, hold=1):
         return dict(sample=dict(keys=list(keys)), hold=hold)
     case('focus-active', 30, [keys('KeyF', hold=30)],

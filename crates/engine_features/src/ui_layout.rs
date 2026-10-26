@@ -122,6 +122,28 @@ pub struct UiLayoutRequest {
     #[serde(default)]
     pub scroll: BTreeMap<String, [f32; 2]>,
 }
+impl UiLayoutRequest {
+    /// Validate device observation bounds without reading a scene or executing startup.
+    /// Scroll-container membership is checked against the observed live tree later.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.viewport.iter().all(|v| bounded(*v, 1., MAX_SIZE))
+            || self.scroll.len() > MAX_UI_ELEMENTS
+        {
+            return Err("UI layout requires viewport dimensions in [1,32768] and at most256 scroll requests".into());
+        }
+        for (id, scroll) in &self.scroll {
+            if scroll
+                .iter()
+                .any(|v| !bounded(*v, -1000000000., 1000000000.))
+            {
+                return Err(format!(
+                    "UI scroll request {id} requires finite bounded offsets"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiResolvedElement {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1414,23 +1436,13 @@ fn resolve_from_source_projected(
     {
         return Err("World UI projections exceed bounded normalized coordinates".into());
     }
-    if !request.viewport.iter().all(|v| bounded(*v, 1., MAX_SIZE))
-        || request.scroll.len() > MAX_UI_ELEMENTS
-    {
-        return Err(
-            "UI layout requires viewport dimensions in [1,32768] and at most256 scroll requests"
-                .into(),
-        );
-    }
+    request.validate()?;
     let tree = Tree::read_preview(source, overrides)?;
-    for (id, scroll) in &request.scroll {
+    for id in request.scroll.keys() {
         if tree
             .nodes
             .get(id)
             .is_none_or(|node| node.layout.overflow != UiOverflow::Scroll)
-            || scroll
-                .iter()
-                .any(|v| !bounded(*v, -1000000000., 1000000000.))
         {
             return Err(format!(
                 "UI scroll request {id} requires a scroll container and finite bounded offsets"

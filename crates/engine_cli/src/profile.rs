@@ -48,6 +48,13 @@ fn default_samples() -> usize {
 impl ProfileRequest {
     pub fn validate(&self) -> Result<(), CliError> {
         crate::scenario::validate_request(&self.scenario)?;
+        if !self.scenario.ui_observations.is_empty() {
+            return Err(CliError::new(
+                "profile_ui_observations",
+                "Use scenario/verify for live UI observations; profiling does not execute input-boundary observations",
+                json!({}),
+            ));
+        }
         // Response selection controls scenario transport only; profiling always
         // retains full internal observations and exact reference comparisons.
         if self.scenario.playtest.is_some() {

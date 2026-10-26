@@ -59,7 +59,12 @@ on restore; physics query results remain immutable observations.
 
 `docs/ui.md` defines intrinsic child measurement and explicit sizing-cycle
 rejection. Keep measurement caches local to one immutable observation; hidden
-children retain space and resolved sizes never become authored or saved state.
+children retain space and resolved sizes never become authored or saved state. Scenario
+[live UI observations](scenario-feedback.md#observe-live-ui-at-input-boundaries)
+query that same solver after boundary controls/restoration and before the next
+input frame. Keep input boundaries distinct from paused simulation ticks; repeat
+and compare all requested post-checkpoint observations without mutating state.
+Missing observations and bounded-evidence failures cannot become passing results.
 
 `docs/ui-controls.md` defines widgets, localization and ordered input messages.
 Browser edits carry the observed value revision and commit only at a fixed tick.

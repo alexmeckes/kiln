@@ -30,9 +30,10 @@ For the development loop, use an explicit iteration run:
 | Rust tests and declared scenarios | Required | Required |
 | Authored UI at configured viewports | Required | Required |
 | Exact native/Wasm parity and JSON save continuation | Required | Required |
+| Requested live scenario UI observations, including save restoration | Required when declared | Required when declared |
 | Final authored-source and selected-build freshness | Required | Required |
 | Release export | Skipped | Required |
-| Web: live UI, rendering and project browser hook | Skipped | Required |
+| Web: device UI, rendering and project browser hook | Skipped | Required |
 | macOS: native integrity, GPU frames and save/relaunch/resume | Skipped | Required |
 
 Iteration requires Python, Node and the Rust/Wasm/bindgen tools, but does not launch

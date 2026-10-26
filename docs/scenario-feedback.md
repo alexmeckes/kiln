@@ -77,6 +77,98 @@ embedded scenario.
 This saves response transport and agent context. It is not a promise of faster
 simulation: snapshot construction, assertions and continuation checks still run.
 
+## Observe live UI at input boundaries
+
+Add `ui_observations` to an ordinary scenario to check the UI produced by gameplay,
+including resource-bound text, visibility, clipping and interaction eligibility.
+The same request works through native `feedback`, scenario CLI/MCP/HTTP and the
+declared suite. This is a read-only query over the running world using the shared
+Rust layout solver; it does not use authored fallback values or open a device.
+
+For example, add this field to a Workshop Focus scenario that holds `focus`:
+
+```json
+{
+  "ui_observations": [
+    {
+      "at": 30,
+      "viewport": [390, 844],
+      "assertions": [
+        {"path":"/elements/10000000-0000-4000-8000-000000000108/text/plain_text","op":"eq","value":"FOCUS ACTIVE / 3s"},
+        {"path":"/elements/10000000-0000-4000-8000-000000000108/visible","op":"eq","value":true},
+        {"path":"/elements/10000000-0000-4000-8000-000000000107/interactive","op":"eq","value":true},
+        {"path":"/diagnostics","op":"eq","value":[]}
+      ]
+    }
+  ]
+}
+```
+
+This fragment supplements a complete scenario, including its existing final-state
+`assertions`. Use the queried game's entity IDs and expected values. Each UI
+assertion addresses the **complete layout report**, not the simulation snapshot.
+The existing `eq`, `lt`, `lte`, `gt`, `gte` and `exists` operators apply. Use
+`/elements/ID/rect`, `/clip`, `/visible`, `/interactive`, text or routing fields as
+needed; an observation does not automatically impose a visual policy.
+
+`at` is an **input-frame boundary**, in `0..ticks`, not the simulation clock.
+Boundary zero follows startup; boundary N follows N input frames. Paused frames
+can have different `at` values with the same simulation tick. Boundary pause
+controls and checkpoint restoration run before observation, then the next input
+frame runs. Multiple viewports at the same boundary observe the same state.
+Requests may be unsorted; full results retain their original request order.
+
+Each full `ui_observations` result contains `index`, `at`, the active simulation
+`tick`, complete `layout`, evaluated `assertions` and `passed`. A
+`ui_observation_summary` counts requested, observed, passing, failing and missing
+observations. Failed assertions or observations skipped by a runtime fault make
+the scenario fail. Layout errors and capacity errors reject explicitly rather
+than returning a passing partial result. Queries do not advance simulation or
+change checkpoints. These unprojected reports do not establish camera-projected
+world UI, pixels, font rendering or device focus behavior.
+
+When `checkpoint_at` is supplied, the restored runtime repeats every requested
+observation at or after that boundary, including the boundary immediately after
+restoration. `continuation.restored_ui_observations` and
+`restored_ui_observation_summary` retain this subset.
+`continuation.ui_observations_match` compares the complete original/restored rows
+using the same semantic JSON equality as state assertions. It contributes to both
+continuation and overall `passed`. Earlier observations are not replayed on the
+restored runtime. The paired verifier additionally compares every live layout on
+Wasm, after a Wasm save and after loading the native save, without filtering fields
+or applying numeric tolerances.
+
+Bounds: at most 16 observations, 1–128 assertions per observation with at most
+128 UI assertions total, 64 KiB encoded UI request and 8 MiB combined original and
+restored UI evidence. Viewport and scroll bounds use the shared layout contract;
+invalid request bounds fail before startup. Scroll-target validity is checked
+against the live world at the requested boundary. Full response mode retains the
+complete evidence. Compact mode preserves verdicts/counts and bounded assertion
+diagnostics, explicitly declaring omitted layouts and any truncated detail.
+`profile` rejects live UI observations before startup: use scenario feedback for
+these checks rather than including layout work in simulation timing.
+
+Repeat the existing Focus ability proof with:
+
+```sh
+python3 scripts/check-live-ui-feedback.py \
+  --owned-project examples/workshop-game --output test-results/NEW_DIRECTORY
+```
+
+It covers ready, active, recharging and ready-again HUD states, paused boundaries,
+three viewport sizes, failure controls and save restoration. Native feedback runs
+with wasm-bindgen unavailable and leaves browser selection unchanged. The final
+paired iteration verifies all declared cases. The helper retains evidence and
+cleans its owned private cache in `finally`; `--keep-build-cache` is only for an
+immediate follow-up investigation.
+
+The [October 25 acceptance record](live-ui-feedback-acceptance.json) covers 66
+live observations and 660 original UI assertions across seven Focus cases, plus
+45 restored observations on each save path. All 11 declared scenarios pass paired
+verification. The short warm scenario measured a median 62.67 ms with UI checks
+versus 59.59 ms without; these whole-case shared-host samples are not a solver
+performance guarantee. Cleanup removed 7.22 GiB of generated output.
+
 ## Existing UI/VFX iteration proof
 
 ```sh

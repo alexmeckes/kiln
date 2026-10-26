@@ -293,6 +293,13 @@ native endpoint snapshots and saves. Jobs without that oracle explicitly report
 restore-only verification. This is browser offscreen capture, not native desktop
 GPU evidence or a general game-performance guarantee.
 
+[Live scenario UI observations](scenario-feedback.md#observe-live-ui-at-input-boundaries)
+resolve bound text, visibility, geometry and interaction eligibility from the
+running world at explicit input boundaries. Shared assertions and complete
+post-checkpoint layout comparisons contribute to scenario success. Native feedback
+and native/Wasm verification use this same bounded primitive; device rendering
+remains separate evidence.
+
 [Compact scenario feedback](scenario-feedback.md) provides opt-in bounded assertion
 and JSON-pointer projections through CLI/MCP/HTTP. Selection follows complete
 execution and save-continuation checks; full output remains the default and the

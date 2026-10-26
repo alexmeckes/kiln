@@ -22,6 +22,12 @@ The deadline covers game registration, validation, startup and stepping in the
 worker, including source rechecks. Cargo compilation is outside this deadline.
 Game code remains trusted Rust; process supervision is not a security sandbox.
 
+Add [scenario `ui_observations`](scenario-feedback.md#observe-live-ui-at-input-boundaries)
+to assert live HUD text, visibility, geometry and interaction eligibility at chosen
+input-frame boundaries. These use the same running state and save continuation;
+no Wasm build or player window is needed. Authored pre-startup layouts remain
+available through [native authoring](native-authoring.md).
+
 ## Check a batch with one build
 
 ```sh

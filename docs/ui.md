@@ -200,6 +200,11 @@ scene revision and validation catalog; `scope` is `authored_ui_without_startup`.
 requires a current selected application and refuses pending authoring recovery.
 It does not build, recover journals or mutate source.
 
+For gameplay-driven UI, use [scenario live observations](scenario-feedback.md#observe-live-ui-at-input-boundaries).
+They resolve the running world's bound state at specified input boundaries, apply
+ordinary assertions and compare the reports after save restoration. Native feedback
+runs them before Wasm compilation; paired verification compares the same live reports.
+
 ### Batch authored observations
 
 Use `engine ui-layout-batch --project PROJECT --request ui-batch.json` (HTTP
