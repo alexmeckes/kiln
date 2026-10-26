@@ -1,0 +1,955 @@
+{
+  "date": "2026-10-26",
+  "passed": true,
+  "baseline_commit": "d9a356c",
+  "scope": "Bounded composed CPU fixture, not a new game, frame-rate guarantee, renderer test or general engine scaling claim.",
+  "change": "Reuse a GridMap typed decode once per immutable Navigation2D scene-validation call; keep all follower checks, registered validators, diagnostics and saved state unchanged.",
+  "checks": {
+    "native_wasm": {
+      "passed": true,
+      "scope": "Native release/Node-Wasm release exact complete snapshots and checkpoints at every tick of 8/32/64-actor composed workloads, including every continuation tick after five save points. Timing is excluded. CPU-only sprite source; no renderer/device claim.",
+      "storage": {
+        "shared_sdk_target": "target",
+        "disposable_projects": 0
+      },
+      "wasm_worker": {
+        "timeout_ms": 600000,
+        "max_stdout_bytes": 268435456,
+        "status": "completed"
+      },
+      "evidence": [
+        "native.json.gz",
+        "wasm.json.gz"
+      ],
+      "trials": [
+        {
+          "actors": 8,
+          "assertions": {
+            "animation_samples": 412,
+            "arrived_samples": 172,
+            "destroyed": 4,
+            "moved_samples": 272,
+            "pulse_firings": 28,
+            "spawned": 8
+          },
+          "restore_points": [
+            1,
+            12,
+            33,
+            34,
+            60
+          ],
+          "complete_samples": 72,
+          "compared_restored_continuation_ticks": 220
+        },
+        {
+          "actors": 32,
+          "assertions": {
+            "animation_samples": 1648,
+            "arrived_samples": 688,
+            "destroyed": 16,
+            "moved_samples": 1088,
+            "pulse_firings": 112,
+            "spawned": 32
+          },
+          "restore_points": [
+            1,
+            12,
+            33,
+            34,
+            60
+          ],
+          "complete_samples": 72,
+          "compared_restored_continuation_ticks": 220
+        },
+        {
+          "actors": 64,
+          "assertions": {
+            "animation_samples": 3296,
+            "arrived_samples": 1376,
+            "destroyed": 32,
+            "moved_samples": 2176,
+            "pulse_firings": 224,
+            "spawned": 64
+          },
+          "restore_points": [
+            1,
+            12,
+            33,
+            34,
+            60
+          ],
+          "complete_samples": 72,
+          "compared_restored_continuation_ticks": 220
+        }
+      ],
+      "native_sha256": "1bd7c480d68730a679861cf151c7d3ef590e7055e703a685dba187c74735a1fc",
+      "wasm_sha256": "ae7721bcdf8acd9c11ae6aa4b08b6db3ffdc125ac3f305bbd8416f0f2992ca90"
+    },
+    "ordered_diagnostic_equivalence_tests": 7,
+    "release_composition_fixture_tests": 1,
+    "navigation_regression_tests": 37,
+    "clippy": "engine_physics2d --all-targets -D warnings passed",
+    "rustfmt": "workspace check passed",
+    "proof_script": "Prettier and Node syntax passed",
+    "report_negative_controls": {
+      "passed": true,
+      "controls": {
+        "failed": "rejected",
+        "debug": "rejected",
+        "missing_count": "rejected",
+        "missing_tick": "rejected",
+        "missing_oracle": "rejected",
+        "missing_assertions": "rejected",
+        "missing_attribution": "rejected",
+        "bad_clock": "rejected",
+        "bad_final_hash": "rejected",
+        "bad_active_count": "rejected",
+        "nonfinite_time": "rejected"
+      }
+    }
+  },
+  "performance": {
+    "machine": "Apple M5 Pro, macOS, native release",
+    "executable_sha256": {
+      "baseline": "8b6bab84d80675d70bac6acfd0ea42031726432a6e3e0eec38af94ea5cccd25d",
+      "candidate": "ff3f72a6ff63e275bb2f77d749bf7c5cffece01d85ab90fb38202ddba47b12b8"
+    },
+    "fixture_source_sha256": {
+      "crates/engine_physics2d/examples/composition_scaling_bench.rs": "3d04735060eefd8c8d68f74d65496b0a2a17181ded1aba622de568b3a261f75a",
+      "crates/engine_physics2d/examples/support/composition_scaling.rs": "05bda71a0a0a5dfe379e91181040cfd4d13f254aa531c0aea065a758d25f815c"
+    },
+    "method": "Separate elapsed/allocation/profile executions. One complete warmup per actor count/process, one measured round; alternating binaries. Complete state compared each tick; final complete oracles compared across binaries. CPU observation/serialization outside timing; allocation bytes are requested, not live memory.",
+    "initial_three_pairs": {
+      "passed": true,
+      "complete_state_equal": true,
+      "load": "An unrelated geometry test was subsequently observed using one CPU core; other GUI applications were active. No unrelated processes were stopped. This observation cannot assign every timing difference to load.",
+      "summary": [
+        {
+          "actors": 8,
+          "stage": "spawn",
+          "baseline": {
+            "tick_median_ms": 1.190042,
+            "tick_p95_ms": 1.190042,
+            "allocation_calls": 16220,
+            "requested_allocation_bytes": 2281056
+          },
+          "candidate": {
+            "tick_median_ms": 1.2105,
+            "tick_p95_ms": 1.2105,
+            "allocation_calls": 16155,
+            "requested_allocation_bytes": 2023040
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "all_actors",
+          "baseline": {
+            "tick_median_ms": 0.703042,
+            "tick_p95_ms": 0.7927500000000001,
+            "allocation_calls": 11747,
+            "requested_allocation_bytes": 1394245
+          },
+          "candidate": {
+            "tick_median_ms": 0.6958329999999999,
+            "tick_p95_ms": 0.778125,
+            "allocation_calls": 11714,
+            "requested_allocation_bytes": 1264965
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "queue_destruction",
+          "baseline": {
+            "tick_median_ms": 0.948375,
+            "tick_p95_ms": 0.948375,
+            "allocation_calls": 15385,
+            "requested_allocation_bytes": 1961426
+          },
+          "candidate": {
+            "tick_median_ms": 1.105791,
+            "tick_p95_ms": 1.105791,
+            "allocation_calls": 15339,
+            "requested_allocation_bytes": 1777122
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "destruction",
+          "baseline": {
+            "tick_median_ms": 0.654041,
+            "tick_p95_ms": 0.654041,
+            "allocation_calls": 10540,
+            "requested_allocation_bytes": 1395310
+          },
+          "candidate": {
+            "tick_median_ms": 0.685292,
+            "tick_p95_ms": 0.685292,
+            "allocation_calls": 10514,
+            "requested_allocation_bytes": 1285262
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "survivors",
+          "baseline": {
+            "tick_median_ms": 0.3818335,
+            "tick_p95_ms": 0.439792,
+            "allocation_calls": 6904.0,
+            "requested_allocation_bytes": 829973.0
+          },
+          "candidate": {
+            "tick_median_ms": 0.3936665,
+            "tick_p95_ms": 0.484,
+            "allocation_calls": 6891.0,
+            "requested_allocation_bytes": 774949.0
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "spawn",
+          "baseline": {
+            "tick_median_ms": 3.644958,
+            "tick_p95_ms": 3.644958,
+            "allocation_calls": 56171,
+            "requested_allocation_bytes": 7872184
+          },
+          "candidate": {
+            "tick_median_ms": 3.622583,
+            "tick_p95_ms": 3.622583,
+            "allocation_calls": 55867,
+            "requested_allocation_bytes": 6723832
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "all_actors",
+          "baseline": {
+            "tick_median_ms": 2.468875,
+            "tick_p95_ms": 2.803083,
+            "allocation_calls": 40773,
+            "requested_allocation_bytes": 4818503
+          },
+          "candidate": {
+            "tick_median_ms": 2.431,
+            "tick_p95_ms": 2.787,
+            "allocation_calls": 40619,
+            "requested_allocation_bytes": 4243143
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "queue_destruction",
+          "baseline": {
+            "tick_median_ms": 3.27975,
+            "tick_p95_ms": 3.27975,
+            "allocation_calls": 52461,
+            "requested_allocation_bytes": 6445778
+          },
+          "candidate": {
+            "tick_median_ms": 3.12125,
+            "tick_p95_ms": 3.12125,
+            "allocation_calls": 52233,
+            "requested_allocation_bytes": 5592082
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "destruction",
+          "baseline": {
+            "tick_median_ms": 2.099625,
+            "tick_p95_ms": 2.099625,
+            "allocation_calls": 33111,
+            "requested_allocation_bytes": 4147377
+          },
+          "candidate": {
+            "tick_median_ms": 2.34775,
+            "tick_p95_ms": 2.34775,
+            "allocation_calls": 32965,
+            "requested_allocation_bytes": 3591793
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "survivors",
+          "baseline": {
+            "tick_median_ms": 1.3007085,
+            "tick_p95_ms": 1.5159170000000002,
+            "allocation_calls": 21459.5,
+            "requested_allocation_bytes": 2540758.0
+          },
+          "candidate": {
+            "tick_median_ms": 1.3736045,
+            "tick_p95_ms": 1.6280000000000001,
+            "allocation_calls": 21386.0,
+            "requested_allocation_bytes": 2262694.0
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "spawn",
+          "baseline": {
+            "tick_median_ms": 7.0105,
+            "tick_p95_ms": 7.0105,
+            "allocation_calls": 109154,
+            "requested_allocation_bytes": 15290272
+          },
+          "candidate": {
+            "tick_median_ms": 7.919084,
+            "tick_p95_ms": 7.919084,
+            "allocation_calls": 108528,
+            "requested_allocation_bytes": 12952544
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "all_actors",
+          "baseline": {
+            "tick_median_ms": 4.959041,
+            "tick_p95_ms": 5.808583,
+            "allocation_calls": 79409,
+            "requested_allocation_bytes": 9366895
+          },
+          "candidate": {
+            "tick_median_ms": 5.57975,
+            "tick_p95_ms": 6.351458,
+            "allocation_calls": 79095,
+            "requested_allocation_bytes": 8197391
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "queue_destruction",
+          "baseline": {
+            "tick_median_ms": 6.380542,
+            "tick_p95_ms": 6.380542,
+            "allocation_calls": 101743,
+            "requested_allocation_bytes": 12383770
+          },
+          "candidate": {
+            "tick_median_ms": 7.618792,
+            "tick_p95_ms": 7.618792,
+            "allocation_calls": 101275,
+            "requested_allocation_bytes": 10639002
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "destruction",
+          "baseline": {
+            "tick_median_ms": 4.092499999999999,
+            "tick_p95_ms": 4.092499999999999,
+            "allocation_calls": 63070,
+            "requested_allocation_bytes": 7818921
+          },
+          "candidate": {
+            "tick_median_ms": 4.467916,
+            "tick_p95_ms": 4.467916,
+            "allocation_calls": 62763,
+            "requested_allocation_bytes": 6668745
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "survivors",
+          "baseline": {
+            "tick_median_ms": 2.5049165,
+            "tick_p95_ms": 2.8691250000000004,
+            "allocation_calls": 40805.5,
+            "requested_allocation_bytes": 4820774.0
+          },
+          "candidate": {
+            "tick_median_ms": 2.8207295,
+            "tick_p95_ms": 3.362,
+            "allocation_calls": 40652.5,
+            "requested_allocation_bytes": 4245958.0
+          }
+        }
+      ]
+    },
+    "balanced_four_pair_repeat": {
+      "passed": true,
+      "complete_state_equal": true,
+      "load": "All owned builds/proofs stopped. Geometry test no longer present in pre-run process snapshot; background GUI/audio applications remained. Shared host, no confidence interval or isolated-device claim.",
+      "summary": [
+        {
+          "actors": 8,
+          "stage": "spawn",
+          "baseline": {
+            "tick_median_ms": 1.1547295,
+            "tick_p95_ms": 1.1547295,
+            "allocation_calls": 16220.0,
+            "requested_allocation_bytes": 2281056.0
+          },
+          "candidate": {
+            "tick_median_ms": 1.1051875,
+            "tick_p95_ms": 1.1051875,
+            "allocation_calls": 16154.5,
+            "requested_allocation_bytes": 2022768.0
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "all_actors",
+          "baseline": {
+            "tick_median_ms": 0.6629795,
+            "tick_p95_ms": 0.7781875,
+            "allocation_calls": 11747.0,
+            "requested_allocation_bytes": 1394245.0
+          },
+          "candidate": {
+            "tick_median_ms": 0.6540625,
+            "tick_p95_ms": 0.75975,
+            "allocation_calls": 11714.0,
+            "requested_allocation_bytes": 1264965.0
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "queue_destruction",
+          "baseline": {
+            "tick_median_ms": 0.983771,
+            "tick_p95_ms": 0.983771,
+            "allocation_calls": 15385.0,
+            "requested_allocation_bytes": 1961426.0
+          },
+          "candidate": {
+            "tick_median_ms": 0.906896,
+            "tick_p95_ms": 0.906896,
+            "allocation_calls": 15339.0,
+            "requested_allocation_bytes": 1777122.0
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "destruction",
+          "baseline": {
+            "tick_median_ms": 0.6502705,
+            "tick_p95_ms": 0.6502705,
+            "allocation_calls": 10540.0,
+            "requested_allocation_bytes": 1395310.0
+          },
+          "candidate": {
+            "tick_median_ms": 0.6156869999999999,
+            "tick_p95_ms": 0.6156869999999999,
+            "allocation_calls": 10514.0,
+            "requested_allocation_bytes": 1285262.0
+          }
+        },
+        {
+          "actors": 8,
+          "stage": "survivors",
+          "baseline": {
+            "tick_median_ms": 0.3843125,
+            "tick_p95_ms": 0.4657915,
+            "allocation_calls": 6904.0,
+            "requested_allocation_bytes": 829973.0
+          },
+          "candidate": {
+            "tick_median_ms": 0.377052,
+            "tick_p95_ms": 0.4439585,
+            "allocation_calls": 6891.0,
+            "requested_allocation_bytes": 774949.0
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "spawn",
+          "baseline": {
+            "tick_median_ms": 3.543229,
+            "tick_p95_ms": 3.543229,
+            "allocation_calls": 56171.0,
+            "requested_allocation_bytes": 7872184.0
+          },
+          "candidate": {
+            "tick_median_ms": 3.4772084999999997,
+            "tick_p95_ms": 3.4772084999999997,
+            "allocation_calls": 55865.0,
+            "requested_allocation_bytes": 6722552.0
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "all_actors",
+          "baseline": {
+            "tick_median_ms": 2.4585835,
+            "tick_p95_ms": 2.8474375,
+            "allocation_calls": 40772.5,
+            "requested_allocation_bytes": 4818231.0
+          },
+          "candidate": {
+            "tick_median_ms": 2.3399585,
+            "tick_p95_ms": 2.7387085,
+            "allocation_calls": 40620.0,
+            "requested_allocation_bytes": 4243687.0
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "queue_destruction",
+          "baseline": {
+            "tick_median_ms": 3.220625,
+            "tick_p95_ms": 3.220625,
+            "allocation_calls": 52459.5,
+            "requested_allocation_bytes": 6444962.0
+          },
+          "candidate": {
+            "tick_median_ms": 3.05675,
+            "tick_p95_ms": 3.05675,
+            "allocation_calls": 52236.0,
+            "requested_allocation_bytes": 5593810.0
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "destruction",
+          "baseline": {
+            "tick_median_ms": 2.097771,
+            "tick_p95_ms": 2.097771,
+            "allocation_calls": 33111.0,
+            "requested_allocation_bytes": 4147377.0
+          },
+          "candidate": {
+            "tick_median_ms": 2.061875,
+            "tick_p95_ms": 2.061875,
+            "allocation_calls": 32965.5,
+            "requested_allocation_bytes": 3592065.0
+          }
+        },
+        {
+          "actors": 32,
+          "stage": "survivors",
+          "baseline": {
+            "tick_median_ms": 1.25823975,
+            "tick_p95_ms": 1.4771045,
+            "allocation_calls": 21459.25,
+            "requested_allocation_bytes": 2540622.0
+          },
+          "candidate": {
+            "tick_median_ms": 1.20022925,
+            "tick_p95_ms": 1.4415,
+            "allocation_calls": 21386.25,
+            "requested_allocation_bytes": 2262830.0
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "spawn",
+          "baseline": {
+            "tick_median_ms": 6.9945,
+            "tick_p95_ms": 6.9945,
+            "allocation_calls": 109153.5,
+            "requested_allocation_bytes": 15290000.0
+          },
+          "candidate": {
+            "tick_median_ms": 6.6103125,
+            "tick_p95_ms": 6.6103125,
+            "allocation_calls": 108529.5,
+            "requested_allocation_bytes": 12953360.0
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "all_actors",
+          "baseline": {
+            "tick_median_ms": 4.871604499999999,
+            "tick_p95_ms": 5.8514585,
+            "allocation_calls": 79409.5,
+            "requested_allocation_bytes": 9367167.0
+          },
+          "candidate": {
+            "tick_median_ms": 4.7688755,
+            "tick_p95_ms": 5.493875,
+            "allocation_calls": 79095.0,
+            "requested_allocation_bytes": 8197439.0
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "queue_destruction",
+          "baseline": {
+            "tick_median_ms": 6.2461875,
+            "tick_p95_ms": 6.2461875,
+            "allocation_calls": 101741.5,
+            "requested_allocation_bytes": 12382906.0
+          },
+          "candidate": {
+            "tick_median_ms": 6.004125,
+            "tick_p95_ms": 6.004125,
+            "allocation_calls": 101274.0,
+            "requested_allocation_bytes": 10638506.0
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "destruction",
+          "baseline": {
+            "tick_median_ms": 3.924687,
+            "tick_p95_ms": 3.924687,
+            "allocation_calls": 63071.5,
+            "requested_allocation_bytes": 7819833.0
+          },
+          "candidate": {
+            "tick_median_ms": 3.835167,
+            "tick_p95_ms": 3.835167,
+            "allocation_calls": 62765.5,
+            "requested_allocation_bytes": 6670297.0
+          }
+        },
+        {
+          "actors": 64,
+          "stage": "survivors",
+          "baseline": {
+            "tick_median_ms": 2.4815102500000004,
+            "tick_p95_ms": 2.854125,
+            "allocation_calls": 40807.0,
+            "requested_allocation_bytes": 4821686.0
+          },
+          "candidate": {
+            "tick_median_ms": 2.428979,
+            "tick_p95_ms": 2.814146,
+            "allocation_calls": 40651.75,
+            "requested_allocation_bytes": 4245502.0
+          }
+        }
+      ]
+    },
+    "isolated_validator": {
+      "passed": true,
+      "profile": "release",
+      "scope": "Same-process native release navigation scene-validator calls only. One warmup pair, then seven alternating-order pairs of 100 calls per arm, on 8/32/64 followers sharing one 8x66 grid. Every complete diagnostic result equals the preserved original loop; comparisons and report serialization are outside timing. Elapsed time includes preemption and unrelated host load. No full-engine tick, allocation, save, renderer or device speedup claim.",
+      "trials": [
+        {
+          "actors": 8,
+          "candidate_median_ms_per_call": 0.01011459,
+          "complete_diagnostics_equal": true,
+          "grid": [
+            8,
+            66
+          ],
+          "reference_median_ms_per_call": 0.03729542,
+          "samples": [
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 1.131459,
+              "candidate_ms_per_call": 0.01131459,
+              "order": [
+                "reference",
+                "candidate"
+              ],
+              "reference_batch_ms": 4.854917,
+              "reference_ms_per_call": 0.04854917,
+              "sample": 0
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 1.100417,
+              "candidate_ms_per_call": 0.01100417,
+              "order": [
+                "candidate",
+                "reference"
+              ],
+              "reference_batch_ms": 3.7295420000000004,
+              "reference_ms_per_call": 0.03729542,
+              "sample": 1
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 1.016458,
+              "candidate_ms_per_call": 0.010164580000000001,
+              "order": [
+                "reference",
+                "candidate"
+              ],
+              "reference_batch_ms": 4.081292,
+              "reference_ms_per_call": 0.04081292,
+              "sample": 2
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 1.0114589999999999,
+              "candidate_ms_per_call": 0.01011459,
+              "order": [
+                "candidate",
+                "reference"
+              ],
+              "reference_batch_ms": 3.816875,
+              "reference_ms_per_call": 0.03816875,
+              "sample": 3
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 0.926625,
+              "candidate_ms_per_call": 0.00926625,
+              "order": [
+                "reference",
+                "candidate"
+              ],
+              "reference_batch_ms": 3.6067080000000002,
+              "reference_ms_per_call": 0.03606708,
+              "sample": 4
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 0.908625,
+              "candidate_ms_per_call": 0.00908625,
+              "order": [
+                "candidate",
+                "reference"
+              ],
+              "reference_batch_ms": 3.475542,
+              "reference_ms_per_call": 0.03475542,
+              "sample": 5
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 0.858459,
+              "candidate_ms_per_call": 0.00858459,
+              "order": [
+                "reference",
+                "candidate"
+              ],
+              "reference_batch_ms": 3.28275,
+              "reference_ms_per_call": 0.0328275,
+              "sample": 6
+            }
+          ],
+          "warmup_pairs": 1
+        },
+        {
+          "actors": 32,
+          "candidate_median_ms_per_call": 0.01842708,
+          "complete_diagnostics_equal": true,
+          "grid": [
+            8,
+            66
+          ],
+          "reference_median_ms_per_call": 0.10151167,
+          "samples": [
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 1.92825,
+              "candidate_ms_per_call": 0.0192825,
+              "order": [
+                "reference",
+                "candidate"
+              ],
+              "reference_batch_ms": 11.318375,
+              "reference_ms_per_call": 0.11318375,
+              "sample": 0
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 1.921,
+              "candidate_ms_per_call": 0.01921,
+              "order": [
+                "candidate",
+                "reference"
+              ],
+              "reference_batch_ms": 10.377,
+              "reference_ms_per_call": 0.10377,
+              "sample": 1
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 1.8255000000000001,
+              "candidate_ms_per_call": 0.018255,
+              "order": [
+                "reference",
+                "candidate"
+              ],
+              "reference_batch_ms": 10.380417,
+              "reference_ms_per_call": 0.10380417,
+              "sample": 2
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 1.842708,
+              "candidate_ms_per_call": 0.01842708,
+              "order": [
+                "candidate",
+                "reference"
+              ],
+              "reference_batch_ms": 10.151167,
+              "reference_ms_per_call": 0.10151167,
+              "sample": 3
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 1.848125,
+              "candidate_ms_per_call": 0.01848125,
+              "order": [
+                "reference",
+                "candidate"
+              ],
+              "reference_batch_ms": 10.103,
+              "reference_ms_per_call": 0.10103,
+              "sample": 4
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 1.841042,
+              "candidate_ms_per_call": 0.01841042,
+              "order": [
+                "candidate",
+                "reference"
+              ],
+              "reference_batch_ms": 10.107959,
+              "reference_ms_per_call": 0.10107959,
+              "sample": 5
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 1.791209,
+              "candidate_ms_per_call": 0.017912090000000002,
+              "order": [
+                "reference",
+                "candidate"
+              ],
+              "reference_batch_ms": 9.899458,
+              "reference_ms_per_call": 0.09899458,
+              "sample": 6
+            }
+          ],
+          "warmup_pairs": 1
+        },
+        {
+          "actors": 64,
+          "candidate_median_ms_per_call": 0.033576669999999996,
+          "complete_diagnostics_equal": true,
+          "grid": [
+            8,
+            66
+          ],
+          "reference_median_ms_per_call": 0.2005775,
+          "samples": [
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 3.253917,
+              "candidate_ms_per_call": 0.03253917,
+              "order": [
+                "reference",
+                "candidate"
+              ],
+              "reference_batch_ms": 20.1075,
+              "reference_ms_per_call": 0.201075,
+              "sample": 0
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 3.30825,
+              "candidate_ms_per_call": 0.0330825,
+              "order": [
+                "candidate",
+                "reference"
+              ],
+              "reference_batch_ms": 20.4125,
+              "reference_ms_per_call": 0.204125,
+              "sample": 1
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 3.369875,
+              "candidate_ms_per_call": 0.03369875,
+              "order": [
+                "reference",
+                "candidate"
+              ],
+              "reference_batch_ms": 19.933291999999998,
+              "reference_ms_per_call": 0.19933291999999997,
+              "sample": 2
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 3.3576669999999997,
+              "candidate_ms_per_call": 0.033576669999999996,
+              "order": [
+                "candidate",
+                "reference"
+              ],
+              "reference_batch_ms": 19.818041,
+              "reference_ms_per_call": 0.19818041,
+              "sample": 3
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 3.360375,
+              "candidate_ms_per_call": 0.03360375,
+              "order": [
+                "reference",
+                "candidate"
+              ],
+              "reference_batch_ms": 20.0365,
+              "reference_ms_per_call": 0.20036500000000002,
+              "sample": 4
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 3.328334,
+              "candidate_ms_per_call": 0.03328334,
+              "order": [
+                "candidate",
+                "reference"
+              ],
+              "reference_batch_ms": 20.080167,
+              "reference_ms_per_call": 0.20080167,
+              "sample": 5
+            },
+            {
+              "calls_per_arm": 100,
+              "candidate_batch_ms": 3.3577500000000002,
+              "candidate_ms_per_call": 0.0335775,
+              "order": [
+                "reference",
+                "candidate"
+              ],
+              "reference_batch_ms": 20.05775,
+              "reference_ms_per_call": 0.2005775,
+              "sample": 6
+            }
+          ],
+          "warmup_pairs": 1
+        }
+      ],
+      "execution": {
+        "command": "target/release/deps/engine_physics2d-c46cd6e034b00694 scene_validation_tests --include-ignored --nocapture --test-threads=1",
+        "test_executable_sha256": "c30d18fd92f6fdfc268ded7fedfd935315944302d8071849d0b0a8b71a7eea2b",
+        "source_path": "crates/engine_physics2d/src/navigation2d_validation.rs",
+        "source_sha256": "d20b2dfa973e7b5a343dfbef67f8f6753db5555f29ac60c33c7fab432654ed36",
+        "complete_log": "scene-validator-benchmark.log",
+        "semantic_tests_passed": 7,
+        "ignored_benchmark_passed": true,
+        "subsequent_source_change": "After measurement, only the ignored benchmark release-profile guard changed from assert!(!cfg!(debug_assertions)) to if cfg!(debug_assertions) { panic!(...) } to satisfy Clippy. Production validation, measured loops, fixture and benchmark workload were unchanged. The recorded source hash remains the measured source, not the later file."
+      }
+    },
+    "interpretation": "Shared grid decode and allocation traffic improve reliably. The balanced repeat shows modest 1.3\u20134.8% lower all-actor tick medians, while the initial loaded run regressed at64 actors. Do not claim a general whole-engine/frame-rate speedup."
+  },
+  "evidence_root": "test-results/composition-scaling-20261026",
+  "storage": {
+    "independent_projects": 0,
+    "independent_target_caches": 0,
+    "shared_sdk_target": "target",
+    "cleanup": "Nine previously inventoried unused SDK executables removed after Cargo and file-use rechecks; current CLI --help passed. Source, dependencies, reports, saves and retained benchmark executables preserved. Initial busy-Cargo attempt removed nothing.",
+    "removed": [
+      "target/debug/deps/engine-310aa6833c3e1312",
+      "target/debug/deps/engine_cli-02199c6aa09f40ef",
+      "target/debug/deps/engine_cli-4779326b812e34ef",
+      "target/debug/deps/engine_desktop-366024cd911301b5",
+      "target/debug/deps/engine_desktop-06522f39d1836496",
+      "target/debug/deps/engine_cli-88c905d09f1506b0",
+      "target/debug/deps/engine-fea360833a69e36d",
+      "target/debug/deps/engine-b0492b4811eb5e45",
+      "target/debug/deps/engine-7e2bb2766e36be9b"
+    ],
+    "retained": [],
+    "errors": [],
+    "logical_bytes_removed": 1591184984,
+    "allocated_bytes_removed": 1591201792,
+    "retained_cli_check": 0,
+    "passed": true,
+    "logical_gib_removed": 1.481906495988369,
+    "final_sdk_target_du": "32 GiB",
+    "final_evidence_du": "16 GiB total, 144 MiB for this task",
+    "final_available_disk": "168 GiB"
+  }
+}

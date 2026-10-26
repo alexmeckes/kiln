@@ -893,6 +893,13 @@ native acceptance.
 
 ## Verification
 
+The [runtime composition fixture](composition-scaling.md) combines 8/32/64
+runtime-spawned actors, physical navigation, sprite animation, owned timers and
+deferred destruction, with complete native/Wasm state and saved continuation.
+Its separate release benchmark distinguishes lifecycle spikes, ordinary tick
+cost, allocation requests and profiler attribution; it does not establish GPU
+performance, dense-crowd behavior or a general parallel-system scheduler.
+
 Run the checks in [README](../README.md). They cover registration/scheduling, numeric transport, physics replay, parented bodies, save corruption/compatibility, prefab expansion/reference remapping/overrides/rebase/recovery, animation/audio/UI/input contracts, transaction journals, HTTP/MCP operations, asset paths and export integrity.
 
 Renderer tests validate shader entry points and GLSL ES translation, actual imported transforms/materials/UVs/images/samplers, bounds/picking, malformed assets, allocation limits and linear-light mipmaps. Native tests do not establish real GPU/browser behavior. The targeted skinning browser fixture has exercised independent actor palettes, deformation-specific shadows and picking on WebGPU and WebGL2; this does not replace full-game acceptance.

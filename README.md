@@ -445,7 +445,8 @@ Use fresh report paths and run measurements separately from builds. These checks
 measure idle playback on this machine, including CPU frame cost, startup and
 Wasm memory; they do not exercise your game's input or establish native desktop
 performance. For simulation costs, use the [paired release CLI profiler](docs/performance.md#typed-runtime-lookups--2026-10-19)
-or [atomic staging matrix](docs/atomic-staging-performance.md). Each defines its
+the [composed actor workload](docs/composition-scaling.md), or the
+[atomic staging matrix](docs/atomic-staging-performance.md). Each defines its
 fixture, provenance checks, timing scope and reuse limits.
 
 ## Extend the engine in Rust

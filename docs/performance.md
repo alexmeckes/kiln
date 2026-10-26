@@ -1,5 +1,18 @@
 # Web packaging and performance evidence
 
+## Composed runtime primitives — 2026-10-26
+
+The [composition scaling fixture](composition-scaling.md) combines runtime spawn,
+physical navigation, sprite animation, owned timers, deferred destruction and
+save restoration at 8/32/64 actors. Reusing a shared grid decode within one scene
+validation call reduced 64-actor requested allocation traffic by about 12.5%.
+The balanced release repeat measured 4.8716 → 4.7689 ms per ordinary tick, while
+an earlier comparison under other CPU load regressed. Both runs and the much
+larger isolated validator improvement are retained with their limits; no general
+FPS or parallel-scheduler claim follows. See the
+[acceptance record](composition-scaling-acceptance.json) for complete-state
+equivalence, negative controls, raw evidence locations and storage discipline.
+
 ## First project dependency reuse — 2026-10-20
 
 One local macOS counter-fixture pair measured an empty private target at 127.629
