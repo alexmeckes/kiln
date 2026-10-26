@@ -2,13 +2,15 @@ use crate::{COLLIDER2D, Collider2d, MAX_BODIES2D, RIGID_BODY2D, geometry};
 use engine_core::Transform;
 use engine_model::{Diagnostic, Scene};
 use glam::{Mat4, Quat, Vec3};
+use serde::Deserialize;
 use std::collections::BTreeSet;
 
 const TRANSFORM: &str = "engine.transform3d@1";
 const PHYSICAL: [&str; 3] = [RIGID_BODY2D, "engine.rigid_body@1", "engine.body@1"];
 
 /// Cross-component checks are registered with the model, so authoring and every
-/// runtime validation call enforce the same ownership contract.
+/// runtime validation call enforce the same ownership contract. Built-in types
+/// decode the immutable JSON directly; each check still runs independently.
 pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     let count = scene
@@ -130,8 +132,7 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
                     return Err("2D bodies cannot have physical ancestors or physical 3D descendants; use nonphysical anchors".into());
                 }
                 if is_2d && let Some(value) = ancestor.components.get(TRANSFORM) {
-                    let transform: Transform =
-                        serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                    let transform = Transform::deserialize(value).map_err(|e| e.to_string())?;
                     geometry::validate_transform(&transform)?;
                     ancestry.push(transform);
                 }
@@ -140,20 +141,18 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
             if !is_2d {
                 return Ok(());
             }
-            let local: Transform = serde_json::from_value(
+            let local = Transform::deserialize(
                 entity
                     .components
                     .get(TRANSFORM)
-                    .ok_or("2D body requires transform")?
-                    .clone(),
+                    .ok_or("2D body requires transform")?,
             )
             .map_err(|e| e.to_string())?;
-            let collider: Collider2d = serde_json::from_value(
+            let collider = Collider2d::deserialize(
                 entity
                     .components
                     .get(COLLIDER2D)
-                    .ok_or("2D body requires collider")?
-                    .clone(),
+                    .ok_or("2D body requires collider")?,
             )
             .map_err(|e| e.to_string())?;
             let mut matrix = Mat4::IDENTITY;
@@ -170,11 +169,10 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
                 entity.parent.as_ref().map(|_| matrix.to_cols_array_2d()),
             )?;
             geometry::validate_shape(&collider, &pose)?;
-            let body: crate::RigidBody2d =
-                serde_json::from_value(entity.components[RIGID_BODY2D].clone())
-                    .map_err(|e| e.to_string())?;
+            let body = crate::RigidBody2d::deserialize(&entity.components[RIGID_BODY2D])
+                .map_err(|e| e.to_string())?;
             if let Some(value) = entity.components.get(crate::TILE_COLLIDER2D) {
-                let tile = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                let tile = crate::TileCollider2d::deserialize(value).map_err(|e| e.to_string())?;
                 crate::tiles::validate_geometry(&tile, &body, &collider, &pose)?;
             }
             let character = entity.components.get(crate::CHARACTER_CONTROLLER2D);
@@ -182,13 +180,13 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
             let top_down: Option<crate::TopDownController2d> = entity
                 .components
                 .get(crate::TOP_DOWN_CONTROLLER2D)
-                .map(|value| serde_json::from_value(value.clone()))
+                .map(crate::TopDownController2d::deserialize)
                 .transpose()
                 .map_err(|error| error.to_string())?;
             let top_down_motor: Option<crate::TopDownMotor2d> = entity
                 .components
                 .get(crate::TOP_DOWN_MOTOR2D)
-                .map(|value| serde_json::from_value(value.clone()))
+                .map(crate::TopDownMotor2d::deserialize)
                 .transpose()
                 .map_err(|error| error.to_string())?;
             crate::top_down::validate_membership(
@@ -220,16 +218,18 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
                             .into(),
                     );
                 }
-                let policy: crate::CharacterPlatform2d =
-                    serde_json::from_value(entity.components[crate::CHARACTER_PLATFORM2D].clone())
-                        .map_err(|e| e.to_string())?;
+                let policy = crate::CharacterPlatform2d::deserialize(
+                    &entity.components[crate::CHARACTER_PLATFORM2D],
+                )
+                .map_err(|e| e.to_string())?;
                 crate::platform::validate_motion(&policy, &body, &collider, &pose)?;
             }
             if character.is_some() != motor.is_some() {
                 return Err("2D character controller and motor require each other".into());
             }
             if let Some(value) = character {
-                let config = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                let config =
+                    crate::CharacterController2d::deserialize(value).map_err(|e| e.to_string())?;
                 crate::character::validate_geometry(&config, &body, &collider, &pose)?;
             }
             Ok(())
@@ -244,3 +244,7 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
     }
     errors
 }
+
+#[cfg(test)]
+#[path = "validation_tests.rs"]
+mod tests;

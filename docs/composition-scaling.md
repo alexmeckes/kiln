@@ -98,6 +98,59 @@ Its `NAVIGATION2D_SCENE_BENCHMARK` JSON line retains seven alternating pairs of
 separate results for 8/32/64 followers sharing a 528-cell grid. This isolates
 reference validation; it does not measure complete engine ticks.
 
+## Immutable validation attribution
+
+The separate diagnostic uses the same composition fixture at tick 16, with all
+actors alive. It measures scene encoding, frozen-scene model validation and
+complete world validation through their existing public APIs:
+
+```sh
+cargo build --release --locked -p engine_physics2d \
+  --example composition_validation_bench -j2
+target/release/examples/composition_validation_bench --samples 100 > NEW_REPORT.json
+```
+
+Omit `--actors` to measure all three counts, or select `--actors 8`, `32` or `64`.
+`--samples` accepts 1–1,000 elapsed samples per operation; the default is 100.
+Unknown or repeated flags, missing values and invalid bounds fail with a nonzero
+exit code. A successful report must also contain `passed: true` and
+`profile: "release"`.
+
+Each operation has five warmups, retained elapsed samples and one separate
+allocation sample. Allocation fields count requested bytes and calls, not live
+memory. Scene encoding includes runtime component serialization, wire-number
+checks, document construction and destruction of the resulting temporary scene.
+Frozen model validation includes component,
+asset-reference, hierarchy and registered scene checks. World validation also
+performs scene encoding, runtime invariants and resource validators. These
+inclusive rows overlap; do not add them or treat their difference as a precise
+measurement of an individual callback.
+
+Per-component rows time a batch containing every instance of that type.
+Standalone registered validation includes semantic and asset checks, but does
+not use the model validation context's shared decoding. The explicit borrowed
+decode and clone-then-decode rows execute only the matching Rust type decoder,
+without semantic checks or shared decodes. These rows are attribution probes,
+not additive measurements of the actual model validation loop. No individual
+registered scene-validator timings are exposed by this diagnostic. Decoder
+timings include destruction of the decoded values; model and world validation
+also include teardown of their temporary validation data.
+
+Outside timing, every trial checks unchanged complete snapshots and checkpoints
+after the read-only operations, restores a JSON-roundtripped tick-16 checkpoint
+to the same complete state, and compares every remaining tick through tick 72.
+The report retains complete frozen and final observations and final semantic
+assertions. Ordered diagnostics must remain equal to the original valid scene's
+empty diagnostic list; malformed-input equivalence needs the subsystem tests.
+
+For before/after attribution, retain each executable, source hashes and raw
+reports. Keep this diagnostic source, the composition fixture, sample count and
+build settings identical between binaries; alternate their execution order with
+no competing builds or proofs. The complete-tick comparison helper above expects
+the full-tick report format and does not consume this diagnostic's reports.
+Attribution is separate from full-tick latency and native/Wasm conformance, and
+does not establish rendering or device performance.
+
 ## Recorded result — 2026-10-26
 
 On the local Apple M5 Pro, validation was the largest profiled phase in the
@@ -133,3 +186,56 @@ checks passed. The [acceptance record](composition-scaling-acceptance.json)
 retains executable/source identities, both timing comparisons, isolated samples,
 proof scope and storage outcomes. Raw reports, complete compressed traces and
 the retained executables live under `test-results/composition-scaling-20261026/`.
+
+## Validation follow-up — 2026-10-26
+
+The immutable-state breakdown found that JSON scene construction and teardown
+cost slightly more than model validation. Broad projection reuse had already
+regressed in earlier experiments, so this change removes a narrower repeated
+operation: raw physics2d and navigation scene checks now deserialize built-in
+types directly from borrowed JSON instead of cloning each JSON tree first.
+Registered component validators already used borrowed decoding; their isolated
+clone-versus-borrowed probe is not evidence of another clone in that pipeline.
+No validation callback, semantic check, wire check, ordering or save contract
+was removed, and no new cache or public registration API was added.
+
+Four alternating release pairs on the local Apple M5 Pro measured these frozen
+tick-16 medians of process medians, including temporary-data teardown:
+
+| Actors | Model validation before → after | Inclusive world validation before → after |
+| --- | ---: | ---: |
+| 8 | 0.0940 → 0.0815 ms | 0.1846 → 0.1687 ms |
+| 32 | 0.3078 → 0.2558 ms | 0.6545 → 0.6106 ms |
+| 64 | 0.6032 → 0.4966 ms | 1.2972 → 1.1963 ms |
+
+At 64 actors, model validation was 17.7% faster and requested allocation bytes
+fell from 593,787 to 168,899. Inclusive world validation was 7.8% faster, with
+2,433,841 → 2,010,313 requested bytes. All four 64-actor pairs improved these
+timings, but one eight-actor pair regressed. Encoding remained unchanged in code
+and allocations (1,828,438 requested bytes), while observed time rose from
+0.6475 to 0.6702 ms. It remains a substantial cost, not an optimized phase.
+
+The separate four-pair complete-tick comparison was much less decisive:
+
+| Actors | Tick median before → after | Tick p95 before → after | Requested bytes/tick before → after |
+| --- | ---: | ---: | ---: |
+| 8 | 0.6331 → 0.6330 ms | 0.7519 → 0.7370 ms | 1,264,965 → 1,196,605 |
+| 32 | 2.3235 → 2.2866 ms | 2.7520 → 2.6438 ms | 4,243,415 → 4,022,879 |
+| 64 | 4.6121 → 4.5537 ms | 5.2592 → 5.3563 ms | 8,196,847 → 7,773,591 |
+
+These rows cover ordinary ticks 2–32; retained reports separate spawn, queued
+destruction, destruction and survivors. At 64 actors the median improved 1.3%
+but p95 worsened 1.8%; the eight-actor median was effectively flat. Allocation
+traffic fell 5.2% at 64 actors. Keep this as a measured validation/allocation
+improvement, not a general complete-tick latency or frame-rate claim. Builds and
+owned proofs were stopped during timing; unrelated GUI/audio applications were
+still active. Neither benchmark establishes retained heap or RSS reductions.
+
+Eleven ordered-diagnostic tests compare against the original owned-decoding
+loops, including malformed/default values, numeric forms and signed-zero bits,
+hierarchy failures and changed sources on subsequent calls. The existing physics,
+top-down movement and navigation suites provide 38 further regression tests.
+The [follow-up acceptance record](composition-validation-acceptance.json)
+retains source/binary identities, native/Wasm continuation evidence, both timing
+matrices and storage scope. Raw reports and retained executables are under
+`test-results/composition-validation-20261026/`.

@@ -189,13 +189,13 @@ pub(super) fn scene(scene: &Scene) -> Vec<Diagnostic> {
             continue;
         };
         count += 1;
-        let Ok(agent) = serde_json::from_value::<NavigationAgent2d>(value.clone()) else {
+        let Ok(agent) = NavigationAgent2d::deserialize(value) else {
             continue;
         };
         let grid = scene.entities.get(&agent.grid);
         let map = maps.entry(agent.grid.clone()).or_insert_with(|| {
             grid.and_then(|e| e.components.get(engine_features::GRID_MAP))
-                .and_then(|v| serde_json::from_value::<GridMap>(v.clone()).ok())
+                .and_then(|v| GridMap::deserialize(v).ok())
         });
         if grid.is_none_or(|e| {
             !e.components
@@ -213,7 +213,7 @@ pub(super) fn scene(scene: &Scene) -> Vec<Diagnostic> {
         if entity
             .components
             .get(crate::TOP_DOWN_CONTROLLER2D)
-            .and_then(|v| serde_json::from_value::<TopDownController2d>(v.clone()).ok())
+            .and_then(|v| TopDownController2d::deserialize(v).ok())
             .is_none_or(|controller| agent.speed > controller.max_speed)
         {
             errors.push(Diagnostic::new(

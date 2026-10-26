@@ -13,6 +13,14 @@ FPS or parallel-scheduler claim follows. See the
 [acceptance record](composition-scaling-acceptance.json) for complete-state
 equivalence, negative controls, raw evidence locations and storage discipline.
 
+The [validation follow-up](composition-scaling.md#validation-follow-up--2026-10-26)
+separates scene encoding from model and inclusive world validation. Removing
+JSON clones in raw physics2d/navigation validators reduced the 64-actor model
+validation median by 17.7% and complete-tick allocation traffic by 5.2%. Full-tick
+latency was mixed: median improved 1.3% while p95 worsened 1.8%. Encoding remains
+a major cost. See the [follow-up record](composition-validation-acceptance.json)
+for unchanged-state checks and the limits of these local CPU measurements.
+
 ## First project dependency reuse — 2026-10-20
 
 One local macOS counter-fixture pair measured an empty private target at 127.629
