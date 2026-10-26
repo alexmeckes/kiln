@@ -313,3 +313,70 @@ candidate patch identity, original and final checks, timing matrices, component
 allocation evidence and storage inventory. Raw evidence is under
 `test-results/composition-encoding-20261026/`. This pass adds measurement and
 regression coverage, not a runtime speedup.
+
+
+## Live validation projection — 2026-10-26
+
+Live world validation now borrows eligible `NavigationAgentState2d` values rather
+than constructing and immediately decoding their owned JSON payloads. The
+original semantic validator still executes at the same ordered component slot.
+This is a narrow, trusted built-in adapter; ordinary component registration does
+not opt custom serde implementations into it. Public scenes, snapshots,
+checkpoints and authored-document validation still use complete JSON.
+
+Before encoding, the registry requires an explicit payload-read declaration for
+every scene validator. Declarations bind the exact installed callbacks, not
+public names, and leave metadata and component membership complete. Unknown raw
+or context callbacks select the original full projection. Behavior/tree and
+sequence admission can invoke arbitrary user callbacks, while generated chunks
+can compare complete entity projections; their source/state/orphan components
+also select the full path. The feature read vocabulary is independent of plugin
+installation order and has a coverage test for all core and feature-owned types.
+
+The navigation eligibility predicate exhaustively visits nested fields and
+requires lossless JSON roundtrips and wire-safe numbers. Nonfinite or oversized
+values retain the original serializer, numeric check and diagnostic at their
+original encoding position. Model registration replacement, JSON-validator
+overrides and added asset selectors disable omission. No fallback repeats
+serializers or callbacks, and no result survives a mutation or validation call.
+
+Four alternating native release pairs used the unchanged 8/32/64-actor fixture
+and benchmark sources, comparing complete per-tick state against the retained
+baseline. These are medians of process statistics for ordinary ticks 2–32:
+
+| Actors | Tick median before → after | Tick p95 before → after | Requested bytes/tick before → after |
+| --- | ---: | ---: | ---: |
+| 8 | 0.6310 → 0.6030 ms | 0.7410 → 0.7027 ms | 1,196,605 → 1,121,614 |
+| 32 | 2.2869 → 2.1981 ms | 2.6564 → 2.5440 ms | 4,022,607 → 3,718,424 |
+| 64 | 4.5356 → 4.3127 ms | 5.2682 → 5.0127 ms | 7,774,503 → 7,164,784 |
+
+At 64 actors, tick median improved 4.91%, p95 improved 4.85%, requested bytes
+fell 7.84% and allocation calls fell 9.99%. Three of four median pairs improved;
+the second regressed 3.90%, while all four p95 pairs improved. Smaller workloads
+also improved in aggregate but regressed in the second pair. All pairs are
+retained, with no selective replacement. Owned builds/proofs were stopped during
+timing; unrelated GUI/audio applications remained active. This is local CPU
+simulation evidence, not a GPU, browser-frame-rate, retained-memory or general
+performance guarantee.
+
+A separate four-pair frozen tick-16 diagnostic measured inclusive world
+validation at 1.1934 → 0.9394 ms for 64 actors (21.28% faster), with 2,010,313 →
+1,414,194 requested allocation bytes. Complete public-scene encoding retained
+exactly 18,147 allocation calls and 1,828,438 requested bytes. Its small timing
+variation is not an encoding optimization; only the internal live validation
+projection omits payloads. The original model-validation probe likewise remains
+a complete JSON validation path.
+
+There is a startup tradeoff: the 64-actor benchmark's factory/build measurement
+rose from 22.9029 to 25.5578 ms (about 2.7 ms), including construction of trusted
+read declarations. Checkpoint time measured 4.0767 → 3.9558 ms and restore time
+8.9291 → 8.9648 ms. Neither is a claimed improvement. Spawn, destruction and
+survivor-stage measurements remain in the full report.
+
+See the [acceptance record](composition-live-validation-acceptance.json) for
+source/binary identities, exact-state and save-continuation verification, callback
+and serialization regressions, all timing pairs and storage scope. Raw evidence
+and retained executables are under
+`test-results/composition-live-validation-20261026/`. Reproduce with the existing
+benchmark and [native/Wasm conformance commands](#correctness); no new game or
+private build cache is required.

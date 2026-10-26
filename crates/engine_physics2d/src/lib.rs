@@ -78,6 +78,9 @@ use engine_core::{EngineBuilder, Plugin, SystemDescriptor};
 pub struct Physics2dTypesPlugin;
 impl Plugin for Physics2dTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        let scene_validators = builder
+            .model_registry()
+            .capture_scene_validator_registrations();
         types::register(builder)?;
         motion_settings::register(builder)?;
         mass_properties::register(builder)?;
@@ -93,6 +96,25 @@ impl Plugin for Physics2dTypesPlugin {
         builder
             .model_registry_mut()
             .register_scene_validator("engine.physics2d.scene@1", validation::scene)?;
+        // These built-in callbacks inspect geometry, sources and membership,
+        // never the navigation follower's historical state payload. Certify
+        // only the exact callbacks installed here, preserving earlier custom
+        // callbacks as complete-scene consumers. Keep this deliberately broad
+        // read set for the other registered component payloads.
+        let reads = builder.model_registry().catalog()["components"]
+            .as_object()
+            .expect("Component catalog is an object")
+            .keys()
+            .filter(|name| name.as_str() != NAVIGATION_AGENT_STATE2D)
+            .cloned()
+            .collect();
+        builder
+            .model_registry_mut()
+            .declare_runtime_scene_reads_since(
+                &scene_validators,
+                &reads,
+                &std::collections::BTreeSet::new(),
+            )?;
         Ok(())
     }
 }

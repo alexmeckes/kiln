@@ -104,6 +104,9 @@ pub fn register<const D: u8>(
     body: &'static str,
     excluded: &'static [&'static str],
 ) -> Result<(), String> {
+    let runtime_callbacks = builder
+        .model_registry_mut()
+        .capture_scene_validator_registrations();
     builder.register_component::<BodyMassProperties<D>>(
         name,
         json!({
@@ -150,5 +153,13 @@ pub fn register<const D: u8>(
                     )
                 })
                 .collect()
-        })
+        })?;
+    let reads = [name, body].into_iter().map(str::to_owned).collect();
+    builder
+        .model_registry_mut()
+        .declare_runtime_scene_reads_since(
+            &runtime_callbacks,
+            &reads,
+            &std::collections::BTreeSet::new(),
+        )
 }

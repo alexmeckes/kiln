@@ -15,6 +15,17 @@ from design goals.
 
 ## Core state, input and data
 
+Live validation may omit an internal JSON payload only through a trusted typed
+adapter bound to the exact component registration. Its pure eligibility check
+must prove deterministic, side-effect-free serde roundtrip equivalence and numeric
+transport safety. Every scene callback must explicitly declare its payload reads;
+unknown raw/context callbacks and dynamic full-scene consumers retain the original
+projection. Preserve codec/error/callback order, metadata, membership and the
+original semantic validator. Added asset selectors, replaced registrations and
+JSON-validator overrides disable omission. Public scenes, snapshots and saves
+remain complete; no validation result is cached across calls. See the
+[live-validation contract and evidence](composition-scaling.md#live-validation-projection--2026-10-26).
+
 `docs/input-contexts.md` defines scene-local stack routing, shared action edges,
 release barriers and bounded buffered presses. Sample routes once before systems;
 stack changes apply on the next boundary. Keep raw/routed history and buffers in

@@ -28,6 +28,15 @@ complete-tick median/p95 gate and was reverted. The per-component diagnostic,
 serialization contract tests and [rejected-experiment evidence](composition-encoding-audit.json)
 remain; no speedup is claimed for that pass.
 
+The [live-validation follow-up](composition-scaling.md#live-validation-projection--2026-10-26)
+borrows eligible navigation state only when every scene consumer has an audited
+read contract. Four alternating native release pairs improved the 64-actor tick
+median/p95 by about 4.9% and requested allocation bytes by 7.8%; inclusive world
+validation improved 21.3%. One median pair regressed, and factory/build startup
+rose about 2.7 ms. Custom callbacks and unsafe values retain complete JSON
+validation; public scenes and saves remain complete. See the
+[acceptance record](composition-live-validation-acceptance.json) for scope and limits.
+
 ## First project dependency reuse — 2026-10-20
 
 One local macOS counter-fixture pair measured an empty private target at 127.629

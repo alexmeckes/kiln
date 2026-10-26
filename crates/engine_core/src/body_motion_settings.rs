@@ -61,6 +61,9 @@ pub fn register<const D: u8>(
     body: &'static str,
     excluded: &'static [&'static str],
 ) -> Result<(), String> {
+    let runtime_callbacks = b
+        .model_registry_mut()
+        .capture_scene_validator_registrations();
     b.register_component::<BodyMotionSettings<D>>(name, json!({
         "requires":[body],"description":"Optional ordinary dynamic-body damping, world-axis locks, sleep policy and CCD. Omission preserves defaults. Settings reconcile in place before physics; exact saves preserve solver history.",
         "fields":{"linear_damping":{"type":"number","minimum":0,"maximum":1000,"default":0},"angular_damping":{"type":"number","minimum":0,"maximum":1000,"default":0},
@@ -92,5 +95,11 @@ pub fn register<const D: u8>(
                     )
                 })
                 .collect()
-        })
+        })?;
+    let reads = [name, body].into_iter().map(str::to_owned).collect();
+    b.model_registry_mut().declare_runtime_scene_reads_since(
+        &runtime_callbacks,
+        &reads,
+        &std::collections::BTreeSet::new(),
+    )
 }

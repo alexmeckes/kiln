@@ -48,6 +48,7 @@ pub mod root_motion;
 pub use motion_warp::*;
 pub mod background;
 pub mod runtime_tweens;
+mod runtime_validation;
 pub mod scene_layers;
 pub mod sequence;
 pub mod sequence_preview;
@@ -428,6 +429,9 @@ fn descriptor(name: &str) -> Value {
 pub struct FeaturesTypesPlugin;
 impl Plugin for FeaturesTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        let scene_validators = builder
+            .model_registry()
+            .capture_scene_validator_registrations();
         rig::register(builder)?;
         morph_animation::register(builder)?;
         ik::register(builder)?;
@@ -572,6 +576,34 @@ impl Plugin for FeaturesTypesPlugin {
         transform_constraints::register(builder)?;
         behavior::register(builder)?;
         dormancy::register(builder)?;
+        // Pair only the callbacks installed above with their audited runtime
+        // payload contract. Older custom callbacks keep unrestricted scene
+        // access, including when they use the same public validator name.
+        let reads = runtime_validation::scene_reads();
+        let blocked_present = [
+            // Capability and target admission can transitively call arbitrary
+            // user code with &Scene. Include orphan states as well as owners.
+            BEHAVIOR,
+            BEHAVIOR_STATE,
+            behavior::tree::BEHAVIOR_TREE,
+            behavior::tree::BEHAVIOR_TREE_STATE,
+            SEQUENCE,
+            SEQUENCE_STATE,
+            // Generated-content validators compare complete projections. A
+            // withheld payload must never change their ownership diagnostics.
+            CHUNKED_LEVEL_MAP,
+            CHUNK_STREAM_STATE,
+            LEVEL_CHUNK,
+            terrain::stream::TERRAIN_STREAM,
+            terrain::stream::TERRAIN_STREAM_STATE,
+            terrain::stream::TERRAIN_CHUNK,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        builder
+            .model_registry_mut()
+            .declare_runtime_scene_reads_since(&scene_validators, &reads, &blocked_present)?;
         Ok(())
     }
 }
