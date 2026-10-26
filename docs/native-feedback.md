@@ -28,6 +28,10 @@ input-frame boundaries. These use the same running state and save continuation;
 no Wasm build or player window is needed. Authored pre-startup layouts remain
 available through [native authoring](native-authoring.md).
 
+For visual feedback, add [`--captures CAPTURES.json`](native-feedback-capture.md)
+to a single request. This opts into the shared native offscreen renderer and UI
+painter at requested input boundaries. Ordinary feedback opens no GPU devices.
+
 ## Check a batch with one build
 
 ```sh
@@ -173,7 +177,8 @@ target/debug/engine verify --project /absolute/game --mode iteration \
 
 This still builds both runtimes and checks exact native/Wasm state and save
 continuation. Use full target verification for rendering, input, audio and device
-behavior. A headless native result establishes none of those device properties.
+behavior. Ordinary headless feedback establishes none of those device properties;
+optional captures establish only the recorded native GPU images.
 
 The repeatable edit check uses an explicitly owned existing counter fixture:
 

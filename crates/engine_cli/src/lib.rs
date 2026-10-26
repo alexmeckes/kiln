@@ -426,6 +426,9 @@ pub enum Command {
         /// Interpret --request as a batch of named scenarios.
         #[arg(long)]
         batch: bool,
+        /// Optional JSON array of native frame captures; requires a single scenario.
+        #[arg(long)]
+        captures: Option<PathBuf>,
         /// Entire game worker deadline (including every batch case); compilation is outside it.
         #[arg(long)]
         timeout_ms: Option<u64>,
@@ -696,6 +699,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "scenario.session",
                 "feedback.native_scenario",
                 "feedback.native_batch",
+                "feedback.native_captures",
                 "export",
                 "scenario",
                 "profile",
@@ -755,9 +759,17 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             request,
             timeout_ms,
             batch,
+            captures,
         } => {
             let bytes = read_bounded(&request, MAX_DOCUMENT_BYTES)?;
             if batch {
+                if captures.is_some() {
+                    return Err(CliError::new(
+                        "invalid_feedback_capture",
+                        "Frame captures require a single feedback scenario",
+                        json!({}),
+                    ));
+                }
                 let mut request: toolchain::feedback::FeedbackBatchRequest =
                     serde_json::from_slice(&bytes).map_err(|error| {
                         CliError::new("invalid_request", error.to_string(), json!({}))
@@ -767,8 +779,17 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             }
             let scenario = serde_json::from_slice(&bytes)
                 .map_err(|error| CliError::new("invalid_request", error.to_string(), json!({})))?;
+            let captures = captures
+                .map(|path| {
+                    serde_json::from_slice(&read_bounded(&path, MAX_DOCUMENT_BYTES)?).map_err(
+                        |error| CliError::new("invalid_request", error.to_string(), json!({})),
+                    )
+                })
+                .transpose()?
+                .unwrap_or_default();
             project::Project::open(&project)?.feedback(toolchain::feedback::FeedbackRequest {
                 scenario,
+                captures,
                 timeout_ms: timeout_ms.unwrap_or(10_000),
             })
         }

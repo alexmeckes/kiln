@@ -1,8 +1,11 @@
 //! Fixed-tick headless native captures. Never constructs a Tao window/event loop.
-use super::{Options, PlayerRuntime, resources};
-use crate::{Result, VerifiedPackage, native_ui::NativeUi};
+use super::{Options, PlayerRuntime};
+use crate::{
+    Result, VerifiedPackage,
+    native_capture::{CaptureAsset, CaptureAssetProvider, CaptureRequest, NativeCapture},
+};
 use engine_core::InputState;
-use engine_render::{MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE, SceneRenderer};
+use engine_render::{MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE};
 use engine_runtime::presentation::PresentationHistory;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -172,10 +175,8 @@ pub(super) fn run(
             _ => None,
         })
         .unwrap();
-    let mut renderer = pollster::block_on(SceneRenderer::create_native_offscreen(size))?;
-    renderer.set_grid(false);
-    renderer.set_gizmos(false);
-    let mut ui = NativeUi::default();
+    let mut capture = NativeCapture::new(size)?;
+    let assets = PackageAssets::new(&package)?;
     let mut history = PresentationHistory::default();
     history.set_enabled(true, runtime.engine());
     let mut receipts = vec![];
@@ -195,71 +196,18 @@ pub(super) fn run(
                 observe_entities,
             } => {
                 admitted(&runtime)?;
-                let requested_alpha = alpha;
-                let alpha = alpha as f32;
                 let before_hash = engine_core::canonical_hash(&runtime.observation()?)?;
-                let engine = runtime.engine();
-                let tick = engine.tick();
-                // Every capture admits the complete current declared asset set;
-                // a fixed tick may spawn a new visual owner or replace a source.
-                let images = resources::admit_offscreen(&package, &mut renderer, engine)?;
-                renderer.resize(width, height)?;
-                renderer.set_logical_size([width as f32, height as f32])?;
-                let sample = history.sample(engine, alpha, true)?;
-                let entities = sample.entities;
-                renderer.frame_scene(&entities, history.camera(engine, alpha)?);
-                if let Some(camera) = camera {
-                    renderer
-                        .set_camera(&serde_json::to_string(&camera).map_err(|e| e.to_string())?)?;
-                }
-                let projections = super::window::world_ui_projections(
-                    &renderer,
-                    engine,
-                    sample.matrices.as_ref(),
+                let result = capture.capture_with_history(
+                    runtime.engine(),
+                    &assets,
+                    &CaptureRequest {
+                        size: [width, height],
+                        alpha,
+                        camera,
+                        observe_entities,
+                    },
+                    &history,
                 )?;
-                let frame = ui.render_with_projected_images(
-                    engine.world(),
-                    width,
-                    height,
-                    &images,
-                    &projections,
-                )?;
-                let observations: Vec<_> = observe_entities
-                    .iter()
-                    .map(|id| {
-                        let visual =
-                            entities
-                                .iter()
-                                .find(|entity| entity.id == *id)
-                                .map(|entity| {
-                                    json!({
-                                        "translation":entity.translation,
-                                        "rotation":entity.rotation,
-                                        "scale":entity.scale,
-                                        "world_matrix":entity.world_matrix,
-                                    })
-                                });
-                        let element = frame.layout.elements.get(id).map(|element| {
-                            json!({
-                                "rect":element.rect,
-                                "visible":element.visible,
-                                "progress":element.progress,
-                            })
-                        });
-                        json!({"id":id,"visual":visual,"ui":element})
-                    })
-                    .collect();
-                renderer.set_ui_overlay(width, height, &frame.rgba)?;
-                renderer.set_presentation_time(
-                    (tick % 60_000_000) as f32 / engine_core::TICK_HZ as f32,
-                )?;
-                pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
-                renderer.draw_entities_with_trails(
-                    &entities,
-                    &engine_features::extract_particles(engine.world())?,
-                    &engine_features::extract_trails(engine.world())?,
-                )?;
-                let capture = renderer.capture_rgba()?;
                 if before_hash != engine_core::canonical_hash(&runtime.observation()?)? {
                     return Err("Offscreen capture changed complete simulation state".into());
                 }
@@ -268,15 +216,17 @@ pub(super) fn run(
                     .create_new(true)
                     .open(&output)
                     .map_err(|e| e.to_string())?
-                    .write_all(&capture.png_bytes()?)
+                    .write_all(&result.frame.png_bytes()?)
                     .map_err(|e| e.to_string())?;
-                let camera = serde_json::from_str::<Value>(&renderer.camera_json())
-                    .map_err(|e| e.to_string())?;
-                receipts.push(json!({"output":output,"width":width,"height":height,"tick":tick,"alpha":alpha,"requested_alpha":requested_alpha,"camera":camera,"pixel_sha256":capture.pixel_sha256(),"state_sha256":before_hash,"unchanged_state":true,"observations":observations,"ui":"shared_native_ui","window_created":false,"surface_created":false}));
+                let mut receipt = result.receipt;
+                receipt["output"] = json!(output);
+                receipt["state_sha256"] = json!(before_hash);
+                receipt["unchanged_state"] = json!(true);
+                receipts.push(receipt);
             }
         }
     }
-    let report = json!({"passed":true,"mode":"native_offscreen","window_created":false,"surface_created":false,"captures":receipts,"final_state":runtime.observation()?,"renderer":serde_json::from_str::<Value>(&renderer.capabilities_json()).map_err(|e|e.to_string())?});
+    let report = json!({"passed":true,"mode":"native_offscreen","window_created":false,"surface_created":false,"captures":receipts,"final_state":runtime.observation()?,"renderer":capture.capabilities()?});
     let bytes = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
     if bytes.len() > 32 * 1024 * 1024 {
         return Err("Offscreen report exceeds 32 MiB".into());
@@ -290,6 +240,50 @@ pub(super) fn run(
         .map_err(|e| e.to_string())?;
     Ok(())
 }
+/// The package and live project provide the same immutable render inputs; package
+/// verification remains the host's responsibility before constructing this adapter.
+struct PackageAssets<'a> {
+    package: &'a VerifiedPackage,
+    entries: Vec<PackageAsset>,
+}
+#[derive(Deserialize)]
+struct PackageAsset {
+    asset_id: String,
+    kind: String,
+    path: String,
+    bytes: u64,
+}
+impl<'a> PackageAssets<'a> {
+    fn new(package: &'a VerifiedPackage) -> Result<Self> {
+        let entries: Vec<PackageAsset> = serde_json::from_slice(package.file("assets.index.json")?)
+            .map_err(|e| e.to_string())?;
+        Ok(Self { package, entries })
+    }
+}
+impl CaptureAssetProvider for PackageAssets<'_> {
+    fn assets(&self) -> Result<Vec<CaptureAsset>> {
+        Ok(self
+            .entries
+            .iter()
+            .map(|asset| CaptureAsset {
+                asset_id: asset.asset_id.clone(),
+                kind: asset.kind.clone(),
+                bytes: asset.bytes,
+            })
+            .collect())
+    }
+    fn read(&self, id: &str) -> Result<Vec<u8>> {
+        let asset = self
+            .entries
+            .iter()
+            .find(|asset| asset.asset_id == id)
+            .ok_or("Unknown capture asset")?;
+        self.package
+            .read_payload(&asset.path)
+            .map(|bytes| bytes.to_vec())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

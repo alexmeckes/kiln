@@ -87,6 +87,7 @@ operations. Generated `web/pkg`, `target`, `.engine/builds` and exports are outp
 | Can I wire newly compiled contracts before Wasm? | `native-authoring --project "$PROJECT" --request REQUEST.json` | Native discovery, source inspection, scene apply and UI batches; preserve the returned context |
 | Do several scenarios still work? | `feedback --project "$PROJECT" --batch --request BATCH.json` | One build/worker, immutable preparation reuse and fresh runtime state per case |
 | Does gameplay produce the expected UI? | `feedback` with scenario `ui_observations` | Live bound text, geometry and interaction assertions at chosen boundaries; save continuation when requested |
+| What does that running state look like? | [`feedback --captures CAPTURES.json`](native-feedback-capture.md) | Native GPU frames at input boundaries; no export or Wasm build |
 | Do native and Wasm agree? | `verify --project "$PROJECT" --mode iteration --output NEW_DIRECTORY` | Paired build, declared tests, authored UI and exact state/save parity |
 | Does the actual player work? | `verify --project "$PROJECT" --target web --output NEW_DIRECTORY` | Full web packaging and device checks; use `--target macos` separately on a Mac |
 

@@ -259,6 +259,9 @@ build unchanged and reports `acceptance:false`. Add `--batch` with a
 one build and immutable source preparation while creating a fresh runtime per
 case. Sources are rechecked before returning; there is no persistent worker or
 cross-invocation preparation cache.
+Add [`--captures CAPTURES.json`](docs/native-feedback-capture.md) to a single
+feedback request for native GPU screenshots at chosen input boundaries, without
+packaging or building Wasm. Ordinary feedback remains CPU-only.
 
 To discover and wire newly compiled actions or components before building Wasm,
 use [native authoring](docs/native-authoring.md): `native-authoring --project
@@ -280,6 +283,7 @@ Choose the smallest tool that answers the question:
 | Can I wire a new Rust contract before building Wasm? | [Native authoring](docs/native-authoring.md): discovery, validated source inspection, guarded apply and UI layout batches |
 | Did gameplay produce the expected state? | [Compact scenarios](docs/scenario-feedback.md) or [isolated debugger experiments](docs/debugger.md) |
 | Does gameplay update the HUD correctly? | [Live scenario UI observations](docs/scenario-feedback.md#observe-live-ui-at-input-boundaries): bound text, layout and eligibility assertions, including save restoration |
+| Need to see a gameplay edit before building Wasm? | [Native feedback screenshots](docs/native-feedback-capture.md): current-state frames with source and unchanged-state evidence |
 | Does the UI or effect look right? | [Visual overrides](docs/visual-preview.md), [combined effects preview](docs/effects-preview.md) or [an exact-frame Studio handoff](docs/debugger.md#direct-agent-handoff-to-an-open-studio) |
 | Can a reported bug recur? | [Playtest recording → regression](docs/playtest-recording.md) |
 | Need many replay frames? | [Headless batch capture](docs/batch-capture.md) or [native offscreen capture](docs/native-offscreen.md) |

@@ -1,6 +1,9 @@
 //! Native development feedback never publishes or selects a native/Wasm bundle.
 //! Cargo still owns dependency reuse. Each invocation observes fresh sources and
 //! executes the reported artifact under the ordinary scenario/save contract.
+mod capture;
+pub use capture::FeedbackCapture;
+
 use super::{BuildProfile, identity::BuildInputs, manifest, require_unchanged_inputs};
 use crate::{
     CliError,
@@ -16,6 +19,8 @@ use std::{collections::BTreeSet, fs, path::PathBuf, time::Instant};
 #[serde(deny_unknown_fields)]
 pub struct FeedbackRequest {
     pub scenario: ScenarioRequest,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub captures: Vec<FeedbackCapture>,
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
 }
@@ -90,6 +95,13 @@ fn validate_timeout(timeout_ms: u64) -> Result<(), CliError> {
     Ok(())
 }
 
+pub fn request_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["scenario"],"properties":{
+        "scenario":crate::scenario::request_schema(),
+        "captures":capture::schema(),
+        "timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"default":10000}}})
+}
+
 pub fn batch_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["cases"],"properties":{
         "cases":{"type":"array","minItems":1,"maxItems":50,"items":{
@@ -106,11 +118,13 @@ struct WorkerRequest {
     executable_hash: String,
     cases: Vec<FeedbackCase>,
     batch: bool,
+    captures: Vec<FeedbackCapture>,
 }
 
 pub fn run(project: &Project, request: FeedbackRequest) -> Result<Value, CliError> {
     crate::scenario::validate_request(&request.scenario)?;
     validate_timeout(request.timeout_ms)?;
+    capture::validate(&request.captures, request.scenario.ticks)?;
     run_cases(
         project,
         vec![FeedbackCase {
@@ -119,12 +133,13 @@ pub fn run(project: &Project, request: FeedbackRequest) -> Result<Value, CliErro
         }],
         request.timeout_ms,
         false,
+        request.captures,
     )
 }
 
 pub fn run_batch(project: &Project, request: FeedbackBatchRequest) -> Result<Value, CliError> {
     request.validate()?;
-    run_cases(project, request.cases, request.timeout_ms, true)
+    run_cases(project, request.cases, request.timeout_ms, true, vec![])
 }
 
 fn run_cases(
@@ -132,9 +147,14 @@ fn run_cases(
     cases: Vec<FeedbackCase>,
     timeout_ms: u64,
     batch: bool,
+    captures: Vec<FeedbackCapture>,
 ) -> Result<Value, CliError> {
     let started = Instant::now();
-    let build = super::native_build::prepare(project, None)?;
+    let build = if captures.is_empty() {
+        super::native_build::prepare(project, None)?
+    } else {
+        super::native_build::prepare_capture(project)?
+    };
     let root = &build.root;
     let manifest = &build.manifest;
     let inputs = &build.inputs;
@@ -147,6 +167,7 @@ fn run_cases(
         executable_hash: executable_hash.clone(),
         cases,
         batch,
+        captures,
     };
     let execution_started = Instant::now();
     let result = crate::debug::process::invoke_json(
@@ -176,6 +197,10 @@ fn run_cases(
         response["case_count"] = json!(worker.cases.len());
     } else {
         response["scenario"] = result["cases"][0]["result"].clone();
+        if !worker.captures.is_empty() {
+            response["captures"] = result["captures"].clone();
+            response["renderer_capabilities"] = result["renderer_capabilities"].clone();
+        }
     }
     Ok(response)
 }
@@ -198,6 +223,16 @@ pub(crate) fn worker(
     let bytes = crate::debug::worker::read_parent_watched_input()?;
     let request: WorkerRequest =
         serde_json::from_slice(&bytes).map_err(crate::serialization_error)?;
+    if !request.captures.is_empty() {
+        if request.batch || request.cases.len() != 1 {
+            return Err(CliError::new(
+                "invalid_feedback_capture",
+                "Frame captures require a single feedback scenario",
+                json!({}),
+            ));
+        }
+        capture::validate(&request.captures, request.cases[0].scenario.ticks)?;
+    }
     let registration_started = Instant::now();
     if let Some(factory) = factory {
         engine_runtime::install_application(factory).map_err(crate::runtime_error)?;
@@ -248,17 +283,20 @@ pub(crate) fn worker(
     // Do not re-observe or redispatch between cases: every case consumes the
     // original admission and the complete read set is checked before returning.
     let execution_started = Instant::now();
-    let cases = execute_cases(&request.cases, &prepared, request.batch)?;
+    let mut captures = capture::Observer::new(&project, &request.captures)?;
+    let cases = execute_cases_observed(&request.cases, &prepared, request.batch, &mut captures)?;
+    let capture_receipts = captures.finish()?;
     let execution_ms = execution_started.elapsed().as_secs_f64() * 1000.;
     let recheck_started = Instant::now();
     {
         let _guard = project.observation_guard()?;
         verify()?;
         verify_sources(&project, &prepared)?;
+        captures.verify_sources()?;
     }
     Ok(
         json!({"passed":cases.iter().all(|case| case["result"]["passed"] == true),
-        "cases":cases,"timings_ms":{"registration":registration_ms,"admission":admission_ms,
+        "cases":cases,"captures":capture_receipts,"renderer_capabilities":captures.capabilities()?,"timings_ms":{"registration":registration_ms,"admission":admission_ms,
             "preparation":preparation_ms,"admission_source_recheck":admission_recheck_ms,
             "execution":execution_ms,"source_recheck":recheck_started.elapsed().as_secs_f64()*1000.}}),
     )
@@ -274,16 +312,33 @@ fn verify_sources(project: &Project, prepared: &[PreparedScenario]) -> Result<()
     })
 }
 
+#[cfg(test)]
 fn execute_cases(
     cases: &[FeedbackCase],
     prepared: &[PreparedScenario],
     batch: bool,
 ) -> Result<Vec<Value>, CliError> {
+    let mut observer = capture::Observer::new_disabled();
+    execute_cases_observed(cases, prepared, batch, &mut observer)
+}
+
+fn execute_cases_observed(
+    cases: &[FeedbackCase],
+    prepared: &[PreparedScenario],
+    batch: bool,
+    observer: &mut capture::Observer,
+) -> Result<Vec<Value>, CliError> {
     let mut reports = Vec::with_capacity(cases.len());
     let mut evidence_bytes = super::test_suite::EvidenceBytes::default();
     for (case, scenario) in cases.iter().zip(prepared) {
         let started = Instant::now();
-        let result = scenario.execute_selected();
+        let result = if observer.is_disabled() {
+            scenario.execute_selected()
+        } else {
+            scenario.execute_selected_observed(&mut |boundary, runtime| {
+                observer.observe(boundary, runtime)
+            })
+        };
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.;
         let report = match result {
             Ok(result) => {
@@ -326,6 +381,7 @@ mod tests {
                 &project,
                 FeedbackRequest {
                     scenario,
+                    captures: vec![],
                     timeout_ms,
                 },
             )

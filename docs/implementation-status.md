@@ -363,7 +363,11 @@ deadline. Repeated mode/path pairs share immutable preparation within the admiss
 scene rechecks reread exact byte hashes and session rechecks retain graph/asset
 validation. The declared test suite shares this path. Runtime state is isolated;
 trusted Rust process-global state is shared.
-It does not establish Wasm or device acceptance.
+Optional [native feedback screenshots](native-feedback-capture.md) render chosen
+input boundaries through the shared native GPU/UI path, without a paired build
+or export. Ordinary feedback remains CPU-only; capture opts into GPU dependencies
+in the same private dev cache. Original source/assets and unchanged complete
+state/save hashes bind the images. It does not establish Wasm or full device acceptance.
 [Native authoring](native-authoring.md) extends this opt-in native build path to
 focused discovery, validated source inspection, guarded single-scene apply and
 authored UI layout batches. UI batches reuse the shared solver, require original

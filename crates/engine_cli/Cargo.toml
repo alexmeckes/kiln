@@ -8,6 +8,10 @@ publish = false
 name = "engine"
 path = "src/main.rs"
 
+[features]
+default = []
+native-capture = ["engine_desktop/capture"]
+
 [dependencies]
 engine_assets.workspace = true
 engine_physics.workspace = true

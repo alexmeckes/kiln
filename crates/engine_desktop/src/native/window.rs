@@ -147,34 +147,7 @@ enum CameraPlacement {
     FrameScene,
 }
 
-/// Startup, restored saves and world transitions use identical device admission.
-/// The UI and audio projections remain detached until the runtime accepts the
-/// candidate. Rendering checks may warm immutable GPU caches but never step it.
-pub(super) fn world_ui_projections(
-    renderer: &SceneRenderer,
-    engine: &Engine,
-    matrices: Option<&engine_runtime::presentation::PresentationMatrices>,
-) -> Result<engine_features::UiWorldProjections> {
-    let points = engine_features::ui_world_anchor_points(engine.world(), matrices)?;
-    let present: Vec<_> = points
-        .iter()
-        .filter_map(|(id, point)| point.map(|point| (id, point)))
-        .collect();
-    let mut projections: engine_features::UiWorldProjections =
-        points.keys().map(|id| (id.clone(), None)).collect();
-    if !present.is_empty() {
-        let input: Vec<_> = present.iter().map(|(_, point)| point).collect();
-        let projected: Vec<Option<[f32; 3]>> = serde_json::from_str(
-            &renderer
-                .project_world_points(&serde_json::to_string(&input).map_err(|e| e.to_string())?)?,
-        )
-        .map_err(|e| e.to_string())?;
-        for ((id, _), point) in present.into_iter().zip(projected) {
-            projections.insert(id.clone(), point.map(|p| [p[0], p[1]]));
-        }
-    }
-    Ok(projections)
-}
+use crate::native_capture::world_ui_projections;
 
 fn prepare_devices(
     renderer: &mut SceneRenderer,

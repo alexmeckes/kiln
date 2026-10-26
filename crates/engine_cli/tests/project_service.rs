@@ -1707,6 +1707,10 @@ fn native_feedback_transports_share_preflight_and_discovery() {
         .find(|tool| tool["name"] == "engine_feedback")
         .unwrap();
     assert_eq!(tool["annotations"]["readOnlyHint"], false);
+    assert_eq!(
+        tool["inputSchema"]["properties"]["request"]["properties"]["captures"]["maxItems"],
+        16
+    );
     let reply = mcp.handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"engine_feedback","arguments":{"request":request}}})).unwrap();
     assert_eq!(
         reply["result"]["structuredContent"]["error"]["code"],
@@ -1725,6 +1729,47 @@ fn native_feedback_transports_share_preflight_and_discovery() {
     assert!(!cli.status.success());
     let response: Value = serde_json::from_slice(&cli.stdout).unwrap();
     assert_eq!(response["error"]["code"], expected.code);
+    let captures =
+        json!([{"at":0,"output":fixture.root.join("capture.png"),"width":0,"height":17}]);
+    let capture_request = json!({"scenario":scenario,"captures":captures});
+    let capture_error = fixture
+        .project
+        .feedback(serde_json::from_value(capture_request.clone()).unwrap())
+        .unwrap_err();
+    assert_eq!(capture_error.code, "invalid_feedback_capture");
+    let (_, http) = server.json("POST", "/api/feedback", capture_request.clone());
+    assert_eq!(http["error"]["code"], capture_error.code);
+    let reply = mcp.handle(json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"engine_feedback","arguments":{"request":capture_request}}})).unwrap();
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"]["code"],
+        capture_error.code
+    );
+    let capture_path = fixture.root.join("captures.json");
+    fs::write(&capture_path, serde_json::to_vec(&captures).unwrap()).unwrap();
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["feedback", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(&path)
+        .arg("--captures")
+        .arg(&capture_path)
+        .output()
+        .unwrap();
+    assert!(!cli.status.success());
+    let response: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(response["error"]["code"], capture_error.code);
+    let batch_cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["feedback", "--batch", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(&path)
+        .arg("--captures")
+        .arg(&capture_path)
+        .output()
+        .unwrap();
+    let response: Value = serde_json::from_slice(&batch_cli.stdout).unwrap();
+    assert_eq!(response["error"]["code"], "invalid_feedback_capture");
+    assert!(!fixture.root.join("capture.png").exists());
     assert_eq!(fixture.inspected(), before);
     assert!(!fixture.root.join(".engine/target").exists());
 }

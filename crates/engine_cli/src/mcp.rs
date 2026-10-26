@@ -655,12 +655,8 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_feedback",
-            "Compile only the native dev application and run a deadline-supervised scenario with save continuation. Never selects or publishes a native/Wasm bundle. Check passed; this is not full verification or device evidence.",
-            json!({"request": {"type":"object", "additionalProperties":false,
-            "required":["scenario"], "properties":{
-                "scenario":crate::scenario::request_schema(),
-                "timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"default":10000}
-            }}}),
+            "Compile only the native dev application and run a deadline-supervised scenario with save continuation and optional native GPU captures at input boundaries. Never selects or publishes a native/Wasm bundle. Check passed; this is not full verification.",
+            json!({"request":crate::toolchain::feedback::request_schema()}),
             vec!["request"],
             false,
         ),

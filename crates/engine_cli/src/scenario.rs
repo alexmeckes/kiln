@@ -366,6 +366,25 @@ impl PreparedScenario {
     }
 
     pub fn execute(&self) -> Result<Value, CliError> {
+        self.execute_observed(&mut |_, _| Ok(()))
+    }
+
+    /// Observe only the original run after controls, save creation and UI queries.
+    /// The immutable runtime reference prevents observers from ticking or restoring it.
+    pub(crate) fn execute_selected_observed(
+        &self,
+        observer: &mut impl FnMut(u32, &ScenarioRuntime) -> Result<(), CliError>,
+    ) -> Result<Value, CliError> {
+        response::select(
+            self.execute_observed(observer)?,
+            self.request.response.as_ref(),
+        )
+    }
+
+    fn execute_observed(
+        &self,
+        observer: &mut impl FnMut(u32, &ScenarioRuntime) -> Result<(), CliError>,
+    ) -> Result<Value, CliError> {
         let mut run = self.start()?;
         let mut continuation: Option<ScenarioRun> = None;
         let mut save = Value::Null;
@@ -412,6 +431,7 @@ impl PreparedScenario {
             if let Some(restored) = &mut continuation {
                 restored.observe_ui(&self.request, boundary, &mut ui_bytes)?;
             }
+            observer(boundary, &run.runtime)?;
             if boundary == self.request.ticks {
                 break;
             }

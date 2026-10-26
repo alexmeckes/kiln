@@ -6,6 +6,10 @@ native GPU renderer **without a window, display handle, surface or Tao event
 loop**. It opens no audio device. CPU package/factory/content verification remains
 mandatory. The ordinary `--verify` path remains CPU-only.
 
+For development screenshots without an export, use
+[native feedback captures](native-feedback-capture.md). Both routes share the
+render-only capture implementation and native UI painter.
+
 Use an existing native export or the engine's existing native fixture. Do not run
 a bundled executable against a custom factory's package. For example:
 

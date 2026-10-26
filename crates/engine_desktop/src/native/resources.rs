@@ -490,19 +490,7 @@ fn reserve_audio_retry(error: Option<&str>, decoded: u64, available: &mut u64) -
 }
 
 fn declared_assets(engine: &Engine) -> Result<BTreeSet<String>> {
-    let mut ids = BTreeSet::new();
-    for entity in engine.world().scene()?.entities.values() {
-        for reference in engine
-            .model_registry()
-            .entity_asset_references(entity)
-            .map_err(|e| format!("{e:?}"))?
-        {
-            if !matches!(reference.kind.as_str(), "terrain_page" | "tile_chunk") {
-                ids.insert(reference.asset_id);
-            }
-        }
-    }
-    Ok(ids)
+    crate::native_capture::declared_assets(engine)
 }
 
 impl Drop for Resources {
@@ -516,113 +504,6 @@ impl Drop for Resources {
             let _ = job.worker.join();
         }
     }
-}
-
-/// Synchronous bounded render-only admission for offscreen tools. Uses the same
-/// declared asset resolver and decoders as the windowed worker path; opens no
-/// audio device and runs no simulation callbacks.
-#[cfg(feature = "native")]
-pub(super) fn admit_offscreen(
-    package: &VerifiedPackage,
-    renderer: &mut SceneRenderer,
-    engine: &Engine,
-) -> Result<crate::native_ui::NativeUiImages> {
-    let assets: Vec<Asset> =
-        serde_json::from_slice(package.file("assets.index.json")?).map_err(|e| e.to_string())?;
-    if assets.len() > 4096 {
-        return Err("Native asset index exceeds 4096 entries".into());
-    }
-    let unique: BTreeSet<_> = assets.iter().map(|asset| &asset.asset_id).collect();
-    if unique.len() != assets.len() {
-        return Err("Duplicate offscreen resource ID".into());
-    }
-    let mut ids = declared_assets(engine)?;
-    for asset in &assets {
-        if ids.contains(&asset.asset_id) && asset.kind == "material_program" {
-            let source = package.read_payload(&asset.path)?;
-            ids.extend(
-                engine_assets::MaterialProgram::parse(&source)
-                    .map_err(|e| format!("{e:?}"))?
-                    .texture_dependencies(),
-            );
-        }
-    }
-    if ids
-        .iter()
-        .any(|id| !assets.iter().any(|asset| asset.asset_id == *id))
-    {
-        return Err("Offscreen declared resource is missing from the verified package".into());
-    }
-    let refs = |kind: &str| {
-        assets
-            .iter()
-            .filter(|asset| asset.kind == kind && ids.contains(&asset.asset_id))
-            .map(|asset| asset.asset_id.clone())
-            .collect::<BTreeSet<_>>()
-    };
-    renderer.retain_render_assets(&json!({"meshes":refs("mesh"),"textures":refs("texture"),"programs":refs("material_program")}).to_string())?;
-    let ui_ids = engine_features::ui_texture_ids(engine.world());
-    let mut images = BTreeMap::new();
-    let mut encoded = 0u64;
-    let mut ui_bytes = 0usize;
-    for kind in ["texture", "mesh", "material_program"] {
-        for asset in assets
-            .iter()
-            .filter(|asset| asset.kind == kind && ids.contains(&asset.asset_id))
-        {
-            encoded = encoded
-                .checked_add(asset.bytes)
-                .ok_or("Offscreen source byte overflow")?;
-            if encoded > 64 * 1024 * 1024 {
-                return Err("Offscreen active encoded resources exceed 64 MiB".into());
-            }
-            if kind != "texture" && renderer.has_render_asset(kind, &asset.asset_id)? {
-                continue;
-            }
-            if kind == "texture"
-                && !ui_ids.contains(&asset.asset_id)
-                && renderer.has_render_asset(kind, &asset.asset_id)?
-            {
-                continue;
-            }
-            let bytes = package.read_payload(&asset.path)?;
-            if bytes.len() as u64 != asset.bytes {
-                return Err("Offscreen asset byte count does not match its verified index".into());
-            }
-            match kind {
-                "texture" => {
-                    let texture = PreparedTexture::decode(&bytes)?;
-                    if ui_ids.contains(&asset.asset_id) {
-                        let (width, height, rgba) = texture.rgba();
-                        ui_bytes = ui_bytes
-                            .checked_add(rgba.len())
-                            .ok_or("Offscreen UI byte overflow")?;
-                        if ui_bytes > 64 * 1024 * 1024 {
-                            return Err("Offscreen UI image residency exceeds 64 MiB".into());
-                        }
-                        images.insert(
-                            asset.asset_id.clone(),
-                            Arc::new(crate::native_ui::NativeUiImage {
-                                width,
-                                height,
-                                rgba: rgba.to_vec(),
-                            }),
-                        );
-                    }
-                    renderer.import_prepared_texture(&asset.asset_id, texture)?;
-                }
-                "mesh" => {
-                    renderer
-                        .import_prepared_mesh(&asset.asset_id, PreparedMesh::decode(&bytes)?)?;
-                }
-                "material_program" => {
-                    pollster::block_on(renderer.import_material_program(&asset.asset_id, &bytes)?)?;
-                }
-                _ => unreachable!(),
-            }
-        }
-    }
-    Ok(images)
 }
 
 #[cfg(test)]

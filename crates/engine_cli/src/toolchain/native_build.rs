@@ -37,6 +37,19 @@ pub(super) fn prepare_with_guard(
     expected_source: Option<&str>,
     selection: BuildSelectionGuard,
 ) -> Result<PreparedNativeBuild, CliError> {
+    prepare_with_options(project, expected_source, selection, false)
+}
+
+pub(super) fn prepare_capture(project: &Project) -> Result<PreparedNativeBuild, CliError> {
+    prepare_with_options(project, None, guard_build_selection(project.root())?, true)
+}
+
+fn prepare_with_options(
+    project: &Project,
+    expected_source: Option<&str>,
+    selection: BuildSelectionGuard,
+    capture: bool,
+) -> Result<PreparedNativeBuild, CliError> {
     let (root, manifest) = manifest(project.root())?;
     // Reject stale observed work before Cargo can compile a newer application.
     if let Some(expected) = expected_source {
@@ -76,9 +89,13 @@ pub(super) fn prepare_with_guard(
     let mut integrity_ms = integrity_started.elapsed().as_secs_f64() * 1000.;
     let compile_started = Instant::now();
     let mut diagnostics = Vec::new();
+    let mut arguments = vec!["build", "--locked", "-p", "engine_project_native"];
+    if capture {
+        arguments.extend(["--features", "engine_cli/native-capture"]);
+    }
     let artifacts = cargo::run_cargo(
         &root,
-        &["build", "--locked", "-p", "engine_project_native"],
+        &arguments,
         &inputs.identities.simulation,
         &inputs.identities.authoring,
         &mut diagnostics,

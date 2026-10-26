@@ -65,6 +65,11 @@ query that same solver after boundary controls/restoration and before the next
 input frame. Keep input boundaries distinct from paused simulation ticks; repeat
 and compare all requested post-checkpoint observations without mutating state.
 Missing observations and bounded-evidence failures cannot become passing results.
+[Native feedback captures](native-feedback-capture.md) observe these same original
+input boundaries through the shared renderer/UI painter. Keep GPU dependencies
+opt-in, pin source assets and verify complete state/save hashes around capture.
+Images from a failed source recheck or incomplete worker are not passing evidence;
+ordinary feedback and profiling must remain CPU-only.
 
 `docs/ui-controls.md` defines widgets, localization and ordered input messages.
 Browser edits carry the observed value revision and commit only at a fixed tick.

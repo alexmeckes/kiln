@@ -29,6 +29,7 @@ FIXTURE_SOURCES = (
     'scripts/check-native-player.py',
     'Cargo.lock',
     'crates/engine_desktop/src/native/offscreen.rs',
+    'crates/engine_desktop/src/native_capture.rs',
     'crates/engine_desktop/src/native/window.rs',
     'crates/engine_desktop/src/native_gamepad.rs',
     'crates/engine_desktop/src/native_input.rs',
