@@ -147,6 +147,10 @@ service. Existing selected builds may therefore remain stale afterward. Normal
 coherent native/Wasm build and freshness contracts. Feedback artifacts live in
 the already owned Cargo cache; there is no separate retained build history.
 
+To discover and wire new contracts before Wasm compilation, use the explicit
+[native authoring](native-authoring.md) route. It shares the native build path and
+existing guarded scene transactions; it does not refresh the selected browser.
+
 Exact saves remain bound to the simulation identity, runtime catalog and initial
 content. Dev feedback is not a release-save migration path. The ordinary
 `checkpoint_at` scenario check serializes and restores state in the same build;

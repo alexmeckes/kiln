@@ -1730,6 +1730,139 @@ fn native_feedback_transports_share_preflight_and_discovery() {
 }
 
 #[test]
+fn native_authoring_transports_share_preflight_and_exact_request_contract() {
+    use engine_cli::toolchain::native_authoring::{NativeAuthoringRequest, request_schema};
+
+    let fixture = Fixture::new();
+    let before = fixture.inspected();
+    let server = HttpServer::new(&fixture);
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let tools = mcp
+        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .unwrap();
+    let tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "engine_native_authoring")
+        .unwrap();
+    assert_eq!(tool["annotations"]["readOnlyHint"], false);
+    assert_eq!(
+        tool["inputSchema"]["properties"]["request"],
+        request_schema()
+    );
+    assert_eq!(
+        fixture.project.schema().unwrap()["native_authoring_schema"],
+        request_schema()
+    );
+    let discovered = fixture
+        .project
+        .discover(
+            engine_cli::discovery::DiscoveryRequest::from_json(
+                br#"{"operation":"get","kind":"operation","name":"native-authoring"}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(discovered["value"], request_schema());
+
+    let mut apply = fixture.request("native-context-conflict", vec![]);
+    apply["params"]["validation_catalog"] = before["validation_catalog"].clone();
+    let mismatched_context = json!({
+        "operation":"apply",
+        "path":"scenes/test.scene.json",
+        "context":{
+            "project_id":"0".repeat(64),
+            "source_hash":"0".repeat(64),
+            "native_sha256":"0".repeat(64),
+            "identities":{}
+        },
+        "request":apply
+    });
+
+    // These fail before Cargo or factory registration in every transport.
+    // The ordinary scene authoring surfaces remain available on this fixture.
+    for request in [
+        json!({"operation":"discover","request":{"operation":"list"},"timeout_ms":99}),
+        json!({"operation":"inspect","path":"scenes/test.scene.json","timeout_ms":120001}),
+        json!({"operation":"scenario","path":"scenes/test.scene.json"}),
+        json!({"operation":"inspect","path":"scenes/test.scene.json","unexpected":true}),
+        mismatched_context,
+    ] {
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let expected = NativeAuthoringRequest::from_json(&bytes)
+            .and_then(|request| fixture.project.native_authoring(request))
+            .unwrap_err();
+        let (status, http) = server.json("POST", "/api/native-authoring", request.clone());
+        assert_eq!(
+            status,
+            if expected.code == "native_authoring_context_conflict" {
+                409
+            } else {
+                400
+            }
+        );
+        assert_eq!(http["ok"], false);
+        assert_eq!(http["error"]["code"], expected.code);
+        let reply = mcp.handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"engine_native_authoring","arguments":{"request":request}}})).unwrap();
+        assert_eq!(
+            reply["result"]["structuredContent"]["error"]["code"],
+            expected.code
+        );
+        let path = fixture.root.join("native-authoring-request.json");
+        fs::write(&path, &bytes).unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+            .args(["native-authoring", "--project"])
+            .arg(&fixture.root)
+            .arg("--request")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(response["error"]["code"], expected.code);
+    }
+    assert_eq!(fixture.inspected(), before);
+    assert!(!fixture.root.join(".engine/target").exists());
+}
+
+#[test]
+fn native_authoring_rejects_duplicate_wire_fields_before_compilation() {
+    use engine_cli::toolchain::native_authoring::NativeAuthoringRequest;
+
+    let fixture = Fixture::new();
+    let before = fixture.inspected();
+    let bytes = br#"{"operation":"inspect","path":"scenes/test.scene.json","timeout_ms":100,"timeout_ms":10000}"#;
+    let expected = NativeAuthoringRequest::from_json(bytes).unwrap_err();
+    let server = HttpServer::new(&fixture);
+    let (_, response) = server.request(
+        "POST",
+        "/api/native-authoring",
+        "application/json",
+        bytes,
+        "",
+    );
+    let response: Value = serde_json::from_slice(&response).unwrap();
+    assert_eq!(response["error"]["code"], expected.code);
+    let path = fixture.root.join("native-authoring-duplicate.json");
+    fs::write(&path, bytes).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["native-authoring", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["error"]["code"], expected.code);
+    assert_eq!(fixture.inspected(), before);
+    assert!(!fixture.root.join(".engine/target").exists());
+}
+
+#[test]
 fn native_feedback_batch_transports_share_bounds_and_discovery() {
     let fixture = Fixture::new();
     let request = json!({"cases":[]});

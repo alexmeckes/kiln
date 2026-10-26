@@ -260,6 +260,11 @@ one build and immutable source preparation while creating a fresh runtime per
 case. Sources are rechecked before returning; there is no persistent worker or
 cross-invocation preparation cache.
 
+To discover and wire newly compiled actions or components before building Wasm,
+use [native authoring](docs/native-authoring.md): `native-authoring --project
+../my-game --request REQUEST.json`. It shares guarded source inspection and scene
+transactions, pins the native catalog, and leaves browser build selection alone.
+
 Follow with `verify --mode iteration` for matching native/Wasm state and saves,
 then [full target verification](#verify-and-export) for packaging and devices.
 An explicit feedback batch does not claim coverage of the whole declared suite.
@@ -271,6 +276,7 @@ Choose the smallest tool that answers the question:
 | --- | --- |
 | Did an authored edit validate? | [Doctor](docs/project-doctor.md), source inspection and the operation's diagnostics |
 | Did a gameplay Rust edit work? | [Native feedback](docs/native-feedback.md), or a named batch for several checks |
+| Can I wire a new Rust contract before building Wasm? | [Native authoring](docs/native-authoring.md): discovery, validated source inspection and guarded apply |
 | Did gameplay produce the expected state? | [Compact scenarios](docs/scenario-feedback.md) or [isolated debugger experiments](docs/debugger.md) |
 | Does the UI or effect look right? | [Visual overrides](docs/visual-preview.md), [combined effects preview](docs/effects-preview.md) or [an exact-frame Studio handoff](docs/debugger.md#direct-agent-handoff-to-an-open-studio) |
 | Can a reported bug recur? | [Playtest recording → regression](docs/playtest-recording.md) |

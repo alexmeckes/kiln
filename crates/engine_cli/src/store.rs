@@ -682,6 +682,44 @@ pub fn apply_request_schema() -> Value {
     }})
 }
 
+fn contextual_request_digest(request: &ApplyRequest, context_digest: &str) -> String {
+    digest(
+        &serde_json::to_vec(&json!({"request":request,"native_context":context_digest}))
+            .expect("request is JSON"),
+    )
+}
+
+/// The request digest pins the original supplied catalog. A receipt admitted
+/// under another catalog is inconsistent journal metadata, independently of
+/// whichever registry is installed when the exact request is replayed.
+fn validate_contextual_catalog(request: &ApplyRequest, receipt: &Receipt) -> Result<(), CliError> {
+    if request.params.validation_catalog.as_deref() != Some(receipt.validation_catalog.as_str()) {
+        return Err(CliError::new(
+            "journal_corrupt",
+            "Native authoring receipt catalog does not match its original request",
+            json!({"request_id":receipt.request_id,"transaction_id":receipt.transaction_id,
+                "request_catalog":request.params.validation_catalog,"receipt_catalog":receipt.validation_catalog}),
+        ));
+    }
+    Ok(())
+}
+
+fn load_source_scene(bytes: Vec<u8>) -> Result<LoadedScene, CliError> {
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|error| CliError::new("invalid_scene", error.to_string(), Value::Null))?;
+    let value = engine_model::parse_unique_json(text, engine_model::MAX_JSON_BYTES)
+        .map_err(|error| CliError::new("invalid_scene", error, Value::Null))?;
+    let model: Scene = serde_json::from_value(value.clone())
+        .map_err(|error| CliError::new("invalid_scene", error.to_string(), Value::Null))?;
+    Ok(LoadedScene {
+        document_id: model.id.clone(),
+        document_revision: digest(&bytes),
+        model,
+        value,
+        bytes,
+    })
+}
+
 impl SceneStore {
     pub fn open(scene_path: &Path) -> Result<Self, CliError> {
         Self::open_with_recovery(scene_path, true)
@@ -695,6 +733,14 @@ impl SceneStore {
     }
 
     fn open_with_recovery(scene_path: &Path, recover: bool) -> Result<Self, CliError> {
+        Self::open_internal(scene_path, recover, false)
+    }
+
+    fn open_internal(
+        scene_path: &Path,
+        recover: bool,
+        allow_pending: bool,
+    ) -> Result<Self, CliError> {
         let scene_path =
             fs::canonicalize(scene_path).map_err(|error| CliError::io(scene_path, error))?;
         if !scene_path.is_file() {
@@ -745,7 +791,7 @@ impl SceneStore {
         };
         if recover {
             store.recover()?;
-        } else if history_file_exists(&store.history.join("pending.json"))? {
+        } else if !allow_pending && history_file_exists(&store.history.join("pending.json"))? {
             return Err(CliError::new(
                 "pending_recovery",
                 "Read-only observation requires the pending scene transaction to be recovered first",
@@ -774,20 +820,52 @@ impl SceneStore {
     /// inspection may use this; publication and runtime admission still require
     /// `read_scene` and the selected application's validators.
     pub(crate) fn read_source_scene(&self) -> Result<LoadedScene, CliError> {
-        let bytes = read_bounded(&self.scene_path, engine_model::MAX_JSON_BYTES as u64)?;
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|error| CliError::new("invalid_scene", error.to_string(), Value::Null))?;
-        let value = engine_model::parse_unique_json(text, engine_model::MAX_JSON_BYTES)
-            .map_err(|error| CliError::new("invalid_scene", error, Value::Null))?;
-        let model: Scene = serde_json::from_value(value.clone())
-            .map_err(|error| CliError::new("invalid_scene", error.to_string(), Value::Null))?;
-        Ok(LoadedScene {
-            document_id: model.id.clone(),
-            document_revision: digest(&bytes),
-            model,
-            value,
-            bytes,
-        })
+        load_source_scene(read_bounded(
+            &self.scene_path,
+            engine_model::MAX_JSON_BYTES as u64,
+        )?)
+    }
+
+    /// Replay only the exact contextual request. A durable matching decision is
+    /// already admitted, so recovery verifies archived bytes without invoking a
+    /// newer or unrelated application registry. This also works after source
+    /// changes caused by publishing a scene used by `include_str!`.
+    pub(crate) fn replay_contextual(
+        scene_path: &Path,
+        request: &ApplyRequest,
+        context_digest: &str,
+    ) -> Result<Option<Value>, CliError> {
+        check_request_id(&request.request_id)?;
+        let mut store = Self::open_internal(scene_path, false, true)?;
+        let request_digest = contextual_request_digest(request, context_digest);
+        let pending = store.history.join("pending.json");
+        if history_file_exists(&pending)? {
+            let receipt = parse_receipt(&pending)?;
+            if receipt.request_id == request.request_id {
+                if receipt.request_digest != request_digest {
+                    return Err(CliError::new(
+                        "request_id_conflict",
+                        "Request ID has a durable decision with different content",
+                        json!({"request_id":request.request_id,"transaction_id":receipt.transaction_id}),
+                    ));
+                }
+                validate_contextual_catalog(request, &receipt)?;
+                store.recover_inner(false)?;
+            } else {
+                return Err(CliError::new(
+                    "pending_recovery",
+                    "Another scene transaction requires recovery before authoring",
+                    json!({"path":store.scene_path,"request_id":receipt.request_id,"transaction_id":receipt.transaction_id}),
+                ));
+            }
+        }
+        store
+            .deduplicate(&request.request_id, &request_digest)?
+            .map(|receipt| {
+                validate_contextual_catalog(request, &receipt)?;
+                Ok(json!(receipt))
+            })
+            .transpose()
     }
 
     fn request_path(&self, request_id: &str) -> PathBuf {
@@ -853,6 +931,24 @@ impl SceneStore {
         request: ApplyRequest,
         validate: impl FnOnce(&Scene) -> Result<(), CliError>,
     ) -> Result<Value, CliError> {
+        self.apply_inner(request, None, validate)
+    }
+
+    pub(crate) fn apply_with_context(
+        &mut self,
+        request: ApplyRequest,
+        context_digest: &str,
+        validate: impl FnOnce(&Scene) -> Result<(), CliError>,
+    ) -> Result<Value, CliError> {
+        self.apply_inner(request, Some(context_digest), validate)
+    }
+
+    fn apply_inner(
+        &mut self,
+        request: ApplyRequest,
+        context_digest: Option<&str>,
+        validate: impl FnOnce(&Scene) -> Result<(), CliError>,
+    ) -> Result<Value, CliError> {
         check_request_id(&request.request_id)?;
         if request.protocol_version != "1.0" || request.method != "project.apply" {
             return Err(CliError::new(
@@ -861,7 +957,10 @@ impl SceneStore {
                 Value::Null,
             ));
         }
-        let request_digest = digest(&serde_json::to_vec(&request).expect("request is JSON"));
+        let request_digest = match context_digest {
+            Some(context) => contextual_request_digest(&request, context),
+            None => digest(&serde_json::to_vec(&request).expect("request is JSON")),
+        };
         if let Some(receipt) = self.deduplicate(&request.request_id, &request_digest)? {
             return Ok(json!(receipt));
         }
@@ -1045,6 +1144,10 @@ impl SceneStore {
     }
 
     fn recover(&mut self) -> Result<(), CliError> {
+        self.recover_inner(true)
+    }
+
+    fn recover_inner(&mut self, validate_registry: bool) -> Result<(), CliError> {
         let pending = self.history.join("pending.json");
         if !history_file_exists(&pending)? {
             return Ok(());
@@ -1070,15 +1173,22 @@ impl SceneStore {
                 Value::Null,
             ));
         }
-        if receipt.validation_catalog != catalog_revision() {
+        if validate_registry && receipt.validation_catalog != catalog_revision() {
             return Err(CliError::new(
                 "catalog_conflict",
                 "Pending transaction requires its original validation catalog",
                 json!({ "expected": receipt.validation_catalog, "actual": catalog_revision() }),
             ));
         }
-        let before_scene = load_scene(before)?;
-        let after_scene = load_scene(after.clone())?;
+        let decode = |bytes| {
+            if validate_registry {
+                load_scene(bytes)
+            } else {
+                load_source_scene(bytes)
+            }
+        };
+        let before_scene = decode(before)?;
+        let after_scene = decode(after.clone())?;
         if before_scene.document_id != receipt.document_id
             || after_scene.document_id != receipt.document_id
             || after_scene.model.revision() != receipt.scene_revision
@@ -1159,5 +1269,166 @@ mod digest_tests {
         ] {
             assert_eq!(digest(&bytes), expected, "{} bytes", bytes.len());
         }
+    }
+}
+
+#[cfg(test)]
+mod contextual_recovery_tests {
+    use super::*;
+
+    fn fixture() -> (tempfile::TempDir, PathBuf, ApplyRequest) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("main.scene.json");
+        let scene = json!({"schema_version":1,"id":Uuid::new_v4(),"label":"Before","entities":{}});
+        fs::write(&path, serde_json::to_vec_pretty(&scene).unwrap()).unwrap();
+        let before = SceneStore::open(&path).unwrap().read_scene().unwrap();
+        let mut after = scene;
+        after["label"] = json!("After");
+        let request = serde_json::from_value(json!({"protocol_version":"1.0","request_id":"native-edit","method":"project.apply","params":{
+            "documents":{before.document_id.clone():before.document_revision},"validation_catalog":catalog_revision(),
+            "operations":[{"op":"scene.replace","document_id":before.document_id,"value":after}]}})).unwrap();
+        (directory, path, request)
+    }
+
+    fn copy_request(request: &ApplyRequest) -> ApplyRequest {
+        serde_json::from_value(serde_json::to_value(request).unwrap()).unwrap()
+    }
+
+    fn stage_pending(path: &Path, request: &mut ApplyRequest, published: bool) -> Receipt {
+        let mut store = SceneStore::open(path).unwrap();
+        let receipt: Receipt = serde_json::from_value(
+            store
+                .apply_with_context(copy_request(request), "context", |_| Ok(()))
+                .unwrap(),
+        )
+        .unwrap();
+        let folder = store.transaction_path(&receipt.transaction_id).unwrap();
+        if !published {
+            fs::write(path, fs::read(folder.join("before.json")).unwrap()).unwrap();
+        }
+        // Model a coherent historical admission under a different registry:
+        // the original request, its digest and the receipt share that catalog.
+        // Today's installed catalog deliberately differs from all three.
+        let historical_catalog = digest(b"original admitting catalog");
+        assert_ne!(historical_catalog, catalog_revision());
+        request.params.validation_catalog = Some(historical_catalog.clone());
+        let receipt = Receipt {
+            validation_catalog: historical_catalog,
+            request_digest: contextual_request_digest(request, "context"),
+            ..receipt
+        };
+        write_json(&store.history.join("pending.json"), &receipt).unwrap();
+        fs::remove_file(store.request_path(&receipt.request_id)).unwrap();
+        fs::remove_file(folder.join("receipt.json")).unwrap();
+        receipt
+    }
+
+    #[test]
+    fn exact_contextual_pending_recovery_preserves_catalog_before_and_after_publication() {
+        for published in [false, true] {
+            let (_directory, path, mut request) = fixture();
+            let pending = stage_pending(&path, &mut request, published);
+            let replay = SceneStore::replay_contextual(&path, &request, "context")
+                .unwrap()
+                .unwrap();
+            assert_eq!(replay["validation_catalog"], pending.validation_catalog);
+            assert_eq!(replay["transaction_id"], pending.transaction_id);
+            assert_eq!(digest(&fs::read(&path).unwrap()), pending.after_revision);
+            assert_eq!(
+                SceneStore::replay_contextual(&path, &request, "context").unwrap(),
+                Some(replay)
+            );
+        }
+    }
+
+    #[test]
+    fn contextual_recovery_rejects_changed_payload_context_and_unrelated_request() {
+        let (_directory, path, mut request) = fixture();
+        let pending = stage_pending(&path, &mut request, false);
+        let original = fs::read(&path).unwrap();
+        assert_eq!(
+            SceneStore::replay_contextual(&path, &request, "forged")
+                .unwrap_err()
+                .code,
+            "request_id_conflict"
+        );
+        let mut changed = copy_request(&request);
+        changed.params.operations.clear();
+        assert_eq!(
+            SceneStore::replay_contextual(&path, &changed, "context")
+                .unwrap_err()
+                .code,
+            "request_id_conflict"
+        );
+        let mut unrelated = copy_request(&request);
+        unrelated.request_id = "another-edit".into();
+        assert_eq!(
+            SceneStore::replay_contextual(&path, &unrelated, "context")
+                .unwrap_err()
+                .code,
+            "pending_recovery"
+        );
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_ne!(digest(&original), pending.after_revision);
+    }
+
+    #[test]
+    fn contextual_replay_rejects_corrupt_catalog_without_publishing_or_losing_decisions() {
+        for (pending, published) in [(true, false), (true, true), (false, true)] {
+            let (_directory, path, mut request) = fixture();
+            let mut receipt = if pending {
+                stage_pending(&path, &mut request, published)
+            } else {
+                let mut store = SceneStore::open(&path).unwrap();
+                serde_json::from_value(
+                    store
+                        .apply_with_context(copy_request(&request), "context", |_| Ok(()))
+                        .unwrap(),
+                )
+                .unwrap()
+            };
+            let source_before_replay = fs::read(&path).unwrap();
+            let record_path = {
+                let store = SceneStore::open_internal(&path, false, true).unwrap();
+                receipt.validation_catalog = digest(b"corrupt unrelated catalog");
+                let record_path = if pending {
+                    store.history.join("pending.json")
+                } else {
+                    store.request_path(&request.request_id)
+                };
+                write_json(&record_path, &receipt).unwrap();
+                record_path
+            };
+            let record_before_replay = fs::read(&record_path).unwrap();
+            assert_eq!(
+                SceneStore::replay_contextual(&path, &request, "context")
+                    .unwrap_err()
+                    .code,
+                "journal_corrupt"
+            );
+            assert_eq!(fs::read(&path).unwrap(), source_before_replay);
+            assert_eq!(fs::read(&record_path).unwrap(), record_before_replay);
+            let store = SceneStore::open_internal(&path, false, true).unwrap();
+            assert_eq!(store.history.join("pending.json").is_file(), pending);
+            assert_eq!(store.request_path(&request.request_id).is_file(), !pending);
+        }
+    }
+
+    #[test]
+    fn contextual_recovery_preserves_external_third_value_and_decision() {
+        let (_directory, path, mut request) = fixture();
+        stage_pending(&path, &mut request, true);
+        let external = b"external third value";
+        fs::write(&path, external).unwrap();
+        assert_eq!(
+            SceneStore::replay_contextual(&path, &request, "context")
+                .unwrap_err()
+                .code,
+            "reconciliation_required"
+        );
+        assert_eq!(fs::read(&path).unwrap(), external);
+        let store = SceneStore::open_internal(&path, false, true).unwrap();
+        assert!(store.history.join("pending.json").is_file());
+        assert!(!store.request_path(&request.request_id).is_file());
     }
 }

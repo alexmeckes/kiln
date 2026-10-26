@@ -99,6 +99,18 @@ pub enum Command {
         #[arg(long)]
         request: PathBuf,
     },
+    /// Compile the native dev application for bounded discovery, inspection or guarded scene edits.
+    NativeAuthoring {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    #[command(hide = true)]
+    NativeAuthoringWorker {
+        #[arg(long)]
+        parent_watch: bool,
+    },
     /// Query bounded authored entities and asset consumers without building or running startup.
     Query {
         #[arg(long, default_value = ".")]
@@ -511,6 +523,18 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 &read_bounded(&request, discovery::MAX_REQUEST_BYTES as u64)?,
             )?)
         }
+        Command::NativeAuthoring { project, request } => project::Project::open(&project)?
+            .native_authoring(
+                toolchain::native_authoring::NativeAuthoringRequest::from_json(&read_bounded(
+                    &request,
+                    toolchain::native_authoring::MAX_REQUEST_BYTES as u64,
+                )?)?,
+            ),
+        Command::NativeAuthoringWorker { .. } => Err(CliError::new(
+            "native_authoring_protocol",
+            "Native authoring workers require a supervised parent-watch channel",
+            json!({}),
+        )),
         Command::Query { project, request } => {
             project::Project::open(&project)?.query(query::QueryRequest::from_json(&read_bounded(
                 &request,
@@ -575,6 +599,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "profile_limits": profile::limits(),
             "progress_limits": progress::limits(),
             "progress_schema": progress::request_schema(),
+            "native_authoring_schema": toolchain::native_authoring::request_schema(),
             "transaction_limits": transaction::limits(),
             "validation_catalog": catalog_revision(),
             "build_profiles": {
@@ -604,6 +629,9 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             value["operations"] = json!([
                 "schema",
                 "discover",
+                "native_authoring.discover",
+                "native_authoring.inspect",
+                "native_authoring.apply",
                 "debug",
                 "new",
                 "project",

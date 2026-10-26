@@ -1,13 +1,7 @@
 //! Native development feedback never publishes or selects a native/Wasm bundle.
 //! Cargo still owns dependency reuse. Each invocation observes fresh sources and
 //! executes the reported artifact under the ordinary scenario/save contract.
-use super::{
-    BuildProfile, artifact_path,
-    cargo::{self, CargoPhase},
-    guard_build_selection,
-    identity::{self, BuildInputs},
-    manifest, prerequisites, require_unchanged_inputs,
-};
+use super::{BuildProfile, identity::BuildInputs, manifest, require_unchanged_inputs};
 use crate::{
     CliError,
     project::Project,
@@ -16,7 +10,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, path::PathBuf, process::Command, time::Instant};
+use std::{collections::BTreeSet, fs, path::PathBuf, time::Instant};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -140,53 +134,13 @@ fn run_cases(
     batch: bool,
 ) -> Result<Value, CliError> {
     let started = Instant::now();
-    let (root, manifest) = manifest(project.root())?;
-    // Same project-private Cargo output as paired builds, serialized against
-    // managed publication and held until this worker has exited. No scene lock
-    // spans game callbacks. Direct external edits are checked again afterward.
-    let _selection = guard_build_selection(&root)?;
-    let resolving = Instant::now();
-    let mut command = Command::new("cargo");
-    command
-        .arg(prerequisites::rust_selector())
-        .args(["metadata", "--locked", "--format-version", "1"])
-        .env_remove(super::cache_seed::SOURCE_VARIABLE)
-        .current_dir(&root);
-    manifest.build.apply(&mut command);
-    let metadata = command
-        .output()
-        .map_err(|cause| prerequisites::start_error("cargo_metadata", &command, cause))?;
-    if !metadata.status.success() {
-        return Err(CliError::new(
-            "build_failed",
-            "Cargo could not resolve the locked project",
-            json!({"phase":"dependency_resolution","exit_code":metadata.status.code(),"stderr":super::output::capture_stream(metadata.stderr.as_slice(), 16 * 1024)}),
-        ));
-    }
-    let graph: Value =
-        serde_json::from_slice(&metadata.stdout).map_err(crate::serialization_error)?;
-    super::validate_dependency_roots(&root, &manifest, &graph)?;
-    let resolution_ms = resolving.elapsed().as_secs_f64() * 1000.;
-    let integrity_started = Instant::now();
-    let inputs = identity::observe(&root, &manifest, BuildProfile::Dev)?;
-    let mut integrity_ms = integrity_started.elapsed().as_secs_f64() * 1000.;
-    let compile_started = Instant::now();
-    let mut diagnostics = Vec::new();
-    let artifacts = cargo::run_cargo(
-        &root,
-        &["build", "--locked", "-p", "engine_project_native"],
-        &inputs.identities.simulation,
-        &inputs.identities.authoring,
-        &mut diagnostics,
-        BuildProfile::Dev,
-        CargoPhase::NativeBuild,
-    )?;
-    let native_ms = compile_started.elapsed().as_secs_f64() * 1000.;
-    let integrity_started = Instant::now();
-    require_unchanged_inputs(&root, &manifest, BuildProfile::Dev, &inputs.source_hash)?;
-    let native = artifact_path(&root, artifacts.native.clone(), "native")?;
-    let executable_hash = digest(&fs::read(&native).map_err(|cause| CliError::io(&native, cause))?);
-    integrity_ms += integrity_started.elapsed().as_secs_f64() * 1000.;
+    let build = super::native_build::prepare(project, None)?;
+    let root = &build.root;
+    let manifest = &build.manifest;
+    let inputs = &build.inputs;
+    let native = &build.native;
+    let executable_hash = &build.executable_hash;
+    let mut integrity_ms = build.integrity_ms;
     let worker = WorkerRequest {
         project: root.clone(),
         inputs: inputs.clone(),
@@ -196,8 +150,8 @@ fn run_cases(
     };
     let execution_started = Instant::now();
     let result = crate::debug::process::invoke_json(
-        &native,
-        &executable_hash,
+        native,
+        executable_hash,
         "feedback-worker",
         &worker,
         timeout_ms,
@@ -206,14 +160,14 @@ fn run_cases(
     )?;
     let worker_roundtrip_ms = execution_started.elapsed().as_secs_f64() * 1000.;
     let integrity_started = Instant::now();
-    require_unchanged_inputs(&root, &manifest, BuildProfile::Dev, &inputs.source_hash)?;
-    verify_executable(&native, &executable_hash)?;
+    require_unchanged_inputs(root, manifest, BuildProfile::Dev, &inputs.source_hash)?;
+    verify_executable(native, executable_hash)?;
     integrity_ms += integrity_started.elapsed().as_secs_f64() * 1000.;
     let mut response = json!({"passed":result["passed"],
         "scope":if batch {"native_feedback_batch"} else {"native_feedback"},"acceptance":false,
         "profile":"dev","source_hash":inputs.source_hash,"identities":inputs.identities,
-        "native_sha256":executable_hash,"cargo_output":artifacts.report.summary(),
-        "timings_ms":{"dependency_resolution":resolution_ms,"native_cargo":native_ms,
+        "native_sha256":executable_hash,"cargo_output":build.cargo_output,
+        "timings_ms":{"dependency_resolution":build.resolution_ms,"native_cargo":build.native_ms,
             "coordinator_integrity":integrity_ms,"worker_roundtrip":worker_roundtrip_ms,
             "worker":result["timings_ms"],
             "scenario":execution_started.elapsed().as_secs_f64()*1000.,"total":started.elapsed().as_secs_f64()*1000.}});

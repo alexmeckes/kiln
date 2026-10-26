@@ -11,6 +11,11 @@ the response is `build_not_fresh`. Run `engine build-status --project ROOT`, the
 build explicitly when needed. As with other catalog operations, the trusted Rust
 application factory executes to register its types and systems.
 
+After a Rust edit, [native authoring](native-authoring.md) can explicitly compile
+only the native application and call this same discovery contract. It returns a
+native context for subsequent guarded scene edits without selecting a browser
+publication. This is a separate opt-in route; ordinary `discover` stays read-only.
+
 For target-aware source checks, discover the `doctor` operation and run
 [`engine doctor`](project-doctor.md). Discovery itself only inspects contracts.
 

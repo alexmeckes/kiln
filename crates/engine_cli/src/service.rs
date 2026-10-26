@@ -134,6 +134,7 @@ impl ProjectService {
                     | "stale_query_cursor"
                     | "stale_discovery_cursor"
                     | "stale_discovery_catalog"
+                    | "native_authoring_context_conflict"
                     | "character_recipe_conflict"
                     | "game_flow_recipe_conflict"
                     | "interaction_recipe_conflict"
@@ -231,6 +232,14 @@ impl ProjectService {
                     request,
                     crate::query::MAX_REQUEST_BYTES as u64,
                 )?)?,
+            )?)),
+            ("POST", "/api/native-authoring") => Ok(Reply::Json(self.project.native_authoring(
+                crate::toolchain::native_authoring::NativeAuthoringRequest::from_json(
+                    &read_json_body(
+                        request,
+                        crate::toolchain::native_authoring::MAX_REQUEST_BYTES as u64,
+                    )?,
+                )?,
             )?)),
             ("POST", "/api/debug") => Ok(Reply::Json(self.project.debug(read_json(request)?)?)),
             ("POST", "/api/transact") => {

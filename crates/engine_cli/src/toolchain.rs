@@ -5,6 +5,8 @@ mod cache_seed;
 mod cargo;
 mod desktop;
 pub mod feedback;
+pub mod native_authoring;
+mod native_build;
 pub(crate) use android::{build_android_player, package_android_apk};
 mod identity;
 mod settings;
@@ -1255,6 +1257,9 @@ fn dispatch_operation(
     args: Value,
     read_only: bool,
 ) -> Option<Result<Value, CliError>> {
+    if let Some(result) = native_authoring::local_dispatch(root, operation) {
+        return result;
+    }
     if !has_manifest(root) {
         return None;
     }

@@ -188,6 +188,11 @@ impl McpAdapter {
             "engine_query" => self.project.query(crate::query::QueryRequest::from_json(
                 &serde_json::to_vec(&args["request"]).map_err(crate::serialization_error)?,
             )?),
+            "engine_native_authoring" => self.project.native_authoring(
+                crate::toolchain::native_authoring::NativeAuthoringRequest::from_json(
+                    &serde_json::to_vec(&args["request"]).map_err(crate::serialization_error)?,
+                )?,
+            ),
             "engine_doctor" => self.project.doctor(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -437,6 +442,13 @@ pub fn tool_definitions() -> Vec<Value> {
             json!({}),
             vec![],
             true,
+        ),
+        (
+            "engine_native_authoring",
+            "Compile only the native dev application, then discover contracts, inspect source scenes or apply guarded single-scene edits in a supervised worker. Never selects a paired publication or runs game startup. Preserve the original native context and document/catalog guards for apply. Writes Cargo artifacts; apply writes scenes. Native authoring is not acceptance evidence.",
+            json!({"request":crate::toolchain::native_authoring::request_schema()}),
+            vec!["request"],
+            false,
         ),
         (
             "engine_change",

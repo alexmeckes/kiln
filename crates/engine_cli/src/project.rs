@@ -247,6 +247,14 @@ impl Project {
         crate::debug::execute(self, request)
     }
 
+    /// Explicit private-native authoring; never selects a paired browser build.
+    pub fn native_authoring(
+        &self,
+        request: crate::toolchain::native_authoring::NativeAuthoringRequest,
+    ) -> Result<Value, CliError> {
+        crate::toolchain::native_authoring::run(self, request)
+    }
+
     /// Native development feedback deliberately bypasses selected-build dispatch.
     pub fn feedback(
         &self,

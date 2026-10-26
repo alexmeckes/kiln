@@ -357,6 +357,11 @@ scene rechecks reread exact byte hashes and session rechecks retain graph/asset
 validation. The declared test suite shares this path. Runtime state is isolated;
 trusted Rust process-global state is shared.
 It does not establish Wasm or device acceptance.
+[Native authoring](native-authoring.md) extends this opt-in native build path to
+focused discovery, validated source inspection and guarded single-scene apply.
+Original source/executable/context and catalog/document guards bind new writes;
+exact retries use the existing durable scene journal. Neither native workflow
+selects a paired browser publication.
 The identity format changes once for legacy exact saves; it does not migrate
 checkpoints. [Focused acceptance](build-identities-acceptance.json) passes the
 four-domain build matrix, exact checkpoint continuation/rejection, authoring guard
