@@ -37,6 +37,15 @@ rose about 2.7 ms. Custom callbacks and unsafe values retain complete JSON
 validation; public scenes and saves remain complete. See the
 [acceptance record](composition-live-validation-acceptance.json) for scope and limits.
 
+The [invariant-check follow-up](composition-scaling.md#complete-world-invariant-checks--2026-10-26)
+measures individual registered restore callbacks and avoids an unused scene
+allocation when tween state is empty. Four alternating pairs improved the
+64-actor tick median by 9.0%, p95 by 6.3% and requested bytes by 9.6%; the isolated
+invariant pass improved 32.7%. Custom serializer order/errors, active tween
+validation and complete public scene/save projections remain intact. The
+[acceptance record](composition-invariants-acceptance.json) retains every pair,
+smaller-workload results and exact native/Wasm save continuation.
+
 ## First project dependency reuse — 2026-10-20
 
 One local macOS counter-fixture pair measured an empty private target at 127.629

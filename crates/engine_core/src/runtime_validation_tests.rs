@@ -8,6 +8,7 @@ const BLOCKER: &str = "test.blocker@1";
 
 thread_local! {
     static CALLS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    static LATER_PROJECTIONS: std::cell::Cell<(usize, Option<usize>)> = const { std::cell::Cell::new((0, None)) };
 }
 
 fn record(call: &'static str) {
@@ -69,6 +70,16 @@ struct Later {
 impl Serialize for Later {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         record("encode_later");
+        let fail_this_projection = LATER_PROJECTIONS.with(|projections| {
+            let (calls, fail_at) = projections.get();
+            projections.set((calls + 1, fail_at));
+            fail_at == Some(calls + 1)
+        });
+        if fail_this_projection {
+            return Err(S::Error::custom(
+                "later codec failed at selected projection",
+            ));
+        }
         if self.fail {
             return Err(S::Error::custom("later codec failed"));
         }
@@ -271,7 +282,7 @@ fn runtime_projection_paired_metadata_blockers_and_declared_reads_are_conservati
 }
 
 #[test]
-fn runtime_projection_asset_selectors_and_replaced_model_specs_disable_adapter() {
+fn runtime_projection_and_component_projection_replaced_specs_and_assets_disable_adapter() {
     for replacement in ["assets", "raw", "typed", "typed_reenabled"] {
         let mut builder = builder();
         if replacement == "assets" {
@@ -315,7 +326,96 @@ fn runtime_projection_asset_selectors_and_replaced_model_specs_disable_adapter()
         calls();
         engine.world.validate().unwrap();
         assert!(calls().contains(&"encode_payload"), "{replacement}");
+        engine.world.check_component_projection().unwrap();
+        assert_eq!(calls(), ["encode_payload", "encode_later"], "{replacement}");
     }
+}
+
+#[test]
+fn component_projection_has_no_scene_consumers_or_semantic_callbacks() {
+    let mut builder = builder();
+    builder
+        .model_registry_mut()
+        .register_scene_validator("opaque.raw", |scene| {
+            assert!(scene.entities[ENTITY].components[PAYLOAD].is_object());
+            record("raw_scene");
+            Vec::new()
+        })
+        .unwrap();
+    builder
+        .model_registry_mut()
+        .register_context_scene_validator("opaque.context", |context| {
+            assert!(context.scene().entities[ENTITY].components[PAYLOAD].is_object());
+            record("context_scene");
+            Vec::new()
+        })
+        .unwrap();
+    let mut engine = builder.build(source(), 0).unwrap();
+    let before = engine.snapshot().unwrap();
+    calls();
+    engine.world.check_component_projection().unwrap();
+    assert_eq!(calls(), ["encode_later"]);
+    assert_eq!(engine.snapshot().unwrap(), before);
+    assert_eq!(calls(), ["encode_payload", "encode_later"]);
+
+    // Projection admission deliberately does not claim semantic validity.
+    engine.world.get_mut::<Payload>(ENTITY).unwrap().number = -1.;
+    engine.world.check_component_projection().unwrap();
+    assert_eq!(calls(), ["encode_later"]);
+    assert!(engine.world.validate().is_err());
+}
+
+#[test]
+fn component_projection_ineligible_numbers_preserve_public_codec_and_wire_results() {
+    let mut engine = builder().build(source(), 0).unwrap();
+    for (number, wide, fail) in [
+        (f32::NAN, 1, false),
+        (f32::INFINITY, 1, false),
+        (f32::NEG_INFINITY, 1, false),
+        (f32::MAX, 1, false),
+        (-f32::MAX, 1, false),
+        (1., u64::MAX, false),
+        (1., u64::MAX, true),
+    ] {
+        let payload = engine.world.get_mut::<Payload>(ENTITY).unwrap();
+        payload.number = number;
+        payload.wide = wide;
+        payload.fail = fail;
+        calls();
+        let expected = engine.world.scene().map(|_| ());
+        let expected_calls = calls();
+        assert_eq!(engine.world.check_component_projection(), expected);
+        assert_eq!(calls(), expected_calls);
+        // The codec is never speculatively executed and then restarted.
+        assert_eq!(
+            expected_calls
+                .iter()
+                .filter(|call| **call == "encode_payload")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn component_projection_retains_custom_codec_failure_on_a_second_projection() {
+    let engine = builder().build(source(), 0).unwrap();
+    let before = engine.snapshot().unwrap();
+    calls();
+    LATER_PROJECTIONS.with(|projections| projections.set((0, Some(2))));
+    engine.world.validate().unwrap();
+    assert_eq!(
+        calls(),
+        ["encode_later", "validate_payload", "validate_later"]
+    );
+    assert_eq!(
+        engine.world.check_component_projection(),
+        Err("later codec failed at selected projection".into())
+    );
+    assert_eq!(calls(), ["encode_later"]);
+    assert_eq!(LATER_PROJECTIONS.with(|projections| projections.get().0), 2);
+    LATER_PROJECTIONS.with(|projections| projections.set((0, None)));
+    assert_eq!(engine.snapshot().unwrap(), before);
 }
 
 #[test]

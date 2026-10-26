@@ -26,6 +26,12 @@ JSON-validator overrides disable omission. Public scenes, snapshots and saves
 remain complete; no validation result is cached across calls. See the
 [live-validation contract and evidence](composition-scaling.md#live-validation-projection--2026-10-26).
 
+Discard-only component projection admission has no scene consumer. It preserves
+ordinary/custom codec calls and wire-error order while omitting only payloads
+covered by the same pure, exact-registration adapter and eligibility proof. It
+does not run semantic, asset-reference, resource or complete-world validation;
+never substitute its success for those checks.
+
 `docs/input-contexts.md` defines scene-local stack routing, shared action edges,
 release barriers and bounded buffered presses. Sample routes once before systems;
 stack changes apply on the next boundary. Keep raw/routed history and buffers in

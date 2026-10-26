@@ -677,8 +677,9 @@ impl EngineBuilder {
     /// opt-in explicitly permits skipping them during validation.
     /// Ineligible values use their original codec at the original ordered slot.
     /// Public scene/snapshot/checkpoint projection remains complete. Removing or
-    /// replacing the model registration, adding asset selectors, or registering
-    /// an unpaired scene callback conservatively disables payload omission.
+    /// replacing the model registration or adding asset selectors disables
+    /// payload omission. An unpaired scene callback also disables omission when
+    /// a validation projection is supplied to scene consumers.
     #[doc(hidden)]
     pub fn enable_runtime_component_validation<T: Component>(
         &mut self,
@@ -1698,13 +1699,26 @@ impl EngineWorld {
         &self.events
     }
     pub fn scene(&self) -> Result<Scene, String> {
-        self.scene_projection(None).map(|(scene, _)| scene)
+        self.scene_projection::<true>(None)
+            .map(|(scene, _)| scene.expect("Materialized scene projection"))
     }
 
-    fn scene_projection(
+    /// Admit the component serialization that a scene projection would perform,
+    /// without constructing a document that no caller will consume. Ordinary
+    /// codecs still run exactly once in entity/component order, with their wire
+    /// checks at the same positions. Only exact-registration, side-effect-free
+    /// live adapters may omit an eligible payload. No scene callbacks consume
+    /// this pass, so their payload-read declarations do not constrain omission.
+    /// This checks neither semantic validators, assets, resources nor the world.
+    #[doc(hidden)]
+    pub fn check_component_projection(&self) -> Result<(), String> {
+        self.scene_projection::<false>(None).map(|_| ())
+    }
+
+    fn scene_projection<const MATERIALIZE: bool>(
         &self,
         live_components: Option<&BTreeSet<String>>,
-    ) -> Result<(Scene, engine_model::RuntimeValidationValues<'_>), String> {
+    ) -> Result<(Option<Scene>, engine_model::RuntimeValidationValues<'_>), String> {
         #[cfg(all(test, not(target_arch = "wasm32")))]
         let _staging_phase = entity_lifecycle::staging_bench::enter(
             entity_lifecycle::staging_bench::Phase::SceneEncoding,
@@ -1738,9 +1752,9 @@ impl EngineWorld {
             });
             let mut components = BTreeMap::new();
             for &(name, binding) in codecs.iter() {
-                if live_components.is_some_and(|names| names.contains(name))
-                    && self.registry.model.runtime_validation_type(name) == Some(binding.ty)
+                if (!MATERIALIZE || live_components.is_some_and(|names| names.contains(name)))
                     && let Some(adapter) = &binding.runtime_eligible
+                    && self.registry.model.runtime_validation_type(name) == Some(binding.ty)
                     && self
                         .registry
                         .model
@@ -1748,33 +1762,39 @@ impl EngineWorld {
                     && let Some(value) = (binding.read)(&self.ecs, meta.entity)
                     && (adapter.eligible)(value)
                 {
-                    // Membership remains complete. Only explicitly paired
-                    // callbacks can see this private, withheld payload slot.
-                    components.insert(name.clone(), Value::Null);
-                    live.insert(id, name, value);
+                    if MATERIALIZE {
+                        // Membership remains complete. Only explicitly paired
+                        // callbacks see this private, withheld payload slot.
+                        components.insert(name.clone(), Value::Null);
+                        live.insert(id, name, value);
+                    }
                     continue;
                 }
                 if let Some(value) = (binding.encode)(&self.ecs, meta.entity)? {
                     validate_wire_numbers(&value).map_err(|e| format!("Component {name}: {e}"))?;
-                    components.insert(name.clone(), value);
+                    if MATERIALIZE {
+                        components.insert(name.clone(), value);
+                    }
                 }
             }
-            entities.insert(
-                id.clone(),
-                EntityDef {
-                    label: meta.label.clone(),
-                    parent: meta.parent.clone(),
-                    components,
-                },
-            );
+            if MATERIALIZE {
+                entities.insert(
+                    id.clone(),
+                    EntityDef {
+                        label: meta.label.clone(),
+                        parent: meta.parent.clone(),
+                        components,
+                    },
+                );
+            }
         }
         Ok((
-            Scene {
+            MATERIALIZE.then(|| Scene {
                 schema_version: 1,
                 id: self.scene_id.clone(),
                 label: self.scene_label.clone(),
                 entities,
-            },
+            }),
             live,
         ))
     }
@@ -1822,7 +1842,8 @@ impl EngineWorld {
         } else {
             None
         };
-        let (scene, live) = self.scene_projection(live_components.as_ref())?;
+        let (scene, live) = self.scene_projection::<true>(live_components.as_ref())?;
+        let scene = scene.expect("Materialized validation projection");
         let errors = {
             #[cfg(all(test, not(target_arch = "wasm32")))]
             let _staging_phase = entity_lifecycle::staging_bench::enter(
@@ -2020,6 +2041,28 @@ impl Engine {
     }
     pub fn application_identity(&self) -> Option<&str> {
         self.registry.application_identity.as_deref()
+    }
+
+    /// Number of callbacks in this engine's ordered complete-world restore
+    /// validation pass. Indices are local to this exact constructed engine.
+    #[doc(hidden)]
+    pub fn restore_validator_count(&self) -> usize {
+        self.restore_validators.len()
+    }
+
+    /// Run one actual registered restore callback for read-only diagnostics.
+    /// This partial check does not run startup, step, ordinary world validation,
+    /// or any other restore callback. Its success does not establish that the
+    /// complete world or a checkpoint is valid. Normal validation is unchanged.
+    #[doc(hidden)]
+    pub fn validate_restore_validator(&self, index: usize) -> Result<(), String> {
+        let validate = self.restore_validators.get(index).ok_or_else(|| {
+            format!(
+                "Restore validator index {index} is out of range for {} callbacks",
+                self.restore_validators.len()
+            )
+        })?;
+        validate(&self.world)
     }
     pub fn presentation(&self) -> Vec<RenderEntity> {
         self.presentation.clone()

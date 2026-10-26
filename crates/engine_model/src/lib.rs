@@ -972,7 +972,9 @@ impl ComponentRegistry {
         registration: &RuntimeComponentRegistration,
     ) -> bool {
         self.components.get(name).is_some_and(|spec| {
-            spec.runtime_live && std::sync::Arc::ptr_eq(&spec.identity, &registration.0)
+            spec.runtime_live
+                && spec.asset_references.as_ref().is_none_or(Vec::is_empty)
+                && std::sync::Arc::ptr_eq(&spec.identity, &registration.0)
         })
     }
 

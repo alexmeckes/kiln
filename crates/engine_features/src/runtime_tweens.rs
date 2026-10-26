@@ -437,7 +437,19 @@ pub(crate) fn validate_target_authority(world: &EngineWorld) -> Result<(), Strin
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     let state = world.resource::<Tweens>().ok_or("Missing runtime tweens")?;
     validate(state)?;
-    let registry = targets(world)?;
+    let registry = world
+        .extension::<SequenceTargetRegistry>()
+        .ok_or("Missing tween target registry")?;
+    if state.entries.is_empty() {
+        // No target callback consumes a scene. Still run the original ordered
+        // component codecs and wire checks, including opaque custom codecs,
+        // without allocating an unused scene. Only explicitly certified pure
+        // built-in payloads may omit serialization through the core contract.
+        return world.check_component_projection();
+    }
+    // Retain the existing ownership of the registry and complete scene for
+    // nonempty admissions, including custom target callbacks.
+    let registry = registry.clone();
     let entries = state.entries.values().collect::<Vec<_>>();
     let scene = world.scene()?;
     for (index, entry) in entries.iter().enumerate() {
@@ -482,3 +494,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "runtime_tweens_validation_tests.rs"]
+mod validation_tests;

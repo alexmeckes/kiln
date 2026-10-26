@@ -214,6 +214,32 @@ fn run() -> Result<Value, String> {
             samples,
         )?;
         let world = measure(|| engine.world().validate(), samples)?;
+        let restore_validator_count = engine.restore_validator_count();
+        let mut restore_validators = Vec::with_capacity(restore_validator_count);
+        for index in 0..restore_validator_count {
+            let observation = measure(|| engine.validate_restore_validator(index), samples)?;
+            // The state/checkpoint comparison is outside every timing and
+            // allocation sample. It also runs ordinary complete validation.
+            if fixture::observe(&engine)? != original {
+                return Err(format!(
+                    "Restore validator {index} changed complete frozen state"
+                ));
+            }
+            restore_validators
+                .push(json!({"index":index,"result":"passed","observation":observation}));
+        }
+        let restore_pass = measure(
+            || {
+                for index in 0..restore_validator_count {
+                    engine.validate_restore_validator(index)?;
+                }
+                Ok(())
+            },
+            samples,
+        )?;
+        if fixture::observe(&engine)? != original {
+            return Err("Complete restore-validation pass changed frozen state".into());
+        }
         let mut components: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
         for entity in scene.entities.values() {
             for (name, value) in &entity.components {
@@ -278,13 +304,14 @@ fn run() -> Result<Value, String> {
         let assertions = fixture::validate(&engine, count)?;
         trials.push(json!({"actors":count,"tick":16,"scene_encoding":encoding,
             "model_validation":model,"world_validation_inclusive":world,
+            "restore_validation":{"callback_count":restore_validator_count,"ordered_pass_inclusive":restore_pass,"callbacks":restore_validators},
             "components":component_samples,"frozen_state_hash":canonical_hash(&original)?,"frozen_state":original,
             "final_state":fixture::observe(&engine)?,"assertions":assertions}));
     }
     Ok(
         json!({"passed":true,"profile":if cfg!(debug_assertions){"debug"}else{"release"},
         "samples":samples,"trials":trials,
-        "scope":"Native CPU attribution on immutable tick16 of unchanged composition fixture. Five warmups per operation. Elapsed samples and one allocation sample are separate; requested bytes are not live memory. Each component operation covers every instance of that type. Per-component serialization uses actual ECS references resolved before timing; to_value and output destruction are timed, while exact serialized scene-value comparison and compact JSON byte counts are outside timing. Per-component serialization excludes wire-number checks, membership lookup, document maps/labels and their destruction, so it does not sum to full scene encoding. World validation includes scene encoding, model validation and runtime invariants; do not add inclusive rows. Standalone component validation includes registered semantic and asset checks, but does not use model context decode sharing, so its totals do not represent the corresponding model loop cost. Explicit borrowed/clone decodes are isolated type decodes, without semantic checks or within-call sharing. Every trial compares complete frozen state before/after, restores a JSON-roundtripped checkpoint exactly, and compares complete restored continuation through tick72. No renderer or device claim."}),
+        "scope":"Native CPU attribution on immutable tick16 of unchanged composition fixture. Five warmups per operation. Elapsed samples and one allocation sample are separate; requested bytes are not live memory. Each component operation covers every instance of that type. Per-component serialization uses actual ECS references resolved before timing; to_value and output destruction are timed, while exact serialized scene-value comparison and compact JSON byte counts are outside timing. Per-component serialization excludes wire-number checks, membership lookup, document maps/labels and their destruction, so it does not sum to full scene encoding. World validation includes scene encoding, model validation and runtime invariants; do not add inclusive rows. Restore rows invoke actual callbacks by their registration indices on this exact engine; no stable function names are inferred. The ordered restore pass includes those callbacks in normal order; isolated rows do not sum exactly to the pass because cache effects differ. Complete snapshot/checkpoint guards after each callback's measurement and after the pass are outside timing and allocation counting. Standalone component validation includes registered semantic and asset checks, but does not use model context decode sharing, so its totals do not represent the corresponding model loop cost. Explicit borrowed/clone decodes are isolated type decodes, without semantic checks or within-call sharing. Every trial compares complete frozen state before/after, restores a JSON-roundtripped checkpoint exactly, and compares complete restored continuation through tick72. No renderer or device claim."}),
     )
 }
 

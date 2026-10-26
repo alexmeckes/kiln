@@ -101,8 +101,8 @@ reference validation; it does not measure complete engine ticks.
 ## Immutable validation attribution
 
 The separate diagnostic uses the same composition fixture at tick 16, with all
-actors alive. It measures scene encoding, frozen-scene model validation and
-complete world validation through their existing public APIs:
+actors alive. It measures scene encoding, frozen-scene model validation,
+complete world validation, and individual complete-world restore callbacks:
 
 ```sh
 cargo build --release --locked -p engine_physics2d \
@@ -121,10 +121,27 @@ allocation sample. Allocation fields count requested bytes and calls, not live
 memory. Scene encoding includes runtime component serialization, wire-number
 checks, document construction and destruction of the resulting temporary scene.
 Frozen model validation includes component, asset-reference, hierarchy and
-registered scene checks. World validation also
-performs scene encoding, runtime invariants and resource validators. These
-inclusive rows overlap; do not add them or treat their difference as a precise
+registered scene checks. World validation also performs its internal component
+projection, runtime invariants and resource validators. That internal projection
+may omit eligible live payloads; the public scene-encoding probe remains complete.
+These inclusive rows overlap; do not add them or treat their difference as a precise
 measurement of an individual callback.
+
+`restore_validation.callbacks` contains one row per actual registered restore
+callback, identified by its zero-based registration index. The current fixture
+registers 15 callbacks; `callback_count` records the count from the constructed
+engine. Indices are local to that exact built engine, not stable API names or
+inferred function identities. These are complete-world invariant callbacks,
+distinct from the model's registered scene validators. They must be pure,
+bounded and read-only because the diagnostic repeats them.
+
+Each callback row has the same five warmups, separate elapsed and allocation
+samples, and original callback result. `ordered_pass_inclusive` runs every
+callback in registration order through the same indexed diagnostic dispatch.
+A callback error aborts the diagnostic; successful rows record `result: "passed"`.
+A successful isolated callback does not establish complete-world validity.
+Individual rows do not sum precisely to the ordered pass because their warmups,
+cache effects and surrounding observations differ.
 
 Per-component rows time a batch containing every instance of that type. The
 `serialization.to_value` probe resolves actual typed ECS references before
@@ -149,8 +166,10 @@ registered scene-validator timings are exposed by this diagnostic. Decoder
 timings include destruction of the decoded values; model and world validation
 also include teardown of their temporary validation data.
 
-Outside timing, every trial checks unchanged complete snapshots and checkpoints
-after the read-only operations, restores a JSON-roundtripped tick-16 checkpoint
+Outside timing and allocation counting, complete snapshot/checkpoint guards run
+after each restore callback's measurement batch and after the ordered pass.
+Every trial also checks unchanged complete state after the other read-only
+operations, restores a JSON-roundtripped tick-16 checkpoint
 to the same complete state, and compares every remaining tick through tick 72.
 The report retains complete frozen and final observations and final semantic
 assertions. Ordered diagnostics must remain equal to the original valid scene's
@@ -380,3 +399,62 @@ and retained executables are under
 `test-results/composition-live-validation-20261026/`. Reproduce with the existing
 benchmark and [native/Wasm conformance commands](#correctness); no new game or
 private build cache is required.
+
+
+## Complete-world invariant checks — 2026-10-26
+
+The diagnostic now times each actual registered restore validator, as well as the
+complete ordered pass. On the frozen 64-actor fixture, the feature aggregate was
+the largest callback at 0.7061 ms out of 0.9029 ms. Its empty tween state still
+constructed a complete scene even though no target callback consumed it.
+
+Empty tween validation now uses a discard-only component projection after the
+existing tween-state and target-registry checks. Nonempty tween validation keeps
+its complete scene and target callbacks unchanged. There is no validation cache
+or skipped whole-world pass.
+
+When a caller needs only component projection admission and will consume no
+scene, `EngineWorld::check_component_projection` uses the same ordered codec
+visitor without building document maps or copying metadata. Ordinary/custom
+codecs and wire checks still execute once at their original positions; only an
+eligible, exact-registration, side-effect-free adapter can omit a payload.
+There are no scene consumers in this discard-only pass, so scene callback read
+declarations do not constrain it. This helper checks serialization and numeric
+transport, not semantic validators, asset references, resources or complete-world
+validity. Public scene and save projections remain complete.
+
+Four alternating release pairs used the unchanged full-tick benchmark and
+8/32/64-actor fixture. Complete baseline/candidate snapshots and checkpoints
+matched. These are medians of process statistics for ordinary ticks 2–32:
+
+| Actors | Tick median before → after | Tick p95 before → after | Requested bytes/tick before → after |
+| --- | ---: | ---: | ---: |
+| 8 | 0.5810 → 0.5407 ms | 0.6693 → 0.6485 ms | 1,121,614 → 1,019,038 |
+| 32 | 2.1324 → 1.9195 ms | 2.5323 → 2.3020 ms | 3,718,424 → 3,364,834 |
+| 64 | 4.1653 → 3.7919 ms | 4.8438 → 4.5403 ms | 7,164,464 → 6,478,586 |
+
+At 64 actors, median improved 8.96%, p95 improved 6.27%, requested bytes fell
+9.57% and allocation calls fell 11.99%. All four median pairs improved at every
+actor count. One eight-actor ordinary-tick p95 pair regressed 9.53%, although
+its aggregate improved. The eight-actor survivor-stage p95 rose 1.02%; all other
+aggregate stage medians/p95s improved. All pairs are retained without selective replacement.
+Owned builds and proofs were stopped during timing; unrelated GUI/audio workloads
+remained active. These are local CPU simulation measurements, not GPU/frame-rate,
+retained-memory or arbitrary-game performance guarantees.
+
+A separate four-pair diagnostic at frozen tick 16 measured the complete invariant
+pass at 0.9029 → 0.6078 ms (32.68% faster), with 2,092,362 → 1,418,724 requested
+allocation bytes. The feature aggregate fell from 0.7061 to 0.4079 ms. Other
+callbacks remain enabled. Public scene encoding still requests exactly 18,147
+allocations and 1,828,438 bytes; its timing variation is not a claimed improvement.
+At 64 actors, factory/build startup measured 24.3097 → 24.2454 ms, checkpoint
+3.7995 → 3.6103 ms and restore 8.5158 → 8.3418 ms. These secondary measurements
+are retained rather than used as acceptance gates.
+
+The [acceptance record](composition-invariants-acceptance.json) records ordered
+custom-serializer failures, malformed tween state, numeric transport boundaries,
+active-tween regressions, complete native/Wasm save continuation, source/binary
+identities and storage scope. Raw evidence and retained binaries are under
+`test-results/composition-invariants-20261026/`. Use the existing benchmark and
+[native/Wasm conformance commands](#correctness) to repeat the checks; this pass
+adds no game or private build cache.
