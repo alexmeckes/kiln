@@ -1,8 +1,12 @@
 # Working on this engine
 
-This is a Rust game engine with browser and native desktop players. Its authoring tools serve coding agents and a human editor. Keep the generic engine independent of example-game rules.
+This is a Rust game engine with browser, native desktop and bounded Android/iOS players. Its authoring tools serve coding agents and a human editor. Keep the generic engine independent of example-game rules.
 
 ## Start with the task
+
+Inspect `git status --short` and the current branch before editing. Preserve
+unrelated changes and local task state. `main` is the integration branch; use a
+short-lived branch for new engine work and read only the relevant contracts below.
 
 1. For game authoring, use [the agent quickstart](docs/agent-quickstart.md). For an engine change, use the relevant row in [the code map](docs/code-map.md) to find its owner, contract and checks.
 2. Read the scoped instructions for files you touch: [CLI](crates/engine_cli/AGENTS.md) or [browser](web/AGENTS.md). Read the relevant [domain contract](docs/engine-contracts.md) and its guide; there is no need to read every guide.
@@ -36,7 +40,7 @@ focused on shared working rules.
 ## Build and run
 
 ```sh
-cargo build -p engine_cli --locked
+cargo build -p engine_cli --locked -j2
 ./scripts/build-web.sh
 cargo engine serve --project . --port 4180 --web web
 ```
@@ -136,8 +140,8 @@ native/Wasm comparison. The broad workspace checks remain:
 
 ```sh
 cargo fmt --all -- --check
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked -j2
+cargo clippy --workspace --all-targets --locked -j2 -- -D warnings
 ```
 
 | Change                                 | Additional verification route                                                                                  |

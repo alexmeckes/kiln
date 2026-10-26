@@ -56,10 +56,11 @@ Both forms refuse pending transaction recovery and never run game startup.
 
 ## Discover, edit, check
 
-1. **Discover only the needed contract.** Put a request such as
+1. **Discover only the needed contract.** Create `$PROJECT/.engine/scratch/` if
+   needed. Put a request such as
    `{"operation":"list","kind":"component","search":"sprite"}` in
    `$PROJECT/.engine/scratch/discover.json`, then run
-   `"$ENGINE" discover --project "$PROJECT" --request "$PROJECT/.engine/scratch/discover.json`.
+   `"$ENGINE" discover --project "$PROJECT" --request "$PROJECT/.engine/scratch/discover.json"`.
    Fetch the exact descriptor with `operation:"get"`, or use `kind:"operation"`
    for a command's request schema. Retain its catalog identity and page cursors.
 2. **Observe the destination.** Use source-only inspection for one scene or
@@ -101,8 +102,10 @@ Its explicit route leaves the browser publication unchanged; ordinary discovery
 still requires a current paired build.
 
 Feedback leaves the selected native/Wasm publication unchanged and reports
-`acceptance:false`. Iteration reports `full_acceptance:false`. Neither establishes
-GPU, audio or physical-input behavior. Full verification is target-specific;
+`acceptance:false`. Ordinary feedback and iteration are CPU checks; iteration
+reports `full_acceptance:false`. Explicit feedback captures add native GPU image
+evidence for the sampled boundaries, but do not verify browser rendering, audio,
+physical input or packaging. Full verification is target-specific;
 inspect `coverage`, `findings` and `full_acceptance`, not just exit status.
 A batch of explicitly selected cases does not claim complete declared-suite coverage.
 

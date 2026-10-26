@@ -1,5 +1,20 @@
 # Implementation status
 
+Use this inventory to distinguish implemented contracts from planned work. Start
+with the [README capability table](../README.md#capabilities) for a feature, then
+read its domain guide for exact bounds and target support. This page also retains
+historical verification notes; those describe the named build and fixture.
+
+| Need | Read |
+| --- | --- |
+| Current limits and unsupported behavior | [Current boundaries](#current-boundaries) and the feature's guide |
+| Where to implement or test a change | [Code map](code-map.md#where-to-make-a-change) |
+| Agent commands and recovery | [Quickstart](agent-quickstart.md) |
+| Recorded checks and their scope | [Verification](#verification), linked acceptance records and [performance evidence](performance.md) |
+| Unfinished product work | [Remaining roadmap](#remaining-roadmap) |
+
+## Runtime primitives
+
 Four opt-in [data primitives](core-primitives.md#data-sharing-primitives) add
 bounded incremental mutation journals with independent saved cursors,
 registered typed entity relationships with deletion policies, collider-free
@@ -846,12 +861,13 @@ input commits in Rust; lighting never changes physics or picking.
 
 The [acceptance record](gameplay-ui-lighting-acceptance.json) records passing
 focused checks, native/Wasm comparisons and both browser rendering backends.
-Full native validation remains incomplete: worker deadline assertions failed and
-later test/export processes stalled before `main`. That earlier native desktop
-acceptance was incomplete. The subsequent [macOS packaged performance pass](desktop-exports.md#packaged-performance-on-macos)
-now covers a small stress fixture with real WKWebView execution, native
-save/relaunch and exact restoration; it does not close Windows or full-campaign
-native acceptance.
+That historical native attempt was incomplete: worker deadline assertions failed
+and later test/export processes stalled before `main`. Subsequent evidence covers
+[WKWebView stress playback and save/relaunch](desktop-exports.md#packaged-performance-on-macos),
+the [native macOS resource/UI/audio/save closeout](native-verification-closeout.json),
+and [native feedback capture with packaged-player regression](native-feedback-capture-acceptance.json).
+These records cover their specific fixtures and builds; they do not establish
+Windows execution or acceptance of every game's campaign.
 
 | Area | Current contract and limit |
 | --- | --- |
@@ -897,7 +913,12 @@ The [runtime composition fixture](composition-scaling.md) combines 8/32/64
 runtime-spawned actors, physical navigation, sprite animation, owned timers and
 deferred destruction, with complete native/Wasm state and saved continuation.
 Its separate release benchmark distinguishes lifecycle spikes, ordinary tick
-cost, allocation requests and profiler attribution; it does not establish GPU
+cost, allocation requests and profiler attribution. The
+[validator diagnostic](composition-scaling.md#immutable-validation-attribution)
+separates scene encoding, model validation, live world validation and the actual
+registered invariant callbacks. The [empty-tween optimization](composition-scaling.md#complete-world-invariant-checks--2026-10-26)
+avoids an unused scene allocation while retaining custom codec/wire failures and
+full active-tween checks. This evidence does not establish GPU
 performance, dense-crowd behavior or a general parallel-system scheduler.
 
 Run the checks in [README](../README.md). They cover registration/scheduling, numeric transport, physics replay, parented bodies, save corruption/compatibility, prefab expansion/reference remapping/overrides/rebase/recovery, animation/audio/UI/input contracts, transaction journals, HTTP/MCP operations, asset paths and export integrity.

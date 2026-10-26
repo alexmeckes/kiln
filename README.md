@@ -112,8 +112,9 @@ ownership, staged uploads, terrain/tile paging and packaged save/relaunch.
 Install [Rust through rustup](https://rustup.rs/) and a native linker for your
 platform. The repository pins Rust and the Wasm target in `rust-toolchain.toml`.
 On a fresh Mac, install Xcode Command Line Tools (`xcode-select --install`).
-Install Node 22+ and Python 3.9+ for the verification tools. After cloning, run
-`npm ci` and `npx playwright install chromium` before browser verification.
+Install Node 22+ and Python 3.9+ for the verification tools. Browser checks also
+need the pinned npm dependencies and Playwright Chromium; install them after
+cloning as shown below.
 Ensure `~/.cargo/bin` is on `PATH` in the shell running the engine.
 Use a Bash-compatible shell and allow at least 12 GiB of free disk for build
 headroom. Clone the repository, then run:
@@ -121,7 +122,7 @@ headroom. Clone the repository, then run:
 ```sh
 git clone https://github.com/alexmeckes/game-engine.git
 cd game-engine
-cargo build -p engine_cli --locked
+cargo build -p engine_cli --locked -j2
 ./scripts/build-web.sh
 target/debug/engine serve --project . --port 4180 --web web
 ```
@@ -130,6 +131,14 @@ The web build installs the matching `wasm-bindgen` CLI into `.tools/` on first u
 and generates `web/pkg`. First builds download dependencies and can take time.
 Use `./scripts/build-web.sh --dev` for a faster development build with a larger
 Wasm payload.
+
+For browser verification, install the development tools from the checkout in a
+second terminal (the service above stays running):
+
+```sh
+npm ci
+npx playwright install chromium
+```
 
 Open [localhost:4180](http://127.0.0.1:4180). The bundled Physics Workshop includes
 rigid bodies, imported meshes, materials and shadows. Studio can inspect and edit
@@ -334,7 +343,10 @@ Reviewed rig mapping and retarget calibration are explicit authoring steps. See
 and comparison method for each optimization. Native CPU, browser frame timing and
 GPU checks cover different costs; a result from one does not establish the others
 or mobile readiness. Use the [profiling API](docs/performance-api.md) to locate
-costs in your own game before choosing an optimization.
+costs in your own game before choosing an optimization. The
+[composition fixture](docs/composition-scaling.md) supplies a repeatable CPU
+baseline across 8/32/64 actors, including individual validator costs, allocation
+traffic and exact native/Wasm save continuation.
 
 ## Play and debug the reference games
 
@@ -475,8 +487,8 @@ Node.js 22+ and `npm ci`; acceptance helpers require Python 3.9+.
 
 ```sh
 cargo fmt --all -- --check
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked -j2
+cargo clippy --workspace --all-targets --locked -j2 -- -D warnings
 npm ci
 npm run format:check
 npm run test:host
@@ -497,6 +509,19 @@ stop; prune only identified unused files and preserve the current CLI and warm
 dependencies. Do not use broad `cargo clean` for routine maintenance.
 [The storage guide](docs/build-storage.md) covers offline proof-project cleanup
 and retention of source, reports, saves and exports.
+
+### Repository workflow
+
+`main` is the integration branch. Start engine work from an up-to-date `main` on
+a short-lived task branch. Inspect the working tree before switching branches;
+keep unrelated edits and local task state intact. Merge completed PRs with their
+history preserved, then retire branches only after confirming their tips are
+ancestors of `main`.
+
+For an agent handoff, report the commit/branch, changed behavior, exact checks
+and evidence paths, remaining limits, and any running services or retained build
+caches. A previous acceptance report describes its recorded build; rerun affected
+checks after changing the implementation.
 
 ## Structure and current scope
 
