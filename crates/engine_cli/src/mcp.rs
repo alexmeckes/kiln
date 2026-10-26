@@ -445,7 +445,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_native_authoring",
-            "Compile only the native dev application, then discover contracts, inspect source scenes or apply guarded single-scene edits in a supervised worker. Never selects a paired publication or runs game startup. Preserve the original native context and document/catalog guards for apply. Writes Cargo artifacts; apply writes scenes. Native authoring is not acceptance evidence.",
+            "Compile only the native dev application, then discover contracts, inspect source scenes, resolve guarded UI layout batches or apply guarded single-scene edits in a supervised worker. Never selects a paired publication or runs game startup. Preserve the original native context and document/catalog guards for apply and UI batches. Writes Cargo artifacts; apply writes scenes. Native authoring is not acceptance evidence.",
             json!({"request":crate::toolchain::native_authoring::request_schema()}),
             vec!["request"],
             false,

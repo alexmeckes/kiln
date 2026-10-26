@@ -249,6 +249,12 @@ Repeat exact single/batch comparisons and deliberately broken UI checks with
 `scripts/check-ui-layout-batch.py`; see the [scripts guide](../scripts/README.md).
 Measured evidence is recorded in [batch acceptance](ui-layout-batch-acceptance.json).
 
+After a Rust edit, [native authoring](native-authoring.md#check-authored-ui-before-wasm)
+exposes this same batch solver without compiling Wasm or selecting a publication.
+That wrapper requires the complete original native context, catalog and every
+document revision, and rechecks the scene read set before returning. Ordinary
+`ui-layout-batch` retains its current paired-build and optional-guard behavior.
+
 Wasm `ui_layout(JSON.stringify({viewport, scroll}))` returns the layout report
 for the current simulation. `map_ui_input(JSON.stringify({controls}))` maps virtual
 controls. Live resource bindings and visibility can differ from authored values;

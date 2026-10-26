@@ -6,6 +6,7 @@ use crate::{
     discovery::DiscoveryRequest,
     project::Project,
     store::{ApplyRequest, SceneStore, digest},
+    ui::UiBatchRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -50,6 +51,12 @@ pub enum NativeAuthoringRequest {
         #[serde(default = "default_timeout")]
         timeout_ms: u64,
     },
+    UiLayoutBatch {
+        context: NativeAuthoringContext,
+        request: UiBatchRequest,
+        #[serde(default = "default_timeout")]
+        timeout_ms: u64,
+    },
 }
 
 impl NativeAuthoringRequest {
@@ -67,7 +74,8 @@ impl NativeAuthoringRequest {
         match self {
             Self::Discover { timeout_ms, .. }
             | Self::Inspect { timeout_ms, .. }
-            | Self::Apply { timeout_ms, .. } => *timeout_ms,
+            | Self::Apply { timeout_ms, .. }
+            | Self::UiLayoutBatch { timeout_ms, .. } => *timeout_ms,
         }
     }
 
@@ -92,6 +100,33 @@ impl NativeAuthoringRequest {
         }
         match self {
             Self::Discover { request, .. } => request.validate()?,
+            Self::UiLayoutBatch { request, .. } => {
+                request.validate()?;
+                if request
+                    .validation_catalog
+                    .as_ref()
+                    .is_none_or(|value| !is_hash(value))
+                {
+                    return Err(CliError::new(
+                        "invalid_request",
+                        "Native UI batches require the original validation_catalog",
+                        json!({}),
+                    ));
+                }
+                for (index, item) in request.queries.iter().enumerate() {
+                    if item
+                        .document_revision
+                        .as_ref()
+                        .is_none_or(|value| !is_hash(value))
+                    {
+                        return Err(CliError::new(
+                            "invalid_request",
+                            "Native UI batches require every original document_revision",
+                            json!({"index":index,"scene":item.query.scene}),
+                        ));
+                    }
+                }
+            }
             Self::Inspect { path, .. } | Self::Apply { path, .. } => {
                 if path.is_empty() {
                     return Err(CliError::new(
@@ -102,10 +137,7 @@ impl NativeAuthoringRequest {
                 }
             }
         }
-        if let Self::Apply {
-            context, request, ..
-        } = self
-        {
+        if let Self::Apply { context, .. } | Self::UiLayoutBatch { context, .. } = self {
             if !context.identities.is_object() {
                 return Err(CliError::new(
                     "invalid_request",
@@ -126,18 +158,19 @@ impl NativeAuthoringRequest {
                     ));
                 }
             }
-            if request
+        }
+        if let Self::Apply { request, .. } = self
+            && request
                 .params
                 .validation_catalog
                 .as_ref()
                 .is_none_or(|catalog| !is_hash(catalog))
-            {
-                return Err(CliError::new(
-                    "invalid_request",
-                    "Native authoring apply requires the original validation_catalog",
-                    json!({}),
-                ));
-            }
+        {
+            return Err(CliError::new(
+                "invalid_request",
+                "Native authoring apply requires the original validation_catalog",
+                json!({}),
+            ));
         }
         Ok(())
     }
@@ -158,11 +191,24 @@ pub fn request_schema() -> Value {
         .as_array_mut()
         .expect("apply required fields")
         .push(json!("validation_catalog"));
+    let context = json!({"type":"object","additionalProperties":false,"required":["project_id","source_hash","identities","native_sha256"],"properties":{"project_id":hash,"source_hash":hash,"identities":{"type":"object"},"native_sha256":hash}});
+    let mut batch = crate::ui::batch_request_schema();
+    batch["required"]
+        .as_array_mut()
+        .expect("batch required fields")
+        .push(json!("validation_catalog"));
+    batch["properties"]["validation_catalog"] = hash.clone();
+    batch["properties"]["queries"]["items"]["required"]
+        .as_array_mut()
+        .expect("batch item required fields")
+        .push(json!("document_revision"));
+    batch["properties"]["queries"]["items"]["properties"]["document_revision"] = hash;
     json!({"oneOf":[
         {"type":"object","additionalProperties":false,"required":["operation","request"],"properties":{"operation":{"const":"discover"},"request":crate::discovery::request_schema(),"timeout_ms":timeout}},
         {"type":"object","additionalProperties":false,"required":["operation","path"],"properties":{"operation":{"const":"inspect"},"path":{"type":"string","minLength":1},"timeout_ms":timeout}},
-        {"type":"object","additionalProperties":false,"required":["operation","path","context","request"],"properties":{"operation":{"const":"apply"},"path":{"type":"string","minLength":1},"context":{"type":"object","additionalProperties":false,"required":["project_id","source_hash","identities","native_sha256"],"properties":{"project_id":hash,"source_hash":hash,"identities":{"type":"object"},"native_sha256":hash}},"request":apply,"timeout_ms":timeout}}
-    ],"description":"Private dev-native authoring without selecting a browser publication. Apply requires the exact context and scene/catalog guards from the original inspection. Exact retries replay the original durable receipt before compilation."})
+        {"type":"object","additionalProperties":false,"required":["operation","path","context","request"],"properties":{"operation":{"const":"apply"},"path":{"type":"string","minLength":1},"context":context,"request":apply,"timeout_ms":timeout}},
+        {"type":"object","additionalProperties":false,"required":["operation","context","request"],"properties":{"operation":{"const":"ui_layout_batch"},"context":context,"request":batch,"timeout_ms":timeout}}
+    ],"description":"Private dev-native authoring without selecting a browser publication. Apply and UI layout batches require the exact context and scene/catalog guards from the original inspection. UI batches share one supervised worker without startup. Exact apply retries replay the original durable receipt before compilation."})
 }
 
 #[derive(Deserialize, Serialize)]
@@ -234,6 +280,12 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
             }
             Some(context.clone())
         }
+        NativeAuthoringRequest::UiLayoutBatch { context, .. } => {
+            if context.project_id != project_id(project) {
+                return Err(conflict("project_identity"));
+            }
+            Some(context.clone())
+        }
         _ => None,
     };
     let build = super::native_build::prepare_with_guard(
@@ -281,12 +333,23 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
     // boundary: its own scene may be a compiled input, and errors after that point
     // must never imply that publication was rejected. Return its stored receipt.
     if !writes {
+        let _guard = if matches!(
+            &worker.request,
+            NativeAuthoringRequest::UiLayoutBatch { .. }
+        ) {
+            Some(project.observation_guard()?)
+        } else {
+            None
+        };
         verify(
             project,
             &build.inputs,
             &build.executable_hash,
             &build.native,
         )?;
+        if let NativeAuthoringRequest::UiLayoutBatch { request, .. } = &worker.request {
+            project.verify_ui_batch_documents(request)?;
+        }
     }
     let mut result = response(result);
     if !writes {
@@ -348,7 +411,9 @@ pub(super) fn local_dispatch(
 ) -> Option<Option<Result<Value, CliError>>> {
     LOCAL_PROJECT.with(|local| {
         local.borrow().as_ref().map(|expected| {
-            if root == expected && ["discover", "inspect_source", "apply"].contains(&operation) {
+            if root == expected
+                && ["discover", "inspect_source", "apply", "ui_layout_batch"].contains(&operation)
+            {
                 None
             } else {
                 Some(Err(CliError::new(
@@ -401,6 +466,25 @@ pub(crate) fn worker(
         NativeAuthoringRequest::Inspect { path, .. } => {
             let result = project.inspect_source(&path)?;
             check()?;
+            Ok(result)
+        }
+        NativeAuthoringRequest::UiLayoutBatch {
+            context: expected,
+            request: batch,
+            ..
+        } => {
+            let actual = context(&project, &request.inputs, &request.executable_hash)?;
+            if serde_json::to_value(&expected).map_err(crate::serialization_error)?
+                != serde_json::to_value(actual).map_err(crate::serialization_error)?
+            {
+                return Err(conflict("worker_context"));
+            }
+            let result = project.ui_layout_batch(batch.clone())?;
+            check()?;
+            // Preserve each original guard after resolving every viewport. The
+            // shared query admits each scene once; this final read catches direct
+            // edits even when the scene is absent from compiled input inventory.
+            project.verify_ui_batch_documents(&batch)?;
             Ok(result)
         }
         NativeAuthoringRequest::Apply {
@@ -560,16 +644,146 @@ mod tests {
     }
 
     #[test]
-    fn local_dispatch_is_scoped_to_one_project_and_three_operations() {
+    fn ui_batch_requires_complete_original_guards_before_compilation() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = Project::open(directory.path()).unwrap();
+        let (context, _) = apply_fixture(&project);
+        // If preflight accidentally reaches manifest parsing or Cargo, this test
+        // gets a different error. Native layout must not refresh absent guards.
+        fs::write(project.root().join("engine.toml"), "invalid manifest").unwrap();
+        let envelope = json!({"operation":"ui_layout_batch","context":context,"request":{
+            "validation_catalog":crate::store::catalog_revision(),"queries":[{
+                "query":{"scene":"main.scene.json","viewport":[390,844]},
+                "document_revision":digest(b"observed scene")
+            }]
+        }});
+        for (pointer, value, code) in [
+            (
+                "/request/validation_catalog",
+                Value::Null,
+                "invalid_request",
+            ),
+            (
+                "/request/validation_catalog",
+                json!("stale"),
+                "invalid_request",
+            ),
+            (
+                "/request/queries/0/document_revision",
+                Value::Null,
+                "invalid_request",
+            ),
+            (
+                "/request/queries/0/document_revision",
+                json!("stale"),
+                "invalid_request",
+            ),
+            ("/context/identities", Value::Null, "invalid_request"),
+            ("/context/source_hash", json!("stale"), "invalid_request"),
+            ("/request/queries", json!([]), "ui_batch_limit"),
+            (
+                "/request/queries",
+                json!(vec![envelope["request"]["queries"][0].clone(); 17]),
+                "ui_batch_limit",
+            ),
+            (
+                "/request/queries/0/query/scene",
+                json!("x".repeat(65536)),
+                "ui_batch_limit",
+            ),
+        ] {
+            let mut invalid = envelope.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            assert_eq!(
+                NativeAuthoringRequest::from_json(&serde_json::to_vec(&invalid).unwrap())
+                    .unwrap_err()
+                    .code,
+                code,
+                "{pointer}",
+            );
+        }
+        for pointer in [
+            "/request/validation_catalog",
+            "/request/queries/0/document_revision",
+        ] {
+            let mut invalid = envelope.clone();
+            let (parent, key) = pointer.rsplit_once('/').unwrap();
+            invalid
+                .pointer_mut(parent)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            assert_eq!(
+                NativeAuthoringRequest::from_json(&serde_json::to_vec(&invalid).unwrap())
+                    .unwrap_err()
+                    .code,
+                "invalid_request"
+            );
+        }
+        let mut wrong_project = envelope;
+        wrong_project["context"]["project_id"] = json!(digest(b"another project"));
+        assert_eq!(
+            run(
+                &project,
+                NativeAuthoringRequest::from_json(&serde_json::to_vec(&wrong_project).unwrap())
+                    .unwrap()
+            )
+            .unwrap_err()
+            .code,
+            "native_authoring_context_conflict"
+        );
+        assert!(!project.root().join(".engine/target").exists());
+    }
+
+    #[test]
+    fn ui_batch_schema_requires_guards_without_changing_ordinary_batch_schema() {
+        let native = request_schema();
+        let batch = native["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|schema| schema["properties"]["operation"]["const"] == "ui_layout_batch")
+            .unwrap();
+        assert!(
+            batch["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("context"))
+        );
+        assert_eq!(
+            batch["properties"]["request"]["required"],
+            json!(["queries", "validation_catalog"])
+        );
+        assert_eq!(
+            batch["properties"]["request"]["properties"]["queries"]["items"]["required"],
+            json!(["query", "document_revision"])
+        );
+        let ordinary = crate::ui::batch_request_schema();
+        assert_eq!(ordinary["required"], json!(["queries"]));
+        assert_eq!(
+            ordinary["properties"]["queries"]["items"]["required"],
+            json!(["query"])
+        );
+    }
+
+    #[test]
+    fn local_dispatch_is_scoped_to_one_project_and_named_operations() {
         let directory = tempfile::tempdir().unwrap();
         let project = Project::open(directory.path()).unwrap();
         assert!(local_dispatch(project.root(), "discover").is_none());
         LOCAL_PROJECT.with(|root| *root.borrow_mut() = Some(project.root().to_path_buf()));
         {
             let _local = LocalApplication;
-            for operation in ["discover", "inspect_source", "apply"] {
+            for operation in ["discover", "inspect_source", "apply", "ui_layout_batch"] {
                 assert!(local_dispatch(project.root(), operation).unwrap().is_none());
             }
+            assert!(
+                local_dispatch(project.root(), "ui_layout")
+                    .unwrap()
+                    .unwrap()
+                    .is_err()
+            );
             assert!(
                 local_dispatch(project.root(), "scenario")
                     .unwrap()

@@ -1781,6 +1781,28 @@ fn native_authoring_transports_share_preflight_and_exact_request_contract() {
         },
         "request":apply
     });
+    let batch = json!({"operation":"ui_layout_batch","context":mismatched_context["context"],"request":{
+        "validation_catalog":before["validation_catalog"],"queries":[{
+            "query":{"scene":"scenes/test.scene.json","viewport":[390,844]},
+            "document_revision":before["document_revision"]
+        }]
+    }});
+    let mut missing_catalog = batch.clone();
+    missing_catalog["request"]
+        .as_object_mut()
+        .unwrap()
+        .remove("validation_catalog");
+    let mut missing_document = batch.clone();
+    missing_document["request"]["queries"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("document_revision");
+    let mut empty_batch = batch.clone();
+    empty_batch["request"]["queries"] = json!([]);
+    let mut oversized_batch = batch.clone();
+    oversized_batch["request"]["queries"] = json!(vec![batch["request"]["queries"][0].clone(); 17]);
+    let mut unsupported_query = batch.clone();
+    unsupported_query["request"]["queries"][0]["query"]["operation"] = json!("scenario");
 
     // These fail before Cargo or factory registration in every transport.
     // The ordinary scene authoring surfaces remain available on this fixture.
@@ -1790,6 +1812,12 @@ fn native_authoring_transports_share_preflight_and_exact_request_contract() {
         json!({"operation":"scenario","path":"scenes/test.scene.json"}),
         json!({"operation":"inspect","path":"scenes/test.scene.json","unexpected":true}),
         mismatched_context,
+        batch,
+        missing_catalog,
+        missing_document,
+        empty_batch,
+        oversized_batch,
+        unsupported_query,
     ] {
         let bytes = serde_json::to_vec(&request).unwrap();
         let expected = NativeAuthoringRequest::from_json(&bytes)

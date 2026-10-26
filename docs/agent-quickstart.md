@@ -84,7 +84,7 @@ operations. Generated `web/pkg`, `target`, `.engine/builds` and exports are outp
 | --- | --- | --- |
 | Are source, assets and target prerequisites valid? | `doctor --project "$PROJECT" --target web` | Static diagnostics; no compilation or startup; inspect blocked coverage |
 | Did a gameplay-code edit work? | `feedback --project "$PROJECT" --request CASE.json` | Native dev compilation, assertions and requested save continuation |
-| Can I wire newly compiled contracts before Wasm? | `native-authoring --project "$PROJECT" --request REQUEST.json` | Native discovery, validated source guards and scene apply; preserve the returned context |
+| Can I wire newly compiled contracts before Wasm? | `native-authoring --project "$PROJECT" --request REQUEST.json` | Native discovery, source inspection, scene apply and UI batches; preserve the returned context |
 | Do several scenarios still work? | `feedback --project "$PROJECT" --batch --request BATCH.json` | One build/worker, immutable preparation reuse and fresh runtime state per case |
 | Do native and Wasm agree? | `verify --project "$PROJECT" --mode iteration --output NEW_DIRECTORY` | Paired build, declared tests, authored UI and exact state/save parity |
 | Does the actual player work? | `verify --project "$PROJECT" --target web --output NEW_DIRECTORY` | Full web packaging and device checks; use `--target macos` separately on a Mac |

@@ -99,7 +99,7 @@ pub enum Command {
         #[arg(long)]
         request: PathBuf,
     },
-    /// Compile the native dev application for bounded discovery, inspection or guarded scene edits.
+    /// Compile the native dev application for discovery, inspection, guarded UI batches or scene edits.
     NativeAuthoring {
         #[arg(long, default_value = ".")]
         project: PathBuf,
@@ -632,6 +632,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "native_authoring.discover",
                 "native_authoring.inspect",
                 "native_authoring.apply",
+                "native_authoring.ui_layout_batch",
                 "debug",
                 "new",
                 "project",

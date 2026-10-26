@@ -358,7 +358,9 @@ validation. The declared test suite shares this path. Runtime state is isolated;
 trusted Rust process-global state is shared.
 It does not establish Wasm or device acceptance.
 [Native authoring](native-authoring.md) extends this opt-in native build path to
-focused discovery, validated source inspection and guarded single-scene apply.
+focused discovery, validated source inspection, guarded single-scene apply and
+authored UI layout batches. UI batches reuse the shared solver, require original
+context/catalog/document guards and recheck the complete scene read set.
 Original source/executable/context and catalog/document guards bind new writes;
 exact retries use the existing durable scene journal. Neither native workflow
 selects a paired browser publication.

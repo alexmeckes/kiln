@@ -65,6 +65,61 @@ Cargo compilation is outside it. Trusted Rust callbacks are not sandboxed.
 MCP `engine_native_authoring` and HTTP `POST /api/native-authoring` call the same
 `Project` operation. Their request schema is also exposed through discovery.
 
+## Check authored UI before Wasm
+
+After native `inspect`, send the entire original `context` with
+`operation:"ui_layout_batch"`. Its `request` uses the existing
+[UI batch contract](ui.md#batch-authored-observations):
+
+```json
+{
+  "operation": "ui_layout_batch",
+  "context": {"project_id":"ORIGINAL_HASH","source_hash":"ORIGINAL_HASH","identities":{},"native_sha256":"ORIGINAL_HASH"},
+  "request": {
+    "validation_catalog": "ORIGINAL_CATALOG_HASH",
+    "queries": [
+      {"query":{"scene":"scenes/main.scene.json","viewport":[1280,720]},"document_revision":"ORIGINAL_DOCUMENT_HASH"},
+      {"query":{"scene":"scenes/main.scene.json","viewport":[390,844]},"document_revision":"ORIGINAL_DOCUMENT_HASH"},
+      {"query":{"scene":"scenes/main.scene.json","viewport":[844,390]},"document_revision":"ORIGINAL_DOCUMENT_HASH"}
+    ]
+  }
+}
+```
+
+Replace the example context with the complete observed object, including its
+identities; do not construct or refresh it yourself. Unlike exploratory ordinary
+UI queries, this route requires the original catalog and every document revision.
+All queries share one native preparation and supervised worker. The existing
+limits apply: 1–16 queries, 64 KiB inner request and 8 MiB retained results.
+
+`result.results` contains complete authored layouts, diagnostics and optional
+mapped logical input. No gameplay startup or simulation step runs. Source,
+executable and every original scene guard are rechecked before returning; stale
+input fails the complete batch. The response retains the native context and
+`acceptance:false`. Layout diagnostics still need assessment against your UI
+policy; a successful query is not a passing visual check. Live bindings, GPU
+pixels and device behavior require their separate checks.
+
+Repeat the broken-and-repaired Focus HUD check with:
+
+```sh
+python3 scripts/check-native-ui-layout.py \
+  --owned-project examples/workshop-game --output test-results/NEW_DIRECTORY
+```
+
+It checks desktop, portrait and landscape layouts, original guard rejection,
+unchanged browser publications and complete authored native/Wasm equivalence.
+It measures one three-viewport batch against three single-item batches, restores
+original fixture bytes and cleans its private cache in `finally`. The final
+iteration also verifies the existing gameplay scenarios and save continuations.
+
+The [October 25 acceptance record](native-ui-layout-acceptance.json) covers all
+nine authored layout/input comparisons and all 11 existing gameplay/save cases.
+Three alternating-order warm samples measured a median 2.13 seconds for one
+three-viewport batch versus 6.37 seconds for three single-item batches. These are
+shared-host observations, not performance guarantees. Cleanup removed 7.25 GiB
+of generated output while retaining current publications and evidence.
+
 ## Check behavior, then the paired build
 
 Run a declared native scenario as soon as the wiring is ready:

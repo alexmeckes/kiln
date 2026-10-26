@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UiQueryRequest {
     pub scene: String,
@@ -77,7 +77,7 @@ fn resolve_query(
 }
 
 /// Bounded, ordered observations sharing one project guard and scene admission.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UiBatchRequest {
     pub queries: Vec<UiBatchItem>,
@@ -85,7 +85,7 @@ pub struct UiBatchRequest {
     pub validation_catalog: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UiBatchItem {
     pub query: UiQueryRequest,
@@ -108,11 +108,12 @@ pub fn batch_request_schema() -> Value {
     }})
 }
 
-impl Project {
-    pub fn ui_layout_batch(&self, request: UiBatchRequest) -> Result<Value, CliError> {
-        if request.queries.is_empty()
-            || request.queries.len() > MAX_BATCH_QUERIES
-            || serde_json::to_vec(&request)
+impl UiBatchRequest {
+    /// Shared transport-independent bounds, checked before application dispatch.
+    pub(crate) fn validate(&self) -> Result<(), CliError> {
+        if self.queries.is_empty()
+            || self.queries.len() > MAX_BATCH_QUERIES
+            || serde_json::to_vec(self)
                 .map_err(crate::serialization_error)?
                 .len()
                 > MAX_BATCH_REQUEST_BYTES
@@ -123,6 +124,13 @@ impl Project {
                 json!({"max_queries":MAX_BATCH_QUERIES,"max_request_bytes":MAX_BATCH_REQUEST_BYTES}),
             ));
         }
+        Ok(())
+    }
+}
+
+impl Project {
+    pub fn ui_layout_batch(&self, request: UiBatchRequest) -> Result<Value, CliError> {
+        request.validate()?;
         if let Some(result) = crate::toolchain::dispatch_read_only(
             self.root(),
             "ui_layout_batch",
@@ -183,5 +191,83 @@ impl Project {
         Ok(
             json!({"scope":"authored_ui_without_startup","validation_catalog":catalog,"results":results}),
         )
+    }
+
+    /// Recheck original document guards after supervised read-only work. Scene
+    /// files need not be compiled inputs, and direct source writes do not take
+    /// the cooperating project lock. Do not rerun admitted scene validators here.
+    pub(crate) fn verify_ui_batch_documents(
+        &self,
+        request: &UiBatchRequest,
+    ) -> Result<(), CliError> {
+        let _guard = self.observation_guard()?;
+        let mut revisions = BTreeMap::new();
+        for (index, item) in request.queries.iter().enumerate() {
+            if let Some(expected) = &item.document_revision {
+                let actual = match revisions.entry(&item.query.scene) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                        SceneStore::open_for_observation(&self.scene_path(&item.query.scene)?)?
+                            .read_revision()?,
+                    ),
+                };
+                if expected.as_str() != actual.as_str() {
+                    return Err(CliError::new(
+                        "ui_batch_scene_changed",
+                        "An observed scene changed; reconsider the complete batch",
+                        json!({"index":index,"scene":item.query.scene,"expected":expected,"actual":actual}),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use uuid::Uuid;
+
+    #[test]
+    fn final_batch_guards_recheck_all_source_documents_without_readmission() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = Project::open(directory.path()).unwrap();
+        let mut queries = Vec::new();
+        for scene in ["first.scene.json", "second.scene.json"] {
+            let path = directory.path().join(scene);
+            let document =
+                json!({"schema_version":1,"id":Uuid::new_v4(),"label":scene,"entities":{}});
+            fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+            let revision = SceneStore::open_for_observation(&path)
+                .unwrap()
+                .read_scene()
+                .unwrap()
+                .document_revision;
+            queries.push(UiBatchItem {
+                query: UiQueryRequest {
+                    scene: scene.into(),
+                    viewport: [390., 844.],
+                    scroll: BTreeMap::new(),
+                    input: None,
+                },
+                document_revision: Some(revision),
+            });
+        }
+        // Repeated viewports retain their own original guards as well.
+        queries.push(queries[0].clone());
+        let request = UiBatchRequest {
+            queries,
+            validation_catalog: Some(crate::store::catalog_revision()),
+        };
+        project.verify_ui_batch_documents(&request).unwrap();
+        // Invalid direct source edits must be reported as changed exact bytes,
+        // rather than rerunning validation or accepting the earlier admission.
+        fs::write(directory.path().join("second.scene.json"), "invalid scene").unwrap();
+        let error = project.verify_ui_batch_documents(&request).unwrap_err();
+        assert_eq!(error.code, "ui_batch_scene_changed");
+        assert_eq!(error.details["index"], 1);
+        assert_eq!(error.details["scene"], "second.scene.json");
     }
 }
