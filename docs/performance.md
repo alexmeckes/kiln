@@ -21,6 +21,13 @@ latency was mixed: median improved 1.3% while p95 worsened 1.8%. Encoding remain
 a major cost. See the [follow-up record](composition-validation-acceptance.json)
 for unchanged-state checks and the limits of these local CPU measurements.
 
+The subsequent [serialization audit](composition-scaling.md#serialization-audit--2026-10-26)
+attributes component encoding allocations without changing the runtime. A smaller
+numeric-check experiment improved isolated encoding slightly but failed the
+complete-tick median/p95 gate and was reverted. The per-component diagnostic,
+serialization contract tests and [rejected-experiment evidence](composition-encoding-audit.json)
+remain; no speedup is claimed for that pass.
+
 ## First project dependency reuse — 2026-10-20
 
 One local macOS counter-fixture pair measured an empty private target at 127.629

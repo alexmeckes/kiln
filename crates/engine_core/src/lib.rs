@@ -2426,3 +2426,6 @@ fn validate_wire_numbers(value: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod wire_numbers_tests;

@@ -120,13 +120,26 @@ Each operation has five warmups, retained elapsed samples and one separate
 allocation sample. Allocation fields count requested bytes and calls, not live
 memory. Scene encoding includes runtime component serialization, wire-number
 checks, document construction and destruction of the resulting temporary scene.
-Frozen model validation includes component,
-asset-reference, hierarchy and registered scene checks. World validation also
+Frozen model validation includes component, asset-reference, hierarchy and
+registered scene checks. World validation also
 performs scene encoding, runtime invariants and resource validators. These
 inclusive rows overlap; do not add them or treat their difference as a precise
 measurement of an individual callback.
 
-Per-component rows time a batch containing every instance of that type.
+Per-component rows time a batch containing every instance of that type. The
+`serialization.to_value` probe resolves actual typed ECS references before
+timing, then measures `serde_json::to_value` and destruction of its result, with
+a separate allocation sample. No cloned or reconstructed typed value is used.
+Outside timing, each result's serialized bytes must equal its corresponding
+live scene value's bytes, preserving finite numeric bits, signed zero and
+integer/float representation. `compact_json_bytes` records the untimed sum of
+those component payloads.
+
+These serialization probes exclude wire-number checks, ECS membership lookup,
+document map/key/label construction and document teardown. Their timings do not
+sum to a precise full-scene phase; subtracting their sum from scene encoding
+does not isolate any one omitted operation.
+
 Standalone registered validation includes semantic and asset checks, but does
 not use the model validation context's shared decoding. The explicit borrowed
 decode and clone-then-decode rows execute only the matching Rust type decoder,
@@ -239,3 +252,64 @@ The [follow-up acceptance record](composition-validation-acceptance.json)
 retains source/binary identities, native/Wasm continuation evidence, both timing
 matrices and storage scope. Raw reports and retained executables are under
 `test-results/composition-validation-20261026/`.
+
+## Serialization audit — 2026-10-26
+
+The next pass added per-component serialization probes to the existing
+diagnostic. It retained **no production optimization**: the candidate did not
+improve complete-tick performance convincingly and was reverted.
+
+Four baseline diagnostic processes measured these 64-actor component batches
+from actual ECS references, with 100 samples per process and temporary-value
+destruction included:
+
+| Component | Median serialization time | Allocation calls | Requested bytes |
+| --- | ---: | ---: | ---: |
+| Navigation agent state | 0.2128 ms | 6,848 | 581,504 |
+| Sprite animation | 0.0733 ms | 2,752 | 364,160 |
+| Animation observations | 0.0437 ms | 1,856 | 302,592 |
+| Top-down motor | 0.0440 ms | 1,472 | 113,536 |
+
+Complete scene encoding measured 0.6654 ms and 1,828,438 requested bytes.
+These isolated batch timings exclude membership lookups, wire checks and the
+outer document maps; they cannot be summed or subtracted for a precise phase
+breakdown. The initial single-process diagnostic recorded higher times
+(0.2621 ms for navigation state and 0.8723 ms for scene encoding); it is retained
+as preliminary evidence, not substituted into the alternating comparison.
+
+The existing encoder already serializes each component once from a reference.
+Most allocations belong to the owned JSON representation, not a redundant typed
+clone. Reordering public struct fields would change positional deserialization
+and direct serialization formats. Outer-map bulk construction and projection
+reuse were already rejected in [earlier experiments](performance.md#validation-and-projection-audit--2026-10-19).
+No specialized serializer or new cache was introduced to bypass these contracts.
+
+The tested candidate replaced three numeric conversions in the existing
+post-serialization wire check with one mathematically equivalent `as_f64`
+comparison. It preserved complete values, callback ordering and serialization
+error precedence. Four alternating diagnostic pairs improved 64-actor encoding
+by 1.44%, but inclusive world validation changed only 0.28% and encoding
+allocations were identical. Four separate complete-tick pairs failed the
+predeclared performance gate:
+
+| Actors | Tick median before → candidate | Tick p95 before → candidate |
+| --- | ---: | ---: |
+| 8 | 0.6222 → 0.6337 ms | 0.7332 → 0.7555 ms |
+| 32 | 2.2925 → 2.2771 ms | 2.6514 → 2.7638 ms |
+| 64 | 4.5198 → 4.5212 ms | 5.2300 → 5.2539 ms |
+
+At 64 actors the median was effectively flat and p95 worsened 0.46%, with mixed
+individual pairs. Eight-actor median worsened 1.85%, and 32-actor p95 worsened
+4.24%. Allocation traffic was effectively unchanged. No selective repeat was
+used to replace these results; unrelated GUI/audio processes remained active,
+while owned builds and proofs were stopped during timing.
+
+The original numeric predicate remains. Four direct contract tests now protect
+safe-range boundaries and float neighbors, nested values, completed custom JSON
+semantics, and codec error precedence/order. The temporary frozen-predicate
+self-comparison and random differential test were removed after reversion.
+The [serialization audit record](composition-encoding-audit.json) retains the
+candidate patch identity, original and final checks, timing matrices, component
+allocation evidence and storage inventory. Raw evidence is under
+`test-results/composition-encoding-20261026/`. This pass adds measurement and
+regression coverage, not a runtime speedup.
