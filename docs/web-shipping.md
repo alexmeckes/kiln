@@ -37,6 +37,15 @@ positioned children). There are no scrollbars, no text selection, no pinch zoom
 `overscroll-behavior: none`. A test or wrapper may override an inset with the custom
 properties `--ship-inset-top|right|bottom|left` on `:root`.
 
+World anchors stay aligned with the full-bleed canvas. The renderer projects an
+`engine.ui_world_anchor@1` target to canvas-normalised coordinates, but the Rust layout
+scales them by the inset layer's own box, which would shift every label by the inset.
+`mountShip` wraps `host.projectWorldPoints` so each projected `[x, y, depth]` is
+converted to safe-area UI coordinates (the canvas position, minus the layer's origin,
+over the layer's size), measured on every call so rotation needs no re-mount. A label
+may fall outside `0..1`; depth passes through. This is the "converted to safe-area UI
+coordinates" step of [world-anchored UI](mobile-hosts.md#world-anchored-ui).
+
 **Backing store.** `canvas.width × canvas.height` is the device-pixel content box
 (`ResizeObserver` `devicePixelContentBoxSize` where supported, otherwise
 `round(css × devicePixelRatio)`), each axis clamped by the renderer's
@@ -83,7 +92,7 @@ this; PX-16 adds the pacer's `requestAnimationFrame` policy.
 
 ```js
 {
-  canvas, uiRoot, host,
+  canvas, uiRoot, host,  // host.projectWorldPoints is wrapped for the inset layer
   ready,            // Promise<{ label }>: the scene is known
   firstFrame,       // Promise: first frame after the first install (rejects on a fault)
   restart(),
@@ -94,7 +103,8 @@ this; PX-16 adds the pacer's `requestAnimationFrame` policy.
 ```
 
 It returns `{ fatal(error), setSplash(visible), fit() }`. `fit()` applies the backing
-store once the renderer exists; the observer applies it afterwards. WEB-2 adds
+store once the renderer exists; the observer applies it afterwards. `mountShip` also
+replaces `host.projectWorldPoints` (see Layout), so it must run before the first frame. WEB-2 adds
 `persistence` to `api` and WEB-6 adds `platform`; neither renames a key.
 
 ## Checks
@@ -112,5 +122,6 @@ store once the renderer exists; the observer applies it afterwards. WEB-2 adds
 ## Not verified without a browser
 
 Whether WebKit supports `devicePixelContentBoxSize`, the sentinel on physical Chrome
-and Safari history behaviour, and audible output. Mocked Web Audio and DOM cannot
+and Safari history behaviour, world anchors on a device with real safe-area insets (the
+host test checks the conversion against mocked boxes), and audible output. Mocked Web Audio and DOM cannot
 establish them; the Playwright and device runs do.

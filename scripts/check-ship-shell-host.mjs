@@ -5,7 +5,7 @@ import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { backingStoreSize, mountShip } from '../web/ship/ship.js';
+import { backingStoreSize, layerProjection, mountShip } from '../web/ship/ship.js';
 
 const webDirectory = new URL('../web/', import.meta.url);
 const checks = [];
@@ -127,23 +127,37 @@ function makeApi(platform, overrides = {}) {
   const ready = deferred();
   const firstFrame = deferred();
   firstFrame.promise.catch(() => {});
-  const calls = { unlock: 0, stop: 0, sendBack: 0, applied: [], reported: [] };
+  const calls = { unlock: 0, stop: 0, sendBack: 0, applied: [], reported: [], projected: [] };
   const canvas = {
     width: 300,
     height: 150,
-    bounds: { width: 390, height: 844 },
+    bounds: { left: 0, top: 0, width: 390, height: 844 },
     getBoundingClientRect() {
       return this.bounds;
     },
   };
-  const state = { consumes: false, limit: 0 };
+  // The UI layer: full-bleed until a test insets it by the safe areas.
+  const uiRoot = {
+    bounds: { left: 0, top: 0, width: 390, height: 844 },
+    clientWidth: 390,
+    clientHeight: 844,
+    getBoundingClientRect() {
+      return this.bounds;
+    },
+  };
+  const state = { consumes: false, limit: 0, projection: [] };
   const host = {
     audioContext: null,
     reportAudio: (code, message) => calls.reported.push([code, message]),
+    // The renderer's projection: canvas-normalised [x, y, depth] or null.
+    projectWorldPoints(points) {
+      calls.projected.push(points);
+      return state.projection;
+    },
   };
   const api = {
     canvas,
-    uiRoot: {},
+    uiRoot,
     host,
     ready: ready.promise,
     firstFrame: firstFrame.promise,
@@ -177,7 +191,7 @@ function makeApi(platform, overrides = {}) {
     },
     ...overrides,
   };
-  return { api, calls, state, host, canvas, ready, firstFrame };
+  return { api, calls, state, host, canvas, uiRoot, ready, firstFrame };
 }
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -309,6 +323,75 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
   const splash = platform.elements.get('splash');
   assert.equal(splash.hidden, false, 'A fault leaves the splash to fatal()');
   checks.push('a boot fault is not reported twice by the splash');
+}
+
+// 3b. World-anchored UI stays on its entity when the layer is inset and the canvas is not.
+{
+  const near = (actual, expected, label) =>
+    assert.ok(Math.abs(actual - expected) < 1e-9, `${label}: ${actual} != ${expected}`);
+  // Where the layout puts an anchor: the layer's origin plus the fraction times its size.
+  const placed = (layer, [x, y]) => [
+    layer.bounds.left + x * layer.clientWidth,
+    layer.bounds.top + y * layer.clientHeight,
+  ];
+
+  const platform = makePlatform();
+  const { api, calls, state, canvas, uiRoot, host } = makeApi(platform);
+  const projectToCanvas = host.projectWorldPoints;
+  mountShip(api, platform);
+  assert.notEqual(host.projectWorldPoints, projectToCanvas, 'The ship shell wraps the projection');
+
+  // Portrait phone, 47 px notch above and 34 px home indicator below.
+  canvas.bounds = { left: 0, top: 0, width: 390, height: 844 };
+  Object.assign(uiRoot, {
+    bounds: { left: 0, top: 47, width: 390, height: 763 },
+    clientWidth: 390,
+    clientHeight: 763,
+  });
+  state.projection = [[0.5, 0.1, 0.4], null, [0.25, 0.9, 0.2], [-0.2, 1.3, 0.9]];
+  const points = [
+    [1, 2, 3],
+    [4, 5, 6],
+    [7, 8, 9],
+    [0, 0, 0],
+  ];
+  const projected = host.projectWorldPoints(points);
+  assert.deepEqual(calls.projected, [points], 'The renderer is asked for the same world points');
+  assert.equal(projected.length, 4);
+  assert.equal(projected[1], null, 'A point behind the camera stays null');
+  for (const [index, source] of state.projection.entries()) {
+    if (!source) continue;
+    const [px, py] = placed(uiRoot, projected[index]);
+    near(px, source[0] * 390, `x of point ${index}`);
+    near(py, source[1] * 844, `y of point ${index}`);
+    assert.equal(projected[index][2], source[2], 'Depth passes through');
+  }
+  // The label at canvas y 0.1 is 84.4 css px down; unconverted it would draw 47 + 0.1 * 763.
+  near(placed(uiRoot, projected[0])[1], 84.4, 'a label near the top');
+  assert.ok(projected[3][0] < 0 && projected[3][1] > 1, 'Off-screen points stay outside 0..1');
+
+  // Landscape: the next call measures the layer again, so rotation needs no re-mount.
+  canvas.bounds = { left: 0, top: 0, width: 844, height: 390 };
+  Object.assign(uiRoot, {
+    bounds: { left: 47, top: 0, width: 750, height: 369 },
+    clientWidth: 750,
+    clientHeight: 369,
+  });
+  state.projection = [[0.1, 0.5, 0.3]];
+  const [landscape] = host.projectWorldPoints([[0, 0, 0]]);
+  const [lx, ly] = placed(uiRoot, landscape);
+  near(lx, 84.4, 'x after rotation');
+  near(ly, 195, 'y after rotation');
+
+  // A layer that reports no size falls back to 1, as GameHostUi does for its viewport.
+  Object.assign(uiRoot, { clientWidth: 0, clientHeight: 0 });
+  assert.ok(host.projectWorldPoints([[0, 0, 0]]).flat().every(Number.isFinite));
+
+  // The conversion is the identity when the layer and canvas share one box.
+  const same = { left: 0, top: 0, width: 390, height: 844 };
+  const frame = { canvasBox: same, layerBox: same, layerWidth: 390, layerHeight: 844 };
+  assert.deepEqual(layerProjection(frame, [0.25, 0.75, 0.5]), [0.25, 0.75, 0.5]);
+  checks.push('world anchors are converted from canvas to safe-area layer coordinates');
 }
 
 // 4. First-gesture audio unlock, interruptions and visibility.

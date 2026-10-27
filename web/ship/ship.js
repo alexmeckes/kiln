@@ -6,7 +6,7 @@
 // nothing and a wrapper can ship it unchanged.
 //
 // api = {
-//   canvas, uiRoot, host,
+//   canvas, uiRoot, host,       // host.projectWorldPoints is wrapped for the inset layer
 //   ready: Promise<{ label }>,  // the scene is known: the splash can name it
 //   firstFrame: Promise,        // the first frame submitted after the first simulation install
 //   restart(),
@@ -185,6 +185,37 @@ function watchBackingStore({ canvas, display }, platform) {
   return fit;
 }
 
+/**
+ * Re-expresses a renderer projection [x, y, depth] against the UI layer. The renderer
+ * normalises x and y to the full-bleed canvas, but GameHostUi hands them to the Rust layout,
+ * which scales them by the layer's own box. The layer is inset by the safe areas, so without
+ * this a world anchor lands offset by the inset. A point outside the layer (even outside
+ * 0..1) stays valid: the layout solver accepts it, and the depth passes through unchanged.
+ */
+export function layerProjection({ canvasBox, layerBox, layerWidth, layerHeight }, point) {
+  const [x, y, ...rest] = point;
+  return [
+    (canvasBox.left + x * canvasBox.width - layerBox.left) / layerWidth,
+    (canvasBox.top + y * canvasBox.height - layerBox.top) / layerHeight,
+    ...rest,
+  ];
+}
+
+function mountWorldAnchors({ canvas, uiRoot, host }) {
+  const projectToCanvas = host.projectWorldPoints;
+  function projectToLayer(points) {
+    const frame = {
+      canvasBox: canvas.getBoundingClientRect(),
+      layerBox: uiRoot.getBoundingClientRect(),
+      // The same fallback GameHostUi applies to the viewport it sends to the layout.
+      layerWidth: uiRoot.clientWidth || 1,
+      layerHeight: uiRoot.clientHeight || 1,
+    };
+    return projectToCanvas(points).map((point) => point && layerProjection(frame, point));
+  }
+  host.projectWorldPoints = projectToLayer;
+}
+
 function preventDefault(event) {
   event.preventDefault();
 }
@@ -196,6 +227,7 @@ export function mountShip(api, platform = globalThis) {
   const audio = mountAudio(api, platform);
   const arm = mountBack(api, platform);
   const fit = watchBackingStore(api, platform);
+  mountWorldAnchors(api);
 
   function onGesture() {
     arm();
