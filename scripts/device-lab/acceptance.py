@@ -23,6 +23,10 @@ Subcommands: new, add-device, add-case, attach-parity, validate, from-check. `fr
 `check-mobile-player.py` or `check-ios-device.py` output directory into DL-LIFE and DL-TOUCH cases and
 refuses emulator and Simulator output when writing (`--dry-run` shows the conversion and writes nothing).
 Emulator and Simulator runs are functional evidence only: they never become acceptance records.
+A check that stopped because the device or its connection failed (`blocked` in its report.json: a locked
+device, a lost adb or devicectl connection) is recorded as `blocked`, never `failed`: it judged nothing, and a
+later pass still reads `passed`. DL-TOUCH is `failed` only for a failure at or before the touch step (the
+report's `stage`); a blocked run, or a failure after the touch step, adds no DL-TOUCH attempt.
 """
 import argparse
 import copy
@@ -529,6 +533,8 @@ def finish(record, run_dir=None):
 # ---------------------------------------------------------------- check directories
 
 REPORT_NAMES = ('report.json', 'mobile-report.json', 'ios-report.json')
+# `stage` (the last step a check started) of a failure that came at or before the touch step.
+TOUCH_STAGES = ('preflight', 'install', 'initial', 'touched')
 EVIDENCE_NAMES = ('initial.json', 'touched.json', 'background.json', 'resumed.json', 'saved.json', 'relaunched.json',
                   'parity.json', 'android.png', 'ios.png', 'logcat.txt', 'report.json')
 
@@ -576,14 +582,16 @@ def cases_from_check(check_dir, run_dir=None):
                               ('background_ticks', report.get('background_advance_ticks')),
                               ('restore_exact', report.get('restore_exact'))) if v is not None}
     touch = {k: report[k] for k in ('touch_events', 'action_samples', 'trace_frames') if isinstance(report.get(k), int)}
-    life_status = 'passed' if passed else 'failed'
-    cases = [
-        {'id': 'DL-LIFE', 'status': life_status, 'automation': automation('background', 'resumed', 'relaunched'),
-         'metrics': life, 'evidence': evidence, 'reason': reason},
-        {'id': 'DL-TOUCH', 'status': 'not_run' if passed else 'failed', 'automation': automation('touched'),
-         'metrics': touch, 'evidence': evidence,
-         'reason': reason or 'input reached the simulation and its trace was recorded; touch_to_tick_p95_ms comes from lab reports (SPK-2/3)'},
-    ]
+    # The check could not judge the app because the device or its connection failed: blocked, never failed.
+    blocked = not passed and bool(report.get('blocked'))
+    cases = [{'id': 'DL-LIFE', 'status': 'passed' if passed else 'blocked' if blocked else 'failed',
+              'automation': automation('background', 'resumed', 'relaunched'), 'metrics': life, 'evidence': evidence, 'reason': reason}]
+    if passed:
+        cases.append({'id': 'DL-TOUCH', 'status': 'not_run', 'automation': automation('touched'), 'metrics': touch, 'evidence': evidence,
+                      'reason': 'input reached the simulation and its trace was recorded; touch_to_tick_p95_ms comes from lab reports (SPK-2/3)'})
+    elif not blocked and report.get('stage') in TOUCH_STAGES:
+        cases.append({'id': 'DL-TOUCH', 'status': 'failed', 'automation': automation('touched'), 'metrics': touch, 'evidence': evidence,
+                      'reason': reason})
     parity = []
     parity_file = root / 'parity.json'
     if parity_file.is_file():
@@ -600,7 +608,7 @@ def merge_check(record, check_dir, device, run_dir=None):
 
     A case the record already holds for this device keeps its attempts: the new result is appended and the status is
     re-derived by the flake rule, so a failure followed by a pass reads `flaky`, never `passed`. A `not_run` result says
-    nothing, so it neither adds an attempt nor changes an existing case.
+    nothing, so it neither adds an attempt nor changes an existing case. See `cases_from_check` for `blocked` runs.
     """
     facts, cases, parity = cases_from_check(check_dir, run_dir)
     if facts['simulated']:
@@ -762,7 +770,7 @@ def command_from_check(args):
     record = _load(args.record)
     merge_check(record, args.check_dir, args.device, args.run_dir)
     _save(args.record, record, args.run_dir)
-    print(f'added DL-LIFE and DL-TOUCH for {args.device} to {args.record}')
+    print(f"merged the check into {args.record} for {args.device}: " + ', '.join(f"{c['id']} {c['status']}" for c in record['cases'] if c['device'] == args.device))
     return 0
 
 

@@ -31,8 +31,8 @@ SOAK = {'frame_p95_ms': 15.9, 'stalls_over_100ms': 0, 'share_over_2x_target': 0.
 FULL_SOAK = dict(SOAK, frame_p99_ms=20, ui_changed_p95_ms=1.5, ui_unchanged_p95_ms=0.1, render_cpu_p95_ms=2, host_overhead_p95_ms=0.5,
                  gpu_frame_p95_ms=5, battery_pct_per_10min=3.2)
 LIFE = {'crashes': 0, 'faults': 0, 'background_ticks': 0, 'restore_exact': True}
-PARITY = [{'name': 'background', 'input_frames': 3600, 'exact_checkpoint': True, 'exact_snapshot': True}]
-# The `GLES:` line of the Android 16 emulator (alchemino_pixel8, Oct 27 run): 243 characters; v1 bounds no device text.
+PARITY = [{'name': 'background', 'input_frames': 1767, 'exact_checkpoint': True, 'exact_snapshot': True}]
+# The `GLES:` line of the Android 16 emulator (hk_pixel8, Oct 27 run): 243 characters; v1 bounds no device text.
 EMULATOR_GPU = ('Google (Google Inc. (Google)), Android Emulator OpenGL ES Translator (ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device '
                 '(LLVM 10.0.0) (0x0000C0DE)), SwiftShader driver-5.0.0)), OpenGL ES 3.1 (OpenGL ES 3.1.0 (ANGLE 2.1.1 git hash: fbf66f49c7cc))')
 
@@ -294,8 +294,9 @@ class SchemaAgreement(unittest.TestCase):
         self.assertTrue(A.validate(r))
 
 
-def write_check(root, emulator, kind='android', passed=True, touch_span=60, simulator=False, gpu='ARM, Mali-G715'):
-    """A check-mobile-player.py style output directory."""
+def write_check(root, emulator, kind='android', passed=True, touch_span=40, simulator=False, gpu='ARM, Mali-G715', stage='background',
+                blocked=None):
+    """A check-mobile-player.py style output directory. A failing one stopped at `stage` (blocked: the device, not the app, failed)."""
     root.mkdir(parents=True)
     (root / 'export').mkdir()
     manifest = {'package_kind': 'android_player' if kind == 'android' else 'ios_player', 'app_id': 'com.engine.mobilefixture',
@@ -303,10 +304,14 @@ def write_check(root, emulator, kind='android', passed=True, touch_span=60, simu
     (root / 'export/export-manifest.json').write_text(json.dumps(manifest))
     report = {'passed': passed, 'app_id': 'com.engine.mobilefixture', 'device_model': 'Pixel 8a', 'manufacturer': 'Google',
               'android_release': '16', 'sdk': 36, 'page_size': 16384, 'gpu': gpu, 'emulator': emulator,
-              'touch_events': 240, 'action_samples': 119, 'trace_frames': 3600 if touch_span > 1 else 70, 'crashes': 0, 'faults': 0,
+              'touch_events': 240, 'action_samples': 119, 'trace_frames': 1767 if touch_span > 1 else 70, 'crashes': 0, 'faults': 0,
               'background_advance_ticks': 0, 'restore_exact': True}
-    if not passed:
-        report.update(error='background: timeout', restore_exact=None)
+    if passed:
+        report['stage'] = 'relaunched'
+    else:
+        report.update(error=f'{stage}: timeout', restore_exact=None, stage=stage)
+        if blocked:
+            report['blocked'] = blocked
     (root / 'report.json').write_text(json.dumps(report))
     for name in ('initial', 'touched', 'background', 'resumed', 'saved', 'relaunched'):
         (root / f'{name}.json').write_text('{}')
@@ -338,7 +343,7 @@ class FromCheck(unittest.TestCase):
         self.assertEqual(life['metrics'], LIFE)
         self.assertEqual(life['thresholds'], {'crashes': 0, 'faults': 0, 'background_ticks': 0, 'restore_exact': True})
         self.assertEqual((touch['id'], touch['status']), ('DL-TOUCH', 'not_run'))
-        self.assertEqual(touch['metrics']['trace_frames'], 3600)
+        self.assertEqual(touch['metrics']['trace_frames'], 1767)
         self.assertIn('report.json', life['evidence'])
         self.assertTrue(r['parity']['passed'])
         self.assertFalse(r['passed'])  # latency still has to come from a lab report
@@ -363,8 +368,38 @@ class FromCheck(unittest.TestCase):
         self.assertEqual([a['status'] for a in life['attempts']], ['failed', 'passed'])
         self.assertEqual(life['attempts'][0]['reason'], 'background: timeout')
         self.assertEqual(life['metrics'], LIFE)  # the newest run's metrics
-        self.assertEqual((touch['status'], [a['status'] for a in touch['attempts']]), ('failed', ['failed']))  # not_run leaves a case alone
+        # The first run failed at 'background', after the touch step: it says nothing about DL-TOUCH, so the second run opens that case.
+        self.assertEqual((touch['status'], [a['status'] for a in touch['attempts']]), ('not_run', ['not_run']))
         self.assertFalse(r['passed'])
+
+    def test_a_failure_at_or_before_the_touch_step_fails_dl_touch_and_a_later_one_does_not(self):
+        for stage, touch_cases in (('preflight', 1), ('install', 1), ('initial', 1), ('touched', 1),
+                                   ('background', 0), ('resumed', 0), ('saved', 0), ('relaunched', 0)):
+            with self.subTest(stage=stage):
+                write_check(self.root / stage, emulator=False, passed=False, stage=stage)
+                r = record()
+                r['cases'] = []
+                A.merge_check(r, self.root / stage, 'mid-android-1')
+                self.assertEqual([(c['id'], c['status']) for c in r['cases']],
+                                 [('DL-LIFE', 'failed')] + [('DL-TOUCH', 'failed')] * touch_cases)
+
+    def test_a_device_that_failed_is_blocked_not_failed_and_a_later_pass_still_reads_passed(self):
+        # A locked phone and a lost adb connection judged nothing (v1: a forced adb disconnect is recorded as blocked).
+        for kind, stage in (('developer action', 'preflight'), ('adb connection lost', 'touched'), ('devicectl connection lost', 'install')):
+            with self.subTest(kind=kind):
+                blocked_dir, clean_dir = self.root / kind.replace(' ', '-'), self.root / ('clean-' + kind.replace(' ', '-'))
+                write_check(blocked_dir, emulator=False, passed=False, stage=stage, blocked=kind)
+                write_check(clean_dir, emulator=False)
+                r = record()
+                r['cases'] = []
+                A.merge_check(r, blocked_dir, 'mid-android-1')
+                self.assertEqual([(c['id'], c['status']) for c in r['cases']], [('DL-LIFE', 'blocked')])  # no DL-TOUCH attempt
+                self.assertEqual(r['cases'][0]['attempts'], [{'status': 'blocked', 'reason': f'{stage}: timeout'}])
+                self.assertEqual(A.finish(r)['passed'], False)  # blocked never passes
+                A.merge_check(r, clean_dir, 'mid-android-1')
+                life, touch = A.finish(r)['cases']
+                self.assertEqual((life['status'], [a['status'] for a in life['attempts']]), ('passed', ['blocked', 'passed']))
+                self.assertEqual((touch['status'], [a['status'] for a in touch['attempts']]), ('not_run', ['not_run']))
 
     def test_emulator_and_simulator_output_is_refused(self):
         write_check(self.root / 'emu', emulator=True)
@@ -386,9 +421,9 @@ class FromCheck(unittest.TestCase):
         self.assertIn('--record would refuse', err)
         self.assertEqual(sorted(p.name for p in (self.root / 'emu').iterdir()), before)
 
-    def cli_record(self, passed=True):
+    def cli_record(self, passed=True, stage='background'):
         """Steps that create a record from a physical check `run`, add its device and merge the check, plus the record path."""
-        write_check(self.root / 'run', emulator=False, passed=passed)
+        write_check(self.root / 'run', emulator=False, passed=passed, stage=stage)
         manifest = json.loads((self.root / 'run/export/export-manifest.json').read_text())
         manifest['build'] = {'simulation_identity': 'sim-1', 'sha256': SHA}
         (self.root / 'run/export/export-manifest.json').write_text(json.dumps(manifest))
@@ -423,7 +458,7 @@ class FromCheck(unittest.TestCase):
 
 
     def test_replacing_a_failed_case_keeps_its_attempts_and_reads_flaky(self):
-        path, steps = self.cli_record(passed=False)
+        path, steps = self.cli_record(passed=False, stage='touched')
         steps.append(['add-case', path, '--id', 'DL-TOUCH', '--device', 'mid-android-1', '--status', 'passed', '--metric',
                       'touch_to_tick_p95_ms=82.5', '--replace'])
         for step in steps:
@@ -432,7 +467,7 @@ class FromCheck(unittest.TestCase):
         touch = json.loads(path.read_text())['cases'][1]
         self.assertEqual(touch['id'], 'DL-TOUCH')
         self.assertEqual(touch['status'], 'flaky')
-        self.assertEqual(touch['attempts'], [{'status': 'failed', 'reason': 'background: timeout'}, {'status': 'passed'}])
+        self.assertEqual(touch['attempts'], [{'status': 'failed', 'reason': 'touched: timeout'}, {'status': 'passed'}])
         self.assertIn('flaky after 2 attempt(s)', out)
 
 

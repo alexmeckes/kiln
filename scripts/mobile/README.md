@@ -38,18 +38,41 @@ Scripts then use the replacement and accept exactly the replacement ids. Import 
 
 ## Android (emulator or phone)
 
+The emulator is the program's own `hk_pixel8` AVD (`$AVD`; Android 36, Pixel 8, no lock credential). Start it with
+`-no-window -no-snapshot-save` and stop only an emulator you started:
+
 ```sh
+nohup python3 "$HL" run --label SPK-1 -- "$ANDROID_HOME/emulator/emulator" -avd "$AVD" -no-window -no-audio -no-boot-anim -no-snapshot-save > emulator.log 2>&1 &
+SERIAL=$(hk_wait_emulator)           # call again until it prints the serial
 python3 "$HL" run --device "$SERIAL" --device-only --label SPK-1 -- \
-  python3 scripts/check-mobile-player.py --output OUT --adb "$ADB" --serial "$SERIAL" [--touch-span-s 60] [--app-id ID]
+  python3 scripts/check-mobile-player.py --output OUT --adb "$ADB" --serial "$SERIAL" [--touch-span-s 40] [--app-id ID]
 node scripts/check-mobile-replay.mjs OUT web/pkg
+"$ADB" -s "$SERIAL" emu kill         # only the one you started
 ```
 
 `OUT/export` is an `engine export --target android --backend native` of the fixture (`prepare-mobile-fixture.py`).
-`--touch-span-s 60` leaves `background.json` with a trace of about 3,600 input frames (the bound is 4,096; a
-truncated trace fails). On a phone: unlock it, keep USB or Wi-Fi debugging on, Samsung Auto Blocker off. The tap
-point is the Arena fixture's first touch control, so another fixture needs its own touch driver. A device whose user
-is still locked (`am get-started-user-state 0` prints `RUNNING_LOCKED`, e.g. the AVD under a PIN keyguard) cannot
-start the app: the script stops before installing anything and says to unlock it (`BLOCKED`, a developer action).
+
+**Choosing `--touch-span-s`.** The app's input trace holds at most 4,096 frames and counts every focused tick from
+launch, through background and resume (EI-115). So `resumed.json` carries the launch overhead plus the span times the
+tick rate, not the span times 60. A device ticks at 4 per presented frame up to 60 per second. Measured on `hk_pixel8`
+(Oct 27, software-rendered SwiftShader, about 9.5 presented frames per second, about 36 ticks per second): `--touch-span-s 40`
+gave 96 frames at `initial.json`, 1,767 at `background.json` and 1,779 at `resumed.json`. A phone ticks at up to 60 per second:
+with the 1,412-frame overhead the earlier AVD run recorded (`docs/mobile-acceptance.json`) about 45 s is the most that fits, so use
+40 or less everywhere. A truncated trace fails the run.
+
+On a phone: unlock it, keep USB or Wi-Fi debugging on, Samsung Auto Blocker off. The tap point is the Arena fixture's
+first touch control, so another fixture needs its own touch driver. A device whose user is still locked
+(`am get-started-user-state 0` prints `RUNNING_LOCKED`, e.g. an AVD under a PIN keyguard) cannot start the app: the
+script stops before installing anything and says to unlock it (`BLOCKED`, a developer action).
+
+Crash markers are counted only in `logcat -d -T <device clock read before the install>` (`logcat.txt` holds just this run),
+so a crash of an earlier run on a shared emulator never fails this one; the shared buffer is never cleared.
+
+**`report.json` states how the run ended.** `stage` is the last step started (`preflight`, `install`, `initial`, `touched`,
+`background`, `resumed`, `saved`, `relaunched`). `blocked` appears only when the device or its connection, not the app,
+stopped the run: `developer action` (a locked device) or `adb connection lost` (`devicectl connection lost` for the iPhone
+script). A run whose cleanup fails (force-stop, the logcat read, the storage cleanup) has `passed: false` and `error` says why.
+The script still exits 1 for every failed or blocked run.
 
 ## iPhone (Personal Team, needs U-03)
 
@@ -97,7 +120,10 @@ answer; read `outcome`), 1 for `inconclusive` and for a failed check with no cau
 `scripts/device-lab/acceptance.py` (see its docstring): `new`, `add-device`, `add-case`, `attach-parity`,
 `validate`, `from-check`. `from-check OUT --dry-run` shows the DL-LIFE and DL-TOUCH cases a check output would
 give and validates them; with `--record FILE --device ID` it writes them and refuses emulator and Simulator
-output. DL-TOUCH stays `not_run` until a lab report supplies `touch_to_tick_p95_ms` (SPK-2/3).
+output. DL-TOUCH stays `not_run` until a lab report supplies `touch_to_tick_p95_ms` (SPK-2/3). A report with
+`blocked` (a locked device, a lost `adb` or `devicectl` connection) gives DL-LIFE `blocked`, never `failed`, and no
+DL-TOUCH attempt, so a later clean run still reads `passed`. DL-TOUCH is `failed` only when the run failed at or before
+the touch step (`stage` `preflight`, `install`, `initial` or `touched`); a failure after it adds no DL-TOUCH attempt.
 
 ## Tests
 

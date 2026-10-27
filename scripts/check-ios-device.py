@@ -18,6 +18,11 @@ the Personal Team install needs U-03). Steps mirror check-mobile-player.py and w
 
 It installs, clears (uninstalls) and terminates only the allowlisted fixture app id and only the process it
 launched. No performance claim; the iPhone's confirmation of the Gate 0 rows belongs to SPK-6.
+
+report.json always says how the run ended: `stage` is the last step started (preflight, install, initial,
+touched, background, resumed, saved, relaunched) and, when the phone or its connection stopped the run (a locked
+phone, a devicectl connection that is gone) rather than the app, `blocked` names the cause. A run whose cleanup
+fails has not passed: `passed` is false and `error` says why. acceptance.py from-check reads both.
 """
 import argparse
 import hashlib
@@ -25,6 +30,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -38,6 +44,10 @@ REPORT_SOURCE = 'Library/Application Support/engine/mobile-report.json'
 SETTINGS = 'com.apple.Preferences'
 WAIT_S = 90
 POLL_S = float(os.environ.get('ENGINE_DEVICE_POLL_S', '0.5'))  # tests shorten it
+
+
+class DevicectlError(RuntimeError):
+    """`xcrun devicectl` exited non-zero."""
 
 
 def find_values(node, key):
@@ -84,7 +94,7 @@ def main():
     if not (signed / 'embedded.mobileprovision').is_file():
         raise ValueError(f'{signed} has no embedded.mobileprovision; sign it with scripts/sign-ios-dev.py')
     subprocess.run(['codesign', '--verify', '--strict', str(signed)], check=True, capture_output=True, timeout=60)
-    report = {'passed': False, 'device': udid, 'app_id': app, 'steps': {}, 'crashes': 0, 'touch_mode': args.touch, 'emulator': False,
+    report = {'passed': False, 'device': udid, 'app_id': app, 'steps': {}, 'crashes': 0, 'touch_mode': args.touch, 'emulator': False, 'stage': 'preflight',
               'scope': 'iOS device lifecycle, input and save behavior; no GPU, thermal or audible-output performance claim'}
     state = {'pid': None}
 
@@ -95,8 +105,24 @@ def main():
             done = subprocess.run(['xcrun', 'devicectl', *map(str, parts), '--json-output', str(target)],
                                   capture_output=True, text=True, timeout=timeout)
             if done.returncode != 0:
-                raise RuntimeError(f'devicectl {" ".join(map(str, parts[:3]))} exited {done.returncode}: {(done.stderr + done.stdout)[-1500:]}')
+                raise DevicectlError(f'devicectl {" ".join(map(str, parts[:3]))} exited {done.returncode}: {(done.stderr + done.stdout)[-1500:]}')
             return json.loads(target.read_text()).get('result', {}) if target.exists() else {}
+
+    def device_lost():
+        """True when devicectl cannot reach the phone any more: unplugged, tunnel down or not paired."""
+        try:
+            details = ctl('device', 'info', 'details', '--device', udid, timeout=60)
+        except (DevicectlError, subprocess.SubprocessError, OSError):
+            return True
+        return any(state != 'connected' for state in find_values(details, 'tunnelState'))
+
+    def blocked_kind(error):
+        """Why the phone rather than the app stopped the run; None for a real failure."""
+        if isinstance(error, DevicectlError) and re.search(r'unlocked|device is locked|\bLocked\b', str(error)):
+            return 'developer action'  # unlock the phone and keep it awake
+        if isinstance(error, (DevicectlError, subprocess.SubprocessError, TimeoutError, OSError)) and device_lost():
+            return 'devicectl connection lost'
+        return None
 
     def step(name, automation):
         report['steps'][name] = {'automation': automation}
@@ -164,10 +190,12 @@ def main():
         report['manufacturer'] = 'Apple'
         report['os'] = properties.get('osVersionNumber') or 'unknown'
         report['page_size'] = 16384  # every arm64 iPhone since the A9 uses 16 KB pages; devicectl does not report it
+        report['stage'] = 'install'
         if app in find_values(ctl('device', 'info', 'apps', '--device', udid, '--bundle-id', app), 'bundleIdentifier'):
             ctl('device', 'uninstall', 'app', '--device', udid, app)  # clears this fixture's old saves
         ctl('device', 'install', 'app', '--device', udid, signed)
         step('install', 'scripted')
+        report['stage'] = 'initial'
         launch(app, '--terminate-existing')
         step('launch', 'scripted')
         initial = wait_report(lambda r: (r.get('presented_frames') or 0) >= 1 and r.get('focused'), 'initial')
@@ -176,6 +204,7 @@ def main():
         def touched_when(r):
             return r.get('action_samples', 0) > 0 and r.get('touch_events', 0) >= 2
 
+        report['stage'] = 'touched'
         if args.touch == 'xctest':
             subprocess.run(['xcodebuild', 'test-without-building', '-xctestrun', str(args.xctestrun), '-destination', 'id=' + udid,
                             '-parallel-testing-enabled', 'NO'], check=True, capture_output=True, timeout=240)
@@ -184,20 +213,24 @@ def main():
             print('On the iPhone, tap the left touch control twice (the blue "Move right" button), then wait.', flush=True)
             step('touched', 'assisted')
         moved = wait_report(touched_when, 'touched')
+        report['stage'] = 'background'
         background_report = background('background')
         time.sleep(1)
         advance = read_report()['tick'] - background_report['tick']
         if advance != 0:
             raise AssertionError('Background advanced simulation')
+        report['stage'] = 'resumed'
         launch(app)  # brings the running app back to the foreground
         step('resumed', 'scripted')
         resumed = wait_report(lambda r: r.get('resumes', 0) > initial['resumes'] and (r.get('presented_frames') or 0) >= 1 and r.get('focused') and r['tick'] > background_report['tick'], 'resumed')
         if resumed['action_samples'] != background_report['action_samples']:
             raise AssertionError('Held touch survived suspension')
+        report['stage'] = 'saved'
         saved = background('saved')
         if alive() is False:
             report['crashes'] += 1
             raise AssertionError('The app process exited while backgrounded')
+        report['stage'] = 'relaunched'
         ctl('device', 'process', 'terminate', '--device', udid, '--pid', state['pid'])
         step('relaunched', 'scripted')
         launch(app)
@@ -209,19 +242,32 @@ def main():
                       restored_checkpoint_hash=relaunched['restored_checkpoint_hash'], touch_events=moved['touch_events'], action_samples=moved['action_samples'])
     except BaseException as error:
         report['error'] = str(error)
+        kind = blocked_kind(error)
+        if kind:
+            report['blocked'] = kind
+            report['error'] += f' (BLOCKED: {kind})'
         raise
     finally:
-        try:
-            if state['pid'] is not None:
-                try:
-                    ctl('device', 'process', 'terminate', '--device', udid, '--pid', state['pid'])
-                except (RuntimeError, subprocess.SubprocessError):
-                    pass  # already gone
-        finally:
-            report['storage'] = finish_proof(out)
-            (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
-            if 'cleanup_failed' in report['storage']:
-                raise RuntimeError(report['storage']['cleanup_failed'])
+        problems = []  # whatever the cleanup could not do; any of it fails a run that had passed
+        if state['pid'] is not None:
+            try:
+                ctl('device', 'process', 'terminate', '--device', udid, '--pid', state['pid'])
+            except (DevicectlError, subprocess.SubprocessError, OSError) as error:
+                if device_lost():  # otherwise the process is already gone
+                    problems.append(f'cleanup failed: could not terminate the app (BLOCKED: devicectl connection lost): {str(error)[-300:]}')
+                    report.setdefault('blocked', 'devicectl connection lost')
+        report['storage'] = finish_proof(out)
+        if 'cleanup_failed' in report['storage']:
+            problems.append('cleanup failed: ' + report['storage']['cleanup_failed'])
+        failure = None
+        if problems and report['passed']:
+            report.update(passed=False, error='; '.join(problems))  # a run whose cleanup failed has not passed
+            failure = RuntimeError(report['error'])
+        elif problems:
+            report['cleanup_error'] = '; '.join(problems)  # the run's own error stays the first one
+        (out / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
+        if failure:
+            raise failure
 
 
 if __name__ == '__main__':

@@ -105,7 +105,7 @@ def check_android():
     emulator = sdk / 'emulator/emulator'
     avd = os.environ.get('AVD', '')
     if emulator.is_file() and avd in run(str(emulator), '-list-avds')[1].split():
-        ok(f'emulator and AVD {avd} (start it read-only, see plan/spikes.md section 1.3)')
+        ok(f'emulator and AVD {avd} (start it with -no-window -no-snapshot-save, see plan/spikes.md section 1.3)')
     else:
         missing(f'emulator with AVD {avd}', 'developer action: Android Studio Device Manager')
 

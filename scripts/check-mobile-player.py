@@ -8,8 +8,25 @@ physical GPU/audio performance from an emulator. Output owns reports only.
 Works on an emulator and, unchanged, on a physical phone's adb serial (USB or Wi-Fi
 debugging): it records the device facts, wakes the screen and touches only the
 allowlisted fixture app id. `--touch-span-s S` with S above 1 taps every 0.5 s for S
-seconds before backgrounding (S = 60 gives a trace of about 3,600 input frames); the
-run fails if any recorded input trace is truncated.
+seconds before backgrounding.
+
+The app's input trace holds at most 4,096 frames and counts every focused tick from launch,
+through background and resume (EI-115), so `resumed.json` carries the launch overhead plus
+S times the tick rate, so S = 60 overflows on any device that holds 60 ticks per second. A device ticks at 4 per presented frame up
+to 60 per second: the hk_pixel8 AVD presents about 9.5 frames per second, about 36 ticks per
+second (S = 40 gave 1,767 frames at background and 1,779 at resume). On a phone at 60 ticks
+per second S of about 45 is the most that fits after the 1,412-frame overhead recorded in
+docs/mobile-acceptance.json, so 40 stays inside the bound everywhere. The run fails if any
+recorded trace is truncated.
+
+Crash markers are counted only in logcat lines written since the device clock read before
+anything is installed (`logcat -d -T`; the log buffer is shared, so it is never cleared).
+
+report.json always says how the run ended: `stage` is the last step started (preflight,
+install, initial, touched, background, resumed, saved, relaunched) and, when the device or
+its connection stopped the run (a locked device, a lost adb connection) rather than the app,
+`blocked` names the cause. A run whose cleanup fails (force-stop, the logcat read, the
+storage cleanup) has not passed: `passed` is false and `error` says why.
 """
 import argparse
 import json
@@ -24,6 +41,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / 'mobile'))
 from fixture_ids import resolve  # noqa: E402
 
 TAP_PERIOD_S = 0.5
+WAIT_S = 90  # how long one step waits for the app's report
+
+
+class Blocked(RuntimeError):
+    """The device, not the app, stopped the run: a developer action or the lab has to put it right."""
+
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind
 
 
 def count_crashes(logcat, app):
@@ -32,8 +58,16 @@ def count_crashes(logcat, app):
     return sum(1 for line in logcat.splitlines() if pattern.search(line))
 
 
+def explain(error):
+    """str(error), plus what the failed command printed on stderr."""
+    said = getattr(error, 'stderr', None)
+    if isinstance(said, bytes):
+        said = said.decode(errors='replace')
+    return f'{error}: {said.strip()[-300:]}' if said and said.strip() else str(error)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--adb', type=Path, required=True)
     parser.add_argument('--serial', required=True)
@@ -49,16 +83,34 @@ def main():
         raise ValueError('Expected an Android export')
     if manifest['app_id'] != app:
         raise ValueError(f'Acceptance requires the dedicated {app} app ID, not {manifest["app_id"]}')
-    report = {'passed': False, 'device': args.serial, 'app_id': app, 'touch_span_s': args.touch_span_s, 'scope': 'Android lifecycle, input and save behavior; no physical GPU or audible-output performance claim'}
+    report = {'passed': False, 'device': args.serial, 'app_id': app, 'touch_span_s': args.touch_span_s, 'stage': 'preflight',
+              'scope': 'Android lifecycle, input and save behavior; no physical GPU or audible-output performance claim'}
 
     def adb(*parts, binary=False):
-        return subprocess.check_output([str(args.adb), '-s', args.serial, *map(str, parts)], timeout=90, text=not binary, errors=None if binary else 'replace')
+        return subprocess.check_output([str(args.adb), '-s', args.serial, *map(str, parts)], stderr=subprocess.PIPE, timeout=90,
+                                       text=not binary, errors=None if binary else 'replace')
+
+    def device_lost():
+        """True when adb cannot reach the serial any more: unplugged, offline, unauthorized or the adb server gone."""
+        try:
+            state = subprocess.run([str(args.adb), '-s', args.serial, 'get-state'], capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return True
+        return state.returncode != 0 or state.stdout.strip() != 'device'
+
+    def blocked_kind(error):
+        """Why the device rather than the app stopped the run; None for a real failure."""
+        if isinstance(error, Blocked):
+            return error.kind
+        if isinstance(error, (subprocess.SubprocessError, TimeoutError, OSError)) and device_lost():
+            return 'adb connection lost'
+        return None
 
     def read_report():
         return json.loads(adb('shell', 'run-as', app, 'cat', 'files/mobile-report.json'))
 
     def wait_report(predicate, name):
-        deadline = time.monotonic() + 90
+        deadline = time.monotonic() + WAIT_S
         last = None
         while time.monotonic() < deadline:
             try:
@@ -79,7 +131,9 @@ def main():
     def prop(name):
         return adb('shell', 'getprop', name).strip()
 
+    started = None  # the device clock, read before anything is installed: only logcat lines from here on are this run's
     try:
+        started = int(adb('shell', 'date', '+%s').strip())
         report['device_model'] = prop('ro.product.model')
         report['manufacturer'] = prop('ro.product.manufacturer')
         report['android_release'] = prop('ro.build.version.release')
@@ -102,7 +156,8 @@ def main():
         except subprocess.CalledProcessError:
             user_state = None  # an Android release without the command: let the launch speak for itself
         if user_state == 'RUNNING_LOCKED':
-            raise RuntimeError(f'{args.serial} is locked (user 0 is RUNNING_LOCKED): unlock it, then rerun. Nothing was installed (BLOCKED: developer action)')
+            raise Blocked('developer action', f'{args.serial} is locked (user 0 is RUNNING_LOCKED): unlock it, then rerun. Nothing was installed')
+        report['stage'] = 'install'
         # Each development export has its own signing key. Reset only this
         # dedicated fixture so reruns also work across differently signed APKs.
         if ('package:' + app) in adb('shell', 'pm', 'list', 'packages', app).splitlines():
@@ -111,8 +166,10 @@ def main():
         # This app ID belongs to the dedicated proof fixture. Never clear saves
         # for arbitrary user applications as a side effect of verification.
         adb('shell', 'pm', 'clear', app)
+        report['stage'] = 'initial'
         adb('shell', 'am', 'start', '-n', app + '/android.app.NativeActivity')
         initial = wait_report(lambda r: (r.get('presented_frames') or 0) >= 1 and r.get('focused'), 'initial')
+        report['stage'] = 'touched'
         scale = initial['viewport']['scale']
         windows = adb('shell', 'dumpsys', 'window', 'windows')
         section = windows.split(app + '/android.app.NativeActivity}:', 1)[1].split('\n  Window #', 1)[0]
@@ -132,18 +189,22 @@ def main():
                 time.sleep(max(0.0, TAP_PERIOD_S - (time.monotonic() - tapped)))
         moved = wait_report(lambda r: r.get('action_samples', 0) > 0 and r.get('touch_events', 0) >= 2, 'touched')
         (out / 'android.png').write_bytes(adb('exec-out', 'screencap', '-p', binary=True))
+        report['stage'] = 'background'
         adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
         background = wait_report(lambda r: not r.get('focused') and r.get('renderer') is None, 'background')
         time.sleep(1)
         background_advance = read_report()['tick'] - background['tick']
         if background_advance != 0:
             raise AssertionError('Background advanced simulation')
+        report['stage'] = 'resumed'
         adb('shell', 'am', 'start', '-n', app + '/android.app.NativeActivity')
         resumed = wait_report(lambda r: r.get('resumes', 0) > initial['resumes'] and (r.get('presented_frames') or 0) >= 1 and r.get('focused') and r['tick'] > background['tick'], 'resumed')
         if resumed['action_samples'] != background['action_samples']:
             raise AssertionError('Held touch survived suspension')
+        report['stage'] = 'saved'
         adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
         saved = wait_report(lambda r: not r.get('focused') and r.get('renderer') is None and r['tick'] >= resumed['tick'], 'saved')
+        report['stage'] = 'relaunched'
         adb('shell', 'am', 'force-stop', app)
         adb('shell', 'am', 'start', '-n', app + '/android.app.NativeActivity')
         relaunched = wait_report(lambda r: r.get('loaded_save') and (r.get('presented_frames') or 0) >= 1 and r.get('focused'), 'relaunched')
@@ -151,28 +212,46 @@ def main():
             raise AssertionError('Relaunch did not restore the exact saved checkpoint')
         report.update(passed=True, trace_frames=len(background['input_frames']), background_advance_ticks=background_advance, restore_exact=True, faults=0, initial_tick=initial['tick'], background_tick=background['tick'], resumed_tick=resumed['tick'], saved_tick=saved['tick'], restored_checkpoint_hash=relaunched['restored_checkpoint_hash'], touch_events=moved['touch_events'], action_samples=moved['action_samples'])
     except BaseException as error:
-        report['error'] = str(error)
+        report['error'] = explain(error)
+        kind = blocked_kind(error)
+        if kind:
+            report['blocked'] = kind
+            report['error'] += f' (BLOCKED: {kind})'
         raise
     finally:
-        crashed = False
+        problems, crash_problem = [], None  # problems: whatever the cleanup could not do or read back
         try:
             adb('shell', 'am', 'force-stop', app)
-            logcat = adb('logcat', '-d', '-t', '2000')
-            (out / 'logcat.txt').write_text(logcat)
-            report['crashes'] = count_crashes(logcat, app)
-            if report['crashes'] and report['passed']:
-                report['passed'] = False
-                report['error'] = f"{report['crashes']} crash or ANR marker(s) for {app} in logcat.txt"
-                crashed = True
-        finally:
-            report['storage'] = finish_proof(out)
-            text = json.dumps(report, indent=2) + '\n'
-            (out / 'report.json').write_text(text)
-            (out / 'mobile-report.json').write_text(text)  # the name this script used before report.json
-            if 'cleanup_failed' in report['storage']:
-                raise RuntimeError(report['storage']['cleanup_failed'])
-        if crashed:
-            raise RuntimeError(report['error'])
+            if started is not None:
+                # Only this run's lines: the log buffer is shared with earlier runs of the fixture on the same device, so it
+                # is never cleared (`logcat -c`) and never cut to a line count (`-t`), which would drop a crash of a long run.
+                logcat = adb('logcat', '-d', '-T', f'{started}.000')
+                (out / 'logcat.txt').write_text(logcat)
+                report['crashes'] = count_crashes(logcat, app)
+                if report['crashes']:
+                    crash_problem = f"{report['crashes']} crash or ANR marker(s) for {app} in logcat.txt"
+        except (subprocess.SubprocessError, OSError) as error:
+            problems.append(f'cleanup failed: {explain(error)}')
+            kind = blocked_kind(error)
+            if kind:
+                report.setdefault('blocked', kind)
+                problems[-1] += f' (BLOCKED: {kind})'
+        report['storage'] = finish_proof(out)
+        if 'cleanup_failed' in report['storage']:
+            problems.append('cleanup failed: ' + report['storage']['cleanup_failed'])
+        failure = None
+        found = problems + ([crash_problem] if crash_problem else [])
+        if report['passed'] and found:
+            # A run whose cleanup failed or whose app crashed has not passed.
+            report.update(passed=False, error='; '.join(found))
+            failure = RuntimeError(report['error'])
+        elif problems:
+            report['cleanup_error'] = '; '.join(problems)  # the run's own error stays the first one
+        text = json.dumps(report, indent=2) + '\n'
+        (out / 'report.json').write_text(text)
+        (out / 'mobile-report.json').write_text(text)  # the name this script used before report.json
+        if failure:
+            raise failure
 
 
 if __name__ == '__main__':

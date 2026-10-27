@@ -263,6 +263,12 @@ def fail(message):
     sys.stderr.write(message + '\n'); sys.exit(1)
 def option(name):
     return a[a.index(name) + 1]
+if os.environ.get('FAKE_UNPLUG_AT') and os.environ['FAKE_UNPLUG_AT'] in cmd:
+    state['gone'] = True   # the cable is pulled while this command runs
+if state.get('gone'):
+    json.dump(state, open(path, 'w')); fail('ERROR: The specified device was not found. (com.apple.dt.CoreDeviceError error 1000)')
+if os.environ.get('FAKE_LOCKED') and cmd == 'device process launch':
+    fail('ERROR: Unable to launch com.engine.mobilefixture because the device was not, or could not be, unlocked. (BSErrorCodeDescription = Locked)')
 if cmd == 'device info details':
     result = {'hardwareProperties': {'marketingName': 'iPhone 15', 'productType': 'iPhone15,4'}, 'deviceProperties': {'osVersionNumber': '27.0'}}
 elif cmd == 'device info apps':
@@ -332,10 +338,19 @@ a = sys.argv[1:]
 assert a[:2] == ['-s', 'PHONE123'], a
 a = a[2:]
 app = 'com.engine.mobilefixture'
+state['clock'] = state.get('clock', 1000) + 1   # the device clock: one second per adb call
 def save():
     json.dump(state, open(path, 'w'))
 def say(text=''):
     sys.stdout.write(text); save(); sys.exit(0)
+if os.environ.get('FAKE_UNPLUG_AT') and os.environ['FAKE_UNPLUG_AT'] in ' '.join(a):
+    state['gone'] = True   # the cable is pulled while this command runs
+if state.get('gone'):
+    save(); sys.stderr.write("error: device 'PHONE123' not found\n"); sys.exit(1)
+if a[0] == 'get-state':
+    say('device\n')
+if a[:3] == ['shell', 'date', '+%s']:
+    say('%d\n' % state['clock'])
 if a[0] == 'shell' and a[1] == 'getprop':
     say({'ro.product.model': 'Pixel 8a', 'ro.product.manufacturer': 'Google', 'ro.build.version.release': '16',
          'ro.build.version.sdk': '36', 'ro.kernel.qemu': ''}[a[2]] + '\n')
@@ -385,15 +400,29 @@ if a[:2] == ['shell', 'wm']:
 if a[0] == 'exec-out':
     sys.stdout.buffer.write(b'\x89PNG'); save(); sys.exit(0)
 if a[0] == 'logcat':
-    say(os.environ.get('FAKE_LOGCAT', 'I nothing\n'))
+    assert '-d' in a and '-c' not in a and '-t' not in a, 'logcat must dump with -d, never clear (-c) or cut to a line count (-t): %r' % a
+    if os.environ.get('FAKE_LOGCAT_FAILS'):
+        sys.stderr.write('logcat: Unable to open log device\n'); sys.exit(1)
+    since = float(a[a.index('-T') + 1])   # epoch seconds, the format that needs no time zone
+    say(''.join(line + '\n' for at, line in json.loads(os.environ.get('FAKE_LOGCAT', '[]')) if at >= since))
 sys.stderr.write('unsupported %r\n' % a); sys.exit(1)
 """
+
+
+def recorded(check_dir):
+    """What acceptance.py from-check would record for a check output: [(case id, status)]."""
+    spec = importlib.util.spec_from_file_location('acceptance', SCRIPTS / 'device-lab/acceptance.py')
+    acceptance = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(acceptance)
+    return [(case['id'], case['status']) for case in acceptance.cases_from_check(check_dir)[1]]
 
 
 class AndroidDeviceFlow(unittest.TestCase):
     """check-mobile-player.py against a scripted fake adb: device facts, the tap loop, trace bound and crash markers."""
 
-    def run_flow(self, *extra, truncate=False, logcat=None, user_state=None):
+    BEFORE, AFTER = 1, 10**10  # logcat timestamps (epoch seconds) before and after the fake device's clock (about 1,000 when a run starts)
+
+    def run_flow(self, *extra, truncate=False, logcat=None, user_state=None, unplug_at=None, logcat_fails=False, broken_storage=False):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -411,9 +440,17 @@ class AndroidDeviceFlow(unittest.TestCase):
         if truncate:
             env['FAKE_TRUNCATE'] = '1'
         if logcat:
-            env['FAKE_LOGCAT'] = logcat
+            env['FAKE_LOGCAT'] = json.dumps(logcat)
         if user_state:
             env['FAKE_USER_STATE'] = user_state
+        if unplug_at:
+            env['FAKE_UNPLUG_AT'] = unplug_at
+        if logcat_fails:
+            env['FAKE_LOGCAT_FAILS'] = '1'
+        if broken_storage:
+            # build_storage.finish_proof refuses a project whose .engine is a symlink: its cleanup fails, the run's own steps do not
+            (out / 'engine.toml').write_text('')
+            (out / '.engine').symlink_to(root)
         done = subprocess.run([sys.executable, SCRIPTS / 'check-mobile-player.py', '--output', out, '--adb', adb, '--serial', 'PHONE123', *extra],
                               capture_output=True, text=True, env=env, timeout=180, cwd=SCRIPTS)
         return done, out, json.loads(state.read_text())
@@ -427,6 +464,7 @@ class AndroidDeviceFlow(unittest.TestCase):
         self.assertEqual((report['device_model'], report['manufacturer'], report['android_release'], report['sdk'], report['page_size'], report['gpu'], report['emulator']),
                          ('Pixel 8a', 'Google', '16', 36, 16384, 'ARM, Mali-G715, OpenGL ES 3.2', False))
         self.assertEqual((report['crashes'], report['faults'], report['background_advance_ticks'], report['restore_exact']), (0, 0, 0, True))
+        self.assertEqual((report['stage'], 'blocked' in report, 'error' in report), ('relaunched', False, False))
         self.assertEqual(state['events'], ['swipe'])
         for name in ('initial', 'touched', 'background', 'resumed', 'saved', 'relaunched'):
             self.assertTrue((out / f'{name}.json').is_file())
@@ -446,12 +484,43 @@ class AndroidDeviceFlow(unittest.TestCase):
         report = json.loads((out / 'report.json').read_text())
         self.assertFalse(report['passed'])
         self.assertIn('input trace truncated', report['error'])
+        self.assertNotIn('blocked', report)  # the app failed, not the phone
+        self.assertEqual(recorded(out), [('DL-LIFE', 'failed'), ('DL-TOUCH', 'failed')])  # it failed at the first wait: before the touch step
 
-    def test_a_crash_marker_in_logcat_fails_a_run_that_otherwise_passed(self):
-        done, out, _ = self.run_flow(logcat='E AndroidRuntime: Process: com.engine.mobilefixture, PID: 1\n')
+    def test_a_crash_marker_of_this_run_fails_it_however_long_the_log_is(self):
+        crash = 'E AndroidRuntime: Process: com.engine.mobilefixture, PID: 1'
+        done, out, _ = self.run_flow(logcat=[[self.AFTER, crash]] + [[self.AFTER, 'I filler']] * 2500)  # more than the old 2,000-line window
         self.assertNotEqual(done.returncode, 0)
         report = json.loads((out / 'report.json').read_text())
         self.assertEqual((report['passed'], report['crashes']), (False, 1))
+
+    def test_a_crash_from_before_the_run_is_not_counted(self):
+        # The emulator's log buffer is shared: an earlier run of the same fixture may have crashed (run-1351).
+        done, out, _ = self.run_flow(logcat=[[self.BEFORE, 'E AndroidRuntime: Process: com.engine.mobilefixture, PID: 1'],
+                                             [self.AFTER, 'I com.engine.mobilefixture: fine']])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        report = json.loads((out / 'report.json').read_text())
+        self.assertEqual((report['passed'], report['crashes']), (True, 0))
+        self.assertNotIn('Process:', (out / 'logcat.txt').read_text())
+
+    def test_a_log_that_cannot_be_read_fails_a_run_that_passed(self):
+        done, out, _ = self.run_flow(logcat_fails=True)
+        self.assertNotEqual(done.returncode, 0)
+        report = json.loads((out / 'report.json').read_text())
+        self.assertEqual(report, json.loads((out / 'mobile-report.json').read_text()))
+        self.assertFalse(report['passed'])
+        self.assertIn('cleanup failed', report['error'])
+        self.assertIn('Unable to open log device', report['error'])
+        self.assertNotIn('crashes', report)
+        self.assertNotIn('blocked', report)  # the phone is still there: this is not a connection problem
+
+    def test_a_storage_cleanup_that_fails_fails_a_run_that_passed(self):
+        done, out, _ = self.run_flow(broken_storage=True)
+        self.assertNotEqual(done.returncode, 0)
+        report = json.loads((out / 'report.json').read_text())
+        self.assertIn('cleanup_failed', report['storage'])
+        self.assertFalse(report['passed'])
+        self.assertIn('cleanup failed', report['error'])
 
     def test_a_locked_device_is_named_before_anything_is_installed(self):
         done, out, state = self.run_flow(user_state='RUNNING_LOCKED')
@@ -459,7 +528,19 @@ class AndroidDeviceFlow(unittest.TestCase):
         report = json.loads((out / 'report.json').read_text())
         self.assertFalse(report['passed'])
         self.assertIn('is locked (user 0 is RUNNING_LOCKED)', report['error'])
+        self.assertEqual((report['blocked'], report['stage']), ('developer action', 'preflight'))
+        self.assertEqual(recorded(out), [('DL-LIFE', 'blocked')])
         self.assertFalse(state['installed'])
+
+    def test_a_forced_adb_disconnect_is_blocked_not_failed(self):
+        done, out, _ = self.run_flow(unplug_at='dumpsys window')
+        self.assertNotEqual(done.returncode, 0)
+        report = json.loads((out / 'report.json').read_text())
+        self.assertFalse(report['passed'])
+        self.assertEqual((report['blocked'], report['stage']), ('adb connection lost', 'touched'))
+        self.assertIn('BLOCKED: adb connection lost', report['error'])
+        self.assertIn("device 'PHONE123' not found", report['error'])  # what adb said is kept
+        self.assertEqual(recorded(out), [('DL-LIFE', 'blocked')])
 
     def test_it_refuses_an_app_id_outside_the_allowlist(self):
         done, _, _ = self.run_flow('--app-id', 'com.android.settings')
@@ -470,7 +551,7 @@ class AndroidDeviceFlow(unittest.TestCase):
 class IosDeviceFlow(unittest.TestCase):
     """check-ios-device.py against a scripted fake of `xcrun devicectl`: the flow, the report files and the safety rules."""
 
-    def run_flow(self, refuse_settings):
+    def run_flow(self, refuse_settings=False, unplug_at=None, locked=False, broken_storage=False):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -492,6 +573,13 @@ class IosDeviceFlow(unittest.TestCase):
         env = dict(os.environ, PATH=f'{bin_dir}:{os.environ["PATH"]}', FAKE_STATE=str(state), ENGINE_DEVICE_POLL_S='0.01')
         if refuse_settings:
             env['FAKE_REFUSE_SETTINGS'] = '1'
+        if unplug_at:
+            env['FAKE_UNPLUG_AT'] = unplug_at
+        if locked:
+            env['FAKE_LOCKED'] = '1'
+        if broken_storage:
+            (out / 'engine.toml').write_text('')
+            (out / '.engine').symlink_to(root)  # build_storage.finish_proof refuses it: the cleanup fails, the run's steps do not
         done = subprocess.run([sys.executable, SCRIPTS / 'check-ios-device.py', '--output', out, '--device', '00008140-001234567890001C'],
                               capture_output=True, text=True, env=env, timeout=120, cwd=SCRIPTS)
         return done, out, json.loads(state.read_text())
@@ -505,6 +593,7 @@ class IosDeviceFlow(unittest.TestCase):
                          {'install': 'scripted', 'launch': 'scripted', 'touched': 'assisted', 'background': 'scripted',
                           'resumed': 'scripted', 'saved': 'scripted', 'relaunched': 'scripted'})
         self.assertEqual((report['crashes'], report['faults'], report['background_advance_ticks'], report['restore_exact']), (0, 0, 0, True))
+        self.assertEqual((report['stage'], 'blocked' in report), ('relaunched', False))
         self.assertEqual((report['device_model'], report['os'], report['gpu'], report['page_size']), ('iPhone 15', '27.0', 'Apple A16 GPU', 16384))
         for name in ('initial', 'touched', 'background', 'resumed', 'saved', 'relaunched'):
             self.assertIn('input_frames', json.loads((out / f'{name}.json').read_text()))
@@ -517,6 +606,30 @@ class IosDeviceFlow(unittest.TestCase):
         steps = json.loads((out / 'report.json').read_text())['steps']
         self.assertEqual((steps['background']['automation'], steps['saved']['automation']), ('assisted', 'assisted'))
         self.assertIn('press Home or swipe up', done.stdout)
+
+    def test_a_lost_devicectl_connection_is_blocked_not_failed(self):
+        done, out, _ = self.run_flow(unplug_at='device install app')
+        self.assertNotEqual(done.returncode, 0)
+        report = json.loads((out / 'report.json').read_text())
+        self.assertFalse(report['passed'])
+        self.assertEqual((report['blocked'], report['stage']), ('devicectl connection lost', 'install'))
+        self.assertIn('BLOCKED: devicectl connection lost', report['error'])
+        self.assertEqual(recorded(out), [('DL-LIFE', 'blocked')])
+
+    def test_a_locked_phone_is_blocked_as_a_developer_action(self):
+        done, out, _ = self.run_flow(locked=True)
+        self.assertNotEqual(done.returncode, 0)
+        report = json.loads((out / 'report.json').read_text())
+        self.assertEqual((report['passed'], report['blocked'], report['stage']), (False, 'developer action', 'initial'))
+        self.assertEqual(recorded(out), [('DL-LIFE', 'blocked')])
+
+    def test_a_storage_cleanup_that_fails_fails_a_run_that_passed(self):
+        done, out, _ = self.run_flow(broken_storage=True)
+        self.assertNotEqual(done.returncode, 0)
+        report = json.loads((out / 'report.json').read_text())
+        self.assertIn('cleanup_failed', report['storage'])
+        self.assertFalse(report['passed'])
+        self.assertIn('cleanup failed', report['error'])
 
     def test_it_refuses_an_app_id_outside_the_allowlist(self):
         done = subprocess.run([sys.executable, SCRIPTS / 'check-ios-device.py', '--output', '/nonexistent', '--device', 'x', '--app-id', 'com.apple.Preferences'],

@@ -30,7 +30,7 @@ export WASM_BINDGEN="${WASM_BINDGEN:-$_hk_root/tools/wasm-bindgen-0.2.129/bin/wa
 export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
 export HL="${HL:-$_hk_root/plan/heavy_lock.py}"
 export SIM_UDID="${SIM_UDID:-61C164D3-4E15-4F30-B277-E87E5E5BE7FE}"   # the developer's booted iPhone 17 Simulator: never boot, erase or shut down
-export AVD="${AVD:-alchemino_pixel8}"                                 # the developer's AVD: never wipe; start with -read-only -no-snapshot-save
+export AVD="${AVD:-hk_pixel8}"                                        # the program's own lock-free test AVD (android-36 Pixel 8): start it with -no-window -no-snapshot-save
 _hk_ndk_bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$_hk_ndk_bin/aarch64-linux-android26-clang"
 export CC_aarch64_linux_android="$_hk_ndk_bin/aarch64-linux-android26-clang"
