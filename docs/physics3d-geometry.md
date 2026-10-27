@@ -46,6 +46,11 @@ policy; gaps remain empty and overlapping parts contribute to mass properties.
 At most 32,768 authored hull points exist in one physics world, alongside the
 existing body and triangle budgets.
 
+Hull faces with more than four vertices (for example a coin's octagonal caps) generate
+face contacts from four vertices spread around the face, so thin discs rest stably on
+boxes, heightfields and triangle meshes, including across triangle seams. See the
+vendored Parry patch in [crates/vendor/README.md](../crates/vendor/README.md).
+
 Optional `engine.collision_groups@1` contains unsigned 32-bit `memberships` and
 `filter`. Both directions must match for collision: `(A.memberships & B.filter)`
 and `(B.memberships & A.filter)` must be nonzero. Omission preserves all-enabled

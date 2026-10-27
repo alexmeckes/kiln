@@ -957,18 +957,22 @@ impl PolygonalFeatureMap for ConvexPolyhedron {
 
         let face = &self.faces[best_fid];
         let i1 = face.first_vertex_or_edge;
-        // TODO: if there are more than 4 vertices, we need to select four vertices that maximize the area.
-        let num_vertices = face.num_vertices_or_edges.min(4);
-        let i2 = i1 + num_vertices;
+        let n = face.num_vertices_or_edges;
+        // ENGINE PATCH (EI-060): a polygonal feature holds four vertices. Faces with more than
+        // four vertices (coins, discs, lathed shapes) contribute four vertices spread around
+        // their boundary, so the clipped contact polygon spans the face and contains its centre
+        // for regular faces. The first four consecutive vertices left half of a coin's base
+        // without contacts. There is no exact maximum-area search: it costs O(n^2) on every
+        // contact, and caching it would change the serialized shape. Integer indices only.
+        let num_vertices = n.min(4);
 
-        for (i, (vid, eid)) in self.vertices_adj_to_face[i1 as usize..i2 as usize]
-            .iter()
-            .zip(self.edges_adj_to_face[i1 as usize..i2 as usize].iter())
-            .enumerate()
-        {
-            out_feature.vertices[i] = self.points[*vid as usize];
-            out_feature.vids[i] = PackedFeatureId::vertex(*vid);
-            out_feature.eids[i] = PackedFeatureId::edge(*eid);
+        for i in 0..num_vertices {
+            let k = if n > 4 { (i * n) / 4 } else { i };
+            let vid = self.vertices_adj_to_face[(i1 + k) as usize];
+            let eid = self.edges_adj_to_face[(i1 + k) as usize];
+            out_feature.vertices[i as usize] = self.points[vid as usize];
+            out_feature.vids[i as usize] = PackedFeatureId::vertex(vid);
+            out_feature.eids[i as usize] = PackedFeatureId::edge(eid);
         }
 
         out_feature.fid = PackedFeatureId::face(best_fid as u32);

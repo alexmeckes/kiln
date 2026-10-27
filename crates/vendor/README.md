@@ -9,7 +9,7 @@ The physics directories below contain upstream Apache-2.0 source, not engine-aut
 Source was copied from the exact crates.io packages. Each directory retains its
 upstream README, original manifest, Cargo VCS provenance and Apache-2.0 LICENSE.
 Upstream tests, examples, benches and their manifest entries/dev dependencies are
-omitted. Runtime patches include the angle and 2D signed-slope corrections plus the diagnostic joint-load observation below. Rust source is also
+omitted. Runtime patches include the angle and 2D signed-slope corrections, the hull face feature selection (EI-060) and the diagnostic joint-load observation below. Rust source is also
 normalized with the repository's pinned Rust 1.98.1 formatter; those formatting
 changes do not alter behavior. Rapier's manifest
 points directly to the adjacent Parry package; engine_physics points directly to
@@ -81,6 +81,42 @@ The 2D row uses the full center angle, so its asymmetric regression uses limits
 `[0, 1.13564]` to exercise the same approximately `0.56782` trigonometric input.
 See the [2D provenance note](rapier2d-0.36.0/ENGINE-PATCH.md) and the shared
 `engine_physics2d/examples/support/mechanisms.rs` checkpoint workload.
+
+## Hull face feature patch (EI-060)
+
+`parry3d-0.31.1/src/shape/convex_polyhedron.rs`,
+`impl PolygonalFeatureMap for ConvexPolyhedron`, `local_support_feature`. A
+`PolygonalFeature` holds at most four vertices. Upstream copies the first four
+vertices of the selected face in face order, so a face with more than four vertices
+(a coin's eight-vertex base) contributes a contact polygon that covers one side of
+the face and misses its centre. Face-face clipping then produces contact points
+under half of the coin. Boxes, heightfields and unflagged triangle meshes hide this
+because `contact_manifold_pfm_pfm` keeps one extra GJK/EPA point. On a triangle mesh
+with `FIX_INTERNAL_EDGES` that point is dropped (the pseudo-normal snap makes the
+normal differ from the GJK direction in its last bits), so the unsupported half of a
+thin hull tips into a triangle, its contact normal turns downward and the two-sided
+mirror pushes the hull through the mesh. Measured on the engine's ring-floor probe,
+10-30% of resting 0.04 m coins sank, and one-sided meshes, contact skin, solver
+iterations and collider flags did not remove the failure.
+
+The patched selection takes `min(n, 4)` vertices. For `n > 4` the vertex in slot `i`
+is the face-local vertex `floor(i * n / 4)`, in face order; for `n <= 4` the indices,
+vertex ids and edge ids are exactly the upstream ones. It uses `u32` index arithmetic
+only: no floating-point operation, no new field and no change to the serialized shape,
+so native and Wasm results stay bit-identical and checkpoints keep their layout. The
+four vertices of a face and their feature ids are the same every tick, which keeps
+contact warm starting stable. A regular face then yields a polygon that contains its
+centre; the exact maximum-area quadrilateral costs O(n^2) per contact and would need
+a cache inside the shape, so it is not used. An edge id belongs to the edge leaving
+its vertex in the face; between two chosen vertices it names the chord's first edge,
+which is stable for a given face and only used to match contacts between ticks.
+
+Regression: `engine_physics/tests/hull_trimesh_contacts.rs` (the selected vertices,
+128 coins resting on a two-sided mesh and 64 coins tumbling off a mound), and
+`examples/physics-coins.scene.json` in `scripts/check-physics-conformance.mjs`, which
+also compares complete native/Wasm snapshots and checkpoints. Remove the patch when
+an upstream Parry release spans the whole face for faces with more than four vertices
+and these regressions pass.
 
 ## Package checksums
 
