@@ -3,6 +3,8 @@ use engine_core::InputState;
 use engine_features::*;
 use engine_runtime::Simulation;
 use serde_json::{Value, json};
+#[path = "support/ui_collection_buttons.rs"]
+mod button_trial;
 #[path = "support/ui_collection_destinations.rs"]
 mod destination_trial;
 #[path = "support/ui_collection_drag.rs"]
@@ -202,9 +204,13 @@ fn run() -> Result<Value, String> {
     }
     cases.push(json!({"name":"removal_cleans_selection","checkpoint":sim.try_checkpoint()?}));
     let presented = presentation_trial::run(&scene, &mut cases)?;
-    Ok(
-        json!({"passed":true,"presented":presented,"scene":scene,"initial":before,"reordered":reordered,"changed_destination":destination_trial::changed_target(&scene)?,"cases":cases,"scope":"1000-item fixed-height lists/grids; exact checkpoints and shared projection. Device checks are separate."}),
-    )
+    let mut result = button_trial::run(&scene, &mut cases)?;
+    let base = json!({"passed":true,"presented":presented,"scene":scene,"initial":before,"reordered":reordered,"changed_destination":destination_trial::changed_target(&scene)?,"cases":cases,"scope":"1000-item fixed-height lists/grids; exact checkpoints and shared projection. Device checks are separate."});
+    result
+        .as_object_mut()
+        .unwrap()
+        .extend(base.as_object().unwrap().clone());
+    Ok(result)
 }
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn collection_trial() -> Result<String, String> {

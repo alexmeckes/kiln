@@ -1,8 +1,9 @@
 # Shipping mobile hosts (design)
 
 Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Drafted 2026-10-26 and
-frozen 2026-10-27 by the MH-01 contract review. Nothing below exists in the tree
-yet. The current Android and iOS hosts are described by
+frozen 2026-10-27 by the MH-01 contract review. The ABI header and compatibility
+checks exist; the replacement shipping hosts and SDK embedding runtime described
+here remain unimplemented. The current Android and iOS hosts are described by
 [mobile exports](mobile-exports.md) and [iOS exports](ios-exports.md), and
 [implementation status](implementation-status.md) stays authoritative: no rule
 here may be cited as current behavior until its package lands with evidence.

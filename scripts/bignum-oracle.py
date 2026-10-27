@@ -9,6 +9,8 @@ after every operation; transcendental expectations come from a separate
     python3 scripts/bignum-oracle.py --out test-assets/bignum/vectors.json
     python3 scripts/bignum-oracle.py --check     # exit 1 unless the file is byte-identical
     python3 scripts/bignum-oracle.py --stats     # vector counts per op
+    python3 scripts/bignum-oracle.py --stress 100000 --stress-dir DIR
+                                                 # EI-029 stress files, never the committed file
 
 The generator is deterministic: random.Random(20261026), driven only through
 getrandbits so the stream is stable across Python versions.
@@ -52,6 +54,9 @@ CTX = Context(prec=18, rounding=ROUND_HALF_EVEN, Emax=MAX_EMAX, Emin=MIN_EMIN, t
 HP = Context(prec=40, rounding=ROUND_HALF_EVEN, Emax=MAX_EMAX, Emin=MIN_EMIN, traps=[InvalidOperation, DivisionByZero])
 # Wide context for display arithmetic (floor quantization, scaling).
 WIDE = Context(prec=80, rounding=ROUND_FLOOR, Emax=MAX_EMAX, Emin=MIN_EMIN, traps=[InvalidOperation])
+
+# Exact arithmetic on binary64 values (at most 767 significant digits) for the from_f64 tie model.
+EXACT = Context(prec=1500, rounding=ROUND_HALF_EVEN, Emax=MAX_EMAX, Emin=MIN_EMIN, traps=[InvalidOperation])
 
 ZERO = Decimal(0)
 ONE = Decimal(1)
@@ -204,13 +209,40 @@ def op_from_u64(v):
     return norm(CTX.plus(Decimal(v)))
 
 
-def op_from_f64(bits):
+def rust_shortest(f, report=None):
+    """Rust's `{:e}` digits for a positive finite f, as a Decimal (EI-030).
+
+    Both languages produce the shortest round-trip digit count n; they differ only on an
+    exact tie between the two n-digit neighbours of the exact value, where Python's repr
+    keeps the even digit and Rust takes the upper one. So: take n from repr, find the two
+    n-digit neighbours of the exact value, keep those that parse back to f, take the
+    nearest and, on an exact tie, the upper one. `report`, a list, receives True for a tie.
+    """
+    n = len(Decimal(repr(f)).normalize().as_tuple().digits)
+    exact = Decimal(f)
+    q = exact.adjusted() - (n - 1)
+    scaled = EXACT.divide(exact, Decimal(1).scaleb(q, context=EXACT))
+    lower = int(scaled.to_integral_value(rounding=ROUND_FLOOR))
+    # lower + 1 may reach 10^n: the carry is the n-digit value 10^(n-1) at quantum q + 1.
+    candidates = [Decimal((0, digits_of(m), q)) for m in (lower, lower + 1)]
+    candidates = [c for c in candidates if float(c) == f]
+    assert candidates, "no n-digit neighbour parses back to %r" % f
+    distance = [abs(EXACT.subtract(c, exact)) for c in candidates]
+    tie = len(candidates) == 2 and distance[0] == distance[1]
+    best = candidates[-1] if tie else candidates[distance.index(min(distance))]
+    assert len(best.normalize().as_tuple().digits) <= n
+    if report is not None:
+        report.append(tie)
+    return best
+
+
+def op_from_f64(bits, report=None):
     f = from_bits(bits)
     if math.isnan(f) or math.isinf(f) or f < 0:
         return "invalid"
     if f == 0:
         return ZERO
-    return norm(CTX.plus(Decimal(repr(f))))
+    return norm(CTX.plus(rust_shortest(f, report)))
 
 
 def op_to_f64(d):
@@ -325,10 +357,13 @@ def op_ln(d):
     return dec_str(t), abs_tol(t)
 
 
-def big_result(log_true):
+POW_F64_K = 1.5  # EI-029: pow_f64's bound is K * 1e-15 * max(1, |log10 result|)
+
+
+def big_result(log_true, factor=1.0):
     """Expectation for a BigNum result 10^log_true: (expect, tol) or None when too
     close to the range border to assert (the implementation's f64 error could cross it).
-    The tolerance is the design's 1e-15 * max(1, |log10 result|)."""
+    The tolerance is the design's 1e-15 * max(1, |log10 result|), times `factor`."""
     margin = 1000
     k = int(log_true.to_integral_value(rounding=ROUND_FLOOR))
     if k > MAX_EXP + margin:
@@ -338,7 +373,7 @@ def big_result(log_true):
     if k > MAX_EXP - margin or k < -MAX_EXP + margin:
         return None
     true = HP.power(Decimal(10), log_true)
-    return dec_str(true), 1e-15 * max(1.0, abs(float(log_true)))
+    return dec_str(true), 1e-15 * max(1.0, abs(float(log_true))) * factor
 
 
 def op_exp10(bits):
@@ -359,13 +394,17 @@ def op_pow_f64(x, bits):
     p = from_bits(bits)
     if math.isnan(p) or math.isinf(p):
         return "invalid", None
+    if p == 1:
+        return canon(x), None
+    if p == 0 or x == ONE:
+        return "1", None
     if x == 0:
         if p > 0:
             return "0", None
         return ("1", None) if p == 0 else ("divide_by_zero", None)
     # A product beyond f64 (+-inf) and a finite one beyond MAX_EXP give the same answer by
     # sign (overflow / 0), so no skip band is needed at f64::MAX.
-    return big_result(HP.multiply(HP.log10(x), Decimal(p)))
+    return big_result(HP.multiply(HP.log10(x), Decimal(p)), POW_F64_K)
 
 
 def op_root(x, n):
@@ -1117,6 +1156,83 @@ def gen_low_band(v, r, n):
             v.add(op="log10", a=canon(x), expect=expect, tol=tol)
 
 
+REGIONS = ["below_half", "half_one", "low_band", "one_ten", "wide"]
+
+# The gate's worst case for bases just below 0.5 (EI-029): 1.149x the 1e-15 base.
+GATE_BASE_SIG = 499999999999967329
+GATE_P_BITS = 0xC04AFCDF1030A020
+
+
+def region_base(r, region):
+    """A pow_f64 base from one EI-029 region."""
+    if region == "below_half":
+        return bn(5 * 10 ** 17 - r.range(1, 10 ** r.range(1, 15)), -1)
+    if region == "half_one":
+        return bn(r.range(5 * 10 ** 17, 10 ** 18 - 1), -1)
+    if region == "low_band":
+        return bn(r.range(10 ** 17, 5 * 10 ** 17 - 1), -1)
+    if region == "one_ten":
+        return bn(r.range(10 ** 17 + 1, 10 ** 18 - 1), 0)
+    while True:  # wide
+        e = r.range(-300, 300)
+        if e not in (-1, 0):
+            return bn(r.range(10 ** 17, 10 ** 18 - 1), e)
+
+
+def region_exponent(r, x):
+    """p with |p * log10 x| = m * 10^e for m in [1000, 9999], e in [-3, 2], from integer
+    draws and 40-digit decimal division only, so the output is byte-stable."""
+    target = Decimal(r.range(1000, 9999)).scaleb(r.range(-3, 2), context=HP)
+    p = float(HP.divide(target, abs(HP.log10(x))))
+    return -p if r.below(2) == 0 else p
+
+
+def gen_pow_regions(v, r, n):
+    """EI-029: n pow_f64 vectors in each of five base regions, with |p x log10 x| in [1, 1e6],
+    then the gate's worst base as a fixed vector. pow_f64 is held to K = 1.5 times the base."""
+    for region in REGIONS:
+        for _ in range(n):
+            x = region_base(r, region)
+            bits = f64_bits_of(region_exponent(r, x))
+            expect, tol = op_pow_f64(x, bits)
+            v.add(op="pow_f64", a=canon(x), f64=bits_hex(bits), expect=expect, tol=tol)
+    x = bn(GATE_BASE_SIG, -1)
+    expect, tol = op_pow_f64(x, GATE_P_BITS)
+    v.add(op="pow_f64", a=canon(x), f64=bits_hex(GATE_P_BITS), expect=expect, tol=tol)
+
+
+# Rust's `{:e}` for the three EI-030 bit patterns, from Rust 1.98.1. The model must reproduce them.
+TIE_BITS = {
+    0x42EC0E0BDF4D8014: "2.4677323442892863e14",
+    0x42B6C9AD25CB3F10: "2.5055449172799063e13",
+    0x424CDA5FDFDB4A00: "2.4784560120657813e11",
+}
+
+
+def gen_f64_ties(v, r, searched, as_mul):
+    """EI-030: from_f64 vectors on exact ties at the shortest length, where Rust and Python's
+    repr disagree. The three known patterns, then `searched` more found by a deterministic
+    search over odd m * 2^-k, and `as_mul` of the searched ones again as mul_f64 vectors."""
+    for bits, rust in TIE_BITS.items():
+        res = op_from_f64(bits)
+        assert canon(res) == rust, "tie model disagrees with Rust for %s" % bits_hex(bits)
+        v.add(op="from_f64", f64=bits_hex(bits), expect=enc(res))
+    found = []
+    while len(found) < searched:
+        k = r.range(1, 8)
+        m = r.range(2 ** 52, 2 ** 53 - 1) | 1
+        bits = f64_bits_of(math.ldexp(float(m), -k))
+        report = []
+        res = op_from_f64(bits, report)
+        if report == [True] and bits not in TIE_BITS and bits not in found:
+            found.append(bits)
+            v.add(op="from_f64", f64=bits_hex(bits), expect=enc(res))
+    for bits in found[:as_mul]:
+        a = mid_bn(r)
+        res = op_mul(a, op_from_f64(bits))
+        v.add(op="mul_f64", a=canon(a), f64=bits_hex(bits), expect=enc(res))
+
+
 PLAN = [
     ("add", gen_add, 3000),
     ("sub", gen_sub, 3000),
@@ -1147,13 +1263,57 @@ def generate():
     gen_root(v, r, 300)
     gen_pow_near_one(v, r, 250)
     gen_low_band(v, r, 300)
+    # Exact algebraic identities must not pass merely under a float tolerance.
+    for x in [ZERO, ONE, bn(10 ** 18 - 1, MAX_EXP), bn(10 ** 17, -MAX_EXP),
+              lit(123456789012345678, -17)]:
+        for p in [0.0, -0.0, 1.0]:
+            expected, _ = op_pow_f64(x, f64_bits_of(p))
+            v.add(op="pow_f64", a=canon(x), f64=bits_hex(f64_bits_of(p)), expect=expected)
+    gen_pow_regions(v, r, 400)
+    gen_f64_ties(v, r, 120, 20)
     return v.items
 
 
-def render(items):
-    head = '{"format":"engine.bignum-vectors@1","generator":"scripts/bignum-oracle.py","seed":%d,"count":%d,\n"vectors":[\n' % (SEED, len(items))
+def render(items, generator="scripts/bignum-oracle.py", seed=SEED):
+    head = '{"format":"engine.bignum-vectors@1","generator":"%s","seed":%d,"count":%d,\n"vectors":[\n' % (generator, seed, len(items))
     lines = [json.dumps(item, separators=(",", ":"), ensure_ascii=True) for item in items]
     return head + ",\n".join(lines) + "\n]}\n"
+
+
+STRESS_SEED = 20261028  # region i uses STRESS_SEED + i
+
+
+def stress_vectors(region_index, n):
+    """n pow_f64 vectors from one region's generator, plus a log10 and a root vector
+    (n from 2 to 9) for every tenth base. Deterministic and independent of the committed file."""
+    r = Rng(STRESS_SEED + region_index)
+    region = REGIONS[region_index]
+    v = Vectors()
+    for i in range(n):
+        x = region_base(r, region)
+        bits = f64_bits_of(region_exponent(r, x))
+        expect, tol = op_pow_f64(x, bits)
+        v.add(op="pow_f64", a=canon(x), f64=bits_hex(bits), expect=expect, tol=tol)
+        if i % 10 == 0:
+            expect, tol = op_log10(x)
+            v.add(op="log10", a=canon(x), expect=expect, tol=tol)
+            degree = r.range(2, 9)
+            expect, tol = op_root(x, degree)
+            item = dict(op="root", a=canon(x), n=str(degree), expect=expect)
+            if tol is not None:
+                item["tol"] = tol
+            v.add(**item)
+    return v.items
+
+
+def write_stress(directory, n):
+    os.makedirs(directory, exist_ok=True)
+    for index, region in enumerate(REGIONS):
+        items = stress_vectors(index, n)
+        path = os.path.join(directory, "stress-%s.json" % region)
+        with open(path, "w", encoding="ascii", newline="\n") as f:
+            f.write(render(items, "scripts/bignum-oracle.py --stress", STRESS_SEED + index))
+        print("wrote %d vectors to %s" % (len(items), path))
 
 
 def main():
@@ -1162,7 +1322,15 @@ def main():
     parser.add_argument("--check", action="store_true", help="regenerate in memory and compare with --path")
     parser.add_argument("--path", default="test-assets/bignum/vectors.json", help="committed file for --check")
     parser.add_argument("--stats", action="store_true", help="print the vector count per op")
+    parser.add_argument("--stress", type=int, metavar="N", help="write N pow_f64 vectors per EI-029 region to --stress-dir")
+    parser.add_argument("--stress-dir", help="output directory for --stress (stress-<region>.json)")
     args = parser.parse_args()
+    if args.stress is not None:
+        if args.stress < 1 or not args.stress_dir:
+            parser.error("--stress needs N >= 1 and --stress-dir")
+        write_stress(args.stress_dir, args.stress)
+        if not (args.out or args.check or args.stats):
+            return 0  # stress mode never touches the committed file
     items = generate()
     text = render(items)
     if args.stats:

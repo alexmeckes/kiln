@@ -35,6 +35,8 @@ pub struct UiCollection {
 pub struct UiCollectionCell {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<crate::UiCollectionCellPresentation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<crate::UiCollectionButtonReport>,
     pub slot: usize,
     pub index: usize,
     pub id: String,
@@ -72,7 +74,7 @@ impl UiCollection {
             || !(1..=8).contains(&self.columns)
             || !self.row_height.is_finite()
             || !(16.0..=1024.0).contains(&self.row_height)
-            || !(1..=64).contains(&self.max_selected)
+            || self.max_selected > 64
             || self.items.iter().any(|item| {
                 bytes += item.id.len() + item.label.len();
                 item.id.is_empty()
@@ -84,10 +86,10 @@ impl UiCollection {
             })
             || bytes > 1024 * 1024
         {
-            return Err("Collection requires <=4096 unique bounded items/1 MiB, 1..8 columns, 16..1024 row height and 1..64 selections".into());
+            return Err("Collection requires <=4096 unique bounded items/1 MiB, 1..8 columns, 16..1024 row height and 0..64 selections".into());
         }
         if let Some(p) = &self.presentation
-            && bytes + p.validate(&ids)? > 1024 * 1024
+            && bytes + p.validate(&ids, self.row_height)? > 1024 * 1024
         {
             return Err("Collection exceeds 1 MiB including presentation".into());
         }
@@ -97,7 +99,17 @@ impl UiCollection {
     pub fn source(&self) -> String {
         format!(
             "{:x}",
-            Sha256::digest(serde_json::to_vec(self).expect("validated collection"))
+            Sha256::digest(
+                serde_json::to_vec(&serde_json::json!({
+                    "items": self.items.iter().map(|i| (&i.id, i.disabled)).collect::<Vec<_>>(),
+                    "columns": self.columns, "row_height": self.row_height,
+                    "max_selected": self.max_selected,
+                    "buttons": self.presentation.as_ref().map(|p| p.buttons.iter().map(|b|
+                        (&b.id, b.width, b.inset, b.style.gap.unwrap_or(4.))
+                    ).collect::<Vec<_>>()).unwrap_or_default()
+                }))
+                .expect("validated collection structure")
+            )
         )
     }
     pub fn initial_value(&self) -> UiCollectionValue {
@@ -182,6 +194,17 @@ impl UiCollection {
             return Err("Collection viewport exceeds 128 visible cells; increase row height or reduce columns/viewport".into());
         }
         let width = size[0] / self.columns as f32;
+        if let Some(p) = &self.presentation
+            && p.buttons
+                .iter()
+                .map(|b| b.width + b.style.gap.unwrap_or(4.))
+                .sum::<f32>()
+                > width
+            && !p.buttons.is_empty()
+            && size[0] > 0.
+        {
+            return Err("Collection buttons exceed cell width".into());
+        }
         let cells = if size[0] == 0. || size[1] == 0. {
             vec![]
         } else {
@@ -192,6 +215,7 @@ impl UiCollection {
                     let index = start + slot;
                     UiCollectionCell {
                         presentation: None,
+                        buttons: self.button_reports(item, width),
                         slot,
                         index,
                         id: item.id.clone(),
@@ -272,7 +296,9 @@ impl UiCollection {
                 if self.items[index].disabled {
                     return Err("Collection item is disabled".into());
                 }
-                if next.selected.contains(&id) {
+                if self.max_selected == 0 {
+                    next.selected.clear();
+                } else if next.selected.contains(&id) {
                     next.selected.retain(|v| v != &id);
                 } else if self.max_selected == 1 {
                     next.selected = vec![id.clone()];
@@ -409,4 +435,37 @@ pub fn replace_ui_collection(
         reason: None,
     });
     Ok((widget, state))
+}
+
+/// Prepare presentation-only changes without advancing value revision or invalidating
+/// captured gestures. Labels must name existing items; omitted labels are retained.
+pub fn update_ui_collection_presentation(
+    widget: &UiWidget,
+    labels: &std::collections::BTreeMap<String, String>,
+    presentation: Option<Box<crate::UiCollectionPresentation>>,
+) -> Result<UiWidget, String> {
+    let UiWidgetKind::Collection { collection } = &widget.control else {
+        return Err("Not a collection widget".into());
+    };
+    let mut replacement = collection.clone();
+    for (id, label) in labels {
+        let item = replacement
+            .items
+            .iter_mut()
+            .find(|i| &i.id == id)
+            .ok_or("Presentation label names an absent item")?;
+        item.label = label.clone();
+    }
+    replacement.presentation = presentation;
+    replacement.validate()?;
+    if replacement.source() != collection.source() {
+        return Err(
+            "Presentation update changes collection structure; use replace_ui_collection".into(),
+        );
+    }
+    let mut result = widget.clone();
+    result.control = UiWidgetKind::Collection {
+        collection: replacement,
+    };
+    Ok(result)
 }

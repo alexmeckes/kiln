@@ -97,8 +97,12 @@ visible to authors.
 
 `docs/ui-collections.md` defines bounded pooled cells with stable item identities.
 Keep geometry and measured cell presentation in Rust; pool slots never identify
-items. Presentation changes participate in source guards. Admit/export all item
-images, including hidden/offscreen ones, against the complete shared UI budget.
+items. Structural hashes exclude labels and paint; presentation-only updates keep
+captures and drafts. Button activations pin owner lifetime, structure and item/button
+IDs and recheck current eligibility at `features.ui_widgets`; they never perform
+purchase rules. Keep the admitted `UiCollectionEvents` frame on restore without
+replaying effects. Admit/export all item and button images, including hidden/offscreen
+ones, against the complete shared UI budget.
 Load discards transient gestures and drafts; restore never repins source hashes.
 
 `docs/lighting2d.md` defines opt-in sprite/tile illumination, normal atlases, bounded soft shadows, masks and polygon

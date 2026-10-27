@@ -168,7 +168,6 @@ A view with `pixel_rect: [x, y, w, h]` (integers, internal pixels from the top-l
   "row": 0,
   "parts": { "body": 1, "trim": 2, "accent": 3 },
   "row_offset": 0,
-  "bands": ["#4a1e08", "#8a4214", "#c2741e", "#e8a43a"],
   "thresholds": [0.0, 0.10, 0.34, 0.72],
   "texture_mode": "none",
   "light_scale": 0.2546,

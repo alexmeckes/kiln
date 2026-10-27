@@ -263,3 +263,241 @@ fn viewport_capacity_is_admitted_before_scrolling_and_zero_size_stays_valid() {
     collection.validate_value(&next).unwrap();
     assert!(collection.view(&next, [0., 0.]).unwrap().cells.is_empty());
 }
+
+fn button_collection() -> UiCollection {
+    let mut c = collection(1);
+    c.max_selected = 0;
+    c.presentation = Some(Box::new(
+        serde_json::from_value(json!({
+            "buttons":[{"id":"buy","width":70,"inset":[3,4,3,0]}],
+            "items":{"item-0":{"buttons":{"buy":{"label":"12 K"}}}}
+        }))
+        .unwrap(),
+    ));
+    c
+}
+#[test]
+fn presentation_changes_keep_structural_source_and_drafts() {
+    let c = button_collection();
+    let initial = c.initial_value();
+    let draft = c
+        .command(
+            &initial,
+            [220., 224.],
+            UiCollectionCommand::Scroll { delta: 19. },
+        )
+        .unwrap();
+    let widget = UiWidget {
+        control: UiWidgetKind::Collection {
+            collection: c.clone(),
+        },
+        disabled: false,
+        read_only: false,
+    };
+    let mut p = c.presentation.clone().unwrap();
+    p.items
+        .get_mut("item-0")
+        .unwrap()
+        .buttons
+        .get_mut("buy")
+        .unwrap()
+        .label = "15 K".into();
+    let updated = update_ui_collection_presentation(
+        &widget,
+        &std::collections::BTreeMap::from([("item-0".into(), "New label".into())]),
+        Some(p.clone()),
+    )
+    .unwrap();
+    assert!(widget.input_compatible(&updated));
+    let UiWidgetKind::Collection { collection: next } = updated.control else {
+        unreachable!()
+    };
+    next.validate_value(&draft).unwrap();
+    assert_eq!(c.source(), next.source());
+    p.buttons[0].width = 80.;
+    assert!(update_ui_collection_presentation(&widget, &Default::default(), Some(p)).is_err());
+    let focused = c
+        .command(
+            &initial,
+            [220., 224.],
+            UiCollectionCommand::Select {
+                id: "item-1".into(),
+            },
+        )
+        .unwrap();
+    assert!(focused.selected.is_empty());
+    assert_eq!(focused.focused.as_deref(), Some("item-1"));
+}
+#[test]
+fn button_geometry_validation_and_offscreen_images_share_admission() {
+    let mut c = button_collection();
+    let view = c.view(&c.initial_value(), [220., 224.]).unwrap();
+    assert_eq!(view.cells[0].buttons[0].rect, [150., 3., 66., 26.]);
+    assert!(view.cells[1].buttons.is_empty());
+    assert!(c.view(&c.initial_value(), [60., 224.]).is_err());
+    let p = c.presentation.as_mut().unwrap();
+    p.items.insert("item-999".into(),serde_json::from_value(json!({"buttons":{"buy":{"label":"offscreen","image":{"texture":"9bf03372946a397bbabdc5fab90cc2fc38e9421342cab2b0cb11528d4b8da37f","size":[2,2],"source":[0,0,2,2],"insets":[0,0,0,0]}}}})).unwrap());
+    c.validate().unwrap();
+    assert_eq!(c.image_declarations().unwrap().len(), 1);
+    c.presentation.as_mut().unwrap().buttons[0].inset[0] = 32.;
+    assert!(c.validate().is_err());
+}
+
+fn button_engine() -> engine_core::Engine {
+    let e = engine();
+    e.edited_candidate(|world| {
+        let widget = world.get::<UiWidget>(OWNER).unwrap();
+        let (widget, state) = replace_ui_collection(
+            widget,
+            world.get::<UiWidgetState>(OWNER).unwrap(),
+            button_collection(),
+            world.tick(),
+        )?;
+        world.insert(OWNER, widget)?;
+        world.insert(OWNER, state)
+    })
+    .unwrap()
+}
+fn button_intent(e: &engine_core::Engine) -> UiCollectionActivation {
+    let UiValue::Collection(value) = state(e).value else {
+        unreachable!()
+    };
+    UiCollectionActivation {
+        owner_generation: value.owner_generation,
+        source: value.source,
+        item: "item-0".into(),
+        button: "buy".into(),
+    }
+}
+#[test]
+fn activation_delivery_is_ordered_bounded_and_restored_without_resampling() {
+    let mut e = button_engine();
+    let intent = button_intent(&e);
+    let messages = (0..32)
+        .map(|_| ui_collection_activation_message(OWNER, intent.clone()).unwrap())
+        .collect();
+    e.step(InputState {
+        messages,
+        ..Default::default()
+    })
+    .unwrap();
+    let events = e.world().resource::<UiCollectionEvents>().unwrap();
+    assert_eq!(events.events.len(), 32);
+    assert_eq!(events.tick + 1, e.world().tick());
+    assert_eq!(events.events[0].item, "item-0");
+    let checkpoint = e.checkpoint().unwrap();
+    e.step(InputState::default()).unwrap();
+    assert!(
+        e.world()
+            .resource::<UiCollectionEvents>()
+            .unwrap()
+            .events
+            .is_empty()
+    );
+    e.restore(checkpoint.clone()).unwrap();
+    assert_eq!(e.checkpoint().unwrap(), checkpoint);
+    e.step(InputState::default()).unwrap();
+    assert!(
+        e.world()
+            .resource::<UiCollectionEvents>()
+            .unwrap()
+            .events
+            .is_empty()
+    );
+}
+#[test]
+fn activation_rejects_stale_lifetime_missing_disabled_and_hidden_targets() {
+    for case in [
+        "generation",
+        "source",
+        "button",
+        "item",
+        "disabled",
+        "read_only",
+        "hidden",
+        "style",
+    ] {
+        let mut e = button_engine();
+        let mut intent = button_intent(&e);
+        match case {
+            "generation" => intent.owner_generation += 1,
+            "source" => intent.source = "0".repeat(64),
+            "button" => intent.button = "absent".into(),
+            "item" => intent.item = "absent".into(),
+            "disabled" => {
+                e = e
+                    .edited_candidate(|w| {
+                        let UiWidgetKind::Collection { collection } =
+                            &mut w.get_mut::<UiWidget>(OWNER).unwrap().control
+                        else {
+                            unreachable!()
+                        };
+                        collection
+                            .presentation
+                            .as_mut()
+                            .unwrap()
+                            .items
+                            .get_mut("item-0")
+                            .unwrap()
+                            .buttons
+                            .get_mut("buy")
+                            .unwrap()
+                            .disabled = true;
+                        Ok(())
+                    })
+                    .unwrap()
+            }
+            "read_only" => {
+                e = e
+                    .edited_candidate(|w| {
+                        w.get_mut::<UiWidget>(OWNER).unwrap().read_only = true;
+                        Ok(())
+                    })
+                    .unwrap()
+            }
+            "hidden" => {
+                e = e
+                    .edited_candidate(|w| {
+                        w.get_mut::<UiElement>(OWNER).unwrap().visible = false;
+                        Ok(())
+                    })
+                    .unwrap()
+            }
+            // Modal eligibility has dedicated focus tests; disabled style is an
+            // independent presentation-level gate with the same current-tick rule.
+            "style" => {
+                e = e
+                    .edited_candidate(|w| {
+                        w.insert(
+                            OWNER,
+                            UiStyle {
+                                disabled: true,
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .unwrap()
+            }
+            _ => unreachable!(),
+        }
+        let before = state(&e);
+        e.step(InputState {
+            messages: vec![ui_collection_activation_message(OWNER, intent).unwrap()],
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(
+            e.world()
+                .resource::<UiCollectionEvents>()
+                .unwrap()
+                .events
+                .is_empty(),
+            "{case}"
+        );
+        assert_eq!(
+            state(&e),
+            before,
+            "rejections must not change selection/value revision"
+        );
+    }
+}

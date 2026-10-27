@@ -105,3 +105,28 @@ fn hash_agrees_with_eq() {
         .into();
     assert_eq!(distinct.len(), 7);
 }
+
+#[test]
+fn real_power_preserves_exact_identities_at_range_edges() {
+    use engine_numeric::NumError;
+    let mut rng = XorShift(0xdaf9_71ac_5b31_002d);
+    let mut values = vec![
+        BigNum::ZERO,
+        BigNum::ONE,
+        BigNum::MAX,
+        BigNum::parse_lenient("1e-9007199254740991").unwrap(),
+    ];
+    values.extend((0..1000).map(|_| rng.big()));
+    for value in values {
+        assert_eq!(value.pow_f64(1.0), Ok(value));
+        assert_eq!(value.pow_f64(0.0), Ok(BigNum::ONE));
+        assert_eq!(value.pow_f64(-0.0), Ok(BigNum::ONE));
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(value.pow_f64(invalid), Err(NumError::Invalid));
+        }
+    }
+    for exponent in [f64::MIN, -1.0, 0.0, 1.0, f64::MAX] {
+        assert_eq!(BigNum::ONE.pow_f64(exponent), Ok(BigNum::ONE));
+    }
+    assert_eq!(BigNum::ZERO.pow_f64(-1.0), Err(NumError::DivideByZero));
+}

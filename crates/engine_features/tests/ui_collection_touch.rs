@@ -1,6 +1,7 @@
 use engine_features::*;
 fn observation() -> UiCollectionTouchObservation {
     UiCollectionTouchObservation {
+        buttons: vec![],
         entity: "d6000000-0000-4000-8000-000000000001".into(),
         generation: 1,
         source: "a".repeat(64),
@@ -151,4 +152,68 @@ fn new_touch_stops_inertia_and_can_start_on_another_owner() {
     assert!(ui_collection_touch_transition(Some(&next), &mut s, down(40)).handled);
     assert_eq!(s.entity, Some(next.entity));
     assert_eq!(s.phase, UiCollectionTouchPhase::Pending);
+}
+
+#[test]
+fn button_hold_scroll_disabled_and_price_safe_capture() {
+    use UiCollectionTouchCommand::*;
+    let mut o = observation();
+    o.buttons.push(UiCollectionTouchButton {
+        item: o.cells[0].id.clone(),
+        id: "buy".into(),
+        rect: o.cells[0].rect,
+        disabled: false,
+    });
+    let p = [
+        o.rect[0] + o.cells[0].rect[0] + 4.,
+        o.rect[1] + o.cells[0].rect[1] + 4.,
+    ];
+    let mut state = UiCollectionTouchState::default();
+    let down = |elapsed_ms| Down {
+        pointer: "p".into(),
+        point: p,
+        elapsed_ms,
+    };
+    ui_collection_touch_transition(Some(&o), &mut state, down(0));
+    assert!(state.pressed_button().is_some());
+    let held = ui_collection_touch_transition(Some(&o), &mut state, Frame { elapsed_ms: 1000 });
+    assert!(held.drag.is_empty());
+    let up = ui_collection_touch_transition(
+        Some(&o),
+        &mut state,
+        Up {
+            pointer: "p".into(),
+            point: p,
+            elapsed_ms: 1001,
+        },
+    );
+    assert!(up.activate.is_some());
+    assert!(up.select.is_none());
+    ui_collection_touch_transition(Some(&o), &mut state, down(2000));
+    let scrolled = ui_collection_touch_transition(
+        Some(&o),
+        &mut state,
+        Move {
+            pointer: "p".into(),
+            point: [p[0], p[1] + 8.],
+            elapsed_ms: 2010,
+        },
+    );
+    assert!(scrolled.activate.is_none());
+    assert!(state.pressed_button().is_none());
+    ui_collection_touch_transition(Some(&o), &mut state, Cancel);
+    ui_collection_touch_transition(Some(&o), &mut state, down(3000));
+    o.buttons[0].disabled = true;
+    let up = ui_collection_touch_transition(
+        Some(&o),
+        &mut state,
+        Up {
+            pointer: "p".into(),
+            point: p,
+            elapsed_ms: 3010,
+        },
+    );
+    assert!(up.activate.is_none());
+    assert!(up.select.is_none());
+    assert!(up.drag.is_empty());
 }

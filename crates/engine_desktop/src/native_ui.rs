@@ -322,6 +322,7 @@ impl NativeUi {
                 engine_features::present_world_ui_collection(world, id, collection, view)?;
             }
         }
+        self.widgets.pointer_move(self.pointer, &report);
         self.drag.synchronize(&report, world.tick());
         self.drag.flush(&report);
         self.drag
@@ -523,7 +524,95 @@ impl NativeUi {
                                 );
                             }
                         }
+                        let button_cells = cell
+                            .buttons
+                            .iter()
+                            .enumerate()
+                            .map(|(index, button)| {
+                                let mut painted = cell.clone();
+                                painted.id = format!("{}:{}", cell.id, button.id);
+                                painted.rect = [
+                                    cell.rect[0] + button.rect[0],
+                                    cell.rect[1] + button.rect[1],
+                                    button.rect[2],
+                                    button.rect[3],
+                                ];
+                                painted.label = button.id.clone();
+                                painted.disabled = cell.disabled || button.disabled;
+                                painted.selected = false;
+                                painted.focused = false;
+                                painted.buttons.clear();
+                                painted.presentation = button.presentation.clone();
+                                let (pressed, focused) =
+                                    self.widgets.button_visual(id, &cell.id, &button.id, index);
+                                let touch_pressed = self.collection_touch.entity.as_deref()
+                                    == Some(id)
+                                    && self.collection_touch.pressed_button()
+                                        == Some((cell.id.as_str(), button.id.as_str()));
+                                if !painted.disabled
+                                    && let Some(presentation) = &mut painted.presentation
+                                {
+                                    let paint = if pressed || touch_pressed {
+                                        Some(&button.pressed_paint)
+                                    } else if focused && self.focused.as_deref() == Some(id) {
+                                        Some(&button.focused_paint)
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(paint) = paint {
+                                        presentation.paint = paint.clone();
+                                        if let Some(color) = paint.color {
+                                            for part in &mut presentation.texts {
+                                                for fragment in &mut part.text.fragments {
+                                                    fragment.color = color;
+                                                }
+                                                if let Some(shaped) = &mut part.text.shaped {
+                                                    for glyph in &mut shaped.glyphs {
+                                                        glyph.color = color;
+                                                    }
+                                                    for decoration in &mut shaped.decorations {
+                                                        decoration.color = color;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                painted
+                            })
+                            .collect::<Vec<_>>();
                         collection_cells.push((cell, measured));
+                        for button in button_cells {
+                            let measured = measure(
+                                if button.presentation.is_some() {
+                                    ""
+                                } else {
+                                    &button.label
+                                },
+                                button.rect[2],
+                            )?;
+                            glyph_count += measured.shaped.as_ref().map_or(0, |s| s.glyphs.len());
+                            glyph_count += measured
+                                .fragments
+                                .iter()
+                                .map(|f| f.text.chars().count())
+                                .sum::<usize>();
+                            if let Some(p) = &button.presentation {
+                                for part in &p.texts {
+                                    glyph_count += part.text.shaped.as_ref().map_or_else(
+                                        || {
+                                            part.text
+                                                .fragments
+                                                .iter()
+                                                .map(|f| f.text.chars().count())
+                                                .sum()
+                                        },
+                                        |s| s.glyphs.len(),
+                                    );
+                                }
+                            }
+                            collection_cells.push((button, measured));
+                        }
                     }
                 }
             }
@@ -865,6 +954,7 @@ impl NativeUi {
 
     pub fn pointer_move(&mut self, point: [f32; 2]) {
         if point.iter().all(|value| value.is_finite()) {
+            self.widgets.pointer_move(point, &self.frame.layout);
             self.pointer = point;
             self.popup_pointer = Some(point);
             self.drag.command(
@@ -880,12 +970,25 @@ impl NativeUi {
     /// Hover ends at the window boundary without releasing an owned drag/click.
     pub fn pointer_leave(&mut self) {
         self.popup_pointer = None;
+        self.widgets.cancel_button_presses();
     }
 
     /// One primary pointer is supported. Returns whether authored UI owns it.
     pub fn pointer_button(&mut self, down: bool) -> bool {
         if down {
             if self.drag.pointer() == Some("mouse") {
+                return true;
+            }
+            if let Some(id) = self.hit(self.pointer, true)
+                && let Some(node) = self.nodes.get(&id)
+                && self
+                    .widgets
+                    .button_at(&id, self.pointer, node.resolved.rect)
+            {
+                self.widgets
+                    .pointer_down(&id, self.pointer, node.resolved.rect);
+                self.pointer_owner = Some(id.clone());
+                self.focus_command(engine_features::UiFocusCommand::Set(id));
                 return true;
             }
             if let Some(id) = self.hit(self.pointer, true)

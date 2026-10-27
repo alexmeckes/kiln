@@ -26,9 +26,15 @@ export class WidgetDevices {
     this.signatures = new Map();
     this.submitted = new Map();
     this.rejected = 0;
+    this.activations = [];
+    this.buttonFocus = new Map();
+    this.buttonPress = new Map();
   }
   clear() {
     this.pending.clear();
+    this.activations.length = 0;
+    this.buttonFocus.clear();
+    this.buttonPress.clear();
     this.composing.clear();
     this.submitted.clear();
   }
@@ -43,6 +49,9 @@ export class WidgetDevices {
   }
   cancel(id) {
     this.pending.delete(id);
+    this.activations = this.activations.filter((message) => message.entity !== id);
+    this.buttonFocus.delete(id);
+    this.buttonPress.delete(id);
     this.composing.delete(id);
     this.submitted.delete(id);
   }
@@ -144,6 +153,30 @@ export class WidgetDevices {
   collectionCommand(id, command) {
     collectionCommand(this, id, command);
   }
+  collectionKey(id, code, repeat = false) {
+    return collectionKey(this, id, code, repeat);
+  }
+  activateCollection(id, payload) {
+    const widget = this.definition(id);
+    if (
+      !this.host.enabled ||
+      !this.host.report.elements[id]?.interactive ||
+      widget?.disabled ||
+      widget?.read_only
+    )
+      return;
+    const messages = [...this.pending.values(), ...this.activations];
+    const message = { channel: 'engine.ui.collection_activate@1', entity: id, payload };
+    if (
+      messages.length >= 32 ||
+      new TextEncoder().encode(JSON.stringify([...messages, message])).byteLength > 48 * 1024
+    ) {
+      this.rejected++;
+      this.host.onError(new Error('UI edit queue exceeds its shared bound'));
+      return;
+    }
+    this.activations.push(message);
+  }
   collectionView(id) {
     return collectionProjection(this, id).view;
   }
@@ -166,7 +199,7 @@ export class WidgetDevices {
       this.pending.delete(id);
       return;
     }
-    if (!this.pending.has(id) && this.pending.size >= 32) {
+    if (!this.pending.has(id) && this.pending.size + this.activations.length >= 32) {
       this.rejected++;
       this.host.onError(new Error('UI edit queue exceeds 32 controls'));
       return;
@@ -179,7 +212,11 @@ export class WidgetDevices {
     const candidate = new Map(this.pending);
     candidate.set(id, message);
     // Leave room for logical actions inside Wasm's 64 KiB transport envelope.
-    if (new TextEncoder().encode(JSON.stringify([...candidate.values()])).byteLength > 48 * 1024) {
+    if (
+      new TextEncoder().encode(JSON.stringify([...candidate.values(), ...this.activations]))
+        .byteLength >
+      48 * 1024
+    ) {
       this.rejected++;
       this.host.onError(new Error('UI edit queue exceeds 48 KiB'));
       return;
@@ -198,6 +235,12 @@ export class WidgetDevices {
       this.submitted.set(message.entity, message);
       this.pending.delete(message.entity);
     }
+    while (this.activations.length && messages.length < limit) {
+      const message = this.activations[0];
+      if (new TextEncoder().encode(JSON.stringify([...messages, message])).byteLength > byteLimit)
+        break;
+      messages.push(this.activations.shift());
+    }
     return messages;
   }
   render(id, node, widget, state, label, interactive) {
@@ -209,7 +252,15 @@ export class WidgetDevices {
     )
       this.submitted.delete(id);
     const control = widget.control;
-    const signature = JSON.stringify(widget);
+    const signature =
+      control.kind === 'collection'
+        ? JSON.stringify([
+            state.value.value.source,
+            state.value.value.owner_generation,
+            widget.disabled,
+            widget.read_only,
+          ])
+        : JSON.stringify(widget);
     if (this.signatures.has(id) && this.signatures.get(id) !== signature) this.cancel(id);
     this.signatures.set(id, signature);
     if (!interactive || widget.disabled || widget.read_only) this.cancel(id);
@@ -310,8 +361,60 @@ function collectionCommand(devices, id, command) {
   }
 }
 
+function collectionIdentity(devices, id) {
+  const value = devices.host.report.elements[id]?.widget?.value.value;
+  return value && { owner_generation: value.owner_generation, source: value.source };
+}
+function collectionKey(devices, id, code, repeat = false) {
+  if (devices.definition(id)?.control.kind !== 'collection') return false;
+  if (!devices.host.enabled || !devices.host.report.elements[id]?.interactive) return true;
+  const cell = devices.collectionView(id).cells.find((cell) => cell.focused);
+  const buttons = cell?.buttons || [];
+  let focus = devices.buttonFocus.get(id);
+  const identity = collectionIdentity(devices, id);
+  if (
+    focus &&
+    (focus.item !== cell?.id ||
+      focus.source !== identity.source ||
+      focus.owner_generation !== identity.owner_generation ||
+      !buttons.some((button) => button.id === focus.button))
+  ) {
+    focus = null;
+    devices.buttonFocus.delete(id);
+  }
+  if (buttons.length && ['ArrowLeft', 'ArrowRight'].includes(code)) {
+    const current = buttons.findIndex((button) => button.id === focus?.button);
+    const next =
+      current < 0
+        ? code === 'ArrowRight'
+          ? 0
+          : buttons.length - 1
+        : code === 'ArrowRight'
+          ? Math.min(current + 1, buttons.length - 1)
+          : current - 1;
+    if (next < 0) devices.buttonFocus.delete(id);
+    else devices.buttonFocus.set(id, { ...identity, item: cell.id, button: buttons[next].id });
+    const node = devices.host.nodes.get(id);
+    if (node) renderCollection(devices, id, node);
+    return true;
+  }
+  if (['Enter', 'Space'].includes(code) && focus) {
+    if (
+      !repeat &&
+      !cell.disabled &&
+      buttons.some((button) => button.id === focus.button && !button.disabled)
+    )
+      devices.activateCollection(id, focus);
+    return true;
+  }
+  if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(code)) devices.buttonFocus.delete(id);
+  collectionCommand(devices, id, { kind: 'key', code });
+  return true;
+}
+
 function bindCollection(devices, id, node, listen) {
   let pressed = null;
+  const clearButtonPress = () => devices.buttonPress.delete(id);
   const stop = (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -324,6 +427,26 @@ function bindCollection(devices, id, node, listen) {
     stop(event);
     if (!devices.host.enabled || !devices.host.report.elements[id]?.interactive) return;
     devices.host.focus(id);
+    const button = event.target.closest('[data-collection-button]');
+    if (button && node.contains(button)) {
+      const cell = devices
+        .collectionView(id)
+        .cells.find((cell) => cell.id === button.parentNode.dataset.itemId);
+      const enabled =
+        !cell?.disabled &&
+        !!cell?.buttons?.some(
+          (entry) => entry.id === button.dataset.collectionButton && !entry.disabled,
+        );
+      pressed = {
+        enabled,
+        ...collectionIdentity(devices, id),
+        item: button.parentNode.dataset.itemId,
+        button: button.dataset.collectionButton,
+        pointer: event.pointerId,
+      };
+      devices.buttonPress.set(id, pressed);
+      return;
+    }
     if (devices.host.report.elements[id]?.drag_source) {
       devices.host.pointerDown(id, event);
       if (devices.host.dragState.pointer !== `pointer:${event.pointerId}`) return;
@@ -335,11 +458,48 @@ function bindCollection(devices, id, node, listen) {
         : null;
   });
   listen('pointermove', (event) => {
+    if (pressed?.button) {
+      const button = document
+        .elementFromPoint(event.clientX, event.clientY)
+        ?.closest('[data-collection-button]');
+      if (
+        button?.dataset.collectionButton !== pressed.button ||
+        button?.parentNode.dataset.itemId !== pressed.item
+      )
+        pressed = null;
+      if (!pressed) clearButtonPress();
+      return;
+    }
     if (!devices.host.collectionTouch.event(id, event, 'move')) devices.host.pointerMove(event);
   });
   listen('pointerup', (event) => {
+    clearButtonPress();
     if (devices.host.collectionTouch.event(id, event, 'up')) return;
     const host = devices.host;
+    if (pressed?.button) {
+      const captured = pressed;
+      pressed = null;
+      const button = document
+        .elementFromPoint(event.clientX, event.clientY)
+        ?.closest('[data-collection-button]');
+      const cell = devices.collectionView(id).cells.find((cell) => cell.id === captured.item);
+      const identity = collectionIdentity(devices, id);
+      if (
+        captured.enabled &&
+        captured.pointer === event.pointerId &&
+        captured.source === identity.source &&
+        captured.owner_generation === identity.owner_generation &&
+        node.contains(button) &&
+        button?.dataset.collectionButton === captured.button &&
+        button.parentNode.dataset.itemId === captured.item &&
+        !cell?.disabled &&
+        cell?.buttons?.some((entry) => entry.id === captured.button && !entry.disabled)
+      ) {
+        const { pointer, enabled, ...payload } = captured;
+        devices.activateCollection(id, payload);
+      }
+      return;
+    }
     if (!host.report.elements[id]?.drag_source) return;
     host.flushDragPoint();
     const owned =
@@ -364,13 +524,20 @@ function bindCollection(devices, id, node, listen) {
       collectionCommand(devices, id, { kind: 'select', id: captured.id });
     host.suppressClick.delete(id);
   });
+  listen('pointerleave', () => {
+    clearButtonPress();
+    if (pressed?.button) pressed = null;
+  });
   listen('lostpointercapture', (event) => {
+    clearButtonPress();
+    pressed = null;
     if (!devices.host.collectionTouch.event(id, event, 'cancel'))
       devices.host.pointerEnd(event, true);
   });
   listen('click', (event) => {
     stop(event);
     if (devices.host.report.elements[id]?.drag_source) return;
+    if (event.target.closest('[data-collection-button]')) return;
     const cell = event.target.closest('[data-item-id]');
     const captured = pressed;
     pressed = null;
@@ -382,13 +549,16 @@ function bindCollection(devices, id, node, listen) {
       collectionCommand(devices, id, { kind: 'select', id: captured.id });
   });
   listen('pointercancel', (event) => {
+    clearButtonPress();
     if (devices.host.collectionTouch.event(id, event, 'cancel')) return;
     pressed = null;
     devices.host.pointerEnd(event, true);
   });
   listen('blur', () => {
+    clearButtonPress();
     if (devices.host.collectionTouch.state.entity === id) devices.host.collectionTouch.cancel();
     pressed = null;
+    devices.buttonFocus.delete(id);
   });
   listen('keydown', (event) => {
     devices.host.collectionTouch.cancel();
@@ -399,7 +569,7 @@ function bindCollection(devices, id, node, listen) {
       return;
     }
     stop(event);
-    collectionCommand(devices, id, { kind: 'key', code: event.code });
+    collectionKey(devices, id, event.code, event.repeat);
   });
   listen('keyup', (event) => event.stopPropagation());
   listen(
@@ -463,6 +633,7 @@ function renderCollection(devices, id, node) {
     const signature = JSON.stringify(item);
     if (cell.dataset.paint === signature) {
       if (item.presentation) paintCollectionCell(devices.host, cell, item.presentation);
+      paintCollectionButtons(devices, id, cell, item);
       continue;
     }
     cell.dataset.paint = signature;
@@ -472,11 +643,20 @@ function renderCollection(devices, id, node) {
       paintCollectionCell(devices.host, cell, item.presentation);
     } else {
       devices.host.writeImage(cell, null, devices.host.simulation);
-      cell.textContent = item.label;
+      for (const part of cell.querySelectorAll(':scope > [data-collection-text]')) part.remove();
+      let label = cell.querySelector(':scope > [data-collection-label]');
+      if (!label) {
+        label = document.createElement('div');
+        label.dataset.collectionLabel = '';
+        label.style.pointerEvents = 'none';
+        cell.append(label);
+      }
+      label.textContent = item.label;
       cell.style.padding = '2px 4px';
       cell.style.border = 'none';
       cell.style.boxShadow = 'none';
     }
+    paintCollectionButtons(devices, id, cell, item);
     cell.setAttribute('aria-selected', String(item.selected));
     cell.setAttribute('aria-disabled', String(item.disabled));
     cell.setAttribute('aria-posinset', String(item.index + 1));
@@ -499,6 +679,96 @@ function renderCollection(devices, id, node) {
   }
   if (active) node.setAttribute('aria-activedescendant', active);
   else node.removeAttribute('aria-activedescendant');
+}
+
+function paintCollectionButtons(devices, id, cell, item) {
+  const host = devices.host;
+  const nodes = new Map(
+    [...cell.querySelectorAll(':scope > [data-collection-button]')].map((node) => [
+      node.dataset.collectionButton,
+      node,
+    ]),
+  );
+  const buttons = item.buttons || [];
+  for (const [buttonId, node] of nodes) {
+    if (!buttons.some((button) => button.id === buttonId)) node.remove();
+  }
+  for (const button of buttons) {
+    let node = nodes.get(button.id);
+    if (!node) {
+      node = document.createElement('div');
+      cell.append(node);
+    }
+    node.dataset.collectionButton = button.id;
+    node.setAttribute('role', 'button');
+    const focus = devices.buttonFocus.get(id);
+    node.style.outline =
+      focus?.item === item.id && focus?.button === button.id ? '1px solid #8bd5ff' : 'none';
+    node.style.outlineOffset = '-1px';
+    node.setAttribute('aria-disabled', String(item.disabled || button.disabled));
+    const [x, y, w, h] = button.rect;
+    Object.assign(node.style, {
+      position: 'absolute',
+      left: `${x}px`,
+      top: `${y}px`,
+      width: `${w}px`,
+      height: `${h}px`,
+      overflow: 'hidden',
+      boxSizing: 'border-box',
+    });
+    if (button.presentation) {
+      const identity = collectionIdentity(devices, id);
+      const mouse = devices.buttonPress.get(id);
+      const touch = host.collectionTouch?.state;
+      const captured =
+        mouse ||
+        (touch?.entity === id && touch.phase === 'pending'
+          ? { ...touch, owner_generation: touch.generation, enabled: !touch.button_disabled }
+          : null);
+      const matches = (state) =>
+        state?.item === item.id &&
+        state?.button === button.id &&
+        state?.source === identity.source &&
+        state?.owner_generation === identity.owner_generation;
+      const paint =
+        !item.disabled &&
+        !button.disabled &&
+        captured?.enabled !== false &&
+        matches(captured) &&
+        button.pressed_paint
+          ? button.pressed_paint
+          : matches(focus) && button.focused_paint
+            ? button.focused_paint
+            : button.presentation.paint;
+      let presentation = button.presentation;
+      if (
+        paint !== presentation.paint &&
+        paint.color.some((value, index) => value !== presentation.paint.color[index])
+      ) {
+        presentation = structuredClone(presentation);
+        for (const part of presentation.texts) {
+          for (const fragment of [
+            ...(part.text.fragments || []),
+            ...(part.text.shaped?.glyphs || []),
+            ...(part.text.shaped?.decorations || []),
+          ]) {
+            if (
+              fragment.color.every(
+                (value, index) => value === button.presentation.paint.color[index],
+              )
+            )
+              fragment.color = paint.color;
+          }
+        }
+      }
+      paintCollectionCell(host, node, { ...presentation, paint });
+      node.style.background = collectionColor(paint.background);
+      // Button opacity is a flattened Rust result; DOM opacity multiplies down
+      // the tree, so remove the cell factor already applied by its parent.
+      const cellOpacity = item.presentation?.opacity ?? (item.disabled ? 0.45 : 1);
+      node.style.opacity = String(cellOpacity > 0 ? button.presentation.opacity / cellOpacity : 0);
+    } else node.textContent = button.id;
+  }
 }
 
 // Shared Rust reports own cell geometry, glyphs, atlas sampling and state paint.
@@ -558,6 +828,18 @@ export class CollectionTouch {
         host.report.routing.eligible_controls.includes(id),
       drag_enabled: !!e.drag_source && !e.drag_source.disabled,
       cells: view.cells.map(({ id, rect, disabled }) => ({ id, rect, disabled })),
+      buttons: view.cells.flatMap((cell) =>
+        (cell.buttons || []).map((button) => ({
+          item: cell.id,
+          id: button.id,
+          disabled: cell.disabled || button.disabled,
+          rect: [
+            cell.rect[0] + button.rect[0],
+            cell.rect[1] + button.rect[1],
+            ...button.rect.slice(2),
+          ],
+        })),
+      ),
       scroll: view.scroll,
       scroll_max: view.scroll_max,
     };
@@ -580,6 +862,7 @@ export class CollectionTouch {
       host.widgets.collectionCommand(output.entity, { kind: 'scroll', delta: output.scroll_delta });
     if (output.select)
       host.widgets.collectionCommand(output.entity, { kind: 'select', id: output.select });
+    if (output.activate) host.widgets.activateCollection(output.entity, output.activate);
     for (const command of output.drag) {
       if (command.kind === 'cancel' && host.dragState.pointer !== pointer) continue;
       if (host.dragBlocked && command.kind !== 'cancel') continue;

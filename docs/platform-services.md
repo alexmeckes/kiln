@@ -1,6 +1,6 @@
 # Platform services (design)
 
-Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Drafted 2026-10-26 and
+Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04); not implemented**. Drafted 2026-10-26 and
 frozen the same day by the PS-0 contract review. Nothing in this guide exists in
 the tree yet. [Implementation status](implementation-status.md) stays
 authoritative, and no contract here may be cited as current behavior until its
@@ -498,6 +498,11 @@ Provider code outside Rust speaks `engine.platform.port@1`: UTF-8 JSON messages 
 - Outbound: `{"port":1,"type":T, …}` with store and ad-unit ids already resolved from bindings. `T` is `begin_session{session, instance, platform, channel, launch, services{<service>: {enabled, config}}}` (each module's bindings subset for this channel), `request{id, kind, params}`, `reconcile{revision, notifications?, user_properties?, ads_preload?, ads_request_configuration?, consent_mode?, crash_collection?{enabled, delete_unsent}}`, `effect{serial, effect}`, `refresh{id, what: catalog|entitlements|unfinished|consent_info|remote_config}` or `finish{store_transaction_id, consume}`.
 - Inbound: `{"port":1,"type":"event","kind":K,"data":D}` using store ids, where `K` is one of the kinds in the [SDK bridge](#sdk-bridge) tables or the generic `capabilities{services}` and `result{id, outcome}`.
 
+Raw host `store_transaction_id` values are bounded to 4,096 UTF-8 bytes.
+Validate that host bound before D10 hashing; only the resulting simulation ID
+uses the 128-byte identity bound. Store product IDs remain limited to 128 bytes.
+The raw token stays in the host journal/finish port and never enters simulation.
+
 The Rust driver maps ids to keys, assigns `instance` and `seq`, journals, validates with `port::validate` (display strings longer than their bound are truncated at a character boundary; an identity string over its bound rejects the event with a host-side log line; a `complete` entitlements snapshot without the `refresh_id` of a driver-issued refresh is downgraded to partial, so its `basis_serial` is always known) and wraps events into simulation envelopes. Native code only calls SDKs, reads the SDKs' own storage keys and forwards callbacks, on the engine thread. There is one exception: GMA Next-Gen requires `MobileAds.initialize` to run on a background thread (on the main thread it can cause an ANR), so the Android ads module calls it on a background executor (`Dispatchers.IO`) and passes its completion back to the engine thread before it emits `capabilities{ads}`. Every other SDK call stays on the engine thread. Transports:
 
 | Host | Transport |
@@ -695,7 +700,7 @@ The mock speaks the same port events as the real providers, so the driver's mapp
 | Notification plan / user properties | 16 / 16 |
 | Receipts ring / receipt analytics events | 32 / 1 per code and 16 per session |
 | Manifest | 64 products (quantity ≤ 10), 32 placements, 128 config keys (worst-case snapshot ≤ 16 KiB), 16 experiments × 2..=8 variants, 64 analytics events × 25 params, 16 user properties, 8 channels, 8 urls |
-| Strings | key 48 (analytics names 40, user properties 24), transaction and store ids 128, display price 32, title 96/128, body 384, share text 280, config text 256, reason and receipt detail 128, `persistence.flush` reason 32, version strings 32, locale 35, URLs 512 |
+| Strings | key 48 (analytics names 40, user properties 24), simulation transaction ids and store product ids 128, raw host store transaction ids 4,096, display price 32, title 96/128, body 384, share text 280, config text 256, reason and receipt detail 128, `persistence.flush` reason 32, version strings 32, locale 35, URLs 512 |
 | Bindings | 32 test device ids per channel (≤ 64 B), `play_license_key` ≤ 1 KiB, `purchase_option_id` ≤ 128 B, `att.usage` and `att.markdown_usage` ≤ 1 KiB each, minimum fetch interval ≥ 3,600 s on `panel`/`internal`/`store` (default 43,200 s) |
 | Integers | Every wire and state integer ≤ 2^53−1; `utc_offset_min` ±840; `seq` ≥ 1 |
 | Clock | Samples at session start, resume, discontinuities and at least every 60 s while stepping; backwards detection at 10 minutes below the trusted high-water mark |

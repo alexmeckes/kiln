@@ -68,6 +68,7 @@ pub mod value_modifiers;
 pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
 pub const CORE_VERSION: &str = "generic-kernel-v3";
 mod extensions;
+pub mod numeric;
 mod player_controls;
 pub use player_controls::{PlayerControlsState, PlayerPause};
 mod lighting2d;
@@ -490,6 +491,7 @@ struct Registry {
     component_clocks: BTreeMap<String, ClockFields>,
     resource_clocks: BTreeMap<String, ClockFields>,
     extensions: BTreeMap<String, extensions::ExtensionBinding>,
+    big_numbers: bool,
 }
 #[derive(Clone)]
 struct RegisteredSystem {
@@ -535,6 +537,7 @@ impl EngineBuilder {
                 component_clocks: BTreeMap::new(),
                 resource_clocks: BTreeMap::new(),
                 extensions: BTreeMap::new(),
+                big_numbers: false,
             },
             authoring_identity: None,
             systems: vec![],
@@ -1154,6 +1157,7 @@ fn catalog(
         value["progress"] = progress.descriptor();
     }
     extensions::include_catalog(registry, &mut value);
+    numeric::include_catalog(registry, &mut value);
     jobs::include_catalog(registry, &mut value);
     value_modifiers::include_catalog(registry, &mut value);
     atomic_commands::include_catalog(registry, &mut value);

@@ -68,7 +68,9 @@ export async function prepareMeasuredUiFonts(simulation, { signal } = {}) {
       const texts = [
         element.text,
         ...(element.collection?.cells || []).flatMap((cell) =>
-          (cell.presentation?.texts || []).map((part) => part.text),
+          [cell.presentation, ...(cell.buttons || []).map((button) => button.presentation)].flatMap(
+            (presentation) => (presentation?.texts || []).map((part) => part.text),
+          ),
         ),
       ];
       return texts.filter((text) => text && !text.shaped).map((text) => text.font);
@@ -1344,6 +1346,14 @@ export class GameHostUi {
       this.scrollBy(target, 0, delta);
       if (!this.focused)
         this.focus(this.report.focus_order.find((id) => this.scrollTarget(id) === target) || null);
+      consume(event);
+      return true;
+    }
+    if (
+      this.focused &&
+      !['Tab', 'Escape'].includes(event.code) &&
+      this.widgets.collectionKey(this.focused, event.code, event.repeat)
+    ) {
       consume(event);
       return true;
     }

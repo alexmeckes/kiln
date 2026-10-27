@@ -395,6 +395,82 @@ try {
       assert.match(await cells.first().innerText(), /×1/);
       cases.push('rich_cell_images_measured_text_recycling_and_save');
 
+      // Button identity comes from shared Rust reports, never a recycled slot.
+      await page.evaluate(() => window.lab.buttons());
+      const iconAdmission = await page.evaluate(() =>
+        window.lab.buttonImageAdmission(
+          '9bf03372946a397bbabdc5fab90cc2fc38e9421342cab2b0cb11528d4b8da37f',
+        ),
+      );
+      assert.equal(iconAdmission.declared, true);
+      assert.ok(iconAdmission.url);
+      assert.ok(!iconAdmission.visibleItems.includes('item-19'));
+      cases.push('offscreen_button_icon_admitted_before_scrolling');
+      const buttonView = await page.evaluate(() => window.lab.buttonView());
+      assert.ok(buttonView, 'Button proof must expose visible collection buttons');
+      const buttonOwner = buttonView.owner;
+      const buttonCell = buttonView.collection.cells.find(
+        (cell) => !cell.disabled && cell.buttons?.some((button) => !button.disabled),
+      );
+      const templateButton = buttonCell.buttons.find((button) => !button.disabled);
+      const buttonNode = page.locator(
+        `[data-entity-id="${buttonOwner}"] [data-item-id="${buttonCell.id}"] [data-collection-button="${templateButton.id}"]`,
+      );
+      const activationEvents = () => page.evaluate(() => window.lab.activations());
+      const buttonPoint = async () => {
+        const bounds = await buttonNode.boundingBox();
+        assert.ok(bounds);
+        return [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2];
+      };
+      await page.mouse.move(...(await buttonPoint()));
+      await page.mouse.down();
+      await page.evaluate(() => window.lab.stage('button_price_changed', false));
+      await page.mouse.up();
+      await commit();
+      assert.equal((await activationEvents()).length, 1);
+      assert.equal((await activationEvents())[0].item, buttonCell.id);
+      assert.equal((await activationEvents())[0].button, templateButton.id);
+      assert.deepEqual(
+        (await page.evaluate((owner) => window.lab.value(owner), buttonOwner)).value.value.selected,
+        [],
+      );
+      cases.push('button_price_update_during_mouse_capture_activates_once_without_selection');
+      for (const checkpoint of ['button_structure_changed', 'button_disabled_changed']) {
+        await page.evaluate(() => window.lab.buttons());
+        await page.mouse.move(...(await buttonPoint()));
+        await page.mouse.down();
+        await page.evaluate((name) => window.lab.stage(name, false), checkpoint);
+        await page.mouse.up();
+        await commit();
+        assert.deepEqual(await activationEvents(), []);
+      }
+      cases.push('button_structure_and_disabled_updates_reject_capture');
+      await page.evaluate(() => window.lab.buttons());
+      await page.locator(`[data-entity-id="${buttonOwner}"]`).focus();
+      await page.keyboard.press('Home');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('Enter');
+      await commit();
+      assert.equal((await activationEvents()).length, 1);
+      cases.push('button_keyboard_focus_and_activation');
+      await page.evaluate(() => window.lab.buttons());
+      const buttonCdp = await context.newCDPSession(page);
+      const dispatchButtonTouch = (type, points = []) =>
+        buttonCdp.send('Input.dispatchTouchEvent', {
+          type,
+          touchPoints: points.map(([x, y]) => ({ x, y, id: 1 })),
+        });
+      const [buttonX, buttonY] = await buttonPoint();
+      await dispatchButtonTouch('touchStart', [[buttonX, buttonY]]);
+      await dispatchButtonTouch('touchMove', [[buttonX, buttonY + 20]]);
+      await dispatchButtonTouch('touchEnd');
+      await commit();
+      assert.deepEqual(await activationEvents(), []);
+      assert.deepEqual(await dragEvents(), []);
+      cases.push('button_touch_scroll_cancels_activation_and_never_starts_drag');
+      await buttonCdp.detach();
+      await page.screenshot({ path: resolve(output, `${backend}-collection-buttons.png`) });
+
       assert.deepEqual(errors, []);
       assert.deepEqual((await page.evaluate(() => window.lab.state())).errors, []);
       report.runs.push({ backend, cases, max_observed_grid_nodes: Math.max(pooledNodes, nodes) });

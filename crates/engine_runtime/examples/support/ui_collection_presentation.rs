@@ -19,6 +19,7 @@ pub fn install(sim: &mut Simulation) -> Result<(), String> {
                 presentation.items.insert(
                     format!("item-{index}"),
                     UiCollectionItemPresentation {
+                        buttons: Default::default(),
                         secondary: "Rare".into(),
                         badge: format!("×{}", index + 1),
                         image: Some(UiImage {

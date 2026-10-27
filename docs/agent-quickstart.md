@@ -12,6 +12,17 @@ their recorded source and host, not every later build.
 | Edit or repair a game | [Select the application](#find-the-right-application), discover contracts, then make a guarded edit |
 | Change the engine | [AGENTS.md](../AGENTS.md) → one [code-map row](code-map.md#where-to-make-a-change) → its domain contract and checks |
 
+## Check feature availability
+
+Use [implementation status](implementation-status.md#recent-integration-and-design-status)
+and the selected application's `discover` output before authoring an API. A
+merged design or developer sign-off does not mean its fields are registered.
+BigNum requires `EngineBuilder::enable_big_numbers()` in the game factory.
+For collection prices and labels, use `update_ui_collection_presentation`;
+structural replacement intentionally invalidates input captures. Consume
+`UiCollectionEvents` after `features.ui_widgets` and keep purchase rules in the game.
+See the [numeric](big-numbers.md) and [collection](ui-collections.md) contracts.
+
 ## Find the right application
 
 Read the project's instructions and `git status --short` before editing. Preserve

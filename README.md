@@ -77,6 +77,22 @@ Use an existing [reference game](#play-and-debug-the-reference-games) or your ow
 small fixture to reproduce a blocker before adding engine behavior. Verify the
 intended target with representative content and explicit gameplay assertions.
 
+## Implemented features and approved designs
+
+The capability table below describes code you can use now. Recent additions include
+[`engine play`](#play-without-the-editor) for standalone playtesting,
+[BigNum](docs/big-numbers.md) for deterministic large non-negative values, and
+[collection buttons](docs/ui-collections.md#collection-buttons-and-live-prices)
+whose clicks and scrolling survive live price updates.
+
+Several approved documents describe future work: platform SDK services (ads,
+purchases and consent), the replacement mobile embedding hosts, pixel/toon
+presentation, broader stylized UI, and store release automation. These are not
+shipping features simply because their design PRs are merged. Existing bounded
+Android/iOS exports remain available. See the
+[implementation/design boundary](docs/implementation-status.md#recent-integration-and-design-status)
+before choosing an API or export target.
+
 ## Choose a runtime
 
 These routes run the same Rust game factory. Device support and acceptance
@@ -360,6 +376,7 @@ choosing an export. Domain guides describe operations, bounds and verification;
 | Area | Systems | Entry guides |
 | --- | --- | --- |
 | Runtime state | Entity incarnations, atomic entity/component/resource/message batches, read-only preconditions, hierarchy, activation and reparenting | [Lifecycle](docs/entity-lifecycle.md) · [Atomic batches](docs/atomic-commands.md) · [Core](docs/core-primitives.md) |
+| Large-number arithmetic | Opt-in non-negative `BigNum`, canonical save encoding, deterministic native/Wasm arithmetic, UI formatting, scenario assertions and focused discovery | [Big numbers](docs/big-numbers.md) |
 | Runtime queries | Change journals, typed relationships, stable component queries and retained spatial point/volume queries with enter/exit membership and swept trigger intervals | [Data primitives](docs/core-primitives.md#data-sharing-primitives) · [Typed queries](docs/typed-queries.md) · [Volumes](docs/spatial-volumes.md) · [Overlaps](docs/spatial-overlaps.md) · [Swept triggers](docs/swept-triggers.md) |
 | Work and lifetimes | Time domains, owned timers, nested cancellation scopes, scalar modifiers, budgeted resumable jobs with opt-in native parallel steps and checked serial systems | [Time](docs/time-domains.md) · [Scopes](docs/ownership-scopes.md) · [Values](docs/value-modifiers.md) · [Jobs](docs/runtime-jobs.md) · [Checked access](docs/system-access.md) |
 | Gameplay | Typed Rust plugins, hierarchical state machines, behavior trees, sight/hearing memory with opt-in sight budgets and explicit freshness, and reusable character/interaction/objective recipes | [Behaviors](docs/behaviors.md) · [Perception](docs/perception.md) · [Sight budgets](docs/perception-budgeted.md) · [Recipes](#build-games-through-the-agent-interface) |
@@ -374,7 +391,7 @@ choosing an export. Domain guides describe operations, bounds and verification;
 | Procedural geometry | Bounded runtime triangle meshes with shared materials, bounds, picking and shadows | [Procedural meshes](docs/procedural-geometry.md) |
 | Animation | Rigs/clips, controllers, blend spaces/layers, root motion, retargeting, IK, motion warping, foot planting, morphs and sequences | [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Advanced animation](docs/advanced-animation.md) · [Sequences](docs/sequences.md) |
 | Rendering | PBR, image lighting, probes/lightmaps, local/area shadows, weighted transparency, mesh LOD, perspective/orthographic follow cameras, owned camera overrides/blends/shake with opt-in final obstruction, camera targets, HDR/post-processing, portable fragment/vertex programs and camera-output material textures | [Capabilities](docs/render-capabilities.md) · [Cameras](docs/cameras.md) · [Composition](docs/camera-composition.md) · [Obstruction](docs/camera-obstruction.md) · [Environment](docs/environment-lighting.md) · [Area lights/transparency](docs/area-transparency.md) · [Extensions](docs/renderer-extensibility.md) · [Vertex programs](docs/vertex-programs.md) · [Render textures](docs/render-textures.md) |
-| UI and input | Controller player claims, guarded rebinding, bounded feedback, context stacks, shared action edges/buffering, 3D cursor-plane bindings, responsive layout with intrinsic containers, reusable UI-subtree prefabs, [modal focus scopes](docs/ui-focus.md), [typed drag and drop](docs/ui-drag.md), [anchored popups and delayed tooltips](docs/ui-popups.md) and [virtualized lists/grids with images, badges, touch scrolling and item drag/drop](docs/ui-collections.md), world-anchored roots, progress fills, images/nine-slice panels, themes, measured text, focus, virtual controls, form widgets, font shaping and localization | [Controllers](docs/controller-input.md) · [Input contexts](docs/input-contexts.md) · [Pointer planes](docs/pointer-input.md) · [UI](docs/ui.md) · [World roots](docs/ui.md#world-space-roots) · [Progress fills](docs/ui.md#progress-fills) · [Visual styling](docs/ui-visuals.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
+| UI and input | Controller player claims, guarded rebinding, bounded feedback, context stacks, shared action edges/buffering, 3D cursor-plane bindings, responsive layout with intrinsic containers, reusable UI-subtree prefabs, [modal focus scopes](docs/ui-focus.md), [typed drag and drop](docs/ui-drag.md), [anchored popups and delayed tooltips](docs/ui-popups.md) and [virtualized lists/grids with live-price buttons, images, badges, touch scrolling and item drag/drop](docs/ui-collections.md), world-anchored roots, progress fills, images/nine-slice panels, themes, measured text, focus, virtual controls, form widgets, font shaping and localization | [Controllers](docs/controller-input.md) · [Input contexts](docs/input-contexts.md) · [Pointer planes](docs/pointer-input.md) · [UI](docs/ui.md) · [World roots](docs/ui.md#world-space-roots) · [Progress fills](docs/ui.md#progress-fills) · [Visual styling](docs/ui-visuals.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
 | Effects | Pooled HDR particles, shaped/timed emission, visual collision responses, sub-emitters, mesh particles, trails, clipped decals and opt-in compute-driven visual particles | [Particles](docs/particles.md) · [Expanded effects](docs/effects-expansion.md) · [Trails](docs/trails.md) · [GPU particles](docs/gpu-particles.md) |
 | Audio | Clip/stream playback, mixing/buses, fades/ducking, synchronized music, spatial audio, room/reverb and occlusion contracts | [Audio and device bounds](docs/audio.md) |
 | Assets and prefabs | Guarded import/reimport, declared asset dependencies, atlas packing, rig mapping, nested prefabs, variants and typed instance parameters | [Assets](docs/asset-pipeline.md) · [Dependencies](docs/asset-dependencies.md) · [Atlases](docs/atlas-packing.md) · [Prefabs](docs/prefab-composition.md) |

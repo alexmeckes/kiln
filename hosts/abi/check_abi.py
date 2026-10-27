@@ -67,12 +67,18 @@ def declared_functions():
 
 
 def xcrun(tool):
-    result = run(["xcrun", "--find", tool])
+    try:
+        result = run(["xcrun", "--find", tool])
+    except FileNotFoundError:
+        return None
     return result.stdout.strip() if result.returncode == 0 else None
 
 
 def sdk_path(sdk):
-    result = run(["xcrun", "--show-sdk-path", "--sdk", sdk])
+    try:
+        result = run(["xcrun", "--show-sdk-path", "--sdk", sdk])
+    except FileNotFoundError:
+        return None
     return result.stdout.strip() if result.returncode == 0 else None
 
 

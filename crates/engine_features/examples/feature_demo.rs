@@ -1,5 +1,6 @@
 #[path = "support/demo.rs"]
 mod demo;
+use engine_core::numeric::BigNum;
 use engine_core::random::RandomStream;
 use engine_core::{EngineWorld, InputState, SystemDescriptor, TickContext};
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,33 @@ struct RandomHud {
 fn draw_random(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     let hud = world.resource_mut::<RandomHud>().unwrap();
     hud.value = hud.stream.unit_f32();
+    Ok(())
+}
+/// Big-number hoard shown through the five `{value:...}` big tokens.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BigHoard {
+    value: BigNum,
+}
+// BigNum has no Default yet (EI-042), so the state struct spells it out.
+impl Default for BigHoard {
+    fn default() -> Self {
+        Self {
+            value: BigNum::parse_lenient("1e300").unwrap(),
+        }
+    }
+}
+const BIG_ENTITY: &str = "70000000-0000-4000-8000-000000000002";
+/// Every tick: exact multiply, a rounded `f64` factor, then a transcendental power,
+/// so `libm` results reach the checkpointed UI text.
+fn grow_hoard(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    let hoard = world.resource_mut::<BigHoard>().unwrap();
+    hoard.value = hoard
+        .value
+        .checked_mul(BigNum::from_u64(7))
+        .and_then(|value| value.mul_f64(1.0625))
+        .and_then(|value| value.pow_f64(1.03))
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 fn pointer_conformance() -> Result<serde_json::Value, String> {
@@ -78,6 +106,12 @@ pub fn run_feature_demo() -> String {
             SystemDescriptor::new("fixture.random").before("features.ui"),
             draw_random,
         )?;
+        builder.enable_big_numbers();
+        builder.register_resource("fixture.bignum@1", BigHoard::default(), |_| Ok(()))?;
+        builder.add_system(
+            SystemDescriptor::new("fixture.bignum").before("features.ui"),
+            grow_hoard,
+        )?;
         let mut scene = demo::scene(&builder, true)?;
         let ui = scene
             .entities
@@ -88,6 +122,13 @@ pub fn run_feature_demo() -> String {
             .unwrap();
         ui["binding"] = serde_json::json!({"resource":"fixture.random@1","pointer":"/value","format":"Roll {value:.3}"});
         ui["anchor"] = serde_json::json!("top_center");
+        scene.entities.insert(
+            BIG_ENTITY.into(),
+            serde_json::from_value(serde_json::json!({"label":"Big hoard","parent":null,"components":{
+                engine_features::UI:{"kind":"text","text":"Hoard","rect":[0,40,320,32],"binding":{"resource":"fixture.bignum@1","pointer":"/value","format":"{value:big} {value:big.1} {value:sci.4} {value:eng.2} {value:letters.6}"}}
+            }}))
+            .map_err(|e| e.to_string())?,
+        );
         let mut run = builder.build(scene, 17)?;
         run.advance(3, InputState::default())?;
         run.step(demo::input("pause"))?;

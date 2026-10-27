@@ -1690,7 +1690,11 @@ fn resolve_from_source_projected(
             for part in view
                 .cells
                 .iter()
-                .filter_map(|c| c.presentation.as_ref())
+                .flat_map(|c| {
+                    c.presentation
+                        .iter()
+                        .chain(c.buttons.iter().filter_map(|b| b.presentation.as_ref()))
+                })
                 .flat_map(|p| &p.texts)
             {
                 collection_glyphs += part.text.shaped.as_ref().map_or_else(

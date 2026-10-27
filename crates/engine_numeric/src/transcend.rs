@@ -61,7 +61,15 @@ impl BigNum {
         finish(r.sig, r.exp as i128 + whole as i128)
     }
 
-    /// `self^p` as `exp10(p × log10(self))`.
+    /// `self^p`: exact finite identities first, otherwise `exp10(p × log10(self))`.
+    ///
+    /// Accuracy: relative error at most `1.5e-15 × max(1, |log10 result|)`, 1.5
+    /// times the other transcendentals' bound (EI-029). With `y = p × log10(self)`
+    /// the error is about `ln 10 · |y| · (ε_L + 2^-53) + ε_E`: `ε_L` is the
+    /// relative error of [`BigNum::log10`] (about `1.1e-16`, up to about `2.6e-16`
+    /// just below 0.5 where `exp + log10(m)` cancels), `2^-53` is the rounding of
+    /// the product, `ε_E` is `libm::exp10`'s error on [0, 1), and `y − floor(y)`
+    /// and `from_f64` are exact. See the crate docs.
     ///
     /// `Invalid` unless `p` is finite. Zero raised to `p > 0` is zero, to `0`
     /// is one, to `p < 0` is `DivideByZero`. A product `p × log10(self)` that
@@ -70,6 +78,15 @@ impl BigNum {
     pub fn pow_f64(self, p: f64) -> Result<BigNum, NumError> {
         if !p.is_finite() {
             return Err(NumError::Invalid);
+        }
+        // Preserve exact identities before the lossy logarithm. Near MAX_EXP,
+        // even an exponent of one can otherwise round an in-range value up
+        // past the exponent limit; ordinary 18-digit values also lose digits.
+        if p == 1.0 {
+            return Ok(self);
+        }
+        if p == 0.0 || self == BigNum::ONE {
+            return Ok(BigNum::ONE);
         }
         match self.log10() {
             None if p > 0.0 => Ok(BigNum::ZERO),

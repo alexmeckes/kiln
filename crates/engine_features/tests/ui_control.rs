@@ -140,3 +140,18 @@ fn controls_reject_unregistered_actions_and_conflicting_clicks() {
         .unwrap()["action"] = json!("jump");
     assert!(builder.build(scene, 0).is_err());
 }
+
+#[test]
+fn current_owner_and_ancestor_hides_override_previous_visible_sample() {
+    for id in [ROOT, HOLD] {
+        let mut scene = scene();
+        let entity = scene.entities.get_mut(id).unwrap();
+        entity.components.get_mut(UI).unwrap()["visible"] = json!(false);
+        entity.components.insert(
+            UI_STATE.into(),
+            json!({"text":"Previous frame","visible":true}),
+        );
+        let input = map_ui_input(&scene, &sample(&[(HOLD, [1., 0.])])).unwrap();
+        assert_eq!(input.actions["jump"], 0., "current hide on {id}");
+    }
+}

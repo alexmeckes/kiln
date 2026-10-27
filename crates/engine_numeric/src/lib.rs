@@ -2,8 +2,8 @@
 //!
 //! [`BigNum`] stores `sig × 10^(exp − 17)` with an 18-digit decimal significand
 //! `sig ∈ [10^17, 10^18)` and an `i64` exponent (`|exp| ≤ 9_007_199_254_740_991`),
-//! or zero as `(0, 0)`. Every operation is correctly rounded with ties to even
-//! through one rounding routine, the canonical text has exactly one spelling per
+//! or zero as `(0, 0)`. Basic arithmetic rounds to nearest with ties to even
+//! through one rounding routine; powers compose rounded operations, the canonical text has exactly one spelling per
 //! value, and the transcendentals use only the pinned `libm` and integer
 //! arithmetic, so native and Wasm builds agree bit for bit. The design is frozen
 //! in `docs/big-numbers.md`; this crate is a leaf (only `serde` and `libm`) and
@@ -31,7 +31,10 @@
 //!   == 1 { acc = acc × base } n >>= 1; if n == 0 { break } base = base × base }`,
 //!   each `×` the rounded [`BigNum::checked_mul`]. An `Overflow` at any step is
 //!   the result and a flush to zero propagates. `x^0 = ONE` for every `x`,
-//!   `ZERO^0` included.
+//!   `ZERO^0` included. Rounding errors can grow with the exponent: provided
+//!   intermediate results remain nonzero and in range, the relative error is
+//!   bounded by `(n-1)*u / (1-(n-1)*u)`, `u = 5e-18`, for `n >= 1`.
+//!   Squaring amplifies prior errors; there is no logarithmic ULP bound.
 //! * **`round`** rounds to the nearest integer with ties to even, like every
 //!   other rounding in the type. **`to_u64_checked`** truncates (`floor`) and
 //!   returns `None` above `u64::MAX`.
@@ -50,10 +53,29 @@
 //! * **`from_f64`** formats with `{:e}` (Rust's shortest round-trip form, at
 //!   most 17 digits) and parses that text exactly; `-0.0` gives `ZERO`;
 //!   subnormals are accepted; NaN, infinities and negatives are `Invalid`.
+//!   When the exact value lies exactly halfway between the two neighbours of
+//!   the shortest length, `{:e}` takes the upper one (Python's `repr` takes the
+//!   even one): `f64::from_bits(0x42ec0e0bdf4d8014)` is `246773234428928.625` and
+//!   gives `2.4677323442892863e14` (EI-030; the oracle models this rule).
 //! * **`parse_lenient`**: at most 64 characters matching
 //!   `^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$`; more than 18 significant digits
 //!   round half-even (19 digits plus a sticky flag); exponents saturate; a
 //!   nonzero value above the range is `Overflow`, below it flushes to `ZERO`.
+//! * **Accuracy bounds (EI-029).** `log10`, `ln`, `exp10` and `root` stay within
+//!   the design's relative `1e-15 · max(1, |log10 result|)` (`root`'s worst
+//!   measured case is 0.57 of it). [`BigNum::pow_f64`] is held to `K = 1.5` times
+//!   that, `1.5e-15 · max(1, |log10 result|)`. With `y = p · log10 x`, its
+//!   relative error is about `ln 10 · |y| · (ε_L + 2^-53) + ε_E`: `y − floor(y)`
+//!   and `from_f64` are exact, `ε_L` is the relative error of `log10 x`
+//!   (about `1.1e-16`, up to about `2.6e-16` just below 0.5, where `exp` and
+//!   `log10(m)` cancel: `log10(m)` ≈ 0.699 is about 2.3 times the result), `2^-53`
+//!   is the rounding of the product, and `ε_E` is `libm::exp10`'s error on
+//!   [0, 1). Measured worst cases are 1.15 times the design bound on the
+//!   committed vectors and 1.29 times on a 500,000-case stress run, both just
+//!   below 0.5, so 1.5 leaves margin; removing the excess would need an
+//!   extended-precision `log10`. The oracle holds `pow_f64` to `K` on a
+//!   committed sample of five base regions and on that stress run
+//!   (`scripts/bignum-oracle.py --stress`).
 //! * **Schema pattern**: `^(0|[1-9][0-9]{0,17}|[1-9](\.[0-9]{0,16}[1-9])?e(0|-?[1-9][0-9]{0,15}))$`,
 //!   `maxLength` 40 (the longest canonical string is 37 characters). The pattern
 //!   admits a few strings that are not canonical (`"1e3"`); deserialization

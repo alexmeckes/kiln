@@ -206,7 +206,9 @@ try {
         elements: {
           owner: {
             collection: {
-              cells: [{ presentation: { texts: [{ text: text('collection-only') }] } }],
+              cells: [
+                { buttons: [{ presentation: { texts: [{ text: text('collection-only') }] } }] },
+              ],
             },
           },
         },
