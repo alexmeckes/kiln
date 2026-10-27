@@ -1,5 +1,5 @@
 use engine_cli::cloud_progress::*;
-use engine_core::progress::{ProgressProvenance, ProgressSave};
+use engine_core::progress::{ProgressProvenance, ProgressSave, ProgressSummary, SectionEnvelope};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 const TOKEN: &str = "fixture-alice-progress-token-00000001";
@@ -24,6 +24,8 @@ fn save(value: u32) -> String {
         schema_version: 1,
         label: "Fixture".into(),
         data: json!({"level":value}),
+        engine: Default::default(),
+        summary: None,
         provenance: ProgressProvenance {
             application_identity: None,
             catalog_hash: "0".repeat(64),
@@ -31,6 +33,26 @@ fn save(value: u32) -> String {
         seed: 1,
         checksum: String::new(),
     };
+    s.checksum = s.digest().unwrap();
+    serde_json::to_string(&s).unwrap()
+}
+// The service never loads a game, so it stores an engine section without registering it.
+fn save_v2(value: u32) -> String {
+    let mut s: ProgressSave = serde_json::from_str(&save(value)).unwrap();
+    s.version = 2;
+    s.engine.insert(
+        "engine.test_section@1".into(),
+        SectionEnvelope {
+            version: 1,
+            data: json!({"gems":value}),
+        },
+    );
+    s.summary = Some(
+        serde_json::from_value::<ProgressSummary>(
+            json!({"progress_key":value.to_string(),"caption":format!("Level {value}")}),
+        )
+        .unwrap(),
+    );
     s.checksum = s.digest().unwrap();
     serde_json::to_string(&s).unwrap()
 }
@@ -97,6 +119,23 @@ fn durable_conflicts_retries_tombstones_and_account_isolation() {
     );
     store.execute(TOKEN, write(4, Some("2"), 2)).unwrap();
     assert_eq!(store.execute(TOKEN, inspect()).unwrap()["json"], save(2));
+}
+#[test]
+fn version_two_envelope_with_sections_is_stored_verbatim_and_checksummed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = CloudStore::open(dir.path(), config()).unwrap();
+    let with = |id, save: String| {
+        let mut request = write(id, None, 1);
+        if let CloudRequest::Write { save_json, .. } = &mut request {
+            *save_json = save;
+        }
+        request
+    };
+    store.execute(TOKEN, with(1, save_v2(5))).unwrap();
+    assert_eq!(store.execute(TOKEN, inspect()).unwrap()["json"], save_v2(5));
+    let tampered = save_v2(5).replace("\"gems\":5", "\"gems\":6");
+    assert_ne!(tampered, save_v2(5));
+    assert!(store.execute(OTHER, with(2, tampered)).is_err());
 }
 #[test]
 fn auth_envelope_scope_duplicate_keys_and_quota_are_checked() {

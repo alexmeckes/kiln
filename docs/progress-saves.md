@@ -9,7 +9,9 @@ A progress save uses `engine-progress-save` version 1, with a stable `game_id`,
 game `schema_version`, label, seed, bounded domain `data`, original build/catalog
 provenance and a corruption checksum. The envelope is limited to 1 MiB. Parsing
 rejects duplicate JSON keys, invalid numeric transport and checksum mismatches.
-The checksum is not a publisher signature.
+The checksum is not a publisher signature. A game that registers
+[engine durable sections](#engine-durable-sections-and-envelope-version-2) or a
+summary hook writes version 2 instead; readers accept both versions.
 
 ## Register the game contract
 
@@ -38,6 +40,67 @@ validated seeds installed before startup. It does not restore old physical state
 old animation transports, an arbitrary old active scene, or an old simulation
 clock. Game startup must preserve and apply seeded progress deliberately. Current
 scene validation and startup still apply; failures leave the live game intact.
+
+## Engine durable sections and envelope version 2
+
+Engine-owned services (the platform layer is the first) keep durable state that is
+not game data, such as ledgers or entitlements. They persist it in **sections** of a
+version 2 envelope, captured from the same world in the same call as the game's
+data. Version 2 adds two members to the version 1 envelope:
+
+```json
+{"format":"engine-progress-save","version":2,"game_id":"games.example","schema_version":3,
+ "label":"Autosave","data":{},
+ "engine":{"engine.platform@1":{"version":1,"data":{}}},
+ "summary":{"progress_key":"1.5e42","caption":"Chapter 12"},
+ "provenance":{"application_identity":"...","catalog_hash":"..."},"seed":1,"checksum":"..."}
+```
+
+`EngineBuilder::register_durable_section` takes a `DurableSection`: a `name`
+matching the host-channel pattern (at most 64 bytes), the `engine.*` resource it
+seeds (register that resource first), a section `version` of 1..=32, `max_bytes`,
+and the `capture`, `validate`, `migrations` and `seed` callbacks. At most four
+sections can be registered; each and all together are limited to 256 KiB
+(`MAX_SECTION_BYTES`), which leaves at least 768 KiB of the 1 MiB envelope for game
+data. Registration refuses a fifth section, a duplicate name or resource, a bad
+name, a version or size outside those bounds, an unregistered or non-`engine.`
+resource, and a migration map with a gap or a key at or above `version`. A
+registered section is part of the catalog (`durable_sections`); a game without one
+keeps its previous catalog hash.
+
+`ProgressContract::with_summary` adds an optional hook returning a
+`ProgressSummary`: a `BigNum` `progress_key` for ordering saves and a caption of at
+most 64 bytes.
+
+- **Capture.** `Engine::capture_progress` writes version 2 when a section is
+  registered or the contract has a summary hook, and otherwise writes version 1
+  bytes identical to a build without this feature. It calls the game's capture,
+  every section's `capture` (then `validate`) and the summary hook on the same
+  world. A section whose serialized JSON exceeds its `max_bytes` fails with
+  `progress_section_oversize` and nothing is returned. Capture still needs a
+  `ProgressContract`; sections alone never make a game capturable
+  (`EngineBuilder::has_progress_contract` lets a plugin check).
+- **Digest.** The version 2 checksum covers the version 1 tuple followed by `engine`
+  and `summary`.
+- **Read.** Version 1 must carry neither member. Version 2 allows at most four
+  sections, each `data` bounded like game data, and the 256 KiB limits above.
+- **Prepare.** For each section in the save: an unregistered name fails
+  `progress_section_unsupported`; a version above the registered one fails
+  `progress_section_future_version`. Otherwise the section validates at its saved
+  version, runs its adjacent migrations twice (the results must agree, and every
+  intermediate version validates), and then `seed` returns the full initial
+  resource, which is checked against the resource's own registration. Section
+  migration steps join `steps` (with a `section` name) and the `preparation_hash`;
+  seeds join `resource_seeds`. A section the save lacks leaves its resource at the
+  registered default. Seeds bypass the rule that game progress cannot seed
+  `engine.*` resources only for the section's own registered resource.
+- **No clock values.** Reconstruction restarts the simulation clock, so a section
+  carries no tick or boundary values. Its `seed` rebuilds every transient field as
+  of tick 0 of the new runtime.
+
+Browser slots, the native desktop store, cloud progress and `engine progress
+inspect` and `prepare` accept version 2. `engine progress inspect` output is
+unchanged: it does not list sections or the summary, which the checksum covers.
 
 ## Example game policies
 
@@ -171,6 +234,7 @@ with explicit two-sided review. It does not add arbitrary progress-file upload/d
 ## Verification
 
 ```sh
+cargo test -p engine_core --test progress --test progress_sections --locked
 cargo test -p engine_cli --test progress --locked
 node crates/engine_core/examples/verify_progress.mjs
 node scripts/check-progress-storage.mjs

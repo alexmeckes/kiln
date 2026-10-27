@@ -488,6 +488,7 @@ struct Registry {
     actions: BTreeMap<String, ActionDescriptor>,
     presentation_modifiers: BTreeMap<String, PresentationModifier>,
     progress: Option<progress::ProgressContract>,
+    durable_sections: Vec<progress::DurableSection>,
     component_clocks: BTreeMap<String, ClockFields>,
     resource_clocks: BTreeMap<String, ClockFields>,
     extensions: BTreeMap<String, extensions::ExtensionBinding>,
@@ -534,6 +535,7 @@ impl EngineBuilder {
                 actions: BTreeMap::new(),
                 presentation_modifiers: BTreeMap::new(),
                 progress: None,
+                durable_sections: vec![],
                 component_clocks: BTreeMap::new(),
                 resource_clocks: BTreeMap::new(),
                 extensions: BTreeMap::new(),
@@ -1156,6 +1158,7 @@ fn catalog(
     if let Some(progress) = &registry.progress {
         value["progress"] = progress.descriptor();
     }
+    progress::include_sections_catalog(registry, &mut value);
     extensions::include_catalog(registry, &mut value);
     numeric::include_catalog(registry, &mut value);
     jobs::include_catalog(registry, &mut value);
