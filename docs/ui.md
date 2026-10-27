@@ -382,6 +382,29 @@ f32 fields use their shortest round-trip spelling instead of widened JSON digits
 Expansion is limited to 8,192 bytes. Each resource is projected once per UI update,
 shared by all its bound labels; only one resource projection is retained at a time.
 
+Big numbers use their own tokens. `{value:big}` (suffix notation, three significant
+digits), `{value:big.N}`, `{value:sci.N}`, `{value:eng.N}` and `{value:letters.N}`
+format a [BigNum](big-numbers.md) with `N` significant digits, a single digit from 1
+to 6. Only `big` has a default; `{value:sci}`, `{value:big.0}`, `{value:big.7}` and
+misspellings are rejected like any bad token. The bound value is a canonical BigNum
+string, a JSON integer that fits a `u64`, or another non-negative finite number;
+negative numbers, non-canonical text (`"1.50e1"`), `null`, booleans, arrays and
+objects fail like `{value:.N}` on a non-number. Display floors, so players never see
+an amount they cannot afford, and uses integer arithmetic only, so native and Wasm
+text match. Big tokens may be mixed with `{value}` and `{value:.N}` in one format.
+
+| Value | Token | Text |
+| --- | --- | --- |
+| `"1500"` or `1500` | `{value:big}` | `1.5K` |
+| `999.99` | `{value:big}` | `999` |
+| `0.5` | `{value:big}` | `0.5` |
+| `"123456"` | `{value:big.1}` | `123K` |
+| `"1e36"` | `{value:big}` | `1aa` |
+| `"1.23456e2061"` | `{value:big.2}` | `1.2zz` |
+| `"1.23456e45"` | `{value:sci.3}` | `1.23e45` |
+| `"1.23456e46"` | `{value:eng.3}` | `12.3e45` |
+| `"1500"` | `{value:letters.3}` | `1.5aa` |
+
 Legacy anchors include `top_center`, `bottom_center`, `center_left` and
 `center_right`. On a centered axis the position is an offset from the center;
 on an edge axis it is an inset. `fit_viewport` reserves symmetric margins only on

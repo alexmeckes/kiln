@@ -132,6 +132,18 @@ impl Catalog {
         for (name, descriptor) in recipes {
             insert(&mut entries, DiscoveryKind::Recipe, &name, descriptor, None)?;
         }
+        // Opt-in: only applications that call enable_big_numbers list numeric types.
+        if let Some(Value::Object(types)) = runtime.get_mut("numeric_types").map(Value::take) {
+            for (name, descriptor) in types {
+                insert(
+                    &mut entries,
+                    DiscoveryKind::NumericType,
+                    &name,
+                    descriptor,
+                    None,
+                )?;
+            }
+        }
         // Schema changes can occur without changing the application's runtime
         // catalog. Include operation contracts and the discovery protocol itself
         // so pagination cannot silently cross either boundary.

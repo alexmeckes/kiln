@@ -65,6 +65,7 @@ pub mod ui_drag;
 pub mod ui_focus;
 pub mod ui_layout;
 pub mod ui_locale;
+mod ui_numeric;
 pub mod ui_popup;
 pub mod ui_progress;
 pub mod ui_shaping;

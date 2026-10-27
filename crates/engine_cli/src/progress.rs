@@ -389,6 +389,7 @@ impl Project {
                         path: "/state_hash".into(),
                         op: Operator::Exists,
                         value: None,
+                        numeric: None,
                     }],
                 },
             )?;
