@@ -1,13 +1,30 @@
 #[allow(dead_code)]
 #[path = "../examples/support/ik_demo.rs"]
 mod fixture;
-use engine_core::{EngineBuilder, InputState, SystemDescriptor, Transform};
+use engine_core::{
+    Checkpoint, ENTITY_LIFECYCLE, EngineBuilder, InputState, SystemDescriptor, Transform,
+};
 use engine_features::*;
 use engine_model::EntityDef;
 use glam::{Quat, Vec3};
 use serde_json::json;
 use std::collections::BTreeMap;
 const CONSTRAINT: &str = "79000000-0000-4000-8000-000000000011";
+
+/// The lifecycle serial counts committed spawn batches; destruction never rewinds it
+/// (docs/entity-lifecycle.md).
+fn lifecycle_serial(checkpoint: &Checkpoint) -> u64 {
+    checkpoint.resources[ENTITY_LIFECYCLE]["serial"]
+        .as_u64()
+        .unwrap()
+}
+/// Everything except the lifecycle resource and the checksum that covers it.
+fn without_lifecycle(checkpoint: &Checkpoint) -> Checkpoint {
+    let mut checkpoint = checkpoint.clone();
+    checkpoint.resources.remove(ENTITY_LIFECYCLE);
+    checkpoint.checksum.clear();
+    checkpoint
+}
 fn scene(graph: bool) -> engine_model::Scene {
     let mut scene = fixture::scene(graph);
     scene
@@ -360,6 +377,8 @@ fn closed_fragment_reconcile_initializes_new_clocks_and_preserves_retained_state
             .map(|(id, e)| (mapping[&id].clone(), e))
             .collect();
         let inserted: Vec<_> = fragment.keys().cloned().collect();
+        // The batch is one committed spawn: its members share the next generation.
+        let generation = lifecycle_serial(&before) + 1;
         let admitted = engine
             .edited_candidate(|world| world.spawn_batch(fragment))
             .unwrap();
@@ -367,7 +386,20 @@ fn closed_fragment_reconcile_initializes_new_clocks_and_preserves_retained_state
         let after = admitted.checkpoint().unwrap();
         assert_eq!(after.tick, before.tick);
         assert_eq!(after.events, before.events);
-        assert_eq!(after.resources, before.resources);
+        assert_eq!(lifecycle_serial(&after), generation);
+        for id in &inserted {
+            assert_eq!(admitted.world().entity_generation(id), Some(generation));
+        }
+        for id in before.scene.entities.keys() {
+            assert_eq!(
+                admitted.world().entity_generation(id),
+                engine.world().entity_generation(id)
+            );
+        }
+        assert_eq!(
+            without_lifecycle(&after).resources,
+            without_lifecycle(&before).resources
+        );
         for (id, entity) in &before.scene.entities {
             assert_eq!(&after.scene.entities[id], entity);
         }
@@ -410,6 +442,11 @@ fn closed_fragment_reconcile_initializes_new_clocks_and_preserves_retained_state
                 Ok(())
             })
             .unwrap();
-        assert_eq!(removed.checkpoint().unwrap(), before);
+        // Despawn drops the newcomers' generations but keeps the consumed serial.
+        let removed = removed.checkpoint().unwrap();
+        let mut lifecycle = before.resources[ENTITY_LIFECYCLE].clone();
+        lifecycle["serial"] = json!(generation);
+        assert_eq!(removed.resources[ENTITY_LIFECYCLE], lifecycle);
+        assert_eq!(without_lifecycle(&removed), without_lifecycle(&before));
     }
 }
