@@ -585,3 +585,28 @@ and monotonic elapsed time. Tooltips never capture input or enter saves. Reset
 activation on blur/load, clock reversal and anchor/popup generation or declaration
 changes. Manual controls inherit the anchor scope; popup subtrees cannot own focus
 scopes or anchor another popup.
+
+## Standalone play launch
+
+`engine play` is a CLI launch adapter over existing `Project::export` operations.
+Select the manifest entry scene unless explicitly overridden. Preserve release
+publication checks, the selected dev preview, complete world/asset admission and
+the player allowlist. The launcher does not watch edits, weaken verification or
+add a second simulation.
+
+Native is the default; this launcher currently supports macOS. Reuse the native exporter and
+player without an authoring bridge. Replace only the recognized owned package at
+`.engine/play/native/package`, under a per-project lease held through player exit.
+On Unix the player inherits that lease so a terminated launcher cannot expose a
+live package to replacement. Refuse unrecognized cache ownership and symlinks;
+cleanup failures are errors. Retain only one play package, reuse existing compiler
+caches and keep saves outside the package. A default development app ID derives
+from the canonical project path; explicit app IDs preserve identity across moves.
+Emit `play_started` after spawning; it is not evidence of device readiness.
+
+For `--target web`, reserve the loopback port before building. Only the immutable
+export is served, without project APIs or Studio. Remove owned temporary staging
+before advertising readiness; cleanup errors are failures. Runtime requests read
+bounded retained bytes, never live project files. Browser opening is optional and
+its failure leaves a usable URL. Saves use the existing browser origin and scene
+identity; changing ports does not migrate them.

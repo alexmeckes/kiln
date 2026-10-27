@@ -46,6 +46,7 @@ and fresh output directories; a named scenario needs that project's current buil
 
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |
+| Launch standalone play | `crates/engine_cli/src/play.rs`, shared `Project::export` and loopback HTTP guards | CLI `play::` and `project_service` tests; native cache ownership/lease tests and actual native window/save/relaunch; actual browser input/save/load on both backends through the launcher. Keep export admission and selected dev preview intact; see [launch contract](../README.md#play-without-the-editor). |
 | Check projects for a selected export target | `crates/engine_cli/src/doctor/`, shared `engine_desktop::capabilities` | CLI `doctor::tests` and `project_doctor` fixture; [contract](project-doctor.md); native player admission tests when shared restrictions change |
 | Compose a controllable local character | `crates/engine_runtime/src/recipes/`, `crates/engine_cli/src/character_controllable.rs` | Runtime and CLI `controllable_character` tests; `scripts/check-controllable-character.mjs NEW_DIRECTORY`; see [recipe contract](controllable-character.md) |
 | Discover registered contracts without a full schema dump | `crates/engine_cli/src/discovery/`, shared `crates/engine_cli/src/schema.rs` | CLI `discovery` module and integration tests; current custom-application read-only discovery, exact schema equality and stale-build rejection; see [focused discovery](discovery.md) |

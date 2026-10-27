@@ -1,0 +1,306 @@
+//! Native launch reuses the existing exporter/player. One owned package is kept
+//! per active project; interrupted packaging is retired under the same lease.
+use super::PlayOptions;
+use crate::{
+    CliError,
+    export::{DesktopBackend, ExportOptions, ExportTarget},
+    project::Project,
+    store::digest,
+};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File, OpenOptions},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+const OWNER: &str = "engine-native-play-cache-v1\n";
+
+fn directory(path: &Path) -> Result<(), CliError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => Ok(()),
+        Ok(_) => Err(CliError::new(
+            "play_cache_path",
+            "Play cache paths must be ordinary directories",
+            json!({"path":path}),
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(path).map_err(|e| CliError::io(path, e))
+        }
+        Err(e) => Err(CliError::io(path, e)),
+    }
+}
+
+struct Cache {
+    path: PathBuf,
+    _lease: File,
+}
+impl Cache {
+    fn acquire(root: &Path) -> Result<Self, CliError> {
+        let engine = root.join(".engine");
+        directory(&engine)?;
+        let play = engine.join("play");
+        directory(&play)?;
+        let lock = play.join("native.lock");
+        if fs::symlink_metadata(&lock).is_ok_and(|m| !m.is_file() || m.file_type().is_symlink()) {
+            return Err(CliError::new(
+                "play_cache_path",
+                "Play lease must be a regular file",
+                json!({"path":lock}),
+            ));
+        }
+        let lease = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock)
+            .map_err(|e| CliError::io(&lock, e))?;
+        fs2::FileExt::try_lock_exclusive(&lease).map_err(|e| {
+            CliError::new(
+                "play_in_use",
+                "Another native play session is using this project; close it before relaunching",
+                json!({"cause":e.to_string()}),
+            )
+        })?;
+        let path = play.join("native");
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                directory(&path)?;
+                crate::store::atomic_write_new(&path.join("owner"), OWNER.as_bytes())?;
+            }
+            _ => {
+                directory(&path)?;
+                let owner = path.join("owner");
+                if !fs::symlink_metadata(&owner)
+                    .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+                    || fs::read(&owner).map_err(|e| CliError::io(&owner, e))? != OWNER.as_bytes()
+                {
+                    return Err(CliError::new(
+                        "play_cache_owner",
+                        "Refusing to replace an unrecognized play cache",
+                        json!({"path":path}),
+                    ));
+                }
+            }
+        }
+        let cache = Self {
+            path,
+            _lease: lease,
+        };
+        cache.clear_package()?;
+        Ok(cache)
+    }
+    fn clear_package(&self) -> Result<(), CliError> {
+        for entry in fs::read_dir(&self.path).map_err(|e| CliError::io(&self.path, e))? {
+            let entry = entry.map_err(|e| CliError::io(&self.path, e))?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let owned = name == "package"
+                || name
+                    .strip_prefix(".engine-desktop-")
+                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+            if !owned {
+                continue;
+            }
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).map_err(|e| CliError::io(&path, e))?;
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                return Err(CliError::new(
+                    "play_cache_path",
+                    "Refusing to remove an unexpected play cache entry",
+                    json!({"path":path}),
+                ));
+            }
+            fs::remove_dir_all(&path).map_err(|e| {
+                CliError::new(
+                    "play_cleanup",
+                    e.to_string(),
+                    json!({"path":path,"hint":"Close an earlier native player and retry."}),
+                )
+            })?;
+        }
+        Ok(())
+    }
+    #[cfg(unix)]
+    fn inherit(&self, inherit: bool) -> Result<(), CliError> {
+        use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
+        let mut flags = fcntl_getfd(&self._lease)
+            .map_err(|e| CliError::new("play_lease", e.to_string(), json!({})))?;
+        flags.set(FdFlags::CLOEXEC, !inherit);
+        fcntl_setfd(&self._lease, flags)
+            .map_err(|e| CliError::new("play_lease", e.to_string(), json!({})))
+    }
+}
+
+fn development_id(root: &Path) -> String {
+    format!(
+        "dev.engine.play.p{}",
+        &digest(root.to_string_lossy().as_bytes())[..24]
+    )
+}
+
+pub(super) fn run(
+    root: &Path,
+    scene: &str,
+    web: &Path,
+    options: &PlayOptions,
+) -> Result<Value, CliError> {
+    // Other hosts need equivalent child-held package leases and device acceptance
+    // before this convenience launcher can safely replace their live packages.
+    let target = match std::env::consts::OS {
+        "macos" => ExportTarget::Macos,
+        _ => {
+            return Err(CliError::new(
+                "play_target_unavailable",
+                "Native play currently requires macOS; use --target web or export a desktop package on this host",
+                json!({}),
+            ));
+        }
+    };
+    let app_id = options
+        .app_id
+        .clone()
+        .unwrap_or_else(|| development_id(root));
+    let settings = ExportOptions {
+        target,
+        backend: DesktopBackend::Native,
+        app_id: Some(app_id.clone()),
+        app_name: options.app_name.clone(),
+        ..Default::default()
+    };
+    let cache = Cache::acquire(root)?;
+    let output = cache.path.join("package");
+    eprintln!(
+        "{}",
+        json!({"event":"play_preparing","target":"native","project":root,"scene":scene,"build_profile":"release","app_id":app_id,"preview":"preserved"})
+    );
+    let package = Project::open(root)?.export_with_options(scene, web, &output, settings)?;
+    let relative = package["manifest"]["executable"].as_str().ok_or_else(|| {
+        CliError::new(
+            "play_package",
+            "Native exporter returned no executable",
+            json!({}),
+        )
+    })?;
+    let executable = crate::project::confined_path(&output, relative, false)?;
+    let mut command = Command::new(&executable);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    if let Some(path) = &options.data_dir {
+        command.arg("--data-dir").arg(path);
+    }
+    if let Some(path) = &options.script {
+        command.arg("--script").arg(path);
+    }
+    if let Some(path) = &options.report {
+        command.arg("--report").arg(path);
+    }
+    // Unix children retain the lease even if their launcher dies. The lease is
+    // independent of source/build locks and lasts only for this player's lifetime.
+    #[cfg(unix)]
+    cache.inherit(true)?;
+    let started = command.spawn();
+    #[cfg(unix)]
+    let reset = cache.inherit(false);
+    let mut child = started.map_err(|e| {
+        CliError::new(
+            "play_start",
+            e.to_string(),
+            json!({"executable":executable}),
+        )
+    })?;
+    #[cfg(unix)]
+    if let Err(error) = reset {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    eprintln!(
+        "{}",
+        json!({"event":"play_started","target":"native","pid":child.id(),"project":root,"scene":scene,"app_id":app_id,"launch_path":package["launch_path"],"studio_included":false,"hint":"Close the game window to finish. F5 saves; F9 loads paused; Escape pauses/resumes."})
+    );
+    let status = match child.wait() {
+        Ok(status) => status,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(CliError::new("play_wait", error.to_string(), json!({})));
+        }
+    };
+    if !status.success() {
+        return Err(CliError::new(
+            "play_exit",
+            "Native player exited unsuccessfully",
+            json!({"exit_code":status.code(),"exit_status":status.to_string()}),
+        ));
+    }
+    Ok(
+        json!({"played":true,"target":"native","app_id":app_id,"package":output,"cache":"one_owned_package","selected_preview":"preserved"}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // Fork briefly inherits all descriptors before exec; keep lease tests isolated.
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[test]
+    fn cache_lease_preserves_other_sessions_and_cleans_only_owned_outputs() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::acquire(root.path()).unwrap();
+        fs::create_dir(cache.path.join("package")).unwrap();
+        fs::write(cache.path.join("package/payload"), b"old").unwrap();
+        fs::write(cache.path.join("keep"), b"unrelated").unwrap();
+        assert_eq!(
+            Cache::acquire(root.path()).err().unwrap().code,
+            "play_in_use"
+        );
+        drop(cache);
+        let cache = Cache::acquire(root.path()).unwrap();
+        assert!(!cache.path.join("package").exists());
+        assert!(cache.path.join("keep").exists());
+        assert_eq!(development_id(root.path()), development_id(root.path()));
+        assert_ne!(
+            development_id(root.path()),
+            development_id(&root.path().join("other"))
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn running_child_retains_lease_after_launcher_drops_it() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::acquire(root.path()).unwrap();
+        cache.inherit(true).unwrap();
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        cache.inherit(false).unwrap();
+        drop(cache);
+        let blocked = Cache::acquire(root.path()).err().map(|e| e.code);
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        assert_eq!(blocked.as_deref(), Some("play_in_use"));
+        Cache::acquire(root.path()).unwrap();
+    }
+
+    #[test]
+    fn unknown_cache_is_never_deleted() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join(".engine/play/native");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("important"), b"keep").unwrap();
+        assert_eq!(
+            Cache::acquire(root.path()).err().unwrap().code,
+            "play_cache_owner"
+        );
+        assert_eq!(fs::read(cache.join("important")).unwrap(), b"keep");
+    }
+}

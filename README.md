@@ -20,6 +20,7 @@ explains shared project operations and guarded edits.
 
 | Task | Start here |
 | --- | --- |
+| Play without the editor | [`engine play`](#play-without-the-editor) |
 | Run the editor | [Bundled Studio](#run-the-bundled-studio) |
 | Build a game | [Independent project](#create-an-independent-game) → [agent quickstart](docs/agent-quickstart.md) |
 | Work in an existing game | [Select the application](docs/agent-quickstart.md#find-the-right-application) → [discover its contracts](docs/discovery.md) |
@@ -199,6 +200,53 @@ compiler cache into evidence or share one Cargo target across independent games.
 Exact checkpoints require compatible simulation and content. For progress across
 updates, use explicit game-owned [progress migrations](docs/progress-saves.md).
 New projects share the [pause/resume/save flow](docs/player-controls.md).
+
+## Play without the editor
+
+For an independent game, launch its `engine.toml` entry scene directly:
+
+```sh
+target/debug/engine play --project ../my-game
+```
+
+This opens a native Rust/wgpu game window on macOS, without Studio.
+Close the window to finish; Escape pauses/resumes, F5 saves and F9 loads paused.
+Use `--scene scenes/another.scene.json` to choose a different scene. For the
+bundled scene-only project:
+
+```sh
+target/debug/engine play --project . --scene examples/physics.scene.json
+```
+
+The launcher reuses release export and its application/asset validation. A first
+launch or source change may compile release artifacts and the native player;
+export preparation also builds the project's Wasm payload. Warm launches reuse
+existing compiler caches, and the selected development preview stays selected.
+One generated package lives at `.engine/play/native/package` and is replaced on
+relaunch; concurrent native play sessions for the same project are rejected.
+Saves live outside that package. The default development app ID derives from the
+project's absolute path: use `--app-id com.example.mygame` for a stable identity
+across moves or to match an exported app. `--data-dir PATH` isolates test saves.
+See [native player bounds](docs/native-player.md). The convenience native launcher
+currently targets macOS; Windows retains the existing native export/open route.
+
+To use the standalone browser player instead (also available on Linux):
+
+```sh
+target/debug/engine play --project ../my-game --target web
+```
+
+The web path serves no Studio files or project-editing API. Keep the terminal
+running; Ctrl-C stops its server. `--target web --no-open` prints a structured
+`play_ready` URL on stderr. Port 4181 is the default; use `--port PORT` if occupied,
+or `--port 0` for an available port. Keep the same origin/port to access the same
+browser saves; these are separate from native saves. Sound requires a browser
+gesture. Temporary web export files are removed before readiness; the server
+holds a bounded immutable copy in memory.
+
+Neither launch path watches edits: close/stop and rerun to play a new version.
+Use `engine dev` for Studio's watched authoring loop. For distribution, use
+[export](#export-a-standalone-player) to retain a package.
 
 ## Build games through the agent interface
 

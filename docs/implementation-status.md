@@ -824,6 +824,12 @@ without removing cases or diagnostics; no persistent result cache is involved.
 
 The read-only `engine ui-layout` / `engine_ui_layout` / `/api/ui-layout` operation resolves authored geometry at a requested viewport without running startup, returning source revisions, clipped rectangles, scroll bounds, focus order and bounded diagnostics. Wasm uses the same solver against current live UI; optional native virtual-control samples use the same Rust mapping. Neither query advances simulation.
 
+[`engine play`](../README.md#play-without-the-editor) launches the manifest entry
+scene in the native desktop player by default; `--target web` serves the standalone
+browser player. Both reuse release export, preserve the selected development
+preview and omit Studio. Native play keeps one owned package and a per-project
+lease; browser play removes staging before readiness. Sessions do not watch edits.
+
 CLI, loopback HTTP, MCP and Studio share project operations. Agents can discover custom schemas/catalogs/actions, edit stable entity/component addresses, import assets, author/version prefabs, compile game code, inspect diagnostics, run assertions, undo and export. Browser `engineStudio` adds development-only controlled stepping, physical-input mapping, host-state observation and validated save/load; standalone play does not expose this bridge.
 
 Scene edits supply exact-byte document revisions, the authoring-schema catalog identity and operation preconditions. The separate runtime catalog includes compiled simulation identity for checkpoint/save compatibility; native authoring provenance changes validation guards independently. Full candidate validation precedes commit. The scene journal retains before/after bytes and a durable decision; retries return the same receipt and undo uses a guard. Prefab source operations similarly preserve request identity and reject ambiguous third-party changes. Pending browser transactions retain the original request and known receipt in project-scoped session storage.

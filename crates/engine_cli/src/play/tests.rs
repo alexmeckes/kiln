@@ -1,0 +1,173 @@
+use super::*;
+use crate::Cli;
+use clap::Parser;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+
+#[test]
+fn command_defaults_and_explicit_project_entry_selection() {
+    let cli = Cli::try_parse_from(["engine", "play"]).unwrap();
+    let crate::Command::Play(options) = cli.command else {
+        panic!("Play command")
+    };
+    assert_eq!(options.port, 4181);
+    assert_eq!(options.target, PlayTarget::Native);
+    assert!(!options.no_open);
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let project = sdk.join("examples/workshop-game");
+    let (_, manifest) = toolchain::manifest(&project).unwrap();
+    let options = PlayOptions {
+        project,
+        target: PlayTarget::Web,
+        app_id: None,
+        app_name: None,
+        data_dir: None,
+        script: None,
+        report: None,
+        scene: None,
+        port: 0,
+        web: None,
+        no_open: true,
+    };
+    let (root, scene, web) = selection(&options).unwrap();
+    assert_eq!(root, fs::canonicalize(&options.project).unwrap());
+    assert_eq!(scene, manifest.entry_scene);
+    assert_eq!(web, manifest.engine_path.join("web"));
+}
+
+#[test]
+fn scene_only_selection_requires_explicit_confined_scene() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("main.scene.json"), b"{}").unwrap();
+    let mut options = PlayOptions {
+        project: temp.path().into(),
+        target: PlayTarget::Web,
+        app_id: None,
+        app_name: None,
+        data_dir: None,
+        script: None,
+        report: None,
+        scene: None,
+        port: 0,
+        web: None,
+        no_open: true,
+    };
+    assert_eq!(selection(&options).unwrap_err().code, "play_scene_required");
+    options.scene = Some("main.scene.json".into());
+    assert_eq!(selection(&options).unwrap().1, "main.scene.json");
+    options.scene = Some("../outside.json".into());
+    assert!(selection(&options).is_err());
+    options.scene = Some("missing.json".into());
+    assert!(selection(&options).is_err());
+}
+
+#[test]
+fn immutable_bytes_survive_staging_removal_and_refuse_symlinks() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir(temp.path().join("pkg")).unwrap();
+    fs::write(temp.path().join("index.html"), b"original player").unwrap();
+    fs::write(temp.path().join("pkg/runtime.wasm"), b"wasm").unwrap();
+    let payloads = read_payloads(temp.path()).unwrap();
+    fs::write(temp.path().join("index.html"), b"later changes").unwrap();
+    temp.close().unwrap();
+    assert_eq!(&*payloads["index.html"], b"original player");
+    assert_eq!(&*payloads["pkg/runtime.wasm"], b"wasm");
+    #[cfg(unix)]
+    {
+        let temp = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", temp.path().join("secret")).unwrap();
+        assert_eq!(
+            read_payloads(temp.path()).unwrap_err().code,
+            "play_payload_path"
+        );
+    }
+}
+
+#[test]
+fn player_serves_only_pinned_files_and_rejects_authoring_and_foreign_origins() {
+    let mut server = PlayerServer::bind(0).unwrap();
+    server
+        .files
+        .insert("index.html".into(), Arc::from(&b"standalone player"[..]));
+    server
+        .files
+        .insert("pkg/engine_web_bg.wasm".into(), Arc::from(&b"wasm"[..]));
+    server
+        .files
+        .insert("assets/a b.png".into(), Arc::from(&b"image"[..]));
+    let address = server.address;
+    assert_eq!(
+        PlayerServer::bind(address.port()).err().unwrap().code,
+        "server_bind"
+    );
+    let cases = [
+        ("GET", "/", "", 200),
+        ("GET", "/?backend=webgpu", "", 200),
+        ("GET", "/pkg/engine_web_bg.wasm", "", 200),
+        ("HEAD", "/", "", 200),
+        ("GET", "/assets/a%20b.png", "", 200),
+        ("GET", "/%ff", "", 400),
+        ("GET", "/api/project", "", 404),
+        ("POST", "/api/apply", "", 405),
+        ("GET", "/app.js", "", 404),
+        ("GET", "/../Cargo.toml", "", 404),
+        ("GET", "/%2e%2e/Cargo.toml", "", 404),
+        ("GET", "/", "Origin: https://example.com\r\n", 403),
+    ];
+    let worker = std::thread::spawn(move || {
+        for _ in cases {
+            server.serve_one().unwrap();
+        }
+    });
+    for (method, path, extra, status) in cases {
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            client,
+            "{method} {path} HTTP/1.1\r\nHost: {address}\r\n{extra}Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {status}")),
+            "{response}"
+        );
+        if path.contains("wasm") {
+            assert!(response.contains("application/wasm"));
+        }
+        if method == "HEAD" {
+            assert!(!response.contains("standalone player"));
+        }
+    }
+    worker.join().unwrap();
+    assert!(TcpStream::connect(address).is_err());
+}
+
+#[test]
+fn target_specific_options_reject_before_export() {
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for flags in [
+        vec!["--no-open"],
+        vec!["--port", "0"],
+        vec!["--target", "web", "--app-id", "com.example.game"],
+    ] {
+        let mut args = vec![
+            "engine",
+            "play",
+            "--project",
+            sdk.to_str().unwrap(),
+            "--scene",
+            "examples/physics.scene.json",
+        ];
+        args.extend(flags);
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert_eq!(
+            crate::execute(cli).unwrap_err().code,
+            "invalid_play_options"
+        );
+    }
+    assert!(Cli::try_parse_from(["engine", "play", "--script", "tape.json"]).is_err());
+}
