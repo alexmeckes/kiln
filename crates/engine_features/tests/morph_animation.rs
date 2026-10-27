@@ -1,4 +1,7 @@
-use engine_core::{EngineBuilder, InputState, MorphWeights, SystemDescriptor, Transform};
+use engine_core::{
+    Checkpoint, ENTITY_LIFECYCLE, EngineBuilder, InputState, MorphWeights, SystemDescriptor,
+    Transform,
+};
 use engine_features::*;
 use engine_model::{EntityDef, Scene};
 use serde_json::json;
@@ -194,12 +197,34 @@ fn reconcile_keeps_active_morph_fade_and_initializes_only_new_meshes() {
             .sampled_tick,
         before.tick
     );
+    let generation = before.resources[ENTITY_LIFECYCLE]["serial"]
+        .as_u64()
+        .unwrap()
+        + 1;
+    assert_eq!(
+        admitted.world().entity_generation(newcomer),
+        Some(generation)
+    );
     let removed = admitted
         .edited_candidate(|world| {
             world.despawn(newcomer)?;
             Ok(())
         })
         .unwrap();
-    assert_eq!(removed.checkpoint().unwrap(), before);
+    // Destruction never rewinds the lifecycle serial (docs/entity-lifecycle.md); the
+    // round trip leaves only that consumed generation behind.
+    let removed = removed.checkpoint().unwrap();
+    let mut lifecycle = before.resources[ENTITY_LIFECYCLE].clone();
+    lifecycle["serial"] = json!(generation);
+    assert_eq!(removed.resources[ENTITY_LIFECYCLE], lifecycle);
+    assert_eq!(without_lifecycle(&removed), without_lifecycle(&before));
     assert_eq!(engine.checkpoint().unwrap(), before);
+}
+
+/// Everything except the lifecycle resource and the checksum that covers it.
+fn without_lifecycle(checkpoint: &Checkpoint) -> Checkpoint {
+    let mut checkpoint = checkpoint.clone();
+    checkpoint.resources.remove(ENTITY_LIFECYCLE);
+    checkpoint.checksum.clear();
+    checkpoint
 }
