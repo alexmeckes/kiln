@@ -202,7 +202,11 @@ async function checkShipPage({ browser, kind, backend, viewport, server, timeout
     });
     row.inset_source = await ensureInsets(page);
     record(row, 'splash is visible at load', await page.evaluate(() => window.__splashAtLoad));
-    row.ready = await withTimeout(page.evaluate(() => enginePlayer.ready), timeout, 'Ship ready');
+    row.ready = await withTimeout(
+      page.evaluate(() => enginePlayer.ready),
+      timeout,
+      'Ship ready',
+    );
     await waitFrames(page, 3, timeout);
     record(
       row,
@@ -434,7 +438,11 @@ async function checkModalBack({ browser, kind, server, timeout }) {
       waitUntil: 'domcontentloaded',
       timeout,
     });
-    await withTimeout(page.evaluate(() => enginePlayer.ready), timeout, 'Modal ready');
+    await withTimeout(
+      page.evaluate(() => enginePlayer.ready),
+      timeout,
+      'Modal ready',
+    );
     await waitFrames(page, 3, timeout);
     const modal = await page.evaluate(() => Boolean(enginePlayer.uiState().routing?.active_modal));
     record(row, 'the fixture has an active modal', modal);

@@ -385,7 +385,12 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 
   // A layer that reports no size falls back to 1, as GameHostUi does for its viewport.
   Object.assign(uiRoot, { clientWidth: 0, clientHeight: 0 });
-  assert.ok(host.projectWorldPoints([[0, 0, 0]]).flat().every(Number.isFinite));
+  assert.ok(
+    host
+      .projectWorldPoints([[0, 0, 0]])
+      .flat()
+      .every(Number.isFinite),
+  );
 
   // The conversion is the identity when the layer and canvas share one box.
   const same = { left: 0, top: 0, width: 390, height: 844 };
