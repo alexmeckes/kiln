@@ -225,7 +225,7 @@ impl Passes {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("HDR, bloom, tone mapping, FXAA and composition"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("post.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(include_str!("fullscreen.wgsl").into()),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Fullscreen post pipeline"),
