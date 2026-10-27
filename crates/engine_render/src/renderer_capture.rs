@@ -79,6 +79,9 @@ impl SceneRenderer {
     /// Read the latest headless frame. Rendering and readback never advance a
     /// simulation; callers bind the returned pixels to their own tick/checkpoint.
     pub fn capture_rgba(&self) -> Result<CapturedFrame, RenderError> {
+        if let Some(message) = self.lost_message() {
+            return Err(error(message));
+        }
         let view = self
             .offscreen_output
             .as_ref()
@@ -137,8 +140,8 @@ impl SceneRenderer {
         let rgba = unpack_rows(&mapped, size);
         drop(mapped);
         buffer.unmap();
-        if let Some(fault) = self.fault.lock().map_err(error)?.clone() {
-            return Err(error(fault));
+        if let Some(failure) = self.gpu_failure() {
+            return Err(error(failure));
         }
         Ok(CapturedFrame {
             width: size[0],

@@ -1,11 +1,109 @@
-//! Bounded per-view targets and portable fullscreen passes. All textures belong
-//! to presentation; allocation, composition and filtering never change a world.
-use bytemuck::{Pod, Zeroable};
-use engine_model::{HdrMode, PostProcessSettings, RenderPipeline};
-use wgpu::util::DeviceExt;
+//! Bounded per-view targets and the cache that owns them. All textures belong
+//! to presentation; allocation never changes a world. The passes that read the
+//! targets live in `renderer_tone.rs` and `renderer_compose.rs`; this module
+//! holds what they share (formats, fullscreen pipeline and pass helpers).
+//!
+//! Targets are keyed by [`AllocationKey`], which contains only the fields that
+//! decide what is allocated. Everything else in a `RenderPipeline` (cameras,
+//! rectangles, opacity, order, exposure, tint, bloom, FXAA) is read from the
+//! active configuration every frame, so editing it allocates nothing.
+use super::{compose, tone};
+use engine_model::{HdrMode, RenderPipeline, TransparencyMode};
+use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
 
 pub(super) const MAX_TARGET_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// Every field that decides which textures exist, and nothing else. Two
+/// configurations with equal keys share one [`Prepared`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct AllocationKey {
+    pub surface: [u32; 2],
+    /// Size of the primary view target; equal to `surface` until pixel mode.
+    pub internal: [u32; 2],
+    /// The resolved choice (adapter support applied), not the requested mode.
+    pub hdr: bool,
+    pub transparency: TransparencyMode,
+    /// False until outline targets exist.
+    pub outline_targets: bool,
+    pub shadow_map_size: u32,
+    /// Each secondary view's id and size, in declaration order.
+    pub views: Vec<(String, [u32; 2])>,
+}
+impl AllocationKey {
+    pub fn new(
+        config: &RenderPipeline,
+        surface: [u32; 2],
+        hdr: bool,
+        shadow_map_size: u32,
+    ) -> Self {
+        Self {
+            surface,
+            internal: surface,
+            hdr,
+            transparency: config.transparency,
+            outline_targets: false,
+            shadow_map_size,
+            views: config
+                .views
+                .iter()
+                .map(|view| (view.id.clone(), view.size))
+                .collect(),
+        }
+    }
+    /// The same allocation after the surface changed size.
+    pub fn resized(&self, surface: [u32; 2]) -> Self {
+        Self {
+            surface,
+            internal: surface,
+            ..self.clone()
+        }
+    }
+    /// `TransparencyMode` does not derive `Ord` or `Hash`, and `engine_model` is
+    /// not edited here; the exhaustive match keeps both consistent with `Eq`.
+    #[allow(clippy::type_complexity)]
+    fn order(
+        &self,
+    ) -> (
+        [u32; 2],
+        [u32; 2],
+        bool,
+        u8,
+        bool,
+        u32,
+        &[(String, [u32; 2])],
+    ) {
+        let transparency = match self.transparency {
+            TransparencyMode::Sorted => 0,
+            TransparencyMode::Weighted => 1,
+        };
+        (
+            self.surface,
+            self.internal,
+            self.hdr,
+            transparency,
+            self.outline_targets,
+            self.shadow_map_size,
+            &self.views,
+        )
+    }
+}
+impl Ord for AllocationKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.order().cmp(&other.order())
+    }
+}
+impl PartialOrd for AllocationKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Hash for AllocationKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.order().hash(state);
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Target {
@@ -16,8 +114,8 @@ pub(super) struct Target {
     pub oit: Option<super::oit::Targets>,
     pub tone: wgpu::TextureView,
     pub antialiased: wgpu::TextureView,
-    bloom_a: wgpu::TextureView,
-    bloom_b: wgpu::TextureView,
+    /// Bloom, tone and FXAA settings buffer and bind groups for these textures.
+    pub post: tone::Bindings,
 }
 impl Target {
     pub fn output(&self, fxaa: bool) -> &wgpu::TextureView {
@@ -26,20 +124,25 @@ impl Target {
 }
 #[derive(Clone)]
 pub(super) struct Prepared {
-    pub key: String,
-    pub config: RenderPipeline,
-    pub hdr: bool,
+    pub key: AllocationKey,
     pub bytes: u64,
     pub primary: Target,
     pub views: Vec<Target>,
-    composition: wgpu::TextureView,
+    pub compose: compose::Bindings,
 }
 pub(super) struct Cache {
+    /// The host-selected configuration, used while no scene entity authors one.
     pub manual: RenderPipeline,
+    pub manual_key: AllocationKey,
     pub prepared: Vec<Prepared>,
-    pub active_key: String,
+    pub active_key: AllocationKey,
+    /// The configuration of the last completed draw, read by capabilities.
+    pub active_config: RenderPipeline,
     pub generation: u64,
     pub pending_bytes: u64,
+    /// Counted by every `prepare` call, so a test can prove a frame allocated nothing.
+    pub allocations: u64,
+    pub allocation_bytes: u64,
 }
 impl Cache {
     pub fn commit(&mut self, candidate: Prepared) {
@@ -47,18 +150,19 @@ impl Cache {
         // later authored candidate must not evict that fallback if the host
         // cancels its scene admission. Keep active, manual and candidate at
         // most; all retained allocations participate in the staging budget.
-        let manual_key = key(&self.manual, candidate.primary.size);
         self.prepared.retain(|value| {
-            (value.key == self.active_key || value.key == manual_key) && value.key != candidate.key
+            (value.key == self.active_key || value.key == self.manual_key)
+                && value.key != candidate.key
         });
         self.prepared.push(candidate);
     }
-}
-pub(super) fn key(config: &RenderPipeline, size: [u32; 2]) -> String {
-    serde_json::to_string(&(config, size)).expect("validated render configuration serializes")
+    pub fn note_allocation(&mut self, bytes: u64) {
+        self.allocations += 1;
+        self.allocation_bytes += bytes;
+    }
 }
 pub(super) fn hdr_enabled(config: &RenderPipeline, supported: bool) -> Result<bool, String> {
-    if config.transparency == engine_model::TransparencyMode::Weighted && !supported {
+    if config.transparency == TransparencyMode::Weighted && !supported {
         return Err("Weighted transparency requires RGBA16Float rendering/blending; no silent sorting fallback".into());
     }
     match config.hdr {
@@ -74,22 +178,17 @@ fn target_bytes([width, height]: [u32; 2], hdr: bool) -> u64 {
     let bloom_pixels = u64::from(width.div_ceil(2)) * u64::from(height.div_ceil(2));
     pixels * (if hdr { 8 } else { 4 } + 4 + 4 + 4 + 4) + bloom_pixels * if hdr { 16 } else { 8 }
 }
-pub(super) fn validate_allocation(
-    config: &RenderPipeline,
-    size: [u32; 2],
-    hdr: bool,
-    max_dimension: u32,
-) -> Result<u64, String> {
-    config.validate()?;
-    let dimensions = std::iter::once(size).chain(config.views.iter().map(|v| v.size));
+/// Byte count and dimension check for an already validated configuration's key.
+pub(super) fn validate_allocation(key: &AllocationKey, max_dimension: u32) -> Result<u64, String> {
+    let dimensions = std::iter::once(key.internal).chain(key.views.iter().map(|(_, size)| *size));
     // Composition blends decoded linear values in an sRGB target before final encoding.
-    let mut bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
+    let mut bytes = u64::from(key.surface[0]) * u64::from(key.surface[1]) * 4;
     for dimensions in dimensions {
         if dimensions.iter().any(|v| *v == 0 || *v > max_dimension) {
             return Err("Render target exceeds the adapter's dimension limit".into());
         }
-        bytes += target_bytes(dimensions, hdr);
-        if config.transparency == engine_model::TransparencyMode::Weighted {
+        bytes += target_bytes(dimensions, key.hdr);
+        if key.transparency == TransparencyMode::Weighted {
             bytes += u64::from(dimensions[0]) * u64::from(dimensions[1]) * 12;
         }
     }
@@ -123,17 +222,27 @@ pub(super) fn texture(
         })
         .create_view(&Default::default())
 }
-fn target(device: &wgpu::Device, size: [u32; 2], hdr: bool, weighted: bool) -> Target {
+fn target(
+    device: &wgpu::Device,
+    passes: &Passes,
+    size: [u32; 2],
+    hdr: bool,
+    weighted: bool,
+) -> Target {
     let format = if hdr {
         wgpu::TextureFormat::Rgba16Float
     } else {
         wgpu::TextureFormat::Rgba8Unorm
     };
     let half = size.map(|v| v.div_ceil(2));
+    let scene = texture(device, size, format, "Linear scene accumulation");
+    let tone = texture(device, size, DISPLAY_FORMAT, "Tone mapped view");
+    let antialiased = texture(device, size, DISPLAY_FORMAT, "Antialiased view");
+    let bloom_a = texture(device, half, format, "Bloom extraction/vertical blur");
+    let bloom_b = texture(device, half, format, "Bloom horizontal blur");
     Target {
         size,
         oit: weighted.then(|| super::oit::Targets::new(device, size)),
-        scene: texture(device, size, format, "Linear scene accumulation"),
         depth: texture(device, size, wgpu::TextureFormat::Depth24Plus, "View depth"),
         soft_depth: texture(
             device,
@@ -141,269 +250,65 @@ fn target(device: &wgpu::Device, size: [u32; 2], hdr: bool, weighted: bool) -> T
             wgpu::TextureFormat::Rgba8Unorm,
             "Packed opaque soft particle depth",
         ),
-        tone: texture(device, size, DISPLAY_FORMAT, "Tone mapped view"),
-        antialiased: texture(device, size, DISPLAY_FORMAT, "Antialiased view"),
-        bloom_a: texture(device, half, format, "Bloom extraction/vertical blur"),
-        bloom_b: texture(device, half, format, "Bloom horizontal blur"),
+        post: passes.tone.bind(
+            device,
+            tone::Textures {
+                scene: &scene,
+                bloom_a: &bloom_a,
+                bloom_b: &bloom_b,
+                tone: &tone,
+                antialiased: &antialiased,
+            },
+        ),
+        scene,
+        tone,
+        antialiased,
     }
 }
+/// Allocate every texture, uniform buffer and bind group for `key`. The caller
+/// validated the configuration the key came from and counts the allocation.
 pub(super) fn prepare(
     device: &wgpu::Device,
-    config: RenderPipeline,
-    size: [u32; 2],
-    hdr: bool,
+    passes: &Passes,
+    key: AllocationKey,
     max_dimension: u32,
 ) -> Result<Prepared, String> {
-    let bytes = validate_allocation(&config, size, hdr, max_dimension)?;
-    let weighted = config.transparency == engine_model::TransparencyMode::Weighted;
-    let views = config
+    let bytes = validate_allocation(&key, max_dimension)?;
+    let weighted = key.transparency == TransparencyMode::Weighted;
+    let primary = target(device, passes, key.internal, key.hdr, weighted);
+    let views: Vec<Target> = key
         .views
         .iter()
-        .map(|view| target(device, view.size, hdr, weighted))
+        .map(|(_, size)| target(device, passes, *size, key.hdr, weighted))
+        .collect();
+    let sources: Vec<_> = std::iter::once(&primary)
+        .chain(&views)
+        .map(|target| (&target.tone, &target.antialiased))
         .collect();
     Ok(Prepared {
-        key: key(&config, size),
-        primary: target(device, size, hdr, weighted),
-        composition: texture(device, size, DISPLAY_FORMAT, "Linear-light composed views"),
-        config,
-        hdr,
+        compose: passes.compose.bind(device, key.surface, &sources),
+        key,
         bytes,
+        primary,
         views,
     })
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct Settings {
-    tone: [f32; 4],
-    tint: [f32; 4],
-    bloom: [f32; 4],
-    output: [f32; 4],
-}
-impl Settings {
-    fn post(post: &PostProcessSettings, exposure: f32, hdr: bool) -> Self {
-        Self {
-            tone: [post.exposure * exposure, post.contrast, post.saturation, 0.],
-            tint: [post.tint[0], post.tint[1], post.tint[2], 1.],
-            bloom: [
-                post.bloom.threshold,
-                post.bloom.strength,
-                post.bloom.radius,
-                if post.bloom.enabled && hdr { 1. } else { 0. },
-            ],
-            output: [1., 0., 0., 0.],
-        }
-    }
-}
+/// The post pipelines, created once with the renderer.
 pub(super) struct Passes {
-    layout: wgpu::BindGroupLayout,
-    tone: wgpu::RenderPipeline,
-    fxaa: wgpu::RenderPipeline,
-    bloom_hdr: Option<[wgpu::RenderPipeline; 3]>,
-    compose: wgpu::RenderPipeline,
-    display: wgpu::RenderPipeline,
-    encode_surface: bool,
+    pub tone: tone::Tone,
+    pub compose: compose::Compose,
 }
 impl Passes {
     pub fn new(device: &wgpu::Device, surface: wgpu::TextureFormat, hdr_supported: bool) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Portable fullscreen source/bloom/settings"),
-            entries: &[
-                texture_layout(0),
-                texture_layout(1),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(64),
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("HDR, bloom, tone mapping, FXAA and composition"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("fullscreen.wgsl").into()),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Fullscreen post pipeline"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let make = |entry, format, blend| {
-            pipeline(device, &pipeline_layout, &shader, entry, format, blend)
-        };
-        let bloom = |format| {
-            [
-                make("bloom_extract", format, false),
-                make("bloom_horizontal", format, false),
-                make("bloom_vertical", format, false),
-            ]
-        };
         Self {
-            tone: make("tone_fragment", DISPLAY_FORMAT, false),
-            fxaa: make("fxaa_fragment", DISPLAY_FORMAT, false),
-            bloom_hdr: hdr_supported.then(|| bloom(wgpu::TextureFormat::Rgba16Float)),
-            compose: make("compose_fragment", DISPLAY_FORMAT, true),
-            display: make("compose_fragment", surface, false),
-            layout,
-            encode_surface: !surface.is_srgb(),
+            tone: tone::Tone::new(device, hdr_supported),
+            compose: compose::Compose::new(device, surface),
         }
-    }
-    fn binding(
-        &self,
-        device: &wgpu::Device,
-        source: &wgpu::TextureView,
-        bloom: &wgpu::TextureView,
-        settings: Settings,
-    ) -> wgpu::BindGroup {
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Immutable post pass settings"),
-            contents: bytemuck::bytes_of(&settings),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Fullscreen source binding"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(bloom),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: buffer.as_entire_binding(),
-                },
-            ],
-        })
-    }
-    pub fn process(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &Target,
-        post: &PostProcessSettings,
-        exposure: f32,
-        hdr: bool,
-    ) -> usize {
-        let settings = Settings::post(post, exposure, hdr);
-        let mut count = 1;
-        if post.bloom.enabled && hdr {
-            let stages = self
-                .bloom_hdr
-                .as_ref()
-                .expect("HDR targets require admitted HDR pipelines");
-            for (index, source, output) in [
-                (0, &target.scene, &target.bloom_a),
-                (1, &target.bloom_a, &target.bloom_b),
-                (2, &target.bloom_b, &target.bloom_a),
-            ] {
-                let binding = self.binding(device, source, source, settings);
-                pass(encoder, &stages[index], &binding, output, "Bloom pass");
-            }
-            count += 3;
-        }
-        let binding = self.binding(device, &target.scene, &target.bloom_a, settings);
-        pass(
-            encoder,
-            &self.tone,
-            &binding,
-            &target.tone,
-            "Final exposure and tone mapping",
-        );
-        if post.fxaa {
-            let binding = self.binding(device, &target.tone, &target.tone, settings);
-            pass(encoder, &self.fxaa, &binding, &target.antialiased, "FXAA");
-            count += 1;
-        }
-        count
-    }
-    pub fn compose(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        prepared: &Prepared,
-        output: &wgpu::TextureView,
-        size: [u32; 2],
-    ) {
-        let mut sources = vec![("primary", &prepared.primary, [0., 0., 1., 1.], 1., i32::MIN)];
-        sources.extend(
-            prepared
-                .config
-                .views
-                .iter()
-                .zip(&prepared.views)
-                .map(|(view, target)| {
-                    (
-                        view.id.as_str(),
-                        target,
-                        view.rect,
-                        view.opacity,
-                        view.order,
-                    )
-                }),
-        );
-        sources.sort_by_key(|(name, _, _, _, order)| (*order, *name));
-        let groups: Vec<_> = sources
-            .iter()
-            .map(|(_, target, _, opacity, _)| {
-                let mut settings = Settings::post(&prepared.config.post, 1., prepared.hdr);
-                settings.output = [*opacity, 0., 0., 0.];
-                let source = target.output(prepared.config.post.fxaa);
-                self.binding(device, source, source, settings)
-            })
-            .collect();
-        let mut composition_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Named view composition"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &prepared.composition,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        composition_pass.set_pipeline(&self.compose);
-        for ((_, _, rect, _, _), group) in sources.iter().zip(&groups) {
-            composition_pass.set_viewport(
-                rect[0] * size[0] as f32,
-                rect[1] * size[1] as f32,
-                rect[2] * size[0] as f32,
-                rect[3] * size[1] as f32,
-                0.,
-                1.,
-            );
-            composition_pass.set_bind_group(0, group, &[]);
-            composition_pass.draw(0..3, 0..1);
-        }
-        drop(composition_pass);
-        let mut settings = Settings::post(&prepared.config.post, 1., prepared.hdr);
-        settings.output = [1., if self.encode_surface { 1. } else { 0. }, 0., 0.];
-        let binding = self.binding(
-            device,
-            &prepared.composition,
-            &prepared.composition,
-            settings,
-        );
-        pass(
-            encoder,
-            &self.display,
-            &binding,
-            output,
-            "Final display encoding",
-        );
     }
 }
-fn texture_layout(binding: u32) -> wgpu::BindGroupLayoutEntry {
+
+pub(super) fn texture_layout(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -415,7 +320,29 @@ fn texture_layout(binding: u32) -> wgpu::BindGroupLayoutEntry {
         count: None,
     }
 }
-fn pipeline(
+pub(super) fn uniform_layout(binding: u32, bytes: usize) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: wgpu::BufferSize::new(bytes as u64),
+        },
+        count: None,
+    }
+}
+/// A uniform buffer that stays alive with its bind groups; passes rewrite it
+/// with `queue.write_buffer` every frame.
+pub(super) fn settings_buffer(device: &wgpu::Device, bytes: usize, label: &str) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+pub(super) fn fullscreen_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
@@ -449,7 +376,7 @@ fn pipeline(
         cache: None,
     })
 }
-fn pass(
+pub(super) fn fullscreen_pass(
     encoder: &mut wgpu::CommandEncoder,
     pipeline: &wgpu::RenderPipeline,
     binding: &wgpu::BindGroup,
@@ -472,4 +399,80 @@ fn pass(
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, binding, &[]);
     pass.draw(0..3, 0..1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::collections::BTreeSet;
+
+    fn pipeline(edit: impl FnOnce(&mut Value)) -> RenderPipeline {
+        let mut value = json!({
+            "post": {"exposure": 1.0, "tint": [1, 1, 1], "fxaa": false},
+            "views": [
+                {"id": "mirror", "size": [128, 64], "rect": [0, 0, 0.5, 0.5], "order": 1, "opacity": 1.0,
+                 "camera": {"projection": "orthographic", "target": [0, 0, 0], "yaw": 0, "pitch": 0, "distance": 8, "ortho_height": 2}},
+                {"id": "map", "size": [64, 64], "rect": [0.5, 0.5, 0.5, 0.5], "order": 2, "opacity": 1.0}
+            ]
+        });
+        edit(&mut value);
+        RenderPipeline::parse_value(value).expect("test configuration is valid")
+    }
+    fn key(config: &RenderPipeline) -> AllocationKey {
+        AllocationKey::new(config, [320, 240], true, 2048)
+    }
+
+    #[test]
+    fn allocation_key_ignores_every_live_field() {
+        let base = key(&pipeline(|_| {}));
+        for edit in [
+            |v: &mut Value| v["views"][0]["camera"]["yaw"] = json!(1.2),
+            |v: &mut Value| v["views"][0]["camera"]["ortho_height"] = json!(5),
+            |v: &mut Value| v["views"][1]["rect"] = json!([0.1, 0.2, 0.3, 0.4]),
+            |v: &mut Value| v["views"][1]["opacity"] = json!(0.25),
+            |v: &mut Value| v["views"][1]["order"] = json!(-3),
+            |v: &mut Value| v["post"]["exposure"] = json!(2.5),
+            |v: &mut Value| v["post"]["tint"] = json!([0.5, 1, 1.5]),
+            |v: &mut Value| v["post"]["saturation"] = json!(0.5),
+            |v: &mut Value| v["post"]["contrast"] = json!(1.5),
+            |v: &mut Value| v["post"]["bloom"] = json!({"enabled": true, "strength": 0.4}),
+            |v: &mut Value| v["post"]["fxaa"] = json!(true),
+        ] {
+            assert_eq!(base, key(&pipeline(edit)));
+        }
+    }
+
+    #[test]
+    fn allocation_key_changes_with_every_allocation_field() {
+        let config = pipeline(|_| {});
+        let base = key(&config);
+        let others = [
+            AllocationKey::new(&config, [321, 240], true, 2048),
+            AllocationKey::new(&config, [320, 240], false, 2048),
+            AllocationKey::new(&config, [320, 240], true, 1024),
+            key(&pipeline(|v| v["views"][0]["size"] = json!([128, 65]))),
+            key(&pipeline(|v| v["views"][0]["id"] = json!("renamed"))),
+            key(&pipeline(|v| {
+                v["views"].as_array_mut().unwrap().pop();
+            })),
+            key(&pipeline(|v| v["transparency"] = json!("weighted"))),
+        ];
+        let distinct: BTreeSet<_> = others.iter().chain([&base]).collect();
+        assert_eq!(distinct.len(), others.len() + 1);
+        assert_eq!(base.resized([160, 120]).surface, [160, 120]);
+        assert_eq!(base.resized([160, 120]).internal, [160, 120]);
+        assert_eq!(base.resized([320, 240]), base);
+    }
+
+    #[test]
+    fn allocation_bytes_follow_the_key() {
+        let config = pipeline(|_| {});
+        let bytes = validate_allocation(&key(&config), 2048).unwrap();
+        let smaller = key(&pipeline(|v| {
+            v["views"].as_array_mut().unwrap().pop();
+        }));
+        assert!(validate_allocation(&smaller, 2048).unwrap() < bytes);
+        assert!(validate_allocation(&key(&config), 100).is_err());
+    }
 }

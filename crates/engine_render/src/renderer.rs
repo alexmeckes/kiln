@@ -19,6 +19,8 @@ mod capture;
 mod decals;
 #[cfg(not(target_arch = "wasm32"))]
 pub use capture::{CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE};
+#[path = "renderer_compose.rs"]
+mod compose;
 #[path = "renderer_debug.rs"]
 mod debug;
 #[path = "renderer_gltf.rs"]
@@ -53,6 +55,9 @@ mod program_gpu;
 mod program_shader;
 #[path = "renderer_soft_particles.rs"]
 mod soft_particles;
+#[path = "renderer_status.rs"]
+mod status;
+pub use status::RenderStatus;
 #[path = "renderer_sprites.rs"]
 mod sprites;
 #[path = "renderer_sprites_gpu.rs"]
@@ -61,6 +66,8 @@ mod sprites_gpu;
 mod texture;
 #[path = "renderer_texture_gpu.rs"]
 mod texture_gpu;
+#[path = "renderer_tone.rs"]
+mod tone;
 #[path = "renderer_trails.rs"]
 mod trails;
 #[path = "renderer_trails_gpu.rs"]
@@ -434,6 +441,10 @@ pub struct SceneRenderer {
     capabilities: serde_json::Value,
     selected: String,
     fault: Arc<Mutex<Option<String>>>,
+    lost: status::LostSlot,
+    /// Render pipelines created after the renderer was; lazily created
+    /// presentation pipelines (toon, outline) count themselves here.
+    pipeline_prepares: u32,
     frame_count: u32,
     light_count: usize,
     max_dimension: u32,
@@ -567,14 +578,8 @@ impl SceneRenderer {
                 *slot = Some(message);
             }
         }));
-        let lost_fault = fault.clone();
-        device.set_device_lost_callback(move |reason, message| {
-            if let Ok(mut slot) = lost_fault.lock() {
-                *slot = Some(format!(
-                    "GPU device lost ({reason:?}): {message}. Save scene changes and reload."
-                ));
-            }
-        });
+        let lost = status::LostSlot::default();
+        device.set_device_lost_callback(status::on_device_lost(lost.clone()));
         let width = size[0].clamp(1, max_dimension);
         let height = size[1].clamp(1, max_dimension);
         let config = if let Some(surface) = &surface {
@@ -950,17 +955,21 @@ impl SceneRenderer {
         let sprite_buffer = sprites_gpu::instance_buffer(&device, sprite_capacity);
         let post_passes = post::Passes::new(&device, config.format, hdr_supported);
         let default_pipeline = engine_model::RenderPipeline::default();
-        let prepared = post::prepare(
-            &device,
-            default_pipeline.clone(),
+        let default_key = post::AllocationKey::new(
+            &default_pipeline,
             [width, height],
             hdr_supported,
-            max_dimension,
-        )
-        .map_err(error)?;
+            shadow_size,
+        );
+        let prepared =
+            post::prepare(&device, &post_passes, default_key, max_dimension).map_err(error)?;
         let render_cache = Rc::new(RefCell::new(post::Cache {
-            manual: default_pipeline,
+            manual: default_pipeline.clone(),
+            manual_key: prepared.key.clone(),
             active_key: prepared.key.clone(),
+            active_config: default_pipeline,
+            allocations: 1,
+            allocation_bytes: prepared.bytes,
             prepared: vec![prepared],
             generation: 0,
             pending_bytes: 0,
@@ -1148,6 +1157,8 @@ impl SceneRenderer {
             capabilities,
             selected: String::new(),
             fault,
+            lost,
+            pipeline_prepares: 0,
             frame_count: 0,
             pending_upload: None,
             light_count: 0,
@@ -1326,17 +1337,17 @@ impl SceneRenderer {
             .iter()
             .find(|entry| entry.key == cache.active_key)
         {
-            let hdr_fallback =
-                matches!(active.config.hdr, engine_model::HdrMode::Auto) && !active.hdr;
+            let live = &cache.active_config;
+            let hdr_fallback = matches!(live.hdr, engine_model::HdrMode::Auto) && !active.key.hdr;
             value["render_pipeline"] = serde_json::json!({
-                "transparency": active.config.transparency,
+                "transparency": live.transparency,
                 "weighted_transparency_supported": self.hdr_supported,
                 "weighted_triangle_limit": 4096,
                 "weighted_radiance_limit": 64,
-                "hdr_requested": active.config.hdr,
-                "hdr_selected": if active.hdr { "rgba16float" } else { "rgba8unorm" },
+                "hdr_requested": live.hdr,
+                "hdr_selected": if active.key.hdr { "rgba16float" } else { "rgba8unorm" },
                 "hdr_supported": self.hdr_supported,
-                "hdr_active": active.hdr,
+                "hdr_active": active.key.hdr,
                 "fallback": if hdr_fallback {
                     Some("RGBA16Float render/blend unavailable; linear LDR clamps scene radiance before tone mapping, bloom disabled")
                 } else {
@@ -1349,8 +1360,8 @@ impl SceneRenderer {
                 "max_resident_target_bytes": post::MAX_TARGET_BYTES * 2,
                 "max_secondary_views": 4,
                 "views": self.view_receipts,
-                "post": active.config.post,
-                "bloom_active": active.config.post.bloom.enabled && active.hdr,
+                "post": live.post,
+                "bloom_active": live.post.bloom.enabled && active.key.hdr,
                 "post_pass_count": self.post_pass_count,
                 "composition_pass_count": 2,
                 "scene_pass_count": (active.views.len() + 1) * 4,
@@ -1365,9 +1376,16 @@ impl SceneRenderer {
             });
             value["scene_color_bytes"] = (u64::from(self.config.width)
                 * u64::from(self.config.height)
-                * if active.hdr { 8 } else { 4 })
+                * if active.key.hdr { 8 } else { 4 })
             .into();
         }
+        // Counters since the renderer was created: a frame that only edits live
+        // configuration must leave all three unchanged.
+        value["render_targets"] = serde_json::json!({
+            "target_allocations": cache.allocations,
+            "pipeline_prepares": self.pipeline_prepares,
+            "allocation_bytes": cache.allocation_bytes,
+        });
         let programs = self.programs.borrow();
         value["material_programs"] = serde_json::json!({
             "accepted_count": programs.programs.len(),
@@ -2141,19 +2159,15 @@ impl SceneRenderer {
         if self.config.width != width || self.config.height != height {
             // Rebuild only previously admitted descriptors. Stage every target
             // before replacing the current dimensions or invalidating preparation.
+            let surface = [width, height];
             let mut cache = self.render_cache.borrow_mut();
             let retained: u64 = cache.prepared.iter().map(|entry| entry.bytes).sum();
             let requested = cache
                 .prepared
                 .iter()
                 .try_fold(0u64, |sum, previous| {
-                    post::validate_allocation(
-                        &previous.config,
-                        [width, height],
-                        previous.hdr,
-                        self.max_dimension,
-                    )
-                    .map(|bytes| sum + bytes)
+                    post::validate_allocation(&previous.key.resized(surface), self.max_dimension)
+                        .map(|bytes| sum + bytes)
                 })
                 .map_err(error)?;
             if retained + cache.pending_bytes + requested > post::MAX_TARGET_BYTES * 2 {
@@ -2162,23 +2176,23 @@ impl SceneRenderer {
                 ));
             }
             let mut prepared = Vec::new();
-            let mut active_key = String::new();
             for previous in &cache.prepared {
-                let candidate = post::prepare(
-                    &self.device,
-                    previous.config.clone(),
-                    [width, height],
-                    previous.hdr,
-                    self.max_dimension,
-                )
-                .map_err(error)?;
-                if previous.key == cache.active_key {
-                    active_key = candidate.key.clone();
-                }
-                prepared.push(candidate);
+                prepared.push(
+                    post::prepare(
+                        &self.device,
+                        &self.post_passes,
+                        previous.key.resized(surface),
+                        self.max_dimension,
+                    )
+                    .map_err(error)?,
+                );
+            }
+            for candidate in &prepared {
+                cache.note_allocation(candidate.bytes);
             }
             cache.prepared = prepared;
-            cache.active_key = active_key;
+            cache.active_key = cache.active_key.resized(surface);
+            cache.manual_key = cache.manual_key.resized(surface);
             cache.generation = cache.generation.wrapping_add(1);
             drop(cache);
             self.config.width = width;
@@ -2977,6 +2991,9 @@ impl SceneRenderer {
             return Err(error("At most one active render pipeline is allowed"));
         }
         let config = selected.unwrap_or_else(|| self.render_cache.borrow().manual.clone());
+        // Targets are shared by every configuration with the same allocation, so
+        // the live fields of the selected one are validated here, every time.
+        config.validate().map_err(error)?;
         for entity in entities {
             if let Some(binding) = &entity.view_texture {
                 binding.validate().map_err(error)?;
@@ -3006,6 +3023,27 @@ impl SceneRenderer {
         }
         Ok(config)
     }
+    /// The allocation `config` needs at the current surface size.
+    fn allocation_key(
+        &self,
+        config: &engine_model::RenderPipeline,
+    ) -> Result<post::AllocationKey, String> {
+        Ok(post::AllocationKey::new(
+            config,
+            [self.config.width, self.config.height],
+            post::hdr_enabled(config, self.hdr_supported)?,
+            self.shadow_size,
+        ))
+    }
+    fn allocation_ready(&self, config: &engine_model::RenderPipeline) -> bool {
+        self.allocation_key(config).is_ok_and(|key| {
+            self.render_cache
+                .borrow()
+                .prepared
+                .iter()
+                .any(|prepared| prepared.key == key)
+        })
+    }
     pub fn render_pipeline_ready(&self, entities: &[RenderEntity]) -> bool {
         if !self.gpu_particles_ready(entities)
             || procedural::sources(entities).is_err()
@@ -3015,14 +3053,8 @@ impl SceneRenderer {
         {
             return false;
         }
-        self.selected_render_config(entities).is_ok_and(|config| {
-            let key = post::key(&config, [self.config.width, self.config.height]);
-            self.render_cache
-                .borrow()
-                .prepared
-                .iter()
-                .any(|prepared| prepared.key == key)
-        })
+        self.selected_render_config(entities)
+            .is_ok_and(|config| self.allocation_ready(&config))
     }
     pub fn prepare_scene_render_pipeline(
         &mut self,
@@ -3061,8 +3093,7 @@ impl SceneRenderer {
     pub fn discard_render_pipeline_hints(&mut self) {
         let mut cache = self.render_cache.borrow_mut();
         cache.generation = cache.generation.wrapping_add(1);
-        let manual = post::key(&cache.manual, [self.config.width, self.config.height]);
-        let active = cache.active_key.clone();
+        let (manual, active) = (cache.manual_key.clone(), cache.active_key.clone());
         cache
             .prepared
             .retain(|entry| entry.key == active || entry.key == manual);
@@ -3074,14 +3105,15 @@ impl SceneRenderer {
         serde_json::from_str(json)
             .ok()
             .and_then(|value| engine_model::RenderPipeline::parse_value(value).ok())
-            .is_some_and(|config| {
-                let key = post::key(&config, [self.config.width, self.config.height]);
-                self.render_cache
-                    .borrow()
-                    .prepared
-                    .iter()
-                    .any(|entry| entry.key == key)
-            })
+            .is_some_and(|config| self.allocation_ready(&config))
+    }
+    /// Compile every lazily created pipeline, so the first frame that needs one
+    /// does not stall; hosts call it behind a splash screen. Returns how many
+    /// pipelines it compiled (each also counts in `pipeline_prepares`). All post
+    /// pipelines are created in `create`, so this is a no-op until presentation
+    /// features such as toon shading and outlines register theirs here.
+    pub fn prewarm(&mut self) -> Result<usize, RenderError> {
+        Ok(0)
     }
     fn stage_render_pipeline(
         &mut self,
@@ -3089,20 +3121,19 @@ impl SceneRenderer {
         manual: bool,
     ) -> Result<Admission, RenderError> {
         config.validate().map_err(error)?;
-        let hdr = post::hdr_enabled(&config, self.hdr_supported).map_err(error)?;
-        let size = [self.config.width, self.config.height];
-        let key = post::key(&config, size);
+        let key = self.allocation_key(&config).map_err(error)?;
         let mut cache = self.render_cache.borrow_mut();
         cache.generation = cache.generation.wrapping_add(1);
         let generation = cache.generation;
         if cache.prepared.iter().any(|prepared| prepared.key == key) {
+            // The allocation exists; only the live configuration changes.
             if manual {
                 cache.manual = config;
+                cache.manual_key = key;
             }
             return Ok(platform::ready(None));
         }
-        let bytes =
-            post::validate_allocation(&config, size, hdr, self.max_dimension).map_err(error)?;
+        let bytes = post::validate_allocation(&key, self.max_dimension).map_err(error)?;
         let retained: u64 = cache.prepared.iter().map(|entry| entry.bytes).sum();
         if retained + cache.pending_bytes + bytes > post::MAX_TARGET_BYTES * 2 {
             return Err(error("Staged and retained render targets exceed 512 MiB"));
@@ -3111,8 +3142,14 @@ impl SceneRenderer {
         drop(cache);
         let allocation = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let candidate = post::prepare(&self.device, config.clone(), size, hdr, self.max_dimension)
-            .expect("allocation descriptor was validated before reservation");
+        let candidate = post::prepare(
+            &self.device,
+            &self.post_passes,
+            key.clone(),
+            self.max_dimension,
+        )
+        .expect("allocation descriptor was validated before reservation");
+        self.render_cache.borrow_mut().note_allocation(bytes);
         let checked = scope.pop();
         let allocated = allocation.pop();
         let state = self.render_cache.clone();
@@ -3136,6 +3173,7 @@ impl SceneRenderer {
             }
             if manual {
                 cache.manual = config;
+                cache.manual_key = key;
             }
             cache.commit(candidate);
             Ok(None)
@@ -3154,6 +3192,10 @@ impl SceneRenderer {
         particles: &[engine_features::ParticleRenderInstance],
         trails: &[engine_features::TrailRenderStrip],
     ) -> Result<(), RenderError> {
+        // A lost device draws nothing; the host replaces the renderer.
+        if let Some(message) = self.lost_message() {
+            return Err(error(message));
+        }
         self.validate_environment(entities)?;
         for e in entities {
             if let Some(lod) = &e.mesh_lod {
@@ -3165,7 +3207,7 @@ impl SceneRenderer {
         self.prepare_procedural(entities)?;
         self.prepare_terrain(entities)?;
         let config = self.selected_render_config(entities)?;
-        let key = post::key(&config, [self.config.width, self.config.height]);
+        let key = self.allocation_key(&config).map_err(error)?;
         let prepared = self
             .render_cache
             .borrow()
@@ -3183,13 +3225,12 @@ impl SceneRenderer {
                 .iter()
                 .any(|t| matches!(t, TextureKey::View(_)))
         });
-        self.view_textures = prepared
-            .config
+        self.view_textures = config
             .views
             .iter()
             .zip(&prepared.views)
             .map(|(view, target)| {
-                let output = target.output(prepared.config.post.fxaa).clone();
+                let output = target.output(config.post.fxaa).clone();
                 (
                     view.id.clone(),
                     GpuTexture {
@@ -3239,14 +3280,14 @@ impl SceneRenderer {
         }
         let primary_camera = self.camera.clone();
         let primary_flags = (self.grid, self.gizmos);
-        self.active_hdr = prepared.hdr;
+        self.active_hdr = prepared.key.hdr;
         self.post_pass_count = 0;
         self.view_receipts.clear();
         let result: Result<(), RenderError> = (|| {
             // draw_view submits before the next view writes shared camera,
             // light and instance buffers. Encoding all views and submitting
             // only once would let earlier views observe the final camera.
-            for (view, target) in prepared.config.views.iter().zip(&prepared.views) {
+            for (view, target) in config.views.iter().zip(&prepared.views) {
                 self.camera = Camera::parse(&serde_json::to_string(&view.camera).map_err(error)?)
                     .map_err(error)?;
                 self.active_view_size = target.size;
@@ -3254,13 +3295,7 @@ impl SceneRenderer {
                 self.gizmos = false;
                 self.update_camera();
                 let before = self.post_pass_count;
-                self.draw_view(
-                    &source_entities,
-                    particles,
-                    trails,
-                    target,
-                    &prepared.config.post,
-                )?;
+                self.draw_view(&source_entities, particles, trails, target, &config.post)?;
                 self.view_receipts.push(serde_json::json!({
                     "id": view.id,
                     "size": view.size,
@@ -3277,13 +3312,7 @@ impl SceneRenderer {
             self.gizmos = primary_flags.1;
             self.active_view_size = prepared.primary.size;
             self.update_camera();
-            self.draw_view(
-                entities,
-                particles,
-                trails,
-                &prepared.primary,
-                &prepared.config.post,
-            )?;
+            self.draw_view(entities, particles, trails, &prepared.primary, &config.post)?;
             Ok(())
         })();
         (
@@ -3323,7 +3352,7 @@ impl SceneRenderer {
                     return Ok(());
                 }
                 wgpu::CurrentSurfaceTexture::Lost => {
-                    return Err(error("GPU surface lost; reload the renderer"));
+                    return Err(self.surface_lost());
                 }
                 wgpu::CurrentSurfaceTexture::Validation => {
                     return Err(error("GPU surface validation failed"));
@@ -3352,10 +3381,11 @@ impl SceneRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Compose named views"),
             });
-        self.post_passes.compose(
-            &self.device,
+        self.post_passes.compose.draw(
+            &self.queue,
             &mut encoder,
-            &prepared,
+            &prepared.compose,
+            &config,
             &view,
             [self.config.width, self.config.height],
         );
@@ -3365,7 +3395,11 @@ impl SceneRenderer {
         if let Some(frame) = frame {
             self.queue.present(frame);
         }
-        self.render_cache.borrow_mut().active_key = key;
+        {
+            let mut cache = self.render_cache.borrow_mut();
+            cache.active_key = key;
+            cache.active_config = config;
+        }
         self.finish_gpu_particles();
         self.terrain_active = terrain::sources(entities)
             .map_err(error)?
@@ -3773,9 +3807,7 @@ impl SceneRenderer {
             .collect::<Vec<_>>();
         let entities = combined.as_slice();
 
-        if let Ok(slot) = self.fault.lock()
-            && let Some(message) = slot.as_ref()
-        {
+        if let Some(message) = self.gpu_failure() {
             return Err(error(message));
         }
         // Validate the complete lighting candidate before writing any frame buffers.
@@ -4742,10 +4774,10 @@ impl SceneRenderer {
             }
         }
         self.encode_gpu_particles(&mut encoder, entities, target)?;
-        self.post_pass_count += self.post_passes.process(
-            &self.device,
+        self.post_pass_count += self.post_passes.tone.process(
+            &self.queue,
             &mut encoder,
-            target,
+            &target.post,
             settings,
             self.exposure,
             self.active_hdr,
