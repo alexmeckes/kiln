@@ -10,7 +10,7 @@ The [agent-first architecture decision](agent-first-architecture.md) refines the
 
 Shipping monetized mobile games is proposed in six designs that are **not implemented**: [platform services](platform-services.md) (ads, purchases, notifications, analytics, remote config and the wall clock as recorded host facts with exactly-once grants), [big numbers](big-numbers.md), [mobile hosts](mobile-hosts.md) (embeddable native shells and a WebView host), the [release pipeline](release-pipeline.md), the [device lab](device-lab.md) and [pixel presentation](pixel-presentation.md) for low-resolution 3D. [Implementation status](implementation-status.md) remains authoritative.
 
-A [stylized pixel UI](ui-stylized.md) design, also **not implemented** and pending sign-off, adds per-state button faces, overshoot easing, text outlines and shadows, bitmap fonts, an integer UI-pixel layout grid and collection rows with their own buttons.
+A [stylized pixel UI](ui-stylized.md) design, also **not implemented** and approved on 2026-10-27, adds per-state button faces, overshoot easing, text outlines and shadows, bitmap fonts, an integer UI-pixel layout grid and collection rows with their own buttons.
 
 ## Purpose and product direction
 

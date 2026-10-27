@@ -1,6 +1,6 @@
 # Device lab and on-device profiling (design)
 
-Status: **frozen v1, pending developer sign-off (U-04)**. Design, not
+Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Design, not
 implemented (drafted 2026-10-26, frozen 2026-10-26). The engine has never run on
 a physical phone: [mobile acceptance](mobile-acceptance.json) and
 [iOS acceptance](ios-acceptance.json) record an emulator and a Simulator only.

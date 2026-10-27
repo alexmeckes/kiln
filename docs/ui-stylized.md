@@ -1,6 +1,6 @@
 # Stylized pixel UI (design)
 
-Status: **design, pending developer sign-off**. Not implemented (drafted
+Status: **design, approved by the developer on 2026-10-27**. Not implemented (drafted
 2026-10-26). Nothing below exists yet; [implementation status](implementation-status.md)
 stays authoritative. Three packages build it: part A, B and C in one, D and E in
 the second, F in the third (see [Packages and order](#packages-and-order)).
