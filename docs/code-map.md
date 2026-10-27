@@ -442,6 +442,10 @@ policy. Run runtime `background_regions`, `sessions`, `world_archives` and
 
 Area lighting and weighted transparency: `engine_model/src/{material,render_pipeline}.rs`, `engine_render/src/{renderer_lighting,renderer_local_shadows,renderer_oit,renderer_post}.rs` and shared fragment shaders. Checks: model contracts, renderer shader tests, Wasm Clippy and both real backend fixtures in [area/transparency](area-transparency.md).
 
+### Render targets, post passes and device loss
+
+Render-target allocation and the cache: `engine_render/src/renderer_post.rs` (`AllocationKey`, `Prepared`, `Cache`, shared fullscreen helpers). Tone mapping, bloom and FXAA: `renderer_tone.rs` and `tone.wgsl`; named-view composition and display encoding: `renderer_compose.rs` and `compose.wgsl`; both assemble `fullscreen.wgsl` through `renderer_program_shader.rs`, which also holds the `PRESENTATION_MODULES` seam for the mesh shader. Device loss: `renderer_status.rs` (`RenderStatus`), with `engine_web`'s `render_status_json`. Checks: the `AllocationKey` unit tests, `cargo test -p engine_render --features native --lib --test render_status` (allocation counters, Lost status), renderer shader tests, Wasm Clippy and the native offscreen goldens unchanged.
+
 ### Animation preparation and root motion
 
 Animation expansion ownership: `engine_assets/src/{retarget_anatomy,sprite_rig}.rs`,

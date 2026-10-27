@@ -1,5 +1,24 @@
 //! Shader assembly is shared by native portability tests and actual pipelines.
 //! User source occupies one fragment hook; vertices, bindings and stages stay owned.
+
+/// Fullscreen post modules: the shared helpers followed by the module's own
+/// bindings, settings struct and entry points. `renderer_tone.rs` and
+/// `renderer_compose.rs` build their pipelines from these, and the shader tests
+/// validate the same strings.
+pub(super) const TONE: &str = concat!(
+    include_str!("fullscreen.wgsl"),
+    "\n",
+    include_str!("tone.wgsl")
+);
+pub(super) const COMPOSE: &str = concat!(
+    include_str!("fullscreen.wgsl"),
+    "\n",
+    include_str!("compose.wgsl")
+);
+/// WGSL appended to the mesh shader after `arena.wgsl`, so a presentation
+/// feature (toon shading, outlines) joins it by adding one `include_str!` here
+/// instead of editing `arena.wgsl`.
+const PRESENTATION_MODULES: &[&str] = &[];
 pub(super) fn default_program() -> String {
     engine_assets::MaterialProgram {
         format: engine_assets::MATERIAL_PROGRAM_FORMAT.into(),
@@ -23,10 +42,15 @@ pub(super) fn mesh(program: &str) -> String {
             bindings.push_str(&format!("@group(2) @binding({}) var _engine_program_texture_{slot}: texture_2d<f32>;\n@group(2) @binding({}) var _engine_program_sampler_{slot}: sampler;\n",12+slot*2,13+slot*2));
         }
     }
-    include_str!("arena.wgsl").replace(
+    let mut source = include_str!("arena.wgsl").replace(
         "// ENGINE_MATERIAL_PROGRAM",
         &format!("{program}\n{bindings}\n{SANITIZE}\n{OIT}"),
-    )
+    );
+    for module in PRESENTATION_MODULES {
+        source.push('\n');
+        source.push_str(module);
+    }
+    source
 }
 pub(super) fn sprite(program: &str) -> String {
     include_str!("sprites.wgsl").replace(

@@ -28,6 +28,12 @@ impl ArenaRenderer {
         self.renderer.capabilities_json()
     }
 
+    /// `{"status":"ready"}` or `{"status":"lost","reason":...}`; a lost renderer is
+    /// dropped and recreated by the host.
+    pub fn render_status_json(&self) -> String {
+        self.renderer.status_json()
+    }
+
     /// Admit and draw only the server-selected render projection. No full
     /// Simulation or checkpoint is constructed on the private-view client.
     pub fn prepare_network_view(
