@@ -325,14 +325,10 @@ def op_ln(d):
     return dec_str(t), abs_tol(t)
 
 
-def big_result(log_true, amplify=1.0):
+def big_result(log_true):
     """Expectation for a BigNum result 10^log_true: (expect, tol) or None when too
     close to the range border to assert (the implementation's f64 error could cross it).
-
-    amplify is |p| for pow_f64: log10(x) carries an absolute error of about 5e-17
-    wherever x is, and pow_f64 multiplies it by p, so the relative tolerance is
-    1e-15 * max(1, |p|, |log10 result|) (the brief's 1e-15 * max(1, |log10 result|)
-    is unreachable for x near one with a large p)."""
+    The tolerance is the design's 1e-15 * max(1, |log10 result|)."""
     margin = 1000
     k = int(log_true.to_integral_value(rounding=ROUND_FLOOR))
     if k > MAX_EXP + margin:
@@ -342,7 +338,7 @@ def big_result(log_true, amplify=1.0):
     if k > MAX_EXP - margin or k < -MAX_EXP + margin:
         return None
     true = HP.power(Decimal(10), log_true)
-    return dec_str(true), 1e-15 * max(1.0, amplify, abs(float(log_true)))
+    return dec_str(true), 1e-15 * max(1.0, abs(float(log_true)))
 
 
 def op_exp10(bits):
@@ -367,12 +363,9 @@ def op_pow_f64(x, bits):
         if p > 0:
             return "0", None
         return ("1", None) if p == 0 else ("divide_by_zero", None)
-    log_true = HP.multiply(HP.log10(x), Decimal(p))
-    if abs(log_true) > Decimal("1.7e308") * Decimal("1.01"):
-        return "invalid", None  # p * log10(x) overflows f64 to infinity
-    if abs(log_true) > Decimal("1.7e308") * Decimal("0.99"):
-        return None
-    return big_result(log_true, abs(p))
+    # A product beyond f64 (+-inf) and a finite one beyond MAX_EXP give the same answer by
+    # sign (overflow / 0), so no skip band is needed at f64::MAX.
+    return big_result(HP.multiply(HP.log10(x), Decimal(p)))
 
 
 def op_root(x, n):
@@ -1065,6 +1058,38 @@ def gen_root(v, r, n):
         emitted += 1
 
 
+NEAR_ONE_BASES = ["1.07", "1.08", "1.12", "1.15", "0.95", "1.01", "1.001", "0.999"]
+
+
+def decimal_base(text):
+    d = Decimal(text)
+    return bn(int(d.scaleb(17 - d.adjusted())), d.adjusted())
+
+
+def gen_pow_near_one(v, r, n):
+    """pow_f64 with bases in (0.78, 1.29) (the usual growth rates, bases a few ulps from one,
+    random ones) and |p| from 10 to 1e6: log10(x) must carry no absolute error there."""
+    for i in range(n):
+        k = r.below(4)
+        if k < 2:
+            x = decimal_base(r.choice(NEAR_ONE_BASES))
+        elif k == 2:
+            x = r.choice([bn(10 ** 17 + 1, 0), bn(10 ** 17 + 12345, 0), bn(999999999999999999, -1), bn(999999999999990000, -1)])
+        else:
+            x = decimal_base("%.*f" % (r.range(2, 15), 0.78 + 0.51 * r.unit()))
+        p = float(r.range(10, 10 ** r.range(2, 6)))
+        if r.below(3) == 0:
+            p += r.unit()
+        if r.below(5) == 0:
+            p = -p
+        bits = f64_bits_of(p)
+        expect, tol = op_pow_f64(x, bits)
+        item = dict(op="pow_f64", a=canon(x), f64=bits_hex(bits), expect=expect)
+        if tol is not None:
+            item["tol"] = tol
+        v.add(**item)
+
+
 PLAN = [
     ("add", gen_add, 3000),
     ("sub", gen_sub, 3000),
@@ -1093,6 +1118,7 @@ def generate():
     gen_exp10(v, r, 300)
     gen_pow(v, r, 300)
     gen_root(v, r, 300)
+    gen_pow_near_one(v, r, 250)
     return v.items
 
 

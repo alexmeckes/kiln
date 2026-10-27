@@ -36,15 +36,17 @@
 //!   other rounding in the type. **`to_u64_checked`** truncates (`floor`) and
 //!   returns `None` above `u64::MAX`.
 //! * **Transcendental evaluation order**, with `m = (sig as f64) / 1e17`:
-//!   `log10(x) = (exp as f64) + libm::log10(m)`;
+//!   `log10(x) = (exp as f64) + libm::log10(m)` for every `exp` except 0 and -1
+//!   (see "Reversed by the gate" below);
 //!   `ln(x) = libm::log(m) + (exp as f64) * LN_10`;
 //!   `exp10(y)`: `Invalid` unless `y` is finite, `k = floor(y)`, `f = y − k`,
 //!   `r = from_f64(libm::exp10(f))?`, then the exponent of `r` plus `k`
 //!   (range-checked); `pow_f64(x, p)`: `Invalid` unless `p` is finite, `x = 0`
 //!   gives `ZERO` for `p > 0`, `ONE` for `p == 0` and `DivideByZero` for `p < 0`,
-//!   otherwise `exp10(p × log10(x))` (so a product that overflows `f64` is
-//!   `Invalid`); `root(x, n)`: `Invalid` for `n == 0`, `x` for `n == 1`, `ZERO`
-//!   for `x = 0`, otherwise `exp10(log10(x) / n)`.
+//!   otherwise `exp10(p × log10(x))`, where a product that overflows `f64`
+//!   follows the range rule (`Overflow` when positive, `ZERO` when negative);
+//!   `root(x, n)`: `Invalid` for `n == 0`, `x` for `n == 1`, `ZERO` for
+//!   `x = 0`, otherwise `exp10(log10(x) / n)`.
 //! * **`from_f64`** formats with `{:e}` (Rust's shortest round-trip form, at
 //!   most 17 digits) and parses that text exactly; `-0.0` gives `ZERO`;
 //!   subnormals are accepted; NaN, infinities and negatives are `Invalid`.
@@ -68,14 +70,22 @@
 //!   `10^18` when `sig_a ≥ sig_b` and by `10^19` otherwise, so the quotient
 //!   always has exactly 19 digits (18 kept, one guard) plus the remainder as
 //!   the sticky flag, and is then correctly rounded.
-//! * **`pow_f64` accuracy near one.** The evaluation order above rounds
-//!   `m = sig / 1e17` to an `f64`, so `log10(x)` has an absolute error of about
-//!   `5e-17` however close `x` is to one, and `pow_f64` multiplies that error
-//!   by `|p|`. The oracle therefore allows `pow_f64` a relative error of
-//!   `1e-15 × max(1, |p|, |log10 result|)` rather than the design's
-//!   `1e-15 × max(1, |log10 result|)`, which `x = 1 ± 1e-17` with a large `p`
-//!   cannot meet. A `log1p` path for `x` near one would remove the shortfall
-//!   (the gate may ask for it; it changes the specified order).
+//!
+//! # Reversed by the gate
+//!
+//! * **`pow_f64` accuracy near one: `log1p` path.** Rounding `m = sig / 1e17`
+//!   to an `f64` leaves `log10(x)` with an absolute error of about `5e-17`
+//!   however close `x` is to one, and `pow_f64` multiplies that error by `|p|`,
+//!   so the brief's order missed the design's `1e-15 × max(1, |log10 result|)`
+//!   for the usual growth bases (`1.07^n`, `1.001^n`). The builder had widened
+//!   the oracle tolerance; the gate reversed that. For `exp` 0 and -1,
+//!   `log10` now takes `t = value − 1` from the exact integer offset
+//!   (`(sig − 10^17) / 1e17`, or `−(10^18 − sig) / 1e18`) and returns
+//!   `libm::log1p(t) × LOG10_E`; `pow_f64` and `root` use it. The oracle holds
+//!   `pow_f64` to the same tolerance as every other BigNum-valued operation.
+//! * **`pow_f64` product overflow.** `p × log10(x)` overflowing `f64` is not
+//!   `Invalid`: it is a result outside the range, so `+inf` gives `Overflow`
+//!   and `-inf` gives `ZERO`, like a finite product beyond `MAX_EXP`.
 //!
 //! No `std::ops` impls exist: every call states its overflow behaviour.
 
