@@ -186,6 +186,37 @@ class Canary(unittest.TestCase):
         self.assertTrue(canary.uiscene_warning('Game[1] UIScene lifecycle will soon be required. Failure to adopt will result in an assert'))
         self.assertFalse(canary.uiscene_warning('Game[1] unrelated line about scenes'))
 
+    def test_the_ios_27_launch_failure_is_a_cause_that_rules_out_the_driver(self):
+        canary = load('ios-canary.py')
+        # Verbatim from the iOS 27.0 Simulator log of the Xcode 27.1 run (Oct 27): UIKit kills an app without a scene delegate.
+        line = ('2026-10-27 11:52:04.528 E  engine-ios[13954:2283f4c] (UIKitCore) failure in void '
+                '_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption(void)_block_invoke (UIApplication_RuntimeIssues.m:106) : '
+                'Application failed to launch: UIScene life cycle is required for apps built with this SDK. See "Transitioning to the '
+                'UIKit scene-based life cycle" in the UIKit documentation for more information on migration.')
+        self.assertTrue(canary.uiscene_warning(line))
+        self.assertTrue(canary.uiscene_launch_failure(line))
+        self.assertFalse(canary.uiscene_launch_failure('Game[1] UIScene lifecycle will soon be required. Failure to adopt will result in an assert'))
+
+        def run(xcode_major, **sim):
+            return {'xcode_major': xcode_major, 'xcode_version': (xcode_major, 1),
+                    'simulator': dict(canary.stage(False, 'check', 'x'), **sim), 'device': None}
+        trapped, timed_out = run(27, uiscene_launch_failure=True), run(27, uiscene_launch_failure=False)
+        self.assertEqual(canary.cause([trapped]), 'uiscene_required')
+        self.assertIsNone(canary.cause([timed_out]))
+        self.assertIsNone(canary.cause([run(26, uiscene_launch_failure=True)]))
+        # A failing iPhone leg without its own evidence keeps the cause unnamed.
+        self.assertIsNone(canary.cause([dict(trapped, device=canary.stage(False, 'check', 'x'))]))
+        self.assertEqual(canary.exit_status('winit_ok', None), 0)
+        self.assertEqual(canary.exit_status('winit_fails', 'uiscene_required'), 0)
+        self.assertEqual(canary.exit_status('winit_fails', None), 1)
+        self.assertEqual(canary.exit_status('inconclusive', None), 1)
+
+    def test_the_log_filter_names_the_executable_not_the_bundle(self):
+        canary = load('ios-canary.py')
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'engine-ios', 'CFBundleIdentifier': 'com.engine.mobilefixture'}))
+            self.assertEqual(canary.log_predicate(Path(tmp)), 'process == "engine-ios"')
+
 
 FAKE_XCRUN = r'''#!/usr/bin/env python3
 """A phone: just enough of `xcrun devicectl` for check-ios-device.py. State lives in $FAKE_STATE."""
@@ -295,6 +326,8 @@ if a[0] == 'install':
     state['installed'] = True; say('Success\n')
 if a[:3] == ['shell', 'pm', 'clear']:
     state.update(saved=None); say('Success\n')
+if a[:3] == ['shell', 'am', 'get-started-user-state']:
+    say(os.environ.get('FAKE_USER_STATE', 'RUNNING_UNLOCKED') + '\n')
 if a[:2] == ['shell', 'am'] and a[2] == 'start':
     if not state['running']:
         state.update(running=True, focused=True, tick=0, resumes=0, loaded=state['saved'] is not None)
@@ -333,7 +366,7 @@ sys.stderr.write('unsupported %r\n' % a); sys.exit(1)
 class AndroidDeviceFlow(unittest.TestCase):
     """check-mobile-player.py against a scripted fake adb: device facts, the tap loop, trace bound and crash markers."""
 
-    def run_flow(self, *extra, truncate=False, logcat=None):
+    def run_flow(self, *extra, truncate=False, logcat=None, user_state=None):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -352,6 +385,8 @@ class AndroidDeviceFlow(unittest.TestCase):
             env['FAKE_TRUNCATE'] = '1'
         if logcat:
             env['FAKE_LOGCAT'] = logcat
+        if user_state:
+            env['FAKE_USER_STATE'] = user_state
         done = subprocess.run([sys.executable, SCRIPTS / 'check-mobile-player.py', '--output', out, '--adb', adb, '--serial', 'PHONE123', *extra],
                               capture_output=True, text=True, env=env, timeout=180, cwd=SCRIPTS)
         return done, out, json.loads(state.read_text())
@@ -390,6 +425,14 @@ class AndroidDeviceFlow(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         report = json.loads((out / 'report.json').read_text())
         self.assertEqual((report['passed'], report['crashes']), (False, 1))
+
+    def test_a_locked_device_is_named_before_anything_is_installed(self):
+        done, out, state = self.run_flow(user_state='RUNNING_LOCKED')
+        self.assertNotEqual(done.returncode, 0)
+        report = json.loads((out / 'report.json').read_text())
+        self.assertFalse(report['passed'])
+        self.assertIn('is locked (user 0 is RUNNING_LOCKED)', report['error'])
+        self.assertFalse(state['installed'])
 
     def test_it_refuses_an_app_id_outside_the_allowlist(self):
         done, _, _ = self.run_flow('--app-id', 'com.android.settings')

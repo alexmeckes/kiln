@@ -47,7 +47,9 @@ node scripts/check-mobile-replay.mjs OUT web/pkg
 `OUT/export` is an `engine export --target android --backend native` of the fixture (`prepare-mobile-fixture.py`).
 `--touch-span-s 60` leaves `background.json` with a trace of about 3,600 input frames (the bound is 4,096; a
 truncated trace fails). On a phone: unlock it, keep USB or Wi-Fi debugging on, Samsung Auto Blocker off. The tap
-point is the Arena fixture's first touch control, so another fixture needs its own touch driver.
+point is the Arena fixture's first touch control, so another fixture needs its own touch driver. A device whose user
+is still locked (`am get-started-user-state 0` prints `RUNNING_LOCKED`, e.g. the AVD under a PIN keyguard) cannot
+start the app: the script stops before installing anything and says to unlock it (`BLOCKED`, a developer action).
 
 ## iPhone (Personal Team, needs U-03)
 
@@ -80,6 +82,15 @@ Output: `NEW/canary.json`, and per Xcode `NEW/xcode-<version>/simulator/` (exact
 `check-ios-player.py` and `check-mobile-replay.mjs NEW/xcode-27.1/simulator web/pkg` read) and
 `.../device/`. `winit_fails` on Xcode 27.1 fires CONT-6. Blocked installs are recorded in `canary.json` as
 `BLOCKED I-n` errors and give `inconclusive`.
+
+On Xcode 27.1 with the iOS 27 Simulator the winit host is killed at launch: UIKit logs "Application failed to launch:
+UIScene life cycle is required for apps built with this SDK" and traps (EXC_BREAKPOINT in
+`_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`) before the app writes `mobile-report.json`, so the
+XCTest driver only times out. The canary reads that line from the app's process log (`simulator-log.txt`; the process is
+the exported `CFBundleExecutable`, `engine-ios`, not `Game`) and sets the run's `uiscene_launch_failure` and the file's
+`"cause": "uiscene_required"`. Exit status is 0 for `winit_ok` and for `winit_fails` with a cause (a conclusive
+answer; read `outcome`), 1 for `inconclusive` and for a failed check with no cause. A failed canary writes no
+`background.json`, so run `check-mobile-replay.mjs` on it only when `outcome` is `winit_ok`.
 
 ## Acceptance records
 

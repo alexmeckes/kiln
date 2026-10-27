@@ -95,6 +95,14 @@ def main():
         # A sleeping phone swallows input; wake it (a secure lock screen still needs the person).
         adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
         adb('shell', 'wm', 'dismiss-keyguard')
+        # While user 0 is still locked (a secure lock screen after boot) Android hides apps that are not direct-boot
+        # aware, so `am start` fails with "Activity class ... does not exist", which looks like an APK defect (EI-089).
+        try:
+            user_state = adb('shell', 'am', 'get-started-user-state', '0').strip()
+        except subprocess.CalledProcessError:
+            user_state = None  # an Android release without the command: let the launch speak for itself
+        if user_state == 'RUNNING_LOCKED':
+            raise RuntimeError(f'{args.serial} is locked (user 0 is RUNNING_LOCKED): unlock it, then rerun. Nothing was installed (BLOCKED: developer action)')
         # Each development export has its own signing key. Reset only this
         # dedicated fixture so reruns also work across differently signed APKs.
         if ('package:' + app) in adb('shell', 'pm', 'list', 'packages', app).splitlines():

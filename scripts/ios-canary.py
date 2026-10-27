@@ -7,7 +7,7 @@
 For every developer directory (the current `xcode-select -p` first, then each --developer-dir, once per resolved
 path; each runs with DEVELOPER_DIR set) it records `xcodebuild -version`, prepares the Arena fixture, exports it with
 `--target ios --ios-platform simulator`, runs check-ios-player.py on the already booted Simulator and
-reads (read-only) the Simulator log for the UIScene-lifecycle warning. With --device it also exports
+reads (read-only) the Simulator log of the fixture's process for UIKit's UIScene-lifecycle messages. With --device it also exports
 `--ios-platform device`, re-signs the app with the developer's chosen identity and profile
 (sign-ios-dev.py) and runs check-ios-device.py on the iPhone (the Personal Team install needs U-03).
 
@@ -22,16 +22,26 @@ canary.json outcome, judged on the newest Xcode 27 run:
   winit_fails    the app was built with that Xcode and a check then failed: CONT-6 fires (PLAN section 14)
   inconclusive   anything earlier failed (missing Rust target or tool, export or signing error) or no Xcode 27 run
 
-Exit status 0 only for winit_ok. Never boots, erases or shuts down a Simulator; installs only the allowlisted
+A winit_fails run also says why. `uiscene_launch_failure` is true when UIKit logged "Application failed to launch:
+UIScene life cycle is required for apps built with this SDK" (iOS 27 with the Xcode 27 SDK; the app is then killed
+with EXC_BREAKPOINT in _UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption before it writes a report, so
+the XCTest driver only sees a timeout). canary.json then has "cause": "uiscene_required", which rules out a driver
+fault: the host itself is refused, and CONT-6 (a UIScene shell) is the fix.
+
+Exit status 0 when the canary reached a conclusive answer: winit_ok, or winit_fails with a cause. 1 for inconclusive
+and for a failed check with no cause (the gate then reads the logs). The answer itself is `outcome` in canary.json
+and on the last line printed. Never boots, erases or shuts down a Simulator; installs only the allowlisted
 fixture app. The Simulator and the iPhone are functional evidence: no performance claim.
 """
 import argparse
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'mobile'))
@@ -42,20 +52,49 @@ ROOT = Path(__file__).resolve().parents[1]
 # check-ios-player.py (unchanged) only accepts this id; --app-id (and a Personal Team replacement) applies to the device leg.
 SIMULATOR_APP = 'com.engine.mobilefixture'
 FORMAT = 'engine.ios-canary@1'
-UISCENE = re.compile(r'UIScene[^\n]*(lifecycle|required|assert|deprecat)', re.IGNORECASE)
-LOG_PREDICATE = 'process == "Game"'
+UISCENE = re.compile(r'UIScene[^\n]*(life ?cycle|required|assert|deprecat)', re.IGNORECASE)
+# UIKit's own text when it kills an app that has no scene delegate (seen on iOS 27.0 with Xcode 27.1, UIApplication_RuntimeIssues.m).
+UISCENE_LAUNCH_FAILURE = re.compile(r'Application failed to launch: UIScene life ?cycle is required', re.IGNORECASE)
 
 
 def uiscene_warning(log_text):
     return bool(UISCENE.search(log_text))
 
 
+def uiscene_launch_failure(log_text):
+    return bool(UISCENE_LAUNCH_FAILURE.search(log_text))
+
+
+def log_predicate(app_bundle):
+    """The log filter for the fixture's process, named by the exported app's CFBundleExecutable (not the bundle name, `Game`)."""
+    with (app_bundle / 'Info.plist').open('rb') as handle:
+        return 'process == "%s"' % plistlib.load(handle)['CFBundleExecutable']
+
+
+def newest_xcode_27(runs):
+    newest = [r for r in runs if (r.get('xcode_major') or 0) >= 27]
+    return max(newest, key=lambda r: r.get('xcode_version') or ()) if newest else None
+
+
+def cause(runs):
+    """Why the newest Xcode 27 run failed its check, when the logs name the host: 'uiscene_required', else None."""
+    run = newest_xcode_27(runs)
+    if run is None:
+        return None
+    failed = [r for r in [run['simulator']] + ([run['device']] if run.get('device') else []) if not r['passed']]
+    return 'uiscene_required' if failed and all(r.get('uiscene_launch_failure') for r in failed) else None
+
+
+def exit_status(outcome, why):
+    """0 for a conclusive answer (winit_ok, or winit_fails with a cause); 1 when the gate has to read the logs."""
+    return 0 if outcome == 'winit_ok' or (outcome == 'winit_fails' and why) else 1
+
+
 def decide(runs):
     """winit_ok | winit_fails | inconclusive, judged on the newest Xcode 27 run (see the module docstring)."""
-    newest = [r for r in runs if (r.get('xcode_major') or 0) >= 27]
-    if not newest:
+    run = newest_xcode_27(runs)
+    if run is None:
         return 'inconclusive'
-    run = max(newest, key=lambda r: r.get('xcode_version') or ())
     results = [run['simulator']] + ([run['device']] if run.get('device') else [])
     if all(r['passed'] for r in results):
         return 'winit_ok'
@@ -129,13 +168,20 @@ def run_simulator(args, engine, fixture, app, run_dir, env):
         return stage(False, 'prerequisites', missing)
     if export_fixture(engine, fixture, 'simulator', SIMULATOR_APP, out / 'export', env, out / 'export.log'):
         return stage(False, 'export', 'engine export failed: ' + tail(out / 'export.log'))
+    started = time.strftime('%Y-%m-%d %H:%M:%S')
     check = run_command([sys.executable, ROOT / 'scripts/check-ios-player.py', '--output', out, '--simulator', args.simulator], out / 'check.log', env, timeout=1500)
-    log = subprocess.run(['xcrun', 'simctl', 'spawn', args.simulator, 'log', 'show', '--last', '5m', '--style', 'compact', '--predicate', LOG_PREDICATE],
+    log = subprocess.run(['xcrun', 'simctl', 'spawn', args.simulator, 'log', 'show', '--start', started, '--style', 'compact',
+                          '--predicate', log_predicate(out / 'export/Game.app')],
                          env=env, capture_output=True, text=True, timeout=120).stdout
     (out / 'simulator-log.txt').write_text('\n'.join(line for line in log.splitlines() if UISCENE.search(line))[:65536] + '\n')
-    result = stage(check == 0, 'check', None if check == 0 else 'check-ios-player.py exited %d: %s' % (check, tail(out / 'check.log')),
-                   logs=['check.log', 'ios-report.json', 'simulator-log.txt'])
+    error = None
+    if check:
+        error = 'check-ios-player.py exited %d: %s' % (check, tail(out / 'check.log'))
+        if uiscene_launch_failure(log):
+            error = 'UIKit killed the app at launch: UIScene life cycle is required for apps built with this SDK (simulator-log.txt); ' + error
+    result = stage(check == 0, 'check', error, logs=['check.log', 'ios-report.json', 'simulator-log.txt'])
     result['uiscene_warning'] = uiscene_warning(log)
+    result['uiscene_launch_failure'] = uiscene_launch_failure(log)
     return result
 
 
@@ -174,7 +220,7 @@ def main():
     fixture = out / 'fixture'
     runs = []
     limitations = ['Simulator and iPhone runs are functional evidence: no performance, thermal or audio claim',
-                   'a failed check is judged winit_fails when the build succeeded; the gate reads the run logs to rule out the test driver']
+                   'a failed check is judged winit_fails when the build succeeded; "cause" names the reason when the Simulator log does, otherwise the gate reads the run logs to rule out the test driver']
     macos = subprocess.run(['sw_vers', '-productVersion'], capture_output=True, text=True, timeout=30).stdout.strip()
     try:
         for developer_dir in developer_dirs:
@@ -210,11 +256,12 @@ def main():
     if not args.device:
         limitations.append('no iPhone run (needs U-03: the developer signs Xcode into their Apple ID, then --device/--identity/--profile)')
     outcome = decide(runs)
+    why = cause(runs) if outcome == 'winit_fails' else None
     result = {'format': FORMAT, 'runs': [{k: v for k, v in r.items() if k not in ('xcode_major', 'xcode_version')} for r in runs],
-              'outcome': outcome, 'limitations': limitations}
+              'outcome': outcome, 'cause': why, 'limitations': limitations}
     (out / 'canary.json').write_text(json.dumps(result, indent=2) + '\n')
-    print(f'outcome: {outcome} ({out / "canary.json"})')
-    sys.exit(0 if outcome == 'winit_ok' else 1)
+    print(f'outcome: {outcome}{f" (cause: {why})" if why else ""} ({out / "canary.json"})')
+    sys.exit(exit_status(outcome, why))
 
 
 if __name__ == '__main__':
