@@ -116,8 +116,16 @@ replaces `host.projectWorldPoints` (see Layout), so it must run before the first
   sets, the manifest, and the refusal for non-web targets.
 - `node scripts/check-ship-shell.mjs --export DIR --output NEW_DIR`: Playwright on
   WebGL2 and WebGPU at phone viewports with emulated safe areas (no nav, insets,
-  canvas size, audio unlock, throttle, back, splash, fatal), plus WebKit. Needs the
-  developer installs I-3 (wasm-bindgen) and I-4 (Playwright browsers).
+  canvas size, audio unlock, throttle, back, splash, fatal), plus WebKit. The back case
+  with a modal open runs only with `--modal-export DIR`, a ship export of
+  `scripts/prepare-mobile-fixture.py --modal`. Needs the developer installs I-3
+  (wasm-bindgen) and I-4 (Playwright browsers).
+- `node scripts/verify-player.mjs --export DIR --output NEW_DIR --backend both`:
+  readiness, build identity, frames and ticks on both backends. It refuses a scene-only
+  export (`application_build` is null, so there is no `build_id`), which includes every
+  `prepare-mobile-fixture.py` fixture. Export an application project instead, such as
+  `examples/workshop-game`, with `engine export --shell ship`; the first export builds
+  the project and takes several minutes.
 
 ## Not verified without a browser
 
