@@ -8,6 +8,8 @@ Audience: Engine implementers, coding agents, and developers creating games
 
 The [agent-first architecture decision](agent-first-architecture.md) refines the development surface for coding-agent authorship. The current [tracked asset workflow](asset-pipeline.md) implements reviewed import plans, ownership-aware merges and atomic recipe/scene publication; broader design statements remain subject to implementation status.
 
+Shipping monetized mobile games is proposed in six designs that are **not implemented**: [platform services](platform-services.md) (ads, purchases, notifications, analytics, remote config and the wall clock as recorded host facts with exactly-once grants), [big numbers](big-numbers.md), [mobile hosts](mobile-hosts.md) (embeddable native shells and a WebView host), the [release pipeline](release-pipeline.md), the [device lab](device-lab.md) and [pixel presentation](pixel-presentation.md) for low-resolution 3D. [Implementation status](implementation-status.md) remains authoritative.
+
 ## Purpose and product direction
 
 Build a Rust game engine for complete 2D and 3D browser games, with coding agents as primary users of its development tools. A successful agent can understand a project, implement substantial gameplay, inspect the running game, reproduce failures, and deliver a playable browser build with evidence that the change works. A human can inspect, edit, and review the same project through a browser editor.
