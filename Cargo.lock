@@ -1316,6 +1316,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_numeric"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "engine_physics"
 version = "0.1.0"
 dependencies = [
