@@ -1090,6 +1090,33 @@ def gen_pow_near_one(v, r, n):
         v.add(**item)
 
 
+def gen_low_band(v, r, n):
+    """n pow_f64 vectors, plus a log10 vector for every third one, with bases in [0.1, 0.5) at
+    exp -1 (random sig, sig just above 10^17, sig either side of the log1p guard at 5x10^17)
+    and p chosen so |p x log10 x| is in [0.3, 10]: log10 must keep its relative accuracy there.
+    p comes from integer draws and 40-digit decimal division only, so --check stays byte-stable."""
+    for i in range(n):
+        k = r.below(6)
+        if k < 3:
+            sig = r.range(10 ** 17, 5 * 10 ** 17 - 1)
+        elif k < 5:
+            sig = 10 ** 17 + r.range(1, 10 ** r.range(1, 12))
+        else:
+            step = 10 ** r.range(0, 10)
+            sig = 5 * 10 ** 17 + r.range(-step, step)
+        x = bn(sig, -1)
+        y = HP.divide(Decimal(r.range(300, 10000)), Decimal(1000))
+        p = float(HP.divide(y, abs(HP.log10(x))))
+        if r.below(2) == 0:
+            p = -p
+        bits = f64_bits_of(p)
+        expect, tol = op_pow_f64(x, bits)
+        v.add(op="pow_f64", a=canon(x), f64=bits_hex(bits), expect=expect, tol=tol)
+        if i % 3 == 0:
+            expect, tol = op_log10(x)
+            v.add(op="log10", a=canon(x), expect=expect, tol=tol)
+
+
 PLAN = [
     ("add", gen_add, 3000),
     ("sub", gen_sub, 3000),
@@ -1119,6 +1146,7 @@ def generate():
     gen_pow(v, r, 300)
     gen_root(v, r, 300)
     gen_pow_near_one(v, r, 250)
+    gen_low_band(v, r, 300)
     return v.items
 
 

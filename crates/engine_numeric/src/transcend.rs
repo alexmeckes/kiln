@@ -12,18 +12,23 @@ impl BigNum {
 
     /// `log10(self)`, or `None` for zero.
     ///
-    /// For `exp` 0 and -1 the value is within a factor of ten of one, and
+    /// For values in `[0.5, 10)` (`exp` 0, or `exp` -1 with `sig ≥ 5 × 10^17`)
     /// rounding `sig / 1e17` to `f64` would leave an absolute error of about
-    /// `5e-17` however close to one it is. So `t = value - 1` is taken from the
-    /// exact integer offset and `log10 = log1p(t) × LOG10_E`. Every other
-    /// exponent is `exp + log10(m)`.
+    /// `5e-17` however close to one the value is. So there `t = value - 1` is
+    /// taken from the exact integer offset and `log10 = log1p(t) × LOG10_E`.
+    /// Below `0.5` the two roundings of `t` cost more than they save (`log1p`
+    /// amplifies them by `1 / value`), so `[0.1, 0.5)` and every other
+    /// exponent use `exp + log10(m)`. Because the formula changes at 0.5, 1 and
+    /// 10, results there are not guaranteed monotone.
     pub fn log10(self) -> Option<f64> {
         if self.sig == 0 {
             return None;
         }
         let t = match self.exp {
             0 => (self.sig - 100_000_000_000_000_000) as f64 / 1e17,
-            -1 => -((1_000_000_000_000_000_000 - self.sig) as f64) / 1e18,
+            -1 if self.sig >= 500_000_000_000_000_000 => {
+                -((1_000_000_000_000_000_000 - self.sig) as f64) / 1e18
+            }
             _ => return Some(self.exp as f64 + libm::log10(self.mantissa_f64())),
         };
         Some(libm::log1p(t) * core::f64::consts::LOG10_E)

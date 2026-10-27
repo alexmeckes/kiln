@@ -36,8 +36,8 @@
 //!   other rounding in the type. **`to_u64_checked`** truncates (`floor`) and
 //!   returns `None` above `u64::MAX`.
 //! * **Transcendental evaluation order**, with `m = (sig as f64) / 1e17`:
-//!   `log10(x) = (exp as f64) + libm::log10(m)` for every `exp` except 0 and -1
-//!   (see "Reversed by the gate" below);
+//!   `log10(x) = (exp as f64) + libm::log10(m)` except for values in
+//!   `[0.5, 10)` (see "Reversed by the gate" below);
 //!   `ln(x) = libm::log(m) + (exp as f64) * LN_10`;
 //!   `exp10(y)`: `Invalid` unless `y` is finite, `k = floor(y)`, `f = y − k`,
 //!   `r = from_f64(libm::exp10(f))?`, then the exponent of `r` plus `k`
@@ -78,11 +78,17 @@
 //!   however close `x` is to one, and `pow_f64` multiplies that error by `|p|`,
 //!   so the brief's order missed the design's `1e-15 × max(1, |log10 result|)`
 //!   for the usual growth bases (`1.07^n`, `1.001^n`). The builder had widened
-//!   the oracle tolerance; the gate reversed that. For `exp` 0 and -1,
-//!   `log10` now takes `t = value − 1` from the exact integer offset
-//!   (`(sig − 10^17) / 1e17`, or `−(10^18 − sig) / 1e18`) and returns
-//!   `libm::log1p(t) × LOG10_E`; `pow_f64` and `root` use it. The oracle holds
-//!   `pow_f64` to the same tolerance as every other BigNum-valued operation.
+//!   the oracle tolerance; the gate reversed that. For values in `[0.5, 10)`
+//!   (`exp` 0, or `exp` -1 with `sig ≥ 5 × 10^17`), `log10` now takes
+//!   `t = value − 1` from the exact integer offset (`(sig − 10^17) / 1e17`, or
+//!   `−(10^18 − sig) / 1e18`) and returns `libm::log1p(t) × LOG10_E`; `pow_f64`
+//!   and `root` use it. Values in `[0.1, 0.5)` keep `exp + log10(m)`: there the
+//!   two roundings of `t` are amplified by `1 / x` in `log1p` and cost more
+//!   than they save (a second gate round found `pow_f64` over the bound for
+//!   bases near 0.1). The formula changes at 0.5, 1 and 10, so `log10` is not
+//!   guaranteed monotone there. The oracle holds `pow_f64` to the same
+//!   tolerance as every other BigNum-valued operation, with bases either side
+//!   of one and of 0.5 and in `[0.1, 0.5)`.
 //! * **`pow_f64` product overflow.** `p × log10(x)` overflowing `f64` is not
 //!   `Invalid`: it is a result outside the range, so `+inf` gives `Overflow`
 //!   and `-inf` gives `ZERO`, like a finite product beyond `MAX_EXP`.
