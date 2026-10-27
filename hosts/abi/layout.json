@@ -1,0 +1,67 @@
+{
+  "abi": 1,
+  "data_model": "LP64",
+  "format": "engine.host-abi-layout@1",
+  "types": {
+    "EhCallbacks": {
+      "align": 8,
+      "fields": {
+        "fault": 16,
+        "host_state": 24,
+        "log": 8,
+        "read_clock": 48,
+        "service_request": 40,
+        "set_frame_rate": 32,
+        "user": 0,
+        "wake": 56
+      },
+      "size": 64
+    },
+    "EhClockSample": {
+      "align": 8,
+      "fields": {
+        "boot_id": 24,
+        "monotonic_ms": 8,
+        "reserved": 20,
+        "utc_ms": 0,
+        "utc_offset_min": 16
+      },
+      "size": 88
+    },
+    "EhConfig": {
+      "align": 8,
+      "fields": {
+        "abi": 0,
+        "android_assets": 48,
+        "app_version": 56,
+        "build": 24,
+        "callbacks": 128,
+        "content_dir": 40,
+        "data_dir": 32,
+        "device_class": 12,
+        "device_model": 72,
+        "environment": 112,
+        "flags": 16,
+        "lab_dir": 104,
+        "lab_request": 96,
+        "locale": 80,
+        "modules_json": 88,
+        "os_version": 64,
+        "platform": 8,
+        "reserved": 20,
+        "size": 4
+      },
+      "size": 192
+    },
+    "EhEnvironment": {
+      "align": 4,
+      "fields": {
+        "flags": 4,
+        "reserved": 12,
+        "text_scale_percent": 8,
+        "thermal": 0
+      },
+      "size": 16
+    }
+  }
+}

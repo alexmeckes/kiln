@@ -1,0 +1,6 @@
+// Clang module for Swift: `import EngineCore`. Shipped next to engine_host.h in
+// the Headers directory of EngineCore.xcframework (rule W4 in docs/mobile-hosts.md).
+module EngineCore {
+    header "engine_host.h"
+    export *
+}
