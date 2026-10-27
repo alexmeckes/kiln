@@ -515,3 +515,233 @@ fn rich_cells_paint_images_text_and_clear_recycled_slots() {
     assert!(first.presentation.as_ref().unwrap().image.is_none());
     assert_eq!(engine.checkpoint().unwrap(), saved);
 }
+
+fn button_fixture(disabled: bool) -> Engine {
+    fixture()
+        .edited_candidate(|world| {
+            let widget = world.get::<engine_features::UiWidget>(OWNER).unwrap();
+            let engine_features::UiWidgetKind::Collection { collection } = &widget.control else {
+                panic!()
+            };
+            let mut collection = collection.clone();
+            collection.presentation = Some(
+                serde_json::from_value(json!({
+                    "buttons":[{"id":"buy","width":40,"inset":[2,2,2,2],"style":{"normal":{"background":[0.6,0.1,0.1,1]},"pressed":{"background":[0.1,0.6,0.1,1]},"focused":{"background":[0.1,0.1,0.6,1]}}}],
+                    "items":{"item-0":{"buttons":{"buy":{"label":"10","disabled":disabled}}}}
+                }))
+                .unwrap(),
+            );
+            let (widget, state) = engine_features::replace_ui_collection(
+                widget,
+                world.get::<UiWidgetState>(OWNER).unwrap(),
+                collection,
+                world.tick(),
+            )?;
+            world.insert(OWNER, widget)?;
+            world.insert(OWNER, state)
+        })
+        .unwrap()
+}
+fn button_point(ui: &NativeUi) -> [f32; 2] {
+    let e = &ui.frame.layout.elements[OWNER];
+    let cell = &e.collection.as_ref().unwrap().cells[0];
+    let b = &cell.buttons[0];
+    [
+        e.rect[0] + cell.rect[0] + b.rect[0] + b.rect[2] / 2.,
+        e.rect[1] + cell.rect[1] + b.rect[1] + b.rect[3] / 2.,
+    ]
+}
+fn activations(ui: &mut NativeUi, engine: &Engine) -> Vec<engine_core::InputMessage> {
+    ui.take_input(engine.world())
+        .unwrap()
+        .messages
+        .into_iter()
+        .filter(|m| m.channel == engine_features::UI_COLLECTION_ACTIVATE_CHANNEL)
+        .collect()
+}
+#[test]
+fn collection_button_mouse_and_keyboard_activate_without_selecting() {
+    let engine = button_fixture(false);
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    ui.pointer_move(button_point(&ui));
+    assert!(ui.pointer_button(true));
+    assert!(ui.pointer_button(false));
+    let messages = activations(&mut ui, &engine);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].payload["item"], "item-0");
+    assert_eq!(messages[0].payload["button"], "buy");
+    assert!(value(&engine).selected.is_empty());
+    ui.key("Home", true, false, false);
+    ui.key("ArrowRight", true, false, false);
+    ui.key("Enter", true, false, false);
+    assert_eq!(activations(&mut ui, &engine).len(), 1);
+}
+#[test]
+fn collection_button_disabled_leave_and_touch_are_bounded() {
+    for disabled in [false, true] {
+        let engine = button_fixture(disabled);
+        let mut ui = NativeUi::new();
+        render(&mut ui, &engine);
+        let point = button_point(&ui);
+        ui.pointer_move(point);
+        ui.pointer_button(true);
+        ui.pointer_move([319., 179.]);
+        ui.pointer_move(point);
+        ui.pointer_button(false);
+        assert!(activations(&mut ui, &engine).is_empty());
+        ui.touch(1, TouchPhase::Started, point);
+        ui.touch(1, TouchPhase::Ended, point);
+        assert_eq!(activations(&mut ui, &engine).len(), usize::from(!disabled));
+        assert!(value(&engine).selected.is_empty());
+    }
+}
+#[test]
+fn collection_button_capture_survives_price_update_but_not_structure_change() {
+    let mut engine = button_fixture(false);
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    ui.pointer_move(button_point(&ui));
+    ui.pointer_button(true);
+    engine = engine
+        .edited_candidate(|world| {
+            let mut widget = world
+                .get::<engine_features::UiWidget>(OWNER)
+                .unwrap()
+                .clone();
+            let engine_features::UiWidgetKind::Collection { collection } = &mut widget.control
+            else {
+                panic!()
+            };
+            let mut raw = serde_json::to_value(&collection.presentation).unwrap();
+            raw["items"]["item-0"]["buttons"]["buy"]["label"] = json!("11");
+            collection.presentation = serde_json::from_value(raw).unwrap();
+            world.insert(OWNER, widget)
+        })
+        .unwrap();
+    render(&mut ui, &engine);
+    ui.pointer_button(false);
+    assert_eq!(activations(&mut ui, &engine).len(), 1);
+    ui.pointer_button(true);
+    engine = engine
+        .edited_candidate(|world| {
+            let widget = world.get::<engine_features::UiWidget>(OWNER).unwrap();
+            let engine_features::UiWidgetKind::Collection { collection } = &widget.control else {
+                panic!()
+            };
+            let mut collection = collection.clone();
+            collection.columns = 2;
+            let (widget, state) = engine_features::replace_ui_collection(
+                widget,
+                world.get::<UiWidgetState>(OWNER).unwrap(),
+                collection,
+                world.tick(),
+            )?;
+            world.insert(OWNER, widget)?;
+            world.insert(OWNER, state)
+        })
+        .unwrap();
+    render(&mut ui, &engine);
+    ui.pointer_button(false);
+    assert!(activations(&mut ui, &engine).is_empty());
+}
+
+#[test]
+fn collection_button_paints_mouse_press_and_transient_keyboard_focus() {
+    let engine = button_fixture(false);
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    let background = |ui: &NativeUi| {
+        ui.nodes[OWNER].collection_cells[1]
+            .0
+            .presentation
+            .as_ref()
+            .unwrap()
+            .paint
+            .background
+            .unwrap()
+    };
+    assert_eq!(background(&ui), [0.6, 0.1, 0.1, 1.]);
+    ui.pointer_move(button_point(&ui));
+    ui.pointer_button(true);
+    render(&mut ui, &engine);
+    assert_eq!(background(&ui), [0.1, 0.6, 0.1, 1.]);
+    ui.pointer_button(false);
+    ui.key("Home", true, false, false);
+    ui.key("ArrowRight", true, false, false);
+    render(&mut ui, &engine);
+    assert_eq!(background(&ui), [0.1, 0.1, 0.6, 1.]);
+    ui.key("ArrowDown", true, false, false);
+    render(&mut ui, &engine);
+    assert_eq!(background(&ui), [0.6, 0.1, 0.1, 1.]);
+}
+
+#[test]
+fn collection_button_touch_press_paints_and_scroll_cancels() {
+    let engine = button_fixture(false);
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    let point = button_point(&ui);
+    ui.touch_at(7, TouchPhase::Started, point, 0);
+    render(&mut ui, &engine);
+    let background = |ui: &NativeUi| {
+        ui.nodes[OWNER].collection_cells[1]
+            .0
+            .presentation
+            .as_ref()
+            .unwrap()
+            .paint
+            .background
+            .unwrap()
+    };
+    assert_eq!(background(&ui), [0.1, 0.6, 0.1, 1.]);
+    ui.touch_at(7, TouchPhase::Moved, [point[0], point[1] + 12.], 0);
+    render(&mut ui, &engine);
+    assert_ne!(background(&ui), [0.1, 0.6, 0.1, 1.]);
+    ui.touch_at(7, TouchPhase::Ended, [point[0], point[1] + 12.], 0);
+    assert!(activations(&mut ui, &engine).is_empty());
+}
+
+#[test]
+fn collection_button_keyboard_focus_does_not_retarget_after_external_item_focus() {
+    let mut engine = button_fixture(false)
+        .edited_candidate(|world| {
+            let engine_features::UiWidgetKind::Collection { collection } = &mut world
+                .get_mut::<engine_features::UiWidget>(OWNER)
+                .unwrap()
+                .control
+            else {
+                unreachable!()
+            };
+            let presentation = collection.presentation.as_mut().unwrap();
+            let row = presentation.items["item-0"].clone();
+            presentation.items.insert("item-1".into(), row);
+            Ok(())
+        })
+        .unwrap();
+    let mut ui = NativeUi::new();
+    render(&mut ui, &engine);
+    ui.key("Tab", true, false, false);
+    ui.key("ArrowRight", true, false, false);
+    for item in ["item-1", "item-0"] {
+        engine = engine
+            .edited_candidate(|world| {
+                let state = world.get_mut::<UiWidgetState>(OWNER).unwrap();
+                let UiValue::Collection(value) = &mut state.value else {
+                    unreachable!()
+                };
+                value.focused = Some(item.into());
+                state.revision += 1;
+                Ok(())
+            })
+            .unwrap();
+        render(&mut ui, &engine);
+        ui.key("Enter", true, false, false);
+        assert!(activations(&mut ui, &engine).is_empty(), "{item}");
+    }
+    ui.key("ArrowRight", true, false, false);
+    ui.key("Enter", true, false, false);
+    let messages = activations(&mut ui, &engine);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].payload["item"], "item-0");
+}

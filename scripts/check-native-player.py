@@ -38,6 +38,8 @@ FIXTURE_SOURCES = (
     'crates/engine_desktop/src/native_ui_drag.rs',
     'crates/engine_desktop/src/native_ui_collection_touch.rs',
     'crates/engine_features/src/ui_collection_touch.rs',
+    'crates/engine_features/src/ui_collection.rs',
+    'crates/engine_features/src/ui_collection_events.rs',
     'crates/engine_features/src/ui_collection_presentation.rs',
     'crates/engine_features/src/ui_drag.rs',
     'crates/engine_features/src/ui_focus.rs',
@@ -65,7 +67,7 @@ const bindings = require(join(output, 'pkg', 'native_player.js'));
 const scene = readFileSync(join(output, 'resources', 'player', 'scene.json'), 'utf8');
 const reports = [];
 
-for (const file of ['native.json', 'relaunch.json', 'modal.json', 'drag.json']) {
+for (const file of ['native.json', 'relaunch.json', 'modal.json', 'drag.json', 'collection.json']) {
   const native = readJson(file);
   assert.equal(native.passed, true);
   assert.equal(native.trace_truncated, false, 'Complete native trace is required');
@@ -543,6 +545,70 @@ def check_drag_routing(output, common):
             'game_specific_transfer': False, 'physical_input_tested': False}
 
 
+def check_collection_routing(output, common):
+    """Scripted adapters in a real native window; no physical input is claimed."""
+    owner = 'cb000000-0000-4000-8000-000000000042'
+    channel = 'engine.ui.collection_activate@1'
+    events_resource = 'engine.ui_collection_events@1'
+    script, samples = [], {}
+    def key(code):
+        return [{'op': 'key', 'code': code, 'down': True},
+                {'op': 'key', 'code': code, 'down': False}]
+    def sample(name, operations):
+        script.extend(operations)
+        script.append({'op': 'step'})
+        samples[name] = len(samples)
+    sample('initial', [{'op': 'focus', 'focused': True}])
+    sample('pressed', [{'op': 'pointer', 'x': 550, 'y': 266},
+                       {'op': 'button', 'down': True}])
+    # The fixture updates the button label every fixed tick. The captured press
+    # must survive the new price while the structural source remains unchanged.
+    sample('mouse', [{'op': 'button', 'down': False}])
+    sample('leave_pressed', [{'op': 'button', 'down': True}])
+    sample('leave_cancelled', [{'op': 'pointer', 'x': 400, 'y': 266},
+                               {'op': 'pointer', 'x': 550, 'y': 266},
+                               {'op': 'button', 'down': False}])
+    sample('disabled', [{'op': 'pointer', 'x': 550, 'y': 298},
+                        {'op': 'button', 'down': True}, {'op': 'button', 'down': False}])
+    sample('keyboard', [*key('Home'), *key('ArrowRight'), *key('Enter')])
+    sample('cleared', [])
+    report = run_player(output, common, script, 'collection', 'collection-script.json')
+    check(report['physical_key_events'] == 0 and report['physical_mouse_events'] == 0,
+          'Collection acceptance must not admit physical gameplay input')
+    steps = [entry for entry in report['trace'] if entry['operation']['op'] == 'step']
+    check(len(steps) == len(samples), 'Incomplete native collection observations')
+    source = None
+    prices = []
+    for name, index in samples.items():
+        entry = steps[index]
+        messages = [message for message in entry['operation']['input'].get('messages', [])
+                    if message['channel'] == channel]
+        frame = entry['state']['checkpoint']['resources'][events_resource]
+        delivered = frame['events']
+        check(frame['tick'] + 1 == entry['state']['checkpoint']['tick'],
+              'Native collection event frame did not belong to the completed tick')
+        expected = 1 if name in ('mouse', 'keyboard') else 0
+        check(len(messages) == len(delivered) == expected,
+              f'Native collection {name} activation delivery failed: {messages}, {delivered}')
+        for message, event in zip(messages, delivered):
+            check(message['entity'] == owner and event == {'owner': owner, **message['payload']},
+                  f'Native collection {name} changed activation identity')
+            check(event['item'] == 'offer' and event['button'] == 'buy',
+                  f'Native collection {name} targeted a disabled or recycled item')
+        entity = entry['state']['checkpoint']['scene']['entities'][owner]
+        widget = entity['components']['engine.ui_widget@1']
+        value = entity['components']['engine.ui_widget_state@1']['value']
+        check(value['value']['selected'] == [], 'Native collection button selected its item')
+        current_source = value['value']['source']
+        source = current_source if source is None else source
+        check(current_source == source, 'Live native price changed collection structure')
+        prices.append(widget['control']['collection']['presentation']['items']['offer']['buttons']['buy']['label'])
+    check(len(set(prices)) == len(prices), 'Native collection did not update live prices each tick')
+    return {'passed': True, 'live_price_capture': True, 'mouse_and_keyboard_activation': True,
+            'disabled_absorbed': True, 'leave_cancelled': True, 'current_tick_events': True,
+            'physical_input_tested': False}
+
+
 def png_rgba(path):
     """Decode the bounded RGBA8 PNG emitted by the shared Rust encoder."""
     import struct
@@ -727,6 +793,7 @@ def execute_proof(output, skip_build, report):
     run_player(output, common, relaunch_script(), 'relaunch', 'relaunch-script.json')
     modal = check_modal_routing(output, common)
     drag = check_drag_routing(output, common)
+    collection = check_collection_routing(output, common)
     parity = compare_wasm(output)
     offscreen = check_offscreen(output, common)
     check_package_integrity(output, resources, artifacts.native)
@@ -737,6 +804,7 @@ def execute_proof(output, skip_build, report):
         offscreen=offscreen,
         modal_routing=modal,
         drag_routing=drag,
+        collection_routing=collection,
         frames=native['frames'],
         audio=native['audio'],
         renderer=native['renderer'],

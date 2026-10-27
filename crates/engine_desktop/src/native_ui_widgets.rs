@@ -1,10 +1,10 @@
-//! Native device drafts. Only revision-guarded InputMessages reach simulation.
+//! Native device drafts. Guarded edits and collection activations reach simulation.
 //! No device callback writes a component or invents an authoritative revision.
 use engine_core::{EngineWorld, InputMessage};
 use engine_features::{
     UI_EDIT_CHANNEL, UiLayoutReport, UiValue, UiWidget, UiWidgetKind, UiWidgetState,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use unicode_segmentation::UnicodeSegmentation;
 
 struct Draft {
@@ -19,15 +19,28 @@ struct Draft {
     pending: bool,
     size: [f32; 2],
     pressed_item: Option<(String, u64)>,
+    pressed_button: Option<(String, String, bool)>,
+    button_focus: Option<(String, String)>,
+}
+impl Draft {
+    fn reconcile_button_focus(&mut self) {
+        if self.button_focus.as_ref().is_some_and(|(item, _)| {
+            !matches!(&self.value, UiValue::Collection(value) if value.focused.as_ref() == Some(item))
+        }) {
+            self.button_focus = None;
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct Widgets {
     drafts: BTreeMap<String, Draft>,
     pub rejected: u64,
+    activations: VecDeque<InputMessage>,
 }
 impl Widgets {
     pub fn clear(&mut self) {
         self.drafts.clear();
+        self.activations.clear();
     }
     pub fn cancel(&mut self, id: &str) {
         self.drafts.remove(id);
@@ -35,7 +48,9 @@ impl Widgets {
     pub fn reconcile(&mut self, world: &EngineWorld, layout: &UiLayoutReport) {
         self.drafts.retain(|id, draft| {
             world.entity_lifetime(id).as_ref() == Some(&draft.lifetime)
-                && world.get::<UiWidget>(id) == Some(&draft.definition)
+                && world
+                    .get::<UiWidget>(id)
+                    .is_some_and(|widget| widget.input_compatible(&draft.definition))
                 && layout
                     .elements
                     .get(id)
@@ -73,7 +88,10 @@ impl Widgets {
                 pending: false,
                 size: [element.rect[2], element.rect[3]],
                 pressed_item: None,
+                pressed_button: None,
+                button_focus: None,
             });
+            draft.definition = definition.clone();
             draft.size = [element.rect[2], element.rect[3]];
             if state.revision != draft.revision {
                 draft.pressed_item = None;
@@ -87,6 +105,7 @@ impl Widgets {
                 draft.revision = state.revision;
                 draft.pending = false;
             }
+            draft.reconcile_button_focus();
         }
     }
     /// Hit testing and painting must observe the same uncommitted scroll draft.
@@ -197,12 +216,165 @@ impl Widgets {
         match collection.command(value, d.size, command) {
             Ok(next) if &next != value => {
                 d.value = UiValue::Collection(next);
+                d.reconcile_button_focus();
                 d.pending = true;
             }
             Ok(_) => (),
             Err(_) => self.rejected += 1,
         }
         true
+    }
+    fn button_hit(d: &Draft, point: [f32; 2], rect: [f32; 4]) -> Option<(String, String, bool)> {
+        let (UiWidgetKind::Collection { collection }, UiValue::Collection(value)) =
+            (&d.definition.control, &d.value)
+        else {
+            return None;
+        };
+        let local = [point[0] - rect[0], point[1] - rect[1]];
+        collection
+            .view(value, d.size)
+            .ok()?
+            .cells
+            .into_iter()
+            .find_map(|cell| {
+                if !hit(cell.rect, local) {
+                    return None;
+                }
+                let p = [local[0] - cell.rect[0], local[1] - cell.rect[1]];
+                cell.buttons
+                    .iter()
+                    .find(|button| hit(button.rect, p))
+                    .map(|button| {
+                        (
+                            cell.id.clone(),
+                            button.id.clone(),
+                            cell.disabled || button.disabled,
+                        )
+                    })
+            })
+    }
+    pub fn button_visual(
+        &self,
+        owner: &str,
+        item: &str,
+        button: &str,
+        _index: usize,
+    ) -> (bool, bool) {
+        let Some(d) = self.drafts.get(owner) else {
+            return (false, false);
+        };
+        let pressed = d
+            .pressed_button
+            .as_ref()
+            .is_some_and(|(i, b, disabled)| i == item && b == button && !disabled);
+        let focused = d
+            .button_focus
+            .as_ref()
+            .is_some_and(|(i, b)| i == item && b == button)
+            && matches!(&d.value, UiValue::Collection(value) if value.focused.as_deref() == Some(item));
+        (pressed, focused)
+    }
+    pub fn button_at(&self, id: &str, point: [f32; 2], rect: [f32; 4]) -> bool {
+        self.drafts
+            .get(id)
+            .is_some_and(|d| Self::button_hit(d, point, rect).is_some())
+    }
+    pub fn pointer_move(&mut self, point: [f32; 2], layout: &UiLayoutReport) {
+        for (id, d) in &mut self.drafts {
+            if d.pressed_button.is_some()
+                && !layout.elements.get(id).is_some_and(|e| {
+                    hit(e.clip, point)
+                        && Self::button_hit(d, point, e.rect).as_ref() == d.pressed_button.as_ref()
+                })
+            {
+                d.pressed_button = None;
+                d.pressed_item = None;
+            }
+        }
+    }
+    pub fn cancel_button_presses(&mut self) {
+        for d in self.drafts.values_mut() {
+            if d.pressed_button.take().is_some() {
+                d.pressed_item = None;
+            }
+        }
+    }
+    pub fn queue_activation(
+        &mut self,
+        id: &str,
+        activation: engine_features::UiCollectionActivation,
+    ) {
+        if self.activations.len() < 32 {
+            self.activations.push_back(InputMessage {
+                channel: engine_features::UI_COLLECTION_ACTIVATE_CHANNEL.into(),
+                entity: id.into(),
+                payload: serde_json::to_value(activation).expect("serializable activation"),
+            });
+        } else {
+            self.rejected += 1;
+        }
+    }
+    fn collection_button_key(&mut self, id: &str, code: &str) -> bool {
+        let Some(d) = self.drafts.get_mut(id) else {
+            return false;
+        };
+        let (UiWidgetKind::Collection { collection }, UiValue::Collection(value)) =
+            (&d.definition.control, &d.value)
+        else {
+            return false;
+        };
+        if matches!(code, "ArrowUp" | "ArrowDown" | "Home" | "End") {
+            d.button_focus = None;
+            return false;
+        }
+        let Some(cell) = collection
+            .view(value, d.size)
+            .ok()
+            .and_then(|view| view.cells.into_iter().find(|cell| cell.focused))
+        else {
+            return false;
+        };
+        if cell.buttons.is_empty() {
+            d.button_focus = None;
+            return false;
+        }
+        let focused = d
+            .button_focus
+            .as_ref()
+            .filter(|(item, _)| item == &cell.id)
+            .and_then(|(_, id)| cell.buttons.iter().position(|button| &button.id == id));
+        if d.button_focus.is_some() && focused.is_none() {
+            d.button_focus = None;
+        }
+        match code {
+            "ArrowRight" => {
+                let index = focused.map_or(0, |i| (i + 1).min(cell.buttons.len() - 1));
+                d.button_focus = Some((cell.id.clone(), cell.buttons[index].id.clone()));
+                true
+            }
+            "ArrowLeft" => {
+                d.button_focus = match focused {
+                    Some(i) => i.checked_sub(1),
+                    None => Some(cell.buttons.len() - 1),
+                }
+                .map(|index| (cell.id.clone(), cell.buttons[index].id.clone()));
+                true
+            }
+            "Enter" | "Space" if focused.is_some() => {
+                let button = &cell.buttons[focused.unwrap()];
+                if !d.definition.read_only && !cell.disabled && !button.disabled {
+                    let activation = engine_features::UiCollectionActivation {
+                        owner_generation: d.lifetime.generation,
+                        source: value.source.clone(),
+                        item: cell.id,
+                        button: button.id.clone(),
+                    };
+                    self.queue_activation(id, activation);
+                }
+                true
+            }
+            _ => false,
+        }
     }
     pub fn pointer_down(&mut self, id: &str, point: [f32; 2], rect: [f32; 4]) {
         let Some(d) = self.drafts.get_mut(id) else {
@@ -213,6 +385,7 @@ impl Widgets {
         else {
             return;
         };
+        d.pressed_button = None;
         d.pressed_item = collection
             .view(value, d.size)
             .ok()
@@ -225,9 +398,25 @@ impl Widgets {
                         && point[1] < rect[1] + r[1] + r[3]
                 })
             })
-            .map(|cell| (cell.id, d.revision));
+            .map(|cell| {
+                let local = [
+                    point[0] - rect[0] - cell.rect[0],
+                    point[1] - rect[1] - cell.rect[1],
+                ];
+                if let Some(button) = cell.buttons.iter().find(|b| hit(b.rect, local)) {
+                    d.pressed_button = Some((
+                        cell.id.clone(),
+                        button.id.clone(),
+                        cell.disabled || button.disabled,
+                    ));
+                }
+                (cell.id, d.revision)
+            });
     }
     pub fn key(&mut self, id: &str, code: &str, down: bool, shift: bool, shortcut: bool) -> bool {
+        if down && self.collection_button_key(id, code) {
+            return true;
+        }
         if down
             && self.collection_command(
                 id,
@@ -396,6 +585,25 @@ impl Widgets {
         if d.definition.read_only {
             return;
         }
+        if let Some((item, button, disabled)) = d.pressed_button.take() {
+            d.pressed_item = None;
+            if !disabled
+                && Self::button_hit(d, point, rect).as_ref()
+                    == Some(&(item.clone(), button.clone(), false))
+            {
+                let UiValue::Collection(value) = &d.value else {
+                    return;
+                };
+                let activation = engine_features::UiCollectionActivation {
+                    owner_generation: d.lifetime.generation,
+                    source: value.source.clone(),
+                    item,
+                    button,
+                };
+                self.queue_activation(id, activation);
+            }
+            return;
+        }
         if let (UiWidgetKind::Collection { collection }, UiValue::Collection(value)) =
             (&d.definition.control, &d.value)
         {
@@ -508,6 +716,16 @@ impl Widgets {
     ) -> Result<Vec<InputMessage>, String> {
         let mut messages = Vec::new();
         let mut bytes = 0;
+        while let Some(message) = self.activations.front() {
+            let size = serde_json::to_vec(message)
+                .map_err(|e| e.to_string())?
+                .len();
+            if messages.len() == max_messages || bytes + size > max_bytes {
+                break;
+            }
+            bytes += size;
+            messages.push(self.activations.pop_front().unwrap());
+        }
         for (id, d) in &mut self.drafts {
             if !d.pending {
                 continue;
@@ -556,4 +774,11 @@ pub(super) fn label(widget: &UiWidget, value: &UiValue) -> String {
             .join("\n"),
         _ => String::new(),
     }
+}
+
+fn hit(rect: [f32; 4], point: [f32; 2]) -> bool {
+    point[0] >= rect[0]
+        && point[1] >= rect[1]
+        && point[0] < rect[0] + rect[2]
+        && point[1] < rect[1] + rect[3]
 }

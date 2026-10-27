@@ -118,3 +118,51 @@ fn collection_images_share_the_full_ui_dimension_and_byte_budget() {
         assert!(result.is_err());
     }
 }
+
+#[test]
+fn dormant_button_images_are_export_references_and_device_admission_inputs() {
+    let mut s = scene();
+    let p = &mut s
+        .entities
+        .get_mut(ID)
+        .unwrap()
+        .components
+        .get_mut(UI_WIDGET)
+        .unwrap()["control"]["collection"]["presentation"];
+    p["buttons"] = json!([{"id":"buy","width":40,"inset":[1,1,1,1]}]);
+    p["items"]["last"]["buttons"] = json!({"buy":{"label":"Buy","image":{"texture":"b".repeat(64),"size":[2,2],"source":[0,0,2,2]}}});
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let refs = builder
+        .model_registry()
+        .entity_asset_references(&s.entities[ID])
+        .unwrap();
+    assert!(refs.iter().any(|r| r.asset_id == "b".repeat(64)));
+    let e = build(s).unwrap();
+    assert!(ui_texture_ids(e.world()).contains(&"b".repeat(64)));
+    let report = resolve_world_ui_layout(
+        e.world(),
+        &UiLayoutRequest {
+            viewport: [160., 64.],
+            scroll: Default::default(),
+        },
+    )
+    .unwrap();
+    assert!(
+        report.elements[ID]
+            .collection
+            .as_ref()
+            .unwrap()
+            .images
+            .contains_key(&"b".repeat(64))
+    );
+    assert!(
+        report.elements[ID]
+            .collection
+            .as_ref()
+            .unwrap()
+            .cells
+            .iter()
+            .all(|c| c.buttons.is_empty())
+    );
+}

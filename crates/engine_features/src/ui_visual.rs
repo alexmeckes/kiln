@@ -354,12 +354,7 @@ pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
         }) = world.get::<crate::UiWidget>(&id)
             && let Some(p) = &collection.presentation
         {
-            ids.extend(
-                p.items
-                    .values()
-                    .filter_map(|i| i.image.as_ref())
-                    .map(|i| i.texture.clone()),
-            );
+            ids.extend(p.images().map(|image| image.texture.clone()));
         }
     }
     ids.into_iter().collect()

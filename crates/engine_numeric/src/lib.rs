@@ -2,8 +2,8 @@
 //!
 //! [`BigNum`] stores `sig × 10^(exp − 17)` with an 18-digit decimal significand
 //! `sig ∈ [10^17, 10^18)` and an `i64` exponent (`|exp| ≤ 9_007_199_254_740_991`),
-//! or zero as `(0, 0)`. Every operation is correctly rounded with ties to even
-//! through one rounding routine, the canonical text has exactly one spelling per
+//! or zero as `(0, 0)`. Basic arithmetic rounds to nearest with ties to even
+//! through one rounding routine; powers compose rounded operations, the canonical text has exactly one spelling per
 //! value, and the transcendentals use only the pinned `libm` and integer
 //! arithmetic, so native and Wasm builds agree bit for bit. The design is frozen
 //! in `docs/big-numbers.md`; this crate is a leaf (only `serde` and `libm`) and
@@ -31,7 +31,10 @@
 //!   == 1 { acc = acc × base } n >>= 1; if n == 0 { break } base = base × base }`,
 //!   each `×` the rounded [`BigNum::checked_mul`]. An `Overflow` at any step is
 //!   the result and a flush to zero propagates. `x^0 = ONE` for every `x`,
-//!   `ZERO^0` included.
+//!   `ZERO^0` included. Rounding errors can grow with the exponent: provided
+//!   intermediate results remain nonzero and in range, the relative error is
+//!   bounded by `(n-1)*u / (1-(n-1)*u)`, `u = 5e-18`, for `n >= 1`.
+//!   Squaring amplifies prior errors; there is no logarithmic ULP bound.
 //! * **`round`** rounds to the nearest integer with ties to even, like every
 //!   other rounding in the type. **`to_u64_checked`** truncates (`floor`) and
 //!   returns `None` above `u64::MAX`.

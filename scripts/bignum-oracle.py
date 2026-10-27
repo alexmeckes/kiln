@@ -394,6 +394,10 @@ def op_pow_f64(x, bits):
     p = from_bits(bits)
     if math.isnan(p) or math.isinf(p):
         return "invalid", None
+    if p == 1:
+        return canon(x), None
+    if p == 0 or x == ONE:
+        return "1", None
     if x == 0:
         if p > 0:
             return "0", None
@@ -1259,6 +1263,12 @@ def generate():
     gen_root(v, r, 300)
     gen_pow_near_one(v, r, 250)
     gen_low_band(v, r, 300)
+    # Exact algebraic identities must not pass merely under a float tolerance.
+    for x in [ZERO, ONE, bn(10 ** 18 - 1, MAX_EXP), bn(10 ** 17, -MAX_EXP),
+              lit(123456789012345678, -17)]:
+        for p in [0.0, -0.0, 1.0]:
+            expected, _ = op_pow_f64(x, f64_bits_of(p))
+            v.add(op="pow_f64", a=canon(x), f64=bits_hex(f64_bits_of(p)), expect=expected)
     gen_pow_regions(v, r, 400)
     gen_f64_ties(v, r, 120, 20)
     return v.items

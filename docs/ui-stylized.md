@@ -514,16 +514,24 @@ desktop and mobile layout stay identical because every host passes the same
 
 ## F. Collection rows with buttons and stable sources
 
+**Implemented subset:** structural identity, presentation updates, bounded row
+buttons, activation delivery, pointer/touch/keyboard input and existing
+normal/pressed/focused/disabled paint are implemented. See the current
+[collection API](ui-collections.md#collection-buttons-and-live-prices). The face,
+selected/attention/released and pixel/text extensions below remain design work;
+their proposed fields are not accepted by the current schema.
+
 ### Structure and presentation
 
 A collection's identity splits in two:
 
 - **Structure**: item IDs and their order, item `disabled` flags, `columns`,
-  `row_height`, `max_selected` and the button template's IDs and geometry. Its hash
+  `row_height`, `max_selected` and the button template's IDs and geometry, including
+  template spacing (`style.gap`). Its hash
   is the `source` that saved values, device drafts, gestures, drag events and
   activations pin. Changing it behaves exactly as today.
 - **Presentation**: labels, `presentation.items` (secondary, badge, image,
-  per-item buttons) and every style. It is validated and saved with the widget but
+  per-item buttons) and styles other than template spacing. It is validated and saved with the widget but
   pinned by nothing.
 
 `update_ui_collection_presentation(widget, labels, presentation) -> UiWidget`

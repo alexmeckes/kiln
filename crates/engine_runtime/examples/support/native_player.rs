@@ -14,6 +14,7 @@ pub const MODAL_INNER: &str = "cb000000-0000-4000-8000-000000000032";
 pub const MODAL_CLOSE: &str = "cb000000-0000-4000-8000-000000000033";
 pub const DRAG_SOURCE: &str = "cb000000-0000-4000-8000-000000000040";
 pub const DROP_TARGET: &str = "cb000000-0000-4000-8000-000000000041";
+pub const COLLECTION: &str = "cb000000-0000-4000-8000-000000000042";
 pub const OBSERVATIONS: &str = "fixture.native_observations@1";
 // A standard named type keeps the registered Rust identity identical when this
 // fixture is included by the desktop executable and the Wasm replay example.
@@ -111,9 +112,47 @@ pub fn application() -> Result<EngineBuilder, String> {
             Ok(())
         },
     )?;
+    b.add_system(
+        SystemDescriptor::new("fixture.collection_price")
+            .after("features.ui_widgets")
+            .before("features.ui"),
+        |world, context| {
+            let widget = world
+                .get::<engine_features::UiWidget>(COLLECTION)
+                .ok_or("Missing collection fixture")?;
+            let engine_features::UiWidgetKind::Collection { collection } = &widget.control else {
+                return Err("Expected collection fixture".into());
+            };
+            let mut presentation = collection
+                .presentation
+                .clone()
+                .ok_or("Missing collection presentation")?;
+            presentation
+                .items
+                .get_mut("offer")
+                .unwrap()
+                .buttons
+                .get_mut("buy")
+                .unwrap()
+                .label = format!("{} coins", context.tick + 10);
+            let widget = engine_features::update_ui_collection_presentation(
+                widget,
+                &BTreeMap::new(),
+                Some(presentation),
+            )?;
+            world.insert(COLLECTION, widget)
+        },
+    )?;
     Ok(b)
 }
 pub fn scene(audio: &str) -> Scene {
+    let collection_fixture = json!({"label":"Live-price collection fixture","parent":null,"components":{
+       "engine.ui@1":{"kind":"panel","rect":[360,250,240,64],"background":[0.08,0.1,0.16,1]},
+       "engine.ui_widget@1":{"control":{"kind":"collection","collection":{
+           "items":[{"id":"offer","label":"Live price"},{"id":"locked","label":"Disabled"}],"columns":1,"row_height":32,"max_selected":0,
+           "presentation":{"buttons":[{"id":"buy","width":90,"inset":[3,3,3,3],"style":{"normal":{"background":[0.12,0.32,0.44,1]},"pressed":{"background":[0.24,0.55,0.22,1]},"focused":{"border_width":2}}}],"items":{"offer":{"buttons":{"buy":{"label":"10 coins"}}},"locked":{"buttons":{"buy":{"label":"Locked","disabled":true}}}}}
+       }}}
+    }});
     serde_json::from_value(json!({"schema_version":1,"id":"cb000000-0000-4000-8000-000000000000","label":"Native player fixture","entities":{
  MOVING:{"label":"Mapped-input cube","parent":null,"components":{
  "engine.transform3d@1":{"translation":[-1,1,0],"rotation":[0,0,0,1],"scale":[1,1,1]},"engine.shape@1":{"kind":"box","color":[0.1,0.7,0.9]},
@@ -143,6 +182,7 @@ pub fn scene(audio: &str) -> Scene {
     "engine.ui@1":{"kind":"panel","text":"Drop here","rect":[180,250,140,50],"background":[0.1,0.5,0.2,1]},
     "engine.ui_drop_target@1":{"accepts":["fixture"]}
  }},
+ COLLECTION:collection_fixture,
  LABEL:{"label":"Native status","parent":null,"components":{"engine.ui@1":{"text":"Native fixture — A/D move, P pause, F5 save, F9 load","rect":[20,16,600,42],"font_size":18,"background":[0.04,0.05,0.09,0.9],"binding":{"resource":OBSERVATIONS,"pointer":"/confirmations","format":"Confirmations: {value}"}}}},
  AUDIO:{"label":"Native PCM tone","parent":null,"components":{"engine.audio_source@1":{"asset":audio,"gain":0.08,"looped":true,"spatial":false,"autoplay":true,"duration_ticks":60}}},
  "cb000000-0000-4000-8000-000000000006":{"label":"Orthographic follow camera","parent":null,"components":{"engine.follow_camera@1":{"target":MOVING,"projection":"orthographic","ortho_height":12,"distance":15}}},

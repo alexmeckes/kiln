@@ -34,11 +34,11 @@ filtering, purchases, inventory rules or activation effects.
 
 A declaration holds 0–4,096 unique items with at most 1 MiB of ID/label bytes.
 IDs have 1–96 UTF-8 bytes; labels have at most 1,024 bytes. Neither permits control
-characters. Rows are 16–1,024 CSS pixels high, with 1–64 selected IDs. At most
+characters. Rows are 16–1,024 CSS pixels high, with 0–64 selected IDs. At most
 128 cells may intersect a viewport, with capacity reserved for a partial row. An oversized viewport
 fails explicitly: use fewer columns, taller rows or a smaller viewport.
 
-The saved `UiValue::Collection` contains the declaration's content hash, owner
+The saved `UiValue::Collection` contains the declaration's structural hash, owner
 incarnation, selected IDs, focused item ID, top-row anchor ID and its fractional
 pixel offset. A cell slot is only a rendering allocation. Never use it as an item
 ID or store it in gameplay state. Pointer presses capture the item ID; scrolling
@@ -111,9 +111,16 @@ Collections without `presentation` retain their existing text-cell behavior.
 
 Use `replace_ui_collection(widget, state, replacement, tick)` to prepare a complete
 runtime declaration/presentation update. Publish the returned widget and state
-together using the same candidate or scheduled-system rules below. Presentation
-is part of the collection source hash: changing a badge, image or style invalidates
-old queued source observations and active item gestures. The items-only helper
+together using the same candidate or scheduled-system rules below. For a live
+price or label change, use `update_ui_collection_presentation(widget, &labels,
+presentation)` instead: it returns only a widget and leaves the value revision
+unchanged. `labels` is a map of existing item IDs to replacement labels; omitted
+labels remain unchanged. The helper refuses changes to structural identity.
+
+The structural hash includes item IDs/order/disabled flags, columns, row height,
+selection capacity, and button template IDs/geometry (including spacing). Labels,
+images, badges and paint are excluded. Presentation-only updates preserve drafts,
+scroll inertia and captures; changing structure cancels them. The items-only helper
 retains surviving presentation entries and prunes removed IDs. Saves validate
 and retain the declared presentation; they never recover it from recycled slots.
 
@@ -122,6 +129,57 @@ image declaration map. `present_world_ui_collection` adds shared measured text,
 paint and resolved image slices. Full layout reports and the Wasm `ui_collection`
 bridge already perform this presentation step. Host candidate admission must
 include `view.images`, not just images on visible cells.
+
+## Collection buttons and live prices
+
+Declare up to three templates in `presentation.buttons`; entries in
+`presentation.items.ITEM.buttons` opt individual rows into them:
+
+```json
+{
+  "presentation": {
+    "buttons": [{"id": "buy", "width": 70, "inset": [3, 4, 3, 0],
+      "style": {"normal": {"background": [0.15, 0.3, 0.4, 1]},
+                "pressed": {"background": [0.05, 0.15, 0.2, 1]}}}],
+    "items": {"sword": {"buttons": {"buy": {"label": "12 K", "disabled": false}}}}
+  }
+}
+```
+
+Template IDs are unique 1–32 byte lowercase ASCII tags (`a-z`, `0-9`, `_`, `.`,
+`-`). Width is 8–512; inset is top/right/bottom/left, each 0–256, leaving positive
+width and height. Templates occupy the trailing edge, first declared outermost;
+`style.gap` (default 4) reserves spacing. Missing item entries reserve their
+geometry but render no button. A viewport too narrow for the template strip is
+rejected. Per-item entries support `label` (64 bytes), `badge` (32 bytes), `image`,
+`disabled`, and an optional paint/text `style` override. Images and text count
+against the existing complete collection budgets, including offscreen entries.
+The shared report includes cell-local button rectangles and measured content.
+
+Set `max_selected: 0` for button-only rows: tapping a row focuses it without
+selecting it. Mouse releases activate the same captured button; leaving cancels.
+Touch movement of at least 8 units becomes scrolling, and holding a button never
+starts an item drag. Disabled buttons absorb presses without selecting the row.
+Left/Right move transient button focus within the focused row; Enter/Space
+activate that button. Vertical navigation returns to row focus. Hosts show
+pressed/focused paint with the existing `UiStyleRule`; bitmap fonts, face images,
+release overshoot and the other proposed stylized UI extensions are separate work.
+
+`engine.ui.collection_activate@1` carries `{owner_generation, source, item,
+button}` with the owner in `InputMessage.entity`. Use
+`ui_collection_activation_message` for typed inputs. `features.ui_widgets`
+rechecks the lifetime, structural source, current item/button existence and
+current disabled/visibility/modal state. It deliberately ignores value revision:
+scrolling or updating a price does not invalidate an activation. Game code must
+still check the current price, balance and its own gameplay rules.
+
+Read `UiCollectionEvents` (`engine.ui_collection_events@1`) after
+`features.ui_widgets`. Its ordered `{tick, events}` frame contains at most 32
+`{owner, owner_generation, source, item, button}` records and clears next tick.
+Rejected activations emit `ui.collection_rejected` without modifying selection or
+value revision. Exact saves retain admitted events; restoration never reissues
+effects or resamples eligibility. This structural hash/catalog change requires
+fresh exact saves from this build.
 
 ## Input and saves
 
@@ -235,7 +293,7 @@ authored value is unused. No per-item ECS entities or extra DOM nodes are create
 With a mouse, a below-threshold release over the same item selects it. Crossing
 the threshold starts a drag and suppresses selection. Touch uses the shared hold
 arbitration below. Capture pins the owner incarnation, item
-ID and collection content hash; cell slots and DOM occupants never identify the
+ID and collection structural hash; cell slots and DOM occupants never identify the
 item. Wheel scrolling can commit a new widget revision and recycle every cell
 without changing the drag. Reordering, removing or disabling items changes the
 source hash and cancels capture; a queued old drop also fails at fixed-tick
@@ -243,7 +301,7 @@ admission. Disabled/read-only widgets cannot start or admit item drags.
 
 Read `UiDragEvents` after `features.ui_drag` in the current tick. A collection event
 contains `item: {id, source}` as well as the ordinary owner, target, incarnations
-and drag revision. `item.source` is the collection content hash, not its selection
+and drag revision. `item.source` is the collection structural hash, not its selection
 or scroll revision. Retained events are historical observations. Game code owns
 transfers, capacity rules and any subsequent source replacement. Targets can be
 whole UI entities or opt-in collection items, described below. The stock hosts show shared transient identity captions and placement markers;
@@ -253,7 +311,7 @@ reordering are not supplied.
 Save/load retains admitted events and drag revisions for exact semantic replay.
 Hosts discard the active pointer gesture and queued messages on load; releasing
 a pre-load pointer cannot generate another drop. Custom hosts must include the
-bounded collection view and content hash in `UiDragObservation`, or use
+bounded collection view and structural hash in `UiDragObservation`, or use
 `UiDragObservation::from_layout`; do not substitute DOM indices or current hovered
 items for the captured ID.
 
@@ -277,7 +335,7 @@ The drop event retains:
 
 ```json
 {"destination": {
-  "item": {"id": "sword", "source": "<collection content hash>"},
+  "item": {"id": "sword", "source": "<collection structural hash>"},
   "placement": "before",
   "axis": "vertical"
 }}

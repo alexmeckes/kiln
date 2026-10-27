@@ -5,10 +5,86 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, collections::BTreeMap};
 
+/// Shared trailing-edge button geometry. Presentation never changes hit rectangles.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UiCollectionButton {
+    pub id: String,
+    pub width: f32,
+    pub inset: [f32; 4],
+    #[serde(default)]
+    pub style: UiStyleRule,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiCollectionButtonPresentation {
+    pub label: String,
+    pub badge: String,
+    pub image: Option<UiImage>,
+    pub disabled: bool,
+    pub style: UiStyleRule,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct UiCollectionButtonReport {
+    pub id: String,
+    /// Cell-local rectangle; input and both hosts use this exact geometry.
+    pub rect: [f32; 4],
+    pub disabled: bool,
+    pub presentation: Option<UiCollectionCellPresentation>,
+    pub pressed_paint: UiPaint,
+    pub focused_paint: UiPaint,
+}
+pub(crate) fn button_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b))
+}
+impl UiCollection {
+    pub(crate) fn button_reports(
+        &self,
+        item: &UiOption,
+        width: f32,
+    ) -> Vec<UiCollectionButtonReport> {
+        let Some(presentation) = &self.presentation else {
+            return vec![];
+        };
+        let Some(row) = presentation.items.get(&item.id) else {
+            return vec![];
+        };
+        let mut right = width;
+        let mut result = Vec::new();
+        for template in &presentation.buttons {
+            let edge = right;
+            right -= template.width + template.style.gap.unwrap_or(4.);
+            let Some(button) = row.buttons.get(&template.id) else {
+                continue;
+            };
+            let [top, inset_right, bottom, left] = template.inset;
+            result.push(UiCollectionButtonReport {
+                id: template.id.clone(),
+                rect: [
+                    edge - template.width + left,
+                    top,
+                    template.width - left - inset_right,
+                    self.row_height - top - bottom,
+                ],
+                disabled: item.disabled || button.disabled,
+                presentation: None,
+                pressed_paint: UiPaint::default(),
+                focused_paint: UiPaint::default(),
+            });
+        }
+        result
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiCollectionPresentation {
     pub items: BTreeMap<String, UiCollectionItemPresentation>,
+    pub buttons: Vec<UiCollectionButton>,
     /// Same rules as UI themes. Pressed paint represents selection; focus and
     /// disabled are explicit cell observations, never geometry changes.
     pub style: UiStyleRule,
@@ -16,6 +92,7 @@ pub struct UiCollectionPresentation {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiCollectionItemPresentation {
+    pub buttons: BTreeMap<String, UiCollectionButtonPresentation>,
     pub secondary: String,
     pub badge: String,
     pub image: Option<UiImage>,
@@ -33,15 +110,47 @@ pub struct UiCollectionCellPresentation {
     pub texts: Vec<UiCollectionTextPart>,
 }
 impl UiCollectionPresentation {
+    /// Every authored image, including buttons on dormant/offscreen rows.
+    pub(crate) fn images(&self) -> impl Iterator<Item = &UiImage> {
+        self.items.values().flat_map(|item| {
+            item.image
+                .iter()
+                .chain(item.buttons.values().filter_map(|b| b.image.as_ref()))
+        })
+    }
+
     pub(crate) fn validate(
         &self,
         ids: &std::collections::BTreeSet<&String>,
+        row_height: f32,
     ) -> Result<usize, String> {
         crate::ui_visual::validate_rule(&self.style)?;
         if self.items.len() > 4096 {
             return Err("Collection presentation exceeds 4096 items".into());
         }
-        let mut bytes = 0;
+        let mut templates = std::collections::BTreeSet::new();
+        if self.buttons.len() > 3 {
+            return Err("Collection supports at most three buttons".into());
+        }
+        for button in &self.buttons {
+            crate::ui_visual::validate_rule(&button.style)?;
+            if !button_id(&button.id)
+                || !templates.insert(&button.id)
+                || !button.width.is_finite()
+                || !(8. ..=512.).contains(&button.width)
+                || button
+                    .inset
+                    .iter()
+                    .any(|v| !v.is_finite() || !(0. ..=256.).contains(v))
+                || button.width <= button.inset[1] + button.inset[3]
+                || row_height <= button.inset[0] + button.inset[2]
+            {
+                return Err("Invalid collection button ID or geometry".into());
+            }
+        }
+        let mut bytes = serde_json::to_vec(&self.buttons)
+            .map_err(|e| e.to_string())?
+            .len();
         for (id, item) in &self.items {
             if !ids.contains(id)
                 || item.secondary.len() > 256
@@ -53,6 +162,24 @@ impl UiCollectionPresentation {
                     .any(char::is_control)
             {
                 return Err("Collection presentation requires existing IDs, secondary <=256 bytes and badge <=32 bytes without controls".into());
+            }
+            for (button, value) in &item.buttons {
+                if !templates.contains(button)
+                    || value.label.len() > 64
+                    || value.badge.len() > 32
+                    || value
+                        .label
+                        .chars()
+                        .chain(value.badge.chars())
+                        .any(char::is_control)
+                {
+                    return Err("Collection button requires a declared template, label <=64 and badge <=32 bytes".into());
+                }
+                crate::ui_visual::validate_rule(&value.style)?;
+                if let Some(image) = &value.image {
+                    validate_ui_image(image)?;
+                }
+                bytes += button.len() + serde_json::to_vec(value).map_err(|e| e.to_string())?.len();
             }
             if let Some(image) = &item.image {
                 validate_ui_image(image)?;
@@ -70,7 +197,7 @@ impl UiCollection {
     pub fn image_declarations(&self) -> Result<BTreeMap<String, [u32; 2]>, String> {
         let mut result = BTreeMap::new();
         if let Some(p) = &self.presentation {
-            for image in p.items.values().filter_map(|v| v.image.as_ref()) {
+            for image in p.images() {
                 if result
                     .insert(image.texture.clone(), image.size)
                     .is_some_and(|size| size != image.size)
@@ -140,14 +267,15 @@ pub(crate) fn present(
     } else {
         None
     };
-    let style = &presentation.style;
-    let size = style.font_size.unwrap_or(ui.font_size);
-    let padding = style.padding.unwrap_or([2., 4., 2., 4.]);
-    let gap = style.gap.unwrap_or(4.);
     let mut glyphs = 0usize;
-    for cell in &mut view.cells {
-        let fallback = UiCollectionItemPresentation::default();
-        let item = presentation.items.get(&cell.id).unwrap_or(&fallback);
+    let mut paint_cell = |cell: &mut UiCollectionCell,
+                          item: &UiCollectionItemPresentation,
+                          style: &UiStyleRule|
+     -> Result<(), String> {
+        let size = style.font_size.unwrap_or(ui.font_size);
+        let padding = style.padding.unwrap_or([2., 4., 2., 4.]);
+        let gap = style.gap.unwrap_or(4.);
+
         let mut paint = UiPaint {
             color: Some(ui.color),
             background: Some(if cell.selected {
@@ -182,7 +310,12 @@ pub(crate) fn present(
         let [_, _, w, h] = cell.rect;
         let mut left = padding[3].min(w);
         let top = padding[0].min(h);
-        let right = (w - padding[1]).max(left);
+        let right = cell
+            .buttons
+            .iter()
+            .map(|b| b.rect[0] - gap)
+            .fold(w - padding[1], f32::min)
+            .max(left);
         let height = (h - top - padding[2]).max(0.);
         let icon_size = height.min((right - left) * 0.35);
         let image = item.image.as_ref().map(|image| {
@@ -260,6 +393,61 @@ pub(crate) fn present(
             image,
             texts,
         });
+        Ok(())
+    };
+    for cell in &mut view.cells {
+        let fallback = UiCollectionItemPresentation::default();
+        let item = presentation.items.get(&cell.id).unwrap_or(&fallback);
+        paint_cell(cell, item, &presentation.style)?;
+        for button in &mut cell.buttons {
+            let template = presentation
+                .buttons
+                .iter()
+                .find(|t| t.id == button.id)
+                .unwrap();
+            let value = &item.buttons[&button.id];
+            let mut style = template.style.clone();
+            style.font_size = value.style.font_size.or(style.font_size);
+            style.padding = value.style.padding.or(style.padding);
+            style.gap = value.style.gap.or(style.gap);
+            // Per-item paint overrides never change template hit geometry.
+            style.normal.overlay(&value.style.normal);
+            style.pressed.overlay(&value.style.pressed);
+            style.focused.overlay(&value.style.focused);
+            style.disabled.overlay(&value.style.disabled);
+            let mut projected = UiCollectionCell {
+                presentation: None,
+                buttons: vec![],
+                slot: cell.slot,
+                index: cell.index,
+                id: cell.id.clone(),
+                label: value.label.clone(),
+                disabled: button.disabled,
+                selected: false,
+                focused: false,
+                rect: button.rect,
+            };
+            let item = UiCollectionItemPresentation {
+                secondary: String::new(),
+                badge: value.badge.clone(),
+                image: value.image.clone(),
+                buttons: BTreeMap::new(),
+            };
+            paint_cell(&mut projected, &item, &style)?;
+            let paint = &projected.presentation.as_ref().unwrap().paint;
+            button.pressed_paint = paint.clone();
+            button.focused_paint = paint.clone();
+            if !button.disabled {
+                button.pressed_paint.overlay(&style.pressed);
+                button.focused_paint.overlay(&style.focused);
+                // Keyboard focus remains visible without authored focus paint.
+                if style.focused.border_width.is_none() {
+                    button.focused_paint.border_width = Some(1.);
+                    button.focused_paint.border_color = Some([0.55, 0.84, 1., 1.]);
+                }
+            }
+            button.presentation = projected.presentation;
+        }
     }
     Ok(())
 }

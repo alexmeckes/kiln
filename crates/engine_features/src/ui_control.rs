@@ -214,7 +214,9 @@ pub(crate) fn visible_in_tree(source: UiSource<'_>, id: &str) -> Result<bool, St
             .component::<UiElement>(&id, UI)?
             .ok_or("UI control ancestry requires UI elements")?;
         let state = source.component::<UiState>(&id, UI_STATE)?;
-        if !state.map_or(ui.visible, |state| state.visible) {
+        // A same-tick hide must stop input before the later presentation system
+        // refreshes UiState. Resolved state may further hide an authored element.
+        if !ui.visible || state.is_some_and(|state| !state.visible) {
             return Ok(false);
         }
         let layout = source.component::<UiLayout>(&id, UI_LAYOUT)?;

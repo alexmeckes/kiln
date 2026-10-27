@@ -20,6 +20,9 @@ impl NativeUi {
             command,
         );
         if let Some(id) = output.entity {
+            if let Some(activation) = output.activate {
+                self.widgets.queue_activation(&id, activation);
+            }
             if output.scroll_delta != 0. {
                 self.widgets.collection_command(
                     &id,

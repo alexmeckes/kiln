@@ -61,7 +61,7 @@ impl BigNum {
         finish(r.sig, r.exp as i128 + whole as i128)
     }
 
-    /// `self^p` as `exp10(p × log10(self))`.
+    /// `self^p`: exact finite identities first, otherwise `exp10(p × log10(self))`.
     ///
     /// Accuracy: relative error at most `1.5e-15 × max(1, |log10 result|)`, 1.5
     /// times the other transcendentals' bound (EI-029). With `y = p × log10(self)`
@@ -78,6 +78,15 @@ impl BigNum {
     pub fn pow_f64(self, p: f64) -> Result<BigNum, NumError> {
         if !p.is_finite() {
             return Err(NumError::Invalid);
+        }
+        // Preserve exact identities before the lossy logarithm. Near MAX_EXP,
+        // even an exponent of one can otherwise round an in-range value up
+        // past the exponent limit; ordinary 18-digit values also lose digits.
+        if p == 1.0 {
+            return Ok(self);
+        }
+        if p == 0.0 || self == BigNum::ONE {
+            return Ok(BigNum::ONE);
         }
         match self.log10() {
             None if p > 0.0 => Ok(BigNum::ZERO),

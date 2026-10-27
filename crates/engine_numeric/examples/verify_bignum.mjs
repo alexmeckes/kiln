@@ -56,14 +56,32 @@ const vectorsDoc = JSON.parse(vectorsBytes.toString('utf8'));
 const vectors = vectorsDoc.vectors;
 const nativeText = run(
   'cargo',
-  ['run', '--locked', '--quiet', '--release', '-p', 'engine_numeric', '--example', 'bignum_vectors', '--', vectorsPath],
+  [
+    'run',
+    '--locked',
+    '--quiet',
+    '--release',
+    '-p',
+    'engine_numeric',
+    '--example',
+    'bignum_vectors',
+    '--',
+    vectorsPath,
+  ],
   true,
 );
 
 // ------------------------------------------------------------------ wasm run
 run('cargo', [
-  'build', '--locked', '--release', '-p', 'engine_numeric',
-  '--example', 'bignum_vectors_wasm', '--target', 'wasm32-unknown-unknown',
+  'build',
+  '--locked',
+  '--release',
+  '-p',
+  'engine_numeric',
+  '--example',
+  'bignum_vectors_wasm',
+  '--target',
+  'wasm32-unknown-unknown',
 ]);
 const { instance } = await WebAssembly.instantiate(readFileSync(resolve(root, wasmPath)), {});
 const wasm = instance.exports;
@@ -91,7 +109,9 @@ if (!identical) {
 // ------------------------------------------------ 2. results against the oracle
 const results = JSON.parse(nativeText).results;
 if (results.length !== vectors.length || vectorsDoc.count !== vectors.length) {
-  fail(`result count ${results.length} vs vectors ${vectors.length} (declared ${vectorsDoc.count})`);
+  fail(
+    `result count ${results.length} vs vectors ${vectors.length} (declared ${vectorsDoc.count})`,
+  );
 }
 
 // value = digits * 10^scale, exactly.
@@ -101,7 +121,11 @@ function parseDecimal(text) {
   const [mantissa, exponent = '0'] = body.split('e');
   const dot = mantissa.indexOf('.');
   const fraction = dot < 0 ? 0 : mantissa.length - dot - 1;
-  return { negative, digits: BigInt(mantissa.replace('.', '')), scale: BigInt(exponent) - BigInt(fraction) };
+  return {
+    negative,
+    digits: BigInt(mantissa.replace('.', '')),
+    scale: BigInt(exponent) - BigInt(fraction),
+  };
 }
 
 function f64Decimal(hexBits) {
@@ -167,7 +191,13 @@ vectors.forEach((vector, index) => {
 
 // -------------------------------------------------------------------- 3. bench
 const OPS = ['checked_add', 'checked_mul', 'checked_div', 'checked_powi', 'pow_f64'];
-const TARGET_NS = { checked_add: 60, checked_mul: 60, checked_div: 150, checked_powi: 300, pow_f64: 300 };
+const TARGET_NS = {
+  checked_add: 60,
+  checked_mul: 60,
+  checked_div: 150,
+  checked_powi: 300,
+  pow_f64: 300,
+};
 const WASM_FACTOR = 4;
 const PASSES = 1000;
 const PAIRS = 1000;
@@ -234,5 +264,11 @@ const report = {
 };
 mkdirSync(dirname(reportPath), { recursive: true });
 writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
-console.log(JSON.stringify({ ok: report.ok, vectors: report.vectors, native_wasm_byte_identical: identical, bench }, null, 2));
+console.log(
+  JSON.stringify(
+    { ok: report.ok, vectors: report.vectors, native_wasm_byte_identical: identical, bench },
+    null,
+    2,
+  ),
+);
 if (!report.ok) process.exit(1);

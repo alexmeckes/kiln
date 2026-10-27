@@ -7,6 +7,14 @@ const SLOP: f32 = 8.;
 const DECELERATION: f32 = 0.004; // CSS pixels per millisecond squared.
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UiCollectionTouchButton {
+    pub item: String,
+    pub id: String,
+    /// Collection-local rectangle, shared with the paint report.
+    pub rect: [f32; 4],
+    pub disabled: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UiCollectionTouchObservation {
     pub entity: String,
     pub generation: u64,
@@ -16,6 +24,8 @@ pub struct UiCollectionTouchObservation {
     pub enabled: bool,
     pub drag_enabled: bool,
     pub cells: Vec<UiDragCell>,
+    #[serde(default)]
+    pub buttons: Vec<UiCollectionTouchButton>,
     pub scroll: f32,
     pub scroll_max: f32,
 }
@@ -49,6 +59,23 @@ impl UiCollectionTouchObservation {
                     disabled: c.disabled,
                 })
                 .collect(),
+            buttons: view
+                .cells
+                .iter()
+                .flat_map(|cell| {
+                    cell.buttons.iter().map(|b| UiCollectionTouchButton {
+                        item: cell.id.clone(),
+                        id: b.id.clone(),
+                        disabled: b.disabled,
+                        rect: [
+                            cell.rect[0] + b.rect[0],
+                            cell.rect[1] + b.rect[1],
+                            b.rect[2],
+                            b.rect[3],
+                        ],
+                    })
+                })
+                .collect(),
             scroll: view.scroll,
             scroll_max: view.scroll_max,
         })
@@ -59,6 +86,13 @@ impl UiCollectionTouchObservation {
         }
         let local = [point[0] - self.rect[0], point[1] - self.rect[1]];
         self.cells.iter().find(|c| contains(c.rect, local))
+    }
+    fn hit_button(&self, point: [f32; 2]) -> Option<&UiCollectionTouchButton> {
+        if !contains(self.rect, point) || !contains(self.clip, point) {
+            return None;
+        }
+        let local = [point[0] - self.rect[0], point[1] - self.rect[1]];
+        self.buttons.iter().find(|b| contains(b.rect, local))
     }
     fn valid(&self) -> bool {
         entity_id(&self.entity)
@@ -76,6 +110,14 @@ impl UiCollectionTouchObservation {
                     && c.id.len() <= 96
                     && !c.id.chars().any(char::is_control)
                     && c.rect
+                        .iter()
+                        .all(|v| v.is_finite() && v.abs() <= 1_000_000.)
+            })
+            && self.buttons.len() <= crate::MAX_COLLECTION_CELLS * 3
+            && self.buttons.iter().all(|b| {
+                crate::ui_collection_presentation::button_id(&b.id)
+                    && self.cells.iter().any(|c| c.id == b.item)
+                    && b.rect
                         .iter()
                         .all(|v| v.is_finite() && v.abs() <= 1_000_000.)
             })
@@ -105,12 +147,20 @@ pub struct UiCollectionTouchState {
     generation: u64,
     source: String,
     item: Option<String>,
+    button: Option<String>,
+    button_disabled: bool,
     origin: [f32; 2],
     point: [f32; 2],
     started: u64,
     last: u64,
     moved: u64,
     velocity: f32,
+}
+impl UiCollectionTouchState {
+    pub fn pressed_button(&self) -> Option<(&str, &str)> {
+        (self.phase == UiCollectionTouchPhase::Pending && !self.button_disabled).then_some(())?;
+        Some((self.item.as_deref()?, self.button.as_deref()?))
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -141,6 +191,7 @@ pub struct UiCollectionTouchOutput {
     pub entity: Option<String>,
     pub scroll_delta: f32,
     pub select: Option<String>,
+    pub activate: Option<crate::UiCollectionActivation>,
     pub drag: Vec<UiDragCommand>,
 }
 fn reset(state: &mut UiCollectionTouchState, out: &mut UiCollectionTouchOutput) {
@@ -266,6 +317,8 @@ pub fn ui_collection_touch_transition(
             generation: o.generation,
             source: o.source.clone(),
             item: o.hit(point).filter(|c| !c.disabled).map(|c| c.id.clone()),
+            button: o.hit_button(point).map(|b| b.id.clone()),
+            button_disabled: o.hit_button(point).is_some_and(|b| b.disabled),
             origin: point,
             point,
             started: time,
@@ -293,6 +346,7 @@ pub fn ui_collection_touch_transition(
         && time - state.started >= UI_COLLECTION_TOUCH_HOLD_MS
         && o.drag_enabled
         && state.item.is_some()
+        && state.button.is_none()
     {
         // Do not recapture a different cell after external scrolling/recycling.
         if o.hit(state.origin).map(|c| &c.id) != state.item.as_ref() {
@@ -345,7 +399,24 @@ pub fn ui_collection_touch_transition(
                     && o.hit(point)
                         .is_some_and(|c| !c.disabled && Some(&c.id) == state.item.as_ref())
                 {
-                    out.select = state.item.clone();
+                    if let Some(button) = &state.button {
+                        if !state.button_disabled
+                            && o.hit_button(point).is_some_and(|b| {
+                                !b.disabled
+                                    && &b.id == button
+                                    && Some(&b.item) == state.item.as_ref()
+                            })
+                        {
+                            out.activate = Some(crate::UiCollectionActivation {
+                                owner_generation: state.generation,
+                                source: state.source.clone(),
+                                item: state.item.clone().unwrap(),
+                                button: button.clone(),
+                            });
+                        }
+                    } else if o.hit_button(point).is_none() {
+                        out.select = state.item.clone();
+                    }
                 }
                 if state.phase == Scroll && time - state.moved <= 80 && state.velocity.abs() > 0.02
                 {

@@ -101,6 +101,20 @@ pub struct UiEdit {
 }
 
 impl UiWidget {
+    /// Device drafts survive presentation changes, but never structural changes.
+    pub fn input_compatible(&self, other: &Self) -> bool {
+        if self.disabled != other.disabled || self.read_only != other.read_only {
+            return false;
+        }
+        match (&self.control, &other.control) {
+            (
+                UiWidgetKind::Collection { collection: a },
+                UiWidgetKind::Collection { collection: b },
+            ) => a.source() == b.source(),
+            _ => self == other,
+        }
+    }
+
     pub fn initial_value(&self) -> UiValue {
         match &self.control {
             UiWidgetKind::Collection { collection } => {
@@ -261,11 +275,12 @@ pub fn ui_edit_message(entity: &str, edit: UiEdit) -> Result<InputMessage, Strin
 }
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    crate::ui_collection_events::register(builder)?;
     builder.register_component::<UiWidget>(UI_WIDGET, json!({
         "requires":[UI],"description":"Typed native UI control. Mutually exclusive with click actions and virtual controls. Input messages use engine.ui.edit@1 with expected_revision and tagged value. Values commit at features.ui_widgets, before features.ui.",
         "fields":{"disabled":{"type":"boolean","default":false},"read_only":{"type":"boolean","default":false},
         "control":{"tag":"kind","variants":{
-            "collection":{"collection":"{items:0..4096 unique {id,label,disabled:false} / 1 MiB, columns:1..8, row_height:16..1024, max_selected:1..64}; at most 128 visible cells; fixed-height list/grid; saved stable selection, focus and anchor; optional presentation:{items:{ID:{secondary,badge,image:UiImage}},style:UiStyleRule}; images include dormant cells; replace_ui_collection_items guards source changes"},
+            "collection":{"collection":"{items:0..4096 unique {id,label,disabled:false} / 1 MiB, columns:1..8, row_height:16..1024, max_selected:0..64}; at most 128 visible cells; fixed-height list/grid; saved stable selection, focus and anchor; optional presentation:{items:{ID:{secondary,badge,image:UiImage}},style:UiStyleRule}; images include dormant cells; structural source excludes labels/presentation paint; update_ui_collection_presentation preserves value revision; presentation.buttons supports up to 3 {id,width,inset,style} templates and items.ID.buttons maps labels/badges/images/disabled/style; engine.ui.collection_activate@1 pins owner_generation/source/item/button and delivers UiCollectionEvents at features.ui_widgets"},
             "text_entry":{"initial":"string","max_bytes":"integer 1..4096","multiline":"boolean default false"},
             "toggle":{"initial":"boolean"},
             "slider":{"initial":"number on step grid","min":"number","max":"number","step":"positive number; at most 1000000 steps"},
@@ -275,18 +290,34 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     use engine_model::{AssetKind, AssetPathSegment as P, AssetReferenceDeclaration};
     builder.register_component_asset_references(
         UI_WIDGET,
-        vec![AssetReferenceDeclaration::new(
-            AssetKind::Texture,
-            vec![
-                P::field("control"),
-                P::optional_field("collection"),
-                P::optional_field("presentation"),
-                P::optional_field("items"),
-                P::object_values(4096),
-                P::optional_field("image"),
-                P::field("texture"),
-            ],
-        )],
+        vec![
+            AssetReferenceDeclaration::new(
+                AssetKind::Texture,
+                vec![
+                    P::field("control"),
+                    P::optional_field("collection"),
+                    P::optional_field("presentation"),
+                    P::optional_field("items"),
+                    P::object_values(4096),
+                    P::optional_field("image"),
+                    P::field("texture"),
+                ],
+            ),
+            AssetReferenceDeclaration::new(
+                AssetKind::Texture,
+                vec![
+                    P::field("control"),
+                    P::optional_field("collection"),
+                    P::optional_field("presentation"),
+                    P::optional_field("items"),
+                    P::object_values(4096),
+                    P::optional_field("buttons"),
+                    P::object_values(3),
+                    P::optional_field("image"),
+                    P::field("texture"),
+                ],
+            ),
+        ],
     )?;
     builder.register_component::<UiWidgetState>(UI_WIDGET_STATE,json!({"scope":"runtime","requires":[UI_WIDGET],
         "fields":{"value":{"tag":"kind","variants":{"collection":"{owner_generation,source,selected,focused,anchor,offset}","text":"string","toggle":"boolean","number":"number","selection":"string","selections":"string array"}},
@@ -349,6 +380,7 @@ pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
 }
 
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    crate::ui_collection_events::validate_world(world)?;
     for id in world.query::<UiWidget>() {
         let widget = world.get::<UiWidget>(&id).unwrap();
         validate_ui_widget(widget)?;
@@ -385,7 +417,12 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
 
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     initialize(world)?;
+    crate::ui_collection_events::begin_frame(world, context);
     for message in &context.input.messages {
+        if message.channel == crate::UI_COLLECTION_ACTIVATE_CHANNEL {
+            crate::ui_collection_events::admit(world, message);
+            continue;
+        }
         if message.channel != UI_EDIT_CHANNEL {
             continue;
         }

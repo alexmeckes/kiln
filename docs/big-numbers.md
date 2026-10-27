@@ -13,7 +13,7 @@ operations but not change the type or its text form.
 JSON numeric transport faults any magnitude above 2^53 (`validate_wire_numbers`
 in `crates/engine_core/src/lib.rs`; components are checked every tick, resources
 at save time). Incremental and idle games routinely need values past 10^100.
-This guide proposes one generic, deterministic big-number type so that games,
+This guide defines one generic, deterministic big-number type so that games,
 UI bindings, scenario assertions and offline balance simulators agree on the same
 arithmetic and the same canonical text.
 
@@ -41,12 +41,14 @@ A decimal significand was chosen over an `f64` mantissa with an integer exponent
 
 ## Arithmetic
 
-All operations are correctly rounded with ties-to-even, using `u128` intermediates:
+Basic arithmetic uses round-to-nearest, ties-to-even with integer intermediates.
+Powers compose rounded operations; transcendentals have the separate bounds below:
 
 - `add` / `sub`: align when the exponent difference is at most 19 (`sig × 10^d ≤ 10^37`); beyond that the larger operand is already the exact rounded result. `checked_sub` returns `None` for a negative result; `saturating_sub` floors at zero.
 - `mul`: 36-digit product, then renormalize.
 - `div`: `sig_a × 10^18 / sig_b` when `sig_a ≥ sig_b` and `sig_a × 10^19 / sig_b` otherwise, so the quotient always has 19 digits (18 kept, one guard), with the remainder as a sticky bit.
-- `powi(u32)`: square-and-multiply with rounding at each step; deterministic, error at most `2·log2(n)` units in the last place.
+- `powi(u32)`: square-and-multiply with rounding at each step; deterministic, rounding error can grow with `n`, not merely `log2(n)`. If all intermediates remain nonzero and in range, a conservative relative-error bound for `n >= 1` is `(n-1)u / (1-(n-1)u)`, with `u = 5e-18`. Each multiplication contributes at most `u`; squaring doubles the weight of preceding errors, giving at most `n-1` weighted factors. This is not a correctly rounded exact power. For example, `1.23456789012345678^1024` differs from the high-precision power by about 240 final-result ULP, rather than the previously stated 20.
+- `x.pow_f64(1)` preserves the input exactly, `x.pow_f64(0)` returns one (including `0^0`), and `ONE.pow_f64(p)` returns one for finite `p`; nonfinite exponents remain errors.
 - `log10`, `ln`, `exp10`, `pow_f64`, `root(n)`: **libm only**, bit-identical between native and Wasm. Accuracy: `log10` and `ln` (`f64` results) have absolute error at most `1e-15 · max(1, |result|)`; `exp10` and `root` have relative error at most `1e-15 · max(1, |log10 result|)`; `pow_f64` has relative error at most `1.5e-15 · max(1, |log10 result|)`, because `|p|` multiplies the error of `log10(x)`, which is largest just below 0.5 where `exp + log10(m)` cancels. The derivation is in the `engine_numeric` crate docs.
 - `floor`, `ceil`, `round`, `to_u64_checked`, `Ord`, `Eq`, `Hash`, `min`, `max`.
 

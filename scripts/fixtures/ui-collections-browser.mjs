@@ -1,5 +1,5 @@
 import init, { initialize, WasmSimulation, ArenaRenderer } from '/pkg/engine_web.js';
-import { prepareUiImages } from '/game-host-ui-images.js';
+import { prepareUiImages, uiImageUrl } from '/game-host-ui-images.js';
 import { GameHost } from '/game-host.js';
 import { resizeRenderer, loadRenderAssets } from '/player-runtime.js';
 window.errors = [];
@@ -7,7 +7,7 @@ window.ready = (async () => {
   await init();
   initialize();
   const proof = await (await fetch('/proof.json')).json();
-  const scene = proof.scene;
+  let scene = proof.scene;
   const sim = new WasmSimulation(JSON.stringify(scene), 17);
   const canvas = document.getElementById('canvas');
   const renderer = await ArenaRenderer.create(
@@ -62,6 +62,37 @@ window.ready = (async () => {
       sim.load_game(saved);
       host.configure(scene);
       draw();
+    },
+    async buttons() {
+      staging = true;
+      try {
+        scene = proof.button_scene;
+        sim.restore_checkpoint(JSON.stringify(proof.button_checkpoint));
+        host.configure(scene);
+        await prepareUiImages(sim, (id) => `/assets/${id}`);
+      } finally {
+        staging = false;
+      }
+      draw();
+    },
+    buttonImageAdmission(id) {
+      const view = this.buttonView();
+      return {
+        declared: Object.hasOwn(view.collection.images, id),
+        url: uiImageUrl(sim, id),
+        visibleItems: view.collection.cells.map((cell) => cell.id),
+      };
+    },
+    buttonView() {
+      const entry = Object.entries(host.ui.report.elements).find(([, element]) =>
+        element.collection?.cells.some((cell) => cell.buttons?.length),
+      );
+      return entry
+        ? { owner: entry[0], rect: entry[1].rect, collection: entry[1].collection }
+        : null;
+    },
+    activations() {
+      return JSON.parse(sim.state_json()).resources['engine.ui_collection_events@1'].events;
     },
     events() {
       return JSON.parse(sim.state_json()).resources['engine.ui_drag_events@1'].events;
