@@ -516,40 +516,47 @@ impl ProjectService {
     }
 
     fn validate_origin(&self, request: &Request) -> Result<(), CliError> {
-        let hosts: Vec<_> = request
-            .headers()
-            .iter()
-            .filter(|h| h.field.equiv("Host"))
-            .collect();
-        let allowed = [
-            format!("127.0.0.1:{}", self.address.port()),
-            format!("localhost:{}", self.address.port()),
-        ];
-        if hosts.len() != 1 || !allowed.contains(&hosts[0].value.as_str().to_owned()) {
-            return Err(CliError::new(
-                "forbidden_host",
-                "Host must identify this loopback service",
-                json!({}),
-            ));
-        }
-        let origins: Vec<_> = request
-            .headers()
-            .iter()
-            .filter(|h| h.field.equiv("Origin"))
-            .collect();
-        if origins.len() > 1
-            || origins.first().is_some_and(|origin| {
-                origin.value.as_str() != format!("http://{}", hosts[0].value.as_str())
-            })
-        {
-            return Err(CliError::new(
-                "forbidden_origin",
-                "Browser requests must come from this service's exact origin",
-                json!({}),
-            ));
-        }
-        Ok(())
+        validate_loopback_origin(request, self.address)
     }
+}
+
+pub(crate) fn validate_loopback_origin(
+    request: &Request,
+    address: SocketAddr,
+) -> Result<(), CliError> {
+    let hosts: Vec<_> = request
+        .headers()
+        .iter()
+        .filter(|h| h.field.equiv("Host"))
+        .collect();
+    let allowed = [
+        format!("127.0.0.1:{}", address.port()),
+        format!("localhost:{}", address.port()),
+    ];
+    if hosts.len() != 1 || !allowed.contains(&hosts[0].value.as_str().to_owned()) {
+        return Err(CliError::new(
+            "forbidden_host",
+            "Host must identify this loopback service",
+            json!({}),
+        ));
+    }
+    let origins: Vec<_> = request
+        .headers()
+        .iter()
+        .filter(|h| h.field.equiv("Origin"))
+        .collect();
+    if origins.len() > 1
+        || origins.first().is_some_and(|origin| {
+            origin.value.as_str() != format!("http://{}", hosts[0].value.as_str())
+        })
+    {
+        return Err(CliError::new(
+            "forbidden_origin",
+            "Browser requests must come from this service's exact origin",
+            json!({}),
+        ));
+    }
+    Ok(())
 }
 
 enum Reply {
@@ -635,7 +642,7 @@ fn query_path(query: &str) -> Result<String, CliError> {
         Ok(paths[0].clone())
     }
 }
-fn mime_type(path: &Path) -> &'static str {
+pub(crate) fn mime_type(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
         "html" => "text/html; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",

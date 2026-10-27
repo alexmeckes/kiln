@@ -1,0 +1,331 @@
+//! One-shot standalone play. Export owns application selection and admission;
+//! this adapter owns launch, package leases, immutable HTTP bytes and staging.
+use crate::{CliError, project::Project, service, store::read_bounded, toolchain};
+use clap::{Args, ValueEnum};
+mod native;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Cursor,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Arc,
+    time::Duration,
+};
+use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+const MAX_FILES: usize = 4096;
+const MAX_BYTES: usize = 256 * 1024 * 1024;
+type Payloads = BTreeMap<String, Arc<[u8]>>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum PlayTarget {
+    #[default]
+    Native,
+    Web,
+}
+
+#[derive(Debug, Args)]
+pub struct PlayOptions {
+    #[arg(long, default_value = ".")]
+    pub project: PathBuf,
+    /// Native desktop (currently macOS) by default; web opens the browser player.
+    #[arg(long, value_enum, default_value = "native")]
+    pub target: PlayTarget,
+    /// Stable native save identity; defaults to a project-path-derived development ID.
+    #[arg(long)]
+    pub app_id: Option<String>,
+    /// Optional native window/application name.
+    #[arg(long)]
+    pub app_name: Option<String>,
+    /// Native save directory override, useful for isolated playtests.
+    #[arg(long)]
+    pub data_dir: Option<PathBuf>,
+    /// Native player input tape for automated checks; requires --report.
+    #[arg(long, requires = "report")]
+    pub script: Option<PathBuf>,
+    /// Native script evidence output; requires --script.
+    #[arg(long, requires = "script")]
+    pub report: Option<PathBuf>,
+    /// Defaults to engine.toml's entry_scene; required for a scene-only project.
+    #[arg(long)]
+    pub scene: Option<String>,
+    /// Stable ports retain browser save origins. Zero chooses an available port.
+    #[arg(long, default_value_t = 4181)]
+    pub port: u16,
+    /// Bundled browser files for a scene-only project; defaults to this SDK's web/.
+    #[arg(long)]
+    pub web: Option<PathBuf>,
+    /// Print the ready URL without opening the default browser.
+    #[arg(long)]
+    pub no_open: bool,
+}
+
+fn selection(options: &PlayOptions) -> Result<(PathBuf, String, PathBuf), CliError> {
+    let project = Project::open(&options.project)?;
+    let root = project.root().to_owned();
+    let manifest = if toolchain::has_manifest(&root) {
+        Some(toolchain::manifest(&root)?.1)
+    } else {
+        None
+    };
+    let scene = options
+        .scene
+        .clone()
+        .or_else(|| manifest.as_ref().map(|m| m.entry_scene.clone()))
+        .ok_or_else(|| {
+            CliError::new(
+                "play_scene_required",
+                "Use --scene PATH for a project without engine.toml",
+                json!({"project":root}),
+            )
+        })?;
+    // Reject invalid scene paths before compiling or opening a browser.
+    project.scene_path(&scene)?;
+    let sdk = manifest
+        .as_ref()
+        .map(|m| m.engine_path.clone())
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    let web = options.web.clone().unwrap_or_else(|| sdk.join("web"));
+    Ok((root, scene, web))
+}
+
+/// Read only a generated export, with a bounded inventory and byte total. Once
+/// this returns, no live authored files or staging paths are used by requests.
+fn read_payloads(root: &Path) -> Result<Payloads, CliError> {
+    let mut files = BTreeMap::new();
+    let mut pending = vec![root.to_owned()];
+    let mut bytes = 0usize;
+    let mut entries = 0usize;
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).map_err(|e| CliError::io(&directory, e))? {
+            let entry = entry.map_err(|e| CliError::io(&directory, e))?;
+            let path = entry.path();
+            entries += 1;
+            if entries > MAX_FILES {
+                return Err(CliError::new(
+                    "play_payload_limit",
+                    "Player exceeds 4096 entries",
+                    json!({}),
+                ));
+            }
+            let kind = entry.file_type().map_err(|e| CliError::io(&path, e))?;
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() {
+                let value = read_bounded(&path, (MAX_BYTES - bytes).min(128 * 1024 * 1024) as u64)?;
+                bytes += value.len();
+                let name = path
+                    .strip_prefix(root)
+                    .expect("Export child")
+                    .to_str()
+                    .ok_or_else(|| {
+                        CliError::new("play_payload_path", "Player paths must be UTF-8", json!({}))
+                    })?
+                    .replace('\\', "/");
+                files.insert(name, Arc::from(value));
+            } else {
+                return Err(CliError::new(
+                    "play_payload_path",
+                    "Player payloads must be regular files",
+                    json!({"path":path}),
+                ));
+            }
+        }
+    }
+    Ok(files)
+}
+
+fn prepare(root: &Path, scene: &str, web: &Path) -> Result<Payloads, CliError> {
+    let temporary = tempfile::Builder::new()
+        .prefix("engine-play-")
+        .tempdir()
+        .map_err(|e| CliError::new("play_staging", e.to_string(), json!({})))?;
+    let result = (|| {
+        let output = temporary.path().join("player");
+        Project::open(root)?.export(scene, web, &output)?;
+        read_payloads(&output)
+    })();
+    // Remove staging before any URL is published. Even killing a running player
+    // cannot leave a per-launch export behind. Never remove user export trees.
+    temporary.close().map_err(|e| {
+        CliError::new(
+            "play_cleanup",
+            e.to_string(),
+            json!({"cause":result.as_ref().err()}),
+        )
+    })?;
+    result
+}
+
+struct PlayerServer {
+    server: Server,
+    address: SocketAddr,
+    files: Payloads,
+}
+
+impl PlayerServer {
+    fn bind(port: u16) -> Result<Self, CliError> {
+        let server = Server::http(("127.0.0.1", port)).map_err(|e| CliError::new("server_bind", e.to_string(), json!({"port":port,"hint":"Use --port PORT or --port 0 to choose an available port."})))?;
+        let address = server
+            .server_addr()
+            .to_ip()
+            .ok_or_else(|| CliError::new("server_bind", "Expected TCP listener", json!({})))?;
+        Ok(Self {
+            server,
+            address,
+            files: BTreeMap::new(),
+        })
+    }
+
+    fn reply(&self, request: &Request) -> (u16, &'static str, Arc<[u8]>) {
+        if service::validate_loopback_origin(request, self.address).is_err() {
+            return (403, "text/plain", Arc::from(&b"Forbidden origin"[..]));
+        }
+        if !matches!(request.method(), Method::Get | Method::Head) {
+            return (405, "text/plain", Arc::from(&b"Read-only player"[..]));
+        }
+        let path = request.url().split('?').next().unwrap_or("");
+        let path = if path == "/" {
+            "index.html"
+        } else {
+            path.strip_prefix('/').unwrap_or("")
+        };
+        let Ok(path) = percent_encoding::percent_decode_str(path).decode_utf8() else {
+            return (400, "text/plain", Arc::from(&b"Invalid URL encoding"[..]));
+        };
+        // Decode URL filenames, then match exact exported keys only. No path
+        // normalization, filesystem access, directory indexes or project API.
+        match self.files.get(path.as_ref()) {
+            Some(bytes) => (
+                200,
+                service::mime_type(Path::new(path.as_ref())),
+                bytes.clone(),
+            ),
+            None => (404, "text/plain", Arc::from(&b"Player file not found"[..])),
+        }
+    }
+
+    fn serve_one(&self) -> Result<(), CliError> {
+        let Some(request) = self
+            .server
+            .recv_timeout(Duration::from_secs(1))
+            .map_err(|e| CliError::new("server_receive", e.to_string(), json!({})))?
+        else {
+            return Ok(());
+        };
+        let (status, mime, bytes) = self.reply(&request);
+        let length = bytes.len();
+        let headers = vec![
+            header("Content-Type", mime),
+            header("Cache-Control", "no-store"),
+            header("X-Content-Type-Options", "nosniff"),
+        ];
+        let response = Response::new(
+            StatusCode(status),
+            headers,
+            Cursor::new(bytes),
+            Some(length),
+            None,
+        );
+        if let Err(error) = request.respond(response) {
+            eprintln!(
+                "{}",
+                json!({"event":"response_disconnected","message":error.to_string()})
+            );
+        }
+        Ok(())
+    }
+}
+
+fn header(name: &str, value: &str) -> Header {
+    Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("Static HTTP header")
+}
+
+fn open_browser(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(url);
+        command
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = Command::new("rundll32");
+        command.args(["url.dll,FileProtocolHandler", url]);
+        command
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    // Desktop helper output is not part of the CLI's JSON protocol.
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "Browser opener exited with {status}"
+        )))
+    }
+}
+
+pub fn run(options: PlayOptions) -> Result<Value, CliError> {
+    let (root, scene, web) = selection(&options)?;
+    if options.target == PlayTarget::Native {
+        if options.no_open || options.port != 4181 {
+            return Err(CliError::new(
+                "invalid_play_options",
+                "--no-open and --port require --target web",
+                json!({}),
+            ));
+        }
+        return native::run(&root, &scene, &web, &options);
+    }
+    if options.app_id.is_some()
+        || options.app_name.is_some()
+        || options.data_dir.is_some()
+        || options.script.is_some()
+        || options.report.is_some()
+    {
+        return Err(CliError::new(
+            "invalid_play_options",
+            "Native app, save and script options require --target native",
+            json!({}),
+        ));
+    }
+    // Reserve the port before potentially expensive export/build work.
+    let mut player = PlayerServer::bind(options.port)?;
+    eprintln!(
+        "{}",
+        json!({"event":"play_preparing","project":root,"scene":scene,"build_profile":"release","preview":"preserved"})
+    );
+    player.files = prepare(&root, &scene, &web)?;
+    let url = format!("http://{}/", player.address);
+    eprintln!(
+        "{}",
+        json!({"event":"play_ready","url":url,"project":root,"scene":scene,"studio_included":false,"watch":false,"staging_removed":true,"hint":"Keep this terminal running; Ctrl-C stops the player server. Rerun after edits."})
+    );
+    if !options.no_open
+        && let Err(error) = open_browser(&url)
+    {
+        eprintln!(
+            "{}",
+            json!({"event":"browser_open_failed","url":url,"message":error.to_string(),"hint":"Open this URL manually; the player server is still running."})
+        );
+    }
+    loop {
+        player.serve_one()?;
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -25,6 +25,7 @@ pub mod navigation;
 pub mod navigation2d;
 pub mod network;
 mod network_proxy;
+pub mod play;
 pub mod profile;
 pub mod progress;
 pub mod project;
@@ -369,6 +370,8 @@ pub enum Command {
         #[arg(long, default_value = ".")]
         project: PathBuf,
     },
+    /// Play in a native desktop window (or --target web), without Studio.
+    Play(play::PlayOptions),
     /// Build and watch a game project, serving its last successful build.
     Dev {
         #[arg(long, default_value = ".")]
@@ -932,6 +935,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::Build { project, profile } => toolchain::build_with_profile(&project, profile),
         Command::BuildStatus { project } => toolchain::status(&project),
         Command::Dev { project, port } => toolchain::dev(&project, port),
+        Command::Play(options) => play::run(options),
         Command::Test { project } => toolchain::test_project(&project),
         Command::ProjectOperation { project, operation } => {
             toolchain::execute_bridge(&project, &operation)
