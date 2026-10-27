@@ -1,7 +1,6 @@
-import { mountPlaytest } from './playtest-panel.js';
+import { PlaytestRecorder } from './playtest-recorder.js';
 import { GameHost, SaveSlots } from './game-host.js';
 import { createDesktopStorage } from './desktop-storage.js';
-import { ProgressPanel } from './progress-panel.js';
 import {
   configureGameCamera,
   RuntimeGeneration,
@@ -29,6 +28,11 @@ const worldPreloader = new WorldAssetPreloader({
   renderContext: () => ({ renderer }),
 });
 
+// The ship shell has no dev chrome: the page lacks its controls and boot() never loads
+// the dev panels. ship/ship.js adds the splash, fatal screen, audio unlock, back hook and
+// device-pixel backing store.
+const shell = document.documentElement.dataset.shell === 'ship' ? 'ship' : 'dev';
+let chrome = null;
 const query = new URLSearchParams(location.search);
 const measuring = query.get('measure') === '1';
 const canvas = document.getElementById('canvas');
@@ -55,9 +59,11 @@ const host = new GameHost(canvas, document.getElementById('game-ui'), {
     return JSON.parse(renderer.screen_to_world_2d(x, y, 0));
   },
 });
-host.audioEnabled = false;
+host.audioEnabled = shell === 'ship'; // dev unlocks sound from its button, ship on the first tap
 let simulation, renderer, wasm, scene, manifest, WasmSimulation, WasmResourceLedger;
-const playtest = mountPlaytest({
+// Every tick goes through the recorder. The dev panel replaces this when boot() mounts it.
+let playtest = { recorder: new PlaytestRecorder(), presented() {} };
+const playtestOptions = {
   container: document.querySelector('nav'),
   simulation: () => simulation,
   canvas,
@@ -71,7 +77,7 @@ const playtest = mountPlaytest({
     return restart();
   },
   camera: () => JSON.parse(renderer.camera_json()),
-});
+};
 const runtimeGeneration = new RuntimeGeneration();
 const presentationClock = new PresentationClock();
 const profiler = new BrowserProfiler();
@@ -92,13 +98,16 @@ let tick = 0,
   droppedSeconds = 0;
 const samples = [];
 const marks = { navigation_start: 0, module_start: performance.now() };
-let readyResolve, readyReject;
+let readyResolve, readyReject, sceneKnown;
 const ready = new Promise((resolve, reject) => {
   readyResolve = resolve;
   readyReject = reject;
 });
 // Avoid an unhandled rejection when no measurement client consumes readiness.
 ready.catch(() => {});
+const sceneNamed = new Promise((resolve) => {
+  sceneKnown = resolve;
+});
 
 function resetClock(reason, resetWall = false) {
   // Admitted debt survives normal lifecycle changes. Waiting wall time is
@@ -116,6 +125,7 @@ function resetClock(reason, resetWall = false) {
 function audioWarning(error) {
   // Device availability must not pause, fault or alter authoritative gameplay.
   // Full bounded diagnostics remain available through the read-only observer.
+  if (!soundButton) return;
   soundButton.textContent = 'Sound warning';
   soundButton.title = error?.message || String(error);
   soundButton.dataset.warning = 'true';
@@ -129,10 +139,13 @@ function fail(error) {
   running = false;
   host.enabled = false;
   host.stopVoices();
-  errorPanel.hidden = false;
-  errorPanel.textContent = `The game stopped: ${error.message || error}`;
+  if (errorPanel) {
+    errorPanel.hidden = false;
+    errorPanel.textContent = `The game stopped: ${error.message || error}`;
+  }
+  chrome?.fatal(error);
   updateControls();
-  loading.hidden = true;
+  if (loading) loading.hidden = true;
   readyReject(error);
 }
 
@@ -202,6 +215,7 @@ function pollPauseGamepad() {
 }
 
 function updateControls() {
+  if (shell === 'ship') return;
   pauseButton.disabled = operationBusy || loadingAssets || faulted || !simulation;
   pauseButton.textContent = playing() ? 'Pause' : 'Resume';
   pauseButton.setAttribute('aria-pressed', String(!playing()));
@@ -214,6 +228,7 @@ function updateControls() {
   progressPanel?.update();
 }
 function saveMessage(message, error = false) {
+  if (!saveStatus) return;
   saveStatus.hidden = false;
   saveStatus.dataset.error = String(error);
   saveStatus.textContent = String(message).slice(0, 600);
@@ -330,7 +345,7 @@ function installSimulation({ candidate, restored }) {
   tick = restored.tick;
   faulted = false;
   loadingAssets = false;
-  errorPanel.hidden = true;
+  if (errorPanel) errorPanel.hidden = true;
   previousSimulation?.free();
   try {
     retainRenderAssets(renderer, [simulation]);
@@ -370,7 +385,7 @@ function preparePendingTransition() {
     onActivated: () => {
       snapshot = JSON.parse(owner.game_host_state_json());
       host.configure(snapshot.scene, snapshot);
-      errorPanel.hidden = true;
+      if (errorPanel) errorPanel.hidden = true;
       saveMessage('Scene transition complete.');
       worldPreloader.refresh(owner);
     },
@@ -398,7 +413,7 @@ function preparePendingTransition() {
 async function restart() {
   return playerOperation(async () => {
     installSimulation(await prepareSimulation());
-    saveStatus.hidden = true;
+    if (saveStatus) saveStatus.hidden = true;
     return true;
   });
 }
@@ -436,11 +451,11 @@ async function loadReviewedProgress(json, preparationHash, owner) {
   });
 }
 
-document.getElementById('progress-saves').addEventListener('click', () => {
+document.getElementById('progress-saves')?.addEventListener('click', () => {
   progressPanel?.update();
   document.getElementById('progress-dialog').showModal();
 });
-document.getElementById('progress-close').addEventListener('click', () => {
+document.getElementById('progress-close')?.addEventListener('click', () => {
   document.getElementById('progress-dialog').close();
 });
 
@@ -588,7 +603,7 @@ function draw(now) {
       frame.render_submit_ms = performance.now() - renderStart;
       if (!marks.first_frame_submitted) {
         marks.first_frame_submitted = performance.now();
-        loading.hidden = true;
+        if (loading) loading.hidden = true;
         readyResolve({
           scene_id: sessionStatus(simulation).active_scene || scene.id,
           build_id: manifest.application_build?.build_id || null,
@@ -608,14 +623,14 @@ function draw(now) {
   requestAnimationFrame(draw);
 }
 
-pauseButton.addEventListener('click', () => {
+pauseButton?.addEventListener('click', () => {
   try {
     setPaused(playing());
   } catch (error) {
     fail(error);
   }
 });
-restartButton.addEventListener('click', () => {
+restartButton?.addEventListener('click', () => {
   restart().catch((error) =>
     saveMessage(
       `Restart failed: ${error.message || error}. ${error.runtimeCommitted ? 'Replacement committed; presentation stopped.' : 'Current game retained.'}`,
@@ -623,10 +638,10 @@ restartButton.addEventListener('click', () => {
     ),
   );
 });
-saveButton.addEventListener('click', () => {
+saveButton?.addEventListener('click', () => {
   saveSlot().catch((error) => saveMessage(`Save failed: ${error.message || error}`, true));
 });
-loadButton.addEventListener('click', () => {
+loadButton?.addEventListener('click', () => {
   loadSlot().catch((error) =>
     saveMessage(
       `Load failed: ${error.message || error}. ${error.runtimeCommitted ? 'Replacement committed; presentation stopped.' : 'Current game retained.'}`,
@@ -634,7 +649,7 @@ loadButton.addEventListener('click', () => {
     ),
   );
 });
-soundButton.addEventListener('click', async () => {
+soundButton?.addEventListener('click', async () => {
   try {
     host.audioEnabled = !host.audioEnabled || !host.audioStarted;
     if (host.audioEnabled) await host.unlockAudio();
@@ -649,7 +664,7 @@ soundButton.addEventListener('click', async () => {
 });
 document
   .getElementById('fullscreen')
-  .addEventListener('click', () =>
+  ?.addEventListener('click', () =>
     document.getElementById('game').requestFullscreen?.().catch(fail),
   );
 document.addEventListener('visibilitychange', () => {
@@ -657,7 +672,8 @@ document.addEventListener('visibilitychange', () => {
   resetClock('visibility', true);
 });
 new ResizeObserver(() => {
-  if (renderer) {
+  // The ship chrome sizes the backing store itself, at full device resolution.
+  if (renderer && !chrome) {
     resizeRenderer(canvas, renderer);
     if (simulation) renderer.set_scene_camera?.(simulation);
   }
@@ -743,7 +759,56 @@ new ResizeObserver(() => {
   });
 }
 
+const progressOptions = {
+  runtime: () => simulation,
+  project: () => (desktopStorage ? `desktop:${desktopStorage.appId}` : 'standalone'),
+  storage: () => desktopStorage,
+  busy: () => operationBusy || loadingAssets || !simulation,
+  load: loadReviewedProgress,
+};
+
+// GameHostUi consumes Escape for a modal and for a focused or scrolling navigation
+// element. The browser's back is delivered as that same Escape under that condition.
+function uiConsumesBack() {
+  const { ui } = host;
+  return ui.modalActive() || Boolean(ui.enabled && (ui.focused || ui.navigationScroll));
+}
+function sendBack() {
+  const init = { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true };
+  for (const type of ['keydown', 'keyup']) window.dispatchEvent(new KeyboardEvent(type, init));
+}
+function shipApi() {
+  const maximum = () => JSON.parse(renderer.capabilities_json()).max_texture_dimension || 8192;
+  return {
+    canvas,
+    uiRoot: document.getElementById('game-ui'),
+    host,
+    ready: sceneNamed,
+    firstFrame: ready,
+    restart,
+    audio: { unlock: () => host.unlockAudio(), stop: () => host.stopVoices() },
+    uiConsumesBack,
+    sendBack,
+    display: {
+      limit: () => (renderer ? maximum() : 0),
+      apply(width, height) {
+        canvas.width = width;
+        canvas.height = height;
+        renderer.resize(width, height);
+        if (simulation) renderer.set_scene_camera?.(simulation);
+      },
+    },
+  };
+}
+
 async function boot() {
+  if (shell === 'ship') {
+    chrome = (await import('./ship/ship.js')).mountShip(shipApi());
+  } else {
+    playtest = (await import('./playtest-panel.js')).mountPlaytest(playtestOptions);
+    const { ProgressPanel } = await import('./progress-panel.js');
+    progressPanel = new ProgressPanel(document.getElementById('progress-panel'), progressOptions);
+  }
   const imported = await import('./pkg/engine_web.js');
   WasmSimulation = imported.WasmSimulation;
   WasmResourceLedger = imported.WasmResourceLedger;
@@ -773,22 +838,20 @@ async function boot() {
     scene.format === 'engine-world' ? `world:${scene.root_scene}` : scene.id,
     desktopStorage,
   );
-  progressPanel = new ProgressPanel(document.getElementById('progress-panel'), {
-    runtime: () => simulation,
-    project: () => (desktopStorage ? `desktop:${desktopStorage.appId}` : 'standalone'),
-    storage: () => desktopStorage,
-    busy: () => operationBusy || loadingAssets || !simulation,
-    load: loadReviewedProgress,
-  });
   document.title = scene.label || 'Game';
-  document.getElementById('game-title').textContent = scene.label || 'Game';
+  sceneKnown({ label: document.title });
+  const title = document.getElementById('game-title');
+  if (title) title.textContent = document.title;
   renderer = await imported.ArenaRenderer.create(canvas, query.get('backend') || 'auto');
   marks.renderer_ready = performance.now();
-  resizeRenderer(canvas, renderer);
+  if (chrome) chrome.fit();
+  else resizeRenderer(canvas, renderer);
   await restart();
   marks.assets_ready = performance.now();
-  pauseButton.disabled = false;
-  restartButton.disabled = false;
+  if (pauseButton) {
+    pauseButton.disabled = false;
+    restartButton.disabled = false;
+  }
   canvas.focus();
   requestAnimationFrame(draw);
 }

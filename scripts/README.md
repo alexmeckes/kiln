@@ -1010,6 +1010,19 @@ Uses the root SDK target with two Cargo jobs and checks 12 GiB free first; outpu
 contains compressed snapshots/checkpoints, binding and report. No new game,
 private cache, device or performance claim. See [rotation moves](../docs/rotation-moves.md).
 
+`node scripts/check-ship-shell-host.mjs` (part of `npm run test:host`) runs the web
+ship shell against DOM mocks in plain node: the device-pixel backing store, splash,
+fatal screen, audio unlock, back hook and `player.js` in both shells with the dev
+panels absent from the loaded export. `node scripts/check-ship-shell.mjs --export
+SHIP_EXPORT --output NEW_DIR [--backend both|webgl|webgpu] [--browser chromium,webkit]
+[--modal-export SHIP_EXPORT_OF_MODAL_FIXTURE]` drives an export written with
+`--shell ship` in real browsers at 390x844 (DPR 3) and 412x915 (DPR 2.625) with
+emulated safe areas: no nav or dev module request, insets, canvas device size, audio
+unlock, throttle, back, splash and the fatal screen, with a screenshot per case
+(and one with the emulated notch drawn) for judging. Needs `web/pkg`, wasm-bindgen
+0.2.129 and `npm ci` with Playwright's browsers. No audible-output or device claim.
+See [web shipping](../docs/web-shipping.md).
+
 ## Phone bring-up kit
 
 `. scripts/mobile/env.sh` (zsh or bash) exports the Android SDK/NDK, JDK, `adb`, pinned `wasm-bindgen`, heavy-lock and Simulator names the spike runner uses, picks the highest installed Android build-tools and platform that are at least 35.0.0 and android-35 (`ENGINE_ANDROID_BUILD_TOOLS` / `ENGINE_ANDROID_PLATFORM` override; the APK still targets SDK 35), and defines the `hk_*` helpers. `scripts/mobile/env.sh --check` prints one `ok:` or `missing:` line per prerequisite with its install item and exits 1 if any is missing; it installs nothing. `scripts/mobile/fixture-ids.json` is the allowlist of fixture app ids every device script accepts (`fixture_ids.py`; the git-ignored `fixture-ids.local.json` holds a Personal Team replacement). See `scripts/mobile/README.md`.

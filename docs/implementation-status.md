@@ -1031,3 +1031,19 @@ identity. Publication probes the compiled native factory and rejects missing or
 incorrect simulation/authoring bindings while retaining the last good bundle.
 See [factory migration](build-identities.md#bind-identities-in-the-application-factory)
 and [edit-loop measurements](performance.md#gameplay-code-edit-loop--2026-10-19).
+
+### Web ship shell
+
+`engine export --target web --shell ship` writes the shipping player: no development
+navigation, playtest or progress panels, `viewport-fit=cover` with safe-area insets on
+the DOM UI, first-gesture audio unlock and resume, a back hook, a splash until the
+first submitted frame, a fatal screen and a canvas backing store at full device
+resolution (the dev player keeps its `devicePixelRatio` cap of 2). The dev player and
+its manifests are unchanged. Host tests and the export payload tests pass; the
+browser acceptance (`scripts/check-ship-shell.mjs`) and the Prettier check need the
+developer-approved Wasm and browser installs and have not run. WebKit support for
+`devicePixelContentBoxSize` and Chrome's treatment of the history sentinel are
+unmeasured. Saves and restore (WEB-2), platform facts (WEB-6), the pacer's
+`requestAnimationFrame` policy (PX-16), GPU-loss recovery (WEB-3) and the Capacitor
+wrapper (WEB-4) are separate. See [web shipping](web-shipping.md).
+

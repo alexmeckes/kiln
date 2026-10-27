@@ -79,6 +79,23 @@ pub enum DesktopBackend {
     Native,
 }
 
+/// Which web player an export writes. `Dev` is the development player with its
+/// navigation, playtest and progress panels; `Ship` is the shipping shell of
+/// `docs/web-shipping.md`. Only web exports have a shell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum WebShell {
+    #[default]
+    Dev,
+    Ship,
+}
+impl WebShell {
+    /// Dev exports keep their request and manifest bytes, so the field is omitted.
+    fn is_dev(&self) -> bool {
+        *self == Self::Dev
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum IosPlatform {
@@ -107,6 +124,10 @@ impl IosPlatform {
 pub struct ExportOptions {
     #[arg(long, value_enum, default_value = "web")]
     pub target: ExportTarget,
+    /// Web player shell: dev (default) or ship (no development chrome). Web exports only.
+    #[arg(long, value_enum, default_value = "dev")]
+    #[serde(skip_serializing_if = "WebShell::is_dev")]
+    pub shell: WebShell,
     /// iOS destination: simulator (default) or unsigned arm64 device app.
     #[arg(long, value_enum)]
     pub ios_platform: Option<IosPlatform>,
@@ -143,6 +164,7 @@ pub fn targets() -> Value {
 pub fn options_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"properties":{
         "target":{"type":"string","enum":["web","macos","windows","android","ios"],"default":"web"},
+        "shell":{"type":"string","enum":["dev","ship"],"default":"dev","description":"Web only. ship writes the shipping player: no development navigation, playtest or progress panels."},
         "ios_platform":{"type":"string","enum":["simulator","device"],"description":"iOS only; defaults to simulator. Device app is unsigned."},
         "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
         "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for packaged apps: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
@@ -170,6 +192,13 @@ impl Project {
     ) -> Result<Value, CliError> {
         // Cheap rejection precedes dispatch: unsupported targets and existing
         // output never trigger an expensive application or shell build.
+        if options.target != ExportTarget::Web && options.shell != WebShell::Dev {
+            return Err(CliError::new(
+                "invalid_export_options",
+                "--shell ship requires --target web",
+                json!({"target":options.target}),
+            ));
+        }
         options.target.validate_host()?;
         if options.target != ExportTarget::Ios && options.ios_platform.is_some() {
             return Err(CliError::new(
@@ -215,7 +244,7 @@ impl Project {
             return result;
         }
         let Some(config) = desktop else {
-            return self.export_web_payload(relative, web, output);
+            return self.export_web_shell(relative, web, output, options.shell);
         };
         let sdk = if crate::toolchain::has_manifest(self.root()) {
             crate::toolchain::manifest(self.root())?.1.engine_path
@@ -677,8 +706,12 @@ mod tests {
         fs::write(root.join("CREDITS.md"), "Original fixture attribution").unwrap();
         let web = directory.path().join("web");
         fs::create_dir_all(web.join("pkg")).unwrap();
+        fs::create_dir_all(web.join("ship")).unwrap();
         for file in [
             "player.html",
+            "ship/index.html",
+            "ship/ship.js",
+            "ship/ship.css",
             "player.js",
             "player.css",
             "player-runtime.js",
@@ -747,6 +780,108 @@ mod tests {
             serde_json::from_value::<ExportOptions>(json!({"target":"web","unknown":true}))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn ship_shell_is_a_web_only_option_and_dev_requests_are_unchanged() {
+        let cli = crate::Cli::try_parse_from([
+            "engine",
+            "export",
+            "--scene",
+            "scene.json",
+            "--output",
+            "exports/game",
+            "--shell",
+            "ship",
+        ])
+        .unwrap();
+        let crate::Command::Export { options, .. } = cli.command else {
+            panic!("expected export");
+        };
+        assert_eq!(options.shell, WebShell::Ship);
+        assert_eq!(serde_json::to_value(&options).unwrap()["shell"], "ship");
+        // A dev request serializes without the field, so older engine builds that
+        // receive it through toolchain dispatch still accept it.
+        let dev = ExportOptions::default();
+        assert_eq!(dev.shell, WebShell::Dev);
+        assert!(serde_json::to_value(&dev).unwrap().get("shell").is_none());
+        let parsed: ExportOptions = serde_json::from_value(json!({"shell":"ship"})).unwrap();
+        assert_eq!(parsed.shell, WebShell::Ship);
+        assert!(serde_json::from_value::<ExportOptions>(json!({"shell":"debug"})).is_err());
+        assert_eq!(
+            options_schema()["properties"]["shell"]["enum"],
+            json!(["dev", "ship"])
+        );
+
+        let (_directory, project, web) = fixture();
+        let output = project.root().join("exports/game");
+        let desktop = ExportOptions {
+            target: ExportTarget::Macos,
+            shell: WebShell::Ship,
+            ..ExportOptions::default()
+        };
+        assert_eq!(
+            project
+                .export_with_options("missing.json", &web, &output, desktop)
+                .unwrap_err()
+                .code,
+            "invalid_export_options"
+        );
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn ship_export_omits_development_chrome_and_marks_its_manifest() {
+        let (_directory, project, web) = fixture();
+        let dev = project.root().join("exports/dev");
+        let ship = project.root().join("exports/ship");
+        let dev_result = project.export("scene.json", &web, &dev).unwrap();
+        let ship_options = ExportOptions {
+            shell: WebShell::Ship,
+            ..ExportOptions::default()
+        };
+        let ship_result = project
+            .export_with_options("scene.json", &web, &ship, ship_options)
+            .unwrap();
+
+        // The dev manifest has no shell key and still ships the nav player.
+        assert!(dev_result["manifest"].get("shell").is_none());
+        assert_eq!(
+            fs::read_to_string(dev.join("index.html")).unwrap(),
+            "fixture player.html"
+        );
+        assert!(dev.join("playtest-panel.js").is_file());
+
+        assert_eq!(ship_result["manifest"]["shell"], "ship");
+        assert_eq!(
+            fs::read_to_string(ship.join("index.html")).unwrap(),
+            "fixture ship/index.html"
+        );
+        for kept in [
+            "player.js",
+            "playtest-recorder.js",
+            "ship/ship.js",
+            "ship/ship.css",
+        ] {
+            assert!(ship.join(kept).is_file(), "{kept} must ship");
+        }
+        for omitted in [
+            "player.html",
+            "playtest-panel.js",
+            "playtest.css",
+            "progress-panel.js",
+            "progress-cloud.js",
+            "progress-cloud-panel.js",
+        ] {
+            assert!(!ship.join(omitted).exists(), "{omitted} must not ship");
+        }
+        let listed: Vec<&str> = ship_result["manifest"]["payloads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|payload| payload["path"].as_str().unwrap())
+            .collect();
+        assert!(listed.contains(&"ship/ship.js") && !listed.contains(&"playtest-panel.js"));
     }
 
     #[test]
