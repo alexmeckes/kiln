@@ -135,10 +135,7 @@ function coinBehavior(snapshot) {
   assert.ok(minY > -0.1, `A coin fell through the two-sided mesh: ${heights}`);
   if (snapshot.tick === 600) {
     for (const y of heights) {
-      assert.ok(
-        Math.abs(y + 0.01) <= 0.003,
-        `Coin must rest on the mesh at y = -0.01: ${heights}`,
-      );
+      assert.ok(Math.abs(y + 0.01) <= 0.003, `Coin must rest on the mesh at y = -0.01: ${heights}`);
     }
   }
   return { tick: snapshot.tick, min_y: minY };
