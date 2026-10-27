@@ -42,11 +42,35 @@ pub(super) fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
         require_tool("codesign", report);
     }
     if request.target == ExportTarget::Android {
+        let (build_tools, platform) = android_sdk_choice(
+            std::env::var_os("ANDROID_HOME")
+                .map(PathBuf::from)
+                .as_deref(),
+            std::env::var("ENGINE_ANDROID_BUILD_TOOLS").ok().as_deref(),
+            std::env::var("ENGINE_ANDROID_PLATFORM").ok().as_deref(),
+        );
+        // A missing choice is reported against the minimum the packager accepts.
+        let build_tools = build_tools.unwrap_or_else(|| ANDROID_MIN_BUILD_TOOLS.into());
+        let platform = platform.unwrap_or_else(|| format!("android-{ANDROID_MIN_PLATFORM}"));
+        report
+            .observations
+            .insert("android_build_tools".into(), json!(build_tools));
+        report
+            .observations
+            .insert("android_platform".into(), json!(platform));
+        let (jar, aapt) = (
+            format!("platforms/{platform}/android.jar"),
+            format!("build-tools/{build_tools}/aapt"),
+        );
+        let (zipalign, apksigner) = (
+            format!("build-tools/{build_tools}/zipalign"),
+            format!("build-tools/{build_tools}/apksigner"),
+        );
         for (variable, suffix) in [
-            ("ANDROID_HOME", "platforms/android-35/android.jar"),
-            ("ANDROID_HOME", "build-tools/35.0.0/aapt"),
-            ("ANDROID_HOME", "build-tools/35.0.0/zipalign"),
-            ("ANDROID_HOME", "build-tools/35.0.0/apksigner"),
+            ("ANDROID_HOME", jar.as_str()),
+            ("ANDROID_HOME", aapt.as_str()),
+            ("ANDROID_HOME", zipalign.as_str()),
+            ("ANDROID_HOME", apksigner.as_str()),
             (
                 "ANDROID_NDK_HOME",
                 if cfg!(target_os = "macos") {
@@ -145,6 +169,74 @@ pub(super) fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
     }
     report.passed_stage("prerequisites");
 }
+/// Lowest Android build-tools and platform the packager accepts (`targetSdkVersion` 35).
+const ANDROID_MIN_BUILD_TOOLS: &str = "35.0.0";
+const ANDROID_MIN_PLATFORM: u64 = 35;
+
+/// `36.1.0` becomes `[36, 1, 0]`; anything with a non-numeric part (`36.0.0-rc1`) is not a release.
+fn version_key(name: &str) -> Option<Vec<u64>> {
+    name.split('.')
+        .map(|part| {
+            (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| part.parse().ok())
+                .flatten()
+        })
+        .collect()
+}
+
+/// Highest numerically named child of `dir` (after `prefix`) at or above `minimum` that satisfies `usable`.
+fn highest_installed(
+    dir: &Path,
+    prefix: &str,
+    minimum: &[u64],
+    usable: impl Fn(&Path) -> bool,
+) -> Option<String> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .take(256)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let key = version_key(name.strip_prefix(prefix)?)?;
+            (key.as_slice() >= minimum && usable(&entry.path())).then_some((key, name))
+        })
+        .max()
+        .map(|(_, name)| name)
+}
+
+/// The build-tools and platform directory names to use, by the rule `scripts/mobile/android_sdk.py`
+/// follows: the `ENGINE_ANDROID_BUILD_TOOLS` / `ENGINE_ANDROID_PLATFORM` override when set, else
+/// the highest installed `build-tools/<v>` (v >= 35.0.0 with aapt, zipalign and apksigner) and
+/// `platforms/android-<n>` (n >= 35 with android.jar). `None` means nothing qualifies.
+fn android_sdk_choice(
+    sdk: Option<&Path>,
+    build_tools: Option<&str>,
+    platform: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let pick = |over: Option<&str>, found: &dyn Fn(&Path) -> Option<String>| match over {
+        Some(name) if !name.is_empty() => Some(name.to_string()),
+        _ => sdk.and_then(found),
+    };
+    (
+        pick(build_tools, &|sdk| {
+            let minimum = version_key(ANDROID_MIN_BUILD_TOOLS).unwrap_or_default();
+            highest_installed(&sdk.join("build-tools"), "", &minimum, |dir| {
+                ["aapt", "zipalign", "apksigner"]
+                    .iter()
+                    .all(|tool| dir.join(tool).is_file())
+            })
+        }),
+        pick(platform, &|sdk| {
+            highest_installed(
+                &sdk.join("platforms"),
+                "android-",
+                &[ANDROID_MIN_PLATFORM],
+                |dir| dir.join("android.jar").is_file(),
+            )
+        }),
+    )
+}
 fn require_tool(name: &str, report: &mut Report) {
     if !on_path(name) {
         report.finding(
@@ -178,5 +270,57 @@ fn executable(path: &Path) -> bool {
     #[cfg(not(unix))]
     {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn install(sdk: &Path, tools: &[&str], platforms: &[&str]) {
+        for version in tools {
+            let dir = sdk.join("build-tools").join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            for tool in ["aapt", "zipalign", "apksigner"] {
+                std::fs::write(dir.join(tool), b"").unwrap();
+            }
+        }
+        for name in platforms {
+            let dir = sdk.join("platforms").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("android.jar"), b"").unwrap();
+        }
+    }
+
+    #[test]
+    fn android_sdk_choice_prefers_the_highest_installed_release() {
+        let sdk = tempfile::tempdir().unwrap();
+        install(
+            sdk.path(),
+            &["35.0.0", "36.1.0"],
+            &["android-35", "android-36"],
+        );
+        // Below the minimum, unfinished, or missing tools never qualify.
+        install(
+            sdk.path(),
+            &["34.0.0", "37.0.0-rc1"],
+            &["android-34", "android-VanillaIceCream"],
+        );
+        std::fs::create_dir_all(sdk.path().join("build-tools/38.0.0")).unwrap();
+        assert_eq!(
+            android_sdk_choice(Some(sdk.path()), None, None),
+            (Some("36.1.0".into()), Some("android-36".into()))
+        );
+        // An explicit override wins even when it is not the highest.
+        assert_eq!(
+            android_sdk_choice(Some(sdk.path()), Some("35.0.0"), Some("android-35")),
+            (Some("35.0.0".into()), Some("android-35".into()))
+        );
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            android_sdk_choice(Some(empty.path()), None, None),
+            (None, None)
+        );
+        assert_eq!(android_sdk_choice(None, None, None), (None, None));
     }
 }

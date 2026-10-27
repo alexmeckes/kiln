@@ -10,9 +10,13 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import zipfile
 from xml.sax.saxutils import quoteattr
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'mobile'))
+from android_sdk import choose  # noqa: E402
 
 
 def run(*args):
@@ -28,11 +32,17 @@ def main():
         raise ValueError('APK output must be new')
     sdk = Path(os.environ['ANDROID_HOME'])
     java = Path(os.environ['JAVA_HOME']) / 'bin'
-    tools = sdk / 'build-tools/35.0.0'
-    platform = sdk / 'platforms/android-35/android.jar'
+    # build-tools >= 35.0.0 and platform >= android-35, highest installed (ENGINE_ANDROID_* override);
+    # the manifest below still targets SDK 35 and supports SDK 26 whichever pair builds it.
+    choice = choose(sdk)
+    if choice['missing']:
+        raise ValueError('Missing Android build prerequisite: ' + '; '.join(choice['missing']))
+    chosen = f"build-tools {choice['build_tools']}, platform {choice['platform']}"
+    tools = sdk / 'build-tools' / choice['build_tools']
+    platform = sdk / 'platforms' / choice['platform'] / 'android.jar'
     for path in [tools / 'aapt', tools / 'zipalign', tools / 'apksigner', platform, java / 'keytool', args.library]:
         if not path.is_file():
-            raise ValueError(f'Missing Android build prerequisite: {path}')
+            raise ValueError(f'Missing Android build prerequisite: {path} ({chosen})')
     config = json.loads((args.resources / 'desktop.json').read_text())
     with tempfile.TemporaryDirectory(prefix='engine-apk-', dir=args.output.parent) as temp:
         work = Path(temp)
