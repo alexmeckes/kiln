@@ -1,0 +1,17 @@
+[package]
+name = "engine_ios_scene"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[features]
+# A per-game wrapper sets this and exports `engine_scene_start` itself with
+# `export_scene_entry!`, so its factory reaches the host without another C function.
+bind-factory = []
+
+[target.'cfg(target_os = "ios")'.dependencies]
+engine_desktop = { workspace = true, features = ["mobile"] }
+engine_runtime.workspace = true
