@@ -13,6 +13,30 @@ historical verification notes; those describe the named build and fixture.
 | Recorded checks and their scope | [Verification](#verification), linked acceptance records and [performance evidence](performance.md) |
 | Unfinished product work | [Remaining roadmap](#remaining-roadmap) |
 
+## Recent integration and design status
+
+As of October 27, 2026, these recent additions are implemented:
+
+| Capability | Available contract |
+| --- | --- |
+| Standalone playtesting | `engine play` opens a native window on macOS; `--target web` serves the standalone browser player. Reuses release export, retains save identity and does not hot-reload. [Launch commands](../README.md#play-without-the-editor). |
+| Large numbers | Opt-in `engine_core::numeric::BigNum`, `EngineBuilder::enable_big_numbers()`, canonical saves, UI formatting tokens, numeric scenario assertions and discovery. [Numeric bounds](big-numbers.md). |
+| Interactive collection rows | Up to three per-row buttons, presentation-only live updates, current-tick activation events, lifetime/source guards, mouse/touch/keyboard input and save restoration. [Collection API](ui-collections.md#collection-buttons-and-live-prices). |
+
+Approved designs remain distinct from executable APIs:
+
+| Design | Implementation boundary |
+| --- | --- |
+| [Platform services](platform-services.md) | SDK purchases, ads, consent/ATT, notifications, analytics and remote configuration remain planned. |
+| [Mobile embedding hosts](mobile-hosts.md) | The C ABI header and compatibility checks exist; the replacement embedding runtime and SDK hosts remain planned. Use the existing [Android](mobile-exports.md) and [iOS](ios-exports.md) export contracts. |
+| [Pixel presentation](pixel-presentation.md) | The proposed pixel pipeline, toon shading, outlines, instance sets and analytic bursts remain planned. Existing sprites, particles and rendering features have their own implemented contracts. |
+| [Stylized UI](ui-stylized.md) | The collection interaction subset is implemented; face states, bitmap fonts, text effects, UI pixel grids and overshoot remain planned. |
+| [Release pipeline](release-pipeline.md) and [device lab](device-lab.md) | Store signing/upload automation and the proposed device-lab system remain planned; existing package/check scripts have narrower documented scope. |
+
+Exact saves require a compatible simulation/catalog and initial content. The
+collection structural-hash change does not migrate older exact saves. Use the
+separate [durable progress](progress-saves.md) contract for game-owned migrations.
+
 ## Runtime primitives
 
 Four opt-in [data primitives](core-primitives.md#data-sharing-primitives) add
@@ -823,6 +847,12 @@ response bounds, and all-or-error failures. Verification batches viewport checks
 without removing cases or diagnostics; no persistent result cache is involved.
 
 The read-only `engine ui-layout` / `engine_ui_layout` / `/api/ui-layout` operation resolves authored geometry at a requested viewport without running startup, returning source revisions, clipped rectangles, scroll bounds, focus order and bounded diagnostics. Wasm uses the same solver against current live UI; optional native virtual-control samples use the same Rust mapping. Neither query advances simulation.
+
+[`engine play`](../README.md#play-without-the-editor) launches the manifest entry
+scene in the native desktop player by default; `--target web` serves the standalone
+browser player. Both reuse release export, preserve the selected development
+preview and omit Studio. Native play keeps one owned package and a per-project
+lease; browser play removes staging before readiness. Sessions do not watch edits.
 
 CLI, loopback HTTP, MCP and Studio share project operations. Agents can discover custom schemas/catalogs/actions, edit stable entity/component addresses, import assets, author/version prefabs, compile game code, inspect diagnostics, run assertions, undo and export. Browser `engineStudio` adds development-only controlled stepping, physical-input mapping, host-state observation and validated save/load; standalone play does not expose this bridge.
 

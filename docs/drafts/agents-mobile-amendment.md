@@ -1,6 +1,6 @@
 # AGENTS.md mobile amendment (draft)
 
-Status: draft from MH-01, pending developer sign-off (U-04) together with
+Status: draft from MH-01, signed off on 2026-10-27 (U-04) together with
 [mobile hosts](../mobile-hosts.md) frozen v1. Nothing here applies yet.
 
 **When.** The package that makes the Swift and Kotlin shells the hosts that the

@@ -7,9 +7,21 @@ their recorded source and host, not every later build.
 
 | Your task | Start here |
 | --- | --- |
+| Play an existing game without Studio | `"$ENGINE" play --project "$PROJECT"`; native window by default; `--target web --no-open` returns a browser URL |
 | Create a game | [Independent-project setup](../README.md#create-an-independent-game), then this page |
 | Edit or repair a game | [Select the application](#find-the-right-application), discover contracts, then make a guarded edit |
 | Change the engine | [AGENTS.md](../AGENTS.md) → one [code-map row](code-map.md#where-to-make-a-change) → its domain contract and checks |
+
+## Check feature availability
+
+Use [implementation status](implementation-status.md#recent-integration-and-design-status)
+and the selected application's `discover` output before authoring an API. A
+merged design or developer sign-off does not mean its fields are registered.
+BigNum requires `EngineBuilder::enable_big_numbers()` in the game factory.
+For collection prices and labels, use `update_ui_collection_presentation`;
+structural replacement intentionally invalidates input captures. Consume
+`UiCollectionEvents` after `features.ui_widgets` and keep purchase rules in the game.
+See the [numeric](big-numbers.md) and [collection](ui-collections.md) contracts.
 
 ## Find the right application
 
@@ -78,6 +90,13 @@ Both forms refuse pending transaction recovery and never run game startup.
 
 Game rules belong in the game's Rust crate. Author scenes through shared project
 operations. Generated `web/pkg`, `target`, `.engine/builds` and exports are outputs.
+
+For human playtesting, use `"$ENGINE" play --project "$PROJECT"` to launch the
+native desktop window. It uses the manifest entry scene, preserves the selected
+dev preview and pins the session's release export. Close the window to finish.
+`--target web --no-open` instead serves a standalone browser player and emits its
+URL on stderr as `event:"play_ready"`; Ctrl-C stops serving. It does not watch edits or
+constitute acceptance evidence. See [launch cost, saves and options](../README.md#play-without-the-editor).
 
 ## Choose the smallest useful check
 

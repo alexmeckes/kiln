@@ -5,6 +5,20 @@ Run commands from the repository root. Start with the relevant row in the
 change. The [agent quickstart](../docs/agent-quickstart.md) describes public
 operations. Scripts are callers of those operations, not alternate engine APIs.
 
+For manual play without Studio, use `target/debug/engine play --project GAME`.
+It opens a native desktop window using the manifest entry scene; `--target web`
+selects the standalone browser player. See
+[launch options and build cost](../README.md#play-without-the-editor). Verify the
+browser launcher with `node scripts/check-play-launcher.mjs --output NEW_DIRECTORY` after
+building the SDK CLI and Wasm. This reuses the bundled physics scene, checks real
+WebGL/WebGPU controls and exact save restoration, and stops its owned server and
+browser. It retains screenshots/logs only; it creates no game or private cache.
+`python3 scripts/check-native-play-launcher.py --output NEW_DIRECTORY` checks the
+default native window on an unlocked Mac, including exact save/load and relaunch.
+It reuses the bundled scene and SDK cache, retains tapes/reports/saves, and leaves
+one normal play package under `.engine/play/native/package`. It does not establish
+Windows execution or custom-game factory parity.
+
 Browser helpers using `performance-browser.mjs` resolve the pinned Playwright
 version from this checkout by default. For a read-only SDK, install the version
 in the SDK's `package.json` in a separate writable npm package, install Chromium

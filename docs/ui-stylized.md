@@ -1,9 +1,12 @@
 # Stylized pixel UI (design)
 
-Status: **design, pending developer sign-off**. Not implemented (drafted
-2026-10-26). Nothing below exists yet; [implementation status](implementation-status.md)
-stays authoritative. Three packages build it: part A, B and C in one, D and E in
-the second, F in the third (see [Packages and order](#packages-and-order)).
+Status: **design approved on 2026-10-27; collection interaction subset implemented**.
+Part F's structural sources, collection buttons, live-price updates and activation
+handling are available through the [current collection API](ui-collections.md).
+The face, bitmap-font, text-effect, pixel-grid and overshoot work in parts A–E,
+and their extensions to part F, remain planned. [Implementation status](implementation-status.md)
+is authoritative; approved design fields are not automatically accepted by the
+runtime. The original package breakdown remains below for the remaining work.
 Companion designs: [pixel presentation](pixel-presentation.md) (integer fit `k`,
 UI pixel size decision 2) and [mobile hosts](mobile-hosts.md) (device-scale UI
 rasterization, aliased fonts). A change to a schema, bound or state class here

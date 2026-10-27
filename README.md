@@ -20,6 +20,7 @@ explains shared project operations and guarded edits.
 
 | Task | Start here |
 | --- | --- |
+| Play without the editor | [`engine play`](#play-without-the-editor) |
 | Run the editor | [Bundled Studio](#run-the-bundled-studio) |
 | Build a game | [Independent project](#create-an-independent-game) → [agent quickstart](docs/agent-quickstart.md) |
 | Work in an existing game | [Select the application](docs/agent-quickstart.md#find-the-right-application) → [discover its contracts](docs/discovery.md) |
@@ -75,6 +76,22 @@ Full public-preview gates and broader agent-productivity evaluation remain open.
 Use an existing [reference game](#play-and-debug-the-reference-games) or your own
 small fixture to reproduce a blocker before adding engine behavior. Verify the
 intended target with representative content and explicit gameplay assertions.
+
+## Implemented features and approved designs
+
+The capability table below describes code you can use now. Recent additions include
+[`engine play`](#play-without-the-editor) for standalone playtesting,
+[BigNum](docs/big-numbers.md) for deterministic large non-negative values, and
+[collection buttons](docs/ui-collections.md#collection-buttons-and-live-prices)
+whose clicks and scrolling survive live price updates.
+
+Several approved documents describe future work: platform SDK services (ads,
+purchases and consent), the replacement mobile embedding hosts, pixel/toon
+presentation, broader stylized UI, and store release automation. These are not
+shipping features simply because their design PRs are merged. Existing bounded
+Android/iOS exports remain available. See the
+[implementation/design boundary](docs/implementation-status.md#recent-integration-and-design-status)
+before choosing an API or export target.
 
 ## Choose a runtime
 
@@ -200,6 +217,53 @@ Exact checkpoints require compatible simulation and content. For progress across
 updates, use explicit game-owned [progress migrations](docs/progress-saves.md).
 New projects share the [pause/resume/save flow](docs/player-controls.md).
 
+## Play without the editor
+
+For an independent game, launch its `engine.toml` entry scene directly:
+
+```sh
+target/debug/engine play --project ../my-game
+```
+
+This opens a native Rust/wgpu game window on macOS, without Studio.
+Close the window to finish; Escape pauses/resumes, F5 saves and F9 loads paused.
+Use `--scene scenes/another.scene.json` to choose a different scene. For the
+bundled scene-only project:
+
+```sh
+target/debug/engine play --project . --scene examples/physics.scene.json
+```
+
+The launcher reuses release export and its application/asset validation. A first
+launch or source change may compile release artifacts and the native player;
+export preparation also builds the project's Wasm payload. Warm launches reuse
+existing compiler caches, and the selected development preview stays selected.
+One generated package lives at `.engine/play/native/package` and is replaced on
+relaunch; concurrent native play sessions for the same project are rejected.
+Saves live outside that package. The default development app ID derives from the
+project's absolute path: use `--app-id com.example.mygame` for a stable identity
+across moves or to match an exported app. `--data-dir PATH` isolates test saves.
+See [native player bounds](docs/native-player.md). The convenience native launcher
+currently targets macOS; Windows retains the existing native export/open route.
+
+To use the standalone browser player instead (also available on Linux):
+
+```sh
+target/debug/engine play --project ../my-game --target web
+```
+
+The web path serves no Studio files or project-editing API. Keep the terminal
+running; Ctrl-C stops its server. `--target web --no-open` prints a structured
+`play_ready` URL on stderr. Port 4181 is the default; use `--port PORT` if occupied,
+or `--port 0` for an available port. Keep the same origin/port to access the same
+browser saves; these are separate from native saves. Sound requires a browser
+gesture. Temporary web export files are removed before readiness; the server
+holds a bounded immutable copy in memory.
+
+Neither launch path watches edits: close/stop and rerun to play a new version.
+Use `engine dev` for Studio's watched authoring loop. For distribution, use
+[export](#export-a-standalone-player) to retain a package.
+
 ## Build games through the agent interface
 
 Start with the [agent quickstart](docs/agent-quickstart.md). The authoring loop is:
@@ -312,6 +376,7 @@ choosing an export. Domain guides describe operations, bounds and verification;
 | Area | Systems | Entry guides |
 | --- | --- | --- |
 | Runtime state | Entity incarnations, atomic entity/component/resource/message batches, read-only preconditions, hierarchy, activation and reparenting | [Lifecycle](docs/entity-lifecycle.md) · [Atomic batches](docs/atomic-commands.md) · [Core](docs/core-primitives.md) |
+| Large-number arithmetic | Opt-in non-negative `BigNum`, canonical save encoding, deterministic native/Wasm arithmetic, UI formatting, scenario assertions and focused discovery | [Big numbers](docs/big-numbers.md) |
 | Runtime queries | Change journals, typed relationships, stable component queries and retained spatial point/volume queries with enter/exit membership and swept trigger intervals | [Data primitives](docs/core-primitives.md#data-sharing-primitives) · [Typed queries](docs/typed-queries.md) · [Volumes](docs/spatial-volumes.md) · [Overlaps](docs/spatial-overlaps.md) · [Swept triggers](docs/swept-triggers.md) |
 | Work and lifetimes | Time domains, owned timers, nested cancellation scopes, scalar modifiers, budgeted resumable jobs with opt-in native parallel steps and checked serial systems | [Time](docs/time-domains.md) · [Scopes](docs/ownership-scopes.md) · [Values](docs/value-modifiers.md) · [Jobs](docs/runtime-jobs.md) · [Checked access](docs/system-access.md) |
 | Gameplay | Typed Rust plugins, hierarchical state machines, behavior trees, sight/hearing memory with opt-in sight budgets and explicit freshness, and reusable character/interaction/objective recipes | [Behaviors](docs/behaviors.md) · [Perception](docs/perception.md) · [Sight budgets](docs/perception-budgeted.md) · [Recipes](#build-games-through-the-agent-interface) |

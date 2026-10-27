@@ -1,8 +1,9 @@
 # Shipping mobile hosts (design)
 
-Status: **frozen v1, pending developer sign-off (U-04)**. Drafted 2026-10-26 and
-frozen 2026-10-27 by the MH-01 contract review. Nothing below exists in the tree
-yet. The current Android and iOS hosts are described by
+Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Drafted 2026-10-26 and
+frozen 2026-10-27 by the MH-01 contract review. The ABI header and compatibility
+checks exist; the replacement shipping hosts and SDK embedding runtime described
+here remain unimplemented. The current Android and iOS hosts are described by
 [mobile exports](mobile-exports.md) and [iOS exports](ios-exports.md), and
 [implementation status](implementation-status.md) stays authoritative: no rule
 here may be cited as current behavior until its package lands with evidence.
@@ -345,7 +346,7 @@ Each frame, `UiWorldAnchor` targets are projected with `renderer.project_world_p
 
 ### Device-scale UI rasterization
 
-- Layout stays in logical points, so browser and desktop layout parity is unchanged.
+- Layout stays in logical points, except grid scenes, which lay out in UI pixels ([stylized pixel UI](ui-stylized.md#e-integer-ui-pixel-grid)). Layout stays identical across browser, desktop and mobile, so layout parity is unchanged.
 - The painter rasterizes at a raster scale chosen by the package setting `ui_raster`, aligned with [pixel presentation](pixel-presentation.md)'s integer divisor from 1 (device pixels) to `k`:
   - `{"mode": "device"}` (default): rasterize at physical pixels and sample 1:1 (divisor 1);
   - `{"mode": "divisor", "divisor": d, "filter": "nearest" | "linear"}`: a fixed integer `d` from 1 to 8, clamped to `[1, k]` when pixel mode is on;
@@ -464,7 +465,7 @@ Provider specifics (all versions pinned in the module fragments; the SDK calls a
 - **Purchases.** StoreKit 2: localized catalog, `purchase` with an `appAccountToken`, a `Transaction.updates` listener started as soon as the driver exists (the module's first `begin_session`, which the binding call sends right after prepare), `Transaction.unfinished` and `currentEntitlements` delivered at attach, `AppStore.sync()` for restore, Ask to Buy as `pending`. Play Billing 8.3 or later: pending purchases enabled, automatic reconnection, `queryPurchasesAsync` at attach and at every return to ACTIVE, and acknowledge/consume only through the commit barrier (Play's 3-day acknowledgement window is easily met). Deterministic tests use a `.storekit` file with `SKTestSession` and a fake billing provider. Play Billing does no on-device verification, so the Android provider checks each `Purchase` signature against `play_license_key` from `platform.toml` before reporting `verification: store_verified`, and reports `unverified` otherwise. A RevenueCat provider implements the same port as an alternative.
 - **Notifications.** The host diffs the game's desired plan against the OS schedule on change and on each exit from ACTIVE. iOS: `UNUserNotificationCenter`, delegate set in the module's `didFinishLaunching`, before scene connection. Android: channels from bindings, `POST_NOTIFICATIONS` on API 33+, inexact WorkManager requests (they survive reboot), never exact alarms, a monochrome small icon. Taps deliver `notifications.opened` (Android through `onNewIntent`).
 - **Haptics, share, review, URLs.** Feedback generators prepared on touch-down / `View.performHapticFeedback`; the share sheet with the host-rendered PNG of B9 (`UIActivityViewController` / `ACTION_SEND` through a `FileProvider`); `AppStore.requestReview(in:)` / the Play In-App Review API; `SFSafariViewController` / Custom Tabs.
-- **Analytics, remote config, crashes.** One provider selected in bindings (Firebase Analytics + Remote Config + Crashlytics, or GameAnalytics with platform-native crash reporting). Submission is consent-gated, with the provider's consent-mode defaults set before the SDK starts and crash collection following `crash.consent` ([platform services](platform-services.md#per-service-semantics)). Remote-config documents arrive as recorded snapshots of at most 16 KiB. The engine live-ops keys (minimum build, per-service kill switches) are read from the journal before any SDK starts (B2). A Rust panic hook writes a bounded `last-fault.json` and a breadcrumb before the fault callback ([release pipeline](release-pipeline.md#crash-reporting), REL-9).
+- **Analytics, remote config, crashes.** One provider selected in bindings (Firebase Analytics + Remote Config + Crashlytics, or GameAnalytics with platform-native crash reporting). Submission is consent-gated, with the provider's consent-mode defaults set before the SDK starts and crash collection following `crash.consent` ([platform services](platform-services.md#per-service-semantics)). The host emits three analytics events outside any game manifest: `perf_bucket`, `recovery_screen{reason}` and `fatal_screen`. They are declared here so that `engine doctor` checks their names against the provider's reserved names and the game's manifest; they stay within the 25-parameter bound, and the package that first emits `perf_bucket` fixes its parameters. Remote-config documents arrive as recorded snapshots of at most 16 KiB. The engine live-ops keys (minimum build, per-service kill switches) are read from the journal before any SDK starts (B2). A Rust panic hook writes a bounded `last-fault.json` and a breadcrumb before the fault callback ([release pipeline](release-pipeline.md#crash-reporting), REL-9).
 - **Updates.** `host.update` comes from the live-ops keys; `system.open_store_page` opens the App Store product page or the Play In-App Updates flow.
 - **Audio session.** iOS `AVAudioSession` category from config (default `ambient`: respects the mute switch, mixes with other audio), set before audio opens; interruptions call `engine_host_audio`. Android `AudioFocusRequest(USAGE_GAME)`; focus changes call `engine_host_audio`.
 - **Capabilities.** Each provider reports availability and a reason (for example no Google Play Services, billing unavailable); the game hides features it cannot use.
