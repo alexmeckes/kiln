@@ -339,6 +339,21 @@ class FromCheck(unittest.TestCase):
         self.assertEqual(A.finish(r)['cases'][0]['status'], 'failed')
         self.assertEqual(r['cases'][0]['attempts'], [{'status': 'failed', 'reason': 'background: timeout'}])
 
+    def test_a_later_check_keeps_the_earlier_attempts(self):
+        write_check(self.root / 'first', emulator=False, passed=False)
+        write_check(self.root / 'second', emulator=False)
+        r = record()
+        r['cases'] = []
+        A.merge_check(r, self.root / 'first', 'mid-android-1')
+        A.merge_check(r, self.root / 'second', 'mid-android-1')
+        life, touch = A.finish(r)['cases']
+        self.assertEqual((life['id'], life['status']), ('DL-LIFE', 'flaky'))
+        self.assertEqual([a['status'] for a in life['attempts']], ['failed', 'passed'])
+        self.assertEqual(life['attempts'][0]['reason'], 'background: timeout')
+        self.assertEqual(life['metrics'], LIFE)  # the newest run's metrics
+        self.assertEqual((touch['status'], [a['status'] for a in touch['attempts']]), ('failed', ['failed']))  # not_run leaves a case alone
+        self.assertFalse(r['passed'])
+
     def test_emulator_and_simulator_output_is_refused(self):
         write_check(self.root / 'emu', emulator=True)
         write_check(self.root / 'sim', emulator=False, kind='ios', simulator=True)

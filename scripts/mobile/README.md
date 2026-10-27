@@ -73,6 +73,9 @@ python3 "$HL" run --device "$SIM_UDID" --label SPK-1 -- \
   [--developer-dir /path/to/Xcode-26.x/Contents/Developer] [--device UDID --identity SHA1 --profile FILE]
 ```
 
+The Xcode that `xcode-select -p` selects (27.1 here) always runs first; each `--developer-dir` adds another
+Xcode (a directory that resolves to one already listed is run once).
+
 Output: `NEW/canary.json`, and per Xcode `NEW/xcode-<version>/simulator/` (exactly what
 `check-ios-player.py` and `check-mobile-replay.mjs NEW/xcode-27.1/simulator web/pkg` read) and
 `.../device/`. `winit_fails` on Xcode 27.1 fires CONT-6. Blocked installs are recorded in `canary.json` as

@@ -4,8 +4,8 @@
   ios-canary.py --output NEW --simulator UDID [--developer-dir DIR]...
                 [--device UDID --identity SHA1 --profile FILE.mobileprovision]
 
-For every developer directory (default: the current `xcode-select -p`; each --developer-dir runs with
-DEVELOPER_DIR set) it records `xcodebuild -version`, prepares the Arena fixture, exports it with
+For every developer directory (the current `xcode-select -p` first, then each --developer-dir, once per resolved
+path; each runs with DEVELOPER_DIR set) it records `xcodebuild -version`, prepares the Arena fixture, exports it with
 `--target ios --ios-platform simulator`, runs check-ios-player.py on the already booted Simulator and
 reads (read-only) the Simulator log for the UIScene-lifecycle warning. With --device it also exports
 `--ios-platform device`, re-signs the app with the developer's chosen identity and profile
@@ -80,6 +80,17 @@ def tail(log, lines=6):
         return ''
 
 
+def developer_directories(extra, selected):
+    """The selected Xcode (`xcode-select -p`) first, then each extra --developer-dir; one entry per resolved directory."""
+    seen, found = set(), []
+    for directory in [selected, *extra]:
+        key = str(Path(directory).resolve()) if directory else ''
+        if key not in seen:
+            seen.add(key)
+            found.append(directory)
+    return found
+
+
 def xcodebuild_version(env):
     done = subprocess.run(['xcodebuild', '-version'], env=env, capture_output=True, text=True, timeout=60)
     match = re.search(r'Xcode (\d+(?:\.\d+)*)\s+Build version (\w+)', done.stdout)
@@ -146,7 +157,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--output', type=Path, required=True, help='new directory for canary.json and the runs')
     parser.add_argument('--simulator', required=True, help='UDID of the developer\'s already booted Simulator')
-    parser.add_argument('--developer-dir', action='append', default=[], help='an Xcode Developer directory; repeatable (default: xcode-select -p)')
+    parser.add_argument('--developer-dir', action='append', default=[], help='an extra Xcode Developer directory, run in addition to the one `xcode-select -p` selects; repeatable')
     parser.add_argument('--device', help='iPhone UDID: also export, sign and run check-ios-device.py')
     parser.add_argument('--identity', help='SHA-1 of the development identity (U-03)')
     parser.add_argument('--profile', type=Path, help='the .mobileprovision (U-03)')
@@ -158,7 +169,8 @@ def main():
     app = resolve(args.app_id)  # the device leg's id; refuses anything that is not an allowlisted fixture
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    developer_dirs = args.developer_dir or [subprocess.run(['xcode-select', '-p'], capture_output=True, text=True, timeout=30).stdout.strip()]
+    selected = subprocess.run(['xcode-select', '-p'], capture_output=True, text=True, timeout=30).stdout.strip()
+    developer_dirs = developer_directories(args.developer_dir, selected)
     fixture = out / 'fixture'
     runs = []
     limitations = ['Simulator and iPhone runs are functional evidence: no performance, thermal or audio claim',
@@ -167,10 +179,10 @@ def main():
     try:
         for developer_dir in developer_dirs:
             env = dict(os.environ, DEVELOPER_DIR=developer_dir)
-            version = xcodebuild_version(env) if Path(developer_dir).is_dir() else None
+            version = xcodebuild_version(env) if developer_dir and Path(developer_dir).is_dir() else None
             if version is None:
                 runs.append({'xcode': None, 'developer_dir': developer_dir, 'macos': macos,
-                             'simulator': stage(False, 'prerequisites', f'no usable Xcode at {developer_dir}'), 'device': None})
+                             'simulator': stage(False, 'prerequisites', f'no usable Xcode at {developer_dir or "xcode-select -p"}'), 'device': None})
                 continue
             number = tuple(int(p) for p in version[0].split('.'))
             run = {'xcode': f'{version[0]} ({version[1]})', 'xcode_major': number[0], 'xcode_version': number, 'developer_dir': developer_dir, 'macos': macos}

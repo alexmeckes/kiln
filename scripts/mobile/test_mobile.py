@@ -168,6 +168,19 @@ class Canary(unittest.TestCase):
         self.assertEqual(canary.decide([run(26, (26, 4), fail_check), run(27, (27, 1), ok)]), 'winit_ok')
         self.assertEqual(canary.decide([]), 'inconclusive')
 
+    def test_a_developer_dir_adds_to_the_selected_xcode(self):
+        canary = load('ios-canary.py')
+        with tempfile.TemporaryDirectory() as tmp:
+            selected, other = Path(tmp) / 'Xcode-27/Developer', Path(tmp) / 'Xcode-26/Developer'
+            for directory in (selected, other):
+                directory.mkdir(parents=True)
+            link = Path(tmp) / 'selected-link'
+            link.symlink_to(selected)
+            self.assertEqual(canary.developer_directories([], str(selected)), [str(selected)])
+            self.assertEqual(canary.developer_directories([str(other)], str(selected)), [str(selected), str(other)])
+            self.assertEqual(canary.developer_directories([str(other), str(link), str(other)], str(selected)), [str(selected), str(other)])
+            self.assertEqual(canary.developer_directories([str(other)], ''), ['', str(other)])
+
     def test_the_uiscene_warning_is_recognised(self):
         canary = load('ios-canary.py')
         self.assertTrue(canary.uiscene_warning('Game[1] UIScene lifecycle will soon be required. Failure to adopt will result in an assert'))

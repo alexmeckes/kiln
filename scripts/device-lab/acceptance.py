@@ -490,9 +490,11 @@ def add_case(record, id, device, status, automation, metrics=None, thresholds=No
     case = {'id': id, 'device': device, 'status': status, 'automation': automation, 'metrics': metrics,
             'thresholds': dict(thresholds), 'evidence': list(evidence),
             'attempts': list(attempts) if attempts is not None else [{'status': status}]}
-    if replace:
-        record['cases'] = [c for c in record['cases'] if (c['id'], c['device']) != (id, device)]
-    record['cases'].append(case)
+    at = next((i for i, c in enumerate(record['cases']) if (c['id'], c['device']) == (id, device)), None) if replace else None
+    if at is None:
+        record['cases'].append(case)
+    else:
+        record['cases'][at] = case  # a replacement keeps its place in the list
     return case
 
 
@@ -585,15 +587,27 @@ def cases_from_check(check_dir, run_dir=None):
 
 
 def merge_check(record, check_dir, device, run_dir=None):
-    """Add the DL-LIFE/DL-TOUCH cases of a physical-device check to `record`; refuses emulator/Simulator output."""
+    """Add the DL-LIFE/DL-TOUCH cases of a physical-device check to `record`; refuses emulator/Simulator output.
+
+    A case the record already holds for this device keeps its attempts: the new result is appended and the status is
+    re-derived by the flake rule, so a failure followed by a pass reads `flaky`, never `passed`. A `not_run` result says
+    nothing, so it neither adds an attempt nor changes an existing case.
+    """
     facts, cases, parity = cases_from_check(check_dir, run_dir)
     if facts['simulated']:
         raise ValueError(f"refusing {check_dir}: {facts['simulated']}; emulator and Simulator runs never become acceptance records")
     if facts['app_id'] != record['build']['app_id']:
         raise ValueError(f"check app {facts['app_id']} differs from the record's {record['build']['app_id']}")
     for case in cases:
-        add_case(record, case['id'], device, case['status'], case['automation'], case['metrics'], evidence=case['evidence'],
-                 attempts=[{'status': case['status'], **({'reason': case['reason'][:512]} if case['reason'] else {})}], replace=True)
+        existing = next((c for c in record['cases'] if (c['id'], c['device']) == (case['id'], device)), None)
+        if existing is not None and case['status'] == 'not_run':
+            continue
+        attempts = list(existing['attempts']) if existing else []
+        if len(attempts) >= MAX_ATTEMPTS:
+            raise ValueError(f"{case['id']} on {device} already has {MAX_ATTEMPTS} attempts; a case keeps every attempt and holds at most that many")
+        attempts.append({'status': case['status'], **({'reason': case['reason'][:512]} if case['reason'] else {})})
+        add_case(record, case['id'], device, derived_status(attempts), case['automation'], case['metrics'], evidence=case['evidence'],
+                 attempts=attempts, replace=True)
     if parity:
         attach_parity(record, parity)
     return record
