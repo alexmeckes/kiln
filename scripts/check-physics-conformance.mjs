@@ -124,6 +124,26 @@ function angularLimitBehavior(snapshot) {
   return { tick: snapshot.tick, ...state };
 }
 
+const coinIds = [2, 3, 4, 5, 6, 7].map((n) => `a8200000-0000-4000-8000-00000000000${n}`);
+
+function coinBehavior(snapshot) {
+  const heights = coinIds.map(
+    (id) => snapshot.scene.entities[id].components['engine.transform3d@1'].translation[1],
+  );
+  const minY = Math.min(...heights);
+  // The floor is at y = -0.03 and a resting coin's centre is 0.02 above it.
+  assert.ok(minY > -0.1, `A coin fell through the two-sided mesh: ${heights}`);
+  if (snapshot.tick === 600) {
+    for (const y of heights) {
+      assert.ok(
+        Math.abs(y + 0.01) <= 0.003,
+        `Coin must rest on the mesh at y = -0.01: ${heights}`,
+      );
+    }
+  }
+  return { tick: snapshot.tick, min_y: minY };
+}
+
 function checkScene(filename, observeBehavior = null) {
   const scene = resolve(root, filename);
   const source = readFileSync(scene, 'utf8');
@@ -239,6 +259,7 @@ function checkScene(filename, observeBehavior = null) {
         ...(observeBehavior === angularLimitBehavior
           ? ['asymmetric angular limit with sustained velocity motor and initial violation']
           : []),
+        ...(observeBehavior === coinBehavior ? ['thin hulls rest on a two-sided mesh'] : []),
         'saved state continuation',
       ],
       hashes,
@@ -258,6 +279,7 @@ console.log(
       scenes: [
         checkScene('examples/physics.scene.json'),
         checkScene('examples/physics-mesh.scene.json'),
+        checkScene('examples/physics-coins.scene.json', coinBehavior),
         checkScene('examples/physics-joints.scene.json', jointBehavior),
         checkScene(angularLimitFixture(), angularLimitBehavior),
       ],
