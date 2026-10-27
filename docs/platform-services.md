@@ -1,6 +1,6 @@
 # Platform services (design)
 
-Status: **frozen v1, pending developer sign-off (U-04)**. Drafted 2026-10-26 and
+Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Drafted 2026-10-26 and
 frozen the same day by the PS-0 contract review. Nothing in this guide exists in
 the tree yet. [Implementation status](implementation-status.md) stays
 authoritative, and no contract here may be cited as current behavior until its

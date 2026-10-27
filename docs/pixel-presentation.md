@@ -1,6 +1,6 @@
 # Pixel presentation for 3D scenes (design)
 
-Status: **frozen v1, pending developer sign-off (U-04)**. Design, not
+Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Design, not
 implemented (drafted 2026-10-26, frozen 2026-10-26). None of the
 `render_pipeline.pixel` block, toon shading, outlines, instance sets or analytic
 bursts below exists yet; [implementation status](implementation-status.md) stays
