@@ -1236,6 +1236,7 @@ version = "0.1.0"
 dependencies = [
  "bevy_ecs",
  "engine_model",
+ "engine_numeric",
  "glam 0.30.10",
  "libm",
  "serde",

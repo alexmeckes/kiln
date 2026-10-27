@@ -28,11 +28,13 @@ List matching names and short descriptions:
 ```
 
 Omit `kind` to search all categories. Kinds are `component`, `resource`, `action`,
-`system`, `startup`, `operation` and `recipe`. Search matches names and descriptions without
-case sensitivity; it is a text filter, not semantic search. The response includes
-`rows`, `matched_count` and `next_cursor`. Each row identifies its kind, exact name
-and descriptor revision. Shortened descriptions explicitly set
+`system`, `startup`, `operation`, `recipe` and `numeric_type`. Search matches names
+and descriptions without case sensitivity; it is a text filter, not semantic search.
+The response includes `rows`, `matched_count` and `next_cursor`. Each row identifies
+its kind, exact name and descriptor revision. Shortened descriptions explicitly set
 `description_truncated`; schema data is never shortened into a success response.
+`numeric_type` lists `engine.bignum@1` (its schema, UI tokens and assertion form)
+only for applications that call `enable_big_numbers`; see [big numbers](big-numbers.md).
 
 Fetch an exact registered descriptor:
 

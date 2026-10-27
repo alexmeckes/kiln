@@ -2,18 +2,39 @@
 // every oracle vector (transcendentals included), every exact result must equal
 // the Python oracle, every transcendental must be within its tolerance, and the
 // bench targets must hold. Run from the worktree root:
-//   node crates/engine_numeric/examples/verify_bignum.mjs
+//   node crates/engine_numeric/examples/verify_bignum.mjs [--vectors P] [--no-bench] [--report P]
+// --vectors checks another file in the same format (the EI-029 stress files from
+// `scripts/bignum-oracle.py --stress`), --no-bench skips the timing section and
+// --report moves the JSON report. Relative paths are relative to the worktree root.
 // Follows crates/engine_core/examples/verify_progress.mjs, minus wasm-bindgen:
 // the Wasm example is a raw cdylib that needs no imports.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-const vectorsPath = 'test-assets/bignum/vectors.json';
 const wasmPath = 'target/wasm32-unknown-unknown/release/examples/bignum_vectors_wasm.wasm';
-const reportPath = resolve(root, 'test-results/bignum/verify.json');
+
+const options = {
+  vectors: 'test-assets/bignum/vectors.json',
+  report: 'test-results/bignum/verify.json',
+  bench: true,
+};
+const argv = process.argv.slice(2);
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === '--no-bench') {
+    options.bench = false;
+  } else if (argv[i] === '--vectors' || argv[i] === '--report') {
+    const name = argv[i].slice(2);
+    options[name] = argv[++i];
+    if (!options[name]) throw new Error(`--${name} needs a path`);
+  } else {
+    throw new Error(`unknown argument ${argv[i]}`);
+  }
+}
+const vectorsPath = options.vectors;
+const reportPath = resolve(root, options.report);
 
 const run = (program, args, capture = false) =>
   execFileSync(program, args, {
@@ -152,27 +173,45 @@ const PASSES = 1000;
 const PAIRS = 1000;
 const TRIALS = 5;
 
-const native = JSON.parse(
-  run('cargo', ['run', '--locked', '--quiet', '--release', '-p', 'engine_numeric', '--example', 'bignum_bench'], true),
-);
-const wasmNs = {};
-OPS.forEach((name, op) => {
-  wasm.bench(op, 5); // warm up
-  const trials = [];
-  for (let i = 0; i < TRIALS; i++) {
-    const start = performance.now();
-    wasm.bench(op, PASSES);
-    trials.push(performance.now() - start);
-  }
-  trials.sort((a, b) => a - b);
-  wasmNs[name] = Math.round((trials[TRIALS >> 1] * 1e6) / (PASSES * PAIRS) * 10) / 10;
-});
-const bench = { native_ns: native, wasm_ns: wasmNs, target_ns: TARGET_NS, wasm_over_native: {} };
-for (const name of OPS) {
-  bench.wasm_over_native[name] = Math.round((wasmNs[name] / native[name]) * 100) / 100;
-  if (!(native[name] <= TARGET_NS[name])) fail(`${name} native ${native[name]} ns exceeds ${TARGET_NS[name]} ns`);
-  if (!(wasmNs[name] <= WASM_FACTOR * native[name])) {
-    fail(`${name} wasm ${wasmNs[name]} ns exceeds ${WASM_FACTOR}x native ${native[name]} ns`);
+let bench = null;
+if (options.bench) {
+  const native = JSON.parse(
+    run(
+      'cargo',
+      [
+        'run',
+        '--locked',
+        '--quiet',
+        '--release',
+        '-p',
+        'engine_numeric',
+        '--example',
+        'bignum_bench',
+      ],
+      true,
+    ),
+  );
+  const wasmNs = {};
+  OPS.forEach((name, op) => {
+    wasm.bench(op, 5); // warm up
+    const trials = [];
+    for (let i = 0; i < TRIALS; i++) {
+      const start = performance.now();
+      wasm.bench(op, PASSES);
+      trials.push(performance.now() - start);
+    }
+    trials.sort((a, b) => a - b);
+    wasmNs[name] = Math.round(((trials[TRIALS >> 1] * 1e6) / (PASSES * PAIRS)) * 10) / 10;
+  });
+  bench = { native_ns: native, wasm_ns: wasmNs, target_ns: TARGET_NS, wasm_over_native: {} };
+  for (const name of OPS) {
+    bench.wasm_over_native[name] = Math.round((wasmNs[name] / native[name]) * 100) / 100;
+    if (!(native[name] <= TARGET_NS[name])) {
+      fail(`${name} native ${native[name]} ns exceeds ${TARGET_NS[name]} ns`);
+    }
+    if (!(wasmNs[name] <= WASM_FACTOR * native[name])) {
+      fail(`${name} wasm ${wasmNs[name]} ns exceeds ${WASM_FACTOR}x native ${native[name]} ns`);
+    }
   }
 }
 
@@ -186,13 +225,14 @@ try {
 const report = {
   ok: failures.length === 0,
   engine_sha: sha,
+  vectors_path: vectorsPath,
   vectors: vectors.length,
   native_wasm_byte_identical: identical,
   per_op: perOp,
   bench,
   failures,
 };
-mkdirSync(resolve(root, 'test-results/bignum'), { recursive: true });
+mkdirSync(dirname(reportPath), { recursive: true });
 writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
 console.log(JSON.stringify({ ok: report.ok, vectors: report.vectors, native_wasm_byte_identical: identical, bench }, null, 2));
 if (!report.ok) process.exit(1);

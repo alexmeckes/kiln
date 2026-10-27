@@ -1,8 +1,9 @@
-# Big numbers (design)
+# Big numbers
 
-Status: **design, not implemented** (drafted 2026-10-26). No `engine_numeric`
-crate exists yet; [implementation status](implementation-status.md) stays
-authoritative. Companion design: [platform services](platform-services.md).
+Status: **implemented** (designed 2026-10-26). `crates/engine_numeric` came from
+PS-N1; the integration (`engine_core::numeric`, the UI tokens, scenario
+assertions and discovery) from PS-N2. [Implementation status](implementation-status.md)
+stays authoritative. Companion design: [platform services](platform-services.md).
 
 The representation, arithmetic rules and canonical text below are **frozen as of
 2026-10-26** so the first implementation can build against them while the
@@ -20,7 +21,9 @@ arithmetic and the same canonical text.
 
 `crates/engine_numeric` is a **leaf crate** whose only dependencies are `serde`
 and `libm` (exact version pin). `engine_core` re-exports it as
-`engine_core::numeric::BigNum`. Pure game-rule crates and bot simulators can
+`engine_core::numeric::BigNum` (with `NumError`, `Notation` and `BIGNUM_TYPE`, the
+catalog name `engine.bignum@1`); `engine_features` and `engine_cli` use that
+re-export. Pure game-rule crates and bot simulators can
 depend on the leaf alone, without the engine, which keeps them portable and fast.
 It contains no game rules.
 
@@ -42,12 +45,12 @@ All operations are correctly rounded with ties-to-even, using `u128` intermediat
 
 - `add` / `sub`: align when the exponent difference is at most 19 (`sig × 10^d ≤ 10^37`); beyond that the larger operand is already the exact rounded result. `checked_sub` returns `None` for a negative result; `saturating_sub` floors at zero.
 - `mul`: 36-digit product, then renormalize.
-- `div`: `sig_a × 10^18 / sig_b` with the remainder as a sticky bit.
+- `div`: `sig_a × 10^18 / sig_b` when `sig_a ≥ sig_b` and `sig_a × 10^19 / sig_b` otherwise, so the quotient always has 19 digits (18 kept, one guard), with the remainder as a sticky bit.
 - `powi(u32)`: square-and-multiply with rounding at each step; deterministic, error at most `2·log2(n)` units in the last place.
-- `log10`, `ln`, `exp10`, `pow_f64`, `root(n)`: **libm only**, bit-identical between native and Wasm, relative accuracy about `1e-15 · max(1, |log10 result|)`.
+- `log10`, `ln`, `exp10`, `pow_f64`, `root(n)`: **libm only**, bit-identical between native and Wasm. Accuracy: `log10` and `ln` (`f64` results) have absolute error at most `1e-15 · max(1, |result|)`; `exp10` and `root` have relative error at most `1e-15 · max(1, |log10 result|)`; `pow_f64` has relative error at most `1.5e-15 · max(1, |log10 result|)`, because `|p|` multiplies the error of `log10(x)`, which is largest just below 0.5 where `exp + log10(m)` cancels. The derivation is in the `engine_numeric` crate docs.
 - `floor`, `ceil`, `round`, `to_u64_checked`, `Ord`, `Eq`, `Hash`, `min`, `max`.
 
-Conversions: `from_u64` is exact below 10^18. `from_f64` goes through Rust's shortest round-trip `{:e}` formatting (implemented in `core`, deterministic) and rejects NaN, infinities and negatives. `mul_f64(x) = mul(from_f64(x))`. `to_f64` parses the canonical text and saturates.
+Conversions: `from_u64` is exact below 10^18. `from_f64` goes through Rust's shortest round-trip `{:e}` formatting (implemented in `core`, deterministic) and rejects NaN, infinities and negatives. On an exact tie between the two neighbours of the shortest length, `{:e}` takes the upper one, not Python's even one: `0x42ec0e0bdf4d8014` is `246773234428928.625` and gives `2.4677323442892863e14`. `mul_f64(x) = mul(from_f64(x))`. `to_f64` parses the canonical text and saturates.
 
 Authoritative code must use these paths, never `std` float transcendentals, consistent with the engine's pinned `libm` rule.
 
@@ -61,23 +64,23 @@ The serde form is a string with exactly one spelling per value:
 
 Deserialization parses leniently, re-formats and rejects any non-canonical input, so `canonical_hash` equality equals value equality. `BigNum::parse_lenient` (≤ 64 characters, `^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$`) serves authoring and assertions.
 
-JSON Schema: `{"type":"string","maxLength":40,"pattern":"…","x-engine-type":"engine.bignum@1"}`, listed in the catalog as `numeric_types` beside the existing integer-transport note.
+JSON Schema: `{"type":"string","maxLength":40,"pattern":"…","x-engine-type":"engine.bignum@1"}`, listed in the catalog as `numeric_types` beside the existing integer-transport note. The entry appears only after `EngineBuilder::enable_big_numbers()`: an application that never calls it keeps its historical catalog and `catalog_hash` (which binds checkpoints). `numeric_types["engine.bignum@1"]` holds `description`, `schema`, `ui_tokens` and `assertion`, and discovery lists it as kind `numeric_type`. Tokens and assertions work without the call.
 
 ## Display
 
 Display is presentation only and **floors**, so a player never sees an amount they cannot afford.
 
 - Notations: `Suffix` (K M B T Qa Qi Sx Sp Oc No Dc, then letter pairs), `Letters` (aa, ab, …), `Scientific`, `Engineering`.
-- UI binding tokens in `crates/engine_features/src/ui.rs`: `{value:big}` (3 significant digits), `{value:big.N}`, `{value:sci.N}`, `{value:eng.N}`, `{value:letters.N}` with N = 1..6. They accept canonical BigNum strings or safe numbers. UI text is checkpointed state, so token output must be identical in native and Wasm.
+- UI binding tokens (`crates/engine_features/src/ui.rs`, grammar in `ui_numeric.rs`): `{value:big}` (suffix notation, 3 significant digits), `{value:big.N}`, `{value:sci.N}`, `{value:eng.N}`, `{value:letters.N}` with N a single digit 1..6. Only `big` has a default digit count; `{value:sci}` and the like are rejected. They accept canonical BigNum strings, JSON integers that fit a `u64` and other non-negative finite numbers; a negative number, a non-canonical string or any other JSON type is an error, like `{value:.N}` on a non-number. The text is `BigNum::display` exactly. UI text is checkpointed state, so token output must be identical in native and Wasm; display uses integer arithmetic only.
 - The decimal separator is `.` in version 1; locale-aware formatting is an open question.
 
 ## Scenario assertions
 
-Scenario assertions gain `"numeric": "big"` for `eq`, `lt`, `lte`, `gt` and `gte`, accepting canonical or lenient operands at a JSON pointer ([scenario feedback](scenario-feedback.md)).
+Scenario assertions gain `"numeric": "big"` for `eq`, `lt`, `lte`, `gt` and `gte`, accepting canonical or lenient operands at a JSON pointer ([scenario feedback](scenario-feedback.md)). The `value` is a string read with `BigNum::parse_lenient` (underflow flushes to zero; overflow and malformed text are `invalid_assertion`) or a non-negative JSON number. The actual value at the pointer is read by the same rule and compared with `BigNum`'s ordering, so `"1.5e3"` equals `"1500"`; a missing or unparseable actual value fails the row. Above 2^53 authors use strings, because JSON numbers stay inside the wire contract. Result rows gain `"numeric":"big"`.
 
 ## Proof
 
-- `scripts/bignum-oracle.py` uses Python's standard `decimal` module (precision 18, `ROUND_HALF_EVEN`) as an independent oracle and writes at least 20,000 vectors to `test-assets/bignum/vectors.json`, covering add, sub, mul, div, parse, format, rounding ties, alignment boundaries (d = 18, 19, 20), carry renormalization and exponent limits.
+- `scripts/bignum-oracle.py` uses Python's standard `decimal` module (precision 18, `ROUND_HALF_EVEN`) as an independent oracle and writes at least 20,000 vectors to `test-assets/bignum/vectors.json`, covering add, sub, mul, div, parse, format, rounding ties, alignment boundaries (d = 18, 19, 20), carry renormalization and exponent limits. Its `from_f64` model follows Rust's tie rule (committed tie vectors), and `pow_f64` has 400 vectors in each of five base regions held to the `1.5e-15` bound. `--stress N --stress-dir DIR` writes N `pow_f64` vectors per region (plus `log10` and `root` for every tenth base) to separate files that `verify_bignum.mjs --vectors FILE --no-bench` checks natively and in Wasm; it never touches the committed file.
 - `crates/engine_numeric/examples/bignum_vectors.rs` with a `verify_bignum.mjs` driver checks native against wasm32 bit-for-bit, transcendentals included, following `crates/engine_core/examples/verify_progress.mjs`.
 - Bench targets on a native release build: add/mul ≤ 60 ns, div ≤ 150 ns, pow ≤ 300 ns; Wasm within 4× native.
 

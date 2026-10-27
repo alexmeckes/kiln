@@ -1,3 +1,4 @@
+use crate::ui_numeric;
 use engine_core::{Component, EngineWorld, TickContext};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -105,7 +106,7 @@ pub fn validate_ui(element: &UiElement) -> Result<(), String> {
             || binding_tokens(&binding.format).is_err())
     {
         return Err(
-            "UI binding needs bounded resource/JSON pointer and a format containing {value} or {value:.0} through {value:.6}".into(),
+            "UI binding needs bounded resource/JSON pointer and a format containing {value}, {value:.0} through {value:.6}, {value:big}, or {value:big.N}, {value:sci.N}, {value:eng.N} or {value:letters.N} with N 1 through 6".into(),
         );
     }
     Ok(())
@@ -117,26 +118,40 @@ pub fn validate_ui_state(state: &UiState) -> Result<(), String> {
         Ok(())
     }
 }
+/// What a `{value...}` token substitutes: the plain scalar spelling (with an
+/// optional decimal precision) or a big-number notation (`ui_numeric`).
+#[derive(Clone, Copy)]
+enum TokenKind {
+    Scalar(Option<usize>),
+    Big(ui_numeric::BigFormat),
+}
+
 /// Find bounded substitution tokens without treating surrounding text as code.
 /// Other braces remain literal, but misspelled value tokens are rejected.
-fn binding_tokens(format: &str) -> Result<Vec<(usize, usize, Option<usize>)>, String> {
+fn binding_tokens(format: &str) -> Result<Vec<(usize, usize, TokenKind)>, String> {
     let mut tokens = Vec::new();
     let mut offset = 0;
     while let Some(start) = format[offset..].find("{value") {
         let start = offset + start;
         let end = start + format[start..].find('}').ok_or("Unclosed UI value token")? + 1;
         let token = &format[start..end];
-        let precision = if token == "{value}" {
-            None
+        let kind = if token == "{value}" {
+            TokenKind::Scalar(None)
         } else if token.len() == 10
             && token.starts_with("{value:.")
             && (b'0'..=b'6').contains(&token.as_bytes()[8])
         {
-            Some(usize::from(token.as_bytes()[8] - b'0'))
+            TokenKind::Scalar(Some(usize::from(token.as_bytes()[8] - b'0')))
+        } else if let Some(big) = token
+            .strip_prefix("{value:")
+            .and_then(|rest| rest.strip_suffix('}'))
+            .and_then(ui_numeric::BigFormat::parse)
+        {
+            TokenKind::Big(big)
         } else {
-            return Err("UI numeric format requires {value:.0} through {value:.6}".into());
+            return Err("UI numeric format requires {value:.0} through {value:.6}, {value:big} or {value:big.N}, {value:sci.N}, {value:eng.N}, {value:letters.N} with N 1 through 6".into());
         };
-        tokens.push((start, end, precision));
+        tokens.push((start, end, kind));
         offset = end;
     }
     if tokens.is_empty() {
@@ -145,7 +160,11 @@ fn binding_tokens(format: &str) -> Result<Vec<(usize, usize, Option<usize>)>, St
     Ok(tokens)
 }
 
-fn scalar_text(value: &Value, precision: Option<usize>) -> Result<String, String> {
+fn scalar_text(value: &Value, kind: TokenKind) -> Result<String, String> {
+    let precision = match kind {
+        TokenKind::Big(big) => return big.format(value),
+        TokenKind::Scalar(precision) => precision,
+    };
     if let Some(precision) = precision {
         let number = value
             .as_f64()
@@ -183,8 +202,8 @@ pub fn resolve_ui_text(element: &UiElement, resource: Option<&Value>) -> Result<
     let tokens = binding_tokens(&binding.format)?;
     let mut result = String::new();
     let mut offset = 0;
-    for (start, end, precision) in tokens {
-        let text = scalar_text(value, precision)?;
+    for (start, end, kind) in tokens {
+        let text = scalar_text(value, kind)?;
         let literal = &binding.format[offset..start];
         if result
             .len()

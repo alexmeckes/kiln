@@ -7,9 +7,11 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub(crate) mod device;
+mod numeric;
 mod preparation;
 mod response;
 mod ui;
+pub use numeric::NumericMode;
 pub use response::ScenarioResponse;
 pub use ui::UiObservation;
 
@@ -145,6 +147,9 @@ pub struct Assertion {
         skip_serializing_if = "Option::is_none"
     )]
     pub value: Option<Value>,
+    /// Compare as big numbers (`"big"`); see `docs/big-numbers.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub numeric: Option<NumericMode>,
 }
 fn present_value<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(input).map(Some)
@@ -750,6 +755,10 @@ pub(crate) fn validate_assertions(assertions: &[Assertion]) -> Result<(), CliErr
                 json!({"path":assertion.path}),
             ));
         }
+        if let Some(mode) = assertion.numeric {
+            mode.validate(assertion)?;
+            continue;
+        }
         let valid = match assertion.op {
             Operator::Exists => assertion.value.as_ref().is_none_or(Value::is_boolean),
             Operator::Eq => assertion.value.is_some(),
@@ -779,28 +788,35 @@ pub(crate) fn evaluate_assertions(
                 Operator::Exists => assertion.value.clone().unwrap_or(json!(true)),
                 _ => assertion.value.clone().unwrap_or(Value::Null),
             };
-            let matches = match assertion.op {
-                Operator::Exists => actual.is_some() == expected.as_bool().unwrap(),
-                Operator::Eq => actual.is_some_and(|value| semantic_equal(value, &expected)),
-                _ => actual
-                    .and_then(Value::as_f64)
-                    .zip(expected.as_f64())
-                    .is_some_and(|(actual, expected)| match assertion.op {
-                        Operator::Lt => actual < expected,
-                        Operator::Lte => actual <= expected,
-                        Operator::Gt => actual > expected,
-                        Operator::Gte => actual >= expected,
-                        _ => false,
-                    }),
+            let matches = match assertion.numeric {
+                Some(mode) => mode.holds(actual, &expected, &assertion.op),
+                None => match assertion.op {
+                    Operator::Exists => actual.is_some() == expected.as_bool().unwrap(),
+                    Operator::Eq => actual.is_some_and(|value| semantic_equal(value, &expected)),
+                    _ => actual
+                        .and_then(Value::as_f64)
+                        .zip(expected.as_f64())
+                        .is_some_and(|(actual, expected)| match assertion.op {
+                            Operator::Lt => actual < expected,
+                            Operator::Lte => actual <= expected,
+                            Operator::Gt => actual > expected,
+                            Operator::Gte => actual >= expected,
+                            _ => false,
+                        }),
+                },
             };
-            json!({
+            let mut row = json!({
                 "path": assertion.path,
                 "op": assertion.op,
                 "expected": expected,
                 "actual": actual,
                 "actual_exists": actual.is_some(),
                 "passed": !faulted && matches,
-            })
+            });
+            if let Some(mode) = assertion.numeric {
+                row["numeric"] = json!(mode);
+            }
+            row
         })
         .collect()
 }
@@ -906,6 +922,10 @@ pub fn request_schema() -> Value {
                             ]
                         },
                         "value": {
+                        },
+                        "numeric": {
+                            "enum": ["big"],
+                            "description": "Compare as engine.bignum@1 values (eq, lt, lte, gt, gte). The value is a string like 1.5e300 (at most 64 characters, within BigNum range) or a non-negative number; the actual value at the path is read the same way."
                         }
                     },
                     "allOf": [
@@ -932,7 +952,8 @@ pub fn request_schema() -> Value {
                                             "gte"
                                         ]
                                     }
-                                }
+                                },
+                                "not": {"required": ["numeric"]}
                             },
                             "then": {
                                 "required": ["value"],
@@ -940,6 +961,19 @@ pub fn request_schema() -> Value {
                                     "value": {
                                         "type": "number"
                                     }
+                                }
+                            }
+                        },
+                        {
+                            "if": {"required": ["numeric"]},
+                            "then": {
+                                "required": ["value"],
+                                "properties": {
+                                    "op": {"enum": ["eq", "lt", "lte", "gt", "gte"]},
+                                    "value": {"oneOf": [
+                                        {"type": "string", "maxLength": 64, "pattern": "^[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?$"},
+                                        {"type": "number", "minimum": 0}
+                                    ]}
                                 }
                             }
                         },

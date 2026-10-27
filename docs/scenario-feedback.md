@@ -31,6 +31,21 @@ standard `~0` and `~1` escapes. An empty pointer selects the entire snapshot and
 will normally exceed the individual detail budget. Invalid pointers or bounds
 reject before startup; unknown paths are valid observations with `exists:false`.
 
+Add `"numeric": "big"` to an `eq`, `lt`, `lte`, `gt` or `gte` assertion to compare
+[big numbers](big-numbers.md) beyond JSON's 2^53 limit exactly:
+
+```json
+{ "path": "/resources/my_game.wallet@1/gold", "op": "gte", "value": "1.5e300", "numeric": "big" }
+```
+
+The `value` is a string such as `"1.5e300"` or `"50.625E299"` (at most 64
+characters, within BigNum range; an underflow reads as zero) or a non-negative
+number. The state at the pointer is read the same way, so `"1.5e3"` equals `"1500"`,
+and a missing or non-numeric state fails the row. `exists` with `numeric`, a
+negative or boolean value and an overflowing or malformed string reject as
+`invalid_assertion` before startup. Result rows keep their keys and add
+`"numeric":"big"`. The same field works in `ui_observations` assertions.
+
 Compact output includes:
 
 - Overall `passed`, tick, requested ticks, seed, state hash and source revisions.
