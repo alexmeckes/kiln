@@ -1,0 +1,24 @@
+# Engine Embedding ABI v1 exported symbols (rule W5 in docs/mobile-hosts.md).
+# Exactly these engine_host_* symbols are defined, by the wrapper crate only.
+# Android libraries additionally export JNI_OnLoad (listed with the android: prefix).
+engine_host_abi_version
+engine_host_attach_surface
+engine_host_audio
+engine_host_back
+engine_host_clock_changed
+engine_host_destroy
+engine_host_detach_surface
+engine_host_environment
+engine_host_frame
+engine_host_insets
+engine_host_lab_event
+engine_host_last_error
+engine_host_lifecycle
+engine_host_memory_warning
+engine_host_poll
+engine_host_prepare
+engine_host_recover
+engine_host_resize
+engine_host_service_event
+engine_host_touch
+android:JNI_OnLoad
