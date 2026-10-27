@@ -1008,3 +1008,17 @@ translation plus rotation, bounded failures, cancellation and saved continuation
 Uses the root SDK target with two Cargo jobs and checks 12 GiB free first; output
 contains compressed snapshots/checkpoints, binding and report. No new game,
 private cache, device or performance claim. See [rotation moves](../docs/rotation-moves.md).
+
+## Phone bring-up kit
+
+`. scripts/mobile/env.sh` (zsh or bash) exports the Android SDK/NDK, JDK, `adb`, pinned `wasm-bindgen`, heavy-lock and Simulator names the spike runner uses, picks the highest installed Android build-tools and platform that are at least 35.0.0 and android-35 (`ENGINE_ANDROID_BUILD_TOOLS` / `ENGINE_ANDROID_PLATFORM` override; the APK still targets SDK 35), and defines the `hk_*` helpers. `scripts/mobile/env.sh --check` prints one `ok:` or `missing:` line per prerequisite with its install item and exits 1 if any is missing; it installs nothing. `scripts/mobile/fixture-ids.json` is the allowlist of fixture app ids every device script accepts (`fixture_ids.py`; the git-ignored `fixture-ids.local.json` holds a Personal Team replacement). See `scripts/mobile/README.md`.
+
+`check-mobile-player.py` also takes `--app-id` (allowlisted) and `--touch-span-s S` (S above 1 taps every 0.5 s for S seconds; 60 gives about 3,600 input frames, and a truncated trace fails the run), records the device model, manufacturer, Android release, SDK, page size and GPU in `report.json` (also written as `mobile-report.json`), counts crash markers in `logcat.txt`, and runs on a physical phone's `adb` serial unchanged.
+
+`sign-ios-dev.py --list` prints the signing identities and provisioning profiles it can see and changes nothing. `sign-ios-dev.py --app OUT/export/Game.app --identity SHA1 --profile FILE --output OUT/signed/Game.app [--device UDID]` copies an unsigned device app, embeds the profile you chose, signs it with the identity you chose and verifies it; it never chooses an identity or profile and never lets Xcode update provisioning.
+
+`check-ios-device.py --output OUT --device UDID [--touch assisted|xctest]` installs the signed fixture on a paired iPhone with `xcrun devicectl`, backgrounds it by launching Settings, relaunches it and compares the restored checkpoint hash, writing the same reports as `check-mobile-player.py` so `check-mobile-replay.mjs OUT web/pkg` works unchanged. It records `scripted` or `assisted` per step and touches only the fixture app and the process it launched.
+
+`ios-canary.py --output NEW --simulator UDID [--developer-dir DIR]... [--device UDID --identity SHA1 --profile FILE]` exports the Arena fixture with each Xcode, runs `check-ios-player.py` on the booted Simulator (and `check-ios-device.py` with `--device`), reads the Simulator log for the UIScene-lifecycle warning and writes `NEW/canary.json` (`winit_ok`, `winit_fails` or `inconclusive`); replay parity of a run is `check-mobile-replay.mjs NEW/xcode-27.1/simulator web/pkg`.
+
+`device-lab/acceptance.py` writes and validates `engine.device-acceptance@1` records (`new`, `add-device`, `add-case`, `attach-parity`, `validate`, `from-check`); the computed `passed`, looser-than-default thresholds, unknown fields and evidence paths outside the run directory are rejected, and `from-check` refuses emulator and Simulator output. `python3 -m unittest discover -s scripts/device-lab/tests -p 'test_acceptance.py'` and `python3 -m unittest discover -s scripts/mobile -p 'test_mobile.py'` need no device.
