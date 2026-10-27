@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { backingStoreSize, layerProjection, mountShip } from '../web/ship/ship.js';
 
 const webDirectory = new URL('../web/', import.meta.url);
@@ -514,13 +514,16 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 // 7. player.js in each shell, with the dev panels absent from the export.
 // The module runs against mocks; the missing wasm bindings end boot with a fault,
 // which is the first thing that differs between a lazy and a static panel import.
+// web/pkg is git-ignored output of scripts/build-web.sh, so the copy always leaves
+// it out: with it, boot would go on to fetch the manifest, which node cannot do.
 {
   const exported = await mkdtemp(join(tmpdir(), 'ship-shell-'));
   try {
     const devOnly = /(playtest-panel|playtest\.css|progress-panel|progress-cloud)/;
+    const bindings = fileURLToPath(new URL('pkg', webDirectory));
     await cp(new URL('.', webDirectory), exported, {
       recursive: true,
-      filter: (source) => !devOnly.test(source),
+      filter: (source) => source !== bindings && !devOnly.test(source),
     });
     const player = pathToFileURL(join(exported, 'player.js'));
 
