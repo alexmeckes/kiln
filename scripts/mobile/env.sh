@@ -2,8 +2,8 @@
 # Phone bring-up environment (SPK-1). Source it from zsh or bash, from any engine worktree:
 #     . scripts/mobile/env.sh
 # It exports the names plan/runner-env.sh exports (same values by default; a value already set in the
-# shell wins for ANDROID_HOME, ANDROID_NDK_HOME, JAVA_HOME, WASM_BINDGEN, HL, SIM_UDID and AVD), the five
-# hk_* helpers, and ENGINE_ANDROID_BUILD_TOOLS / ENGINE_ANDROID_PLATFORM: the highest installed
+# shell wins for ANDROID_HOME, ANDROID_NDK_HOME, JAVA_HOME, WASM_BINDGEN, HL, SIM_UDID and AVD), its six
+# hk_* helpers (defined, never run here), and ENGINE_ANDROID_BUILD_TOOLS / ENGINE_ANDROID_PLATFORM: the highest installed
 # build-tools >= 35.0.0 and platform >= android-35 (scripts/mobile/android_sdk.py; REL-1 moves the Gradle
 # host to 36 while the APK keeps targetSdk 35). It installs nothing.
 #     scripts/mobile/env.sh --check
@@ -37,6 +37,7 @@ export CC_aarch64_linux_android="$_hk_ndk_bin/aarch64-linux-android26-clang"
 export CXX_aarch64_linux_android="$_hk_ndk_bin/aarch64-linux-android26-clang++"
 export AR_aarch64_linux_android="$_hk_ndk_bin/llvm-ar"
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
+export BLENDER=/Applications/Blender.app/Contents/MacOS/Blender
 
 # Which build-tools and platform package-android.py and the doctor will use (an exported override wins).
 _hk_choice="$(python3 "$_hk_dir/android_sdk.py" 2>/dev/null)"
@@ -49,6 +50,13 @@ _hk_value="$(printf '%s\n' "$_hk_choice" | sed -n 's/^platform=//p')"
 hk_need_bindgen() {
   [ -x "$WASM_BINDGEN" ] && return 0
   echo "BLOCKED I-3: wasm-bindgen 0.2.129 missing at $WASM_BINDGEN"; return 1
+}
+# I-4 (approved Oct 27): run in an engine worktree before Prettier or Playwright steps. It installs
+# the locked npm packages from the local npm cache; the browsers are shared in ~/Library/Caches/ms-playwright.
+hk_need_node() {
+  [ -d node_modules/playwright ] && return 0
+  npm ci --offline --no-audit --no-fund >/dev/null 2>&1 && return 0
+  echo "BLOCKED I-4: npm ci --offline failed in $(pwd)"; return 1
 }
 # hk_need_target aarch64-linux-android (or aarch64-apple-ios / aarch64-apple-ios-sim)
 hk_need_target() {

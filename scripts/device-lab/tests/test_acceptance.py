@@ -32,6 +32,9 @@ FULL_SOAK = dict(SOAK, frame_p99_ms=20, ui_changed_p95_ms=1.5, ui_unchanged_p95_
                  gpu_frame_p95_ms=5, battery_pct_per_10min=3.2)
 LIFE = {'crashes': 0, 'faults': 0, 'background_ticks': 0, 'restore_exact': True}
 PARITY = [{'name': 'background', 'input_frames': 3600, 'exact_checkpoint': True, 'exact_snapshot': True}]
+# The `GLES:` line of the Android 16 emulator (alchemino_pixel8, Oct 27 run): 243 characters; v1 bounds no device text.
+EMULATOR_GPU = ('Google (Google Inc. (Google)), Android Emulator OpenGL ES Translator (ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device '
+                '(LLVM 10.0.0) (0x0000C0DE)), SwiftShader driver-5.0.0)), OpenGL ES 3.1 (OpenGL ES 3.1.0 (ANGLE 2.1.1 git hash: fbf66f49c7cc))')
 
 
 def record(channel='lab', cls='mid_android', device='mid-android-1', soak=None, limitations=None):
@@ -273,6 +276,15 @@ class SchemaAgreement(unittest.TestCase):
             self.assertTrue(schema_errors(r, SCHEMA), f'schema accepted edit {i}')
             self.assertTrue(A.validate(r), f'validator accepted edit {i}')
 
+    def test_long_device_text_satisfies_both(self):
+        self.assertEqual(len(EMULATOR_GPU), 243)
+        r = self.mutated(lambda r: r['devices'][0].update(gpu=EMULATOR_GPU, model='m' * 300, os='o' * 300))
+        self.assertEqual(schema_errors(r, SCHEMA), [])
+        self.assertEqual(A.validate(r), [])
+        r = self.mutated(lambda r: r['devices'][0].update(gpu=''))
+        self.assertTrue(schema_errors(r, SCHEMA))
+        self.assertTrue(A.validate(r))
+
     def test_semantic_faults_pass_the_schema_but_fail_the_validator(self):
         r = self.mutated(lambda r: r['cases'][0]['thresholds'].update(frame_p95_ms=99))
         self.assertEqual(schema_errors(r, SCHEMA), [])
@@ -282,7 +294,7 @@ class SchemaAgreement(unittest.TestCase):
         self.assertTrue(A.validate(r))
 
 
-def write_check(root, emulator, kind='android', passed=True, touch_span=60, simulator=False):
+def write_check(root, emulator, kind='android', passed=True, touch_span=60, simulator=False, gpu='ARM, Mali-G715'):
     """A check-mobile-player.py style output directory."""
     root.mkdir(parents=True)
     (root / 'export').mkdir()
@@ -290,7 +302,7 @@ def write_check(root, emulator, kind='android', passed=True, touch_span=60, simu
                 'platform': 'simulator' if simulator else 'device'}
     (root / 'export/export-manifest.json').write_text(json.dumps(manifest))
     report = {'passed': passed, 'app_id': 'com.engine.mobilefixture', 'device_model': 'Pixel 8a', 'manufacturer': 'Google',
-              'android_release': '16', 'sdk': 36, 'page_size': 16384, 'gpu': 'ARM, Mali-G715', 'emulator': emulator,
+              'android_release': '16', 'sdk': 36, 'page_size': 16384, 'gpu': gpu, 'emulator': emulator,
               'touch_events': 240, 'action_samples': 119, 'trace_frames': 3600 if touch_span > 1 else 70, 'crashes': 0, 'faults': 0,
               'background_advance_ticks': 0, 'restore_exact': True}
     if not passed:
@@ -364,7 +376,7 @@ class FromCheck(unittest.TestCase):
             self.assertEqual(code, 1)
 
     def test_dry_run_shows_the_cases_validates_and_writes_nothing(self):
-        write_check(self.root / 'emu', emulator=True)
+        write_check(self.root / 'emu', emulator=True, gpu=EMULATOR_GPU)
         before = sorted(p.name for p in (self.root / 'emu').iterdir())
         code, out, err = self.run_main('from-check', self.root / 'emu', '--dry-run')
         self.assertEqual(code, 0, err)
@@ -374,19 +386,25 @@ class FromCheck(unittest.TestCase):
         self.assertIn('--record would refuse', err)
         self.assertEqual(sorted(p.name for p in (self.root / 'emu').iterdir()), before)
 
-    def test_command_line_builds_a_record(self):
-        write_check(self.root / 'run', emulator=False)
+    def cli_record(self, passed=True):
+        """Steps that create a record from a physical check `run`, add its device and merge the check, plus the record path."""
+        write_check(self.root / 'run', emulator=False, passed=passed)
         manifest = json.loads((self.root / 'run/export/export-manifest.json').read_text())
         manifest['build'] = {'simulation_identity': 'sim-1', 'sha256': SHA}
         (self.root / 'run/export/export-manifest.json').write_text(json.dumps(manifest))
         (self.root / 'run/export/resources').mkdir()
         (self.root / 'run/export/resources/desktop.json').write_text('{"app_version": "0.1.0"}')
         path = self.root / 'record.json'
-        steps = [
+        return path, [
             ['new', '--out', path, '--scope', 'SPK-1 test', '--export', self.root / 'run/export', '--lab-os', 'macOS', '--lab-xcode', 'x', '--lab-adb', 'a',
              '--engine-commit', '4ff6666'],
             ['add-device', path, '--id', 'mid-android-1', '--class', 'mid_android', '--ram-gb', '8', '--from-check', self.root / 'run'],
             ['from-check', self.root / 'run', '--record', path, '--device', 'mid-android-1'],
+        ]
+
+    def test_command_line_builds_a_record(self):
+        path, steps = self.cli_record()
+        steps += [
             ['add-case', path, '--id', 'DL-TOUCH', '--device', 'mid-android-1', '--status', 'passed', '--metric', 'touch_to_tick_p95_ms=82.5',
              '--replace', '--run-dir', self.root / 'run'],
             ['validate', path],
@@ -397,10 +415,25 @@ class FromCheck(unittest.TestCase):
         saved = json.loads(path.read_text())
         self.assertEqual(saved['devices'][0]['gpu'], 'ARM, Mali-G715')
         self.assertEqual([(c['id'], c['status']) for c in saved['cases']], [('DL-LIFE', 'passed'), ('DL-TOUCH', 'passed')])
+        self.assertEqual([a['status'] for a in saved['cases'][1]['attempts']], ['not_run', 'passed'])
         self.assertTrue(saved['passed'])
         code, _, err = self.run_main('new', '--out', path, '--scope', 'again', '--export', self.root / 'run/export', '--engine-commit', '4ff6666')
         self.assertEqual(code, 1)
         self.assertIn('never overwritten', err)
+
+
+    def test_replacing_a_failed_case_keeps_its_attempts_and_reads_flaky(self):
+        path, steps = self.cli_record(passed=False)
+        steps.append(['add-case', path, '--id', 'DL-TOUCH', '--device', 'mid-android-1', '--status', 'passed', '--metric',
+                      'touch_to_tick_p95_ms=82.5', '--replace'])
+        for step in steps:
+            code, out, err = self.run_main(*step)
+            self.assertEqual(code, 0, (step[0], out, err))
+        touch = json.loads(path.read_text())['cases'][1]
+        self.assertEqual(touch['id'], 'DL-TOUCH')
+        self.assertEqual(touch['status'], 'flaky')
+        self.assertEqual(touch['attempts'], [{'status': 'failed', 'reason': 'background: timeout'}, {'status': 'passed'}])
+        self.assertIn('flaky after 2 attempt(s)', out)
 
 
 if __name__ == '__main__':

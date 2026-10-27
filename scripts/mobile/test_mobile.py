@@ -81,6 +81,33 @@ class AndroidSdk(unittest.TestCase):
             self.assertEqual((empty['build_tools'], empty['platform'], len(empty['missing'])), (None, None, 2))
 
 
+# plan/runner-env.sh of the program root (three levels above scripts/mobile in the main checkout, four in wt/<ID>).
+RUNNER_ENV = next((up / 'plan/runner-env.sh' for up in (MOBILE.parents[2], MOBILE.parents[3]) if (up / 'plan/runner-env.sh').is_file()), None)
+
+
+class EnvSh(unittest.TestCase):
+    """env.sh sets every name and helper of plan/runner-env.sh, with the same values in a clean shell."""
+
+    def sourced(self, shell, script):
+        functions = 'declare -F | cut -d" " -f3' if shell == 'bash' else 'print -l ${(k)functions}'
+        done = subprocess.run(['env', '-i', f"HOME={os.environ['HOME']}", 'PATH=/usr/bin:/bin', shell, '-c',
+                               f'. "$0" >/dev/null; env; echo ---; {functions}', str(script)],
+                              capture_output=True, text=True, check=True, cwd=MOBILE)
+        names, _, defined = done.stdout.partition('---\n')
+        exported = dict(line.split('=', 1) for line in names.splitlines() if '=' in line)
+        for name in ('_', 'SHLVL', 'PWD', 'OLDPWD'):
+            exported.pop(name, None)
+        return exported, set(defined.split())
+
+    @unittest.skipUnless(RUNNER_ENV, 'needs plan/runner-env.sh beside the engine checkout')
+    def test_it_sets_the_runner_prelude_names_and_helpers(self):
+        for shell in ('bash', 'zsh'):
+            prelude, prelude_helpers = self.sourced(shell, RUNNER_ENV)
+            ours, our_helpers = self.sourced(shell, MOBILE / 'env.sh')
+            self.assertEqual({k: ours.get(k) for k in prelude}, prelude, shell)
+            self.assertLessEqual({f for f in prelude_helpers if f.startswith('hk_')}, our_helpers, shell)
+
+
 class PackageAndroid(unittest.TestCase):
     sdk = Path(os.environ.get('ANDROID_HOME', Path.home() / 'Library/Android/sdk'))
 

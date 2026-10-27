@@ -179,8 +179,10 @@ def _check_fields(errors, path, value, required, optional=()):
 
 
 def _check_text(errors, path, value, pattern=None, low=1, high=128):
-    if not isinstance(value, str) or not low <= len(value) <= high:
-        errors.append(f'{path}: expected text of {low}..{high} characters')
+    """`high=None` sets no upper bound (v1 bounds only the fields it names)."""
+    if not isinstance(value, str) or len(value) < low or (high is not None and len(value) > high):
+        span = f'at least {low}' if high is None else f'{low}..{high}'
+        errors.append(f'{path}: expected text of {span} characters')
     elif pattern is not None and not pattern.fullmatch(value):
         errors.append(f'{path}: {value!r} does not match {pattern.pattern}')
 
@@ -373,8 +375,8 @@ def validate(record, run_dir=None):
             continue
         _check_text(errors, path + '.id', device.get('id'), ID, high=64)
         _check_enum(errors, path + '.class', device.get('class'), CLASSES)
-        for key in ('model', 'os', 'gpu'):
-            _check_text(errors, f'{path}.{key}', device.get(key))
+        for key in ('model', 'os', 'gpu'):  # unbounded in v1: an emulator's GLES line alone is 243 characters
+            _check_text(errors, f'{path}.{key}', device.get(key), high=None)
         if not _is_num(device.get('ram_gb')) or not 0 < device['ram_gb'] <= 64:
             errors.append(f'{path}.ram_gb: expected a number above 0 and at most 64')
         _check_enum(errors, path + '.page_size', device.get('page_size'), PAGE_SIZES)
@@ -479,7 +481,12 @@ def add_device(record, id, class_, model, os, gpu, ram_gb, page_size):
 
 
 def add_case(record, id, device, status, automation, metrics=None, thresholds=None, evidence=(), attempts=None, replace=False):
-    """Append a case; missing thresholds default to the applicable rule of every judged metric given."""
+    """Append a case, or with `replace` take the place of this device's existing `id` case.
+
+    Missing thresholds default to the applicable rule of every judged metric given. Without explicit `attempts`, `status`
+    is one new attempt; a replacement appends it to the replaced case's attempts (v1: every attempt is kept) and the
+    status is re-derived by the flake rule, so a failure followed by a pass reads `flaky`, never `passed`.
+    """
     metrics = dict(metrics or {})
     cls = next((d['class'] for d in record['devices'] if d['id'] == device), None)
     if cls is None:
@@ -487,10 +494,12 @@ def add_case(record, id, device, status, automation, metrics=None, thresholds=No
     if thresholds is None:
         rules = applicable_rules(record, cls, id)
         thresholds = {name: rules[name].value for name in metrics if name in rules and rules[name].kind != 'recorded'}
-    case = {'id': id, 'device': device, 'status': status, 'automation': automation, 'metrics': metrics,
-            'thresholds': dict(thresholds), 'evidence': list(evidence),
-            'attempts': list(attempts) if attempts is not None else [{'status': status}]}
     at = next((i for i, c in enumerate(record['cases']) if (c['id'], c['device']) == (id, device)), None) if replace else None
+    if attempts is None:
+        attempts = (list(record['cases'][at]['attempts']) if at is not None else []) + [{'status': status}]
+        status = derived_status(attempts)
+    case = {'id': id, 'device': device, 'status': status, 'automation': automation, 'metrics': metrics,
+            'thresholds': dict(thresholds), 'evidence': list(evidence), 'attempts': list(attempts)}
     if at is None:
         record['cases'].append(case)
     else:
@@ -698,10 +707,10 @@ def command_add_device(args):
 def command_add_case(args):
     record = _load(args.record)
     attempts = [dict(zip(('status', 'reason'), a.split(':', 1))) for a in args.attempt] or None
-    add_case(record, args.id, args.device, args.status, args.automation, _pairs(args.metric),
-             _pairs(args.threshold) if args.threshold else None, args.evidence, attempts, args.replace)
+    case = add_case(record, args.id, args.device, args.status, args.automation, _pairs(args.metric),
+                    _pairs(args.threshold) if args.threshold else None, args.evidence, attempts, args.replace)
     _save(args.record, record, args.run_dir)
-    print(f'added case {args.id} on {args.device}')
+    print(f"added case {args.id} on {args.device}: {case['status']} after {len(case['attempts'])} attempt(s)")
 
 
 def command_attach_parity(args):
@@ -802,7 +811,8 @@ def build_parser():
     p.add_argument('--threshold', action='append', help='NAME=VALUE; default: the applicable budget of each judged metric')
     p.add_argument('--evidence', action='append', default=[])
     p.add_argument('--attempt', action='append', default=[], help='STATUS[:reason], in order; default: one attempt with the case status')
-    p.add_argument('--replace', action='store_true')
+    p.add_argument('--replace', action='store_true',
+                   help="replace this device's case; without --attempt the new status is appended to its attempts and the status re-derived (fail then pass: flaky)")
     p.add_argument('--run-dir')
     p.set_defaults(run=command_add_case)
     p = sub.add_parser('attach-parity')
