@@ -1017,8 +1017,9 @@ panels absent from the loaded export. `node scripts/check-ship-shell.mjs --expor
 SHIP_EXPORT --output NEW_DIR [--backend both|webgl|webgpu] [--browser chromium,webkit]
 [--modal-export SHIP_EXPORT_OF_MODAL_FIXTURE]` drives an export written with
 `--shell ship` in real browsers at 390x844 (DPR 3) and 412x915 (DPR 2.625) with
-emulated safe areas: no nav or dev module request, insets, canvas device size, audio
-unlock, throttle, back, splash and the fatal screen, with a screenshot per case
+emulated safe areas (Chromium is launched once per ratio with
+`--force-device-scale-factor`): no nav or dev module request, insets, canvas device
+size, audio unlock, throttle, back, splash and the fatal screen, with a screenshot per case
 (and one with the emulated notch drawn) for judging. Needs `web/pkg`, wasm-bindgen
 0.2.129 and `npm ci` with Playwright's browsers. No audible-output or device claim.
 See [web shipping](../docs/web-shipping.md).

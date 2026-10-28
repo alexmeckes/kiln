@@ -53,8 +53,19 @@ coordinates" step of [world-anchored UI](mobile-hosts.md#world-anchored-ui).
 change. This replaces the dev player's `min(devicePixelRatio, 2)` cap (EI-034) for the
 ship shell: games with `render_pipeline.pixel` get their
 [integer fit](pixel-presentation.md#integer-fit) from the renderer and need the real
-device size. The compositor's snapped box matters where css size is fractional: a
-412-css-pixel Android viewport at 2.625 is 1080 device pixels wide, not 1082.
+device size. The compositor's snapped box matters where css size times the ratio is
+fractional: it is the whole number of device pixels the canvas covers, so the canvas
+maps 1:1 to the screen.
+
+Measured in Playwright: Chromium reports the box, and the backing store is 1170 × 2532
+at 390 × 844 css pixels and DPR 3, and 1082 × 2402 at 412 × 915 and DPR 2.625 (the
+canvas box snaps to 412.19 × 915.05 css pixels). WebKit has no
+`devicePixelContentBoxSize`; it takes the fallback, 1170 × 2532 at DPR 3. Chromium's
+CDP device-scale emulation (Playwright's `deviceScaleFactor` on its own) sets
+`devicePixelRatio` but reports the device-pixel box at css size, which would give a
+css-sized backing store (EI-095), so `check-ship-shell.mjs` launches Chromium once per
+ratio with `--force-device-scale-factor`. Its expected size is css size times
+`devicePixelRatio` (within 1 px of snapping), never the observer's own value.
 
 **Audio.** The first `pointerdown`, `pointerup`, `touchend` or `keydown` calls
 `host.unlockAudio()`. Touch input only counts as a user activation at
@@ -66,7 +77,8 @@ stops voices; to visible it resumes a suspended context. Failures go to
 **Back.** After the first user activation the shell pushes one history sentinel
 (Chrome skips entries pushed before an activation, so it is not pushed at load). A
 `popstate` while `uiConsumesBack()` delivers Escape to the host (`sendBack()` dispatches
-the same `keydown`/`keyup` the keyboard produces) and pushes the sentinel again; with
+the `keydown`/`keyup` the keyboard produces, on the focused element, so a focused native
+widget cancels its pending edit first) and pushes the sentinel again; with
 nothing to consume, the shell calls `history.back()` once more, so one back press
 leaves. `uiConsumesBack()` mirrors `GameHostUi.keyDown`: a modal is active, or the UI
 is enabled and a navigation element is focused or scrolling. No game-specific back
@@ -81,9 +93,11 @@ which is when `enginePlayer.ready` resolves.
 and a Restart button that reloads the page. WEB-2 makes boot restore from the last
 good save.
 
-**Throttle.** Hidden pages draw nothing and tick nothing; on return the existing
-`resetClock('visibility', true)` prevents a catch-up burst. The shell does not change
-this; PX-16 adds the pacer's `requestAnimationFrame` policy.
+**Throttle.** Hidden pages draw nothing and tick nothing: the browser stops
+`requestAnimationFrame`, and `draw()` admits no simulation time while
+`document.hidden`. On return the existing `resetClock('visibility', true)` prevents a
+catch-up burst. The shell does not change this; PX-16 adds the pacer's
+`requestAnimationFrame` policy.
 
 ## `mountShip(api)`
 
@@ -116,7 +130,11 @@ replaces `host.projectWorldPoints` (see Layout), so it must run before the first
   sets, the manifest, and the refusal for non-web targets.
 - `node scripts/check-ship-shell.mjs --export DIR --output NEW_DIR`: Playwright on
   WebGL2 and WebGPU at phone viewports with emulated safe areas (no nav, insets,
-  canvas size, audio unlock, throttle, back, splash, fatal), plus WebKit. The back case
+  canvas size, audio unlock, throttle, back, splash, fatal), plus WebKit. Chromium runs
+  once per pixel ratio with `--force-device-scale-factor` (see Backing store). The
+  throttle case checks `draw()`'s hidden gate with `requestAnimationFrame` running, then
+  stubs `requestAnimationFrame` to stand in for a backgrounded page and checks the first
+  visible frame runs at most the 4-tick clamp. The back case
   with a modal open runs only with `--modal-export DIR`, a ship export of
   `scripts/prepare-mobile-fixture.py --modal`. Needs the developer installs I-3
   (wasm-bindgen) and I-4 (Playwright browsers).
@@ -127,9 +145,11 @@ replaces `host.projectWorldPoints` (see Layout), so it must run before the first
   `examples/workshop-game`, with `engine export --shell ship`; the first export builds
   the project and takes several minutes.
 
-## Not verified without a browser
+## Not verified
 
-Whether WebKit supports `devicePixelContentBoxSize`, the sentinel on physical Chrome
-and Safari history behaviour, world anchors on a device with real safe-area insets (the
-host test checks the conversion against mocked boxes), and audible output. Mocked Web Audio and DOM cannot
-establish them; the Playwright and device runs do.
+The device-pixel box and backing store on physical phones (the Playwright figures above
+come from emulated ratios), the sentinel on physical Chrome and Safari history
+behaviour, back with a focused native widget (the Arena fixtures have none), world
+anchors on a device with real safe-area insets (the host test checks the conversion
+against mocked boxes), and audible output. Neither the DOM mocks nor the Playwright
+runs establish them.

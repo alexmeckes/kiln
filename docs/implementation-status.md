@@ -1042,10 +1042,13 @@ resolution (the dev player keeps its `devicePixelRatio` cap of 2). The dev playe
 its manifests are unchanged. Host tests, the export payload tests, Prettier and the
 browser acceptance (`scripts/check-ship-shell.mjs`: Chromium WebGL2 and WebGPU at
 390x844 and 412x915 with emulated safe areas, WebKit WebGL at 390x844, and the fatal
-and modal back cases) pass. WebKit has no `devicePixelContentBoxSize` and takes
-`round(css x devicePixelRatio)`; under Chromium's device-scale emulation the
-observer reports the CSS size, so the full-resolution backing store is confirmed on
-WebKit only and the canvas-size check cannot tell the difference (EI-095). Saves and
+and modal back cases) pass. The backing store is device pixels on every browser run:
+1170x2532 at DPR 3 and 1082x2402 at 2.625, checked against css size times
+`devicePixelRatio` rather than the observer the shell reads. Chromium reports
+`devicePixelContentBoxSize` and the shell uses it; Chromium is launched per ratio with
+`--force-device-scale-factor`, because its CDP device-scale emulation alone reports the
+box at css size (EI-095). WebKit has no box and takes `round(css x devicePixelRatio)`.
+Physical phones are not measured. Saves and
 restore (WEB-2), platform facts (WEB-6), the pacer's `requestAnimationFrame` policy
 (PX-16), GPU-loss recovery (WEB-3) and the Capacitor wrapper (WEB-4) are separate. See
 [web shipping](web-shipping.md).

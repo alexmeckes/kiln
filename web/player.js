@@ -774,8 +774,11 @@ function uiConsumesBack() {
   return ui.modalActive() || Boolean(ui.enabled && (ui.focused || ui.navigationScroll));
 }
 function sendBack() {
+  // Like a keyboard Escape it targets the focused element, so a focused native widget
+  // handles it (cancelling its pending edit) exactly as it handles the key.
+  const target = document.activeElement ?? window;
   const init = { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true };
-  for (const type of ['keydown', 'keyup']) window.dispatchEvent(new KeyboardEvent(type, init));
+  for (const type of ['keydown', 'keyup']) target.dispatchEvent(new KeyboardEvent(type, init));
 }
 function shipApi() {
   const maximum = () => JSON.parse(renderer.capabilities_json()).max_texture_dimension || 8192;

@@ -3,6 +3,13 @@
 // (Chromium) and WebGL2 (WebKit), and saves one screenshot per case for the Opus gate.
 // Needs the I-3 Wasm build and the I-4 Playwright browsers. Mocked DOM behaviour is
 // covered by check-ship-shell-host.mjs.
+//
+// Chromium is launched once per pixel ratio with --force-device-scale-factor. Playwright's
+// deviceScaleFactor alone (CDP emulation) sets devicePixelRatio but leaves the
+// device-pixel content box at css size, so the shell would size the backing store at
+// css pixels (EI-095). With the flag the box is the real device size, and the shell's
+// snapped-box path is what Chromium exercises; WebKit has no box and exercises the
+// css x devicePixelRatio fallback.
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -66,6 +73,16 @@ function backendsFor(kind, requested) {
 function viewportsFor(kind) {
   // The WebKit run is the iOS-like one: DPR 3 only.
   return kind === 'webkit' ? VIEWPORTS.slice(0, 1) : VIEWPORTS;
+}
+
+// Chromium's launch flags for pages that report the device-pixel box at a ratio.
+function scaleArgs(ratio) {
+  return [`--force-device-scale-factor=${ratio}`];
+}
+
+function launchFor(kind, ratio) {
+  if (kind === 'webkit') return loadBrowserTools().webkit.launch();
+  return launchBrowser({ args: scaleArgs(ratio) });
 }
 
 async function openPage(browser, kind, viewport, timeout) {
@@ -152,6 +169,14 @@ function observeDeviceBox() {
   });
 }
 
+// The page reports hidden (or visible again) while requestAnimationFrame keeps running,
+// so draw() still runs and its own visibility gate is what keeps ticks from advancing.
+function reportHidden(hidden) {
+  if (hidden) Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+  else delete document.hidden;
+  document.dispatchEvent(new Event('visibilitychange'));
+}
+
 // Stand in for the platform backgrounding the page: rAF stops, the page reports hidden.
 function hidePage() {
   window.__shipRaf = window.requestAnimationFrame;
@@ -187,6 +212,7 @@ async function waitFrames(page, count, timeout) {
 async function checkShipPage({ browser, kind, backend, viewport, server, timeout }) {
   const id = `${kind}-${backend}-${viewport.width}x${viewport.height}`;
   const row = { id, browser: kind, backend, viewport, passed: false, checks: [] };
+  if (kind === 'chromium') row.launch_args = scaleArgs(viewport.dpr);
   report.cases.push(row);
   const { context, page, seen } = await openPage(browser, kind, viewport, timeout);
   try {
@@ -272,20 +298,35 @@ async function checkShipPage({ browser, kind, backend, viewport, server, timeout
       layout,
     );
 
-    // Backing store: device pixels, from the compositor's snapped box where reported.
+    // Backing store: device pixels. The expected size is css size times devicePixelRatio,
+    // computed here rather than read from the observer the shell trusts, so a device box
+    // that reports css pixels fails it. 1 px allows for the compositor's edge snapping.
     const box = await page.evaluate(observeDeviceBox);
     row.device_pixel_content_box = box;
-    const expected = box ?? {
+    const { backing } = layout;
+    const expected = {
       width: Math.round((canvas.right - canvas.left) * layout.ratio),
       height: Math.round((canvas.bottom - canvas.top) * layout.ratio),
     };
+    const snapped = (a, b) => Math.abs(a - b) <= 1;
     record(
       row,
-      'canvas.width x height equals the device-pixel size',
+      'canvas.width x height equals css size x devicePixelRatio (within 1 px)',
       layout.ratio === viewport.dpr &&
-        layout.backing.width === expected.width &&
-        layout.backing.height === expected.height,
-      { backing: layout.backing, expected, ratio: layout.ratio, box_supported: box !== null },
+        snapped(backing.width, expected.width) &&
+        snapped(backing.height, expected.height),
+      { backing, expected, ratio: layout.ratio, box_supported: box !== null },
+    );
+    // Where the browser reports the compositor's snapped box, the shell uses it exactly.
+    record(
+      row,
+      kind === 'chromium'
+        ? 'Chromium reports a device-pixel box and the backing store equals it'
+        : 'the backing store equals the device-pixel box where one is reported',
+      box === null
+        ? kind !== 'chromium'
+        : backing.width === box.width && backing.height === box.height,
+      { backing, box },
     );
 
     await page.screenshot({ path: resolve(output, `ship-${id}.png`) });
@@ -321,6 +362,28 @@ async function checkShipPage({ browser, kind, backend, viewport, server, timeout
     record(row, 'audio is running after the first tap', unlocked);
 
     // Throttle: a hidden page ticks and draws nothing, and returns without a catch-up burst.
+    // First the player's own gate: frames keep arriving, ticks do not, and ticking resumes
+    // once the page is visible (so the game was not idle for another reason).
+    await page.evaluate(reportHidden, true);
+    const gatedAt = await page.evaluate(() => enginePlayer.progress());
+    await page.waitForTimeout(1000);
+    const gatedFor = await page.evaluate(() => enginePlayer.progress());
+    await page.evaluate(reportHidden, false);
+    await waitFrames(page, 10, timeout);
+    const resumed = await page.evaluate(() => enginePlayer.progress());
+    record(
+      row,
+      'draw() advances no tick while the page reports hidden, though frames still run',
+      gatedFor.tick === gatedAt.tick &&
+        gatedFor.frames > gatedAt.frames &&
+        resumed.tick > gatedFor.tick,
+      {
+        before: [gatedAt.tick, gatedAt.frames],
+        hidden: [gatedFor.tick, gatedFor.frames],
+        visible: [resumed.tick, resumed.frames],
+      },
+    );
+    // Then the platform's part: rAF stops while hidden (stubbed here), so nothing is drawn.
     await page.evaluate(hidePage);
     await page.waitForTimeout(200);
     const hiddenAt = await page.evaluate(() => enginePlayer.progress());
@@ -328,7 +391,7 @@ async function checkShipPage({ browser, kind, backend, viewport, server, timeout
     const hiddenFor = await page.evaluate(() => enginePlayer.progress());
     record(
       row,
-      'a hidden page advances no tick and draws no frame in 3 s',
+      'with rAF stopped (harness stand-in), a hidden page advances no tick or frame in 3 s',
       hiddenFor.tick === hiddenAt.tick && hiddenFor.frames === hiddenAt.frames,
       { before: [hiddenAt.tick, hiddenAt.frames], after: [hiddenFor.tick, hiddenFor.frames] },
     );
@@ -489,17 +552,21 @@ try {
   const manifest = JSON.parse(await readFile(resolve(directory, 'export-manifest.json'), 'utf8'));
   assert.equal(manifest.shell, 'ship', 'The export must be written with --shell ship');
   for (const kind of kinds) {
-    const browser =
-      kind === 'chromium' ? await launchBrowser() : await loadBrowserTools().webkit.launch();
-    browsers.push(browser);
-    report[`${kind}_version`] = browser.version();
-    for (const backend of backendsFor(kind, requested)) {
-      for (const viewport of viewportsFor(kind)) {
+    for (const viewport of viewportsFor(kind)) {
+      const browser = await launchFor(kind, viewport.dpr);
+      browsers.push(browser);
+      report[`${kind}_version`] = browser.version();
+      for (const backend of backendsFor(kind, requested)) {
         await checkShipPage({ browser, kind, backend, viewport, server, timeout });
       }
+      // The fatal and modal cases run at the first viewport, on the browser at its ratio.
+      if (viewport === VIEWPORTS[0]) {
+        await checkFatal({ browser, kind, server, timeout });
+        if (modalServer) await checkModalBack({ browser, kind, server: modalServer, timeout });
+      }
+      browsers.pop();
+      await browser.close();
     }
-    await checkFatal({ browser, kind, server, timeout });
-    if (modalServer) await checkModalBack({ browser, kind, server: modalServer, timeout });
   }
   assert.deepEqual(server.integrityErrors, [], 'Export asset integrity failure');
   report.passed = report.cases.length > 0 && report.cases.every((row) => row.passed);

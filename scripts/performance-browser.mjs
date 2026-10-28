@@ -130,6 +130,7 @@ export async function launchBrowser({
   software = false,
   headed = false,
   handleSignals = true,
+  args = [],
 } = {}) {
   if (!executable && process.platform === 'darwin') {
     const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -141,7 +142,10 @@ export async function launchBrowser({
     handleSIGINT: handleSignals,
     handleSIGTERM: handleSignals,
     handleSIGHUP: handleSignals,
-    args: software ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : [],
+    args: [
+      ...(software ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : []),
+      ...args,
+    ],
   });
 }
 
