@@ -115,12 +115,12 @@ WEB-4's wrapper supplies a real one.
 | Name | Holds |
 | --- | --- |
 | `resume` | the exact checkpoint, `simulation.save_game('resume')` |
-| `progress:<game_id>:0..2` | a ring of durable progress envelopes through `ProgressSlots` with revision guards; the newest has the highest save generation |
+| `progress:<game_id>:0..2` | a ring of durable progress envelopes through `ProgressSlots` with revision guards; the newest has the latest `updated_at` (written with the bytes, since the envelope has no saved time), then the highest save generation, then ring order. The next write goes to the slot after the newest |
 | `quarantine:0..1` | `{reason, detail, from_slot, quarantined_at, bytes, json}`: a record that failed, its text unaltered; never deleted or overwritten |
 | `foreign:<game_id>:<n>` | a progress ring that belonged to another game |
 | `superseded:<build>` | the exact slot of an older build, one copy per build |
 | `archive:<time>:<slot>` | records Start new set aside |
-| `ship-meta` | `{save_generation per slot, ring_next, build_id, recovery_resolved}` |
+| `ship-meta` | `{save_generation per slot, ring_next, build_id, recovery_resolved}`, written in its own transaction after a pass's records: a copy that lags them (the page ended in between) never decides which ring entry is newest |
 
 A game without a `ProgressContract` has the exact slot only.
 
@@ -128,7 +128,7 @@ A game without a `ProgressContract` has the exact slot only.
 
 1. The exact `resume` slot, when its simulation identity (the fields `restored_candidate`
    and the session restore compare: engine version, catalog hash, scene or world revision)
-   equals the build's and its save generation is at least the newest progress generation.
+   equals the build's and its save generation is at least every progress entry's.
 2. Otherwise each ring entry, newest first: `prepare_progress`, then `progress_candidate`
    with the preparation hash. A ring entry whose envelope has another `game_id` moves the
    whole ring to `foreign:*` and starts fresh, without the recovery screen.
@@ -165,10 +165,12 @@ simulation, so a replay hash is the same with autosave on or off.
 
 **Durability.** `SaveSlots` requests `durability: 'strict'` for every readwrite
 transaction, through the database handle it gives its callers (so `ProgressSlots` is
-covered), and resolves a write only at the transaction's `oncomplete`. A browser that does
-not know the option ignores it. `persistence.on('progressCommitted', ({slot, generation,
-tick}))` fires only after a progress write completed; PS-8 connects it to
-`PlatformHost::committed`. The exact slot is never the commit basis.
+covered; the handle is the opened `IDBDatabase` itself with only its `transaction`
+shadowed, so `close()` and the rest still work), and resolves a write only at the
+transaction's `oncomplete`. A browser that does not know the option ignores it.
+`persistence.on('progressCommitted', ({slot, generation, tick}))` fires only after a
+progress write completed; PS-8 connects it to `PlatformHost::committed`. The exact slot is
+never the commit basis.
 
 `window.enginePlayer.progress().persistence` (ship only) reports the state: `enabled`,
 `source`, `restored_tick`, `recovery`, `game_id`, `pending` (autosave passes in flight),

@@ -55,6 +55,7 @@ class FakeDatabase {
   // Holds back oncomplete of a readwrite transaction by the ids it put: (ids) => deferred | null.
   holdWhen = null;
   unavailable = false;
+  handles = [];
 
   transaction(name, mode, options) {
     this.log.push({ name, mode, options });
@@ -112,6 +113,8 @@ class FakeDatabase {
   }
 }
 
+// Each open hands out a handle with the members SaveSlots callers use besides transaction:
+// a fixture closes it at teardown (scripts/fixtures/interaction-recipe-browser.mjs).
 function installIndexedDB(database) {
   globalThis.indexedDB = {
     open() {
@@ -119,9 +122,15 @@ function installIndexedDB(database) {
       setImmediate(() => {
         if (database.unavailable) return request.onerror?.();
         request.result = {
+          name: 'rust-engine-saves',
+          closed: false,
           createObjectStore() {},
           transaction: (...args) => database.transaction(...args),
+          close() {
+            this.closed = true;
+          },
         };
+        database.handles.push(request.result);
         request.onupgradeneeded?.();
         request.onsuccess?.();
       });
@@ -329,7 +338,17 @@ function corrupt(database, name, json = garbage) {
   await pending;
   assert.equal(done, true);
   assert.ok(slot(database, 'probe'));
-  checks.push('durability: strict on every readwrite transaction; write resolves at oncomplete');
+
+  // The strict request leaves the handle itself alone: db() is the opened database, with
+  // close and its other members, and it still closes.
+  const handle = await saves.db();
+  assert.equal(handle, database.handles.at(-1), 'db() is the handle indexedDB.open produced');
+  assert.equal(handle.name, 'rust-engine-saves');
+  saves.database.close();
+  assert.equal(handle.closed, true, 'a SaveSlots handle still closes');
+  checks.push(
+    'durability: strict on every readwrite transaction; write resolves at oncomplete; the handle closes',
+  );
 }
 
 // ------------------------------------------------------------------ 2. restore matrix
@@ -455,7 +474,82 @@ function corrupt(database, name, json = garbage) {
   );
   assert.equal(second.sim.seeded, 120);
   assert.ok(world);
-  checks.push('restore: the ring rotates 0,1,2,0 and the newest entry is chosen by generation');
+  checks.push('restore: the ring rotates 0,1,2,0 and the newest entry is chosen across a wrap');
+}
+{
+  // The page dies after a progress write committed but before its ship-meta transaction:
+  // ship-meta still describes the pass before. The ring is ordered by each record's own
+  // saved time, so the committed newest entry restores (another build, through the ring)
+  // and the next write rotates onto the oldest entry, not onto the newest.
+  const database = new FakeDatabase();
+  const world = await playedSession(database, { flushes: 3, catalog: 'build-A' });
+  const ticksOf = (store) =>
+    [0, 1, 2].map((index) => JSON.parse(slot(store, `progress:${GAME}:${index}`).json).data.tick);
+  assert.deepEqual(ticksOf(database), [30, 60, 90]);
+  // updated_at has millisecond resolution; the fourth write must be strictly later.
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const committed = [];
+  world.persistence.on('progressCommitted', (detail) => committed.push(detail));
+  const metaHold = deferred();
+  database.holdWhen = (ids) => (ids.includes(`${PREFIX}ship-meta`) ? metaHold : null);
+  world.frame(1, 30);
+  const flushing = world.flush('hidden');
+  await until(() => committed.length === 1, 'the progress write to commit');
+  assert.deepEqual(committed[0], { slot: `progress:${GAME}:0`, generation: 4, tick: 120 });
+
+  // Process death: only completed transactions survive.
+  const survivorOf = () => {
+    const survivor = new FakeDatabase();
+    survivor.records = new Map(
+      [...database.records].map(([id, item]) => [id, structuredClone(item)]),
+    );
+    return survivor;
+  };
+  const died = survivorOf();
+  assert.deepEqual(ticksOf(died), [120, 60, 90]);
+  const lagging = JSON.parse(slot(died, 'ship-meta').json);
+  assert.equal(lagging.ring_next, 0, 'ship-meta still describes the pass before');
+  assert.equal(lagging.save_generation[`progress:${GAME}:0`], 1);
+
+  const next = openPage(died, { catalog: 'build-B' });
+  const outcome = await next.persistence.restore();
+  assert.deepEqual([outcome.source, outcome.slot], ['progress', `progress:${GAME}:0`]);
+  assert.equal(next.sim.seeded, 120, 'the committed newest progress restores');
+  assert.equal(next.persistence.status().ring_next, 1);
+  next.frame(1, 5);
+  const written = await next.flush('hidden');
+  assert.equal(written.progress.slot, `progress:${GAME}:1`, 'the oldest entry is reused');
+  assert.deepEqual(ticksOf(died), [120, 5, 90], 'the committed tick-120 progress is kept');
+
+  // The same build resumes the exact slot written first in that pass, and rotates the same way.
+  const same = openPage(survivorOf(), { catalog: 'build-A' });
+  const resumed = await same.persistence.restore();
+  assert.deepEqual([resumed.source, resumed.tick], ['resume', 120]);
+  assert.equal(same.persistence.status().ring_next, 1);
+
+  metaHold.resolve();
+  database.holdWhen = null;
+  await flushing;
+  checks.push(
+    'restore: after a page dies between progress and ship-meta, the committed newest entry restores and is not overwritten',
+  );
+}
+{
+  // A ship-meta whose save_generation is not an object is rebuilt; saving stays on.
+  const database = new FakeDatabase();
+  await playedSession(database);
+  const meta = JSON.parse(slot(database, 'ship-meta').json);
+  meta.save_generation = null;
+  database.records.get(PREFIX + 'ship-meta').json = JSON.stringify(meta);
+  const second = openPage(database);
+  const outcome = await second.persistence.restore();
+  assert.equal(outcome.storage, undefined, 'the database is not treated as unavailable');
+  assert.equal(outcome.source, 'resume');
+  assert.equal(second.persistence.status().enabled, true);
+  second.frame(1, 5);
+  const result = await second.flush('hidden');
+  assert.ok(result.exact.ok && result.progress.ok);
+  checks.push('restore: an unusable ship-meta is rebuilt and autosave stays on');
 }
 {
   // A failure with both quarantine slots taken shows recovery and changes nothing.

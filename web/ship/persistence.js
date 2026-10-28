@@ -7,7 +7,8 @@
 // (every name below is appended to that prefix):
 //
 //   resume                      the exact checkpoint, simulation.save_game('resume')
-//   progress:<game_id>:0..2     a ring of durable progress envelopes (ProgressSlots)
+//   progress:<game_id>:0..2     a ring of durable progress envelopes (ProgressSlots), newest
+//                               by the record's updated_at, then generation, then ring order
 //   quarantine:0..1             records that failed, kept byte for byte and never deleted
 //   foreign:<game_id>:<n>       a ring that belonged to another game
 //   superseded:<build>          the exact slot of an older build, one copy per build
@@ -296,8 +297,9 @@ export class ShipPersistence {
     const verdict = exact ? await this.classifyExact(owner, exact) : {};
     if (verdict.failure) await this.reject(failures, EXACT, exact, verdict.failure, verdict.detail);
     const usableExact = verdict.compatible ? exact : null;
-    // Exact continuation only while it is not older than the newest progress entry.
-    const newestRing = ring.length ? this.generationOf(ring[0].name) : 0;
+    // Exact continuation only while it is not older than any progress entry. A pass writes
+    // the exact slot before progress, so a ship-meta that lags both still ranks them right.
+    const newestRing = Math.max(0, ...ring.map((entry) => this.generationOf(entry.name)));
     const exactFirst = usableExact && this.generationOf(EXACT) >= newestRing;
 
     let restored = null;
@@ -323,7 +325,10 @@ export class ShipPersistence {
   async loadMeta(records) {
     const stored = await records.get(META);
     const meta = parseObject(stored?.json);
-    const usable = meta?.format === 'engine-ship-meta' && typeof meta.save_generation === 'object';
+    const usable =
+      meta?.format === 'engine-ship-meta' &&
+      Boolean(meta.save_generation) &&
+      typeof meta.save_generation === 'object';
     // Meta is bookkeeping: an unreadable copy is rebuilt, never a reason to stop restoring.
     this.meta = usable ? { ...newMeta(null), ...meta } : newMeta(null);
     this.meta.build_id = this.openBuildId();
@@ -335,20 +340,27 @@ export class ShipPersistence {
     return Number(this.meta.save_generation[name]) || 0;
   }
 
-  /** Ring entries that exist, newest first: generation, then stored time, then ring order. */
+  /**
+   * Ring entries that exist, newest first: by the record's own saved time, then save
+   * generation, then ring order. The time is ProgressSlots' updated_at, written in the same
+   * transaction as the bytes (the envelope carries no saved time, EI-179). ship-meta is a
+   * later transaction, so after a page dies between the two its generations and ring_next
+   * describe the pass before; ordering by them would restore an older entry and rotate onto
+   * the newest committed one. They only break ties within one millisecond.
+   */
   async readRing() {
     const entries = [];
     for (let index = 0; index < RING_SIZE; index++) {
       const name = ringName(this.gameId, index);
       const item = await this.records.get(name);
-      if (item) entries.push({ name, index, item });
+      if (item) entries.push({ name, index, item, savedAt: Date.parse(item.updated_at) || 0 });
     }
     const distance = (entry) => (this.meta.ring_next - 1 - entry.index + RING_SIZE) % RING_SIZE;
     return entries.sort((a, b) => {
+      const byTime = b.savedAt - a.savedAt;
+      if (byTime) return byTime;
       const byGeneration = this.generationOf(b.name) - this.generationOf(a.name);
-      if (byGeneration) return byGeneration;
-      const byTime = String(b.item.updated_at ?? '').localeCompare(String(a.item.updated_at ?? ''));
-      return byTime || distance(a) - distance(b);
+      return byGeneration || distance(a) - distance(b);
     });
   }
 
