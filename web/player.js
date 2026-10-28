@@ -1,6 +1,7 @@
 import { RendererRecovery } from './renderer-recovery.js';
 import { PlaytestRecorder } from './playtest-recorder.js';
 import { GameHost, SaveSlots } from './game-host.js';
+import { ProgressSlots } from './progress-storage.js';
 import { createDesktopStorage } from './desktop-storage.js';
 import {
   configureGameCamera,
@@ -34,6 +35,8 @@ const worldPreloader = new WorldAssetPreloader({
 // device-pixel backing store.
 const shell = document.documentElement.dataset.shell === 'ship' ? 'ship' : 'dev';
 let chrome = null;
+// ship/persistence.js: restore on boot, autosave, quarantine. Ship shell only.
+let persistence = null;
 const query = new URLSearchParams(location.search);
 const measuring = query.get('measure') === '1';
 const canvas = document.getElementById('canvas');
@@ -281,8 +284,16 @@ async function playerOperation(operation) {
     }
   }
 }
+// A candidate that cannot be built says something about the save; one whose assets cannot be
+// fetched or uploaded says nothing about it, so a restore must not set the save aside.
+function assetFailure(error) {
+  const failure = error instanceof Error ? error : new Error(String(error));
+  failure.assetFailure = true;
+  return failure;
+}
 async function prepareSimulation(json = null, preparationHash = null) {
   let candidate;
+  let stage = 'candidate';
   try {
     if (
       json !== null &&
@@ -306,6 +317,7 @@ async function prepareSimulation(json = null, preparationHash = null) {
     verifyWorldIdentity(candidate, manifest);
     const token = runtimeGeneration.begin(candidate);
     retainRenderAssets(renderer, [simulation, candidate]);
+    stage = 'assets';
     await profiler.spanAsync('load.assets', () =>
       loadRenderAssets(renderer, candidate, undefined, token),
     );
@@ -315,7 +327,7 @@ async function prepareSimulation(json = null, preparationHash = null) {
   } catch (error) {
     candidate?.free();
     retainRenderAssets(renderer, [simulation]);
-    throw error;
+    throw stage === 'assets' ? assetFailure(error) : error;
   }
 }
 function installSimulation({ candidate, restored }) {
@@ -540,6 +552,9 @@ function draw(now) {
     submissions: 0,
     dropped_seconds: 0,
   };
+  // Visible, playing time this frame admitted: what autosave counts. Paused, hidden and
+  // loading frames add none.
+  let activeMs = 0;
   try {
     pollPauseGamepad();
     if (
@@ -552,6 +567,7 @@ function draw(now) {
       droppedSeconds += frame.dropped_seconds;
       clockAccounting.admit(elapsed, Math.min(elapsed, 0.1));
       accumulator += Math.min(elapsed, 0.1);
+      if (playing()) activeMs = Math.min(elapsed, 0.1) * 1000;
       const before = performance.now();
       while (accumulator >= 1 / 60) {
         if (simulation.needs_chunk_pages?.()) {
@@ -597,6 +613,9 @@ function draw(now) {
     } else {
       clockAccounting.exclude(elapsed);
     }
+    // Between ticks: every step of this frame is done and none has begun. Autosave only
+    // reads the simulation.
+    persistence?.tick(activeMs);
     preparePendingTransition();
     const queryStart = performance.now();
     snapshot = JSON.parse(simulation.game_host_state_json());
@@ -748,6 +767,7 @@ document
 document.addEventListener('visibilitychange', () => {
   presentationClock.sample(simulation, 0, false);
   resetClock('visibility', true);
+  if (document.hidden) persistence?.flush('hidden');
 });
 new ResizeObserver(() => {
   // The ship chrome sizes the backing store itself, at full device resolution.
@@ -775,6 +795,7 @@ new ResizeObserver(() => {
     inputPreferences: () => structuredClone(host.inputPreferences),
     setInputPreferences: (preferences) => host.setInputPreferences(preferences),
     progress: () => ({
+      ...(persistence ? { persistence: persistence.status() } : {}),
       frames,
       tick: simulation?.current_tick?.() ?? tick,
       dropped_seconds: droppedSeconds,
@@ -876,6 +897,7 @@ function shipApi() {
     audio: { unlock: () => host.unlockAudio(), stop: () => host.stopVoices() },
     uiConsumesBack,
     sendBack,
+    persistence,
     display: {
       limit: () => (renderer ? maximum() : 0),
       apply(width, height) {
@@ -888,9 +910,34 @@ function shipApi() {
   };
 }
 
+// Web exports carry no app id yet, so saves are keyed by the directory the page is served from.
+function shipAppId() {
+  return manifest.app_id || new URL('./', location.href).pathname;
+}
+async function mountShipShell() {
+  const { ShipPersistence } = await import('./ship/persistence.js');
+  let shipSaves = null;
+  persistence = new ShipPersistence({
+    simulation: () => simulation,
+    prepare: prepareSimulation,
+    install: installSimulation,
+    operate: playerOperation,
+    // Never while a load or restore is replacing the simulation.
+    canSave: () => Boolean(simulation) && !operationBusy,
+    saves: () => (shipSaves ??= new SaveSlots('ship', shipAppId())),
+    progress: (gameId) => new ProgressSlots(`ship:${shipAppId()}`, gameId),
+    appId: () => shipAppId(),
+    buildId: () => manifest.application_build?.build_id ?? null,
+  });
+  chrome = (await import('./ship/ship.js')).mountShip(shipApi());
+  // Best effort: the browser may end the page before the transactions complete. Hidden
+  // (above) is the reliable trigger.
+  window.addEventListener('pagehide', () => persistence.flush('pagehide'));
+}
+
 async function boot() {
   if (shell === 'ship') {
-    chrome = (await import('./ship/ship.js')).mountShip(shipApi());
+    await mountShipShell();
   } else {
     playtest = (await import('./playtest-panel.js')).mountPlaytest(playtestOptions);
     const { ProgressPanel } = await import('./progress-panel.js');
@@ -934,7 +981,9 @@ async function boot() {
   marks.renderer_ready = performance.now();
   if (chrome) chrome.fit();
   else resizeRenderer(canvas, renderer);
-  await restart();
+  // Ship: the best saved game, else a fresh one. Dev: always a fresh one.
+  if (persistence) await persistence.restore();
+  else await restart();
   marks.assets_ready = performance.now();
   if (pauseButton) {
     pauseButton.disabled = false;

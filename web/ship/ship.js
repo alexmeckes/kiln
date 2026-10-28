@@ -14,11 +14,15 @@
 //   uiConsumesBack(): boolean,  // the condition under which GameHostUi consumes Escape
 //   sendBack(),                 // deliver that Escape
 //   display: { limit(): number, apply(width, height) }, // limit() is 0 until the renderer exists
+//   persistence,                // optional: ShipPersistence (ship/persistence.js); drives the recovery
+//                               // screen and flushes both saves before the fatal screen reloads
 // }
 
 const BACK_SENTINEL = 'engine-ship-back';
 const GESTURES = ['pointerdown', 'pointerup', 'touchend', 'keydown'];
 const FATAL_MESSAGE_LIMIT = 600;
+// The fatal screen reloads once the saves complete, but never waits longer than this.
+const FATAL_FLUSH_MS = 1500;
 
 function ignoreFault() {
   // A fault reaches the player through fatal(); promise fan-out must not report it twice.
@@ -61,12 +65,19 @@ function mountSplash(api, document) {
   return setSplash;
 }
 
-function mountFatal(document, location, setSplash) {
+function mountFatal(api, platform, setSplash) {
+  const { document, location } = platform;
   const panel = document.getElementById('fatal');
   const message = document.getElementById('fatal-message');
   const restart = document.getElementById('fatal-restart');
-  function reload() {
-    // WEB-2 makes the next boot restore from the last good save.
+  let reloading = false;
+
+  async function reload() {
+    if (reloading) return;
+    reloading = true;
+    // The next boot restores from the last good save; make that save current first.
+    const flushed = api.persistence?.flush('fatal');
+    if (flushed) await Promise.race([flushed, wait(platform, FATAL_FLUSH_MS)]);
     location.reload();
   }
   restart.addEventListener('click', reload);
@@ -76,6 +87,75 @@ function mountFatal(document, location, setSplash) {
     setSplash(false);
     restart.focus();
   };
+}
+
+function wait(platform, milliseconds) {
+  return new Promise((resolve) => platform.setTimeout(resolve, milliseconds));
+}
+
+/**
+ * The recovery screen: shown while persistence reports that a saved game failed and both
+ * quarantine slots are taken. Retry runs the restore again, Export downloads every stored
+ * record as one JSON file, Start new keeps everything and begins a fresh game.
+ */
+function mountRecovery(api, platform, setSplash) {
+  const { persistence } = api;
+  const { document } = platform;
+  const panel = document.getElementById('recovery');
+  if (!persistence || !panel) return;
+  const message = document.getElementById('recovery-message');
+  const status = document.getElementById('recovery-status');
+  const retry = document.getElementById('recovery-retry');
+  const exportSaves = document.getElementById('recovery-export');
+  const startNew = document.getElementById('recovery-new');
+  const buttons = [retry, exportSaves, startNew];
+
+  function show({ active, failures = [] }) {
+    panel.hidden = !active;
+    if (!active) return;
+    setSplash(false);
+    const count = failures.length;
+    message.textContent = `${count} saved ${count === 1 ? 'record' : 'records'} could not be restored. Nothing has been deleted.`;
+    status.textContent = '';
+    retry.focus();
+  }
+  async function run(action) {
+    for (const button of buttons) button.disabled = true;
+    try {
+      status.textContent = await action();
+    } catch (error) {
+      status.textContent = describeFault(error);
+    } finally {
+      for (const button of buttons) button.disabled = false;
+    }
+  }
+  async function download() {
+    const { name, text, count } = await persistence.exportRecords();
+    const link = document.createElement('a');
+    link.href = platform.URL.createObjectURL(
+      new platform.Blob([text], { type: 'application/json' }),
+    );
+    link.download = name;
+    // WebKit only follows a download link that is in the document.
+    panel.append(link);
+    link.click();
+    link.remove();
+    platform.setTimeout(() => platform.URL.revokeObjectURL(link.href), 0);
+    return `Exported ${count} records to ${name}.`;
+  }
+  async function retryRestore() {
+    const { source } = await persistence.retry();
+    return source === 'recovery' ? 'The saved game still cannot be restored.' : '';
+  }
+  async function startFresh() {
+    await persistence.startNew();
+    return '';
+  }
+
+  persistence.on('recovery', show);
+  retry.addEventListener('click', () => run(retryRestore));
+  exportSaves.addEventListener('click', () => run(download));
+  startNew.addEventListener('click', () => run(startFresh));
 }
 
 function mountAudio({ host, audio }, platform) {
@@ -223,7 +303,8 @@ function preventDefault(event) {
 export function mountShip(api, platform = globalThis) {
   const { document } = platform;
   const setSplash = mountSplash(api, document);
-  const fatal = mountFatal(document, platform.location, setSplash);
+  const fatal = mountFatal(api, platform, setSplash);
+  mountRecovery(api, platform, setSplash);
   const audio = mountAudio(api, platform);
   const arm = mountBack(api, platform);
   const fit = watchBackingStore(api, platform);

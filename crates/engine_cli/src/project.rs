@@ -858,6 +858,7 @@ fn player_payloads(web: &Path, shell: WebShell) -> Result<Vec<(String, PathBuf)>
         WebShell::Ship => vec![
             ("ship/ship.js", "ship/ship.js"),
             ("ship/ship.css", "ship/ship.css"),
+            ("ship/persistence.js", "ship/persistence.js"),
         ],
     };
     [
@@ -1443,6 +1444,7 @@ mod payload_tests {
             "ship/index.html",
             "ship/ship.js",
             "ship/ship.css",
+            "ship/persistence.js",
         ]);
         for file in sources {
             let path = web.join(file);
@@ -1455,11 +1457,12 @@ mod payload_tests {
         let mut expected_dev: Vec<&str> = DEV.to_vec();
         assert_eq!(destinations(web, WebShell::Dev), expected_dev);
 
-        // The ship set drops the dev panels, adds the ship chrome before the optional
-        // network modules, and keeps the recorder every tick passes through.
+        // The ship set drops the dev panels, adds the ship chrome and its persistence
+        // before the optional network modules, and keeps the recorder every tick passes
+        // through.
         expected_dev.retain(|name| !DEV_ONLY_PAYLOADS.contains(name));
         let network = expected_dev.split_off(expected_dev.len() - 2);
-        expected_dev.extend(["ship/ship.js", "ship/ship.css"]);
+        expected_dev.extend(["ship/ship.js", "ship/ship.css", "ship/persistence.js"]);
         expected_dev.extend(network);
         assert_eq!(destinations(web, WebShell::Ship), expected_dev);
 

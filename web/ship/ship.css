@@ -63,7 +63,8 @@ canvas:focus-visible {
 }
 
 #splash,
-#fatal {
+#fatal,
+#recovery {
   position: fixed;
   inset: 0;
   z-index: 10;
@@ -79,7 +80,9 @@ canvas:focus-visible {
 }
 #splash p,
 #fatal p,
-#fatal h1 {
+#fatal h1,
+#recovery p,
+#recovery h1 {
   margin: 0;
 }
 #splash-label {
@@ -102,4 +105,36 @@ canvas:focus-visible {
   min-width: 160px;
   min-height: 48px;
   font-size: 16px;
+}
+
+/* The recovery screen covers the game and the fatal screen's place: the player must choose. */
+#recovery {
+  z-index: 30;
+  /* The three buttons need room beside the safe areas on a phone. */
+  padding-right: calc(var(--ship-inset-right-used) + 16px);
+  padding-left: calc(var(--ship-inset-left-used) + 16px);
+}
+#recovery h1 {
+  font-size: 22px;
+}
+#recovery-message {
+  max-width: 32em;
+}
+#recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  max-width: 32em;
+}
+#recovery-actions button {
+  flex: 1 1 96px;
+  min-height: 48px;
+  font-size: 16px;
+}
+#recovery-status {
+  min-height: 1.4em;
+  max-width: 32em;
+  color: #ffc4b4;
+  overflow-wrap: anywhere;
 }
