@@ -68,6 +68,7 @@ pub fn validate_sequence(source: &Sequence) -> Result<(), String> {
                 return Err("Sequence key ticks must strictly increase within duration".into());
             }
             key.value.validate()?;
+            key.easing.validate()?;
             // Interpolation is also the central type-compatibility contract.
             track.keys[0].value.interpolate(&key.value, 0.)?;
             previous = Some(key.tick);
@@ -348,7 +349,10 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         }
         for (track, base) in source.tracks.iter().zip(&state.bases) {
             targets.validate_world_value(world, &track.target, base)?;
-            let expected = runtime::sample_track(track, state.position_ticks)?;
+            let expected = targets.clamp_eased(
+                &track.target,
+                runtime::sample_track(track, state.position_ticks)?,
+            )?;
             let expected = base.interpolate(&expected, track.weight * state.weight)?;
             if targets.read(world, &track.target)? != expected {
                 return Err(format!(

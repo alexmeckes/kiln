@@ -127,4 +127,28 @@ const checks = [];
   assert.equal(stager.status().device_ready, false, 'Resized/evicted pipeline advertised as ready');
   checks.push('Readiness queries current device residency rather than only a completed task');
 }
+{
+  const f = fixture();
+  const stager = new WorldRenderStager({ yieldWork: async () => {} });
+  await stager.start({ render_pipelines: [{}] }, Promise.resolve(), f.preloader, f.renderer, [{}]);
+  await stager.detach(f.renderer);
+  for (const method of [
+    'retain_render_assets',
+    'has_render_asset',
+    'discard_render_pipeline_hints',
+    'render_pipeline_hint_ready',
+  ]) {
+    f.renderer[method] = () => assert.fail('freed renderer was accessed');
+  }
+  assert.equal(stager.status().device_ready, false);
+  stager.cancel({ clear: true });
+  const next = fixture();
+  await stager.start({ render_pipelines: [{}] }, Promise.resolve(), next.preloader, next.renderer, [
+    {},
+  ]);
+  assert.equal(stager.status().device_ready, true);
+  checks.push(
+    'Device replacement detaches the old renderer before later warm refresh, cancellation and status queries',
+  );
+}
 console.log(JSON.stringify({ passed: true, checks }, null, 2));

@@ -312,6 +312,8 @@ impl ArenaSimulation {
                     surface: None,
                     render_pipeline: None,
                     procedural_mesh: None,
+                    instance_set: None,
+                    instance_burst: None,
                     gpu_particle_emitter: None,
                     gpu_particle_state: None,
                     view_texture: None,

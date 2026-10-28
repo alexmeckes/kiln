@@ -686,6 +686,16 @@ impl EngineBuilder {
             }
             let check = |version: u32, data: &Value| {
                 bounded_value(data)?;
+                let bytes = serde_json::to_vec(data)
+                    .map_err(|e| failure("progress_json", e.to_string()))?
+                    .len();
+                if bytes > section.max_bytes {
+                    return Err(ProgressError::new(
+                        "progress_section_oversize",
+                        "Engine section exceeds its registered size bound",
+                        json!({"section":name,"bytes":bytes,"max_bytes":section.max_bytes}),
+                    ));
+                }
                 (section.validate)(version, data).map_err(|message| {
                     ProgressError::new(
                         "progress_data_invalid",
@@ -746,6 +756,21 @@ impl EngineBuilder {
                 .get(&section.resource)
                 .expect("A section's resource is registered before the section");
             check_resource_seed(binding, &seed)?;
+            // Like game resume callbacks, section reconstruction must reproduce the
+            // same typed resource before a prepared load can be published.
+            let repeat = (section.seed)(&data).map_err(|message| {
+                ProgressError::new("progress_resume", message, json!({"section":name}))
+            })?;
+            check_resource_seed(binding, &repeat)?;
+            if canonical_hash(&seed).map_err(|e| failure("progress_numeric", e))?
+                != canonical_hash(&repeat).map_err(|e| failure("progress_numeric", e))?
+            {
+                return Err(ProgressError::new(
+                    "progress_resume_nondeterministic",
+                    "Repeated section seed returned different resource state",
+                    json!({"section":name}),
+                ));
+            }
             resource_seeds.insert(section.resource.clone(), seed);
         }
         Ok(())

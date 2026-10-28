@@ -73,9 +73,16 @@ impl SequenceValue {
     }
     /// All interpolation is scalar arithmetic; rotations use shortest-arc nlerp.
     pub fn interpolate(&self, other: &Self, weight: f32) -> Result<Self, String> {
+        if !weight.is_finite() || !(0.0..=1.0).contains(&weight) {
+            return Err("Sequence interpolation weight must be within 0..1".into());
+        }
+        self.interpolate_eased(other, weight)
+    }
+    /// Extrapolate a bounded easing factor; ordinary blend weights stay in 0..1.
+    pub fn interpolate_eased(&self, other: &Self, weight: f32) -> Result<Self, String> {
         self.validate()?;
         other.validate()?;
-        if !weight.is_finite() || !(0.0..=1.0).contains(&weight) {
+        if !weight.is_finite() || !(-1.0..=2.0).contains(&weight) {
             return Err("Sequence interpolation weight must be within 0..1".into());
         }
         if self.value_type() != other.value_type() {
@@ -89,7 +96,7 @@ impl SequenceValue {
         if weight == 1. {
             return Ok(other.clone());
         }
-        let mix = |a: f32, b: f32| a + (b - a) * weight;
+        let mix = |a: f32, b: f32| (a + (b - a) * weight).clamp(-100_000., 100_000.);
         Ok(match (self, other) {
             (Self::Scalar(a), Self::Scalar(b)) => Self::Scalar(mix(*a, *b)),
             (Self::Vec2(a), Self::Vec2(b)) => Self::Vec2(std::array::from_fn(|i| mix(a[i], b[i]))),
@@ -377,6 +384,31 @@ impl SequenceTargetRegistry {
             return Err(format!("Sequence target value is outside {min}..{max}"));
         }
         Ok(())
+    }
+    /// Clamp overshoot to the property's declared interval before validating or
+    /// publishing. Quaternion normalization stays in the interpolation path.
+    pub fn clamp_eased(
+        &self,
+        target: &SequenceTarget,
+        mut value: SequenceValue,
+    ) -> Result<SequenceValue, String> {
+        let adapter = self.adapter(target)?;
+        let [min, max] = adapter.descriptor.bounds.unwrap_or([-100_000., 100_000.]);
+        let values: &mut [f32] = match &mut value {
+            SequenceValue::Scalar(v) => std::slice::from_mut(v),
+            SequenceValue::Vec2(v) => v,
+            SequenceValue::Vec3(v) => v,
+            SequenceValue::Vec4(v) => v,
+            SequenceValue::Quaternion(_) => {
+                Self::validate_value(adapter, &value)?;
+                return Ok(value);
+            }
+        };
+        for v in values {
+            *v = v.clamp(min.max(-100_000.), max.min(100_000.));
+        }
+        Self::validate_value(adapter, &value)?;
+        Ok(value)
     }
     pub fn read(
         &self,

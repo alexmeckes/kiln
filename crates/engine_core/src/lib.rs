@@ -76,6 +76,7 @@ mod lighting2d;
 mod material;
 pub use lighting2d::{Light2d, Light2dEnvironment, Light2dOccluder, Light2dReceiver};
 pub mod gpu_particles;
+pub mod instances;
 pub use gpu_particles::{GpuParticleEmitter, GpuParticleState};
 pub mod procedural_geometry;
 pub use procedural_geometry::{PROCEDURAL_MESH, ProceduralMesh, ProceduralVertex};
@@ -215,6 +216,10 @@ pub struct RenderEntity {
     pub mesh_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub procedural_mesh: Option<ProceduralMesh>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_set: Option<engine_model::instances::InstanceSet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_burst: Option<engine_model::instances::InstanceBurst>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_particle_emitter: Option<engine_model::gpu_particles::GpuParticleEmitter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -595,6 +600,10 @@ impl EngineBuilder {
             .unwrap();
         out.bind_component::<Lod>("engine.lod@1").unwrap();
         out.bind_component::<MeshLod>("engine.mesh_lod@1").unwrap();
+        out.bind_component::<instances::InstanceSet>(engine_model::instances::INSTANCE_SET)
+            .unwrap();
+        out.bind_component::<instances::InstanceBurst>(engine_model::instances::INSTANCE_BURST)
+            .unwrap();
         out.bind_component::<Sprite>("engine.sprite@1").unwrap();
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
         out.bind_component::<Camera2d>("engine.camera2d@1").unwrap();
@@ -1927,6 +1936,10 @@ impl EngineWorld {
                     active: presentation.active,
                     mesh_id: entity.get::<Mesh>().map(|m| m.asset.clone()),
                     procedural_mesh: entity.get::<ProceduralMesh>().cloned(),
+                    instance_set: entity.get::<instances::InstanceSet>().map(|v| v.0.clone()),
+                    instance_burst: entity
+                        .get::<instances::InstanceBurst>()
+                        .map(|v| v.0.clone()),
                     gpu_particle_emitter: entity.get::<GpuParticleEmitter>().map(|v| v.0.clone()),
                     gpu_particle_state: entity.get::<GpuParticleState>().map(|v| v.0.clone()),
                     terrain: entity.get::<Terrain>().map(|t| t.0.clone()),

@@ -56,6 +56,7 @@ fn sample(values: &[(&str, [f32; 2])]) -> UiInputSample {
 
 fn request(viewport: [f32; 2], scroll: [f32; 2]) -> UiLayoutRequest {
     UiLayoutRequest {
+        device: None,
         viewport,
         scroll: BTreeMap::from([(ROOT.into(), scroll)]),
     }

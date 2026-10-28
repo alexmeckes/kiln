@@ -85,9 +85,17 @@ The capability table below describes code you can use now. Recent additions incl
 [collection buttons](docs/ui-collections.md#collection-buttons-and-live-prices)
 whose clicks and scrolling survive live price updates.
 
-Several approved documents describe future work: platform SDK services (ads,
-purchases and consent), the replacement mobile embedding hosts, pixel/toon
-presentation, broader stylized UI, and store release automation. These are not
+Presentation primitives now include shared UI faces and motion, overshoot easing,
+bitmap text and text effects, integer UI grids, explicit render instance sets,
+and deterministic analytic bursts. See [stylized UI](docs/ui-stylized.md) and
+[instance rendering](docs/instance-rendering.md) for bounds and host behavior.
+Browser and native desktop players can reconstruct lost GPU resources while
+retaining the runtime session; [device recovery](docs/device-recovery.md) defines
+retry limits and failure behavior.
+
+Several approved documents still describe future work: platform SDK services
+(ads, purchases and consent), replacement mobile embedding hosts, pixel/toon
+world rendering, and store release automation. These are not
 shipping features simply because their design PRs are merged. Existing bounded
 Android/iOS exports remain available. See the
 [implementation/design boundary](docs/implementation-status.md#recent-integration-and-design-status)

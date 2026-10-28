@@ -1,4 +1,7 @@
 #![allow(dead_code)]
+#[cfg(not(feature = "native"))]
+#[path = "renderer_presentation_clock.rs"]
+mod presentation_clock;
 #[cfg(feature = "native")]
 use super::{
     Vertex, camera, debug, glb, lighting, lighting2d, local_shadows, material, morph, particles,

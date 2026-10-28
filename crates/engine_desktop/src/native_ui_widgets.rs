@@ -36,11 +36,16 @@ pub(super) struct Widgets {
     drafts: BTreeMap<String, Draft>,
     pub rejected: u64,
     activations: VecDeque<InputMessage>,
+    releases: BTreeMap<
+        (String, String, String),
+        (engine_features::UiCollectionActivation, std::time::Instant),
+    >,
 }
 impl Widgets {
     pub fn clear(&mut self) {
         self.drafts.clear();
         self.activations.clear();
+        self.releases.clear();
     }
     pub fn cancel(&mut self, id: &str) {
         self.drafts.remove(id);
@@ -126,7 +131,10 @@ impl Widgets {
             {
                 continue;
             }
-            if let Ok(view) = collection.view(value, [element.rect[2], element.rect[3]]) {
+            if let Ok(mut view) = collection.view(value, [element.rect[2], element.rect[3]]) {
+                if layout.grid.is_some() {
+                    view.snap_grid();
+                }
                 element.collection = Some(view);
                 if let Some(widget) = &mut element.widget {
                     widget.value = draft.value.clone();
@@ -253,6 +261,9 @@ impl Widgets {
                     })
             })
     }
+    pub fn button_released(&self, owner: &str, item: &str, button: &str, duration: u16) -> bool {
+        self.releases.get(&(owner.into(),item.into(),button.into())).is_some_and(|(a,time)|time.elapsed().as_millis()<u128::from(duration) && self.drafts.get(owner).is_some_and(|d|matches!(&d.value,UiValue::Collection(v) if v.source==a.source && v.owner_generation==a.owner_generation)))
+    }
     pub fn button_visual(
         &self,
         owner: &str,
@@ -305,6 +316,18 @@ impl Widgets {
         activation: engine_features::UiCollectionActivation,
     ) {
         if self.activations.len() < 32 {
+            self.releases
+                .retain(|_, (_, time)| time.elapsed().as_millis() < 500);
+            if self.releases.len() < 256 {
+                self.releases.insert(
+                    (
+                        id.into(),
+                        activation.item.clone(),
+                        activation.button.clone(),
+                    ),
+                    (activation.clone(), std::time::Instant::now()),
+                );
+            }
             self.activations.push_back(InputMessage {
                 channel: engine_features::UI_COLLECTION_ACTIVATE_CHANNEL.into(),
                 entity: id.into(),
@@ -363,6 +386,7 @@ impl Widgets {
             "Enter" | "Space" if focused.is_some() => {
                 let button = &cell.buttons[focused.unwrap()];
                 if !d.definition.read_only && !cell.disabled && !button.disabled {
+                    d.pressed_button = Some((cell.id.clone(), button.id.clone(), false));
                     let activation = engine_features::UiCollectionActivation {
                         owner_generation: d.lifetime.generation,
                         source: value.source.clone(),
@@ -414,6 +438,18 @@ impl Widgets {
             });
     }
     pub fn key(&mut self, id: &str, code: &str, down: bool, shift: bool, shortcut: bool) -> bool {
+        if !down
+            && matches!(code, "Enter" | "Space")
+            && let Some(d) = self.drafts.get_mut(id)
+            && matches!(d.definition.control, UiWidgetKind::Collection { .. })
+        {
+            if let Some((item, button, _)) = d.pressed_button.take()
+                && let Some((_, time)) = self.releases.get_mut(&(id.into(), item, button))
+            {
+                *time = std::time::Instant::now();
+            }
+            return true;
+        }
         if down && self.collection_button_key(id, code) {
             return true;
         }

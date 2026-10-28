@@ -57,6 +57,19 @@ pub struct UiCollectionView {
     pub scroll_max: f32,
 }
 
+impl UiCollectionView {
+    pub fn snap_grid(&mut self) {
+        self.scroll = (self.scroll + 0.5).floor();
+        self.scroll_max = (self.scroll_max + 0.5).floor();
+        for cell in &mut self.cells {
+            cell.rect = crate::ui_grid::snap(cell.rect);
+            for button in &mut cell.buttons {
+                button.rect = crate::ui_grid::snap(button.rect);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum UiCollectionCommand {

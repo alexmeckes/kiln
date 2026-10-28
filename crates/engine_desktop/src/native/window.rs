@@ -108,6 +108,7 @@ enum Operation {
         axes: Vec<f32>,
     },
     Step,
+    DeviceLoss,
     Text {
         text: String,
     },
@@ -155,6 +156,7 @@ fn prepare_devices(
     images: &crate::native_ui::NativeUiImages,
     engine: &Engine,
     size: [u32; 2],
+    device: engine_features::UiLayoutDevice,
     paused: bool,
 ) -> Result<PreparedDevices> {
     NativeUi::validate(engine.world())?;
@@ -176,6 +178,7 @@ fn prepare_devices(
     }
     renderer.validate_particle_mesh_assets(&engine_features::particle_mesh_ids(engine.world()))?;
     let mut ui = NativeUi::new();
+    ui.set_device(Some(device.clone()));
     let previous_camera = renderer.camera_json();
     renderer.set_scene_camera(
         engine.presentation_ref(),
@@ -192,11 +195,21 @@ fn prepare_devices(
     // at the rejected scene. The caller repaints its retained UI on rejection.
     let previous_camera = renderer.camera_json();
     let drawing = (|| {
-        renderer.set_ui_overlay(frame.width, frame.height, &frame.rgba)?;
+        renderer.set_ui_overlay_nearest(frame.bitmap_text);
+        if frame.layout.grid.is_some() {
+            renderer.set_ui_overlay(
+                device.surface[0],
+                device.surface[1],
+                &frame.surface_rgba(device.surface)?,
+            )?;
+        } else {
+            renderer.set_ui_overlay(frame.width, frame.height, &frame.rgba)?;
+        }
         renderer.set_scene_camera(
             engine.presentation_ref(),
             engine_features::follow_camera_view(engine.world())?,
         );
+        renderer.set_presentation_tick(engine.tick(), 0.)?;
         renderer.set_presentation_time(
             (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32,
         )?;
@@ -234,6 +247,9 @@ struct Player {
     presentation: engine_runtime::presentation::PresentationHistory,
     presentation_alpha: f32,
     renderer: SceneRenderer,
+    window: Arc<Window>,
+    device_recoveries: u8,
+    recovery_clock_reset: bool,
     audio: NativeAudio,
     ui: NativeUi,
     input: NativeInput,
@@ -309,7 +325,7 @@ impl Player {
         if !self.capture_trace || self.trace_truncated {
             return Ok(());
         }
-        let entry = json!({"operation":operation,"ui_focus":self.ui.focused(),"ui_modal":self.ui.frame_modal(),"state":self.runtime.observation()?,"resources":self.resources.ledger.status(),"audio":self.audio.stats()});
+        let entry = json!({"operation":operation,"ui_focus":self.ui.focused(),"ui_modal":self.ui.frame_modal(),"ui_stats":self.ui.stats(),"state":self.runtime.observation()?,"resources":self.resources.ledger.status(),"audio":self.audio.stats()});
         let remaining = MAX_TRACE_BYTES.saturating_sub(self.trace_bytes);
         let size = measured_json_size(&entry, remaining);
         if self.trace.len() >= 4096 || size.is_err() {
@@ -556,7 +572,16 @@ impl Player {
         // produces silence/diagnostics without pausing authoritative gameplay.
         self.resources
             .own_audio(self.runtime.engine(), &self.audio)?;
-        self.resources.poll(&mut self.renderer, &mut self.audio)?;
+        if let Err(error) = self.resources.poll(&mut self.renderer, &mut self.audio) {
+            if matches!(
+                self.renderer.status(),
+                engine_render::RenderStatus::Lost { .. }
+            ) {
+                self.recover_renderer()?;
+                return self.poll_resources();
+            }
+            return Err(error);
+        }
         if self.pending.is_none()
             && !self.page_suspended
             && engine_features::needs_chunk_pages(self.runtime.engine().world())?
@@ -583,6 +608,7 @@ impl Player {
             return Ok(());
         }
         let pending = self.pending.take().unwrap();
+        let device = ui_device(&self.window);
         let result = admission.and_then(|_| match &pending {
             PendingAdmission::World(candidate) => prepare_devices(
                 &mut self.renderer,
@@ -590,6 +616,7 @@ impl Player {
                 &self.resources.ui_images,
                 candidate.simulation().engine(),
                 self.size,
+                device.clone(),
                 !self.focused
                     || !self.visible
                     || candidate
@@ -605,6 +632,7 @@ impl Player {
                 &self.resources.ui_images,
                 candidate.engine(),
                 self.size,
+                device.clone(),
                 true,
             )
             .map(Some),
@@ -619,12 +647,25 @@ impl Player {
                     &self.resources.ui_images,
                     candidate.as_ref().ok_or("Missing page candidate")?.engine(),
                     self.size,
+                    device.clone(),
                     paused,
                 )
                 .map(Some)
             }
             PendingAdmission::Active => Ok(None),
         });
+        if result.is_err()
+            && matches!(
+                self.renderer.status(),
+                engine_render::RenderStatus::Lost { .. }
+            )
+        {
+            // Keep the original candidate/ticket and its page guard. Device
+            // admission is pure; repeating it never runs game startup again.
+            self.pending = Some(pending);
+            self.recover_renderer()?;
+            return self.poll_resources();
+        }
         match result {
             Ok(devices) => {
                 self.page_suspended = false;
@@ -988,7 +1029,45 @@ impl Player {
         Ok(())
     }
 
+    fn recover_renderer(&mut self) -> Result<()> {
+        if self.device_recoveries >= 3 {
+            return Err("GPU recovery limit reached (3 losses per launch)".into());
+        }
+        self.device_recoveries += 1;
+        let physical = self.window.inner_size();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let surface = instance
+            .create_surface(self.window.clone())
+            .map_err(|e| e.to_string())?;
+        let mut candidate = pollster::block_on(SceneRenderer::create_native(
+            instance,
+            surface,
+            [physical.width.max(1), physical.height.max(1)],
+        ))?;
+        candidate.set_grid(false);
+        candidate.set_gizmos(false);
+        candidate.set_camera(&self.renderer.camera_json())?;
+        candidate.set_logical_size([self.size[0] as f32, self.size[1] as f32])?;
+        self.resources.reconstruct_gpu(&mut candidate)?;
+        pollster::block_on(
+            candidate.prepare_scene_render_pipeline(self.runtime.engine().presentation_ref())?,
+        )?;
+        if !matches!(candidate.status(), engine_render::RenderStatus::Ready) {
+            return Err("Replacement GPU was lost during admission".into());
+        }
+        // No runtime, input, audio, UI capture or save object is replaced.
+        self.renderer = candidate;
+        self.recovery_clock_reset = true;
+        Ok(())
+    }
+
     fn draw(&mut self) -> Result<()> {
+        if matches!(
+            self.renderer.status(),
+            engine_render::RenderStatus::Lost { .. }
+        ) {
+            self.recover_renderer()?;
+        }
         let engine = self.runtime.engine();
         NativeInput::validate(engine.world())?;
         let has_anchors = !engine
@@ -1001,6 +1080,8 @@ impl Player {
         let camera = self.presentation.camera(engine, self.presentation_alpha)?;
         self.renderer.set_scene_camera(&sample.entities, camera);
         let projections = world_ui_projections(&self.renderer, engine, sample.matrices.as_ref())?;
+        let device = ui_device(&self.window);
+        self.ui.set_device(Some(device.clone()));
         let frame = self.ui.render_with_projected_images(
             engine.world(),
             self.size[0],
@@ -1008,9 +1089,26 @@ impl Player {
             &self.resources.ui_images,
             &projections,
         )?;
-        self.renderer
-            .set_ui_overlay(frame.width, frame.height, &frame.rgba)?;
+        self.renderer.set_ui_overlay_nearest(frame.bitmap_text);
+        if frame.layout.grid.is_some() {
+            self.renderer.set_ui_overlay(
+                device.surface[0],
+                device.surface[1],
+                &frame.surface_rgba(device.surface)?,
+            )?;
+        } else {
+            self.renderer
+                .set_ui_overlay(frame.width, frame.height, &frame.rgba)?;
+        }
         self.input.set_keyboard_captured(self.ui.input_captured());
+        self.renderer.set_presentation_tick(
+            engine.tick().saturating_sub(1),
+            if engine.tick() == 0 {
+                0.
+            } else {
+                self.presentation_alpha
+            },
+        )?;
         self.renderer.set_presentation_time(
             (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32,
         )?;
@@ -1023,11 +1121,31 @@ impl Player {
                     .prepare_scene_render_pipeline(engine.presentation_ref())?,
             )?;
         }
-        self.renderer.draw_entities_with_trails(
+        let result = self.renderer.draw_entities_with_trails(
             &sample.entities,
             &engine_features::extract_particles(engine.world())?,
             &engine_features::extract_trails(engine.world())?,
-        )
+        );
+        if result.is_err()
+            && matches!(
+                self.renderer.status(),
+                engine_render::RenderStatus::Lost { .. }
+            )
+        {
+            self.recover_renderer()?;
+            return self.draw();
+        }
+        result
+    }
+}
+
+fn ui_device(window: &Window) -> engine_features::UiLayoutDevice {
+    let surface = window.inner_size();
+    engine_features::UiLayoutDevice {
+        surface: [surface.width.max(1), surface.height.max(1)],
+        scale: window.scale_factor() as f32,
+        pixel_k: None,
+        align: [0, 0],
     }
 }
 
@@ -1259,6 +1377,15 @@ impl HostLoop {
 
     fn script_operation(&mut self, operation: Operation, window: &Window) -> Result<()> {
         match operation {
+            Operation::DeviceLoss => {
+                let before = self.player.runtime.observation()?;
+                self.player.renderer.simulate_device_loss();
+                self.player.draw()?;
+                if before != self.player.runtime.observation()? {
+                    return Err("GPU reconstruction changed the exact runtime observation".into());
+                }
+                Ok(())
+            }
             Operation::Key { code, down, repeat } => self.player.key(&code, down, repeat),
             Operation::Pointer { x, y } => self.player.pointer([x, y]),
             Operation::Button { down } => self.pointer_button(0, down, window),
@@ -1392,7 +1519,17 @@ impl HostLoop {
     }
 
     fn advance(&mut self, window: &Window) -> Result<bool> {
+        if matches!(
+            self.player.renderer.status(),
+            engine_render::RenderStatus::Lost { .. }
+        ) {
+            self.player.recover_renderer()?;
+        }
         let now = Instant::now();
+        if self.player.recovery_clock_reset {
+            self.reset_clock(now);
+            self.player.recovery_clock_reset = false;
+        }
         self.update_visibility(window, now)?;
         if self.script.is_none() {
             let previous = self.player.gamepads.connections();
@@ -1528,8 +1665,9 @@ impl HostLoop {
             let report = json!({
                 "passed":failure.is_none(), "error":failure, "runtime":"native", "app_id":self.player.app_id,
                 "frames":self.frames, "presented_frames":self.player.renderer.frame_count(),
+                "device_recoveries":self.player.device_recoveries,
                 "renderer":serde_json::from_str::<Value>(&self.player.renderer.capabilities_json()).unwrap_or(Value::Null),
-                "ui":NativeUi::capabilities(), "audio":self.player.audio.stats(), "trace":self.player.trace,
+                "ui":NativeUi::capabilities(), "ui_stats":self.player.ui.stats(), "audio":self.player.audio.stats(), "trace":self.player.trace,
                 "trace_bytes":self.player.trace_bytes, "trace_truncated":self.player.trace_truncated,
                 "paused":self.player.paused(), "host_pause_fallback":self.player.runtime.engine().player_controls().is_none(),
                 "controllers":{"backend":"gilrs","initialized":true,"hardware_tested":false,"connected":self.player.gamepads.connections(),"last_output_error":self.player.gamepads.last_output_error,"rumble_platform_supported":cfg!(target_os = "windows")},
@@ -1707,6 +1845,7 @@ pub(super) fn run(
         &resources.ui_images,
         runtime.engine(),
         size,
+        ui_device(&window),
         runtime.paused(),
     )?;
     let capture_trace = script.is_some() || options.report.is_some();
@@ -1721,6 +1860,9 @@ pub(super) fn run(
         presentation: Default::default(),
         presentation_alpha: 1.,
         renderer,
+        window: window.clone(),
+        device_recoveries: 0,
+        recovery_clock_reset: false,
         audio,
         ui: NativeUi::new(),
         input: NativeInput::default(),

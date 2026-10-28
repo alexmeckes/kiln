@@ -88,8 +88,9 @@ most 64 bytes.
   `progress_section_unsupported`; a version above the registered one fails
   `progress_section_future_version`. Otherwise the section validates at its saved
   version, runs its adjacent migrations twice (the results must agree, and every
-  intermediate version validates), and then `seed` returns the full initial
-  resource, which is checked against the resource's own registration. Section
+  intermediate version validates within the registered byte bound), and then
+  `seed` runs twice and must return canonically equal validated resource values.
+  It returns the full initial resource, which is checked against the resource's own registration. Section
   migration steps join `steps` (with a `section` name) and the `preparation_hash`;
   seeds join `resource_seeds`. A section the save lacks leaves its resource at the
   registered default. Seeds bypass the rule that game progress cannot seed

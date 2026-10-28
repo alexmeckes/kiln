@@ -43,14 +43,63 @@ export async function prepareUiImages(simulation, assetUrl, { signal } = {}) {
     simulation.ui_layout(JSON.stringify({ viewport: [1024, 768], scroll: {} })),
   );
   const declarations = new Map();
-  for (const { image, collection } of Object.values(report.elements)) {
-    const sources = Object.entries(collection?.images || {});
-    if (image) sources.push([image.texture, image.size]);
-    for (const [texture, size] of sources) {
-      const prior = declarations.get(texture);
-      if (prior && prior.some((v, i) => v !== size[i]))
-        throw new Error('Conflicting UI image dimensions');
-      declarations.set(texture, size);
+  const add = (texture, size) => {
+    if (
+      !Array.isArray(size) ||
+      size.length !== 2 ||
+      size.some((v) => !Number.isInteger(v) || v < 1 || v > 4096) ||
+      size[0] * size[1] > 4194304
+    )
+      throw new Error('UI image dimensions exceed the atlas pixel budget');
+    const prior = declarations.get(texture);
+    if (prior && prior.some((v, i) => v !== size[i]))
+      throw new Error('Conflicting UI image dimensions');
+    declarations.set(texture, size);
+  };
+  const image = (value) => {
+    if (value) add(value.texture, value.size);
+  };
+  const rule = (value) => {
+    for (const state of [
+      'normal',
+      'hover',
+      'pressed',
+      'focused',
+      'disabled',
+      'selected',
+      'attention',
+      'released',
+    ])
+      image(value?.[state]?.face_image);
+  };
+  for (const { image: base, collection, visual, text } of Object.values(report.elements)) {
+    for (const [texture, size] of Object.entries(collection?.images || {})) add(texture, size);
+    image(base);
+    if (text?.bitmap) image(text.bitmap);
+    for (const paint of Object.values(visual || {})) image(paint?.face_image);
+  }
+  // Candidate-only complete state observation admits dormant styles/font tables
+  // before a game can switch its style name or font at a fixed tick. The compact
+  // per-frame device projection intentionally excludes these source tables.
+  if (simulation.state_json) {
+    const snapshot = JSON.parse(simulation.state_json()),
+      scene = snapshot.active?.scene || snapshot.scene;
+    for (const entity of Object.values(scene?.entities || {})) {
+      const c = entity.components;
+      image(c['engine.ui_image@1']);
+      image(c['engine.ui_bitmap_font@1']);
+      for (const style of Object.values(c['engine.ui_theme@1']?.styles || {})) rule(style);
+      rule(c['engine.ui_style@1']?.overrides);
+      const p = c['engine.ui_widget@1']?.control?.collection?.presentation;
+      rule(p?.style);
+      for (const template of p?.buttons || []) rule(template.style);
+      for (const item of Object.values(p?.items || {})) {
+        image(item.image);
+        for (const button of Object.values(item.buttons || {})) {
+          image(button.image);
+          rule(button.style);
+        }
+      }
     }
   }
   if (declarations.size > 128) throw new Error('UI exceeds 128 textures');
@@ -104,7 +153,7 @@ export async function prepareUiImages(simulation, assetUrl, { signal } = {}) {
       const image = new Image();
       image.src = data;
       await image.decode();
-      record = { url: data, size: [image.naturalWidth, image.naturalHeight], bytes: length };
+      record = { image, url: data, size: [image.naturalWidth, image.naturalHeight], bytes: length };
     }
     if (record.size.some((v, i) => v !== size[i]))
       throw new Error('UI image dimensions differ from immutable texture');
@@ -120,4 +169,10 @@ export function uiImageUrl(simulation, id) {
   const record = admitted.get(simulation)?.get(id);
   if (!record) throw new Error('UI image was not admitted');
   return record.url;
+}
+
+export function uiImageBitmap(simulation, id) {
+  const record = admitted.get(simulation)?.get(id);
+  if (!record) throw new Error('UI image was not admitted');
+  return record.image;
 }

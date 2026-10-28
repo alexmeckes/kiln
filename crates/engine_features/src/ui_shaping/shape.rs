@@ -357,6 +357,7 @@ pub fn measure_shaped_text(
         max_width = max_width.max(line_width);
     }
     Ok(UiTextReport {
+        bitmap: None,
         font: format!("EngineOutline-{font_hash}"),
         plain_text: logical,
         size: [max_width, height],

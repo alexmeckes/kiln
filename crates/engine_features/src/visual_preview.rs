@@ -145,6 +145,7 @@ impl PreparedVisualOverrides {
         prepared.ui_layout(
             engine,
             &UiLayoutRequest {
+                device: None,
                 viewport: [1024., 768.],
                 scroll: BTreeMap::new(),
             },

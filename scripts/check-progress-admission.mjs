@@ -84,6 +84,7 @@ function fixture(kind) {
     loadingAssets: false,
     transitionLoading: false,
     operationBusy: false,
+    recoveringRenderer: false,
     manifest: {},
     host,
     gameHost: host,

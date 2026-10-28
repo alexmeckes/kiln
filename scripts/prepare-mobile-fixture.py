@@ -9,7 +9,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def prepare(project, modal=False):
+def prepare(project, modal=False, ui_grid=False):
     project.mkdir(parents=True, exist_ok=False)
     (project / 'scenes').mkdir()
     shutil.copy2(ROOT / 'examples/arena.scene.json', project / 'scenes/main.scene.json')
@@ -47,9 +47,15 @@ def prepare(project, modal=False):
             'engine.ui@1': {'kind': 'button', 'text': label, 'rect': rect, 'font_size': 18, 'background': [0.12, 0.25, 0.4, 1]},
             'engine.ui_control@1': {'kind': 'hold', 'action': action, 'value': 1},
         }}})
+    if ui_grid:
+        operations.append({'op': 'entity.create', 'document_id': observed['document_id'],
+            'entity_id': 'ec000000-0000-4000-8000-000000000020',
+            'entity': {'label': 'Integer UI grid', 'parent': None, 'components': {
+                'engine.ui_grid@1': {'unit': 'world', 'fallback_points': 1.0}}}})
     if modal:
         for operation in operations[1:]:
-            operation['entity']['components']['engine.ui_layout@1'] = {'parent': scope}
+            if 'engine.ui@1' in operation['entity']['components']:
+                operation['entity']['components']['engine.ui_layout@1'] = {'parent': scope}
     request = {'protocol_version': '1.0', 'request_id': 'mobile-fixture-controls', 'method': 'project.apply', 'params': {
         'documents': {observed['document_id']: observed['document_revision']},
         'validation_catalog': schema['validation_catalog'], 'operations': operations}}
@@ -66,5 +72,6 @@ if __name__ == '__main__':
         '--modal', action='store_true',
         help='Wrap both touch controls in an active full-viewport modal focus scope',
     )
+    parser.add_argument('--ui-grid', action='store_true', help='Exercise shared integer UI raster and touch mapping')
     args = parser.parse_args()
-    prepare(args.project.resolve(), modal=args.modal)
+    prepare(args.project.resolve(), modal=args.modal, ui_grid=args.ui_grid)

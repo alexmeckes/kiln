@@ -125,6 +125,7 @@ struct _engine_VertexOutput {
     @location(9) terrain_local: vec3<f32>,
     @location(10) terrain_normal: vec3<f32>,
     @location(11) lod_fade: f32,
+    @location(12) no_shadows: f32,
 };
 // ENGINE_MATERIAL_PROGRAM
 // Both color and depth consume the same bounded mesh-local deformation.
@@ -187,6 +188,7 @@ fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     output.terrain_local = local.xyz;
     output.terrain_normal = input.normal;
     output.lod_fade = input.normal0.w;
+    output.no_shadows = input.normal1.w;
     // Terrain has no skeleton. Reuse inactive skin/UV1 lanes so WebGL2 stays
     // within its portable sixteen vertex attributes. Maps still use UV0.
     if input.material.z < -0.5 {
@@ -420,7 +422,7 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
     let occlusion = mix(1.0, textureSample(_engine_occlusion_texture, _engine_occlusion_sampler, _engine_mapped_uv(4u, effect.uv, input.uv1)).r, _engine_surface.occlusion.x);
     let l = normalize(_engine_camera.light_direction.xyz);
     let nl = max(dot(n, l), 0.0);
-    let shadow = _engine_shadow_visibility(input.shadow_position, nl);
+    let shadow = select(_engine_shadow_visibility(input.shadow_position, nl), 1., input.no_shadows > 0.5);
     let baked = textureSample(_engine_lightmap_texture,_engine_lightmap_sampler,_engine_lightmap_uv(input.uv,input.uv1)).rgb * _engine_image_lighting.lightmap.y;
     let roughness = clamp(input.material.x * mr.g, 0.045, 1.0);
     let v = normalize(_engine_camera.eye.xyz - input.world);
@@ -466,7 +468,7 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
                 attenuation*=cone*cone;
             }
             color+=_engine_brdf(n,v,direction,base,roughness,metallic)*light.color_intensity.rgb*light.color_intensity.w*attenuation
-                *_engine_local_shadow_visibility(emitter,input.world,max(dot(n,direction),0.));
+                *select(_engine_local_shadow_visibility(emitter,input.world,max(dot(n,direction),0.)),1.,input.no_shadows > 0.5);
         }
     }
     color += effect.emission * emissive;

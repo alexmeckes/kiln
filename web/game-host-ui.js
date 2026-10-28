@@ -1,8 +1,15 @@
-import { uiImageUrl } from './game-host-ui-images.js';
+import {
+  pickUiPaint,
+  textEffectCopies,
+  uiFaceRect,
+  resolveFaceImage,
+} from './game-host-ui-stylized.js';
+import { uiImageBitmap, uiImageUrl } from './game-host-ui-images.js';
 import { CollectionTouch, WidgetDevices, WIDGET, widgetTag } from './game-host-widgets.js';
 // DOM/device adapter for Rust's resolved UI. This module never resolves authored
 // layout or maps controls to game actions; those operations belong to Wasm.
 const measuredFonts = new Map();
+let uiImageSequence = 0;
 const UI = 'engine.ui@1';
 const LAYOUT = 'engine.ui_layout@1';
 const CONTROL = 'engine.ui_control@1';
@@ -73,7 +80,7 @@ export async function prepareMeasuredUiFonts(simulation, { signal } = {}) {
           ),
         ),
       ];
-      return texts.filter((text) => text && !text.shaped).map((text) => text.font);
+      return texts.filter((text) => text && !text.shaped && !text.bitmap).map((text) => text.font);
     }),
   );
   const ready = Promise.all(
@@ -113,6 +120,7 @@ export class GameHostUi {
     this.pointers = new Map();
     this.pending = new Map();
     this.keyHolds = new Map();
+    this.released = new Map();
     this.scroll = {};
     this.report = emptyReport();
     this.scene = null;
@@ -182,6 +190,7 @@ export class GameHostUi {
     this.widgets.clear();
     this.pending.clear();
     this.keyHolds.clear();
+    this.released.clear();
     this.padNavigation.clear();
     this.suppressClick.clear();
     this.focusState = {};
@@ -207,7 +216,12 @@ export class GameHostUi {
     this.dragBlocked = false;
     this.dragDrainTick = null;
     this.focusState = {};
-    for (const node of this.nodes.values()) node.remove();
+    for (const node of this.nodes.values()) {
+      node.paintControl?.remove();
+      node.baseNode?.remove();
+      node.paintNode?.remove();
+      node.remove();
+    }
     this.nodes.clear();
     this.nodeValues = new WeakMap();
     this.controlSignatures.clear();
@@ -268,6 +282,25 @@ export class GameHostUi {
         clamp(this.layer.clientHeight || 1, 1, 32768),
       ],
       scroll: this.scroll,
+      ...(Object.values(scene.entities).some((e) => e.components['engine.ui_grid@1'])
+        ? {
+            device: {
+              surface: [
+                Math.max(
+                  1,
+                  Math.round((this.layer.clientWidth || 1) * (globalThis.devicePixelRatio || 1)),
+                ),
+                Math.max(
+                  1,
+                  Math.round((this.layer.clientHeight || 1) * (globalThis.devicePixelRatio || 1)),
+                ),
+              ],
+              scale: globalThis.devicePixelRatio || 1,
+              pixel_k: this.deviceFacts?.pixel_k ?? null,
+              align: this.deviceFacts?.align ?? [0, 0],
+            },
+          }
+        : {}),
     });
     let projections = {};
     if (hasUi && simulation.ui_world_anchor_points && projectWorldPoints) {
@@ -342,40 +375,54 @@ export class GameHostUi {
       let node = this.nodes.get(id);
       const reincarnated =
         previousLifetimes && previousLifetimes[id] !== this.report.routing?.lifetimes?.[id];
-      if (node && (node.tagName !== tag || reincarnated)) {
+      const formProxy = Boolean(
+        widget &&
+        widget.control.kind !== 'collection' &&
+        (resolved.face_chain?.length ||
+          Object.values(resolved.visual || {}).some(
+            (p) => p?.face_offset?.some((v) => v !== 0) || p?.face_inset?.some((v) => v !== 0),
+          )),
+      );
+      if (
+        node &&
+        ((node.paintControl || node).tagName !== tag ||
+          Boolean(node.paintControl) !== formProxy ||
+          reincarnated)
+      ) {
         this.cancelEntity(id);
+        node.paintControl?.remove();
+        node.baseNode?.remove();
+        node.paintNode?.remove();
         node.remove();
         this.nodes.delete(id);
         node = null;
       }
       if (!node) {
-        node = this.createNode(id, tag);
+        node = this.createNode(id, tag, formProxy);
         this.nodes.set(id, node);
         this.layer.append(node);
       }
+      this.writeGeometry(node, resolved);
       const state = entity.components['engine.ui_state@1'];
       const visual = resolved.visual;
       const preview = resolved.visual_preview;
       const pressed = [...this.pointers.values(), ...this.keyHolds.values()].some(
-        (owner) => owner.entity === id,
+        (owner) => owner.entity === id && !owner.canceled,
       );
-      const paint = visual
-        ? visual.disabled
-          ? visual.disabled_paint
-          : pressed
-            ? visual.pressed
-            : this.focused === id
-              ? visual.focused
-              : this.hovered === id
-                ? visual.hover
-                : visual.normal
-        : null;
+      if (pressed) this.released.delete(id);
+      const paint = pickUiPaint(visual, {
+        pressed,
+        released: (this.released.get(id) || 0) > performance.now(),
+        focused: this.focused === id,
+        hover: this.hovered === id,
+      });
       let textReport = resolved.text;
       if (paint && textReport && paint.color.some((v, i) => v !== visual.normal.color[i])) {
         textReport = structuredClone(textReport);
         for (const fragment of [
           ...textReport.fragments,
           ...(textReport.shaped?.glyphs || []),
+          ...(textReport.bitmap?.glyphs || []),
           ...(textReport.shaped?.decorations || []),
         ]) {
           if (fragment.color.every((v, i) => v === visual.normal.color[i]))
@@ -389,10 +436,87 @@ export class GameHostUi {
         `game-ui-element game-ui-${ui.kind}${control ? ` game-ui-control game-ui-${control.kind}` : ''}`,
       );
       this.write(node, 'property', 'hidden', !resolved.visible);
+      const inherited = [0, 0];
+      for (const ancestor of resolved.face_chain || []) {
+        const av = this.report.elements[ancestor]?.visual;
+        const ap = pickUiPaint(av, {
+          pressed: [...this.pointers.values(), ...this.keyHolds.values()].some(
+            (o) => o.entity === ancestor && !o.canceled,
+          ),
+          released: (this.released.get(ancestor) || 0) > performance.now(),
+          focused: this.focused === ancestor,
+          hover: this.hovered === ancestor,
+        });
+        const offset = ap?.face_offset || [0, 0];
+        inherited[0] += offset[0];
+        inherited[1] += offset[1];
+      }
+      if (textReport && paint?.face_inset) {
+        textReport = structuredClone(textReport);
+        const inset = paint.face_inset;
+        for (const part of [
+          ...textReport.fragments,
+          ...(textReport.shaped?.glyphs || []),
+          ...(textReport.bitmap?.glyphs || []),
+        ]) {
+          part.position[0] -= inset[3];
+          part.position[1] -= inset[0];
+        }
+        for (const part of textReport.shaped?.decorations || []) {
+          part.rect[0] -= inset[3];
+          part.rect[1] -= inset[0];
+        }
+      }
+      const faceLayers = Object.values(visual || {}).some(
+        (p) => p?.face_image || p?.face_offset || p?.face_inset,
+      );
+      const legacyImage = resolved.image && !faceLayers;
+      const separatePaint =
+        !widget &&
+        (Object.values(visual || {}).some(
+          (p) =>
+            p?.face_image ||
+            p?.face_offset ||
+            p?.face_inset ||
+            p?.text_outline ||
+            p?.text_shadow ||
+            p?.face_offset?.some((v) => v !== 0) ||
+            p?.face_inset?.some((v) => v !== 0),
+        ) ||
+          resolved.face_chain?.length);
+      let paintNode = node.paintControl || node;
+      if (separatePaint) {
+        if (!node.paintNode) {
+          node.textContent = '';
+          delete this.values(node).textReport;
+          delete this.values(node).property.textContent;
+          node.paintNode = document.createElement('div');
+          node.paintNode.dataset.entityId = `${id}-face`;
+          node.paintNode.ariaHidden = 'true';
+          node.paintNode.style.position = 'absolute';
+          node.paintNode.style.pointerEvents = 'none';
+          this.layer.append(node.paintNode);
+        }
+        paintNode = node.paintNode;
+        const rect = uiFaceRect(resolved.rect, paint, inherited);
+        this.write(
+          paintNode,
+          'property',
+          'hidden',
+          !resolved.visible || rect[2] <= 0 || rect[3] <= 0,
+        );
+        this.writeGeometry(paintNode, { rect, clip: resolved.paint_clip || resolved.clip });
+        this.write(node, 'property', 'ariaLabel', textReport?.plain_text ?? ui.text);
+        this.writeColor(node, 'background', [0, 0, 0, 0]);
+        this.write(node, 'style', 'boxShadow', '');
+      } else if (node.paintNode) {
+        node.paintNode.remove();
+        delete node.paintNode;
+      }
       if (widget)
         this.widgets.render(
           id,
-          node,
+          node.paintControl || node,
           widget,
           resolved.widget,
           preview?.text ?? resolved.localization?.text ?? state?.text ?? ui.text,
@@ -400,43 +524,113 @@ export class GameHostUi {
         );
       else
         this.writeText(
-          node,
+          paintNode,
           textReport,
           preview?.text ?? resolved.localization?.text ?? state?.text ?? ui.text,
           simulation,
+          paint,
         );
       this.write(node, 'dataset', 'action', ui.action || '');
       this.write(node, 'dataset', 'control', control?.kind || '');
       this.write(node, 'dataset', 'focused', String(this.focused === id));
-      this.write(node, 'property', 'tabIndex', this.enabled && this.focusIds.has(id) ? 0 : -1);
+      this.write(
+        node.paintControl || node,
+        'property',
+        'tabIndex',
+        this.enabled && this.focusIds.has(id) ? 0 : -1,
+      );
+      if (node.paintControl) node.tabIndex = -1;
       if (tag === 'BUTTON') {
         this.write(node, 'property', 'type', 'button');
         this.write(node, 'property', 'disabled', !this.enabled || !resolved.interactive);
       }
       this.writeGeometry(node, resolved);
-      this.writeColor(node, 'color', preview?.color ?? paint?.color ?? ui.color);
+      if (node.paintControl) {
+        if (node.paintControl.parentNode !== this.layer) this.layer.append(node.paintControl);
+        this.writeGeometry(node.paintControl, {
+          rect: uiFaceRect(resolved.rect, paint, inherited),
+          clip: resolved.paint_clip || resolved.clip,
+        });
+        const face = uiFaceRect(resolved.rect, paint, inherited);
+        this.write(
+          node.paintControl,
+          'property',
+          'hidden',
+          !resolved.visible || face[2] <= 0 || face[3] <= 0,
+        );
+        this.write(node.paintControl, 'property', 'className', node.className);
+        this.write(node.paintControl, 'style', 'outline', 'none');
+        this.writeColor(node, 'background', [0, 0, 0, 0]);
+        this.write(node, 'style', 'boxShadow', '');
+      }
+      this.writeColor(paintNode, 'color', preview?.color ?? paint?.color ?? ui.color);
       this.writeColor(
-        node,
+        paintNode,
         'background',
-        preview?.background ?? paint?.background ?? ui.background,
+        separatePaint && legacyImage
+          ? [0, 0, 0, 0]
+          : (preview?.background ?? paint?.background ?? ui.background),
       );
+      if (widget)
+        this.write(
+          paintNode,
+          'style',
+          'textShadow',
+          textEffectCopies(paint)
+            .reverse()
+            .map((c) => `${c.offset[0]}px ${c.offset[1]}px 0 ${rgba(c.color)}`)
+            .join(','),
+        );
       this.write(node, 'style', 'outline', visual ? 'none' : '');
       this.write(node, 'style', 'filter', visual ? 'none' : '');
       this.write(
-        node,
+        paintNode,
         'style',
         'fontSize',
         `${preview?.font_size ?? visual?.font_size ?? ui.font_size}px`,
       );
       this.write(
-        node,
+        paintNode,
         'style',
         'boxShadow',
         paint ? `inset 0 0 0 ${paint.border_width}px ${rgba(paint.border_color)}` : '',
       );
-      this.writeProgress(node, resolved.progress);
-      this.writeImage(node, resolved.image, simulation);
-      this.write(node, 'style', 'zIndex', String(stackOrder.get(id)));
+      this.writeProgress(paintNode, resolved.progress);
+      if (separatePaint)
+        this.writeImage(
+          paintNode,
+          resolveFaceImage(paint?.face_image, uiFaceRect(resolved.rect, paint, inherited).slice(2)),
+          simulation,
+        );
+      if (separatePaint && resolved.image) {
+        if (!node.baseNode) {
+          node.baseNode = document.createElement('div');
+          node.baseNode.dataset.entityId = `${id}-base`;
+          node.baseNode.style.position = 'absolute';
+          node.baseNode.style.pointerEvents = 'none';
+          this.layer.append(node.baseNode);
+        }
+        this.writeGeometry(node.baseNode, {
+          rect: uiFaceRect(resolved.rect, null, inherited),
+          clip: resolved.paint_clip || resolved.clip,
+        });
+        this.write(node.baseNode, 'property', 'hidden', !resolved.visible);
+        this.writeColor(
+          node.baseNode,
+          'background',
+          legacyImage ? (preview?.background ?? paint?.background ?? ui.background) : [0, 0, 0, 0],
+        );
+        this.write(node.baseNode, 'style', 'zIndex', String(stackOrder.get(id) * 2));
+        this.writeImage(node.baseNode, resolved.image, simulation);
+        this.writeImage(node, null, simulation);
+      } else {
+        node.baseNode?.remove();
+        delete node.baseNode;
+        this.writeImage(node, resolved.image, simulation);
+      }
+      this.write(node, 'style', 'zIndex', String(stackOrder.get(id) * 2));
+      if (separatePaint || node.paintControl)
+        this.write(paintNode, 'style', 'zIndex', String(stackOrder.get(id) * 2 + 1));
       const scrollTarget = this.scrollTarget(id);
       this.write(
         node,
@@ -461,6 +655,9 @@ export class GameHostUi {
     for (const [id, node] of this.nodes)
       if (!alive.has(id)) {
         this.cancelEntity(id);
+        node.paintControl?.remove();
+        node.baseNode?.remove();
+        node.paintNode?.remove();
         node.remove();
         this.nodes.delete(id);
         this.controlSignatures.delete(id);
@@ -658,9 +855,15 @@ export class GameHostUi {
     }
     this.layer.appendChild(this.dragGhost);
   }
+  layoutPoint(point) {
+    const grid = this.report.grid;
+    if (!grid) return point;
+    const scale = globalThis.devicePixelRatio || 1;
+    return point.map((v, i) => (v * scale - grid.origin[i]) / grid.divisor);
+  }
   dragCoordinates(event) {
     const rect = this.layer.getBoundingClientRect?.() || { left: 0, top: 0 };
-    return [event.clientX - rect.left, event.clientY - rect.top];
+    return this.layoutPoint([event.clientX - rect.left, event.clientY - rect.top]);
   }
   flushDragPoint() {
     if (!this.dragPoint || !this.dragState.source) return;
@@ -738,7 +941,7 @@ export class GameHostUi {
       node.style.isolation = 'isolate';
       const defs = document.createElementNS(namespace, 'defs');
       const bitmap = document.createElementNS(namespace, 'image');
-      const imageId = `engine-ui-image-${node.dataset.entityId || node.id}`;
+      const imageId = (values.imageId ??= `engine-ui-image-${++uiImageSequence}`);
       bitmap.setAttribute('id', imageId);
       bitmap.setAttribute('href', uiImageUrl(simulation, image.texture));
       bitmap.setAttribute('width', image.size[0]);
@@ -788,12 +991,12 @@ export class GameHostUi {
     if (values.imageNode.parentNode !== node) node.prepend(values.imageNode);
   }
   ensureMeasuredFont(report, simulation) {
-    if (report.shaped) return true;
+    if (report.shaped || report.bitmap) return true;
     const font = measuredFont(report.font, simulation);
     if (font.error) throw new Error(`Measured UI font could not load: ${font.error.message}`);
     return font.ready;
   }
-  writeText(node, report, plain, simulation) {
+  writeText(node, report, plain, simulation, paint = null) {
     const values = this.values(node);
     if (!report) {
       if (values.textReport !== undefined) {
@@ -808,13 +1011,37 @@ export class GameHostUi {
     const ready = this.ensureMeasuredFont(report, simulation);
     this.write(node, 'style', 'visibility', ready ? '' : 'hidden');
     this.write(node, 'property', 'ariaLabel', report.plain_text);
-    const signature = JSON.stringify(report);
+    const bounds = report.bitmap ? node.getBoundingClientRect() : null;
+    const signature = JSON.stringify([
+      report,
+      paint?.text_outline,
+      paint?.text_shadow,
+      report.bitmap ? [bounds.left, bounds.top, this.report.viewport, this.report.grid] : null,
+    ]);
     if (values.textReport === signature) return;
     // Render only Rust-provided runs and coordinates. No HTML parsing, browser
     // wrapping, DOM measurement or JavaScript simulation is involved.
     node.textContent = '';
     delete values.property.textContent;
+    if (report.bitmap) {
+      this.writeBitmapText(node, report, simulation, paint);
+      values.textReport = signature;
+      return;
+    }
     if (report.shaped) {
+      for (const copy of textEffectCopies(paint)) {
+        const copied = structuredClone(report);
+        for (const glyph of copied.shaped.glyphs) {
+          glyph.color = copy.color;
+          glyph.position = glyph.position.map((v, i) => v + copy.offset[i]);
+        }
+        for (const decoration of copied.shaped.decorations) {
+          decoration.color = copy.color;
+          decoration.rect[0] += copy.offset[0];
+          decoration.rect[1] += copy.offset[1];
+        }
+        this.writeShapedText(node, copied);
+      }
       this.writeShapedText(node, report);
       values.textReport = signature;
       return;
@@ -838,6 +1065,10 @@ export class GameHostUi {
         fontWeight: fragment.bold ? '700' : '400',
         fontStyle: fragment.italic ? 'italic' : 'normal',
         textDecoration: fragment.underline ? 'underline' : 'none',
+        textShadow: textEffectCopies(paint)
+          .reverse()
+          .map((c) => `${c.offset[0]}px ${c.offset[1]}px 0 ${rgba(c.color)}`)
+          .join(','),
         color: rgba(fragment.color),
         whiteSpace: 'pre',
         letterSpacing: `${report.letter_spacing}px`,
@@ -851,6 +1082,90 @@ export class GameHostUi {
       node.append(span);
     }
     values.textReport = signature;
+  }
+  writeBitmapText(node, report, simulation, paint) {
+    const bitmap = report.bitmap,
+      atlas = uiImageBitmap(simulation, bitmap.texture),
+      effects = textEffectCopies(paint);
+    const bounds = node.getBoundingClientRect(),
+      layer = this.layer.getBoundingClientRect(),
+      grid = this.report.grid,
+      dpr = globalThis.devicePixelRatio || 1,
+      factor = grid?.points_per_unit || 1;
+    const origin = [
+      (bounds.left - layer.left - (grid?.origin?.[0] || 0) / dpr) / factor,
+      (bounds.top - layer.top - (grid?.origin?.[1] || 0) / dpr) / factor,
+    ];
+    let low = [0, 0],
+      high = [...report.size];
+    for (const glyph of bitmap.glyphs)
+      for (let axis = 0; axis < 2; axis++) {
+        low[axis] = Math.min(low[axis], glyph.position[axis]);
+        high[axis] = Math.max(
+          high[axis],
+          glyph.position[axis] + glyph.source[axis + 2] * bitmap.scale,
+        );
+      }
+    // Rasterize only the viewport intersection. Long no-wrap labels and large
+    // negative bearings must never allocate a canvas from unbounded ink extents.
+    const raster = grid ? 1 : dpr;
+    const first = low.map((v, i) => Math.floor(Math.max(0, origin[i] + v - 8) * raster));
+    const last = high.map((v, i) =>
+      Math.ceil(Math.min(this.report.viewport[i], origin[i] + v + 8) * raster),
+    );
+    const size = last.map((v, i) => Math.max(1, v - first[i]));
+    if (size.some((v) => v > 4096) || size[0] * size[1] > 8 * 1024 * 1024)
+      throw new Error('Bitmap label raster exceeds 4096 per side or 32 MiB');
+    const canvas = document.createElement('canvas');
+    [canvas.width, canvas.height] = size;
+    Object.assign(canvas.style, {
+      position: 'absolute',
+      left: `${first[0] / raster - origin[0]}px`,
+      top: `${first[1] / raster - origin[1]}px`,
+      width: `${size[0] / raster}px`,
+      height: `${size[1] / raster}px`,
+      imageRendering: 'pixelated',
+      pointerEvents: 'none',
+    });
+    const context = canvas.getContext('2d');
+    context.imageSmoothingEnabled = false;
+    const tintCanvas = document.createElement('canvas');
+    [tintCanvas.width, tintCanvas.height] = bitmap.size;
+    const tinted = tintCanvas.getContext('2d');
+    tinted.drawImage(atlas, 0, 0);
+    const source = tinted.getImageData(0, 0, ...bitmap.size),
+      pixels = new ImageData(bitmap.size[0], bitmap.size[1]);
+    let tintKey = null;
+    const draw = (offset, colorOverride) => {
+      for (const glyph of bitmap.glyphs) {
+        const color = colorOverride || glyph.color,
+          key = `${color.join(',')}:${Boolean(colorOverride)}`;
+        if (tintKey !== key) {
+          for (let i = 0; i < source.data.length; i += 4) {
+            for (let channel = 0; channel < 3; channel++)
+              pixels.data[i + channel] = Math.round(
+                (colorOverride ? 255 : source.data[i + channel]) * color[channel],
+              );
+            pixels.data[i + 3] = Math.round(source.data[i + 3] * color[3]);
+          }
+          tinted.putImageData(pixels, 0, 0);
+          tintKey = key;
+        }
+        context.drawImage(
+          tintCanvas,
+          ...glyph.source,
+          Math.floor((origin[0] + glyph.position[0] + offset[0]) * raster + 0.5) - first[0],
+          Math.floor((origin[1] + glyph.position[1] + offset[1]) * raster + 0.5) - first[1],
+          glyph.source[2] * bitmap.scale * raster,
+          glyph.source[3] * bitmap.scale * raster,
+        );
+      }
+    };
+    if (last.every((v, i) => v > first[i])) {
+      for (const copy of effects) draw(copy.offset, copy.color);
+      draw([0, 0], null);
+    }
+    node.append(canvas);
   }
   writeShapedText(node, report) {
     // Paths and positions come from the same Rust font/shape report used by
@@ -914,32 +1229,58 @@ export class GameHostUi {
     if (
       values.geometry &&
       resolved.rect.every((v, i) => v === values.geometry[i]) &&
-      resolved.clip.every((v, i) => v === values.geometry[i + 4])
+      resolved.clip.every((v, i) => v === values.geometry[i + 4]) &&
+      values.gridSignature === JSON.stringify(this.report.grid)
     )
       return;
+    const grid = this.report.grid,
+      factor = grid?.points_per_unit || 1,
+      dpr = globalThis.devicePixelRatio || 1,
+      origin = grid?.origin?.map((v) => v / dpr) || [0, 0];
     const [x, y, w, h] = resolved.rect,
       [cx, cy, cw, ch] = resolved.clip;
     const style = {
-      left: `${x}px`,
-      top: `${y}px`,
+      left: `${origin[0] + x * factor}px`,
+      top: `${origin[1] + y * factor}px`,
       width: `${w}px`,
       height: `${h}px`,
       right: 'auto',
       bottom: 'auto',
-      transform: '',
+      transform: factor === 1 ? '' : `scale(${factor})`,
+      transformOrigin: '0 0',
+      imageRendering: grid ? 'pixelated' : '',
       // Rust supplies both rectangles. CSS only applies that clipping result.
       clipPath: `inset(${Math.max(0, cy - y)}px ${Math.max(0, x + w - cx - cw)}px ${Math.max(0, y + h - cy - ch)}px ${Math.max(0, cx - x)}px)`,
     };
     for (const [key, value] of Object.entries(style)) this.write(node, 'style', key, value);
     values.geometry = [...resolved.rect, ...resolved.clip];
+    values.gridSignature = JSON.stringify(this.report.grid);
   }
-  createNode(id, tag) {
-    const node = document.createElement(tag);
+  createNode(id, tag, formProxy = false) {
+    const control = document.createElement(tag);
+    const node = formProxy ? document.createElement('div') : control;
     node.dataset.entityId = id;
-    // Detached DOM nodes may still receive queued click/capture events. Bind the
-    // listener to this exact node, not just a UUID reused by a later scene.
-    const listen = (type, handler, options) =>
-      node.addEventListener(
+    if (formProxy) {
+      node.paintControl = control;
+      control.dataset.paintControlId = id;
+      Object.assign(control.style, {
+        position: 'absolute',
+        pointerEvents: 'none',
+        boxSizing: 'border-box',
+      });
+      node.focus = (options) => control.focus(options);
+      node.blur = () => control.blur();
+    }
+    // Native form events remain on the real editable control. Pointer capture is
+    // owned by the unchanged hit surface, independently of its painted face.
+    const listen = (type, handler, options) => {
+      const target =
+        formProxy &&
+        !type.startsWith('pointer') &&
+        !['click', 'wheel', 'lostpointercapture'].includes(type)
+          ? control
+          : node;
+      target.addEventListener(
         type,
         (event) => {
           if (this.nodes.get(id) !== node) {
@@ -950,6 +1291,7 @@ export class GameHostUi {
         },
         options,
       );
+    };
     listen('pointerenter', () => {
       this.hovered = id;
     });
@@ -970,7 +1312,8 @@ export class GameHostUi {
         }
     });
     if (this.scene?.entities[id]?.components[WIDGET]) {
-      this.widgets.bind(id, node, listen);
+      this.widgets.bind(id, control, listen);
+      if (formProxy) this.bindFormProxy(id, node, control);
       return node;
     }
     listen('click', (event) => {
@@ -1001,6 +1344,47 @@ export class GameHostUi {
       { passive: false },
     );
     return node;
+  }
+  bindFormProxy(id, hit, control) {
+    let pointer = null;
+    const slider = (event) => {
+      const widget = this.widgets.definition(id);
+      if (widget?.control.kind !== 'slider' || control.disabled || control.readOnly) return;
+      const r = this.report.elements[id].rect,
+        p = this.dragCoordinates(event),
+        definition = widget.control;
+      const raw =
+        definition.min + clamp((p[0] - r[0]) / r[2], 0, 1) * (definition.max - definition.min);
+      control.value = String(
+        clamp(
+          definition.min + Math.round((raw - definition.min) / definition.step) * definition.step,
+          definition.min,
+          definition.max,
+        ),
+      );
+      this.widgets.queue(id, control);
+    };
+    hit.addEventListener('pointerdown', (event) => {
+      if (this.nodes.get(id) !== hit || control.disabled) return;
+      control.focus({ preventScroll: true });
+      pointer = event.pointerId;
+      hit.setPointerCapture?.(pointer);
+      slider(event);
+    });
+    hit.addEventListener('pointermove', (event) => {
+      if (pointer === event.pointerId) slider(event);
+    });
+    for (const name of ['pointerup', 'pointercancel', 'lostpointercapture'])
+      hit.addEventListener(name, (event) => {
+        if (pointer === event.pointerId) pointer = null;
+      });
+    hit.addEventListener('click', () => {
+      if (this.nodes.get(id) !== hit || control.disabled || control.readOnly) return;
+      const kind = this.widgets.definition(id)?.control.kind;
+      if (kind === 'toggle') control.click();
+      else if (kind === 'select') control.showPicker?.();
+      else control.focus({ preventScroll: true });
+    });
   }
   // UI ancestry is authored explicitly, independently of the scene transform tree.
   scrollTarget(id) {
@@ -1077,9 +1461,10 @@ export class GameHostUi {
       control: control?.kind,
       value: [0, 0],
       scroll: control ? null : this.scrollTarget(id),
-      point: [event.clientX, event.clientY],
+      point: this.dragCoordinates(event),
       moved: 0,
     };
+    this.released.delete(id);
     this.pointers.set(event.pointerId, owner);
     if (control?.kind === 'hold') {
       owner.value = [1, 0];
@@ -1102,9 +1487,10 @@ export class GameHostUi {
     const layer = this.layer.getBoundingClientRect?.() || { left: 0, top: 0 };
     if (!rect) return;
     const [x, y, w, h] = rect;
+    const point = this.layoutPoint([event.clientX - layer.left, event.clientY - layer.top]);
     owner.value = [
-      clamp((event.clientX - layer.left - x - w / 2) / (w / 2), -1, 1),
-      clamp(-(event.clientY - layer.top - y - h / 2) / (h / 2), -1, 1),
+      clamp((point[0] - x - w / 2) / (w / 2), -1, 1),
+      clamp(-(point[1] - y - h / 2) / (h / 2), -1, 1),
     ];
     // Only device normalization here; radial deadzone and action mapping are Rust.
     if (!owner.value.every(Number.isFinite)) owner.value = [0, 0];
@@ -1118,6 +1504,20 @@ export class GameHostUi {
     consume(event);
     const owner = this.pointers.get(event.pointerId);
     if (!owner || !this.enabled) return;
+    if (!owner.control && !owner.drag) {
+      const point = this.dragCoordinates(event),
+        clip = this.report.elements[owner.entity]?.clip;
+      if (
+        clip &&
+        (point[0] < clip[0] ||
+          point[1] < clip[1] ||
+          point[0] >= clip[0] + clip[2] ||
+          point[1] >= clip[1] + clip[3])
+      ) {
+        owner.canceled = true;
+        this.suppressClick.add(owner.entity);
+      }
+    }
     if (owner.drag) {
       this.dragPoint = {
         kind: 'move',
@@ -1126,9 +1526,10 @@ export class GameHostUi {
       };
     } else if (owner.control === 'stick') this.stick(owner, event);
     else if (owner.scroll) {
-      const dx = owner.point[0] - event.clientX,
-        dy = owner.point[1] - event.clientY;
-      owner.point = [event.clientX, event.clientY];
+      const point = this.dragCoordinates(event);
+      const dx = owner.point[0] - point[0],
+        dy = owner.point[1] - point[1];
+      owner.point = point;
       owner.moved += Math.abs(dx) + Math.abs(dy);
       if (owner.moved > 6) {
         this.suppressClick.add(owner.entity);
@@ -1169,6 +1570,7 @@ export class GameHostUi {
     }
   }
   cancelEntity(id, preserveScroll = false) {
+    this.released.delete(id);
     if (this.hovered === id) this.hovered = null;
     if (this.dragState.source === id) this.transitionDrag({ kind: 'cancel' });
     this.widgets.cancel(id);
@@ -1287,18 +1689,34 @@ export class GameHostUi {
   activate(id) {
     if (!this.enabled || !this.report.elements[id]?.interactive) return;
     const ui = this.scene.entities[id]?.components[UI];
-    if (ui?.action) this.pulse(ui.action);
+    if (ui?.action) {
+      this.pulse(ui.action);
+      this.markReleased(id);
+    }
     this.unlock();
+  }
+  markReleased(id) {
+    const duration = this.report.elements[id]?.visual?.release_ms || 0;
+    if (duration) this.released.set(id, performance.now() + duration);
   }
   press(key) {
     if (!this.focused) return;
+    if (this.widgets.definition(this.focused)?.control.kind === 'collection') {
+      this.widgets.collectionKey(this.focused, 'Enter');
+      this.keyHolds.set(key, { entity: this.focused, collection: true });
+      return;
+    }
     const control = this.scene.entities[this.focused]?.components[CONTROL];
     if (control?.kind === 'hold') {
       if (!this.admitControl(this.focused, key)) return;
       const owner = { entity: this.focused, value: [1, 0] };
       this.keyHolds.set(key, owner);
       this.pending.set(key, owner);
-    } else if (!control) this.activate(this.focused);
+    } else if (!control) {
+      this.activate(this.focused);
+      this.keyHolds.set(key, { entity: this.focused });
+      this.released.delete(this.focused);
+    }
   }
   capturesKey(code) {
     return (
@@ -1376,8 +1794,15 @@ export class GameHostUi {
     consume(event);
     return true;
   }
+  releaseKey(key) {
+    const owner = this.keyHolds.get(key);
+    if (owner?.collection) this.widgets.releaseCollectionKey(owner.entity, 'Enter');
+    else if (owner && !this.scene?.entities[owner.entity]?.components[CONTROL])
+      this.markReleased(owner.entity);
+    return this.keyHolds.delete(key);
+  }
   keyUp(event) {
-    const held = this.keyHolds.delete(event.code);
+    const held = this.releaseKey(event.code);
     if (held || (this.focused && ['Enter', 'Space'].includes(event.code))) {
       consume(event);
       return true;
@@ -1414,6 +1839,13 @@ export class GameHostUi {
         if (down && this.focused) {
           if (!previous || (direction !== 'activate' && now >= previous.next)) {
             if (direction === 'activate') this.press(key);
+            else if (this.widgets.definition(this.focused)?.control.kind === 'collection')
+              this.widgets.collectionKey(
+                this.focused,
+                { left: 'ArrowLeft', right: 'ArrowRight', up: 'ArrowUp', down: 'ArrowDown' }[
+                  direction
+                ],
+              );
             else this.navigate(direction);
             this.padNavigation.set(key, { next: now + (previous ? 120 : 400) });
           }

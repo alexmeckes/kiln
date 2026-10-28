@@ -1,3 +1,4 @@
+import { pickUiPaint, resolveFaceImage, uiFaceRect } from './game-host-ui-stylized.js';
 // Native form controls collect device drafts. Rust validates/commits each value
 // at the fixed tick. Composition text and selection/caret positions stay local.
 export const WIDGET = 'engine.ui_widget@1';
@@ -29,12 +30,14 @@ export class WidgetDevices {
     this.activations = [];
     this.buttonFocus = new Map();
     this.buttonPress = new Map();
+    this.buttonReleased = new Map();
   }
   clear() {
     this.pending.clear();
     this.activations.length = 0;
     this.buttonFocus.clear();
     this.buttonPress.clear();
+    this.buttonReleased.clear();
     this.composing.clear();
     this.submitted.clear();
   }
@@ -52,6 +55,7 @@ export class WidgetDevices {
     this.activations = this.activations.filter((message) => message.entity !== id);
     this.buttonFocus.delete(id);
     this.buttonPress.delete(id);
+    this.buttonReleased.delete(id);
     this.composing.delete(id);
     this.submitted.delete(id);
   }
@@ -176,7 +180,25 @@ export class WidgetDevices {
       return;
     }
     this.activations.push(message);
+    this.markCollectionReleased(id, payload);
   }
+  markCollectionReleased(id, payload) {
+    const button = this.collectionView(id)
+      .cells.find((c) => c.id === payload.item)
+      ?.buttons?.find((b) => b.id === payload.button);
+    if (button?.visual?.release_ms)
+      this.buttonReleased.set(id, {
+        ...payload,
+        deadline: performance.now() + button.visual.release_ms,
+      });
+  }
+  releaseCollectionKey(id, code) {
+    const captured = this.buttonPress.get(id);
+    if (captured?.key !== code) return;
+    this.buttonPress.delete(id);
+    this.markCollectionReleased(id, captured);
+  }
+
   collectionView(id) {
     return collectionProjection(this, id).view;
   }
@@ -403,8 +425,11 @@ function collectionKey(devices, id, code, repeat = false) {
       !repeat &&
       !cell.disabled &&
       buttons.some((button) => button.id === focus.button && !button.disabled)
-    )
+    ) {
       devices.activateCollection(id, focus);
+      devices.buttonPress.set(id, { ...focus, enabled: true, key: code });
+      devices.buttonReleased.delete(id);
+    }
     return true;
   }
   if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(code)) devices.buttonFocus.delete(id);
@@ -571,7 +596,10 @@ function bindCollection(devices, id, node, listen) {
     stop(event);
     collectionKey(devices, id, event.code, event.repeat);
   });
-  listen('keyup', (event) => event.stopPropagation());
+  listen('keyup', (event) => {
+    devices.releaseCollectionKey(id, event.code);
+    event.stopPropagation();
+  });
   listen(
     'wheel',
     (event) => {
@@ -669,7 +697,9 @@ function renderCollection(devices, id, node) {
       height: `${h}px`,
       opacity: item.presentation ? String(item.presentation.opacity) : item.disabled ? '0.45' : '1',
       background: item.presentation
-        ? collectionColor(item.presentation.paint.background)
+        ? cell.faceNode
+          ? 'transparent'
+          : collectionColor(item.presentation.paint.background)
         : item.selected
           ? '#285b85'
           : 'transparent',
@@ -730,14 +760,19 @@ function paintCollectionButtons(devices, id, cell, item) {
         state?.button === button.id &&
         state?.source === identity.source &&
         state?.owner_generation === identity.owner_generation;
-      const paint =
-        !item.disabled &&
-        !button.disabled &&
-        captured?.enabled !== false &&
-        matches(captured) &&
-        button.pressed_paint
+      const pressed =
+        !item.disabled && !button.disabled && captured?.enabled !== false && matches(captured);
+      if (pressed) devices.buttonReleased.delete(id);
+      const release = devices.buttonReleased.get(id);
+      const paint = button.visual
+        ? pickUiPaint(button.visual, {
+            pressed,
+            released: matches(release) && release.deadline > performance.now(),
+            focused: matches(focus),
+          })
+        : pressed
           ? button.pressed_paint
-          : matches(focus) && button.focused_paint
+          : matches(focus)
             ? button.focused_paint
             : button.presentation.paint;
       let presentation = button.presentation;
@@ -751,6 +786,7 @@ function paintCollectionButtons(devices, id, cell, item) {
             ...(part.text.fragments || []),
             ...(part.text.shaped?.glyphs || []),
             ...(part.text.shaped?.decorations || []),
+            ...(part.text.bitmap?.glyphs || []),
           ]) {
             if (
               fragment.color.every(
@@ -762,7 +798,7 @@ function paintCollectionButtons(devices, id, cell, item) {
         }
       }
       paintCollectionCell(host, node, { ...presentation, paint });
-      node.style.background = collectionColor(paint.background);
+      node.style.background = node.faceNode ? 'transparent' : collectionColor(paint.background);
       // Button opacity is a flattened Rust result; DOM opacity multiplies down
       // the tree, so remove the cell factor already applied by its parent.
       const cellOpacity = item.presentation?.opacity ?? (item.disabled ? 0.45 : 1);
@@ -776,19 +812,56 @@ function collectionColor(c) {
   return `rgba(${c[0] * 255},${c[1] * 255},${c[2] * 255},${c[3]})`;
 }
 function paintCollectionCell(host, cell, presentation) {
+  const paint = presentation.paint;
+  let target = cell;
+  const styled =
+    paint.face_image ||
+    paint.face_offset?.some((v) => v !== 0) ||
+    paint.face_inset?.some((v) => v !== 0);
+  if (styled) {
+    if (!cell.faceNode) {
+      cell.faceNode = document.createElement('div');
+      cell.faceNode.style.position = 'absolute';
+      cell.faceNode.style.pointerEvents = 'none';
+      cell.append(cell.faceNode);
+    }
+    target = cell.faceNode;
+    const inset = paint.face_inset || [0, 0, 0, 0],
+      offset = paint.face_offset || [0, 0];
+    Object.assign(target.style, {
+      left: `${inset[3] + offset[0]}px`,
+      top: `${inset[0] + offset[1]}px`,
+      width: `calc(100% - ${inset[3] + inset[1]}px)`,
+      height: `calc(100% - ${inset[0] + inset[2]}px)`,
+      background: collectionColor(paint.background),
+      overflow: 'visible',
+      isolation: 'isolate',
+    });
+    cell.style.background = 'transparent';
+    cell.style.boxShadow = '';
+    if (target.parentNode !== cell) cell.append(target);
+  } else if (cell.faceNode) {
+    cell.faceNode.remove();
+    delete cell.faceNode;
+  }
+  cell.style.overflow = styled || paint.text_outline || paint.text_shadow ? 'visible' : 'hidden';
   cell.style.padding = '0';
-  // Inset shadow paints a border without changing the shared content coordinates.
   cell.style.border = 'none';
-  cell.style.boxShadow = `inset 0 0 0 ${presentation.paint.border_width}px ${collectionColor(presentation.paint.border_color)}`;
-  let parts = [...cell.querySelectorAll(':scope > [data-collection-text]')];
-  if (!parts.length) cell.textContent = '';
+  target.style.boxShadow = `inset 0 0 0 ${paint.border_width}px ${collectionColor(paint.border_color)}`;
+  let parts = [...target.querySelectorAll(':scope > [data-collection-text]')];
+  if (!parts.length && !styled) target.textContent = '';
   while (parts.length < presentation.texts.length) {
     const node = document.createElement('div');
     node.dataset.collectionText = '';
-    Object.assign(node.style, { position: 'absolute', overflow: 'hidden', pointerEvents: 'none' });
-    cell.append(node);
+    Object.assign(node.style, {
+      position: 'absolute',
+      overflow: paint.text_outline || paint.text_shadow ? 'visible' : 'hidden',
+      pointerEvents: 'none',
+    });
+    target.append(node);
     parts.push(node);
   }
+  const inset = styled ? paint.face_inset || [0, 0, 0, 0] : [0, 0, 0, 0];
   parts.forEach((node, index) => {
     const part = presentation.texts[index];
     node.hidden = !part;
@@ -797,10 +870,38 @@ function paintCollectionCell(host, cell, presentation) {
       return;
     }
     const [x, y, w, h] = part.rect;
-    Object.assign(node.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
-    host.writeText(node, part.text, part.text.plain_text, host.simulation);
+    Object.assign(node.style, {
+      left: `${x - inset[3]}px`,
+      top: `${y - inset[0]}px`,
+      width: `${w}px`,
+      height: `${h}px`,
+      overflow: paint.text_outline || paint.text_shadow ? 'visible' : 'hidden',
+    });
+    host.writeText(node, part.text, part.text.plain_text, host.simulation, paint);
   });
-  host.writeImage(cell, presentation.image, host.simulation);
+  host.writeImage(target, presentation.image, host.simulation);
+  if (styled && paint.face_image) {
+    if (!target.faceImage) {
+      target.faceImage = document.createElement('div');
+      Object.assign(target.faceImage.style, {
+        position: 'absolute',
+        inset: '0',
+        pointerEvents: 'none',
+        zIndex: '-2',
+      });
+      target.prepend(target.faceImage);
+    }
+    const width = parseFloat(cell.style.width) || 0,
+      height = parseFloat(cell.style.height) || 0;
+    host.writeImage(
+      target.faceImage,
+      resolveFaceImage(paint.face_image, uiFaceRect([0, 0, width, height], paint).slice(2)),
+      host.simulation,
+    );
+  } else if (target.faceImage) {
+    target.faceImage.remove();
+    delete target.faceImage;
+  }
 }
 
 // Device clocks and pointer capture only. Rust owns tap/scroll/hold arbitration.

@@ -93,6 +93,72 @@ Hover, focus and press are device observations, not checkpoint state. They never
 move hit rectangles. Explicit style disable suppresses that element's actions
 and widget edits; it does not recursively disable descendants.
 
+## Faces, motion and text effects
+
+The [stylized UI contract](ui-stylized.md) defines the complete bounds and report
+shapes. `engine.ui_style@1.selected` and `.attention` are saved game flags. The
+normal paint overlays attention first, then selected. Hosts select exactly one
+resolved device variant: disabled, pressed, released, focused, hover, normal.
+`release_ms` (0–500) holds the released variant after an activated press; cancelled
+presses do not release. Device deadlines are transient and never enter saves.
+
+Every state paint accepts a complete `face_image`, `face_offset` (`[x,y]`) and
+`face_inset` (`[top,right,bottom,left]`), bounded to ±64 layout units. The existing
+`engine.ui_image@1` is the stationary base. The state's face contains background,
+border, face image and text. Face offsets accumulate through UI ancestors; insets
+only alter the element's face. Hit rectangles and focus geometry do not move.
+Ancestors and the viewport clip face paint, including ink that extends outside
+its own hit rectangle. Every state image, including hidden states, is admitted
+with the candidate and participates in the shared texture budget.
+
+For game-owned movement, attach `engine.ui_motion@1` with `offset: [x,y]` in
+±4096 layout units and animate the registered `ui.offset` target. Motion happens
+after intrinsic measurement, moves descendants, clips and hit geometry, and is
+saved exactly. Layout-owned rectangles remain unavailable to `ui.position`.
+
+State paints also accept `text_outline: {color,width,shape}` (integer width 0–2,
+`square` or `diamond`) and `text_shadow: {color,offset}` (integer offset ±4).
+Painters draw shadow copies, outline copies, then the original glyphs, including
+shaped and bitmap text and collection labels. Effects leave measurement,
+wrapping and layout unchanged.
+
+## Bitmap fonts and integer UI grids
+
+`engine.ui_bitmap_font@1` declares an immutable atlas, integer glyph metrics and
+optional kerning. Its texture counts in the same complete UI budget as images.
+Text selects it with `bitmap: {font: FONT_UUID, scale: 1}` (integer scale 1–8),
+excluding shaping and synthetic span styles. Color-only spans remain available.
+Glyph layout, fallback counts, wrapping and alignment are shared Rust operations;
+adapters draw nearest-sampled atlas pixels without system-font substitution.
+Native frames containing visible bitmap glyphs select nearest expansion for the
+complete UI overlay, preserving uniform blocks at integer device scales. This
+also expands smooth fonts and images in that mixed frame with nearest sampling;
+frames without bitmap glyphs keep the existing linear overlay filter. Fractional
+font-pixel/device-scale combinations report `bitmap_text_nonintegral` in native
+UI device statistics and can produce blocks that differ by one device pixel.
+
+Prepare an atlas from an outline font with `engine ui-bitmap-font --font FILE
+--pixel-size N --chars latin1 --license FILE --output NEW_DIRECTORY`, then use
+`scripts/prepare-ui-bitmap-font.py` to import its atlas and prepare the guarded
+font-entity transaction. Retain the generated sampling warnings and attribution.
+The preparer emits glyph metrics without kerning pairs; optional integer kerning
+pairs can be authored in the resulting font component.
+The [bitmap font contract](ui-stylized.md#d-bitmap-fonts) describes exact table
+bounds and the available character sets.
+
+At most one scene entity can declare `engine.ui_grid@1`. Choose `unit: "world"`,
+`"world_half"` or `"divisor"`, with `divisor` 1–8 and `fallback_points` 0.5–8.
+Hosts provide actual `UiLayoutRequest.device` facts: safe-area device surface,
+scale, optional world pixel-fit factor and alignment. The shared solver reports
+the integer divisor and origin, derives its UI viewport and snaps edges after
+motion. Authored lengths must be whole UI pixels; fractional lengths produce
+entity/field errors. Without device facts, authoring queries interpret their
+viewport directly in UI pixels. Browser, native, desktop capture and both mobile
+hosts use the same reports and convert point input before hit testing. Grid
+frames expand with nearest sampling and retain transparent remainder pixels.
+Verification cases for grid scenes must declare device facts explicitly; see
+[integer UI grid](ui-stylized.md#e-integer-ui-pixel-grid).
+
 ## Native typed controls
 
 The native desktop player accepts text entry, toggle, slider, select and list
@@ -134,3 +200,10 @@ backends. The shared mobile host also passes the existing Arena touch-control
 fixture on iOS Simulator and Android emulator: touch input, suspension/resume,
 save/relaunch and exact complete Wasm replay. This regression does not establish
 all new widget/image/shaping behavior on mobile or physical-phone performance.
+
+For typed browser forms that declare face transforms, a fixed hit surface owns
+pointer focus and activation while the real platform control paints at the
+resolved face rectangle. Keyboard editing, IME and keyboard selection stay on
+that control. Toggles, sliders and select pickers forward activation through the
+same revision-guarded widget queue. Form faces without a positive painted size
+retain their logical hit rectangle and paint nothing.

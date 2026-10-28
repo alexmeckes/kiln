@@ -1,0 +1,307 @@
+//! Presentation-only copies; no hit rectangles or authoritative state are changed.
+use super::*;
+pub(super) fn inherited_offset(node: &Node, nodes: &BTreeMap<String, Node>) -> [f32; 2] {
+    let mut result = [0.; 2];
+    for id in &node.resolved.face_chain {
+        if let Some(offset) = nodes
+            .get(id)
+            .and_then(|n| n.paint.as_ref())
+            .and_then(|p| p.face_offset)
+        {
+            result[0] += offset[0];
+            result[1] += offset[1];
+        }
+    }
+    result
+}
+pub(super) fn face_rect(
+    mut rect: [f32; 4],
+    paint: Option<&engine_features::UiPaint>,
+    offset: [f32; 2],
+) -> [f32; 4] {
+    rect[0] += offset[0];
+    rect[1] += offset[1];
+    if let Some(paint) = paint {
+        let [t, r, b, l] = paint.face_inset.unwrap_or([0.; 4]);
+        let [x, y] = paint.face_offset.unwrap_or([0.; 2]);
+        rect[0] += l + x;
+        rect[1] += t + y;
+        rect[2] -= l + r;
+        rect[3] -= t + b;
+    }
+    rect
+}
+impl Canvas<'_> {
+    pub(super) fn bitmap(
+        &mut self,
+        text: &engine_features::UiBitmapTextReport,
+        images: &NativeUiImages,
+        origin: [f32; 2],
+        clip: [f32; 4],
+    ) -> Result<(), String> {
+        self.bitmap_mode(text, images, origin, clip, false)
+    }
+    fn bitmap_mode(
+        &mut self,
+        text: &engine_features::UiBitmapTextReport,
+        images: &NativeUiImages,
+        origin: [f32; 2],
+        clip: [f32; 4],
+        solid: bool,
+    ) -> Result<(), String> {
+        let atlas = images
+            .get(&text.texture)
+            .ok_or("Bitmap font atlas was not admitted")?;
+        if [atlas.width, atlas.height] != text.size {
+            return Err("Bitmap atlas dimensions differ".into());
+        }
+        let origin = origin.map(|v| (v + 0.5).floor());
+        for glyph in &text.glyphs {
+            let report = engine_features::UiImageReport {
+                texture: text.texture.clone(),
+                size: text.size,
+                tint: glyph.color,
+                quads: vec![engine_features::UiImageQuad {
+                    source: glyph.source.map(|v| v as f32),
+                    rect: [
+                        (origin[0] + glyph.position[0] + 0.5).floor() - origin[0],
+                        (origin[1] + glyph.position[1] + 0.5).floor() - origin[1],
+                        glyph.source[2] as f32 * f32::from(text.scale),
+                        glyph.source[3] as f32 * f32::from(text.scale),
+                    ],
+                }],
+            };
+            self.image_mask(&report, atlas, [origin[0], origin[1], 0., 0.], clip, solid);
+        }
+        Ok(())
+    }
+    pub(super) fn styled_text(
+        &mut self,
+        text: &UiTextReport,
+        owner: (&EngineWorld, &str),
+        images: &NativeUiImages,
+        origin: [f32; 2],
+        clip: [f32; 4],
+        paint: Option<&engine_features::UiPaint>,
+    ) -> Result<(), String> {
+        let (world, id) = owner;
+        let mut copies = Vec::new();
+        if let Some(paint) = paint {
+            let outline = paint
+                .text_outline
+                .as_ref()
+                .map(|o| o.offsets())
+                .unwrap_or_default();
+            if let Some(shadow) = &paint.text_shadow
+                && shadow.offset != [0; 2]
+            {
+                for offset in std::iter::once([0, 0]).chain(outline.iter().copied()) {
+                    copies.push((
+                        [
+                            offset[0] + i32::from(shadow.offset[0]),
+                            offset[1] + i32::from(shadow.offset[1]),
+                        ],
+                        shadow.color,
+                    ));
+                }
+            }
+            if let Some(effect) = &paint.text_outline {
+                for offset in outline {
+                    copies.push((offset, effect.color));
+                }
+            }
+        }
+        for (offset, color) in copies {
+            let mut copy = text.clone();
+            for f in &mut copy.fragments {
+                f.color = color;
+            }
+            if let Some(s) = &mut copy.shaped {
+                for g in &mut s.glyphs {
+                    g.color = color;
+                }
+                for d in &mut s.decorations {
+                    d.color = color;
+                }
+            }
+            if let Some(b) = &mut copy.bitmap {
+                for g in &mut b.glyphs {
+                    g.color = color;
+                }
+            }
+            self.report_text(
+                &copy,
+                (world, id),
+                images,
+                [origin[0] + offset[0] as f32, origin[1] + offset[1] as f32],
+                clip,
+                true,
+            )?;
+        }
+        self.report_text(text, (world, id), images, origin, clip, false)
+    }
+    fn report_text(
+        &mut self,
+        text: &UiTextReport,
+        owner: (&EngineWorld, &str),
+        images: &NativeUiImages,
+        origin: [f32; 2],
+        clip: [f32; 4],
+        solid: bool,
+    ) -> Result<(), String> {
+        let (world, id) = owner;
+        if let Some(bitmap) = &text.bitmap {
+            if solid {
+                self.bitmap_mode(bitmap, images, origin, clip, true)
+            } else {
+                self.bitmap(bitmap, images, origin, clip)
+            }
+        } else if let Some(shaped) = &text.shaped {
+            let options = world
+                .get::<UiText>(id)
+                .and_then(|t| t.shaping.as_ref())
+                .ok_or("Shaped native text has no font binding")?;
+            let packet = world
+                .get::<engine_features::UiFont>(&options.font)
+                .ok_or("Shaped native font missing")?;
+            let bytes = engine_features::decode_font(packet)?;
+            let face = Face::parse(&bytes, 0).map_err(|e| e.to_string())?;
+            self.shaped(shaped, &face, origin, clip)
+        } else {
+            self.text(text, origin, clip)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bitmap_nearest_blocks_and_face_geometry_are_paint_only() {
+        let text = engine_features::UiBitmapTextReport {
+            font: "fixture".into(),
+            texture: "atlas".into(),
+            size: [1, 1],
+            scale: 2,
+            glyphs: vec![engine_features::UiBitmapGlyphReport {
+                source: [0, 0, 1, 1],
+                position: [1., 1.],
+                color: [1.; 4],
+            }],
+        };
+        let images = BTreeMap::from([(
+            "atlas".into(),
+            std::sync::Arc::new(NativeUiImage {
+                width: 1,
+                height: 1,
+                rgba: vec![255, 128, 0, 255],
+            }),
+        )]);
+        let mut rgba = vec![0; 6 * 6 * 4];
+        Canvas {
+            width: 6,
+            height: 6,
+            pixels: &mut rgba,
+        }
+        .bitmap(&text, &images, [0., 0.], [0., 0., 6., 6.])
+        .unwrap();
+        for y in 0..6 {
+            for x in 0..6 {
+                let pixel = &rgba[(y * 6 + x) * 4..(y * 6 + x + 1) * 4];
+                assert_eq!(
+                    pixel,
+                    if (1..3).contains(&x) && (1..3).contains(&y) {
+                        &[255, 128, 0, 255]
+                    } else {
+                        &[0, 0, 0, 0]
+                    }
+                );
+            }
+        }
+        let rect = [10., 20., 30., 40.];
+        let paint = engine_features::UiPaint {
+            face_inset: Some([1., -1., 3., -1.]),
+            face_offset: Some([0., 2.]),
+            ..Default::default()
+        };
+        assert_eq!(
+            face_rect(rect, Some(&paint), [3., -2.]),
+            [12., 21., 32., 36.]
+        );
+        assert_eq!(rect, [10., 20., 30., 40.]);
+    }
+    #[test]
+    fn bitmap_effects_use_alpha_silhouette_and_fill_preserves_atlas_rgb() {
+        let mut text = engine_features::UiBitmapTextReport {
+            font: "fixture".into(),
+            texture: "atlas".into(),
+            size: [1, 1],
+            scale: 1,
+            glyphs: vec![engine_features::UiBitmapGlyphReport {
+                source: [0, 0, 1, 1],
+                position: [0., 0.],
+                color: [0., 0., 1., 1.],
+            }],
+        };
+        let images = BTreeMap::from([(
+            "atlas".into(),
+            std::sync::Arc::new(NativeUiImage {
+                width: 1,
+                height: 1,
+                rgba: vec![255, 0, 0, 255],
+            }),
+        )]);
+        let mut rgba = vec![0; 8];
+        let mut canvas = Canvas {
+            width: 2,
+            height: 1,
+            pixels: &mut rgba,
+        };
+        canvas
+            .bitmap_mode(&text, &images, [0., 0.], [0., 0., 2., 1.], true)
+            .unwrap();
+        text.glyphs[0].color = [1.; 4];
+        canvas
+            .bitmap(&text, &images, [1., 0.], [0., 0., 2., 1.])
+            .unwrap();
+        assert_eq!(rgba, vec![0, 0, 255, 255, 255, 0, 0, 255]);
+    }
+    #[test]
+    fn integer_grid_expansion_keeps_uniform_blocks_and_transparent_remainder() {
+        let frame = NativeUiFrame {
+            bitmap_text: false,
+            width: 1,
+            height: 1,
+            rgba: vec![255, 0, 0, 255],
+            layout: UiLayoutReport {
+                grid: Some(engine_features::UiGridReport {
+                    divisor: 2,
+                    viewport: [1., 1.],
+                    origin: [1, 0],
+                    points_per_unit: 1.,
+                }),
+                viewport: [1., 1.],
+                elements: BTreeMap::new(),
+                focus_order: vec![],
+                diagnostics: vec![],
+                routing: Default::default(),
+                popups: BTreeMap::new(),
+                popup_hover_surfaces: BTreeMap::new(),
+            },
+        };
+        let rgba = frame.surface_rgba([4, 3]).unwrap();
+        for y in 0..3 {
+            for x in 0..4 {
+                let pixel = &rgba[(y * 4 + x) * 4..(y * 4 + x + 1) * 4];
+                assert_eq!(
+                    pixel,
+                    if y < 2 && (1..3).contains(&x) {
+                        &[255, 0, 0, 255]
+                    } else {
+                        &[0, 0, 0, 0]
+                    }
+                );
+            }
+        }
+    }
+}

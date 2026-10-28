@@ -24,7 +24,11 @@ try {
   report.query_processes = 0;
   const cases = discovery.scenes.flatMap((scene) => {
     assert.equal(scene.valid, true, `Invalid scene ${scene.path}`);
-    return policy.viewports.map((viewport) => ({ scene, viewport }));
+    return policy.viewports.map((viewport, index) => ({
+      scene,
+      viewport,
+      device: policy.devices?.[index],
+    }));
   });
 
   async function runQuery(operation, body) {
@@ -67,8 +71,8 @@ try {
   async function inspectBatch(items) {
     let response = await runQuery('ui-layout-batch', {
       validation_catalog: catalog,
-      queries: items.map(({ scene, viewport }) => ({
-        query: { scene: scene.path, viewport },
+      queries: items.map(({ scene, viewport, device }) => ({
+        query: { scene: scene.path, viewport, ...(device ? { device } : {}) },
         document_revision: scene.document_revision,
       })),
     });
@@ -82,8 +86,12 @@ try {
     if (!response.ok && response.error?.code === 'ui_batch_response_limit' && items.length === 1) {
       // Preserve the pre-batch 16 MiB single-query transport allowance. The same
       // original revision/catalog comparisons below still gate this observation.
-      const { scene, viewport } = items[0];
-      const single = await runQuery('ui-layout', { scene: scene.path, viewport });
+      const { scene, viewport, device } = items[0];
+      const single = await runQuery('ui-layout', {
+        scene: scene.path,
+        viewport,
+        ...(device ? { device } : {}),
+      });
       if (single.ok)
         response = { ok: true, result: { scope: single.result.scope, results: [single.result] } };
       else response = single;
@@ -92,7 +100,7 @@ try {
     assert.equal(response.result.scope, 'authored_ui_without_startup');
     assert.equal(response.result.results.length, items.length);
     for (const [index, result] of response.result.results.entries()) {
-      const { scene, viewport } = items[index];
+      const { scene, viewport, device } = items[index];
       const name = String(report.cases.length).padStart(4, '0');
       assert.equal(result.path, scene.path);
       assert.equal(result.scope, 'authored_ui_without_startup');
@@ -104,11 +112,20 @@ try {
       assert.equal(typeof result.validation_catalog, 'string');
       catalog ??= result.validation_catalog;
       assert.equal(result.validation_catalog, catalog, 'Application changed during UI inspection');
-      assert.deepEqual(result.layout.viewport, viewport);
+      if (result.layout.grid) {
+        assert(device, 'Grid verification requires explicit surface, scale and pixel_k facts');
+        assert.deepEqual(result.layout.viewport, result.layout.grid.viewport);
+      } else assert.deepEqual(result.layout.viewport, viewport);
       const check = checkLayout(result.layout, policy);
       const evidence = resolve(output, `${name}-layout.json`);
       await writeFile(evidence, JSON.stringify(result, null, 2) + '\n');
-      report.cases.push({ scene: scene.path, viewport, ...check, evidence });
+      report.cases.push({
+        scene: scene.path,
+        viewport,
+        ...(device ? { device } : {}),
+        ...check,
+        evidence,
+      });
     }
   }
   for (let start = 0; start < cases.length; start += 16)

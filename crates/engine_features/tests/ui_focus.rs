@@ -40,6 +40,7 @@ fn resolve(s: &Scene) -> UiLayoutReport {
     resolve_ui_layout(
         s,
         &UiLayoutRequest {
+            device: None,
             viewport: [640., 480.],
             scroll: BTreeMap::new(),
         },
@@ -115,6 +116,7 @@ fn invalid_default_is_rejected() {
         resolve_ui_layout(
             &s,
             &UiLayoutRequest {
+                device: None,
                 viewport: [640., 480.],
                 scroll: BTreeMap::new()
             }
@@ -136,6 +138,7 @@ fn live_report(e: &engine_core::Engine) -> UiLayoutReport {
     resolve_world_ui_layout(
         e.world(),
         &UiLayoutRequest {
+            device: None,
             viewport: [640., 480.],
             scroll: BTreeMap::new(),
         },

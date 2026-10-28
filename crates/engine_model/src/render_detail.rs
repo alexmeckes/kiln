@@ -49,6 +49,12 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
                     entity.components.contains_key("engine.lod@1")
                         && !entity.components.contains_key("engine.mesh@1")
                         && !entity.components.contains_key("engine.shape@1")
+                        && !entity
+                            .components
+                            .contains_key(crate::instances::INSTANCE_SET)
+                        && !entity
+                            .components
+                            .contains_key(crate::instances::INSTANCE_BURST)
                 })
                 .map(|(id, _)| {
                     Diagnostic::new(

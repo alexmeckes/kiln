@@ -1,0 +1,45 @@
+{
+  "mesh": "0f4a67ec7e3ae856bf472053193a24b17859204a70d8965cdd35e4d96cf4243c",
+  "mesh_node": 0,
+  "max_live": 512,
+  "surface": {
+    "kind": "dome",
+    "center": [
+      0,
+      0.1,
+      0
+    ],
+    "radius": 3.2,
+    "height": 1.4,
+    "exponent": 1.6
+  },
+  "bursts": [
+    {
+      "start_tick": 100000000,
+      "seed": 7,
+      "count": 24,
+      "origin": [
+        0,
+        3,
+        1
+      ],
+      "target": {
+        "center": [
+          0,
+          0,
+          0
+        ],
+        "radius": 2.5
+      },
+      "flight_ticks": 40,
+      "apex": 2,
+      "bounces": 2,
+      "restitution": 0.35,
+      "spin": 12,
+      "settle_ticks": 20,
+      "end": "hold",
+      "end_ticks": 20,
+      "palette_row": 2
+    }
+  ]
+}

@@ -54,6 +54,7 @@ fn resolve(scene: &Scene, viewport: [f32; 2]) -> UiLayoutReport {
     resolve_ui_layout(
         scene,
         &UiLayoutRequest {
+            device: None,
             viewport,
             scroll: BTreeMap::new(),
         },
@@ -236,6 +237,7 @@ fn scrolling_clamps_offsets_and_intersects_every_ancestor_clip() {
         component(&mut scene, index, UI)["action"] = json!("select");
     }
     let request = UiLayoutRequest {
+        device: None,
         viewport: [300., 200.],
         scroll: BTreeMap::from([(id(1), [999., 999.])]),
     };
@@ -253,6 +255,7 @@ fn scrolling_clamps_offsets_and_intersects_every_ancestor_clip() {
     let negative = resolve_ui_layout(
         &scene,
         &UiLayoutRequest {
+            device: None,
             scroll: BTreeMap::from([(id(1), [-10., -20.])]),
             ..request
         },
@@ -375,6 +378,7 @@ fn malformed_tree_bounds_controls_and_scroll_requests_fail_before_layout() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [100., 100.],
                 scroll: BTreeMap::new()
             }
@@ -392,6 +396,7 @@ fn malformed_tree_bounds_controls_and_scroll_requests_fail_before_layout() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [100., 100.],
                 scroll: BTreeMap::new()
             }
@@ -403,10 +408,12 @@ fn malformed_tree_bounds_controls_and_scroll_requests_fail_before_layout() {
     component(&mut scene, 1, UI_LAYOUT)["parent"] = Value::Null;
     for request in [
         UiLayoutRequest {
+            device: None,
             viewport: [f32::NAN, 100.],
             scroll: BTreeMap::new(),
         },
         UiLayoutRequest {
+            device: None,
             viewport: [100., 100.],
             scroll: BTreeMap::from([(id(1), [0., 0.])]),
         },
@@ -425,6 +432,7 @@ fn malformed_tree_bounds_controls_and_scroll_requests_fail_before_layout() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [100., 100.],
                 scroll: BTreeMap::new()
             }
@@ -441,6 +449,7 @@ fn malformed_tree_bounds_controls_and_scroll_requests_fail_before_layout() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [100., 100.],
                 scroll: BTreeMap::new()
             }
@@ -486,6 +495,7 @@ fn ancestry_limit_and_registered_scene_validation_are_enforced() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [100., 100.],
                 scroll: BTreeMap::new()
             }
@@ -518,6 +528,7 @@ fn diagnostic_and_element_counts_are_bounded() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [100., 100.],
                 scroll: BTreeMap::new()
             }
@@ -730,6 +741,7 @@ fn intrinsic_parent_dependencies_fail_with_entity_and_axis() {
         let error = resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [320., 240.],
                 scroll: BTreeMap::new(),
             },
@@ -764,6 +776,7 @@ fn wrapped_columns_reject_auto_width_with_definite_height() {
     let error = resolve_ui_layout(
         &scene,
         &UiLayoutRequest {
+            device: None,
             viewport: [320., 240.],
             scroll: BTreeMap::new(),
         },

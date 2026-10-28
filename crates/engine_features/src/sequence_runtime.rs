@@ -70,7 +70,7 @@ pub(super) fn sample_track(track: &SequenceTrack, tick: u32) -> Result<SequenceV
     let (left, right) = (&track.keys[end - 1], &track.keys[end]);
     let factor = (tick - left.tick) as f32 / (right.tick - left.tick) as f32;
     left.value
-        .interpolate(&right.value, left.easing.sample(factor))
+        .interpolate_eased(&right.value, left.easing.sample(factor))
 }
 
 fn sample_at(
@@ -88,7 +88,8 @@ fn sample_at(
         .iter()
         .zip(&state.bases)
         .map(|(track, base)| {
-            base.interpolate(&sample_track(track, tick)?, track.weight * state.weight)
+            let sampled = targets.clamp_eased(&track.target, sample_track(track, tick)?)?;
+            base.interpolate(&sampled, track.weight * state.weight)
         })
         .collect::<Result<Vec<_>, String>>()?;
     for (track, value) in source.tracks.iter().zip(values) {

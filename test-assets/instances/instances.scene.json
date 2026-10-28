@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "339827c7-9406-4a43-80e4-d4cfe2702c70",
+  "label": "Explicit instance primitive fixture",
+  "entities": {
+    "8f92e564-daed-441f-bf39-be968e3afc51": {
+      "label": "1300 static cubes",
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "engine.instance_set@1": {
+          "mesh": "0f4a67ec7e3ae856bf472053193a24b17859204a70d8965cdd35e4d96cf4243c",
+          "mesh_node": 0,
+          "table": "8bf8b77ef04d41c034c802f15195ab4c51ee0e2beaaf25070fddbbaeadcacbf4",
+          "visible": [
+            0,
+            1300
+          ],
+          "shadows": "receive_only",
+          "outline_ids": "instance"
+        }
+      },
+      "parent": null
+    }
+  }
+}

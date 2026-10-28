@@ -611,7 +611,16 @@ fn v1_bytes_unchanged_without_sections() {
     let prepared = builder
         .prepare_progress(&ProgressSave::from_json(GOLDEN_OLD_SAVE).unwrap())
         .unwrap();
-    assert_eq!(prepared.preparation_hash, GOLDEN_PREPARATION_HASH);
+    let golden_capture = ProgressSave::from_json(GOLDEN_CAPTURE).unwrap();
+    // Instance primitives deliberately extend catalog identity; compare the
+    // historical progress format after projecting only that metadata change.
+    let mut legacy_prepared = prepared.clone();
+    legacy_prepared.target_catalog_hash = golden_capture.provenance.catalog_hash.clone();
+    legacy_prepared.preparation_hash.clear();
+    assert_eq!(
+        engine_core::canonical_hash(&legacy_prepared).unwrap(),
+        GOLDEN_PREPARATION_HASH
+    );
     let engine = builder
         .build_with_resources(
             fixture::scene(),
@@ -619,7 +628,24 @@ fn v1_bytes_unchanged_without_sections() {
             prepared.resource_seeds,
         )
         .unwrap();
-    let captured = engine.capture_progress("Golden").unwrap();
+    let mut captured = engine.capture_progress("Golden").unwrap();
+    let mut legacy_catalog = engine.catalog();
+    for name in ["engine.instance_set@1", "engine.instance_burst@1"] {
+        legacy_catalog["components"]
+            .as_object_mut()
+            .unwrap()
+            .remove(name);
+    }
+    legacy_catalog["scene_validators"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|v| v != "engine.instances.scene_limits@1");
+    assert_eq!(
+        engine_core::canonical_hash(&legacy_catalog).unwrap(),
+        golden_capture.provenance.catalog_hash
+    );
+    captured.provenance.catalog_hash = golden_capture.provenance.catalog_hash;
+    captured.checksum = captured.digest().unwrap();
     assert_eq!(captured.version, 1);
     assert_eq!(serde_json::to_string(&captured).unwrap(), GOLDEN_CAPTURE);
     let reread = ProgressSave::from_json(GOLDEN_CAPTURE).unwrap();
@@ -648,4 +674,34 @@ fn v1_bytes_unchanged_without_sections() {
     unknown.version = 3;
     resign(&mut unknown);
     assert_eq!(code(unknown.validate()), "progress_format");
+}
+
+#[test]
+fn preparation_enforces_registered_section_bound() {
+    let save = engine_with(make(Some(section()), false), 42)
+        .capture_progress("Bound")
+        .unwrap();
+    let mut small = section();
+    small.max_bytes = 1;
+    assert_eq!(
+        code(make(Some(small), false).prepare_progress(&save)),
+        "progress_section_oversize"
+    );
+}
+
+#[test]
+fn preparation_rejects_nondeterministic_section_seed() {
+    static SEED_CALLS: AtomicU32 = AtomicU32::new(0);
+    fn unstable_seed(data: &Value) -> Result<Value, String> {
+        Ok(json!({"gems":data["gems"], "session":SEED_CALLS.fetch_add(1, Ordering::SeqCst)}))
+    }
+    let save = engine_with(make(Some(section()), false), 42)
+        .capture_progress("Seed")
+        .unwrap();
+    let mut unstable = section();
+    unstable.seed = unstable_seed;
+    assert_eq!(
+        code(make(Some(unstable), false).prepare_progress(&save)),
+        "progress_resume_nondeterministic"
+    );
 }

@@ -46,7 +46,8 @@ impl<'a> UiSource<'a> {
     pub(crate) fn has_layout_or_control(self, id: &str) -> bool {
         match self {
             Self::Scene(scene) => scene.entities.get(id).is_some_and(|entity| {
-                entity.components.contains_key(crate::UI_POPUP)
+                entity.components.contains_key(crate::UI_MOTION)
+                    || entity.components.contains_key(crate::UI_POPUP)
                     || entity.components.contains_key(crate::UI_DRAG_SOURCE)
                     || entity.components.contains_key(crate::UI_DROP_TARGET)
                     || entity.components.contains_key(crate::UI_FOCUS_SCOPE)

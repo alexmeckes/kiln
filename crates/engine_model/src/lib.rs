@@ -52,6 +52,7 @@ mod render_extension_validation;
 pub use render_detail::{LodDefinition, MeshLevel, MeshLodDefinition};
 mod debug_draw;
 pub mod gpu_particles;
+pub mod instances;
 mod render_pipeline;
 mod view_texture;
 pub use debug_draw::{
@@ -1308,6 +1309,7 @@ pub fn builtin_registry() -> ComponentRegistry {
         )
         .unwrap();
     material::register(&mut registry);
+    instances::register(&mut registry);
     render_detail::register(&mut registry);
     render_detail::register_mesh_lod(&mut registry);
     terrain::register(&mut registry);

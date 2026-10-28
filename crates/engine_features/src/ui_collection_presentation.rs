@@ -18,6 +18,10 @@ pub struct UiCollectionButton {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiCollectionButtonPresentation {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub selected: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub attention: bool,
     pub label: String,
     pub badge: String,
     pub image: Option<UiImage>,
@@ -26,6 +30,8 @@ pub struct UiCollectionButtonPresentation {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiCollectionButtonReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<UiVisualReport>,
     pub id: String,
     /// Cell-local rectangle; input and both hosts use this exact geometry.
     pub rect: [f32; 4],
@@ -63,6 +69,7 @@ impl UiCollection {
             };
             let [top, inset_right, bottom, left] = template.inset;
             result.push(UiCollectionButtonReport {
+                visual: None,
                 id: template.id.clone(),
                 rect: [
                     edge - template.width + left,
@@ -112,11 +119,26 @@ pub struct UiCollectionCellPresentation {
 impl UiCollectionPresentation {
     /// Every authored image, including buttons on dormant/offscreen rows.
     pub(crate) fn images(&self) -> impl Iterator<Item = &UiImage> {
-        self.items.values().flat_map(|item| {
-            item.image
-                .iter()
-                .chain(item.buttons.values().filter_map(|b| b.image.as_ref()))
-        })
+        self.items
+            .values()
+            .flat_map(|item| {
+                item.image
+                    .iter()
+                    .chain(item.buttons.values().filter_map(|b| b.image.as_ref()))
+                    .chain(
+                        item.buttons
+                            .values()
+                            .flat_map(|b| b.style.paints())
+                            .filter_map(|p| p.face_image.as_ref()),
+                    )
+            })
+            .chain(self.style.paints().filter_map(|p| p.face_image.as_ref()))
+            .chain(
+                self.buttons
+                    .iter()
+                    .flat_map(|b| b.style.paints())
+                    .filter_map(|p| p.face_image.as_ref()),
+            )
     }
 
     pub(crate) fn validate(
@@ -233,6 +255,9 @@ pub(crate) fn present(
     collection: &UiCollection,
     view: &mut UiCollectionView,
 ) -> Result<(), String> {
+    if crate::ui_grid::read(source)?.is_some() {
+        view.snap_grid();
+    }
     let Some(presentation) = &collection.presentation else {
         return Ok(());
     };
@@ -267,6 +292,11 @@ pub(crate) fn present(
     } else {
         None
     };
+    let bitmap_font = options
+        .bitmap
+        .as_ref()
+        .map(|b| crate::ui_bitmap_font::read(source, &b.font))
+        .transpose()?;
     let mut glyphs = 0usize;
     let mut paint_cell = |cell: &mut UiCollectionCell,
                           item: &UiCollectionItemPresentation,
@@ -289,6 +319,7 @@ pub(crate) fn present(
                 [0.; 4]
             }),
             border_width: Some(if cell.focused { 1. } else { 0. }),
+            ..UiPaint::default()
         };
         if let Some(v) = &visual {
             paint.overlay(if cell.disabled {
@@ -299,7 +330,11 @@ pub(crate) fn present(
         }
         paint.overlay(&style.normal);
         if cell.selected {
-            paint.overlay(&style.pressed);
+            paint.overlay(if style.selected.is_empty() {
+                &style.pressed
+            } else {
+                &style.selected
+            });
         }
         if cell.focused {
             paint.overlay(&style.focused);
@@ -359,7 +394,9 @@ pub(crate) fn present(
             if label.is_empty() || rect[2] <= 0. || rect[3] <= 0. {
                 continue;
             }
-            let report = if let Some((hash, bytes)) = &font {
+            let report = if let Some(bitmap) = &bitmap_font {
+                measure_bitmap_text(&options, label, paint.color.unwrap(), rect[2], bitmap)?
+            } else if let Some((hash, bytes)) = &font {
                 measure_shaped_text(
                     &options,
                     label,
@@ -407,14 +444,13 @@ pub(crate) fn present(
                 .unwrap();
             let value = &item.buttons[&button.id];
             let mut style = template.style.clone();
-            style.font_size = value.style.font_size.or(style.font_size);
-            style.padding = value.style.padding.or(style.padding);
-            style.gap = value.style.gap.or(style.gap);
-            // Per-item paint overrides never change template hit geometry.
-            style.normal.overlay(&value.style.normal);
-            style.pressed.overlay(&value.style.pressed);
-            style.focused.overlay(&value.style.focused);
-            style.disabled.overlay(&value.style.disabled);
+            style.overlay(&value.style);
+            if value.attention {
+                style.normal.overlay(&style.attention);
+            }
+            if value.selected {
+                style.normal.overlay(&style.selected);
+            }
             let mut projected = UiCollectionCell {
                 presentation: None,
                 buttons: vec![],
@@ -422,7 +458,8 @@ pub(crate) fn present(
                 index: cell.index,
                 id: cell.id.clone(),
                 label: value.label.clone(),
-                disabled: button.disabled,
+                // Resolve the game-state base before the exclusive disabled pick.
+                disabled: false,
                 selected: false,
                 focused: false,
                 rect: button.rect,
@@ -434,16 +471,71 @@ pub(crate) fn present(
                 buttons: BTreeMap::new(),
             };
             paint_cell(&mut projected, &item, &style)?;
-            let paint = &projected.presentation.as_ref().unwrap().paint;
-            button.pressed_paint = paint.clone();
-            button.focused_paint = paint.clone();
-            if !button.disabled {
-                button.pressed_paint.overlay(&style.pressed);
-                button.focused_paint.overlay(&style.focused);
-                // Keyboard focus remains visible without authored focus paint.
-                if style.focused.border_width.is_none() {
-                    button.focused_paint.border_width = Some(1.);
-                    button.focused_paint.border_color = Some([0.55, 0.84, 1., 1.]);
+            let paint = projected.presentation.as_ref().unwrap().paint.clone();
+            let state = |p: &UiPaint| {
+                let mut result = paint.clone();
+                result.overlay(p);
+                result
+            };
+            button.pressed_paint = state(&style.pressed);
+            button.focused_paint = state(&style.focused);
+            if style.focused.border_width.is_none() {
+                button.focused_paint.border_width = Some(1.);
+                button.focused_paint.border_color = Some([0.55, 0.84, 1., 1.]);
+            }
+            let disabled_paint = state(&style.disabled);
+            let styled = value.selected
+                || value.attention
+                || style.release_ms.is_some()
+                || !style.selected.is_empty()
+                || !style.attention.is_empty()
+                || !style.released.is_empty()
+                || style
+                    .paints()
+                    .any(|p| p.has_face_geometry() || p.has_text_effects());
+            button.visual = styled.then(|| UiVisualReport {
+                disabled: button.disabled,
+                font_size: style.font_size.unwrap_or(ui.font_size),
+                normal: paint.clone(),
+                hover: state(&style.hover),
+                pressed: button.pressed_paint.clone(),
+                focused: button.focused_paint.clone(),
+                disabled_paint: disabled_paint.clone(),
+                released: (style.release_duration() > 0).then(|| state(&style.released)),
+                release_ms: style.release_duration(),
+            });
+            if button.disabled {
+                if !styled {
+                    button.pressed_paint = disabled_paint.clone();
+                    button.focused_paint = disabled_paint.clone();
+                }
+                let presentation = projected.presentation.as_mut().unwrap();
+                presentation.opacity = 0.45;
+                presentation.paint = disabled_paint.clone();
+                let recolor = |color: &mut [f32; 4]| {
+                    if Some(*color) == paint.color
+                        && let Some(disabled) = disabled_paint.color
+                    {
+                        *color = disabled;
+                    }
+                };
+                for part in &mut presentation.texts {
+                    for f in &mut part.text.fragments {
+                        recolor(&mut f.color);
+                    }
+                    if let Some(s) = &mut part.text.shaped {
+                        for g in &mut s.glyphs {
+                            recolor(&mut g.color);
+                        }
+                        for d in &mut s.decorations {
+                            recolor(&mut d.color);
+                        }
+                    }
+                    if let Some(b) = &mut part.text.bitmap {
+                        for g in &mut b.glyphs {
+                            recolor(&mut g.color);
+                        }
+                    }
                 }
             }
             button.presentation = projected.presentation;

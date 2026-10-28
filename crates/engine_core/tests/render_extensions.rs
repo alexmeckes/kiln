@@ -211,3 +211,143 @@ fn view_textures_validate_sources_and_restore_without_device_handles() {
             .any(|d| d.code == "view_texture_conflict")
     );
 }
+
+#[test]
+fn instance_inputs_restore_typed_state_and_keep_dormant_asset_dependencies() {
+    use engine_core::SystemDescriptor;
+    use engine_core::instances::{InstanceBurst, InstanceSet};
+    use engine_model::instances::{INSTANCE_BURST, INSTANCE_SET};
+    let mut source: Scene = serde_json::from_str(include_str!(
+        "../../../test-assets/instances/instances.scene.json"
+    ))
+    .unwrap();
+    let set_id = source.entities.keys().next().unwrap().clone();
+    let burst_id = "8f92e564-daed-441f-bf39-be968e3afc52";
+    source.entities.insert(
+        burst_id.into(),
+        EntityDef {
+            label: "Analytic owner".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    engine_model::TRANSFORM.into(),
+                    json!({"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}),
+                ),
+                (
+                    INSTANCE_BURST.into(),
+                    serde_json::from_str(include_str!("../../../test-assets/instances/burst.json"))
+                        .unwrap(),
+                ),
+            ]),
+        },
+    );
+    let registry = engine_model::builtin_registry();
+    let references = registry
+        .entity_asset_references(&source.entities[&set_id])
+        .unwrap();
+    assert_eq!(references.len(), 2);
+    assert!(
+        references
+            .iter()
+            .any(|r| r.kind == engine_model::AssetKind::InstanceTable && r.field == "/table")
+    );
+    assert_eq!(
+        registry
+            .entity_asset_references(&source.entities[burst_id])
+            .unwrap()
+            .len(),
+        1
+    );
+    let mut builder = EngineBuilder::new();
+    builder
+        .add_system(
+            SystemDescriptor::new("fixture.instance_inputs")
+                .writes(INSTANCE_SET)
+                .writes(INSTANCE_BURST),
+            |world, _| {
+                let owner = "8f92e564-daed-441f-bf39-be968e3afc51";
+                let burst_id = "8f92e564-daed-441f-bf39-be968e3afc52";
+                world.get_mut::<InstanceSet>(owner).unwrap().0.visible = [0, 13];
+                let burst = world.get_mut::<InstanceBurst>(burst_id).unwrap();
+                burst.0.bursts[0].seed = burst.0.bursts[0].seed.wrapping_add(1);
+                Ok(())
+            },
+        )
+        .unwrap();
+    let mut engine = builder.build(source, 17).unwrap();
+    engine.step(Default::default()).unwrap();
+    let before = engine.checkpoint().unwrap();
+    let presentation = engine.presentation();
+    assert_eq!(engine.checkpoint().unwrap(), before);
+    assert_eq!(
+        presentation
+            .iter()
+            .find(|e| e.id == set_id)
+            .unwrap()
+            .instance_set
+            .as_ref()
+            .unwrap()
+            .visible,
+        [0, 13]
+    );
+    assert_eq!(
+        presentation
+            .iter()
+            .find(|e| e.id == burst_id)
+            .unwrap()
+            .instance_burst
+            .as_ref()
+            .unwrap(),
+        &engine.world().get::<InstanceBurst>(burst_id).unwrap().0
+    );
+    let mut restored = engine.restored_candidate(before).unwrap();
+    assert_eq!(restored.presentation(), presentation);
+    for _ in 0..3 {
+        engine.step(Default::default()).unwrap();
+        restored.step(Default::default()).unwrap();
+        assert_eq!(engine.checkpoint().unwrap(), restored.checkpoint().unwrap());
+    }
+}
+
+#[test]
+fn instance_authored_bounds_unknown_fields_and_burst_inputs_are_rejected() {
+    use engine_model::instances::{INSTANCE_BURST, INSTANCE_SET};
+    let base: Scene = serde_json::from_str(include_str!(
+        "../../../test-assets/instances/instances.scene.json"
+    ))
+    .unwrap();
+    for (field, value) in [
+        ("visible", json!([65536, 1])),
+        ("visible", json!([-1, 1])),
+        ("surprise", json!(true)),
+        ("mesh", json!("not-a-content-hash")),
+    ] {
+        let mut source = base.clone();
+        source
+            .entities
+            .values_mut()
+            .next()
+            .unwrap()
+            .components
+            .get_mut(INSTANCE_SET)
+            .unwrap()[field] = value;
+        assert!(EngineBuilder::new().build(source, 17).is_err(), "{field}");
+    }
+    for (field, value) in [
+        ("count", json!(257)),
+        ("start_tick", json!(9007199254740992u64)),
+        ("spin", json!(65)),
+        ("flight_ticks", json!(600)),
+        ("surprise", json!(true)),
+    ] {
+        let mut source = base.clone();
+        let entity = source.entities.values_mut().next().unwrap();
+        entity.components.remove(INSTANCE_SET);
+        let mut burst: serde_json::Value =
+            serde_json::from_str(include_str!("../../../test-assets/instances/burst.json"))
+                .unwrap();
+        burst["bursts"][0][field] = value;
+        entity.components.insert(INSTANCE_BURST.into(), burst);
+        assert!(EngineBuilder::new().build(source, 17).is_err(), "{field}");
+    }
+}

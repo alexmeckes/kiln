@@ -26,6 +26,7 @@ pub struct UiObservation {
 impl UiObservation {
     fn query(&self) -> UiLayoutRequest {
         UiLayoutRequest {
+            device: None,
             viewport: self.viewport,
             scroll: self.scroll.clone(),
         }
@@ -177,10 +178,12 @@ mod tests {
     fn shared_request_validation_rejects_nonfinite_dimensions_and_scroll_before_execution() {
         for query in [
             UiLayoutRequest {
+                device: None,
                 viewport: [f32::NAN, 10.],
                 scroll: BTreeMap::new(),
             },
             UiLayoutRequest {
+                device: None,
                 viewport: [10., 10.],
                 scroll: BTreeMap::from([("id".into(), [f32::INFINITY, 0.])]),
             },

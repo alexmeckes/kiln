@@ -6,6 +6,8 @@ use engine_core::{EngineWorld, InputState};
 mod collection_touch;
 #[path = "native_ui_drag.rs"]
 mod drag;
+#[path = "native_ui_stylized.rs"]
+mod stylized;
 #[path = "native_ui_widgets.rs"]
 mod widgets;
 use engine_features::{
@@ -30,11 +32,48 @@ const MAX_GLYPH_EDGES: usize = 8192;
 
 #[derive(Clone, Debug)]
 pub struct NativeUiFrame {
+    /// Select nearest overlay expansion for frames containing atlas glyphs.
+    pub bitmap_text: bool,
     pub width: u32,
     pub height: u32,
     /// Straight-alpha sRGB pixels, row-major, for the renderer overlay.
     pub rgba: Vec<u8>,
     pub layout: UiLayoutReport,
+}
+
+impl NativeUiFrame {
+    /// Expand an integer UI raster into its safe-area device surface. The unused
+    /// final pixels remain transparent; stretching would destroy the UI grid.
+    pub fn surface_rgba(&self, surface: [u32; 2]) -> Result<Vec<u8>, String> {
+        let Some(grid) = &self.layout.grid else {
+            return Ok(self.rgba.clone());
+        };
+        if surface.contains(&0)
+            || surface[0] > 4096
+            || surface[1] > 4096
+            || u64::from(surface[0]) * u64::from(surface[1]) > 8 * 1024 * 1024
+        {
+            return Err("Native UI surface exceeds overlay budget".into());
+        }
+        let mut rgba = vec![0; surface[0] as usize * surface[1] as usize * 4];
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let source = ((y * self.width + x) * 4) as usize;
+                for dy in 0..grid.divisor {
+                    for dx in 0..grid.divisor {
+                        let px = grid.origin[0] + x * grid.divisor + dx;
+                        let py = grid.origin[1] + y * grid.divisor + dy;
+                        if px < surface[0] && py < surface[1] {
+                            let target = ((py * surface[0] + px) * 4) as usize;
+                            rgba[target..target + 4]
+                                .copy_from_slice(&self.rgba[source..source + 4]);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(rgba)
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -61,6 +100,9 @@ pub enum TouchPhase {
 }
 
 pub struct NativeUi {
+    device: Option<engine_features::UiLayoutDevice>,
+    bitmap_text_nonintegral: usize,
+    released: BTreeMap<String, u64>,
     nodes: BTreeMap<String, Node>,
     widgets: widgets::Widgets,
     drag: drag::Drag,
@@ -91,18 +133,45 @@ impl Default for NativeUi {
 }
 
 impl NativeUi {
+    /// Device-only raster diagnostics. These never enter the shared layout/save.
+    pub fn stats(&self) -> serde_json::Value {
+        serde_json::json!({"bitmap_text_nonintegral":self.bitmap_text_nonintegral})
+    }
+    pub fn set_device(&mut self, device: Option<engine_features::UiLayoutDevice>) {
+        self.device = device;
+    }
+    fn layout_point(&self, point: [f32; 2]) -> [f32; 2] {
+        self.frame.layout.grid.as_ref().map_or(point, |g| {
+            g.point(point, self.device.as_ref().map_or(1., |d| d.scale))
+        })
+    }
+    fn mark_released(&mut self, id: &str) {
+        if let Some(v) = self.nodes.get(id).and_then(|n| n.resolved.visual.as_ref())
+            && v.release_ms > 0
+        {
+            self.released.insert(
+                id.into(),
+                self.presentation_started.elapsed().as_millis() as u64 + u64::from(v.release_ms),
+            );
+        }
+    }
     pub fn new() -> Self {
         Self {
+            device: None,
+            bitmap_text_nonintegral: 0,
+            released: BTreeMap::new(),
             nodes: BTreeMap::new(),
             widgets: widgets::Widgets::default(),
             drag: drag::Drag::default(),
             collection_touch: Default::default(),
             shortcut: [false; 4],
             frame: NativeUiFrame {
+                bitmap_text: false,
                 width: 1,
                 height: 1,
                 rgba: vec![0; 4],
                 layout: UiLayoutReport {
+                    grid: None,
                     viewport: [1., 1.],
                     elements: BTreeMap::new(),
                     focus_order: Vec::new(),
@@ -213,6 +282,7 @@ impl NativeUi {
         self.pointer_owner = None;
         self.touches.clear();
         self.key_owner = None;
+        self.released.clear();
         self.pending_controls.clear();
         self.pulses.clear();
     }
@@ -285,11 +355,18 @@ impl NativeUi {
         let mut report = engine_features::resolve_world_ui_layout_projected(
             world,
             &UiLayoutRequest {
+                device: self.device.clone(),
                 viewport: [width as f32, height as f32],
                 scroll: self.scroll.clone(),
             },
             projections,
         )?;
+        let [width, height] = report
+            .grid
+            .as_ref()
+            .map_or([width, height], |g| g.viewport.map(|v| v as u32));
+        self.released
+            .retain(|id, deadline| *deadline > elapsed_ms && report.elements.contains_key(id));
         self.focus_state.focused = self.focused.clone();
         self.focused = engine_features::ui_focus_transition(
             &report,
@@ -335,6 +412,33 @@ impl NativeUi {
                 *offset = node.scroll;
             }
         }
+        let bitmap_labels = report
+            .elements
+            .values()
+            .filter(|e| e.visible)
+            .flat_map(|e| {
+                e.text.iter().chain(e.collection.iter().flat_map(|v| {
+                    v.cells.iter().flat_map(|c| {
+                        c.presentation
+                            .iter()
+                            .chain(c.buttons.iter().filter_map(|b| b.presentation.as_ref()))
+                            .flat_map(|p| p.texts.iter().map(|p| &p.text))
+                    })
+                }))
+            })
+            .filter_map(|t| t.bitmap.as_ref())
+            .filter(|b| !b.glyphs.is_empty())
+            .collect::<Vec<_>>();
+        let bitmap_text = !bitmap_labels.is_empty();
+        self.bitmap_text_nonintegral = if report.grid.is_none() {
+            let scale = self.device.as_ref().map_or(1., |d| d.scale);
+            bitmap_labels
+                .iter()
+                .filter(|b| (scale * f32::from(b.scale)).fract() != 0.)
+                .count()
+        } else {
+            0
+        };
         let mut nodes = BTreeMap::new();
         // Reserve the bounded caption before admitting authored glyphs, so
         // starting a drag cannot push a previously admitted overlay over budget.
@@ -350,7 +454,7 @@ impl NativeUi {
                 .clone();
             let paint = resolved.visual.as_ref().map(|visual| {
                 visual
-                    .paint(
+                    .paint_released(
                         contains(resolved.clip, self.pointer),
                         self.pointer_owner.as_deref() == Some(id)
                             || self.drag.source() == Some(id)
@@ -359,6 +463,9 @@ impl NativeUi {
                                 .key_owner
                                 .as_ref()
                                 .is_some_and(|(_, owner)| owner == id),
+                        self.released
+                            .get(id)
+                            .is_some_and(|deadline| *deadline > elapsed_ms),
                         self.focused.as_deref() == Some(id),
                     )
                     .clone()
@@ -378,6 +485,27 @@ impl NativeUi {
                     || pixels.rgba.len() != pixels.width as usize * pixels.height as usize * 4
                 {
                     return Err("UI image dimensions differ from immutable texture".into());
+                }
+            }
+            for image in resolved
+                .visual
+                .iter()
+                .flat_map(|v| v.paints())
+                .filter_map(|p| p.face_image.as_ref())
+            {
+                let pixels = images
+                    .get(&image.texture)
+                    .ok_or("UI face image was not admitted")?;
+                if image.size != [pixels.width, pixels.height] {
+                    return Err("UI face image dimensions differ".into());
+                }
+            }
+            if let Some(bitmap) = resolved.text.as_ref().and_then(|t| t.bitmap.as_ref()) {
+                let atlas = images
+                    .get(&bitmap.texture)
+                    .ok_or("Bitmap atlas was not admitted")?;
+                if bitmap.size != [atlas.width, atlas.height] {
+                    return Err("Bitmap atlas dimensions differ".into());
                 }
             }
             if let Some(view) = &resolved.collection {
@@ -412,6 +540,13 @@ impl NativeUi {
                 for fragment in &mut text.fragments {
                     if fragment.color == inherited {
                         fragment.color = paint.color.unwrap();
+                    }
+                }
+                if let Some(bitmap) = &mut text.bitmap {
+                    for glyph in &mut bitmap.glyphs {
+                        if glyph.color == inherited {
+                            glyph.color = paint.color.unwrap();
+                        }
                     }
                 }
                 if let Some(shaped) = &mut text.shaped {
@@ -450,7 +585,17 @@ impl NativeUi {
                     .transpose()?;
                 let bytes = font.map(engine_features::decode_font).transpose()?;
                 let measure = |label: &str, width: f32| {
-                    if let (Some(font), Some(bytes)) = (font, bytes.as_ref()) {
+                    if let Some(bitmap) = options.bitmap.as_ref() {
+                        engine_features::measure_bitmap_text(
+                            &options,
+                            label,
+                            ui.color,
+                            width,
+                            world
+                                .get::<engine_features::UiBitmapFont>(&bitmap.font)
+                                .ok_or("Widget bitmap font missing")?,
+                        )
+                    } else if let (Some(font), Some(bytes)) = (font, bytes.as_ref()) {
                         engine_features::measure_shaped_text(
                             &options,
                             label,
@@ -552,7 +697,22 @@ impl NativeUi {
                                 if !painted.disabled
                                     && let Some(presentation) = &mut painted.presentation
                                 {
-                                    let paint = if pressed || touch_pressed {
+                                    let released = button.visual.as_ref().is_some_and(|v| {
+                                        self.widgets.button_released(
+                                            id,
+                                            &cell.id,
+                                            &button.id,
+                                            v.release_ms,
+                                        )
+                                    });
+                                    let paint = if let Some(visual) = &button.visual {
+                                        Some(visual.paint_released(
+                                            false,
+                                            pressed || touch_pressed,
+                                            released,
+                                            focused && self.focused.as_deref() == Some(id),
+                                        ))
+                                    } else if pressed || touch_pressed {
                                         Some(&button.pressed_paint)
                                     } else if focused && self.focused.as_deref() == Some(id) {
                                         Some(&button.focused_paint)
@@ -565,6 +725,11 @@ impl NativeUi {
                                             for part in &mut presentation.texts {
                                                 for fragment in &mut part.text.fragments {
                                                     fragment.color = color;
+                                                }
+                                                if let Some(bitmap) = &mut part.text.bitmap {
+                                                    for glyph in &mut bitmap.glyphs {
+                                                        glyph.color = color;
+                                                    }
                                                 }
                                                 if let Some(shaped) = &mut part.text.shaped {
                                                     for glyph in &mut shaped.glyphs {
@@ -688,7 +853,25 @@ impl NativeUi {
                 if !node.resolved.visible {
                     continue;
                 }
-                canvas.rect(node.resolved.rect, node.resolved.clip, node.ui.background);
+                let inherited = stylized::inherited_offset(node, &self.nodes);
+                let base_rect = stylized::face_rect(node.resolved.rect, None, inherited);
+                let face_rect =
+                    stylized::face_rect(node.resolved.rect, node.paint.as_ref(), inherited);
+                let paint_clip = node.resolved.paint_clip.unwrap_or(node.resolved.clip);
+                // Opting into any face field creates the new stationary base.
+                // Legacy images retain their existing background/image blend order.
+                let face_layers = node.resolved.visual.as_ref().is_some_and(|v| {
+                    v.paints().any(|p| {
+                        p.face_image.is_some() || p.face_offset.is_some() || p.face_inset.is_some()
+                    })
+                });
+                if face_layers && let Some(image) = &node.resolved.image {
+                    canvas.image(image, &images[&image.texture], base_rect, paint_clip);
+                }
+                if face_rect[2] <= 0. || face_rect[3] <= 0. {
+                    continue;
+                }
+                canvas.rect(face_rect, paint_clip, node.ui.background);
                 if let Some(progress) = &node.resolved.progress {
                     let [x, y, w, h] = progress.rect;
                     canvas.rect(
@@ -697,16 +880,11 @@ impl NativeUi {
                         progress.color,
                     );
                 }
-                if let Some(image) = &node.resolved.image {
-                    canvas.image(
-                        image,
-                        &images[&image.texture],
-                        node.resolved.rect,
-                        node.resolved.clip,
-                    );
+                if !face_layers && let Some(image) = &node.resolved.image {
+                    canvas.image(image, &images[&image.texture], base_rect, paint_clip);
                 }
                 if let Some(paint) = &node.paint {
-                    let [x, y, w, h] = node.resolved.rect;
+                    let [x, y, w, h] = face_rect;
                     let b = paint.border_width.unwrap().min(w / 2.).min(h / 2.);
                     for rect in [
                         [x, y, w, b],
@@ -714,10 +892,23 @@ impl NativeUi {
                         [x, y + b, b, h - 2. * b],
                         [x + w - b, y + b, b, h - 2. * b],
                     ] {
-                        canvas.rect(rect, node.resolved.clip, paint.border_color.unwrap());
+                        canvas.rect(rect, paint_clip, paint.border_color.unwrap());
                     }
                 }
-                let origin = [node.resolved.rect[0], node.resolved.rect[1]];
+                if let Some(image) = node.paint.as_ref().and_then(|p| p.face_image.as_ref()) {
+                    canvas.image(
+                        &image.resolve([face_rect[2], face_rect[3]]),
+                        &images[&image.texture],
+                        face_rect,
+                        paint_clip,
+                    );
+                }
+                let own_offset = node
+                    .paint
+                    .as_ref()
+                    .and_then(|p| p.face_offset)
+                    .unwrap_or([0.; 2]);
+                let origin = [base_rect[0] + own_offset[0], base_rect[1] + own_offset[1]];
                 for (cell, text) in &node.collection_cells {
                     let r = [
                         origin[0] + cell.rect[0],
@@ -739,66 +930,65 @@ impl NativeUi {
                             color[3] *= p.opacity;
                             color
                         };
-                        canvas.rect(r, clip, tint(p.paint.background.unwrap()));
+                        let face = stylized::face_rect(r, Some(&p.paint), [0.; 2]);
+                        let clip = paint_clip;
+                        if face[2] <= 0. || face[3] <= 0. {
+                            continue;
+                        }
+                        canvas.rect(face, clip, tint(p.paint.background.unwrap()));
                         let b = p
                             .paint
                             .border_width
                             .unwrap()
-                            .min(r[2] * 0.5)
-                            .min(r[3] * 0.5);
+                            .min(face[2] * 0.5)
+                            .min(face[3] * 0.5);
+                        let [x, y, w, h] = face;
                         for border in [
-                            [r[0], r[1], r[2], b],
-                            [r[0], r[1] + r[3] - b, r[2], b],
-                            [r[0], r[1] + b, b, r[3] - 2. * b],
-                            [r[0] + r[2] - b, r[1] + b, b, r[3] - 2. * b],
+                            [x, y, w, b],
+                            [x, y + h - b, w, b],
+                            [x, y + b, b, h - 2. * b],
+                            [x + w - b, y + b, b, h - 2. * b],
                         ] {
                             canvas.rect(border, clip, tint(p.paint.border_color.unwrap()));
                         }
+                        if let Some(image) = &p.paint.face_image {
+                            let mut image = image.resolve([w, h]);
+                            image.tint[3] *= p.opacity;
+                            canvas.image(&image, &images[&image.texture], face, clip);
+                        }
+                        let offset = p.paint.face_offset.unwrap_or([0.; 2]);
+                        let content = [r[0] + offset[0], r[1] + offset[1], r[2], r[3]];
                         if let Some(image) = &p.image {
                             let mut image = image.clone();
                             image.tint[3] *= p.opacity;
-                            canvas.image(&image, &images[&image.texture], r, clip);
+                            canvas.image(&image, &images[&image.texture], content, clip);
                         }
                         for part in &p.texts {
-                            let area = [
-                                r[0] + part.rect[0],
-                                r[1] + part.rect[1],
-                                part.rect[2],
-                                part.rect[3],
-                            ];
-                            let left = area[0].max(clip[0]);
-                            let top = area[1].max(clip[1]);
-                            let part_clip = [
-                                left,
-                                top,
-                                (area[0] + area[2]).min(clip[0] + clip[2]).max(left) - left,
-                                (area[1] + area[3]).min(clip[1] + clip[3]).max(top) - top,
-                            ];
                             let mut text = part.text.clone();
-                            for fragment in &mut text.fragments {
-                                fragment.color[3] *= p.opacity;
+                            for f in &mut text.fragments {
+                                f.color[3] *= p.opacity;
                             }
-                            if let Some(shaped) = &mut text.shaped {
-                                for glyph in &mut shaped.glyphs {
-                                    glyph.color[3] *= p.opacity;
+                            if let Some(s) = &mut text.shaped {
+                                for g in &mut s.glyphs {
+                                    g.color[3] *= p.opacity;
                                 }
-                                for decoration in &mut shaped.decorations {
-                                    decoration.color[3] *= p.opacity;
+                                for d in &mut s.decorations {
+                                    d.color[3] *= p.opacity;
                                 }
-                                let options = world
-                                    .get::<UiText>(id)
-                                    .and_then(|t| t.shaping.as_ref())
-                                    .ok_or("Collection font missing")?;
-                                let bytes = engine_features::decode_font(
-                                    world
-                                        .get::<engine_features::UiFont>(&options.font)
-                                        .ok_or("Collection font missing")?,
-                                )?;
-                                let face = Face::parse(&bytes, 0).map_err(|e| e.to_string())?;
-                                canvas.shaped(shaped, &face, [area[0], area[1]], part_clip)?;
-                            } else {
-                                canvas.text(&text, [area[0], area[1]], part_clip)?;
                             }
+                            if let Some(bitmap) = &mut text.bitmap {
+                                for g in &mut bitmap.glyphs {
+                                    g.color[3] *= p.opacity;
+                                }
+                            }
+                            canvas.styled_text(
+                                &text,
+                                (world, id),
+                                images,
+                                [content[0] + part.rect[0], content[1] + part.rect[1]],
+                                clip,
+                                Some(&p.paint),
+                            )?;
                         }
                         continue;
                     }
@@ -808,20 +998,14 @@ impl NativeUi {
                     if cell.focused {
                         canvas.rect([r[0], r[1], r[2], 1.], clip, ui_accent());
                     }
-                    if let Some(shaped) = &text.shaped {
-                        let options = world
-                            .get::<UiText>(id)
-                            .and_then(|t| t.shaping.as_ref())
-                            .ok_or("Collection font missing")?;
-                        let packet = world
-                            .get::<engine_features::UiFont>(&options.font)
-                            .ok_or("Collection font missing")?;
-                        let bytes = engine_features::decode_font(packet)?;
-                        let face = Face::parse(&bytes, 0).map_err(|e| e.to_string())?;
-                        canvas.shaped(shaped, &face, [r[0], r[1]], clip)?;
-                    } else {
-                        canvas.text(text, [r[0], r[1]], clip)?;
-                    }
+                    canvas.styled_text(
+                        text,
+                        (world, id),
+                        images,
+                        [r[0], r[1]],
+                        clip,
+                        node.paint.as_ref(),
+                    )?;
                 }
 
                 if self.focused.as_ref() == Some(id) {
@@ -860,20 +1044,14 @@ impl NativeUi {
                         );
                     }
                 }
-                if let Some(shaped) = &node.text.shaped {
-                    let options = world
-                        .get::<UiText>(id)
-                        .and_then(|t| t.shaping.as_ref())
-                        .ok_or("Shaped native text has no font binding")?;
-                    let packet = world
-                        .get::<engine_features::UiFont>(&options.font)
-                        .ok_or("Shaped native font missing")?;
-                    let bytes = engine_features::decode_font(packet)?;
-                    let face = Face::parse(&bytes, 0).map_err(|e| e.to_string())?;
-                    canvas.shaped(shaped, &face, origin, node.resolved.clip)?;
-                } else {
-                    canvas.text(&node.text, origin, node.resolved.clip)?;
-                }
+                canvas.styled_text(
+                    &node.text,
+                    (world, id),
+                    images,
+                    origin,
+                    paint_clip,
+                    node.paint.as_ref(),
+                )?;
                 if let Some(engine_features::UiValue::Number(value)) = self.widgets.value(id)
                     && let Some(UiWidget {
                         control: engine_features::UiWidgetKind::Slider { min, max, .. },
@@ -919,6 +1097,7 @@ impl NativeUi {
                 )?;
             }
             self.painted_drag = self.drag.feedback.clone();
+            self.frame.bitmap_text = bitmap_text;
             self.frame.width = width;
             self.frame.height = height;
             self.frame.rgba = pixels;
@@ -953,6 +1132,7 @@ impl NativeUi {
     }
 
     pub fn pointer_move(&mut self, point: [f32; 2]) {
+        let point = self.layout_point(point);
         if point.iter().all(|value| value.is_finite()) {
             self.widgets.pointer_move(point, &self.frame.layout);
             self.pointer = point;
@@ -976,6 +1156,9 @@ impl NativeUi {
     /// One primary pointer is supported. Returns whether authored UI owns it.
     pub fn pointer_button(&mut self, down: bool) -> bool {
         if down {
+            if let Some(id) = self.hit(self.pointer, true) {
+                self.released.remove(&id);
+            }
             if self.drag.pointer() == Some("mouse") {
                 return true;
             }
@@ -1058,6 +1241,7 @@ impl NativeUi {
             if self.nodes.get(&id).is_some_and(|node| {
                 node.control.is_none() && contains(node.resolved.clip, self.pointer)
             }) {
+                self.mark_released(&id);
                 self.pulses.insert(id);
             }
             true
@@ -1084,6 +1268,7 @@ impl NativeUi {
         point: [f32; 2],
         elapsed_ms: u64,
     ) -> bool {
+        let point = self.layout_point(point);
         if point.iter().any(|value| !value.is_finite()) {
             return false;
         }
@@ -1143,6 +1328,7 @@ impl NativeUi {
                 let Some(id) = self.hit(point, true) else {
                     return self.modal_active();
                 };
+                self.released.remove(&id);
                 if self.frame.layout.elements[&id].collection.is_some() {
                     if self.drag.captured() {
                         return true;
@@ -1255,6 +1441,7 @@ impl NativeUi {
                 } else if self.nodes.get(&id).is_some_and(|node| {
                     node.control.is_none() && contains(node.resolved.clip, point)
                 }) {
+                    self.mark_released(&id);
                     self.pulses.insert(id);
                 }
                 true
@@ -1350,7 +1537,9 @@ impl NativeUi {
             .is_some_and(|(owner, _)| owner == code)
             && !down
         {
-            self.key_owner = None;
+            if let Some((_, id)) = self.key_owner.take() {
+                self.mark_released(&id);
+            }
             return true;
         }
         let Some(id) = self.focused.clone() else {
@@ -1385,6 +1574,8 @@ impl NativeUi {
                         self.key_owner = Some((code.into(), id.clone()));
                         self.pending_controls.insert(id, [1., 0.]);
                     } else if node.control.is_none() && node.ui.action.is_some() {
+                        self.released.remove(&id);
+                        self.key_owner = Some((code.into(), id.clone()));
                         self.pulses.insert(id);
                     }
                 }
@@ -1502,6 +1693,7 @@ impl NativeUi {
         let mut layout = engine_features::resolve_world_ui_layout_projected(
             world,
             &UiLayoutRequest {
+                device: None,
                 viewport: self.frame.layout.viewport,
                 scroll: self
                     .scroll
@@ -1579,7 +1771,9 @@ impl NativeUi {
                 controls.insert(id.clone(), value);
             }
         }
-        if let Some((_, id)) = &self.key_owner {
+        if let Some((_, id)) = &self.key_owner
+            && self.nodes.get(id).is_some_and(|n| n.control.is_some())
+        {
             controls.insert(id.clone(), [1., 0.]);
         }
         let mut input = map_world_ui_input(
@@ -1754,6 +1948,16 @@ impl Canvas<'_> {
         origin: [f32; 4],
         clip: [f32; 4],
     ) {
+        self.image_mask(report, image, origin, clip, false);
+    }
+    fn image_mask(
+        &mut self,
+        report: &engine_features::UiImageReport,
+        image: &NativeUiImage,
+        origin: [f32; 4],
+        clip: [f32; 4],
+        solid: bool,
+    ) {
         for quad in &report.quads {
             let [qx, qy, w, h] = quad.rect;
             let rect = [origin[0] + qx, origin[1] + qy, w, h];
@@ -1768,7 +1972,11 @@ impl Canvas<'_> {
                         + sx.min(image.width - 1))
                         * 4) as usize;
                     let color = std::array::from_fn(|i| {
-                        image.rgba[offset + i] as f32 / 255. * report.tint[i]
+                        if solid && i < 3 {
+                            report.tint[i]
+                        } else {
+                            image.rgba[offset + i] as f32 / 255. * report.tint[i]
+                        }
                     });
                     let coverage = ((px as f32 + 1.)
                         .min(rect[0] + rect[2])
@@ -2448,6 +2656,7 @@ mod tests {
             resolve_world_ui_layout(
                 engine.world(),
                 &UiLayoutRequest {
+                    device: None,
                     viewport: [320., 180.],
                     scroll: BTreeMap::new()
                 }

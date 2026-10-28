@@ -35,6 +35,8 @@ struct GameHostEntity<'a> {
 /// when the outer host report normalizes f32 values for JavaScript transport.
 #[derive(Serialize)]
 struct DeviceComponents<'a> {
+    #[serde(rename = "engine.ui_grid@1", skip_serializing_if = "Option::is_none")]
+    ui_grid: Option<&'a engine_features::UiGrid>,
     #[serde(rename = "engine.input_map@1", skip_serializing_if = "Option::is_none")]
     input_map: Option<&'a InputMap>,
     #[serde(rename = "engine.ui@1", skip_serializing_if = "Option::is_none")]
@@ -63,7 +65,8 @@ struct DeviceComponents<'a> {
 }
 impl DeviceComponents<'_> {
     fn is_empty(&self) -> bool {
-        self.input_map.is_none()
+        self.ui_grid.is_none()
+            && self.input_map.is_none()
             && self.ui.is_none()
             && self.ui_state.is_none()
             && self.ui_layout.is_none()
@@ -79,6 +82,7 @@ pub(crate) fn observe(engine: &Engine) -> GameHostState<'_> {
     let mut entities = BTreeMap::new();
     for id in world.ids() {
         let components = DeviceComponents {
+            ui_grid: world.get::<engine_features::UiGrid>(&id),
             input_map: world.get::<InputMap>(&id),
             ui: world.get::<UiElement>(&id),
             ui_state: world.get::<UiState>(&id),

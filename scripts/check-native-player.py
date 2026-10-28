@@ -31,6 +31,7 @@ FIXTURE_SOURCES = (
     'crates/engine_desktop/src/native/offscreen.rs',
     'crates/engine_desktop/src/native_capture.rs',
     'crates/engine_desktop/src/native/window.rs',
+    'crates/engine_desktop/src/native/resources.rs',
     'crates/engine_desktop/src/native_gamepad.rs',
     'crates/engine_desktop/src/native_input.rs',
     'crates/engine_desktop/src/native_ui.rs',
@@ -223,6 +224,8 @@ def initial_script():
         {'op': 'pointer', 'x': 630, 'y': 270},
         {'op': 'wheel', 'delta': [0, -1], 'lines': True},
         {'op': 'key', 'code': 'KeyD', 'down': True},
+        # Rebuild the GPU with a held key; no input sample or runtime is replaced.
+        {'op': 'device_loss'},
         *[{'op': 'step'} for _ in range(3)],
         {'op': 'key', 'code': 'KeyD', 'down': False},
         {'op': 'step'},
@@ -326,6 +329,7 @@ def run_player(output, common, script, name, script_name):
 
 
 def check_native_behavior(native):
+    check(native['device_recoveries'] == 1, 'Expected one admitted GPU reconstruction')
     check(native['physical_key_events'] == 0 and native['physical_mouse_events'] == 0,
           'Scripted acceptance must not admit live OS gameplay input')
     audio = native['audio']

@@ -168,6 +168,7 @@ fn locale_fallback_is_observable_updates_measured_text_and_restores() {
     let mut engine = build(source.clone()).unwrap();
     let before = engine.checkpoint().unwrap();
     let request = UiLayoutRequest {
+        device: None,
         viewport: [320., 568.],
         scroll: Default::default(),
     };
@@ -417,6 +418,7 @@ fn readonly_text_remains_selectable_while_disabled_native_controls_leave_focus_o
         let layout = resolve_world_ui_layout(
             engine.world(),
             &UiLayoutRequest {
+                device: None,
                 viewport: [320., 568.],
                 scroll: Default::default(),
             },

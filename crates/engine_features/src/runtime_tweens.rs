@@ -170,6 +170,7 @@ fn validate(state: &Tweens) -> Result<(), String> {
         entry.target.validate()?;
         entry.start.validate()?;
         entry.end.validate()?;
+        entry.easing.validate()?;
         if *serial == 0
             || *serial > state.serial
             || *serial != entry.id.serial
@@ -226,6 +227,7 @@ pub fn start_tween(world: &mut EngineWorld, request: TweenRequest) -> Result<Twe
     if request.duration_ticks == 0 || request.duration_ticks > crate::MAX_SEQUENCE_DURATION {
         return Err("Tween duration must be 1..216000 ticks".into());
     }
+    request.easing.validate()?;
     let registry = targets(world)?;
     let scene = world.scene()?;
     registry.validate_scene_target(&scene, &request.target, Some(&request.end))?;
@@ -396,11 +398,12 @@ fn update(world: &mut EngineWorld, domain: Option<&str>) -> Result<(), String> {
         let value = if elapsed >= duration {
             entry.end.clone()
         } else {
-            entry.start.interpolate(
+            entry.start.interpolate_eased(
                 &entry.end,
                 entry.easing.sample(elapsed as f32 / duration as f32),
             )?
         };
+        let value = registry.clamp_eased(&entry.target, value)?;
         // Recheck authority after runtime component/structural edits.
         registry.validate_scene_target(&world.scene()?, &entry.target, Some(&value))?;
         registry.write(world, &entry.target, &value)?;
@@ -476,12 +479,13 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             registry.validate_scene_target(&scene, &entry.target, Some(&entry.start))?;
             registry.validate_scene_target(&scene, &entry.target, Some(&entry.end))?;
             assert_unowned(world, &registry, &entry.target)?;
-            let expected = entry.start.interpolate(
+            let expected = entry.start.interpolate_eased(
                 &entry.end,
                 entry
                     .easing
                     .sample(entry.elapsed_subticks as f32 / (entry.duration_ticks as f32 * 1024.)),
             )?;
+            let expected = registry.clamp_eased(&entry.target, expected)?;
             if registry.read(world, &entry.target)? != expected {
                 return Err("Tween target differs from its retained sample".into());
             }

@@ -44,6 +44,7 @@ pub fn run_ui_text() -> String {
                 layouts.push(resolve_world_ui_layout(
                     engine.world(),
                     &UiLayoutRequest {
+                        device: None,
                         viewport,
                         scroll: BTreeMap::from([(root.into(), [0., scroll])]),
                     },

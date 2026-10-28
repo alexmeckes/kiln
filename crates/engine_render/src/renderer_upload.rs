@@ -179,6 +179,7 @@ impl PendingUpload {
                         )
                     })
                     .collect();
+                renderer.instance_sets.retain(|_, c| c.mesh != self.id);
                 renderer.assets.insert(self.id, asset);
             }
             Output::Texture { environment, bytes } => {

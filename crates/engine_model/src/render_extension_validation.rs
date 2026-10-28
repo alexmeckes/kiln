@@ -26,7 +26,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
                     }
                 }
                 if components.contains_key("engine.surface@1")
-                    && !["engine.mesh@1", "engine.procedural_mesh@1", "engine.shape@1", "engine.sprite@1", "engine.tilemap@1"]
+                    && !["engine.mesh@1", "engine.procedural_mesh@1", "engine.shape@1", "engine.sprite@1", "engine.tilemap@1", "engine.instance_set@1", "engine.instance_burst@1"]
                         .iter()
                         .any(|name| components.contains_key(*name))
                 {

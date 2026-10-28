@@ -134,10 +134,12 @@ impl DesktopConfig {
                 "player.js",
                 "player.css",
                 "player-runtime.js",
+                "renderer-recovery.js",
                 "game-host.js",
                 "controller-device.js",
                 "game-host-audio.js",
                 "game-host-ui.js",
+                "game-host-ui-stylized.js",
                 "game-host-ui-images.js",
                 "desktop-storage.js",
                 "progress-storage.js",
@@ -200,6 +202,7 @@ pub(crate) fn allowed_payload(path: &str) -> bool {
             | "player.js"
             | "player.css"
             | "player-runtime.js"
+            | "renderer-recovery.js"
             | "playtest-recorder.js"
             | "playtest-panel.js"
             | "playtest.css"
@@ -209,6 +212,7 @@ pub(crate) fn allowed_payload(path: &str) -> bool {
             | "audio-reverb.js"
             | "audio-stretch.js"
             | "game-host-ui.js"
+            | "game-host-ui-stylized.js"
             | "game-host-ui-images.js"
             | "game-host-widgets.js"
             | "desktop-storage.js"
@@ -249,6 +253,7 @@ pub(crate) fn allowed_payload(path: &str) -> bool {
                 | "material"
                 | "tile"
                 | "terrain"
+                | "instances"
         )
 }
 
@@ -382,10 +387,12 @@ pub(crate) fn test_package() -> (tempfile::TempDir, std::path::PathBuf, Verified
         "player.js",
         "player.css",
         "player-runtime.js",
+        "renderer-recovery.js",
         "game-host.js",
         "controller-device.js",
         "game-host-audio.js",
         "game-host-ui.js",
+        "game-host-ui-stylized.js",
         "game-host-ui-images.js",
         "game-host-widgets.js",
         "desktop-storage.js",
@@ -432,6 +439,17 @@ pub(crate) fn test_package() -> (tempfile::TempDir, std::path::PathBuf, Verified
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_runtime_modules_are_admitted_and_required() {
+        let (_temp, _root, package) = test_package();
+        for module in ["renderer-recovery.js", "game-host-ui-stylized.js"] {
+            assert!(allowed_payload(module));
+            let mut config = package.config.clone();
+            config.payloads.retain(|payload| payload.path != module);
+            assert!(config.validate().unwrap_err().contains(module));
+        }
+    }
 
     #[test]
     fn lazy_assets_recheck_original_bytes_without_retaining_payloads() {
@@ -561,8 +579,20 @@ mod tests {
 fn payload_allowlist_covers_exported_asset_formats_without_arbitrary_paths() {
     let id = "a".repeat(64);
     for extension in [
-        "wav", "flac", "mp3", "aac", "opus", "audio", "glb", "png", "jpg", "jpeg", "material",
-        "tile", "terrain",
+        "wav",
+        "flac",
+        "mp3",
+        "aac",
+        "opus",
+        "audio",
+        "glb",
+        "png",
+        "jpg",
+        "jpeg",
+        "material",
+        "tile",
+        "terrain",
+        "instances",
     ] {
         assert!(allowed_payload(&format!("assets/{id}.{extension}")));
     }

@@ -84,3 +84,76 @@ await assert.rejects(
   /dimensions/,
 );
 assert.equal(uiImageUrl(collectionSim, id), previous);
+
+// A candidate must admit dormant theme rules and font entities, not only the
+// currently resolved labels. Style/font switches after a tick perform no I/O.
+let dormantSize = [12, 12],
+  observations = 0;
+const dormant = {
+  ui_layout: () => JSON.stringify({ elements: {} }),
+  state_json: () => {
+    observations++;
+    return JSON.stringify({
+      scene: {
+        entities: {
+          theme: {
+            components: {
+              'engine.ui_theme@1': {
+                styles: {
+                  unused: { released: { face_image: { texture: id, size: dormantSize } } },
+                },
+              },
+            },
+          },
+          font: { components: { 'engine.ui_bitmap_font@1': { texture: id, size: dormantSize } } },
+          local: {
+            components: {
+              'engine.ui_style@1': {
+                overrides: { attention: { face_image: { texture: id, size: dormantSize } } },
+              },
+            },
+          },
+        },
+      },
+    });
+  },
+};
+await prepareUiImages(dormant, () => '/fixture');
+assert.equal(observations, 1);
+assert.equal(uiImageUrl(dormant, id), previous);
+dormantSize = [13, 12];
+await assert.rejects(
+  prepareUiImages(dormant, () => '/fixture'),
+  /dimensions/,
+);
+assert.equal(uiImageUrl(dormant, id), previous);
+const manyDormant = {
+  ui_layout: dormant.ui_layout,
+  state_json: () =>
+    JSON.stringify({
+      active: {
+        scene: {
+          entities: Object.fromEntries(
+            Array.from({ length: 129 }, (_, n) => [
+              String(n),
+              {
+                components: {
+                  'engine.ui_bitmap_font@1': {
+                    texture: n.toString(16).padStart(64, '0'),
+                    size: [1, 1],
+                  },
+                },
+              },
+            ]),
+          ),
+        },
+      },
+    }),
+};
+await assert.rejects(
+  prepareUiImages(manyDormant, () => '/fixture'),
+  /128 textures/,
+);
+console.log(
+  'Dormant theme/local faces and unused bitmap atlases join candidate admission with shared bounds and rollback.',
+);

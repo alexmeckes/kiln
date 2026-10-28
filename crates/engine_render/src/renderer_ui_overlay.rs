@@ -5,26 +5,31 @@ const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 struct Image {
     texture: wgpu::Texture,
-    binding: wgpu::BindGroup,
+    bindings: [wgpu::BindGroup; 2],
     size: [u32; 2],
 }
 
 pub(super) struct Overlay {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
+    samplers: [wgpu::Sampler; 2],
+    nearest: bool,
     image: Option<Image>,
 }
 impl Overlay {
     pub fn new(device: &wgpu::Device, surface: wgpu::TextureFormat) -> Self {
         let layout = super::texture_gpu::layout(device);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Native UI pixel sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
+        // Keep both choices resident: changing the host frame's text policy
+        // selects a binding without reallocating the texture or sampler.
+        let samplers = [wgpu::FilterMode::Linear, wgpu::FilterMode::Nearest].map(|filter| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("Native UI presentation sampler"),
+                address_mode_u: wgpu::AddressMode::ClampToEdge,
+                address_mode_v: wgpu::AddressMode::ClampToEdge,
+                mag_filter: filter,
+                min_filter: filter,
+                ..Default::default()
+            })
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Native UI after scene composition"),
@@ -67,7 +72,8 @@ impl Overlay {
         Self {
             pipeline,
             layout,
-            sampler,
+            samplers,
+            nearest: false,
             image: None,
         }
     }
@@ -103,23 +109,25 @@ impl Overlay {
                 view_formats: &[],
             });
             let view = texture.create_view(&Default::default());
-            let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Host UI pixels"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
+            let bindings = std::array::from_fn(|index| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Host UI pixels"),
+                    layout: &self.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.samplers[index]),
+                        },
+                    ],
+                })
             });
             self.image = Some(Image {
                 texture,
-                binding,
+                bindings,
                 size,
             });
         }
@@ -145,8 +153,15 @@ impl Overlay {
         Ok(())
     }
 
+    pub fn set_nearest(&mut self, nearest: bool) {
+        self.nearest = nearest;
+    }
+    pub fn nearest(&self) -> bool {
+        self.nearest
+    }
     pub fn clear(&mut self) {
         self.image = None;
+        self.nearest = false;
     }
 
     pub fn draw(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
@@ -167,7 +182,7 @@ impl Overlay {
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &image.binding, &[]);
+        pass.set_bind_group(0, &image.bindings[usize::from(self.nearest)], &[]);
         pass.draw(0..3, 0..1);
     }
 }

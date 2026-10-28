@@ -1,0 +1,477 @@
+//! Explicit instance populations retain immutable GPU buffers across frames.
+use super::*;
+use engine_model::instances::{InstanceShadows, InstanceTable};
+use sha2::Digest;
+
+pub(super) type PartMaterial = (material::Values, MaterialKey, [f32; 3], f32, f32);
+
+pub(super) struct CachedPart {
+    pub buffer: wgpu::Buffer,
+    pub geometry: Geometry,
+}
+pub(super) struct CachedSet {
+    pub table: String,
+    pub mesh: String,
+    pub node: u32,
+    pub local_bounds: (Vec3, Vec3),
+    pub vertex_radius: f32,
+    pub key: String,
+    pub parts: Vec<CachedPart>,
+    pub bounds: (Vec3, Vec3),
+    pub bytes: usize,
+}
+impl SceneRenderer {
+    pub fn import_instance_table(&mut self, id: &str, bytes: &[u8]) -> Result<String, RenderError> {
+        if id != format!("{:x}", sha2::Sha256::digest(bytes)) {
+            return Err(error("Instance table hash mismatch"));
+        }
+        if let Some(table) = self.instance_tables.get(id) {
+            return Ok(serde_json::json!({"kind":"instance_table","count":table.records.len(),"bytes":bytes.len()}).to_string());
+        }
+        let table = InstanceTable::decode(bytes).map_err(error)?;
+        let retained: usize = self
+            .instance_tables
+            .values()
+            .map(|t| t.records.len() * 40 + 40)
+            .sum();
+        if retained + bytes.len() > 32 * 1024 * 1024
+            || (self.instance_tables.len() >= 4096 && !self.instance_tables.contains_key(id))
+        {
+            return Err(error("Instance table cache exceeds 4096 tables or 32 MiB"));
+        }
+        let count = table.records.len();
+        self.instance_tables.insert(id.into(), table);
+        self.instance_sets.retain(|_, set| !set.key.contains(id));
+        Ok(
+            serde_json::json!({"kind":"instance_table","count":count,"bytes":bytes.len()})
+                .to_string(),
+        )
+    }
+    pub fn missing_instance_tables(&self, entities: &[RenderEntity]) -> String {
+        let missing: BTreeSet<_> = entities
+            .iter()
+            .filter_map(|e| e.instance_set.as_ref())
+            .map(|s| &s.table)
+            .filter(|id| !self.instance_tables.contains_key(*id))
+            .collect();
+        serde_json::json!(missing).to_string()
+    }
+    pub(super) fn instance_part_material(
+        &self,
+        e: &RenderEntity,
+        id: &str,
+        part: &Mesh,
+    ) -> Result<PartMaterial, RenderError> {
+        let result = if e.material_override {
+            let (features, material) = self.authored_material(e)?;
+            (features, material, e.color, e.roughness, e.metallic)
+        } else {
+            let textures = [
+                part.color_texture,
+                part.normal_texture,
+                part.metallic_roughness_texture,
+                part.emissive_texture,
+                part.occlusion_texture,
+            ]
+            .map(|t| {
+                t.map(|i| TextureKey::Embedded(id.into(), i))
+                    .unwrap_or(TextureKey::White)
+            });
+            let parameters = part.features.parameters(textures[1] != TextureKey::White);
+            (
+                part.features,
+                self.attach_surface(MaterialKey::new(textures, parameters), e.surface.as_ref())?,
+                part.color,
+                part.roughness,
+                part.metallic,
+            )
+        };
+        for (map, transform) in result.1.textures.iter().zip(result.0.transforms) {
+            if *map != TextureKey::White
+                && !(if transform.tex_coord == 0 {
+                    part.has_uv
+                } else {
+                    part.has_uv1
+                })
+            {
+                return Err(error(
+                    "Instance primitive is missing a mapped material UV set",
+                ));
+            }
+        }
+        if e.lightmap.as_ref().is_some_and(|map| {
+            !(if map.transform.tex_coord == 0 {
+                part.has_uv
+            } else {
+                part.has_uv1
+            })
+        }) || (e.view_texture.is_some()
+            && !(if result.0.transforms[0].tex_coord == 0 {
+                part.has_uv
+            } else {
+                part.has_uv1
+            }))
+        {
+            return Err(error(
+                "Instance primitive is missing a lightmap/view texture UV set",
+            ));
+        }
+        Ok(result)
+    }
+
+    pub(super) fn append_instance_sets(
+        &mut self,
+        entities: &[RenderEntity],
+        batches: &mut Vec<Batch>,
+    ) -> Result<usize, RenderError> {
+        self.instance_sets.retain(|id, _| {
+            entities
+                .iter()
+                .any(|e| &e.id == id && e.instance_set.is_some())
+        });
+        let environment = environment::frame(entities).map_err(error)?;
+        let mut total = 0usize;
+        let mut sets = 0;
+        self.instance_set_receipts.clear();
+        for e in entities {
+            let Some(set) = &e.instance_set else {
+                continue;
+            };
+            set.validate().map_err(error)?;
+            sets += 1;
+            if sets > 32 {
+                return Err(error("At most 32 instance sets per scene"));
+            }
+            let table = self
+                .instance_tables
+                .get(&set.table)
+                .ok_or_else(|| error("Instance table is not admitted"))?;
+            total = total
+                .checked_add(table.records.len())
+                .ok_or_else(|| error("Instance count overflow"))?;
+            if total > engine_model::instances::MAX_INSTANCES {
+                return Err(error("Instance scene exceeds 65536 table instances"));
+            }
+            let end = set.visible[0]
+                .checked_add(set.visible[1])
+                .ok_or_else(|| error("Invalid visible range"))?;
+            if end as usize > table.records.len() {
+                return Err(error("Visible instance range exceeds table count"));
+            }
+            let asset = self
+                .assets
+                .get(&set.mesh)
+                .ok_or_else(|| error("Instance set mesh is not admitted"))?;
+            if !asset.skins.is_empty() || asset.parts.iter().any(|p| !p.morph_targets.is_empty()) {
+                return Err(error(
+                    "Instance sets require static unskinned geometry without morph targets",
+                ));
+            }
+            let parts: Vec<_> = asset
+                .parts
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.node == Some(set.mesh_node as usize))
+                .collect();
+            if parts.is_empty() {
+                return Err(error("Instance set mesh_node has no geometry"));
+            }
+            // Visible range is deliberately excluded: prefix edits never rebuild GPU data.
+            let key = serde_json::json!([
+                set.table,
+                set.mesh,
+                set.mesh_node,
+                entity_matrix(e).to_cols_array(),
+                e.color,
+                e.roughness,
+                e.metallic,
+                e.material_override,
+                e.color_texture,
+                e.material_features,
+                e.surface,
+                set.shadows
+            ])
+            .to_string();
+            if self.instance_sets.get(&e.id).is_none_or(|c| c.key != key) {
+                let bytes = parts
+                    .len()
+                    .checked_mul(table.records.len())
+                    .and_then(|n| n.checked_mul(std::mem::size_of::<Instance>()))
+                    .ok_or_else(|| error("Instance buffer size overflow"))?;
+                let retained: usize = self
+                    .instance_sets
+                    .iter()
+                    .filter(|(id, _)| *id != &e.id)
+                    .map(|(_, c)| c.bytes)
+                    .sum();
+                if retained + bytes > 64 * 1024 * 1024 {
+                    return Err(error("Explicit instance buffers exceed 64 MiB"));
+                }
+                let mut cached = Vec::new();
+                let radius = self.instance_vertex_radius(e);
+                let mut local_lo = Vec3::splat(f32::INFINITY);
+                let mut local_hi = Vec3::splat(f32::NEG_INFINITY);
+                let mut lo = Vec3::splat(f32::INFINITY);
+                let mut hi = Vec3::splat(f32::NEG_INFINITY);
+                for (index, part) in parts {
+                    let (features, _material, color, roughness, metallic) =
+                        self.instance_part_material(e, &set.mesh, part)?;
+                    if features.blended() {
+                        return Err(error(
+                            "Instance sets require opaque or cutout mesh materials",
+                        ));
+                    }
+                    let mut data = Vec::with_capacity(table.records.len());
+                    for record in &table.records {
+                        let local = Mat4::from_scale_rotation_translation(
+                            Vec3::splat(record.scale),
+                            glam::Quat::from_array(record.rotation),
+                            Vec3::from_array(record.position),
+                        );
+                        let model = entity_matrix(e) * local;
+                        for p in corners(
+                            part.local_bounds.0 - Vec3::splat(radius),
+                            part.local_bounds.1 + Vec3::splat(radius),
+                        ) {
+                            let local_p = local.transform_point3(p);
+                            local_lo = local_lo.min(local_p);
+                            local_hi = local_hi.max(local_p);
+                            let p = model.transform_point3(p);
+                            lo = lo.min(p);
+                            hi = hi.max(p);
+                        }
+                        let mut value = Instance::with_model(model, color, roughness, metallic);
+                        value.color[3] = features.opacity;
+                        value.material[3] += if features.double_sided { 1. } else { 0. };
+                        value.normal[1][3] = if set.shadows == InstanceShadows::None {
+                            1.
+                        } else {
+                            0.
+                        };
+                        value.normal[2][3] = record.palette_row as f32;
+                        data.push(value);
+                    }
+                    let buffer =
+                        self.device
+                            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                label: Some("Immutable explicit instance table"),
+                                contents: bytemuck::cast_slice(&data),
+                                usage: wgpu::BufferUsages::VERTEX,
+                            });
+                    cached.push(CachedPart {
+                        buffer,
+                        geometry: Geometry::Asset(set.mesh.clone(), index),
+                    });
+                }
+                self.instance_set_uploads += 1;
+                self.instance_sets.insert(
+                    e.id.clone(),
+                    CachedSet {
+                        table: set.table.clone(),
+                        mesh: set.mesh.clone(),
+                        node: set.mesh_node,
+                        local_bounds: (local_lo, local_hi),
+                        vertex_radius: radius,
+                        key,
+                        parts: cached,
+                        bounds: (lo, hi),
+                        bytes,
+                    },
+                );
+            }
+            let cached = &self.instance_sets[&e.id];
+            let clip = self.camera.matrix(self.aspect());
+            let points: Vec<_> = corners(cached.bounds.0, cached.bounds.1)
+                .into_iter()
+                .map(|p| clip * p.extend(1.))
+                .collect();
+            let culled = (0..6).any(|plane| {
+                points.iter().all(|p| match plane {
+                    0 => p.x < -p.w,
+                    1 => p.x > p.w,
+                    2 => p.y < -p.w,
+                    3 => p.y > p.w,
+                    4 => p.z < 0.,
+                    _ => p.z > p.w,
+                })
+            });
+            // Retain off-camera shadow casters; the shadow camera may still see them.
+            if e.active
+                && self.geometry_visible(e)
+                && set.visible[1] > 0
+                && (!culled || set.shadows == InstanceShadows::Cast)
+            {
+                for part in &cached.parts {
+                    let Geometry::Asset(_, index) = &part.geometry else {
+                        unreachable!()
+                    };
+                    // Revalidate live references even on a transform-buffer cache hit.
+                    let (_, material, _, _, _) =
+                        self.instance_part_material(e, &set.mesh, &asset.parts[*index])?;
+                    batches.push(Batch {
+                        skin: None,
+                        material: self.attach_environment(
+                            material,
+                            e,
+                            environment.select(entity_matrix(e).transform_point3(Vec3::ZERO)),
+                        )?,
+                        blended: false,
+                        geometry: part.geometry.clone(),
+                        start: set.visible[0],
+                        end,
+                        static_instances: Some(part.buffer.clone()),
+                        casts_shadow: set.shadows == InstanceShadows::Cast,
+                    });
+                }
+            }
+            self.instance_set_receipts.push(serde_json::json!({"entity":e.id,"table_count":table.records.len(),"visible":set.visible,"parts":cached.parts.len(),"static_buffer_bytes":cached.bytes,"culled":culled}));
+        }
+        Ok(batches
+            .iter()
+            .filter(|b| b.static_instances.is_some())
+            .map(|b| (b.end - b.start) as usize)
+            .sum())
+    }
+}
+
+impl SceneRenderer {
+    pub(super) fn pick_instance_geometry(
+        &self,
+        e: &RenderEntity,
+        origin: Vec3,
+        direction: Vec3,
+    ) -> Option<f32> {
+        let mut best = f32::INFINITY;
+        let mut test = |mesh_id: &str, node: u32, local: Mat4| {
+            let Some(asset) = self.assets.get(mesh_id) else {
+                return;
+            };
+            let model = entity_matrix(e) * local;
+            let inverse = model.inverse();
+            let o = inverse.transform_point3(origin);
+            let d = inverse.transform_vector3(direction);
+            for part in asset.parts.iter().filter(|p| p.node == Some(node as usize)) {
+                if ray_bounds(o, d, part.local_bounds.0, part.local_bounds.1).is_none() {
+                    continue;
+                }
+                for triangle in part.triangles.as_chunks::<3>().0 {
+                    if let Some(t) = skin::ray_triangle(
+                        o,
+                        d,
+                        Vec3::from_array(part.cpu_vertices[triangle[0] as usize].position),
+                        Vec3::from_array(part.cpu_vertices[triangle[1] as usize].position),
+                        Vec3::from_array(part.cpu_vertices[triangle[2] as usize].position),
+                    ) {
+                        best = best.min(t);
+                    }
+                }
+            }
+        };
+        if let Some(set) = &e.instance_set {
+            let table = self.instance_tables.get(&set.table)?;
+            for record in table
+                .records
+                .iter()
+                .skip(set.visible[0] as usize)
+                .take(set.visible[1] as usize)
+            {
+                test(
+                    &set.mesh,
+                    set.mesh_node,
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::splat(record.scale),
+                        glam::Quat::from_array(record.rotation),
+                        Vec3::from_array(record.position),
+                    ),
+                );
+            }
+        }
+        if let Some(source) = &e.instance_burst {
+            let mut live = 0;
+            for burst in &source.bursts {
+                let Some(age) = self.presentation_tick.checked_sub(burst.start_tick) else {
+                    continue;
+                };
+                for i in 0..burst.count {
+                    if let Some(t) = engine_model::instances::burst_transform(
+                        burst,
+                        &source.surface,
+                        i,
+                        age,
+                        self.presentation_fraction,
+                    ) {
+                        if live >= source.max_live {
+                            break;
+                        }
+                        live += 1;
+                        if t.scale > 0. {
+                            test(
+                                &source.mesh,
+                                source.mesh_node,
+                                Mat4::from_scale_rotation_translation(
+                                    Vec3::splat(t.scale),
+                                    glam::Quat::from_array(t.rotation),
+                                    Vec3::from_array(t.position),
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        best.is_finite().then_some(best)
+    }
+}
+
+impl SceneRenderer {
+    pub(super) fn instance_vertex_radius(&self, e: &RenderEntity) -> f32 {
+        e.surface
+            .as_ref()
+            .and_then(|s| {
+                self.programs
+                    .borrow()
+                    .programs
+                    .get(&s.program)
+                    .and_then(|p| p.source.vertex.as_ref().map(|v| v.max_displacement))
+            })
+            .unwrap_or(0.)
+    }
+    pub(super) fn instance_set_local_bounds(&self, e: &RenderEntity) -> Option<(Vec3, Vec3)> {
+        let set = e.instance_set.as_ref()?;
+        let radius = self.instance_vertex_radius(e);
+        if let Some(cached) = self.instance_sets.get(&e.id).filter(|c| {
+            c.table == set.table
+                && c.mesh == set.mesh
+                && c.node == set.mesh_node
+                && c.vertex_radius == radius
+        }) {
+            return Some(cached.local_bounds);
+        }
+        let table = self.instance_tables.get(&set.table)?;
+        let asset = self.assets.get(&set.mesh)?;
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for part in asset
+            .parts
+            .iter()
+            .filter(|p| p.node == Some(set.mesh_node as usize))
+        {
+            for record in &table.records {
+                let model = Mat4::from_scale_rotation_translation(
+                    Vec3::splat(record.scale),
+                    glam::Quat::from_array(record.rotation),
+                    Vec3::from_array(record.position),
+                );
+                for point in corners(
+                    part.local_bounds.0 - Vec3::splat(radius),
+                    part.local_bounds.1 + Vec3::splat(radius),
+                ) {
+                    let p = model.transform_point3(point);
+                    lo = lo.min(p);
+                    hi = hi.max(p);
+                }
+            }
+        }
+        lo.is_finite().then_some((lo, hi))
+    }
+}

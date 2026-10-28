@@ -1,12 +1,13 @@
-# Stylized pixel UI (design)
+# Stylized pixel UI contract
 
-Status: **design approved on 2026-10-27; collection interaction subset implemented**.
+Status: **approved contract; presentation primitives and collection interactions implemented**.
 Part F's structural sources, collection buttons, live-price updates and activation
 handling are available through the [current collection API](ui-collections.md).
-The face, bitmap-font, text-effect, pixel-grid and overshoot work in parts A–E,
-and their extensions to part F, remain planned. [Implementation status](implementation-status.md)
+Parts A–E and their collection presentation extensions are implemented in shared
+Rust and the browser/native adapters. Device acceptance evidence is recorded
+separately from schema availability. [Implementation status](implementation-status.md)
 is authoritative; approved design fields are not automatically accepted by the
-runtime. The original package breakdown remains below for the remaining work.
+runtime. The original package breakdown remains below to document ownership and order.
 Companion designs: [pixel presentation](pixel-presentation.md) (integer fit `k`,
 UI pixel size decision 2) and [mobile hosts](mobile-hosts.md) (device-scale UI
 rasterization, aliased fonts). A change to a schema, bound or state class here
@@ -18,22 +19,21 @@ into a darker lip when pressed while the finger's hit box stays put, a face that
 breathes up one pixel when something needs attention, labels with a one-pixel ink
 outline or a light deboss line, a pixel font drawn 1:1, popups that land with a
 small overshoot, and a scrolling list of 40 rows that each hold their own buy
-button whose cost text changes every few ticks. Today the engine can recolour a
-pressed button, ease without overshoot, draw anti-aliased outline fonts at
-fractional positions, and lists whose rows hold no buttons and whose every text
-change cancels the player's gesture.
+button whose cost text changes every few ticks. Before this work, the engine could recolour a pressed button and ease without
+overshoot, but lacked the shared presentation controls below. Collection rows
+also lacked buttons, and text changes cancelled their gestures.
 
-## What exists and what changes
+## Implemented primitives and their original gaps
 
-| Need | Today | This design |
-| --- | --- | --- |
-| Pressed, disabled, selected and attention looks | Theme state rules carry colour, background and border paint only; hover/press/focus are device observations | **A.** State-bound nine-slice face images, a face offset and inset per state over a static base image, game-owned `selected` and `attention` flags, a transient `released` state; hit geometry never moves |
-| Animated UI movement | `ui.position` is rejected on layout-owned rectangles | **A.** `engine.ui_motion@1` offset, a registered tween/sequence target |
-| Overshoot and spring curves | `linear`, `step`, `ease_in`, `ease_out`, `smooth_step`; interpolation weights limited to 0..1 | **B.** `back_in`, `back_out`, `back_in_out`, `spring`, evaluated exactly on native and Wasm; overshoot clamped to the target's bounds |
-| Outlined and debossed labels | Size, colour, bold, italic, underline | **C.** `text_outline` and `text_shadow` style paint, defined as offset copies |
-| Pixel fonts | OpenType outlines only, anti-aliased | **D.** `engine.ui_bitmap_font@1` atlas fonts with integer metrics, drawn 1:1 |
-| UI on the world's pixel grid | Layout in CSS pixels / points; a raster divisor only scales the paint | **E.** Opt-in `engine.ui_grid@1`: layout, hit testing and painting in integer UI pixels, one UI pixel = `d` device pixels |
-| Rows with buttons, live row text | Cells hold label, secondary text, badge, image; selection is the only action; any source change cancels gestures | **F.** Cell buttons with their own faces and activation events; a source split so presentation updates cancel nothing |
+| Need                                            | Before this work                                                                                                 | Implemented contract                                                                                                                                                                                       |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pressed, disabled, selected and attention looks | Theme state rules carry colour, background and border paint only; hover/press/focus are device observations      | **A.** State-bound nine-slice face images, a face offset and inset per state over a static base image, game-owned `selected` and `attention` flags, a transient `released` state; hit geometry never moves |
+| Animated UI movement                            | `ui.position` is rejected on layout-owned rectangles                                                             | **A.** `engine.ui_motion@1` offset, a registered tween/sequence target                                                                                                                                     |
+| Overshoot and spring curves                     | `linear`, `step`, `ease_in`, `ease_out`, `smooth_step`; interpolation weights limited to 0..1                    | **B.** `back_in`, `back_out`, `back_in_out`, `spring`, evaluated exactly on native and Wasm; overshoot clamped to the target's bounds                                                                      |
+| Outlined and debossed labels                    | Size, colour, bold, italic, underline                                                                            | **C.** `text_outline` and `text_shadow` style paint, defined as offset copies                                                                                                                              |
+| Pixel fonts                                     | OpenType outlines only, anti-aliased                                                                             | **D.** `engine.ui_bitmap_font@1` atlas fonts with integer metrics, drawn 1:1                                                                                                                               |
+| UI on the world's pixel grid                    | Layout in CSS pixels / points; a raster divisor only scales the paint                                            | **E.** Opt-in `engine.ui_grid@1`: layout, hit testing and painting in integer UI pixels, one UI pixel = `d` device pixels                                                                                  |
+| Rows with buttons, live row text                | Cells hold label, secondary text, badge, image; selection is the only action; any source change cancels gestures | **F.** Cell buttons with their own faces and activation events; a source split so presentation updates cancel nothing                                                                                      |
 
 ## Conventions
 
@@ -77,15 +77,15 @@ one pixel each side): it is clipped by the ancestors' clips and the viewport
 
 ### States
 
-| State | Kind | Owner | Selected when |
-| --- | --- | --- | --- |
-| `disabled` | game | `engine.ui_style@1.disabled` (exists) or the widget's `disabled` | the flag is set |
-| `selected` | game | new `engine.ui_style@1.selected` | the flag is set (a current tab, a chosen option) |
-| `attention` | game | new `engine.ui_style@1.attention` | the flag is set (the one ready thing the game points at) |
-| `pressed` | device | host | a pointer, touch or key holds the element (exists) |
-| `released` | device | host | for `release_ms` after a press ends with activation (new) |
-| `focused` | device | host | keyboard/gamepad focus (exists) |
-| `hover` | device | host | a mouse is over it (exists) |
+| State       | Kind   | Owner                                                            | Selected when                                             |
+| ----------- | ------ | ---------------------------------------------------------------- | --------------------------------------------------------- |
+| `disabled`  | game   | `engine.ui_style@1.disabled` (exists) or the widget's `disabled` | the flag is set                                           |
+| `selected`  | game   | new `engine.ui_style@1.selected`                                 | the flag is set (a current tab, a chosen option)          |
+| `attention` | game   | new `engine.ui_style@1.attention`                                | the flag is set (the one ready thing the game points at)  |
+| `pressed`   | device | host                                                             | a pointer, touch or key holds the element (exists)        |
+| `released`  | device | host                                                             | for `release_ms` after a press ends with activation (new) |
+| `focused`   | device | host                                                             | keyboard/gamepad focus (exists)                           |
+| `hover`     | device | host                                                             | a mouse is over it (exists)                               |
 
 Game states are resolved in Rust into the element's **base paint**; device states
 then overlay that base exactly as today. Resolution order (each `⊕` replaces only
@@ -100,9 +100,10 @@ the fields the right side sets):
 5. The report's `normal` is `base`.
 
 Adapters keep one exclusive pick: disabled > pressed > released > focused > hover
+
 > normal. With neither game flag set and no `released` rule, steps 3–5 give exactly
-today's report. A focused, selected tab therefore keeps its selected face and adds
-the focus ring; a pressed attention button shows its pressed face.
+> today's report. A focused, selected tab therefore keeps its selected face and adds
+> the focus ring; a pressed attention button shows its pressed face.
 
 `released` is the overshoot after a press: the host shows it for `release_ms`
 (1–500 ms of presentation time, the clock tooltips already use) after a pointer,
@@ -119,8 +120,14 @@ Discrete faces plus `released` express the press–hold–overshoot–settle cyc
 `engine.ui_style@1` (class A, owner `engine_features::ui_visual`):
 
 ```json
-{ "theme": "d6000000-0000-4000-8000-000000000090", "name": "buy",
-  "overrides": {}, "disabled": false, "selected": false, "attention": false }
+{
+  "theme": "d6000000-0000-4000-8000-000000000090",
+  "name": "buy",
+  "overrides": {},
+  "disabled": false,
+  "selected": false,
+  "attention": false
+}
 ```
 
 `selected` and `attention` are booleans, default false, skipped when false. Games
@@ -129,21 +136,24 @@ write them like `disabled`; they are not interpolated.
 `UiStyleRule` (inside `engine.ui_theme@1.styles.*` and `engine.ui_style@1.overrides`)
 gains three paint rules and one number:
 
-| Field | Bound | Default |
-| --- | --- | --- |
-| `selected`, `attention`, `released` | `UiPaint` objects like `normal` | empty |
-| `release_ms` | integer 0–500; 0 means no `released` state | 0 |
+| Field                               | Bound                                      | Default |
+| ----------------------------------- | ------------------------------------------ | ------- |
+| `selected`, `attention`, `released` | `UiPaint` objects like `normal`            | empty   |
+| `release_ms`                        | integer 0–500; 0 means no `released` state | 0       |
 
 `UiPaint` (every state rule) gains:
 
-| Field | Type and bound | Meaning |
-| --- | --- | --- |
-| `face_image` | a complete [`UiImage`](ui-visuals.md#images-and-nine-slice-panels) value (texture, size, source, insets, tint), same validation | the face's nine-slice for this state, painted at the face rect above the background and below text |
-| `face_offset` | `[x, y]`, each −64..64 layout units | moves the face layer |
-| `face_inset` | `[top, right, bottom, left]`, each −64..64 | shrinks (positive) or grows (negative) the face rect; a face whose width or height is not positive paints nothing |
-| `text_outline`, `text_shadow` | part C | text effects |
+| Field                         | Type and bound                                                                                                                  | Meaning                                                                                                           |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `face_image`                  | a complete [`UiImage`](ui-visuals.md#images-and-nine-slice-panels) value (texture, size, source, insets, tint), same validation | the face's nine-slice for this state, painted at the face rect above the background and below text                |
+| `face_offset`                 | `[x, y]`, each −64..64 layout units                                                                                             | moves the face layer                                                                                              |
+| `face_inset`                  | `[top, right, bottom, left]`, each −64..64                                                                                      | shrinks (positive) or grows (negative) the face rect; a face whose width or height is not positive paints nothing |
+| `text_outline`, `text_shadow` | part C                                                                                                                          | text effects                                                                                                      |
 
-Fields are `null`/absent when unset; overlay replaces a field as a whole. A state
+Fields are `null`/absent when unset; overlay replaces a field as a whole.
+`release_ms` also preserves presence in overrides: an explicit zero disables a
+theme's released state and survives serialization, while an omitted duration
+inherits it. A state
 that wants no face image while `normal` has one sets a fully transparent tint.
 Typed form widgets keep today's rule: a `face_image` resolved for a typed widget
 is rejected like an image attached to it (build toggles that need art as buttons
@@ -189,7 +199,7 @@ before motion. Use it for entrances, exits, toasts and glints, and keep it at
   face geometry (a `face_image`, or a nonzero `face_offset` or `face_inset` in any
   variant), outermost first, at most 32;
 - `paint_clip`: the ancestors' clip intersected with the viewport, present when the
-  element has face geometry or text effects.
+  element has face geometry, text effects or an inherited face chain.
 
 `rect` and `clip` include motion (above). A host paints element E's face layer at
 `face_rect(E) = inset(rect, face_inset) + face_offset + Σ face_offset(a)` for `a`
@@ -234,11 +244,11 @@ curve:
 { "spring": { "oscillations": 2, "damping": 3 } }
 ```
 
-| Field | Bound | Default |
-| --- | --- | --- |
-| `overshoot` (`s`) | finite 0–6 | 1.70158 |
-| `oscillations` (`n`) | integer 1–8 | 2 |
-| `damping` (`d`) | integer 1–8 | 3 |
+| Field                | Bound       | Default |
+| -------------------- | ----------- | ------- |
+| `overshoot` (`s`)    | finite 0–6  | 1.70158 |
+| `oscillations` (`n`) | integer 1–8 | 2       |
+| `damping` (`d`)      | integer 1–8 | 3       |
 
 Class A. Every value is saved exactly as authored or requested.
 
@@ -289,12 +299,12 @@ templates all carry them:
 }
 ```
 
-| Field | Bound | Default |
-| --- | --- | --- |
-| `text_outline.width` | integer 0–2 layout units; 0 means none | 1 |
+| Field                | Bound                                             | Default  |
+| -------------------- | ------------------------------------------------- | -------- |
+| `text_outline.width` | integer 0–2 layout units; 0 means none            | 1        |
 | `text_outline.shape` | `square` (8-neighbour) or `diamond` (4-neighbour) | `square` |
-| `text_shadow.offset` | integers, each −4..4; `[0, 0]` means none | `[0, 1]` |
-| colours | finite RGBA 0–1 | required |
+| `text_shadow.offset` | integers, each −4..4; `[0, 0]` means none         | `[0, 1]` |
+| colours              | finite RGBA 0–1                                   | required |
 
 Definition, the same on every painter: the **outline** is the label's glyphs
 painted in the outline colour at every integer offset `(dx, dy) ≠ (0, 0)` with
@@ -331,28 +341,30 @@ A font entity (no UI rectangle, like `engine.ui_font@1`) carries
 ```json
 {
   "name": "Pixel Bold",
-  "texture": "ATLAS_SHA256", "size": [128, 64],
-  "line_height": 10, "baseline": 8,
+  "texture": "ATLAS_SHA256",
+  "size": [128, 64],
+  "line_height": 10,
+  "baseline": 8,
   "glyphs": [
     { "char": " ", "source": [0, 0, 0, 0], "offset": [0, 0], "advance": 3 },
     { "char": "A", "source": [0, 0, 6, 7], "offset": [0, -7], "advance": 7 }
   ],
-  "kerning": [ { "left": "A", "right": "V", "adjust": -1 } ],
+  "kerning": [{ "left": "A", "right": "V", "adjust": -1 }],
   "fallback": "?",
   "license": "SIL Open Font License 1.1 ..."
 }
 ```
 
-| Field | Bound |
-| --- | --- |
-| `name` | 1–64 bytes, no control characters |
-| `texture`, `size` | an immutable PNG texture hash and its actual size, as `UiImage` (1–4096 per side, ≤ 4 Mi pixels); a declared texture reference; counts in the UI 128-texture / 32 MiB budget |
-| `line_height` | integer 1–256 font pixels |
-| `baseline` | integer 0–`line_height`, from the line top |
-| `glyphs` | 1–1,024 entries sorted by `char`, unique; `char` exactly one Unicode scalar, not a control character; `source` inside the atlas (`[x, y, 0, 0]` for an empty glyph); `offset` each −256..256 from the pen at the baseline to the glyph's top-left; `advance` integer 0–256 |
-| `kerning` | at most 4,096 unique pairs of glyph chars, `adjust` integer −16..16 |
-| `fallback` | a char present in `glyphs` |
-| `license` | nonempty, at most 64 KiB, kept with exports like `engine.ui_font@1` |
+| Field             | Bound                                                                                                                                                                                                                                                                      |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`            | 1–64 bytes, no control characters                                                                                                                                                                                                                                          |
+| `texture`, `size` | an immutable PNG texture hash and its actual size, as `UiImage` (1–4096 per side, ≤ 4 Mi pixels); a declared texture reference; counts in the UI 128-texture / 32 MiB budget                                                                                               |
+| `line_height`     | integer 1–256 font pixels                                                                                                                                                                                                                                                  |
+| `baseline`        | integer 0–`line_height`, from the line top                                                                                                                                                                                                                                 |
+| `glyphs`          | 1–1,024 entries sorted by `char`, unique; `char` exactly one Unicode scalar, not a control character; `source` inside the atlas (`[x, y, 0, 0]` for an empty glyph); `offset` each −256..256 from the pen at the baseline to the glyph's top-left; `advance` integer 0–256 |
+| `kerning`         | at most 4,096 unique pairs of glyph chars, `adjust` integer −16..16                                                                                                                                                                                                        |
+| `fallback`        | a char present in `glyphs`                                                                                                                                                                                                                                                 |
+| `license`         | nonempty, at most 64 KiB, kept with exports like `engine.ui_font@1`                                                                                                                                                                                                        |
 
 Glyph pixels are the atlas's RGBA multiplied by the text colour, so a white atlas
 takes the span colour and a painted atlas keeps its own colours under white.
@@ -381,9 +393,13 @@ lines, 8,192 output glyphs per report).
 `UiTextReport` gains `bitmap` (skipped when absent):
 
 ```json
-{ "font": "e6000000-0000-4000-8000-000000000002", "texture": "ATLAS_SHA256",
-  "size": [128, 64], "scale": 1,
-  "glyphs": [ { "source": [0, 0, 6, 7], "position": [4, 3], "color": [1, 1, 1, 1] } ] }
+{
+  "font": "e6000000-0000-4000-8000-000000000002",
+  "texture": "ATLAS_SHA256",
+  "size": [128, 64],
+  "scale": 1,
+  "glyphs": [{ "source": [0, 0, 6, 7], "position": [4, 3], "color": [1, 1, 1, 1] }]
+}
 ```
 
 Positions are in layout units relative to the element (padding and scroll
@@ -427,21 +443,21 @@ At most one entity per scene carries `engine.ui_grid@1` (class A, owner
 { "unit": "world", "divisor": 1, "fallback_points": 1.5 }
 ```
 
-| Field | Bound | Default |
-| --- | --- | --- |
-| `unit` | `world`, `world_half` or `divisor` | required |
-| `divisor` | integer 1–8 (used by `divisor`) | 1 |
-| `fallback_points` | 0.5–8 points per UI pixel, used without pixel mode | 1.5 |
+| Field             | Bound                                              | Default  |
+| ----------------- | -------------------------------------------------- | -------- |
+| `unit`            | `world`, `world_half` or `divisor`                 | required |
+| `divisor`         | integer 1–8 (used by `divisor`)                    | 1        |
+| `fallback_points` | 0.5–8 points per UI pixel, used without pixel mode | 1.5      |
 
 The scene's whole UI is then authored in **UI pixels**. One UI pixel is `d` device
 pixels, computed by one shared function from the scene's grid, the renderer's
 pixel receipt `k` and the device scale:
 
-| `unit` | pixel mode active | pixel mode off |
-| --- | --- | --- |
-| `world` | `d = k` | `d = max(1, floor(scale × fallback_points + 0.5))` |
-| `world_half` | `d = max(1, floor(k / 2))` | same |
-| `divisor` | `d = min(divisor, k)` | same |
+| `unit`       | pixel mode active          | pixel mode off                                     |
+| ------------ | -------------------------- | -------------------------------------------------- |
+| `world`      | `d = k`                    | `d = max(1, floor(scale × fallback_points + 0.5))` |
+| `world_half` | `d = max(1, floor(k / 2))` | same                                               |
+| `divisor`    | `d = min(divisor, k)`      | same                                               |
 
 These are pixel presentation's decision 2 values, so UI pixels equal world pixels
 (`world`) or half of them (`world_half`). The grid overrides the package's
@@ -453,7 +469,10 @@ one raster pixel per UI pixel and draws it ×`d` with nearest filtering.
 `UiLayoutRequest` gains `device` (class D, optional):
 
 ```json
-{ "viewport": [390, 844], "device": { "surface": [1170, 2532], "scale": 3, "pixel_k": 4, "align": [-1, 0] } }
+{
+  "viewport": [390, 844],
+  "device": { "surface": [1170, 2532], "scale": 3, "pixel_k": 4, "align": [-1, 0] }
+}
 ```
 
 `surface` is the UI area in device pixels (the safe area), `scale` device pixels
@@ -470,12 +489,12 @@ absent for non-grid scenes. The Wasm `ui_layout` request, `NativeUi` and
 `ui-layout`/`ui-layout-batch` accept the same field.
 
 | Phone (pixel block `min_internal` 240×480) | `k` | `world` viewport | points per UI pixel |
-| --- | --- | --- | --- |
-| 1080×1920 @2.625 | 4 | 270×480 | 1.52 |
-| 1170×2532 @3 | 4 | 292×633 | 1.33 |
-| 1320×2868 @3 | 5 | 264×573 | 1.67 |
-| 750×1334 @2 | 2 | 375×667 | 1.00 |
-| 1440×3200 @3.5 | 6 | 240×533 | 1.71 |
+| ------------------------------------------ | --- | ---------------- | ------------------- |
+| 1080×1920 @2.625                           | 4   | 270×480          | 1.52                |
+| 1170×2532 @3                               | 4   | 292×633          | 1.33                |
+| 1320×2868 @3                               | 5   | 264×573          | 1.67                |
+| 750×1334 @2                                | 2   | 375×667          | 1.00                |
+| 1440×3200 @3.5                             | 6   | 240×533          | 1.71                |
 
 (Viewports before safe-area insets, `align` 0.)
 
@@ -485,6 +504,9 @@ absent for non-grid scenes. The Wasm `ui_layout` request, `NativeUi` and
   padding, gaps, min/max sizes, row heights, face offsets and insets, text-effect
   widths and offsets, letter spacing. A fractional value is a layout error naming
   the entity and field, not a silent rounding.
+- `engine.ui_motion@1.offset` is a sampled translation rather than a layout
+  length: fractional tween samples are retained in checkpoints, and are snapped
+  only when producing geometry.
 - The solver computes as today, then snaps every element's edges (after motion)
   to integers with `floor(v + 0.5)`; widths and heights are differences of snapped
   edges, so siblings share edges with no gaps. Clips, hit testing, collection cells
@@ -521,8 +543,8 @@ desktop and mobile layout stay identical because every host passes the same
 buttons, activation delivery, pointer/touch/keyboard input and existing
 normal/pressed/focused/disabled paint are implemented. See the current
 [collection API](ui-collections.md#collection-buttons-and-live-prices). The face,
-selected/attention/released and pixel/text extensions below remain design work;
-their proposed fields are not accepted by the current schema.
+selected/attention/released and pixel/text extensions below use the same shared
+paint and text contracts as ordinary UI elements.
 
 ### Structure and presentation
 
@@ -568,12 +590,12 @@ The template declares up to three buttons:
 }
 ```
 
-| Field | Bound |
-| --- | --- |
-| `buttons` | 0–3 template entries, unique `id` (1–32 bytes `[a-z0-9_.-]`) |
-| `width` | 8–512 layout units |
-| `inset` | top/right/bottom/left, each 0–256; the button keeps a positive size |
-| `style` | a `UiStyleRule` (parts A and C), resolved over the owner's theme |
+| Field                   | Bound                                                                                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `buttons`               | 0–3 template entries, unique `id` (1–32 bytes `[a-z0-9_.-]`)                                                              |
+| `width`                 | 8–512 layout units                                                                                                        |
+| `inset`                 | top/right/bottom/left, each 0–256; the button keeps a positive size                                                       |
+| `style`                 | a `UiStyleRule` (parts A and C), resolved over the owner's theme                                                          |
 | per item `buttons.<id>` | `label` ≤ 64 bytes, `image` (`UiImage`, a leading icon), `badge` ≤ 32 bytes, `disabled`, `selected`, `attention` booleans |
 
 A button exists on an item only when the item has an entry for it. Buttons sit at
@@ -592,7 +614,7 @@ moves a pressed face to another item.
 ### Input
 
 - A press on an enabled button captures `(owner, incarnation, item ID, button ID,
-  structure hash)` and shows its pressed face at once. Releasing over the same
+structure hash)` and shows its pressed face at once. Releasing over the same
   button before the gesture becomes a scroll queues an **activation**; a
   `released` face follows.
 - Touch: moving 8 units before release turns the gesture into a scroll and cancels
@@ -631,18 +653,18 @@ today's mapping to `pressed`.
 All of these change the registered catalog and need the developer's approval
 before merge (PLAN §9 step 5).
 
-| Change | Class | Part | Package |
-| --- | --- | --- | --- |
-| `engine.ui_style@1`: `selected`, `attention` | A | A | EN-3 |
-| `UiStyleRule`: `selected`, `attention`, `released`, `release_ms`; `UiPaint`: `face_image`, `face_offset`, `face_inset`; new theme/style texture references | A, S | A | EN-3 |
-| New `engine.ui_motion@1` and target `ui.offset`; motion applies to geometry and hits | A | A | EN-3 |
-| Layout report: `visual.released`, `release_ms`, face fields, `face_chain`, `paint_clip` | E | A | EN-3 |
-| `SequenceEasing`: `back_in`, `back_out`, `back_in_out`, `spring`; `interpolate_eased`; `engine.runtime_tween_contract@1` text | A | B | EN-3 |
-| `UiPaint`: `text_outline`, `text_shadow` | A | C | EN-3 |
-| New `engine.ui_bitmap_font@1`; `engine.ui_text@1.bitmap`; `UiTextReport.bitmap`; `engine ui-bitmap-font` | A, S | D | EN-4 |
-| New `engine.ui_grid@1`; `UiLayoutRequest.device`; report `grid`; grid validation and snapping; diagnostic threshold in points; `verification.json` grid cases | A, D | E | EN-4 |
-| Collection `source` = structure hash; `update_ui_collection_presentation`; `max_selected: 0`; `presentation.buttons` and per-item buttons; activation message; `UiCollectionEvents` | A | F | EN-5 |
-| Amendment to `mobile-hosts.md` "layout stays in logical points" (grid scenes) | — | E | EN-4 |
+| Change                                                                                                                                                                              | Class | Part | Package |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | ---- | ------- |
+| `engine.ui_style@1`: `selected`, `attention`                                                                                                                                        | A     | A    | EN-3    |
+| `UiStyleRule`: `selected`, `attention`, `released`, `release_ms`; `UiPaint`: `face_image`, `face_offset`, `face_inset`; new theme/style texture references                          | A, S  | A    | EN-3    |
+| New `engine.ui_motion@1` and target `ui.offset`; motion applies to geometry and hits                                                                                                | A     | A    | EN-3    |
+| Layout report: `visual.released`, `release_ms`, face fields, `face_chain`, `paint_clip`                                                                                             | E     | A    | EN-3    |
+| `SequenceEasing`: `back_in`, `back_out`, `back_in_out`, `spring`; `interpolate_eased`; `engine.runtime_tween_contract@1` text                                                       | A     | B    | EN-3    |
+| `UiPaint`: `text_outline`, `text_shadow`                                                                                                                                            | A     | C    | EN-3    |
+| New `engine.ui_bitmap_font@1`; `engine.ui_text@1.bitmap`; `UiTextReport.bitmap`; `engine ui-bitmap-font`                                                                            | A, S  | D    | EN-4    |
+| New `engine.ui_grid@1`; `UiLayoutRequest.device`; report `grid`; grid validation and snapping; diagnostic threshold in points; `verification.json` grid cases                       | A, D  | E    | EN-4    |
+| Collection `source` = structure hash; `update_ui_collection_presentation`; `max_selected: 0`; `presentation.buttons` and per-item buttons; activation message; `UiCollectionEvents` | A     | F    | EN-5    |
+| Amendment to `mobile-hosts.md` "layout stays in logical points" (grid scenes)                                                                                                       | —     | E    | EN-4    |
 
 ## Verification
 
@@ -673,11 +695,11 @@ before merge (PLAN §9 step 5).
 
 ## Packages and order
 
-| Package | Parts | Shared files, in merge order |
-| --- | --- | --- |
-| EN-3 | A, B, C | `ui_visual.rs`, `ui_layout.rs`, `native_ui.rs`, `web/game-host-ui.js`, `web/game-host-ui-images.js`: EN-3 → EN-4 → EN-5 |
-| EN-4 | D, E | after EN-3 on the files above; `ui_collection_presentation.rs` and `web/game-host-widgets.js`: EN-4 → EN-5 |
-| EN-5 | F | last on every shared file |
+| Package | Parts   | Shared files, in merge order                                                                                            |
+| ------- | ------- | ----------------------------------------------------------------------------------------------------------------------- |
+| EN-3    | A, B, C | `ui_visual.rs`, `ui_layout.rs`, `native_ui.rs`, `web/game-host-ui.js`, `web/game-host-ui-images.js`: EN-3 → EN-4 → EN-5 |
+| EN-4    | D, E    | after EN-3 on the files above; `ui_collection_presentation.rs` and `web/game-host-widgets.js`: EN-4 → EN-5              |
+| EN-5    | F       | last on every shared file                                                                                               |
 
 `native_ui.rs` is also owned by the mobile UI raster package (MH-06). Each EN
 package keeps its `native_ui.rs` edits to call sites and puts its logic in its own

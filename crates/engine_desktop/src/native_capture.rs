@@ -156,6 +156,12 @@ impl NativeCapture {
             renderer.set_camera(&serde_json::to_string(&camera).map_err(|e| e.to_string())?)?;
         }
         let projections = world_ui_projections(renderer, engine, sample.matrices.as_ref())?;
+        self.ui.set_device(Some(engine_features::UiLayoutDevice {
+            surface: [width, height],
+            scale: 1.,
+            pixel_k: None,
+            align: [0; 2],
+        }));
         let frame = self.ui.render_with_projected_images(
             engine.world(),
             width,
@@ -188,8 +194,11 @@ impl NativeCapture {
                 json!({"id": id, "visual": visual, "ui": element})
             })
             .collect();
-        renderer.set_ui_overlay(width, height, &frame.rgba)?;
+        renderer.set_ui_overlay_nearest(frame.bitmap_text);
+        renderer.set_ui_overlay(width, height, &frame.surface_rgba([width, height])?)?;
         let tick = engine.tick();
+        renderer
+            .set_presentation_tick(tick.saturating_sub(1), if tick == 0 { 0. } else { alpha })?;
         renderer.set_presentation_time((tick % 60_000_000) as f32 / engine_core::TICK_HZ as f32)?;
         pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
         renderer.draw_entities_with_trails(
@@ -258,7 +267,13 @@ fn validate_asset_index(assets: &[CaptureAsset]) -> Result<()> {
         }
         if !matches!(
             asset.kind.as_str(),
-            "mesh" | "texture" | "material_program" | "audio" | "terrain_page" | "tile_chunk"
+            "mesh"
+                | "texture"
+                | "material_program"
+                | "audio"
+                | "terrain_page"
+                | "tile_chunk"
+                | "instance_table"
         ) {
             return Err(format!("Unsupported offscreen asset kind: {}", asset.kind));
         }
@@ -336,12 +351,12 @@ fn admit_assets(
             .map(|asset| asset.asset_id.clone())
             .collect::<BTreeSet<_>>()
     };
-    renderer.retain_render_assets(&json!({"meshes":refs("mesh"),"textures":refs("texture"),"programs":refs("material_program")}).to_string())?;
+    renderer.retain_render_assets(&json!({"meshes":refs("mesh"),"textures":refs("texture"),"programs":refs("material_program"),"instance_tables":refs("instance_table")}).to_string())?;
     let ui_ids = engine_features::ui_texture_ids(engine.world());
     let mut images = BTreeMap::new();
     let mut encoded = 0u64;
     let mut ui_bytes = 0usize;
-    for kind in ["texture", "mesh", "material_program"] {
+    for kind in ["texture", "mesh", "material_program", "instance_table"] {
         for asset in assets
             .iter()
             .filter(|asset| asset.kind == kind && ids.contains(&asset.asset_id))
@@ -387,6 +402,9 @@ fn admit_assets(
                 "mesh" => {
                     renderer
                         .import_prepared_mesh(&asset.asset_id, PreparedMesh::decode(&bytes)?)?;
+                }
+                "instance_table" => {
+                    renderer.import_instance_table(&asset.asset_id, &bytes)?;
                 }
                 "material_program" => {
                     pollster::block_on(renderer.import_material_program(&asset.asset_id, &bytes)?)?;

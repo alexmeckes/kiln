@@ -19,6 +19,8 @@ mod capture;
 mod decals;
 #[cfg(not(target_arch = "wasm32"))]
 pub use capture::{CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE};
+#[path = "renderer_bursts.rs"]
+mod bursts;
 #[path = "renderer_compose.rs"]
 mod compose;
 #[path = "renderer_debug.rs"]
@@ -27,6 +29,8 @@ mod debug;
 mod glb;
 #[path = "renderer_gpu_particles.rs"]
 mod gpu_particles;
+#[path = "renderer_instance_sets.rs"]
+mod instance_sets;
 #[path = "renderer_lighting.rs"]
 mod lighting;
 #[path = "renderer_lighting2d.rs"]
@@ -45,6 +49,8 @@ mod oit;
 mod particles;
 #[path = "renderer_post.rs"]
 mod post;
+#[path = "renderer_presentation_clock.rs"]
+mod presentation_clock;
 #[path = "renderer_primitives.rs"]
 mod primitives;
 #[path = "renderer_procedural.rs"]
@@ -171,6 +177,8 @@ impl Instance {
     fn with_model(model: Mat4, color: [f32; 3], roughness: f32, metallic: f32) -> Self {
         let mut n = model.inverse().transpose().to_cols_array_2d();
         n[0][3] = 0.; // Reserved presentation-only LOD dither lane.
+        n[1][3] = 0.; // Explicit instance shadow bypass.
+        n[2][3] = 0.; // Reserved palette row.
         Self {
             model: model.to_cols_array_2d(),
             normal: [n[0], n[1], n[2]],
@@ -303,6 +311,8 @@ struct SkinBinding {
     group: wgpu::BindGroup,
 }
 struct Batch {
+    static_instances: Option<wgpu::Buffer>,
+    casts_shadow: bool,
     skin: Option<usize>,
     material: MaterialKey,
     blended: bool,
@@ -421,6 +431,14 @@ pub struct SceneRenderer {
     view_textures: BTreeMap<String, GpuTexture>,
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
+    instance_tables: BTreeMap<String, engine_model::instances::InstanceTable>,
+    instance_sets: BTreeMap<String, instance_sets::CachedSet>,
+    instance_set_receipts: Vec<serde_json::Value>,
+    burst_receipts: Vec<serde_json::Value>,
+    presentation_tick: u64,
+    presentation_fraction: f32,
+    burst_scale: f32,
+    instance_set_uploads: u64,
     line_buffer: wgpu::Buffer,
     cube: Mesh,
     sphere: Mesh,
@@ -1137,6 +1155,14 @@ impl SceneRenderer {
             view_textures: BTreeMap::new(),
             instance_buffer,
             instance_capacity,
+            instance_tables: BTreeMap::new(),
+            instance_sets: BTreeMap::new(),
+            instance_set_receipts: Vec::new(),
+            burst_receipts: Vec::new(),
+            presentation_tick: 0,
+            presentation_fraction: 0.,
+            burst_scale: 1.,
+            instance_set_uploads: 0,
             line_buffer,
             cube,
             sphere,
@@ -1217,6 +1243,12 @@ impl SceneRenderer {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    /// Device-only sampling policy. Hosts select nearest for bitmap-containing
+    /// frames; the default remains linear for legacy vector/text UI.
+    pub fn set_ui_overlay_nearest(&mut self, nearest: bool) {
+        self.ui_overlay.set_nearest(nearest);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn clear_ui_overlay(&mut self) {
         self.ui_overlay.clear();
     }
@@ -1277,6 +1309,17 @@ impl SceneRenderer {
         });
         value["terrain"] = serde_json::json!({"max_owners":engine_model::MAX_TERRAINS,"max_samples":engine_model::MAX_TERRAIN_SAMPLES,"cache_sources":self.terrain_meshes.len(),"draws":self.terrain_receipts,"materials":"four weighted PBR layers with optional local XZ/triplanar color textures","lod":"edge-preserving distance tiers and opt-in continuous geometric transitions; holes retain full detail"});
         value["mesh_lod"] = serde_json::json!({"draws":self.mesh_lod_receipts,"transition":"complementary 4x4 screen dithering","picking":"dominant resident representation","streaming":"immutable static GLBs; base mesh remains resident"});
+        value["instance_set_uploads"] = serde_json::json!(self.instance_set_uploads);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            value["ui_overlay_filter"] = serde_json::json!(if self.ui_overlay.nearest() {
+                "nearest"
+            } else {
+                "linear"
+            });
+        }
+        value["instance_sets"] = serde_json::json!(self.instance_set_receipts);
+        value["instance_bursts"] = serde_json::json!(self.burst_receipts);
         value["mesh_batches"] = serde_json::json!({"instances":self.mesh_instance_count,"draw_batches":self.mesh_batch_count,"lod_culled_entities":self.lod_culled,"sharing":"opaque/masked geometry + material + skin palette; transforms and colors instanced","transparent":"stable depth-sorted primitive draws","picking":"stable entity UUID, same selected LOD"});
         value["materials"] = serde_json::json!({"maps":["base_color_srgb","normal_linear","metallic_roughness_linear_gb","emissive_srgb","occlusion_linear_r"],"uv_sets":[0,1],"uv_transforms":"per-map offset + rotation * (UV * scale)","alpha":["opaque","mask","blend"],"transparent_order":"sorted center depth by default; opt-in weighted OIT with additive effects after resolve","normal_basis":"authored tangent or world/UV derivatives","active_bindings":self.materials.len(),"max_bindings":2048,"active_punctual_lights":self.light_count,"max_punctual_lights":lighting::MAX_LIGHTS});
         value["particles"] = serde_json::json!({
@@ -1863,6 +1906,7 @@ impl SceneRenderer {
             "mesh" => Ok(self.assets.contains_key(id)),
             "texture" => Ok(self.textures.contains_key(id)),
             "material_program" => Ok(self.programs.borrow().programs.contains_key(id)),
+            "instance_table" => Ok(self.instance_tables.contains_key(id)),
             _ => Err(error("Unknown render asset kind")),
         }
     }
@@ -1910,7 +1954,17 @@ impl SceneRenderer {
         entities: &[RenderEntity],
         particle_textures: Vec<String>,
     ) -> String {
-        let meshes = self.mesh_lod_references(entities);
+        let mut meshes = self.mesh_lod_references(entities);
+        meshes.extend(entities.iter().flat_map(|e| {
+            e.instance_set
+                .iter()
+                .map(|s| s.mesh.clone())
+                .chain(e.instance_burst.iter().map(|s| s.mesh.clone()))
+        }));
+        let instance_tables: BTreeSet<_> = entities
+            .iter()
+            .filter_map(|e| e.instance_set.as_ref().map(|s| &s.table))
+            .collect();
         let mut textures: BTreeSet<_> = entities
             .iter()
             .flat_map(|e| {
@@ -1968,7 +2022,7 @@ impl SceneRenderer {
                 .filter_map(|l| l.texture.as_ref())
                 .map(|t| t.asset.clone()),
         );
-        serde_json::json!({"meshes":meshes,"textures":textures,"programs":programs}).to_string()
+        serde_json::json!({"meshes":meshes,"textures":textures,"programs":programs,"instance_tables":instance_tables}).to_string()
     }
 
     /// Retained CPU/GPU payload charge, excluding allocator/driver overhead.
@@ -1979,6 +2033,17 @@ impl SceneRenderer {
                 .get(id)
                 .map_or(0, |a| a.resident_bytes + a.texture_bytes),
             "texture" => self.textures.get(id).map_or(0, |a| a.bytes),
+            "instance_table" => {
+                self.instance_tables
+                    .get(id)
+                    .map_or(0, |t| t.records.len() * 40 + 40)
+                    + self
+                        .instance_sets
+                        .values()
+                        .filter(|c| c.table == id)
+                        .map(|c| c.bytes)
+                        .sum::<usize>()
+            }
             "material_program" => self
                 .programs
                 .borrow()
@@ -1997,6 +2062,8 @@ impl SceneRenderer {
             textures: BTreeSet<String>,
             #[serde(default)]
             programs: BTreeSet<String>,
+            #[serde(default)]
+            instance_tables: BTreeSet<String>,
         }
         if references_json.len() > 1024 * 1024 {
             return Err(error("Asset references exceed 1 MiB"));
@@ -2007,6 +2074,7 @@ impl SceneRenderer {
             .iter()
             .chain(&references.textures)
             .chain(&references.programs)
+            .chain(&references.instance_tables)
             .any(|id| {
                 id.len() != 64
                     || !id
@@ -2024,6 +2092,11 @@ impl SceneRenderer {
             .programs
             .retain(|id, _| references.programs.contains(id));
         drop(programs);
+        self.instance_tables
+            .retain(|id, _| references.instance_tables.contains(id));
+        self.instance_sets.retain(|_, c| {
+            references.instance_tables.contains(&c.table) && references.meshes.contains(&c.mesh)
+        });
         self.assets.retain(|id, _| references.meshes.contains(id));
         self.textures
             .retain(|id, _| references.textures.contains(id));
@@ -2101,6 +2174,7 @@ impl SceneRenderer {
         serde_json::json!(missing).to_string()
     }
     pub fn remove_mesh(&mut self, asset_id: &str) {
+        self.instance_sets.retain(|_, c| c.mesh != asset_id);
         self.materials.clear();
         self.assets.remove(asset_id);
     }
@@ -2136,7 +2210,12 @@ impl SceneRenderer {
     pub fn missing_assets(&self, entities: &[RenderEntity]) -> String {
         let missing: BTreeSet<String> = entities
             .iter()
-            .filter_map(|e| e.mesh_id.as_ref())
+            .flat_map(|e| {
+                e.mesh_id
+                    .iter()
+                    .chain(e.instance_set.iter().map(|s| &s.mesh))
+                    .chain(e.instance_burst.iter().map(|s| &s.mesh))
+            })
             .filter(|id| !self.assets.contains_key(*id))
             .cloned()
             .collect();
@@ -2236,7 +2315,9 @@ impl SceneRenderer {
             let inverse = entity_matrix(entity).inverse();
             let o = inverse.transform_point3(origin);
             let d = inverse.transform_vector3(direction);
-            let distance = if let Some(asset_id) = &entity.mesh_id {
+            let distance = if entity.instance_set.is_some() || entity.instance_burst.is_some() {
+                self.pick_instance_geometry(entity, origin, direction)
+            } else if let Some(asset_id) = &entity.mesh_id {
                 self.assets.get(asset_id).and_then(|asset| {
                     let palette = skin::palette(entity, &asset.nodes, &asset.skins).ok()?;
                     asset
@@ -2520,7 +2601,14 @@ impl SceneRenderer {
                 .group,
             &[],
         );
-        pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+        pass.set_vertex_buffer(
+            1,
+            batch
+                .static_instances
+                .as_ref()
+                .unwrap_or(&self.instance_buffer)
+                .slice(..),
+        );
         let mesh = self.geometry(&batch.geometry);
         pass.set_vertex_buffer(0, self.vertex_buffer(&batch.geometry).slice(..));
         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -2648,6 +2736,8 @@ impl SceneRenderer {
                     || e.skin.is_some()
                     || e.morph_weights.is_some()
                     || (e.mesh_id.is_none()
+                        && e.instance_set.is_none()
+                        && e.instance_burst.is_none()
                         && e.procedural_mesh.is_none()
                         && !["box", "sphere", "capsule", "cylinder", "ring"]
                             .contains(&e.kind.as_str()))
@@ -2968,6 +3058,19 @@ impl SceneRenderer {
         } else {
             &self.scene_ldr
         }
+    }
+    pub fn set_burst_scale(&mut self, scale: f32) -> Result<(), RenderError> {
+        if !scale.is_finite() || !(0. ..=1.).contains(&scale) {
+            return Err(error("Burst quality scale must be within 0..1"));
+        }
+        self.burst_scale = scale;
+        Ok(())
+    }
+    pub fn set_presentation_tick(&mut self, tick: u64, fraction: f32) -> Result<(), RenderError> {
+        let (tick, fraction) = presentation_clock::normalize(tick, fraction).map_err(error)?;
+        self.presentation_tick = tick;
+        self.presentation_fraction = fraction;
+        Ok(())
     }
     pub fn set_presentation_time(&mut self, seconds: f32) -> Result<(), RenderError> {
         if !seconds.is_finite() || !(0. ..=1_000_000.).contains(&seconds) {
@@ -3530,6 +3633,12 @@ impl SceneRenderer {
         Some((min - extent, max + extent))
     }
     fn undeformed_bounds(&self, entity: &RenderEntity) -> Option<(Vec3, Vec3)> {
+        if entity.instance_set.is_some() {
+            return self.instance_set_local_bounds(entity);
+        }
+        if entity.instance_burst.is_some() {
+            return self.burst_local_bounds(entity);
+        }
         if let Some(source) = &entity.procedural_mesh {
             source.validate().ok()?;
             let (lo, hi) = source.bounds();
@@ -4240,6 +4349,8 @@ impl SceneRenderer {
             let start = instances.len() as u32;
             instances.extend(group);
             batches.push(Batch {
+                static_instances: None,
+                casts_shadow: true,
                 skin,
                 material,
                 blended: false,
@@ -4248,6 +4359,8 @@ impl SceneRenderer {
                 end: instances.len() as u32,
             });
         }
+        let static_count = self.append_instance_sets(entities, &mut batches)?;
+        self.append_bursts(entities, &mut instances, &mut batches)?;
         let mut transparent_order = Vec::new();
         for (depth, (geometry, material, skin, instance, entity, index)) in transparent {
             transparent_order.push(particles::TransparentEntry {
@@ -4259,6 +4372,8 @@ impl SceneRenderer {
             let start = instances.len() as u32;
             instances.push(instance);
             batches.push(Batch {
+                static_instances: None,
+                casts_shadow: true,
                 geometry,
                 material,
                 skin,
@@ -4387,7 +4502,7 @@ impl SceneRenderer {
                 "Renderer exceeds the 50,000 primitive-instance budget",
             ));
         }
-        self.mesh_instance_count = instances.len();
+        self.mesh_instance_count = instances.len() + static_count;
         self.mesh_batch_count = batches.len();
         if instances.len() > self.instance_capacity {
             self.instance_capacity = instances.len().next_power_of_two();
@@ -4486,7 +4601,10 @@ impl SceneRenderer {
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-                for batch in batches.iter().filter(|batch| !batch.blended) {
+                for batch in batches
+                    .iter()
+                    .filter(|batch| !batch.blended && batch.casts_shadow)
+                {
                     self.draw_geometry_batch(&mut pass, batch, &skin_bindings, true);
                 }
             }
@@ -4551,7 +4669,10 @@ impl SceneRenderer {
                         1.,
                     );
                     pass.set_bind_group(0, group, &[]);
-                    for batch in batches.iter().filter(|batch| !batch.blended) {
+                    for batch in batches
+                        .iter()
+                        .filter(|batch| !batch.blended && batch.casts_shadow)
+                    {
                         self.draw_geometry_batch(&mut pass, batch, &skin_bindings, true);
                     }
                 }

@@ -146,6 +146,56 @@ try {
   {
     const f = fixture();
     f.renderer.failDraw = true;
+    let recoveries = 0;
+    const replacement = { ...f.renderer, failDraw: false };
+    const accepted = await admitPreparedScene({
+      ...f,
+      recoverRenderer: async (failure, retained, token) => {
+        assert.match(failure.message, /draw rejected/);
+        assert.ok(retained.includes(f.owner) && retained.includes(f.candidate));
+        assert.equal(token, f.token);
+        assert.equal(f.candidate.frees, 0, 'prepared candidate retained during reconstruction');
+        recoveries++;
+        return replacement;
+      },
+    });
+    assert.equal(accepted, true);
+    assert.equal(recoveries, 1);
+    assert.equal(f.events.filter((event) => event === 'take').length, 1);
+    assert.equal(f.events.filter((event) => event === 'activate').length, 1);
+    assert.equal(f.owner.cancels, 0);
+    assert.equal(f.candidate.frees, 0);
+    checks.push(
+      'Loss during admission readmits the same prepared candidate once without rerunning startup',
+    );
+  }
+  {
+    const f = fixture();
+    f.renderer.failDraw = true;
+    const entered = deferred(),
+      resumed = deferred();
+    const admission = admitPreparedScene({
+      ...f,
+      recoverRenderer: async () => {
+        entered.resolve();
+        await resumed.promise;
+        return { ...f.renderer, failDraw: false };
+      },
+    });
+    await entered.promise;
+    f.generation.invalidate();
+    resumed.resolve();
+    await assert.rejects(admission, /Superseded transition/);
+    assert.equal(f.owner.active, 'old');
+    assert.equal(f.events.filter((event) => event === 'take').length, 1);
+    assert.equal(f.events.filter((event) => event === 'activate').length, 0);
+    assert.equal(f.candidate.frees, 1);
+    checks.push('A superseded generation cannot publish a recovered prepared candidate');
+  }
+
+  {
+    const f = fixture();
+    f.renderer.failDraw = true;
     await assert.rejects(admitPreparedScene(f), /draw rejected/);
     assert.equal(f.owner.active, 'old');
     assert.equal(f.owner.cancels, 1);

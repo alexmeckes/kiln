@@ -30,6 +30,7 @@ enum Payload {
     Texture(PreparedTexture),
     Audio(PreparedClip),
     Program(Arc<[u8]>),
+    InstanceTable(Arc<[u8]>),
 }
 struct Job {
     ticket: Ticket,
@@ -134,6 +135,7 @@ impl Resources {
             "texture" => 64 * 1024 * 1024,
             "audio" => self.audio_reservations[id],
             "material_program" => 1024 * 1024,
+            "instance_table" => 68 * 1024 * 1024,
             _ => return Err("Unsupported native resource kind".into()),
         };
         Ok(Request {
@@ -314,6 +316,10 @@ impl Resources {
                         audio.insert_prepared(clip)?;
                         Ok(false)
                     }
+                    Payload::InstanceTable(bytes) => {
+                        renderer.import_instance_table(id, &bytes)?;
+                        Ok(false)
+                    }
                     Payload::Program(bytes) => {
                         pollster::block_on(renderer.import_material_program(id, &bytes)?)?;
                         Ok(false)
@@ -432,6 +438,10 @@ impl Resources {
                         "mesh" => Payload::Mesh(PreparedMesh::decode(&bytes)?),
                         "texture" => Payload::Texture(PreparedTexture::decode(&bytes)?),
                         "audio" => Payload::Audio(PreparedClip::decode(&asset.asset_id, &bytes)?),
+                        "instance_table" => {
+                            engine_model::instances::InstanceTable::decode(&bytes)?;
+                            Payload::InstanceTable(bytes)
+                        }
                         "material_program" => {
                             engine_assets::MaterialProgram::parse(&bytes)
                                 .map_err(|e| format!("{e:?}"))?;
@@ -455,6 +465,53 @@ impl Resources {
         }
         self.reconcile(renderer, audio, false)
     }
+    /// Replay only retained GPU content into an isolated replacement device.
+    /// Ledger ownership, pending workers and audio residency stay unchanged.
+    #[cfg(feature = "native")]
+    pub fn reconstruct_gpu(&mut self, renderer: &mut SceneRenderer) -> Result<()> {
+        if let Some(ticket) = self.upload.take() {
+            self.ledger
+                .settle(&ticket, Err("GPU lost during upload".into()))?;
+            self.ledger.retry(&ticket.request.id)?;
+        }
+        // A loss may have arrived while poll() was settling an upload, before
+        // the host observed it. Retry only device-backed entries; audio and
+        // simulation ownership are independent of this reconstruction.
+        for entry in self.ledger.status().entries {
+            if entry.phase == "failed" && self.assets[&entry.id].kind != "audio" {
+                self.ledger.retry(&entry.id)?;
+            }
+        }
+        let retained = self.ledger.retained();
+        for kind in ["mesh", "material_program", "texture", "instance_table"] {
+            for id in &retained {
+                let asset = &self.assets[id];
+                if asset.kind != kind {
+                    continue;
+                }
+                let bytes = self.package.read_payload(&asset.path)?;
+                if bytes.len() as u64 != asset.bytes || crate::digest(&bytes) != *id {
+                    return Err("Resource content changed during GPU recovery".into());
+                }
+                match kind {
+                    "mesh" => {
+                        renderer.import_glb(id, &bytes)?;
+                    }
+                    "instance_table" => {
+                        renderer.import_instance_table(id, &bytes)?;
+                    }
+                    "texture" => {
+                        renderer.import_texture(id, &bytes)?;
+                    }
+                    _ => {
+                        pollster::block_on(renderer.import_material_program(id, &bytes)?)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn reconcile(
         &mut self,
         renderer: &mut SceneRenderer,
@@ -472,7 +529,7 @@ impl Resources {
                 .cloned()
                 .collect::<Vec<_>>()
         };
-        renderer.retain_render_assets(&json!({"meshes":ids("mesh"),"textures":ids("texture"),"programs":ids("material_program")}).to_string())?;
+        renderer.retain_render_assets(&json!({"meshes":ids("mesh"),"textures":ids("texture"),"programs":ids("material_program"),"instance_tables":ids("instance_table")}).to_string())?;
         audio.retain_assets(&ids("audio").into_iter().collect());
         self.ui_images.retain(|id, _| retained.contains(id));
         self.retained = retained;

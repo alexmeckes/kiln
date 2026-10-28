@@ -224,6 +224,7 @@ counter fixture; see [stable settings](build-identities.md#stable-project-build-
 
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |
+| Render explicit populations or analytic mesh bursts | `crates/engine_model/src/instances.rs`, `engine_core/src/instances.rs`, `engine_render/src/renderer_{instance_sets,bursts}.rs`, `engine_cli/src/instance_assets.rs` | Model `instances`, CLI `instance_assets`, core `render_extensions`, native renderer `--features native --test instances`, scalar `scripts/check-instance-vectors.mjs --output NEW_DIRECTORY`, and `scripts/check-instances-browser.mjs --output NEW_DIRECTORY` on both backends; see [instance rendering](instance-rendering.md). |
 | Change responsive UI or virtual controls | `crates/engine_features/src/{ui_layout,ui_control,ui_source,ui_progress,ui_world_anchor}.rs`, `web/game-host-ui.js` | Layout/control and `ui_world_view` Rust tests, `scripts/check-ui-conformance.mjs`, `scripts/check-game-host-ui.mjs`, real browser touch/focus/scroll checks; see [UI contracts](ui.md) |
 | Change intrinsic sizing, grid/wrapping layout or rich text | `crates/engine_features/src/{ui_text,ui_layout}.rs`, `crates/engine_features/assets/fonts`, `web/game-host-ui.js`, `web/player-runtime.js` | `ui_text` and `ui_layout` tests (including bounded nested intrinsic measurement), `scripts/check-ui-intrinsic.mjs` and `scripts/check-ui-intrinsic-browser.mjs`, `crates/engine_features/examples/verify_ui_text.mjs`, `scripts/check-ui-text-host.mjs`, isolated `/ui-text-capabilities.html` font painting check; see [UI contracts](ui.md) |
 | Change focus scopes and modal routing | `crates/engine_features/src/ui_focus.rs`, `ui_widgets.rs`, `ui_control.rs`, browser/native UI and input adapters | `ui_focus`/widget/control Rust tests, host tests, `scripts/check-ui-focus.mjs`, `scripts/check-ui-focus-browser.mjs`, native player and affected mobile regressions; see [focus contract](ui-focus.md) |
@@ -479,6 +480,11 @@ WebGPU/WebGL execution. Export includes both optional network modules together.
 
 - Shared image slices/themes: `engine_features/src/ui_visual.rs`; contract
   [UI visuals](ui-visuals.md); tests `ui_visual`, `ui_layout`, `ui_world_view`.
+- Stylized faces/text effects, sampled motion, bitmap atlas metrics and integer
+  UI grids: `engine_features/src/{ui_visual,ui_motion,ui_bitmap_font,ui_grid}.rs`;
+  [contract](ui-stylized.md), `ui_stylized` tests and shared runtime example;
+  `scripts/check-ui-stylized{,-browser,-host}.mjs` for exact reports, device
+  painting, capture-preserving price updates and form editing.
 - Native guarded widget drafts: `engine_desktop/src/native_ui_widgets.rs`;
   painting `native_ui.rs`; native-feature tests/Clippy and the UI/VFX check.
 - Browser immutable bitmap admission: `web/game-host-ui-images.js`;

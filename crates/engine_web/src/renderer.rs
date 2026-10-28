@@ -30,6 +30,11 @@ impl ArenaRenderer {
 
     /// `{"status":"ready"}` or `{"status":"lost","reason":...}`; a lost renderer is
     /// dropped and recreated by the host.
+    #[doc(hidden)]
+    pub fn simulate_device_loss(&mut self) {
+        self.renderer.simulate_device_loss();
+    }
+
     pub fn render_status_json(&self) -> String {
         self.renderer.status_json()
     }
@@ -96,6 +101,7 @@ impl ArenaRenderer {
     ) -> Result<(), JsValue> {
         let frame = view.client.frame().map_err(error)?;
         let entities = frame.presentation();
+        self.renderer.set_presentation_tick(frame.tick, 0.)?;
         self.renderer
             .set_presentation_time((frame.tick % 60_000_000) as f32 / 60.)?;
         self.renderer.draw_entities(&entities, &[])?;
@@ -197,6 +203,21 @@ impl ArenaRenderer {
 
     pub fn import_glb(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, JsValue> {
         self.renderer.import_glb(asset_id, bytes)
+    }
+    pub fn import_instance_table(&mut self, id: &str, bytes: &[u8]) -> Result<String, JsValue> {
+        self.renderer.import_instance_table(id, bytes)
+    }
+    pub fn missing_instance_tables(&self, simulation: &WasmSimulation) -> String {
+        self.renderer
+            .missing_instance_tables(simulation.simulation().engine().presentation_ref())
+    }
+    pub fn missing_network_view_instance_tables(
+        &self,
+        view: &crate::network_view::WasmNetworkView,
+    ) -> Result<String, JsValue> {
+        Ok(self
+            .renderer
+            .missing_instance_tables(&view.client.frame().map_err(error)?.presentation()))
     }
     pub fn has_render_asset(&self, kind: &str, id: &str) -> Result<bool, JsValue> {
         self.renderer.has_render_asset(kind, id)
@@ -472,6 +493,7 @@ impl ArenaRenderer {
         let engine = simulation.simulation().engine();
         // A bounded, reproducible shader clock. Draw frequency and background
         // browser time never advance it; wrapping avoids unbounded f32 inputs.
+        self.renderer.set_presentation_tick(engine.tick(), 0.)?;
         self.renderer
             .set_presentation_time((engine.tick() % 60_000_000) as f32 / 60.)?;
         self.renderer
@@ -501,6 +523,10 @@ impl ArenaRenderer {
     ) -> Result<(), JsValue> {
         let alpha = crate::presentation::checked_alpha(alpha).map_err(error)?;
         let engine = simulation.simulation().engine();
+        self.renderer.set_presentation_tick(
+            engine.tick().saturating_sub(1),
+            if engine.tick() == 0 { 0. } else { alpha },
+        )?;
         self.renderer
             .set_presentation_time((engine.tick() % 60_000_000) as f32 / 60.)?;
         let entities = simulation.visual_entities(alpha).map_err(error)?;

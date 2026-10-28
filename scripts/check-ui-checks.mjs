@@ -40,3 +40,13 @@ for (const invalid of [
   assert.throws(() => uiPolicy(invalid));
 assert.throws(() => checkLayout({}, policy));
 console.log('UI policy negative controls passed');
+
+assert.throws(() => uiPolicy({ devices: [] }));
+assert.throws(() =>
+  uiPolicy({ viewports: [[100, 100]], devices: [{ surface: [100, 100], scale: 1 }] }),
+);
+assert.equal(
+  uiPolicy({ viewports: [[100, 100]], devices: [{ surface: [200, 200], scale: 2, pixel_k: null }] })
+    .devices[0].scale,
+  2,
+);

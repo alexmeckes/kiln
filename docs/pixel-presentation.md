@@ -70,6 +70,22 @@ Budget: in pixel mode at 1179×2556 the view targets total under 8 MiB (295×639
 
 Device loss (the wgpu device-lost callback or `CurrentSurfaceTexture::Lost`) becomes a recoverable status, `RenderStatus::Lost { reason }`, instead of a fault string. The renderer stops drawing and holds no state that cannot be rebuilt: the host drops it and creates a new one from the same presentation inputs (render pipeline, admitted assets, quality profile). Nothing in the simulation changes, and ticks are unaffected. How many losses a host tolerates before it falls back or shows a fatal screen is host policy ([mobile hosts](mobile-hosts.md#lifecycle); the web host's own rule). Validation errors stay faults.
 
+The shipping browser player and Studio retain the same runtime while reconstructing
+an isolated renderer, admitting its assets and render pipeline before publication.
+WebGL context loss calls `preventDefault`, releases held device capture and waits
+for `webglcontextrestored` before reconstruction. Restoration is sticky even if both
+events arrive between frames. Browser recovery permits three losses per launch and
+15 seconds per admission, then reports a host fault. A late candidate is disposed.
+The native desktop player likewise permits three reconstructions per launch and
+replays retained GPU content without replacing its runtime, input, audio or saves.
+Recovery elapsed time is excluded from the host accumulator; no synthetic ticks
+or gameplay callbacks are run. Mobile policy is unchanged.
+
+`node scripts/check-renderer-recovery.mjs` tests host cancellation, events and
+publication ordering. The native acceptance script injects `device_loss` with a
+held key and checks its existing replay/save assertions after reconstruction.
+These host tests do not replace real backend acceptance.
+
 ## Pixel mode (`engine.render_pipeline@1`)
 
 ```json
