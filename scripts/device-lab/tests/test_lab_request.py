@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -298,6 +299,39 @@ class CheckLabReport(unittest.TestCase):
         self.assertIn('frames.bin is missing', out)
         shutil.copy(FIXTURES / 'frames-sample.bin', self.dir / 'frames.bin')
         self.assertEqual(self.check(report, '--expect-mode', 'soak')[0], 0)
+
+    def test_a_refused_request_has_no_frames_bin(self):
+        refused = json.loads((FIXTURES / 'report-refused.json').read_text())
+        self.assertTrue(refused['complete'] and refused['error'])
+        (self.dir / 'frames.bin').unlink()
+        (self.dir / 'full-report.json').unlink()
+        code, out = self.check(refused, '--expect-mode', 'play')
+        self.assertEqual(code, 0, out)
+        self.assertIn('frames.bin: absent (refused or failed before the first frame)', out)
+        self.assertEqual(self.check(refused, '--expect-complete')[0], 1, 'a refusal is still not a complete run')
+        code, out = self.check(self.report)
+        self.assertEqual(code, 1, 'a run that finished its frames needs its frames.bin')
+        self.assertIn('frames.bin is missing', out)
+
+    def test_frame_intervals_are_start_to_start_with_flag_bits_0_to_3(self):
+        original = (self.dir / 'frames.bin').read_bytes()
+
+        def mutated(offset, fmt, change):
+            data = bytearray(original)
+            value, = struct.unpack_from(fmt, data, offset)
+            struct.pack_into(fmt, data, offset, change(value))
+            (self.dir / 'frames.bin').write_bytes(bytes(data))
+            return self.check()
+
+        # Record 10: the lab's own work shortened its interval by 1.3 ms (the EI-196 defect).
+        code, out = mutated(10 * 64 + 8, '<I', lambda value: value - 1300)
+        self.assertEqual(code, 1)
+        self.assertIn('1 frames.bin intervals are not start-to-start (first: record 10', out)
+        code, out = mutated(10 * 64 + 14, '<H', lambda value: value | 16)
+        self.assertEqual(code, 1)
+        self.assertIn('flag bits above 3', out)
+        (self.dir / 'frames.bin').write_bytes(original)
+        self.assertEqual(self.check()[0], 0)
 
 
 if __name__ == '__main__':

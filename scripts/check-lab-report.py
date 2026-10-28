@@ -10,7 +10,10 @@ ordered, `ticks.expected` is round(60 * active_s), phase statistics are consiste
 `world_validation_share` matches them, a native Android or iOS host reports its process start
 (both platforms provide it, so null there is a failed read), the series line up, the lifecycle log is monotonic with no
 background ticks, touch samples are bounded, checkpoints are on 600-tick marks, and `frames.bin`
-(when the run finished) reproduces the report's frame count and nearest-rank percentiles. With
+(when the run finished) holds start-to-start intervals (each `interval_us` is the time since the
+previous record's start, flag bits 0-3 only) and reproduces the report's frame count and
+nearest-rank percentiles. A refused request is a complete report with `error` set, a `fault`
+event and no frame, so it has no `frames.bin`. With
 --replay-pkg it replays `full-report.json` through the matching Wasm package
 (scripts/device-lab/replay_report.mjs) and requires exact checkpoint and snapshot parity.
 
@@ -177,14 +180,22 @@ def log_section(c, report):
 def frames_bin_section(c, report, directory):
     path = directory / 'frames.bin'
     if not path.exists():
-        c.need(not report['complete'], 'frames.bin is missing from a complete run')
-        c.section('frames.bin', 'absent (run not complete)')
+        # A refused request (spikes.md §3.1) ends the launch before a frame and writes no frames.bin.
+        refused = report['error'] is not None and not any(e['event'] == 'first_frame' for e in report['lifecycle'])
+        c.need(not report['complete'] or refused, 'frames.bin is missing from a complete run that presented frames')
+        c.section('frames.bin', 'absent (run not complete)' if not report['complete'] else 'absent (refused or failed before the first frame)')
         return
     data = path.read_bytes()
     c.need(len(data) % 64 == 0 and len(data) <= RING_FRAMES * 64, f'frames.bin is {len(data)} bytes (a multiple of 64, at most {RING_FRAMES * 64})')
     records = [RECORD.unpack_from(data, o) for o in range(0, len(data) - len(data) % 64, 64)]
     starts = [r[0] for r in records]
     c.need(starts == sorted(starts), 'frames.bin records must be in time order')
+    c.need(all(r[3] & ~0xF == 0 for r in records), 'frames.bin has flag bits above 3 (spikes.md §3.6 defines bits 0-3)')
+    # spikes.md §3.3: the interval is the time between consecutive frame-callback starts, with
+    # nothing subtracted. A record's own previous callback is the previous record's.
+    off = [i for i in range(1, len(records)) if records[i][1] > 0 and records[i][1] != (starts[i] - starts[i - 1]) // 1000]
+    c.need(not off, f'{len(off)} frames.bin intervals are not start-to-start (first: record {off[0] if off else 0}, interval_us '
+           f'{records[off[0]][1] if off else 0}, start delta {(starts[off[0]] - starts[off[0] - 1]) // 1000 if off else 0} us)')
     note = f'{len(records)} records'
     interactive = next((e['t_ms'] for e in report['lifecycle'] if e['event'] == 'interactive'), None)
     if interactive is not None and len(records) < RING_FRAMES and report['complete']:

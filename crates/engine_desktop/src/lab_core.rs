@@ -24,6 +24,8 @@ pub const REQUEST_FORMAT: &str = "engine.lab-request@1";
 pub const REPORT_FORMAT: &str = "engine.lab-report@1";
 pub const MAX_REQUEST_BYTES: usize = 8 * 1024;
 pub const MAX_REPORT_BYTES: usize = 4 * 1024 * 1024;
+/// The report's `error` is at most this many characters (`lab-report-1.json`, `error.maxLength`).
+pub const MAX_ERROR_CHARS: usize = 1024;
 /// A tape or scenario file named by a request (device-lab.md v1: 4,096 frames / 2 MiB).
 pub const MAX_INPUT_FILE_BYTES: u64 = 2 * 1024 * 1024;
 pub const RING_FRAMES: usize = 36_000;
@@ -465,8 +467,6 @@ pub mod flag {
     pub const OVERLOAD_DISCARD: u16 = 1 << 2;
     /// `gpu_us` is valid. Never set in the spike.
     pub const GPU_TIMESTAMP: u16 = 1 << 3;
-    /// The lab's own work (checkpoint hash, report build) was subtracted from `interval_us`.
-    pub const LAB_OVERHEAD_SUBTRACTED: u16 = 1 << 4;
 }
 /// Indexes into `FrameRecord::phase_us` (spikes.md §3.6). Input sampling, acquire and present are
 /// not separable in the current frame loop and stay 0.
@@ -663,6 +663,16 @@ struct Overlay {
     frames_after_dismiss: u32,
 }
 
+/// The report of a refused request (spikes.md §3.1): complete, `error` the cause, a `fault` at
+/// t=0 and no frame, so the run has no `frames.bin`.
+pub fn refusal_report(request: &LabRequest, info: ReportInfo, code: &str) -> Value {
+    let mut core = ReportBuilder::new(request, info);
+    core.set_error(code.to_owned());
+    core.add_lifecycle(0, Lifecycle::Launched, 0);
+    core.add_lifecycle(0, Lifecycle::Fault, 0);
+    core.build(true)
+}
+
 pub struct ReportBuilder {
     request: LabRequest,
     info: ReportInfo,
@@ -670,7 +680,6 @@ pub struct ReportBuilder {
     // frame timeline
     prev_start_ns: Option<u64>,
     cur: Option<Frame>,
-    overhead_ns: u64,
     last_ns: u64,
     tick: u64,
     first_frame_pending: bool,
@@ -715,7 +724,6 @@ impl ReportBuilder {
             ring: FrameRing::new(),
             prev_start_ns: None,
             cur: None,
-            overhead_ns: 0,
             last_ns: 0,
             tick: 0,
             first_frame_pending: true,
@@ -763,7 +771,12 @@ impl ReportBuilder {
     pub fn set_render_scale_applied(&mut self, applied: bool) {
         self.info.render_scale_applied = applied;
     }
-    pub fn set_error(&mut self, error: String) {
+    /// The first error wins, cut at a character boundary to what the report schema allows (a
+    /// host fault message or a request parse message can be longer).
+    pub fn set_error(&mut self, mut error: String) {
+        if let Some((end, _)) = error.char_indices().nth(MAX_ERROR_CHARS) {
+            error.truncate(end);
+        }
         self.error.get_or_insert(error);
     }
     pub fn error(&self) -> Option<&str> {
@@ -780,12 +793,6 @@ impl ReportBuilder {
         self.interval.count()
     }
 
-    /// Lab work done during the current frame (checkpoint hash, report build): taken out of the
-    /// next frame interval so the lab does not measure itself.
-    pub fn add_overhead(&mut self, ns: u64) {
-        self.overhead_ns += ns;
-    }
-
     // -- frames ---------------------------------------------------------------------------
 
     /// Start of a frame callback. `elapsed_s` and `accumulator_s` are what the loop is about to
@@ -793,12 +800,9 @@ impl ReportBuilder {
     pub fn frame_begin(&mut self, t_ns: u64, elapsed_s: f64, accumulator_s: f64) {
         self.settle();
         self.last_ns = self.last_ns.max(t_ns);
-        let interval_ns = self.prev_start_ns.map_or(0, |previous| {
-            t_ns.saturating_sub(previous)
-                .saturating_sub(self.overhead_ns)
-        });
-        let subtracted = self.prev_start_ns.is_some() && self.overhead_ns > 0;
-        self.overhead_ns = 0;
+        let interval_ns = self
+            .prev_start_ns
+            .map_or(0, |previous| t_ns.saturating_sub(previous));
         self.prev_start_ns = Some(t_ns);
         if self.first_frame_pending {
             self.first_frame_pending = false;
@@ -809,11 +813,6 @@ impl ReportBuilder {
             interval_ns,
             elapsed_s,
             acc_before: accumulator_s,
-            flags: if subtracted {
-                flag::LAB_OVERHEAD_SUBTRACTED
-            } else {
-                0
-            },
             ..Frame::default()
         });
     }
@@ -1340,6 +1339,27 @@ mod tests {
         };
         ReportBuilder::new(&request, info)
     }
+    /// spikes.md §3.3 and §3.6: every `interval_us` is the start-to-start time to the previous
+    /// record (nothing is subtracted from it), and only flag bits 0 to 3 exist.
+    fn assert_start_to_start(frames: &[u8]) {
+        let records: Vec<_> = frames
+            .as_chunks::<FRAME_RECORD_BYTES>()
+            .0
+            .iter()
+            .map(FrameRecord::from_le_bytes)
+            .collect();
+        for pair in records.windows(2) {
+            if pair[1].interval_us > 0 {
+                assert_eq!(
+                    pair[1].interval_us as u64,
+                    (pair[1].start_ns - pair[0].start_ns) / 1000,
+                    "interval_us at {} ns",
+                    pair[1].start_ns
+                );
+            }
+        }
+        assert!(records.iter().all(|record| record.flags & !0b1111 == 0));
+    }
     /// Sixty-hertz frame records after a warm-up of `WARMUP_S`.
     fn after_warmup(builder: &mut ReportBuilder, intervals_us: &[u32]) {
         builder.add_lifecycle(0, Lifecycle::Interactive, 0);
@@ -1451,7 +1471,7 @@ mod tests {
             start_ns: 0x0102_0304_0506_0708,
             interval_us: 16_700,
             ticks: 2,
-            flags: flag::OVERLOAD_DISCARD | flag::LAB_OVERHEAD_SUBTRACTED,
+            flags: flag::OVERLOAD_DISCARD | flag::LIFECYCLE,
             phase_us: [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
             gpu_us: 99,
         };
@@ -1462,7 +1482,7 @@ mod tests {
         assert_eq!(u16::from_le_bytes(bytes[12..14].try_into().unwrap()), 2);
         assert_eq!(
             u16::from_le_bytes(bytes[14..16].try_into().unwrap()),
-            0b1_0100
+            0b0110
         );
         assert_eq!(
             u32::from_le_bytes(bytes[16..20].try_into().unwrap()),
@@ -1650,6 +1670,7 @@ mod tests {
         let share = report["world_validation_share"].as_f64().unwrap();
         assert!((share - 0.375).abs() < 1e-9, "(0.1 + 0.05) / 0.4 = {share}");
         let frames = b.frames_bin();
+        assert_start_to_start(&frames);
         let last = FrameRecord::from_le_bytes(frames[frames.len() - 64..].try_into().unwrap());
         assert_eq!(last.ticks, 4);
         assert_ne!(last.flags & flag::OVERLOAD_DISCARD, 0);
@@ -1674,7 +1695,13 @@ mod tests {
         b.frame_end(4_100_000, 0.);
         b.add_lifecycle(5_000_000, Lifecycle::Suspended, 7);
         b.add_lifecycle(6_000_000, Lifecycle::Resumed, 7);
+        // A fault message longer than the schema allows is cut at a character boundary.
+        b.set_error("\u{e9}".repeat(MAX_ERROR_CHARS + 500));
         let report = b.build(true);
+        assert_eq!(
+            report["error"].as_str().unwrap().chars().count(),
+            MAX_ERROR_CHARS
+        );
         assert_eq!(report["touch_to_tick_ms"]["count"], 1);
         assert_eq!(report["touch_to_tick_ms"]["p95"], 0.8);
         assert_eq!(
@@ -1955,6 +1982,16 @@ mod tests {
             render_scale_applied: true,
             process_age_ms: Some(412.3),
         };
+        let refused = refusal_report(
+            &LabRequest::refused(Some("r-1")),
+            // A refusal comes before the renderer exists and before the binary hash is known.
+            ReportInfo {
+                gpu: None,
+                binary_sha256: None,
+                ..info.clone()
+            },
+            "tape_sha256_mismatch",
+        );
         let mut b = ReportBuilder::new(&request, info);
         b.add_lifecycle(0, Lifecycle::Launched, 0);
         let mut start = 0u64;
@@ -2016,6 +2053,7 @@ mod tests {
         b.add_lifecycle(start + ms(7.), Lifecycle::RunComplete, tick);
         let report = b.build(true);
         let frames = b.frames_bin();
+        assert_start_to_start(&frames);
         let directory =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/device-lab/tests/fixtures");
         if std::env::var_os("LAB_UPDATE_FIXTURES").is_some() {
@@ -2026,6 +2064,11 @@ mod tests {
             )
             .unwrap();
             fs::write(directory.join("frames-sample.bin"), &frames).unwrap();
+            fs::write(
+                directory.join("report-refused.json"),
+                serde_json::to_string_pretty(&refused).unwrap() + "\n",
+            )
+            .unwrap();
         }
         let stored: Value =
             serde_json::from_slice(&fs::read(directory.join("report-sample.json")).unwrap())
@@ -2038,6 +2081,13 @@ mod tests {
             frames,
             fs::read(directory.join("frames-sample.bin")).unwrap(),
             "frames-sample.bin is stale"
+        );
+        let stored: Value =
+            serde_json::from_slice(&fs::read(directory.join("report-refused.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            refused, stored,
+            "report-refused.json is stale: rerun with LAB_UPDATE_FIXTURES=1"
         );
     }
 }

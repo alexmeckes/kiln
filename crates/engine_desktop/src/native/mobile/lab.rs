@@ -131,6 +131,17 @@ impl Lab {
                 refusal: Some("lab_directory_unavailable".into()),
             };
         };
+        // The previous run's outputs must not outlive it, whether this request runs or is refused;
+        // pushed tapes and scenarios stay.
+        for stale in [
+            "report.json",
+            "report.json.tmp",
+            "frames.bin",
+            "frames.bin.tmp",
+            "full-report.json",
+        ] {
+            let _ = fs::remove_file(dir.join(stale));
+        }
         let parsed = LabRequest::from_base64url(&text);
         let outcome = parsed.clone().and_then(|request| {
             fs::create_dir_all(&dir).map_err(|e| format!("lab_directory_unwritable: {e}"))?;
@@ -372,16 +383,6 @@ struct State {
 
 impl State {
     fn start(dir: PathBuf, request: LabRequest, package: &VerifiedPackage) -> Result<Self> {
-        // The previous run's outputs must not outlive it; pushed tapes and scenarios stay.
-        for stale in [
-            "report.json",
-            "report.json.tmp",
-            "frames.bin",
-            "frames.bin.tmp",
-            "full-report.json",
-        ] {
-            let _ = fs::remove_file(dir.join(stale));
-        }
         if let Some(trace) = &request.trace {
             lab_core::verify_input_file(&dir, &trace.path, &trace.tape, "tape")?;
         }
@@ -483,8 +484,8 @@ impl State {
         }
         result
     }
-    /// Every 600 ticks, record the canonical checkpoint hash for diagnosis. Reading only; the
-    /// cost is taken out of the next frame interval.
+    /// Every 600 ticks, record the canonical checkpoint hash for diagnosis. Reading only. Its
+    /// cost stays in the frame interval: intervals are start-to-start times of frame callbacks.
     fn after_tick(&mut self, runtime: &PlayerRuntime) {
         let tick = runtime.engine().tick();
         self.tick = tick;
@@ -494,7 +495,6 @@ impl State {
             return;
         }
         self.checkpoint_tick = tick;
-        let started = Instant::now();
         if let Ok(hash) = runtime
             .engine()
             .checkpoint()
@@ -502,7 +502,6 @@ impl State {
         {
             self.core.add_checkpoint(tick, hash);
         }
-        self.core.add_overhead(started.elapsed().as_nanos() as u64);
     }
 
     /// Fold what the sampler thread and the hashing thread produced into the builder.
@@ -532,11 +531,9 @@ impl State {
     }
     /// The periodic report: built here, written by the writer thread (dropped if it is busy).
     fn write_report(&mut self) {
-        let started = Instant::now();
         self.collect(false);
         let report = self.core.build(false);
         self.writer.send(report);
-        self.core.add_overhead(started.elapsed().as_nanos() as u64);
     }
     fn write_report_now(&mut self) {
         self.collect(false);
@@ -582,11 +579,8 @@ fn refuse(
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|value| value["run_id"].as_str().map(str::to_owned));
     let request = request.unwrap_or_else(|| LabRequest::refused(run_id.as_deref()));
-    let mut core = ReportBuilder::new(&request, report_info(package));
-    core.set_error(code.to_owned());
-    core.add_lifecycle(0, Lifecycle::Launched, 0);
-    core.add_lifecycle(0, Lifecycle::Fault, 0);
-    if let Err(error) = lab_core::write_atomic(dir, &core.build(true)) {
+    let report = lab_core::refusal_report(&request, report_info(package), code);
+    if let Err(error) = lab_core::write_atomic(dir, &report) {
         eprintln!("engine-lab: {error}");
     }
     eprintln!("engine-lab: request refused: {code}");
