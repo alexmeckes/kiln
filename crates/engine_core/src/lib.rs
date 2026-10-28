@@ -47,6 +47,7 @@ pub mod rotation_move;
 pub mod rotation_sweep;
 pub mod slide_test;
 pub use hierarchy::HierarchyStats;
+pub mod host_channels;
 pub mod input_contexts;
 pub mod jobs;
 pub mod messages;
@@ -492,6 +493,7 @@ struct Registry {
     resource_clocks: BTreeMap<String, ClockFields>,
     extensions: BTreeMap<String, extensions::ExtensionBinding>,
     big_numbers: bool,
+    host_channels: host_channels::HostChannels,
 }
 #[derive(Clone)]
 struct RegisteredSystem {
@@ -538,6 +540,7 @@ impl EngineBuilder {
                 resource_clocks: BTreeMap::new(),
                 extensions: BTreeMap::new(),
                 big_numbers: false,
+                host_channels: Default::default(),
             },
             authoring_identity: None,
             systems: vec![],
@@ -1158,6 +1161,7 @@ fn catalog(
     }
     extensions::include_catalog(registry, &mut value);
     numeric::include_catalog(registry, &mut value);
+    host_channels::include_catalog(registry, &mut value);
     jobs::include_catalog(registry, &mut value);
     value_modifiers::include_catalog(registry, &mut value);
     atomic_commands::include_catalog(registry, &mut value);
@@ -2252,6 +2256,7 @@ impl Engine {
                     ));
                 }
             }
+            host_channels::check_admission(&self.registry.host_channels, &input)?;
             if let Some(fault) = &self.fault {
                 return Err(format!("Session is faulted: {fault}"));
             }
@@ -2261,6 +2266,13 @@ impl Engine {
             Ok(())
         })?;
         let gameplay_admitted = self.admit_player_input(&mut input)?;
+        host_channels::partition_and_dispatch(
+            &mut self.world,
+            &self.registry.host_channels,
+            &mut input,
+            gameplay_admitted,
+        )
+        .inspect_err(|error| self.fault = Some(error.clone()))?;
         scopes::expire(&mut self.world);
         value_modifiers::expire(&mut self.world);
         let domain_before = time::clock_samples(&self.world);

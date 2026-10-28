@@ -38,6 +38,13 @@ stack changes apply on the next boundary. Keep raw/routed history and buffers in
 saves, cancel expired owners by incarnation, and record browser capture resets as
 input messages. Contexts do not change global pause or route DOM widget edits.
 
+Host channels (`engine_core::host_channels`) are opt-in: with none registered the catalog,
+checkpoints and lane are byte-identical. Admission checks (nil entity, registered
+name, 16 messages) run before player-input admission mutates anything; the partition
+runs after it and before scope expiry on every step call, paused ones included, and a
+handler error quarantines. Never move either point, reorder other messages or let a
+registered-channel message reach `TickContext.input`; the capture reset always passes.
+
 `docs/core-primitives.md` defines typed next-boundary messages, domain-aware
 processing, inherited activation, world-preserving reparenting and runtime query
 observations. Keep subscriber cursors and incarnation owners in saves; never use
