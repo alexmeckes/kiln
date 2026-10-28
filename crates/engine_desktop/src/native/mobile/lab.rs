@@ -772,12 +772,21 @@ mod device {
         )
     }
 
-    /// Process start (`/proc/self/stat` field 22) against `/proc/uptime`.
+    /// Process start (`/proc/self/stat` field 22) against `CLOCK_BOOTTIME`. SELinux denies app
+    /// processes `/proc/uptime` (`proc_uptime`), which reads the same clock (EI-141).
     pub fn process_age_ms() -> Option<f64> {
         let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a writable `timespec`.
+        if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) } != 0 {
+            return None;
+        }
         lab_core::process_age_ms(
             &fs::read_to_string("/proc/self/stat").ok()?,
-            &fs::read_to_string("/proc/uptime").ok()?,
+            now.tv_sec as f64 + now.tv_nsec as f64 / 1e9,
             ticks.max(1) as u64,
         )
     }

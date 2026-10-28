@@ -1273,12 +1273,13 @@ pub fn parse_pss_kb(smaps_rollup: &str) -> Option<u64> {
     })
 }
 /// Process age in ms from `/proc/self/stat` (field 22, start time in clock ticks since boot)
-/// against `/proc/uptime`. The command name (field 2) may contain spaces and parentheses.
-pub fn process_age_ms(stat: &str, uptime: &str, ticks_per_second: u64) -> Option<f64> {
+/// against `since_boot_s`, the `CLOCK_BOOTTIME` reading now (the clock `/proc/uptime` shows: app
+/// processes may not read `/proc/uptime`, EI-141). The command name (field 2) may contain spaces
+/// and parentheses.
+pub fn process_age_ms(stat: &str, since_boot_s: f64, ticks_per_second: u64) -> Option<f64> {
     let after_command = &stat[stat.rfind(')')? + 1..];
     let start_ticks: u64 = after_command.split_whitespace().nth(19)?.parse().ok()?;
-    let uptime_s: f64 = uptime.split_whitespace().next()?.parse().ok()?;
-    let age = uptime_s - start_ticks as f64 / ticks_per_second.max(1) as f64;
+    let age = since_boot_s - start_ticks as f64 / ticks_per_second.max(1) as f64;
     (age >= 0.).then_some(age * 1000.)
 }
 /// `AThermal_getCurrentThermalStatus` value to the report's name.
@@ -1822,11 +1823,11 @@ mod tests {
         assert_eq!(parse_pss_kb("Rss: 1 kB\n"), None);
         // Field 22 is the 20th after the command name, which may contain ") (".
         let stat = "123 (app (x) y) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 5000 0 0";
-        assert_eq!(process_age_ms(stat, "100.50 90.00", 100), Some(50_500.));
+        assert_eq!(process_age_ms(stat, 100.5, 100), Some(50_500.));
         assert_eq!(
-            process_age_ms(stat, "10.0 9.0", 100),
+            process_age_ms(stat, 10.0, 100),
             None,
-            "started after boot + uptime"
+            "started after the boot clock's reading"
         );
         assert_eq!(android_thermal_name(3), Some("severe"));
         assert_eq!(android_thermal_name(-1), None);

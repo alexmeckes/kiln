@@ -7,7 +7,8 @@
 Validates `REPORT_DIR/report.json` against scripts/device-lab/schemas/lab-report-1.json, then the
 rules a schema cannot state: the histogram counts add up to `frames.count`, percentiles are
 ordered, `ticks.expected` is round(60 * active_s), phase statistics are consistent and
-`world_validation_share` matches them, the series line up, the lifecycle log is monotonic with no
+`world_validation_share` matches them, a native Android or iOS host reports its process start
+(both platforms provide it, so null there is a failed read), the series line up, the lifecycle log is monotonic with no
 background ticks, touch samples are bounded, checkpoints are on 600-tick marks, and `frames.bin`
 (when the run finished) reproduces the report's frame count and nearest-rank percentiles. With
 --replay-pkg it replays `full-report.json` through the matching Wasm package
@@ -86,6 +87,9 @@ def ticks_section(c, report):
     c.need(ticks['overload_discards'] > 0 or ticks['discarded_ms'] == 0, 'ticks.discarded_ms is set without any discard')
     c.need(ticks['overload_discards'] == 0 or ticks['discarded_ms'] > 0, 'ticks.overload_discards without discarded time')
     start = clock['run_started_ms_since_process_start']
+    platform = report['device']['os'].split(' ', 1)[0]
+    if report['host']['kind'] == 'native' and platform in ('Android', 'iOS'):
+        c.need(start is not None, f'clock.run_started_ms_since_process_start is null, but a native {platform} host can always read its process start')
     c.section('ticks', f'completed={ticks["completed"]} expected={ticks["expected"]} (delta {ticks["completed"] - ticks["expected"]}) overload_discards={ticks["overload_discards"]} '
               f'discarded_ms={ticks["discarded_ms"]} active_s={clock["active_s"]} elapsed_s={clock["elapsed_s"]} run_started_ms_since_process_start={start}')
 

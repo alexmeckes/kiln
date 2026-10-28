@@ -269,11 +269,19 @@ class CheckLabReport(unittest.TestCase):
             'checkpoint marks': (lambda r: r['checkpoints'][0].update(tick=601), 'multiples of 600'),
             'frame count vs frames.bin': (drop_two_frames, 'frames.bin has'),
             'unknown field': (lambda r: r.update(surprise=1), 'unknown field'),
+            'process start on a native phone': (lambda r: r['clock'].update(run_started_ms_since_process_start=None), 'can always read its process start'),
         }
         for name, (change, expected) in cases.items():
             code, out = mutated(change)
             self.assertEqual(code, 1, name)
             self.assertIn(expected, out, name)
+
+    def test_process_start_may_be_null_only_off_the_native_phone_hosts(self):
+        report = copy.deepcopy(self.report)
+        report['clock']['run_started_ms_since_process_start'] = None
+        for kind, os_name, expected in (('native', 'iOS 27.0 (Simulator)', 1), ('webview', 'Android 16 (API 36)', 0), ('native', 'macOS 27.0', 0)):
+            report['host']['kind'], report['device']['os'] = kind, os_name
+            self.assertEqual(self.check(report)[0], expected, (kind, os_name))
 
     def test_incomplete_and_faulted_runs(self):
         report = copy.deepcopy(self.report)
