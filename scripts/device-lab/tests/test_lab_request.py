@@ -2,8 +2,8 @@
 
 Run: python3 -m unittest discover -s scripts/device-lab/tests -p 'test_lab_request.py'
 
-Covers lab_request.py (schema checker, build, launch plans), pull_report.py (against a fake adb) and
-scripts/check-lab-report.py (against the report and frames.bin that crates/engine_desktop's
+Covers lab_request.py (schema checker, build, launch plans), launches and pull_report.py (against a
+fake adb and a fake xcrun whose device is a directory) and scripts/check-lab-report.py (against the report and frames.bin that crates/engine_desktop's
 `lab_core` golden test writes, so the Rust writer and these checkers are tied together).
 """
 import contextlib
@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -38,6 +39,35 @@ def request(**extra):
     value = {'format': 'engine.lab-request@1', 'run_id': 'r-1', 'mode': 'soak', 'duration_s': 600}
     value.update(extra)
     return value
+
+
+def sample_report(run_id='r-1', complete=True):
+    report = json.loads((FIXTURES / 'report-sample.json').read_text())
+    report.update(run_id=run_id, complete=complete)
+    return report
+
+
+def write_play_request(directory):
+    path = Path(directory) / 'req-play.json'
+    path.write_text(json.dumps(request(mode='play', duration_s=45, run_id='spk2-play'), separators=(',', ':')))
+    return path
+
+
+def seed_previous_run(lab):
+    """The outputs of an earlier, finished run with the same run id, plus a pushed tape."""
+    lab.mkdir(parents=True, exist_ok=True)
+    (lab / 'report.json').write_text(json.dumps(sample_report('spk2-play')))
+    shutil.copy(FIXTURES / 'frames-sample.bin', lab / 'frames.bin')
+    (lab / 'full-report.json').write_text('{"previous": true}')
+    (lab / 'tapes').mkdir(exist_ok=True)
+    (lab / 'tapes/t.json').write_text('tape')
+
+
+def later(seconds, action):
+    """Run `action` on a timer, as the launched app would; the test waits for it before it ends."""
+    timer = threading.Timer(seconds, action)
+    timer.start()
+    return timer
 
 
 def run(main, argv):
@@ -134,10 +164,14 @@ class BuildAndLaunch(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn(f'/sdk/adb -s emulator-5554 shell am start -n com.engine.mobilefixture/android.app.NativeActivity --es engine.lab {b64}', out)
         self.assertLess(out.index('force-stop'), out.index('am start'))
+        self.assertLess(out.index('force-stop'), out.index('rm -f /sdcard/Android/data/com.engine.mobilefixture/files/engine-lab/report.json'))
+        self.assertLess(out.index('rm -f'), out.index('am start'))
         code, out, _ = self.launch('ios-device', 'UDID-1')
         self.assertIn(f'xcrun devicectl device process launch --device UDID-1 --terminate-existing --environment-variables {json.dumps({"ENGINE_LAB": b64})} com.engine.mobilefixture', out)
+        self.assertLess(out.index('--destination Documents/engine-lab/report.json'), out.index('process launch'))
         code, out, _ = self.launch('ios-sim', 'UDID-2')
         self.assertIn(f'SIMCTL_CHILD_ENGINE_LAB={b64} xcrun simctl launch --terminate-running-process UDID-2 com.engine.mobilefixture', out)
+        self.assertLess(out.index('xcrun simctl terminate UDID-2 com.engine.mobilefixture'), out.index('simctl launch'))
 
     def test_tapes_are_pushed_by_hash_and_other_files_refused(self):
         tape = self.dir / 'w64-soak.json'
@@ -180,14 +214,21 @@ class FakeAdb(unittest.TestCase):
         adb.write_text('#!/usr/bin/env python3\n'
                        'import os, shutil, sys\n'
                        'root = os.environ["FAKE_DEVICE"]\n'
+                       'lab = "/sdcard/Android/data/com.engine.mobilefixture/files/engine-lab/"\n'
+                       'local = lambda path: os.path.join(root, path[len(lab):])\n'
                        'a = sys.argv[1:]\n'
                        'assert a[:2] == ["-s", "emulator-5554"], a\n'
                        'if a[2:4] == ["shell", "cat"]:\n'
-                       '    path = os.path.join(root, a[4].rsplit("/", 1)[1])\n'
+                       '    path = local(a[4])\n'
                        '    if not os.path.exists(path): sys.exit(1)\n'
                        '    sys.stdout.write(open(path).read())\n'
                        'elif a[2] == "pull":\n'
                        '    shutil.copytree(root, os.path.join(a[4], "engine-lab"))\n'
+                       'elif a[2:5] == ["shell", "rm", "-f"]:\n'
+                       '    for path in a[5:]:\n'
+                       '        assert path.startswith(lab), path\n'
+                       '        if os.path.exists(local(path)): os.remove(local(path))\n'
+                       'elif a[2:5] in (["shell", "am", "force-stop"], ["shell", "am", "start"]): pass\n'
                        'else: sys.exit(2)\n')
         adb.chmod(0o755)
         for key, value in (('ADB', str(adb)), ('FAKE_DEVICE', str(self.device))):
@@ -224,6 +265,145 @@ class FakeAdb(unittest.TestCase):
         self.assertIn('unknown field "surprise"', err)
         code, _, err = run(pull_report.main, ['--platform', 'android', '--device', 'emulator-5554', '--app', 'com.example.bank', '--out', str(self.dir / 'd')])
         self.assertEqual(code, 1)
+
+    def test_a_pull_after_a_launch_never_takes_the_previous_run(self):
+        """EI-213: brief step 4b/5's launch-then-pull, with the previous run's complete report on the device."""
+        seed_previous_run(self.device)
+        self.assertEqual(run(L.main, ['launch', '--platform', 'android', '--device', 'emulator-5554', '--app', 'com.engine.mobilefixture',
+                                      '--request', str(write_play_request(self.dir))])[0], 0)
+        self.assertEqual(sorted(str(p.relative_to(self.device)) for p in self.device.rglob('*')), ['tapes', 'tapes/t.json'],
+                         "the outputs are cleared and the pushed tape stays")
+        code, _, err = self.pull('--wait-complete', '0', out='early')
+        self.assertEqual(code, 1)
+        self.assertIn('no report.json', err)
+        self.assertFalse((self.dir / 'early').exists(), 'nothing of the previous run is copied')
+        pull_report.POLL_SECONDS, saved = 0.05, pull_report.POLL_SECONDS
+        self.addCleanup(setattr, pull_report, 'POLL_SECONDS', saved)
+        app = later(0.3, lambda: (self.device / 'report.json').write_text(json.dumps(sample_report('spk2-play'))))
+        self.addCleanup(app.join)
+        code, out, err = self.pull('--wait-complete', '10', out='new')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(p.name for p in (self.dir / 'new').iterdir()), ['report.json', 'tapes'])
+
+
+class FakeXcrun(unittest.TestCase):
+    """Launches and pulls on the Simulator and the iPhone against a fake `xcrun` (simctl, devicectl)
+    whose app data container is a directory."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.dir = Path(self.temp.name)
+        self.container = self.dir / 'container'
+        self.lab = self.container / 'Documents/engine-lab'
+        self.log = self.dir / 'xcrun.log'
+        bin_dir = self.dir / 'bin'
+        bin_dir.mkdir()
+        xcrun = bin_dir / 'xcrun'
+        xcrun.write_text('#!/usr/bin/env python3\n'
+                         'import json, os, shutil, sys\n'
+                         'root = os.environ["FAKE_CONTAINER"]\n'
+                         'a = sys.argv[1:]\n'
+                         'open(os.environ["FAKE_XCRUN_LOG"], "a").write(json.dumps(a) + "\\n")\n'
+                         'opt = lambda name: a[a.index(name) + 1]\n'
+                         'if a[:2] == ["simctl", "get_app_container"]:\n'
+                         '    assert a[2:] == ["SIM-1", "com.engine.mobilefixture", "data"], a\n'
+                         '    print(root)\n'
+                         'elif a[:2] == ["simctl", "terminate"]: sys.exit(int(os.environ.get("FAKE_TERMINATE_EXIT", "0")))\n'
+                         'elif a[:2] == ["simctl", "launch"]: assert os.environ.get("SIMCTL_CHILD_ENGINE_LAB"), a\n'
+                         'elif a[:3] == ["devicectl", "device", "copy"]:\n'
+                         '    assert (opt("--device"), opt("--domain-type"), opt("--domain-identifier")) == ("PHONE-1", "appDataContainer", "com.engine.mobilefixture"), a\n'
+                         '    if a[3] == "from":\n'
+                         '        source, destination = os.path.join(root, opt("--source")), opt("--destination")\n'
+                         '        if not os.path.exists(source): sys.exit(1)\n'
+                         '        if os.path.isdir(source): shutil.copytree(source, os.path.join(destination, os.path.basename(source)))\n'
+                         '        else: shutil.copyfile(source, destination)\n'
+                         '    else:\n'
+                         '        destination = os.path.join(root, opt("--destination"))\n'
+                         '        os.makedirs(os.path.dirname(destination), exist_ok=True)\n'
+                         '        shutil.copyfile(opt("--source"), destination)\n'
+                         'elif a[:4] == ["devicectl", "device", "process", "launch"]: pass\n'
+                         'else: sys.exit(2)\n')
+        xcrun.chmod(0o755)
+        for key, value in (('PATH', f'{bin_dir}{os.pathsep}{os.environ["PATH"]}'), ('FAKE_CONTAINER', str(self.container)), ('FAKE_XCRUN_LOG', str(self.log))):
+            if key in os.environ:
+                self.addCleanup(os.environ.__setitem__, key, os.environ[key])
+            else:
+                self.addCleanup(os.environ.pop, key)
+            os.environ[key] = value
+        pull_report.POLL_SECONDS, saved = 0.05, pull_report.POLL_SECONDS
+        self.addCleanup(setattr, pull_report, 'POLL_SECONDS', saved)
+
+    def calls(self, *prefix):
+        lines = self.log.read_text().splitlines() if self.log.exists() else []
+        return sum(1 for line in lines if json.loads(line)[:len(prefix)] == list(prefix))
+
+    def launch(self, platform, device):
+        return run(L.main, ['launch', '--platform', platform, '--device', device, '--app', 'com.engine.mobilefixture', '--request', str(write_play_request(self.dir))])
+
+    def pull(self, platform, device, *extra, out='out'):
+        return run(pull_report.main, ['--platform', platform, '--device', device, '--app', 'com.engine.mobilefixture', '--out', str(self.dir / out), *extra])
+
+    def app_writes(self, delay, report):
+        """The launched app opening the lab (clearing the outputs, as `Lab::open_with` does) and writing `report`."""
+        def write():
+            for name in L.OUTPUT_FILES:
+                (self.lab / name).unlink(missing_ok=True)
+            (self.lab / 'report.json').write_text(json.dumps(report))
+        self.addCleanup(later(delay, write).join)
+
+    def test_simulator_launch_clears_the_previous_run(self):
+        """EI-213 on the Simulator: brief step 5's launch, then an immediate pull, with the previous run's report in the container."""
+        seed_previous_run(self.lab)
+        os.environ['FAKE_TERMINATE_EXIT'] = '3'  # simctl's answer when the app is not running
+        self.addCleanup(os.environ.pop, 'FAKE_TERMINATE_EXIT')
+        self.assertEqual(self.launch('ios-sim', 'SIM-1')[0], 0)
+        self.assertEqual(sorted(p.name for p in self.lab.iterdir()), ['tapes'])
+        code, _, err = self.pull('ios-sim', 'SIM-1', '--wait-complete', '0', out='early')
+        self.assertEqual((code, (self.dir / 'early').exists()), (1, False), err)
+        self.app_writes(0.3, sample_report('spk2-play'))
+        code, _, err = self.pull('ios-sim', 'SIM-1', '--wait-complete', '10')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(p.name for p in (self.dir / 'out').iterdir()), ['report.json', 'tapes'])
+
+    def test_iphone_launch_leaves_a_placeholder_that_is_never_pulled(self):
+        """EI-213 on the iPhone: devicectl cannot delete, so launch overwrites report.json with the placeholder."""
+        seed_previous_run(self.lab)
+        self.assertEqual(self.launch('ios-device', 'PHONE-1')[0], 0)
+        self.assertTrue(L.is_placeholder(json.loads((self.lab / 'report.json').read_text())))
+        code, _, err = self.pull('ios-device', 'PHONE-1', out='early')
+        self.assertEqual((code, (self.dir / 'early').exists()), (1, False), 'not even frames.bin of the previous run is copied')
+        self.assertIn('placeholder', err)
+        code, _, err = self.pull('ios-device', 'PHONE-1', '--wait-complete', '0.2', out='waited')
+        self.assertEqual((code, (self.dir / 'waited').exists()), (1, False), err)
+        self.app_writes(0.3, sample_report('spk2-play'))
+        code, _, err = self.pull('ios-device', 'PHONE-1', '--wait-complete', '10')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(p.name for p in (self.dir / 'out').iterdir()), ['report.json', 'tapes'])
+
+    def test_iphone_wait_complete_polls(self):
+        """EI-214: --wait-complete copies report.json every POLL_SECONDS until it is complete or time is up."""
+        self.lab.mkdir(parents=True)
+        (self.lab / 'report.json').write_text(json.dumps(sample_report()))
+        shutil.copy(FIXTURES / 'frames-sample.bin', self.lab / 'frames.bin')
+        code, out, err = self.pull('ios-device', 'PHONE-1', '--wait-complete', '30', out='complete')
+        self.assertEqual(code, 0, err)
+        self.assertIn('complete=True', out)
+        self.assertEqual(self.calls('devicectl', 'device', 'copy', 'from'), 2, 'one poll, then the pull')
+
+        (self.lab / 'report.json').write_text(json.dumps(sample_report(complete=False)))
+        self.app_writes(0.3, sample_report())
+        code, _, err = self.pull('ios-device', 'PHONE-1', '--wait-complete', '10', out='later')
+        self.assertEqual(code, 0, err)
+        self.assertGreater(self.calls('devicectl', 'device', 'copy', 'from'), 2 + 2, 'polled more than once')
+
+        (self.lab / 'report.json').write_text(json.dumps(sample_report(complete=False)))
+        before = self.calls('devicectl', 'device', 'copy', 'from')
+        code, _, err = self.pull('ios-device', 'PHONE-1', '--wait-complete', '0.3', out='never')
+        self.assertEqual(code, 1)
+        self.assertIn('not complete after 0.3 s', err)
+        self.assertGreater(self.calls('devicectl', 'device', 'copy', 'from') - before, 2, 'polled until the time was up')
+        self.assertTrue((self.dir / 'never/report.json').exists(), 'an incomplete report is still kept for diagnosis')
 
 
 class CheckLabReport(unittest.TestCase):

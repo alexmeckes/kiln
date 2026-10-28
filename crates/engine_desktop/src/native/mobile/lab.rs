@@ -652,6 +652,8 @@ struct Sample {
     thermal: Option<&'static str>,
 }
 /// Memory and thermal at 1 Hz on their own thread: reading `smaps_rollup` takes milliseconds.
+/// After the process was frozen in the background it samples once and skips the slots it missed
+/// (`lab_core::next_sample_slot`).
 struct Sampler {
     stop: Arc<AtomicBool>,
     samples: Arc<Mutex<Vec<Sample>>>,
@@ -664,8 +666,9 @@ impl Sampler {
         let (flag, out) = (stop.clone(), samples.clone());
         let handle = std::thread::spawn(move || {
             let thermal = thermal_available.then(device::Thermal::open).flatten();
-            for second in 0u64..7_200 {
-                let due = t0 + Duration::from_secs(second);
+            let mut slot = 0u64;
+            for _ in 0..7_200 {
+                let due = t0 + Duration::from_secs(slot);
                 while !flag.load(Ordering::Relaxed) {
                     let now = Instant::now();
                     if now >= due {
@@ -684,6 +687,7 @@ impl Sampler {
                 if let Ok(mut out) = out.lock() {
                     out.push(sample);
                 }
+                slot = lab_core::next_sample_slot(slot, t0.elapsed().as_secs_f64());
             }
         });
         Self {

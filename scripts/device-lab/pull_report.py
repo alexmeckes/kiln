@@ -6,10 +6,15 @@
 
 Copies the whole `engine-lab/` directory (spikes.md section 3.2) into NEW_DIR, which must not exist
 or must be empty: `report.json`, `frames.bin`, `full-report.json` and any pushed tapes. With
---wait-complete S it first polls the report (every 2 s, up to S seconds) until it says
-`"complete": true`; a report that is still incomplete after that is pulled anyway and the exit code
-is 1. Without it the report is pulled as it is, which is what a faulted run needs. The report is
-then checked against schemas/lab-report-1.json; the cross-field rules are scripts/check-lab-report.py.
+--wait-complete S it first polls the report (every 2 s, up to S seconds; on an iPhone each poll
+copies report.json with devicectl) until it says `"complete": true`; a report that is still
+incomplete after that is pulled anyway and the exit code is 1. Without it the report is pulled as
+it is, which is what a faulted run needs. The report is then checked against
+schemas/lab-report-1.json; the cross-field rules are scripts/check-lab-report.py.
+
+`lab_request.py launch` clears the previous run's outputs (on an iPhone it leaves a placeholder
+report.json instead), so a pull right after a launch waits for the new run's report and never
+takes an earlier run's. A placeholder is never pulled: the launched app has not opened the lab.
 
 Android uses `adb pull` of the app's external files directory (no `run-as`, so a non-debuggable lab
 build works); the iPhone uses `devicectl device copy from` (development-signed builds only); the
@@ -34,9 +39,9 @@ def adb(serial, *parts, **options):
     return subprocess.run([L.adb_binary(), '-s', serial, *parts], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **options)
 
 
-def simulator_directory(udid, app):
-    container = subprocess.run(['xcrun', 'simctl', 'get_app_container', udid, app, 'data'], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
-    return Path(container) / 'Documents/engine-lab'
+def devicectl_copy_from(device, app, source, destination, **options):
+    return subprocess.run(['xcrun', 'devicectl', 'device', 'copy', 'from', '--device', device, '--domain-type', 'appDataContainer', '--domain-identifier', app,
+                           '--source', source, '--destination', str(destination)], **options)
 
 
 def read_remote_report(platform, device, app):
@@ -46,20 +51,24 @@ def read_remote_report(platform, device, app):
             result = adb(device, 'shell', 'cat', L.LAB_DIR_ANDROID.format(app=app) + '/report.json', timeout=30)
             return json.loads(result.stdout) if result.returncode == 0 else None
         if platform == 'ios-sim':
-            return json.loads((simulator_directory(device, app) / 'report.json').read_text())
+            return json.loads((L.simulator_lab_dir(device, app) / 'report.json').read_text())
+        with tempfile.TemporaryDirectory(prefix='lab-poll-') as scratch:
+            result = devicectl_copy_from(device, app, L.LAB_DIR_IOS + '/report.json', Path(scratch) / 'report.json',
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+            copies = [p for p in Path(scratch).rglob('report.json') if p.is_file()]
+            return json.loads(copies[0].read_text()) if result.returncode == 0 and copies else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    return None
 
 
 def wait_complete(platform, device, app, seconds):
-    """True once the report says complete. iPhones cannot be read file by file: they are pulled and checked at the end."""
+    """True once the report says complete, polled every POLL_SECONDS until `seconds` have passed."""
     deadline = time.monotonic() + seconds
     while True:
         report = read_remote_report(platform, device, app)
         if report is not None and report.get('complete') is True:
             return True
-        if platform == 'ios-device' or time.monotonic() >= deadline:
+        if time.monotonic() >= deadline:
             return False
         time.sleep(POLL_SECONDS)
 
@@ -71,13 +80,18 @@ def pull(platform, device, app, staging):
         if result.returncode != 0:
             raise L.LabError('adb pull failed: ' + (result.stderr or result.stdout).strip())
     elif platform == 'ios-device':
-        subprocess.run(['xcrun', 'devicectl', 'device', 'copy', 'from', '--device', device, '--domain-type', 'appDataContainer', '--domain-identifier', app,
-                        '--source', 'Documents/engine-lab', '--destination', str(staging)], check=True, timeout=300)
+        devicectl_copy_from(device, app, L.LAB_DIR_IOS, staging, check=True, timeout=300)
     else:
-        shutil.copytree(simulator_directory(device, app), staging / 'engine-lab')
+        shutil.copytree(L.simulator_lab_dir(device, app), staging / 'engine-lab')
     reports = sorted(staging.rglob('report.json'), key=lambda p: len(p.parts))
     if not reports:
         raise L.LabError('no report.json in the lab directory (was the app launched with a lab request?)')
+    try:
+        placeholder = L.is_placeholder(json.loads(reports[0].read_text()))
+    except ValueError:
+        placeholder = False
+    if placeholder:
+        raise L.LabError("report.json is lab_request.py launch's placeholder: the launched app has not opened the lab yet (nothing pulled)")
     return reports[0].parent
 
 

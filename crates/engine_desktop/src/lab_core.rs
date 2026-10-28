@@ -1304,6 +1304,15 @@ pub fn ios_thermal_name(state: i64) -> Option<&'static str> {
         _ => return None,
     })
 }
+/// The memory and thermal sampler's next slot, in whole seconds after the run's start: the first
+/// one after `slot` (the slot just sampled) that is at least half a second after `now_s`, the
+/// seconds since the start once that sample is taken. A sampler frozen with a backgrounded app
+/// wakes past every slot it missed; it takes one sample on waking and resumes on the next whole
+/// second, instead of one sample per missed second (EI-215). Samples are therefore at least
+/// 0.5 s apart, so `series.t_s` strictly increases at the report's 1 ms precision.
+pub fn next_sample_slot(slot: u64, now_s: f64) -> u64 {
+    (slot + 1).max((now_s + 0.5).floor() as u64 + 1)
+}
 /// The simulation identity the export recorded, else the catalog revision, else `unknown`.
 pub fn simulation_identity(manifest: &Value) -> String {
     manifest["application_build"]["identities"]["simulation"]
@@ -1870,6 +1879,44 @@ mod tests {
             "c"
         );
         assert_eq!(simulation_identity(&json!({})), "unknown");
+    }
+
+    /// The sampler's schedule (the loop of `native/mobile/lab.rs`'s `Sampler`, with a simulated
+    /// clock): 1 Hz while running; after an 8 s freeze (the app backgrounded and suspended) one
+    /// sample on waking, then whole seconds again, and the report's `t_s` strictly increases.
+    #[test]
+    fn sampler_takes_one_sample_after_a_freeze() {
+        let (mut slot, mut done, mut t) = (0u64, 0.0f64, Vec::new());
+        while t.len() < 8 {
+            // The thread wakes 0.4 ms after its slot, except that the process is frozen while it
+            // waits for slot 3 and only runs again at 10.341 s.
+            let wake = if slot == 3 {
+                10.341
+            } else {
+                (slot as f64).max(done) + 0.0004
+            };
+            t.push(wake);
+            done = wake + 0.0002; // the memory read
+            slot = next_sample_slot(slot, done);
+        }
+        let t_ms: Vec<i64> = t.iter().map(|s| (s * 1000.).round() as i64).collect();
+        assert_eq!(t_ms, [0, 1000, 2000, 10341, 11000, 12000, 13000, 14000]);
+        // A wake-up just before a whole second does not sample twice in the same millisecond.
+        assert_eq!(next_sample_slot(10, 10.9996), 12);
+        assert_eq!(next_sample_slot(4, 4.0004), 5, "on time: the next second");
+
+        let mut b = builder();
+        for s in &t {
+            b.add_sample(*s, Some(100.), Some("nominal"), None);
+        }
+        let series = b.build(true)["series"]["t_s"].clone();
+        let series: Vec<f64> = series
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
+        assert!(series.windows(2).all(|w| w[0] < w[1]), "{series:?}");
     }
 
     /// The lab never changes simulation: stepping the Arena scene with `step_profiled` (what

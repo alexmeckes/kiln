@@ -12,8 +12,12 @@ rules, which the schema states with if/then), writes the JSON compactly to --out
 unpadded base64url of exactly those bytes: the transport string of spikes.md section 3.1. `launch`
 re-validates the file, pushes tapes and scenarios into the app's lab directory (each file's sha256
 must be the one the request names), prints the exact launch command, then runs it. It stops the
-named app first so the process reads the new request, and it only ever touches an app id from the
-fixture allowlist (scripts/mobile/fixture_ids.py once SPK-1 is merged, else the two fixed ids).
+named app first so the process reads the new request, and clears the previous run's outputs
+(OUTPUT_FILES; pushed tapes and scenarios stay) so that a pull right after the launch can only
+find what the new run writes. devicectl cannot delete a file, so on an iPhone it replaces
+report.json with PLACEHOLDER_REPORT, which pull_report.py never accepts; the app clears the same
+files when it opens the lab. It only ever touches an app id from the fixture allowlist
+(scripts/mobile/fixture_ids.py once SPK-1 is merged, else the two fixed ids).
 
 This module is also the schema checker pull_report.py and check-lab-report.py use: `validate` is a
 small JSON Schema subset (type, enum, const, required, properties, additionalProperties, items,
@@ -29,6 +33,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 SCHEMAS = HERE / 'schemas'
@@ -37,6 +42,12 @@ MAX_REQUEST_BYTES = 8 * 1024
 PLATFORMS = ('android', 'ios-device', 'ios-sim')
 ACTIVITY = 'android.app.NativeActivity'
 LAB_DIR_ANDROID = '/sdcard/Android/data/{app}/files/engine-lab'
+LAB_DIR_IOS = 'Documents/engine-lab'  # in the app's data container, on the iPhone and the Simulator
+# A run's outputs and the writer's temporary files: the list `Lab::open_with` (native/mobile/lab.rs)
+# clears when the app opens the lab.
+OUTPUT_FILES = ('report.json', 'report.json.tmp', 'frames.bin', 'frames.bin.tmp', 'full-report.json')
+# What launch leaves as report.json on an iPhone until the app replaces it: never complete, never valid.
+PLACEHOLDER_REPORT = {'complete': False, 'placeholder': 'lab_request.py launch: the launched app has not opened the lab yet'}
 
 
 class LabError(Exception):
@@ -247,14 +258,22 @@ def pushes(request, files):
     return out
 
 
-def plan(platform, device, app, b64, request, files):
-    """The commands of a launch as (description, argv, extra environment) steps; nothing runs here."""
+def is_placeholder(report):
+    return report == PLACEHOLDER_REPORT
+
+
+def plan(platform, device, app, b64, request, files, placeholder):
+    """The commands of a launch as (description, argv, extra environment) steps; nothing runs here.
+
+    `placeholder` is the local file holding PLACEHOLDER_REPORT that an iPhone launch copies over
+    the previous run's report.json."""
     steps = []
     uploads = pushes(request, files)
     if platform == 'android':
         adb = [adb_binary(), '-s', device]
         steps.append(('stop the app so it reads the new request', adb + ['shell', 'am', 'force-stop', app], None))
         base = LAB_DIR_ANDROID.format(app=app)
+        steps.append(("clear the previous run's outputs", adb + ['shell', 'rm', '-f'] + [f'{base}/{name}' for name in OUTPUT_FILES], None))
         for local, relative in uploads:
             steps.append(('create the lab directory', adb + ['shell', 'mkdir', '-p', f'{base}/{relative.rsplit("/", 1)[0]}'], None))
             steps.append((f'push {relative}', adb + ['push', str(local), f'{base}/{relative}'], None))
@@ -263,29 +282,49 @@ def plan(platform, device, app, b64, request, files):
         devicectl = ['xcrun', 'devicectl', 'device']
         for local, relative in uploads:
             steps.append((f'push {relative}', devicectl + ['copy', 'to', '--device', device, '--domain-type', 'appDataContainer', '--domain-identifier', app,
-                                                           '--source', str(local), '--destination', f'Documents/engine-lab/{relative}'], None))
+                                                           '--source', str(local), '--destination', f'{LAB_DIR_IOS}/{relative}'], None))
+        steps.append(("replace the previous run's report.json with a placeholder (devicectl cannot delete files)",
+                      devicectl + ['copy', 'to', '--device', device, '--domain-type', 'appDataContainer', '--domain-identifier', app,
+                                   '--source', str(placeholder), '--destination', f'{LAB_DIR_IOS}/report.json'], None))
         steps.append(('launch', devicectl + ['process', 'launch', '--device', device, '--terminate-existing', '--environment-variables',
                                              json.dumps({'ENGINE_LAB': b64}), app], None))
     else:
+        steps.append(("stop the app and clear the previous run's outputs", ['simctl-clear', device, app], None))
         for local, relative in uploads:
             steps.append((f'push {relative}', ['simctl-copy', device, app, str(local), relative], None))
         steps.append(('launch', ['xcrun', 'simctl', 'launch', '--terminate-running-process', device, app], {'SIMCTL_CHILD_ENGINE_LAB': b64}))
     return steps
 
 
-def simulator_copy(device, app, local, relative):
-    """The Simulator's lab directory is plain files in the app's data container."""
+def simulator_lab_dir(device, app):
+    """The Simulator's lab directory: plain files in the app's data container."""
     container = subprocess.run(['xcrun', 'simctl', 'get_app_container', device, app, 'data'], check=True,
                                stdout=subprocess.PIPE, text=True).stdout.strip()
-    destination = Path(container) / 'Documents/engine-lab' / relative
+    return Path(container) / LAB_DIR_IOS
+
+
+def simulator_copy(device, app, local, relative):
+    destination = simulator_lab_dir(device, app) / relative
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(local, destination)
+
+
+def simulator_clear(device, app):
+    """Stop the app (it may not be running), then delete its previous run's outputs."""
+    subprocess.run(['xcrun', 'simctl', 'terminate', device, app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    directory = simulator_lab_dir(device, app)
+    for name in OUTPUT_FILES:
+        (directory / name).unlink(missing_ok=True)
 
 
 def show(argv, env):
     if argv[0] == 'simctl-copy':
         _, device, app, local, relative = argv
-        return f'cp {local} "$(xcrun simctl get_app_container {device} {app} data)/Documents/engine-lab/{relative}"'
+        return f'cp {local} "$(xcrun simctl get_app_container {device} {app} data)/{LAB_DIR_IOS}/{relative}"'
+    if argv[0] == 'simctl-clear':
+        _, device, app = argv
+        return (f'xcrun simctl terminate {device} {app}; '
+                f'(cd "$(xcrun simctl get_app_container {device} {app} data)/{LAB_DIR_IOS}" 2>/dev/null && rm -f {" ".join(OUTPUT_FILES)})')
     prefix = ' '.join(f'{k}={v}' for k, v in (env or {}).items())
     return (prefix + ' ' if prefix else '') + ' '.join(argv)
 
@@ -294,16 +333,20 @@ def launch(args):
     app = check_app(args.app)
     data, request = read_request(args.request)
     b64 = encode_request(data)
-    steps = plan(args.platform, args.device, app, b64, request, args.push or [])
-    for description, argv, env in steps:
-        print(f'# {description}')
-        print(show(argv, env))
-        if args.dry_run:
-            continue
-        if argv[0] == 'simctl-copy':
-            simulator_copy(*argv[1:])
-        else:
-            subprocess.run(argv, check=True, env=dict(os.environ, **env) if env else None)
+    with tempfile.TemporaryDirectory(prefix='lab-launch-') as scratch:
+        placeholder = Path(scratch) / 'report.json'
+        placeholder.write_text(json.dumps(PLACEHOLDER_REPORT))
+        for description, argv, env in plan(args.platform, args.device, app, b64, request, args.push or [], placeholder):
+            print(f'# {description}')
+            print(show(argv, env))
+            if args.dry_run:
+                continue
+            if argv[0] == 'simctl-copy':
+                simulator_copy(*argv[1:])
+            elif argv[0] == 'simctl-clear':
+                simulator_clear(*argv[1:])
+            else:
+                subprocess.run(argv, check=True, env=dict(os.environ, **env) if env else None)
     if 'trace' in request and not any(Path(f).is_file() and sha256_file(f) == request['trace']['tape'] for f in args.push or []):
         print(f'# note: {request["trace"]["path"]} was not pushed by this call; the app refuses the run if it is missing or differs', file=sys.stderr)
     return 0
