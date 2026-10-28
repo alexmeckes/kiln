@@ -60,6 +60,7 @@ fn gpu_scene(phase: u32) -> Value {
         color: [1., 0.5, 0.1, 0.7],
         additive: true,
         playing: true,
+        mode: engine_model::gpu_particles::GpuParticleMode::Loop,
     };
     let hash = engine_features::gpu_particles::gpu_particle_source_hash(&source).unwrap();
     components.insert(
@@ -69,6 +70,32 @@ fn gpu_scene(phase: u32) -> Value {
     components.insert(
         "engine.gpu_particle_state@1".into(),
         json!({"source_hash":hash,"phase_tick":phase}),
+    );
+    value
+}
+/// A mid-burst save: two 256-particle bursts emitted 20 ticks apart (ages 25 and
+/// 5) at different origins in a 512-capacity burst emitter.
+fn gpu_burst_scene() -> Value {
+    let mut value = gpu_scene(0);
+    let components = value["entities"]["e5000000-0000-4000-8000-000000000001"]["components"]
+        .as_object_mut()
+        .unwrap();
+    let mut source: engine_model::gpu_particles::GpuParticleEmitter =
+        serde_json::from_value(components["engine.gpu_particle_emitter@1"].clone()).unwrap();
+    source.count = 512;
+    source.size = 0.08;
+    source.mode = engine_model::gpu_particles::GpuParticleMode::Burst;
+    let hash = engine_features::gpu_particles::gpu_particle_source_hash(&source).unwrap();
+    components.insert(
+        "engine.gpu_particle_emitter@1".into(),
+        serde_json::to_value(source).unwrap(),
+    );
+    components.insert(
+        "engine.gpu_particle_state@1".into(),
+        json!({"source_hash":hash,"phase_tick":0,"next_serial":2,"bursts":[
+            {"age":25,"count":256,"serial":0,"origin":[-1,0,0]},
+            {"age":5,"count":256,"serial":1,"origin":[1,0,0]}
+        ]}),
     );
     value
 }
@@ -101,6 +128,7 @@ fn main() -> Result<(), String> {
         json!({"name":"gpu_start","scene":gpu_scene(0),"time":0,"requires_compute":true}),
         json!({"name":"gpu_shift","scene":gpu_scene(30),"time":0,"requires_compute":true}),
         json!({"name":"mesh_edited","scene":edited_mesh,"time":0}),
+        json!({"name":"gpu_burst","scene":gpu_burst_scene(),"time":0,"requires_compute":true}),
     ];
     let fixture = json!({"program":program,"program_id":id,"camera":camera,"cases":cases});
     std::fs::write(
@@ -137,9 +165,32 @@ fn main() -> Result<(), String> {
         if renderer.capture_rgba()?.rgba != capture.rgba {
             return Err(format!("{name}: restore redraw differs"));
         }
-        observations.push(
-            json!({"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true}),
-        );
+        let mut observation =
+            json!({"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true});
+        if name == "gpu_burst" {
+            // Live count and draw instances equal the sum of the live bursts, and the
+            // bursts actually reach the target (a blank frame is one flat colour).
+            let capabilities: Value =
+                serde_json::from_str(&renderer.capabilities_json()).map_err(|e| e.to_string())?;
+            let draw = capabilities["gpu_particles"]["draws"][0].clone();
+            if draw["mode"] != "burst"
+                || draw["live"] != 512
+                || draw["bursts"] != 2
+                || draw["instances"] != 512
+                || draw["workgroups"] != 8
+            {
+                return Err(format!("Unexpected GPU burst receipt {draw}"));
+            }
+            if capture
+                .rgba
+                .chunks(4)
+                .all(|pixel| pixel == &capture.rgba[..4])
+            {
+                return Err("GPU bursts drew nothing".into());
+            }
+            observation["receipt"] = draw;
+        }
+        observations.push(observation);
     }
     for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 8)] {
         if observations[a]["pixel_sha256"] == observations[b]["pixel_sha256"] {

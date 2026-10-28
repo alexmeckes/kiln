@@ -488,3 +488,14 @@ WebGPU/WebGL execution. Export includes both optional network modules together.
 - Complete effects preview: `engine_runtime/src/effects_preview.rs` and
   `engine_cli/src/effects.rs`; [contract](effects-preview.md); runtime/CLI
   effects tests and `scripts/check-ui-vfx.py`.
+
+## GPU particle bursts
+
+- One-shot bursts inside a burst-mode GPU emitter: types and bounds
+  `engine_model/src/gpu_particles.rs`; `emit_gpu_particle_burst`, ageing and restore
+  validation `engine_features/src/gpu_particles.rs`; live-only dispatch and draw
+  `engine_render/src/renderer_gpu_particles.rs` and `gpu_particles.wgsl` (never
+  `renderer.rs`); contract [GPU particles](gpu-particles.md#burst-mode); tests
+  features `gpu_particles`, renderer `gpu_particles`, `verify_gpu_particles.mjs` and
+  the `gpu_burst` case of the native `runtime_rendering` example and
+  `scripts/check-runtime-rendering.mjs`.

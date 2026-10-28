@@ -30,8 +30,13 @@ report. The browser consumes those same source inputs with the current Wasm buil
 The server and each test must use task-owned ports/fresh output directories.
 
 The fixture checks changed procedural materials, vertex displacement over time,
-a named camera texture whose source is outside the primary view, and saved-phase
-GPU particles. Rendering must not mutate checkpoints. Redrawing a restored save
+a named camera texture whose source is outside the primary view, saved-phase
+GPU particles and a mid-burst save (`gpu_burst`: two 256-particle bursts at ages 25
+and 5 in a 512-capacity burst emitter). The burst case must report mode `burst`,
+`live` and `instances` 512 and `bursts` 2 in the renderer's `gpu_particles.draws`
+receipt (the native example asserts it; the browser report keeps it because the
+burst case is the last drawn) and must not render a blank frame. Rendering must not
+mutate checkpoints. Redrawing a restored save
 must produce identical pixels on the same device/backend. WebGL2 runs the portable
 cases and must reject compute particles during admission. It does not silently
 skip them or pretend to produce equivalent CPU effects.

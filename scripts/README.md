@@ -1073,3 +1073,10 @@ See [web shipping](../docs/web-shipping.md).
 `ios-canary.py --output NEW --simulator UDID [--developer-dir DIR]... [--device UDID --identity SHA1 --profile FILE]` exports the Arena fixture with each Xcode, runs `check-ios-player.py` on the booted Simulator (and `check-ios-device.py` with `--device`), reads the app's Simulator log for UIKit's UIScene-lifecycle messages and writes `NEW/canary.json` (`outcome`: `winit_ok`, `winit_fails` or `inconclusive`, plus `cause: uiscene_required` when UIKit killed the app for lacking a scene delegate); exit 0 for a conclusive answer, 1 otherwise. Replay parity of a `winit_ok` run is `check-mobile-replay.mjs NEW/xcode-27.1/simulator web/pkg`.
 
 `device-lab/acceptance.py` writes and validates `engine.device-acceptance@1` records (`new`, `add-device`, `add-case`, `attach-parity`, `validate`, `from-check`); the computed `passed`, looser-than-default thresholds, unknown fields and evidence paths outside the run directory are rejected, and `from-check` refuses emulator and Simulator output. `python3 -m unittest discover -s scripts/device-lab/tests -p 'test_acceptance.py'` and `python3 -m unittest discover -s scripts/mobile -p 'test_mobile.py'` need no device.
+
+The `runtime_rendering` example's last case, `gpu_burst`, is a mid-burst save (two
+256-particle bursts in a 512-capacity emitter). Its native report observation and the
+browser report's `capabilities.gpu_particles.draws` carry the burst receipt (`mode`,
+`live`, `bursts`, `instances`); WebGL2 reports it as a rejected compute admission.
+`verify_gpu_particles.mjs` also compares burst emission, a mid-burst save and
+retirement natively and in Wasm.

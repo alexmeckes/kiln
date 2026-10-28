@@ -14,6 +14,30 @@ struct Input {
     velocity_max: [f32; 4],
     acceleration: [f32; 4],
     color: [f32; 4],
+    /// Mode (0 loop, 1 burst), live particles, live bursts, unused.
+    burst: [u32; 4],
+    /// Per live burst: first instance, count, serial, age in ticks.
+    burst_range: [[u32; 4]; MAX_GPU_PARTICLE_BURSTS],
+    /// Per live burst: world origin.
+    burst_origin: [[f32; 4]; MAX_GPU_PARTICLE_BURSTS],
+}
+/// Prefix table for the live bursts, oldest first. Burst `n` owns instances
+/// `first..first + count`, so instances `0..live` are exactly the live particles.
+fn burst_table(
+    state: &GpuParticleState,
+) -> (
+    [[u32; 4]; MAX_GPU_PARTICLE_BURSTS],
+    [[f32; 4]; MAX_GPU_PARTICLE_BURSTS],
+) {
+    let mut range = [[0; 4]; MAX_GPU_PARTICLE_BURSTS];
+    let mut origin = [[0.; 4]; MAX_GPU_PARTICLE_BURSTS];
+    let mut first = 0;
+    for (slot, burst) in state.bursts.iter().enumerate() {
+        range[slot] = [first, burst.count, burst.serial, burst.age];
+        origin[slot] = Vec3::from_array(burst.origin).extend(0.).to_array();
+        first += burst.count;
+    }
+    (range, origin)
 }
 #[derive(Clone)]
 struct Owner {
@@ -273,12 +297,10 @@ pub(super) fn validate(entities: &[RenderEntity], supported: bool) -> Result<(),
             .gpu_particle_state
             .as_ref()
             .ok_or("GPU particle saved state missing")?;
-        if state.phase_tick >= source.lifetime_ticks
-            || state.source_hash
-                != engine_features::gpu_particles::gpu_particle_source_hash(source)?
-        {
-            return Err("GPU particle source pin/phase does not match saved emitter".into());
+        if state.source_hash != engine_features::gpu_particles::gpu_particle_source_hash(source)? {
+            return Err("GPU particle source pin does not match saved emitter".into());
         }
+        state.validate_for(source)?;
         let model = entity_matrix(e);
         if !model.is_finite() || model.to_cols_array().iter().any(|v| v.abs() > 1_000_000.) {
             return Err("GPU particle transform exceeds finite frame bounds".into());
@@ -288,6 +310,15 @@ pub(super) fn validate(entities: &[RenderEntity], supported: bool) -> Result<(),
         return Err("GPU particle scene exceeds bounded population".into());
     }
     Ok(())
+}
+/// One active emitter prepared for this frame; `live` is the compute size and
+/// the draw instance count.
+struct Draw<'a> {
+    entity: &'a RenderEntity,
+    source: &'a GpuParticleEmitter,
+    state: &'a GpuParticleState,
+    owner: &'a Owner,
+    live: u32,
 }
 impl SceneRenderer {
     pub(super) fn gpu_particle_resource_receipts(&self) -> serde_json::Value {
@@ -299,6 +330,7 @@ impl SceneRenderer {
             "pending_admissions":state.pending_admissions,
             "max_pending_admissions":2,
             "max_retained_pending_input_output_bytes":MAX_INPUT_OUTPUT_BYTES*2,
+            "input_bytes_per_emitter":std::mem::size_of::<Input>(),
             "active_population":state.active_key,
         })
     }
@@ -458,6 +490,10 @@ impl SceneRenderer {
                 .as_ref()
                 .ok_or_else(|| error("GPU particle state missing"))?;
             let owner = &cache.owners[&e.id];
+            // Loop mode simulates the whole population; burst mode only the live bursts.
+            let burst = source.mode == GpuParticleMode::Burst;
+            let live = if burst { state.live() } else { source.count };
+            let (burst_range, burst_origin) = burst_table(state);
             let input = Input {
                 model: entity_matrix(e).to_cols_array_2d(),
                 view_projection: self.view_projection.to_cols_array_2d(),
@@ -479,26 +515,36 @@ impl SceneRenderer {
                 velocity_max: Vec3::from_array(source.velocity_max).extend(0.).to_array(),
                 acceleration: Vec3::from_array(source.acceleration).extend(0.).to_array(),
                 color: source.color,
+                burst: [u32::from(burst), live, state.bursts.len() as u32, 0],
+                burst_range,
+                burst_origin,
             };
             self.queue
                 .write_buffer(&owner.input, 0, bytemuck::bytes_of(&input));
-            draws.push((e, source, owner));
+            draws.push(Draw {
+                entity: e,
+                source,
+                state,
+                owner,
+                live,
+            });
         }
         if draws.is_empty() {
             return Ok(());
         }
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("GPU particle simulation"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&cache.compute);
-            for (_, source, owner) in &draws {
-                pass.set_bind_group(0, &owner.compute_group, &[]);
-                pass.dispatch_workgroups(source.count.div_ceil(64), 1, 1);
+        // A burst emitter with nothing alive costs no compute or draw.
+        if draws.iter().any(|draw| draw.live > 0) {
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("GPU particle simulation"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&cache.compute);
+                for draw in draws.iter().filter(|draw| draw.live > 0) {
+                    pass.set_bind_group(0, &draw.owner.compute_group, &[]);
+                    pass.dispatch_workgroups(draw.live.div_ceil(64), 1, 1);
+                }
             }
-        }
-        {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Compute-driven GPU particle billboards"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -520,19 +566,93 @@ impl SceneRenderer {
                 }),
                 ..Default::default()
             });
-            for (_, source, owner) in &draws {
+            for draw in draws.iter().filter(|draw| draw.live > 0) {
                 let pipelines = if self.active_hdr {
                     cache.hdr.as_ref().unwrap_or(&cache.ldr)
                 } else {
                     &cache.ldr
                 };
-                pass.set_pipeline(&pipelines[usize::from(source.additive)]);
-                pass.set_bind_group(0, &owner.render_group, &[]);
-                pass.set_vertex_buffer(0, owner.output.slice(..));
-                pass.draw(0..6, 0..source.count);
+                pass.set_pipeline(&pipelines[usize::from(draw.source.additive)]);
+                pass.set_bind_group(0, &draw.owner.render_group, &[]);
+                pass.set_vertex_buffer(0, draw.owner.output.slice(..));
+                pass.draw(0..6, 0..draw.live);
             }
         }
-        self.gpu_particle_receipts=draws.iter().map(|(e,source,_)|serde_json::json!({"entity":e.id,"particles":source.count,"phase_tick":e.gpu_particle_state.as_ref().unwrap().phase_tick,"workgroups":source.count.div_ceil(64),"output_bytes":u64::from(source.count)*32})).collect();
+        self.gpu_particle_receipts = draws
+            .iter()
+            .map(|draw| {
+                serde_json::json!({
+                    "entity":draw.entity.id,
+                    "mode":draw.source.mode,
+                    "particles":draw.source.count,
+                    "live":draw.live,
+                    "bursts":draw.state.bursts.len(),
+                    "instances":draw.live,
+                    "phase_tick":draw.state.phase_tick,
+                    "workgroups":draw.live.div_ceil(64),
+                    "output_bytes":u64::from(draw.live)*32,
+                })
+            })
+            .collect();
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn burst(age: u32, count: u32, serial: u32, origin: [f32; 3]) -> GpuParticleBurstRecord {
+        GpuParticleBurstRecord {
+            age,
+            count,
+            serial,
+            origin,
+        }
+    }
+
+    #[test]
+    fn gpu_particle_burst_prefix_table_packs_live_bursts_oldest_first() {
+        let state = GpuParticleState {
+            source_hash: String::new(),
+            phase_tick: 0,
+            bursts: vec![
+                burst(30, 100, 4, [1., 2., 3.]),
+                burst(12, 40, 5, [-1., 0., 0.5]),
+                burst(0, 7, 9, [0., 0., 0.]),
+            ],
+            next_serial: 10,
+        };
+        let (range, origin) = burst_table(&state);
+        assert_eq!(
+            range[..3],
+            [[0, 100, 4, 30], [100, 40, 5, 12], [140, 7, 9, 0]]
+        );
+        assert_eq!(origin[..2], [[1., 2., 3., 0.], [-1., 0., 0.5, 0.]]);
+        assert!(range[3..].iter().all(|entry| *entry == [0; 4]));
+        assert_eq!(state.live(), 147);
+        assert_eq!(
+            burst_table(&GpuParticleState {
+                bursts: vec![],
+                ..state
+            })
+            .0,
+            [[0; 4]; 16]
+        );
+    }
+
+    #[test]
+    fn gpu_particle_uniform_matches_the_wgsl_input_layout() {
+        let module = naga::front::wgsl::parse_str(include_str!("gpu_particles.wgsl")).unwrap();
+        let span = module
+            .types
+            .iter()
+            .find_map(|(_, ty)| match (&ty.name, &ty.inner) {
+                (Some(name), naga::TypeInner::Struct { span, .. }) if name == "Input" => {
+                    Some(*span)
+                }
+                _ => None,
+            })
+            .expect("Input struct");
+        assert_eq!(span as usize, std::mem::size_of::<Input>());
     }
 }

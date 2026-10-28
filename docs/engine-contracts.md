@@ -614,3 +614,10 @@ before advertising readiness; cleanup errors are failures. Runtime requests read
 bounded retained bytes, never live project files. Browser opening is optional and
 its failure leaves a usable URL. Saves use the existing browser origin and scene
 identity; changing ports does not migrate them.
+
+`docs/gpu-particles.md#burst-mode` defines one-shot GPU bursts. A burst emitter's
+`count` is a capacity shared by at most 16 live bursts; emission clips to the free
+capacity and reports the emitted count. Bursts age on accepted active ticks exactly
+like the loop phase and retire at `lifetime_ticks`. Saved bursts are the exact small
+record, validated on restore without GPU work; recreating a device reconstructs the
+same inputs. Emit from systems ordered after `features.gpu_particles`.

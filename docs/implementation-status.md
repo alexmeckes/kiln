@@ -1054,3 +1054,16 @@ Physical phones are not measured. Saves and
 restore (WEB-2), platform facts (WEB-6), the pacer's `requestAnimationFrame` policy
 (PX-16), GPU-loss recovery (WEB-3) and the Capacitor wrapper (WEB-4) are separate. See
 [web shipping](web-shipping.md).
+
+### GPU particle bursts
+
+`engine.gpu_particle_emitter@1` gains `mode: "burst"` (default `"loop"`, omitted when
+default) and `engine.gpu_particle_state@1` gains `bursts` and `next_serial`, both
+omitted when empty or 0, so loop emitters keep their bytes, source hashes and pixels.
+Game code calls `emit_gpu_particle_burst` to emit up to 16 world-space bursts inside
+the emitter's `count` capacity. Each ages on accepted active ticks and retires at
+`lifetime_ticks`, and the GPU computes and draws only the live particles. Saved state
+is the small exact burst list. The component schema extension is a contract change
+that waits for the developer's approval. There is no CPU fallback or sequence cue, and
+WebGL2 still rejects compute particles at admission. See [GPU particles](gpu-particles.md#burst-mode)
+and [verification](runtime-rendering-verification.md).
