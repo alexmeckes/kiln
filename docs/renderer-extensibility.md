@@ -68,6 +68,17 @@ is configured with its sRGB view format for it). `pixel_rect` without `pixel` is
 `post.fxaa: false`. Pixel mode composes straight to the surface and allocates no
 full-surface composition target.
 
+`post.tone_mapping` is `aces` (default) or `none`, which is `clamp(color · exposure ·
+tint)` with saturation and contrast in their usual order. `post.lut` grades the display
+image after tone mapping with an `N² × N` texture strip (`size` 16 or 32, `nearest` or
+`linear`, optionally crossfaded to `blend_to` by a 4×4 Bayer `dither` or a `mix`);
+both strips are declared `texture` references and the renderer rejects a strip that is
+not loaded or not exactly `size² × size` pixels. With `hdr: off` in pixel mode and
+`tone_mapping: none` the scene accumulates in `Rgba8UnormSrgb`, so an unlit sRGB colour
+round-trips byte for byte; `capabilities_json().tone` reports `accumulation` and
+`palette_exact`. That scene format has no pipelines for authored material programs,
+GPU particles or weighted transparency, which are refused at admission with the reason.
+
 There are at most four additional views, each 16–2,048 pixels per dimension,
 with at most 4,194,304 additional pixels in total. Device allocation limits and
 the 256 MiB active target budget apply as well. Retained targets, pending candidates

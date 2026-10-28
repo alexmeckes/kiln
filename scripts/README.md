@@ -898,6 +898,16 @@ delta. Each later pixel package adds one module and one registry line on each
 side (`cases/mod.rs`, `scripts/pixel-presentation/cases/index.mjs`). Output
 directories must be fresh.
 
+The `palette/` cases (`test-assets/pixel-art/palette/`, regenerate or verify with
+`python3 test-assets/pixel-art/palette/make_palette.py [--check]`) render 48 unlit
+sRGB colours with `post.tone_mapping: none` and require every 96×96 cell byte-exact on
+Metal, WebGPU and WebGL2, plus a counterfactual on the 8-bit linear target, identity and
+snap LUTs, and the dither crossfade. `--palette FILE.json` (a list of 48 `#rrggbb`
+strings) replaces the fixture palette in `palette/unlit48` and the counterfactual; for
+example `scripts/check-pixel-presentation.py --case palette/unlit48 --palette FILE.json`.
+LUT strips are texture assets: the example admits them with `Ctx::import_texture`
+(sha256 ids) and `fixture.json` carries their bytes for the browser check.
+
 ### Native desktop audio DSP
 
 `python3 scripts/check-native-audio-dsp.py --output NEW_DIRECTORY` reuses SDK
