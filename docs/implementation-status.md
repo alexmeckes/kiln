@@ -1168,9 +1168,15 @@ serialized between ticks and only read the simulation. `SaveSlots` requests
 `durability: 'strict'` for every readwrite transaction and resolves a write at
 `oncomplete`; `progressCommitted` fires after a progress write completed, for PS-8. The
 dev player is unchanged. The host test covers the branches on a fake IndexedDB;
-`scripts/check-ship-persistence.mjs` drives them in Chromium and WebKit, and its report
-holds the browser results. Durability on a real device, a Capacitor WebView (WEB-4) and
-two tabs on one origin are not established. See [web shipping](web-shipping.md#persistence).
+`scripts/check-ship-persistence.mjs` drives them in Chromium and WebKit on the action
+game before and after its progress migration (reload restores the exact checkpoint hash,
+the first autosave lands within 10 s of active time with a write latency of about 125 ms,
+a hidden tab saves, corrupt records are quarantined byte for byte, the third failure shows
+the recovery screen and changes nothing, Start new keeps every record, a build swap
+restores through the migration, and a recorded input sequence reaches the same state
+hashes with autosave on and off). Both browsers report durability `strict` for every
+readwrite transaction. Durability on a real device, a Capacitor WebView (WEB-4) and two
+tabs on one origin are not established. See [web shipping](web-shipping.md#persistence).
 
 ## Presentation primitives: viewports, masks and live fades
 

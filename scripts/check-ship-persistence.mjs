@@ -128,9 +128,27 @@ async function waitFor(predicate, label, milliseconds) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
+async function readBuilds(builds) {
+  for (const name of ['previous', 'current']) {
+    const manifest = JSON.parse(await readFile(join(builds[name], 'export-manifest.json'), 'utf8'));
+    assert.equal(manifest.shell, 'ship', 'Exports must be written with --shell ship');
+    report[`build_${name}`] = manifest.application_build?.build_id ?? null;
+  }
+  assert.notEqual(report.build_previous, report.build_current, 'The two builds must differ');
+  return builds;
+}
+
 // Builds N and N+1 of the upgrade fixture, both as ship exports. The fixture project is left
-// as it was found (the schema-2 contract).
+// as it was found (the schema-2 contract). --reuse-exports DIR takes the export-n and
+// export-n1 directories a previous run wrote there, for iteration.
 async function exportUpgradeBuilds() {
+  if (options.has('reuse-exports')) {
+    const directory = resolve(String(options.get('reuse-exports')));
+    return readBuilds({
+      previous: join(directory, 'export-n'),
+      current: join(directory, 'export-n1'),
+    });
+  }
   const upgrade = resolve(String(options.get('game-upgrade')));
   const web = resolve(String(options.get('web') || join(ROOT, 'web')));
   const engine = resolve(String(options.get('engine') || join(ROOT, 'target/debug/engine')));
@@ -169,13 +187,7 @@ async function exportUpgradeBuilds() {
   } finally {
     await writeFile(source, current);
   }
-  for (const name of ['previous', 'current']) {
-    const manifest = JSON.parse(await readFile(join(builds[name], 'export-manifest.json'), 'utf8'));
-    assert.equal(manifest.shell, 'ship', 'Exports must be written with --shell ship');
-    report[`build_${name}`] = manifest.application_build?.build_id ?? null;
-  }
-  assert.notEqual(report.build_previous, report.build_current, 'The two builds must differ');
-  return builds;
+  return readBuilds(builds);
 }
 
 // ------------------------------------------------------------------------ page helpers
@@ -261,12 +273,16 @@ function pumpFramesOnly() {
 }
 
 // Storage that cannot open: persistence reports it and the game plays without saving.
+// (Replacing the window property works in WebKit, where assigning to indexedDB.open does not stick.)
 function breakIndexedDb() {
-  indexedDB.open = () => {
-    const request = {};
-    setTimeout(() => request.onerror?.({}), 0);
-    return request;
+  const unavailable = {
+    open() {
+      const request = {};
+      setTimeout(() => request.onerror?.({}), 0);
+      return request;
+    },
   };
+  Object.defineProperty(window, 'indexedDB', { configurable: true, value: unavailable });
 }
 
 function reportHidden(hidden) {
@@ -847,8 +863,7 @@ function replayRecordedInput({ input, start, samples }) {
       advance();
       const after = tick();
       if (samples.includes(after) && !trace.some(([seen]) => seen === after)) {
-        const snapshot = window.enginePlayer.snapshot();
-        trace.push([snapshot.tick, snapshot.state_hash]);
+        trace.push([after, window.enginePlayer.snapshot().state_hash]);
       }
       await yieldToBrowser();
     }
@@ -890,7 +905,7 @@ async function autosaveDeterminism(row, kind, browser, server) {
     row,
     'autosave was off in the second',
     !off.final.enabled && off.final.exact.ok === 0,
-    off.final.source,
+    off.final,
   );
   record(
     row,

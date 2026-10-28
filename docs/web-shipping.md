@@ -174,6 +174,17 @@ tick}))` fires only after a progress write completed; PS-8 connects it to
 `source`, `restored_tick`, `recovery`, `game_id`, write counts and the last write's
 latency and tick.
 
+Measured in Playwright (Chromium 155 and WebKit 26.6, WebGL2, 390 x 844 at DPR 2, ship
+exports of the action game before and after its progress migration): the first exact
+autosave captures at tick 600, 9.95 s of active time after boot (10.2 s of wall time),
+and its write completes in 123 ms in Chromium and 130 ms in WebKit (5 ms and 8 ms on the
+small Arena fixture). Every readwrite transaction requests `strict`, and both browsers
+report `transaction.durability === 'strict'`, so WebKit honours the hint at the API level;
+whether either browser then flushes to the disk is not observable from a page. A restored
+exact slot re-saves to the same checkpoint hash; the third failure leaves all five stored
+records byte for byte; a build swap restores through the migration, keeps the old exact
+save in `superseded:*` and writes schema-2 progress next.
+
 ## `mountShip(api)`
 
 `player.js` imports `ship/ship.js` only under `data-shell="ship"` and calls it once.

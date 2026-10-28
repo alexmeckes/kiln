@@ -1227,7 +1227,8 @@ strict durability as the browser reports it, a corrupt record is quarantined byt
 the third failure shows the recovery screen and changes nothing, Start new keeps every
 record, a fatal Restart restores, the two-build migration, and a recorded input sequence
 on a synthetic clock with autosave on and off. `--export DIR` runs one ship export (no
-build swap). Needs `target/debug/engine`, `web/pkg`, wasm-bindgen 0.2.129 and Playwright's
+build swap); `--reuse-exports DIR` with `--game-upgrade` reuses the `export-n` and
+`export-n1` directories of an earlier run. Needs `target/debug/engine`, `web/pkg`, wasm-bindgen 0.2.129 and Playwright's
 browsers; it writes `recovery-*.png`, `fatal-*.png` and `report.json`. IndexedDB flushing
 to disk and a Capacitor WebView are not established. See
 [web shipping](../docs/web-shipping.md#persistence).
