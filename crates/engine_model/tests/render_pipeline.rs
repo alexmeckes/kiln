@@ -214,3 +214,108 @@ fn curved_primitives_admit_only_registered_kinds() {
             .is_empty()
     );
 }
+
+fn pixel_block() -> Value {
+    json!({"pixel_world_size":0.0260417,"min_internal":[240,480],"max_internal":[420,760]})
+}
+fn pixel_view(id: &str) -> Value {
+    json!({"id":id,"size":[96,96],"pixel_rect":[8,8,96,96],"camera":{"projection":"orthographic"}})
+}
+
+#[test]
+fn pixel_block_roundtrips_and_pipelines_without_it_serialize_unchanged() {
+    let plain = RenderPipeline::parse_value(json!({"views":[view("minimap")]})).unwrap();
+    let encoded = serde_json::to_value(&plain).unwrap();
+    assert!(encoded.get("pixel").is_none());
+    assert_eq!(
+        encoded["views"][0]["rect"],
+        json!([0.7f32, 0.0f32, 0.3f32, 0.3f32])
+    );
+    assert!(encoded["views"][0].get("pixel_rect").is_none());
+
+    let source =
+        json!({"hdr":"off","pixel":pixel_block(),"views":[pixel_view("mirror"),view("minimap")]});
+    assert!(valid(&source));
+    let pipeline = RenderPipeline::parse_value(source).unwrap();
+    assert!(pipeline.pixel.is_some());
+    assert_eq!(pipeline.views[0].pixel_rect, Some([8, 8, 96, 96]));
+    assert!(pipeline.views[0].rect.is_none());
+    assert_eq!(
+        RenderPipeline::parse_value(serde_json::to_value(&pipeline).unwrap()).unwrap(),
+        pipeline
+    );
+}
+
+#[test]
+fn pixel_mode_rejects_fxaa_and_unknown_or_out_of_range_blocks() {
+    assert!(valid(&json!({"pixel":pixel_block(),"post":{"fxaa":false}})));
+    assert!(!valid(&json!({"pixel":pixel_block(),"post":{"fxaa":true}})));
+    assert!(
+        valid(&json!({"post":{"fxaa":true}})),
+        "fxaa without pixel is unchanged"
+    );
+    for edit in [
+        json!({"extra":1}),
+        json!({"pixel_world_size":0}),
+        json!({"pixel_world_size":101}),
+        json!({"min_internal":[63,480]}),
+        json!({"max_internal":[420,1025]}),
+        json!({"max_internal":[239,760]}),
+        json!({"backdrop":[0,0,1.5]}),
+        json!({"overscan":5}),
+        json!({"overscan":0}),
+        json!({"snap_camera":false}),
+        json!({"fallback":"stretch"}),
+        json!({"outlines":{"depth_threshold":100.5}}),
+        json!({"outlines":{"normal_threshold":2.5}}),
+        json!({"outlines":{"kernel":"diamond"}}),
+    ] {
+        let mut block = pixel_block();
+        for (key, value) in edit.as_object().unwrap() {
+            block[key] = value.clone();
+        }
+        assert!(!valid(&json!({"pixel":block})), "{edit}");
+        assert!(
+            RenderPipeline::parse_value(json!({"pixel":block})).is_err(),
+            "{edit}"
+        );
+    }
+    assert!(valid(
+        &json!({"pixel":{"pixel_world_size":0.0001,"min_internal":[64,64],"max_internal":[1024,1024],"overscan":0,"subpixel_compensation":false}})
+    ));
+}
+
+#[test]
+fn pixel_rect_views_are_bounded_exclusive_and_need_the_pixel_block() {
+    let with = |view: Value| json!({"pixel":pixel_block(),"views":[view]});
+    assert!(valid(&with(pixel_view("mirror"))));
+    assert!(
+        !valid(&json!({"views":[pixel_view("mirror")]})),
+        "pixel_rect without pixel"
+    );
+    // Exactly one of rect and pixel_rect.
+    let mut both = pixel_view("mirror");
+    both["rect"] = json!([0, 0, 0.5, 0.5]);
+    assert!(!valid(&with(both)));
+    let mut neither = pixel_view("mirror");
+    neither.as_object_mut().unwrap().remove("pixel_rect");
+    assert!(!valid(&with(neither)));
+    // A rect view still draws over the surface in pixel mode.
+    assert!(valid(&with(view("minimap"))));
+    for rect in [
+        json!([8, 8, 96, 95]),
+        json!([8, 8, 95, 96]),
+        json!([145, 8, 96, 96]),
+        json!([8, 385, 96, 96]),
+        json!([8, 8, 96]),
+        json!([8, 8, 96, -1]),
+        json!([8.5, 8, 96, 96]),
+    ] {
+        let mut candidate = pixel_view("mirror");
+        candidate["pixel_rect"] = rect.clone();
+        assert!(!valid(&with(candidate)), "{rect}");
+    }
+    let mut at_limit = pixel_view("mirror");
+    at_limit["pixel_rect"] = json!([144, 384, 96, 96]);
+    assert!(valid(&with(at_limit)));
+}

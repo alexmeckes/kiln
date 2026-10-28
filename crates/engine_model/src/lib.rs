@@ -52,10 +52,15 @@ mod render_extension_validation;
 pub use render_detail::{LodDefinition, MeshLevel, MeshLodDefinition};
 mod debug_draw;
 pub mod gpu_particles;
+mod pixel_mode;
 mod render_pipeline;
 mod view_texture;
 pub use debug_draw::{
     DEBUG_CIRCLE_SEGMENTS, DEBUG_DRAW, DebugCircle, DebugDraw, DebugLine, MAX_DEBUG_SEGMENTS,
+};
+pub use pixel_mode::{
+    MAX_INTERNAL_SIDE, MAX_OVERSCAN, MIN_INTERNAL_SIDE, OutlineKernel, PIXEL_WORLD_SIZE_RANGE,
+    PixelFallback, PixelOutlineSettings, PixelSettings, validate_pixel_rect,
 };
 pub use render_pipeline::{
     BloomSettings, EnvironmentSettings, HdrMode, MAX_RENDER_VIEW_PIXELS, MAX_RENDER_VIEWS,

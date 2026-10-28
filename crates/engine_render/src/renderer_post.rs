@@ -7,6 +7,7 @@
 //! decide what is allocated. Everything else in a `RenderPipeline` (cameras,
 //! rectangles, opacity, order, exposure, tint, bloom, FXAA) is read from the
 //! active configuration every frame, so editing it allocates nothing.
+use super::pixel::FitInputs;
 use super::{compose, tone};
 use engine_model::{HdrMode, RenderPipeline, TransparencyMode};
 use std::cmp::Ordering;
@@ -20,8 +21,11 @@ pub(super) const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct AllocationKey {
     pub surface: [u32; 2],
-    /// Size of the primary view target; equal to `surface` until pixel mode.
+    /// Size of the primary view target: `surface`, or in pixel mode the fitted
+    /// internal image plus overscan.
     pub internal: [u32; 2],
+    /// What decides `internal` in pixel mode, kept so a resized surface can refit.
+    pub pixel: Option<FitInputs>,
     /// The resolved choice (adapter support applied), not the requested mode.
     pub hdr: bool,
     pub transparency: TransparencyMode,
@@ -38,9 +42,11 @@ impl AllocationKey {
         hdr: bool,
         shadow_map_size: u32,
     ) -> Self {
+        let pixel = config.pixel.as_ref().map(FitInputs::from);
         Self {
             surface,
-            internal: surface,
+            internal: pixel.map_or(surface, |inputs| inputs.target_size(surface)),
+            pixel,
             hdr,
             transparency: config.transparency,
             outline_targets: false,
@@ -56,7 +62,9 @@ impl AllocationKey {
     pub fn resized(&self, surface: [u32; 2]) -> Self {
         Self {
             surface,
-            internal: surface,
+            internal: self
+                .pixel
+                .map_or(surface, |inputs| inputs.target_size(surface)),
             ..self.clone()
         }
     }
@@ -68,6 +76,7 @@ impl AllocationKey {
     ) -> (
         [u32; 2],
         [u32; 2],
+        Option<FitInputs>,
         bool,
         u8,
         bool,
@@ -81,6 +90,7 @@ impl AllocationKey {
         (
             self.surface,
             self.internal,
+            self.pixel,
             self.hdr,
             transparency,
             self.outline_targets,
@@ -181,8 +191,13 @@ fn target_bytes([width, height]: [u32; 2], hdr: bool) -> u64 {
 /// Byte count and dimension check for an already validated configuration's key.
 pub(super) fn validate_allocation(key: &AllocationKey, max_dimension: u32) -> Result<u64, String> {
     let dimensions = std::iter::once(key.internal).chain(key.views.iter().map(|(_, size)| *size));
-    // Composition blends decoded linear values in an sRGB target before final encoding.
-    let mut bytes = u64::from(key.surface[0]) * u64::from(key.surface[1]) * 4;
+    // Composition blends decoded linear values in an sRGB target before final
+    // encoding. Pixel mode writes the surface directly and allocates no such target.
+    let mut bytes = if key.pixel.is_some() {
+        0
+    } else {
+        u64::from(key.surface[0]) * u64::from(key.surface[1]) * 4
+    };
     for dimensions in dimensions {
         if dimensions.iter().any(|v| *v == 0 || *v > max_dimension) {
             return Err("Render target exceeds the adapter's dimension limit".into());
@@ -286,7 +301,9 @@ pub(super) fn prepare(
         .map(|target| (&target.tone, &target.antialiased))
         .collect();
     Ok(Prepared {
-        compose: passes.compose.bind(device, key.surface, &sources),
+        compose: passes
+            .compose
+            .bind(device, key.surface, &sources, key.pixel.is_none()),
         key,
         bytes,
         primary,

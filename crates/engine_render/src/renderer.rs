@@ -43,6 +43,8 @@ mod morph;
 mod oit;
 #[path = "renderer_particles.rs"]
 mod particles;
+#[path = "renderer_pixel.rs"]
+mod pixel;
 #[path = "renderer_post.rs"]
 mod post;
 #[path = "renderer_primitives.rs"]
@@ -390,6 +392,9 @@ pub struct SceneRenderer {
     active_hdr: bool,
     active_view_size: [u32; 2],
     post_pass_count: usize,
+    /// Whether the last draw's primary camera was orthographic (the pixel receipt's
+    /// `ortho_height` exists only then).
+    pixel_ortho: bool,
     view_receipts: Vec<serde_json::Value>,
     presentation_time: f32,
     camera_buffer: wgpu::Buffer,
@@ -1106,6 +1111,7 @@ impl SceneRenderer {
             active_hdr: hdr_supported,
             active_view_size: [width, height],
             post_pass_count: 0,
+            pixel_ortho: false,
             view_receipts: Vec::new(),
             presentation_time: 0.,
             camera_buffer,
@@ -1374,10 +1380,16 @@ impl SceneRenderer {
                 "picking": "primary view geometry; fragment effects do not change picking",
                 "view_sampling": "read-only same entities and presentation time; each view submission precedes the next camera upload",
             });
-            value["scene_color_bytes"] = (u64::from(self.config.width)
-                * u64::from(self.config.height)
+            value["scene_color_bytes"] = (u64::from(active.key.internal[0])
+                * u64::from(active.key.internal[1])
                 * if active.key.hdr { 8 } else { 4 })
             .into();
+            value["pixel"] = pixel::receipt(
+                [self.config.width, self.config.height],
+                live.pixel.as_ref(),
+                self.pixel_ortho,
+                active.bytes,
+            );
         }
         // Counters since the renderer was created: a frame that only edits live
         // configuration must leave all three unchanged.
@@ -3279,6 +3291,7 @@ impl SceneRenderer {
             self.shadows = environment.shadows;
         }
         let primary_camera = self.camera.clone();
+        let primary_perspective = primary_camera.perspective;
         let primary_flags = (self.grid, self.gizmos);
         self.active_hdr = prepared.key.hdr;
         self.post_pass_count = 0;
@@ -3311,6 +3324,14 @@ impl SceneRenderer {
             self.grid = primary_flags.0;
             self.gizmos = primary_flags.1;
             self.active_view_size = prepared.primary.size;
+            if let Some(pixel) = &config.pixel
+                && !self.camera.perspective
+            {
+                // The projection spans the overscanned target in internal pixels of
+                // `pixel_world_size`; the visible image is its centre.
+                self.camera.ortho_height =
+                    (prepared.primary.size[1] as f64 * pixel.pixel_world_size) as f32;
+            }
             self.update_camera();
             self.draw_view(entities, particles, trails, &prepared.primary, &config.post)?;
             Ok(())
@@ -3381,20 +3402,38 @@ impl SceneRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Compose named views"),
             });
-        self.post_passes.compose.draw(
-            &self.queue,
-            &mut encoder,
-            &prepared.compose,
-            &config,
-            &view,
-            [self.config.width, self.config.height],
-        );
+        let surface = [self.config.width, self.config.height];
+        if let Some(pixel) = &config.pixel {
+            self.post_passes.compose.draw_pixel(
+                &self.queue,
+                &mut encoder,
+                &prepared.compose,
+                &config,
+                &compose::PixelDraw {
+                    settings: pixel,
+                    fit: &pixel::fit(surface, pixel),
+                    primary: &prepared.primary.tone,
+                },
+                &view,
+                surface,
+            );
+        } else {
+            self.post_passes.compose.draw(
+                &self.queue,
+                &mut encoder,
+                &prepared.compose,
+                &config,
+                &view,
+                surface,
+            );
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.ui_overlay.draw(&mut encoder, &view);
         self.queue.submit([encoder.finish()]);
         if let Some(frame) = frame {
             self.queue.present(frame);
         }
+        self.pixel_ortho = !primary_perspective;
         {
             let mut cache = self.render_cache.borrow_mut();
             cache.active_key = key;
