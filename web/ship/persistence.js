@@ -608,11 +608,39 @@ export class ShipPersistence {
   pass(reason, wants) {
     const captured = this.capture(wants);
     this.pending++;
-    const run = this.queue.then(() => this.commit(reason, captured));
+    const run = this.queue
+      .then(() => this.commit(reason, captured))
+      .then(
+        (result) => {
+          this.settle(result);
+          return result;
+        },
+        (error) => {
+          this.pending--;
+          throw error;
+        },
+      );
     this.queue = run.then(ignore, ignore);
-    return run.finally(() => {
-      this.pending--;
-    });
+    return run;
+  }
+
+  /**
+   * A pass is over: its records and ship-meta are written. The success counters advance in the
+   * same synchronous step that clears the pass from pending, so a reader that sees a completed
+   * write in status() never also sees that pass still in flight.
+   */
+  settle(result) {
+    this.pending--;
+    for (const kind of ['exact', 'progress']) {
+      const written = result[kind];
+      if (!written?.ok) continue;
+      Object.assign(this.stats[kind], {
+        ok: this.stats[kind].ok + 1,
+        last_ms: written.ms,
+        last_tick: written.tick,
+        last_error: null,
+      });
+    }
   }
 
   capture({ exact, progress }) {
@@ -642,7 +670,7 @@ export class ShipPersistence {
       if (exact.error) throw exact.error;
       await this.saves.write(EXACT, exact.json);
       this.meta.save_generation[EXACT] = generation;
-      return this.finish('exact', started, { slot: EXACT, generation, tick });
+      return this.finish(started, { slot: EXACT, generation, tick });
     } catch (error) {
       return this.fail('exact', error);
     }
@@ -658,7 +686,7 @@ export class ShipPersistence {
       await this.slotsForGame().write(String(index), progress.json, expected);
       this.meta.save_generation[name] = generation;
       this.ringNext = (index + 1) % RING_SIZE;
-      const written = this.finish('progress', started, { slot: name, generation, tick });
+      const written = this.finish(started, { slot: name, generation, tick });
       // Only now is the progress durable: the platform commit barrier hangs off this event.
       this.emit('progressCommitted', { slot: name, generation, tick });
       return written;
@@ -707,15 +735,8 @@ export class ShipPersistence {
     await this.records.put(META, fields);
   }
 
-  finish(kind, started, written) {
-    const ms = this.now() - started;
-    Object.assign(this.stats[kind], {
-      ok: this.stats[kind].ok + 1,
-      last_ms: ms,
-      last_tick: written.tick,
-    });
-    this.stats[kind].last_error = null;
-    return { ok: true, ...written, ms };
+  finish(started, written) {
+    return { ok: true, ...written, ms: this.now() - started };
   }
 
   fail(kind, error) {

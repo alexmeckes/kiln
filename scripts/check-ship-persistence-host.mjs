@@ -52,6 +52,8 @@ class FakeDatabase {
   queue = [];
   running = false;
   gate = null;
+  // Holds back oncomplete of a readwrite transaction by the ids it put: (ids) => deferred | null.
+  holdWhen = null;
   unavailable = false;
 
   transaction(name, mode, options) {
@@ -59,6 +61,7 @@ class FakeDatabase {
     const operations = [];
     let working;
     let aborted = false;
+    const written = [];
     const requestOf = (run) => {
       const request = {};
       operations.push(() => {
@@ -73,6 +76,7 @@ class FakeDatabase {
       put: (item) =>
         requestOf(() => {
           working.set(item.id, structuredClone(item));
+          written.push(item.id);
           return item.id;
         }),
       delete: (id) => requestOf(() => working.delete(id)),
@@ -88,6 +92,7 @@ class FakeDatabase {
       while (operations.length && !aborted) operations.shift()();
       if (aborted) return transaction.onabort?.();
       await this.gate?.promise;
+      await this.holdWhen?.(written)?.promise;
       if (mode === 'readwrite') this.records = working;
       transaction.oncomplete?.();
     });
@@ -773,6 +778,40 @@ function corrupt(database, name, json = garbage) {
   );
   await world.persistence.queue;
   checks.push('autosave: a write in flight is not doubled; a busy player defers it');
+}
+{
+  // The counters report a finished pass, never half of one. A pass is the exact write and then
+  // ship-meta; while the second transaction is still open the pass is in flight, so a reader
+  // that sees exact.ok advance (the browser check does, as its "write completed" signal) must
+  // also see pending at zero.
+  const database = new FakeDatabase();
+  const world = openPage(database, { requireCall: true });
+  await world.persistence.restore();
+  const before = database.readwrite().length;
+  const metaHold = deferred();
+  database.holdWhen = (ids) => (ids.includes(`${PREFIX}ship-meta`) ? metaHold : null);
+  world.frame(EXACT_INTERVAL_MS);
+  await until(() => database.readwrite().length >= before + 2, 'the ship-meta transaction');
+  for (let turn = 0; turn < 5; turn++) await settle();
+  assert.ok(slot(database, 'resume'), 'the exact record completed');
+  const metaOf = () => JSON.parse(slot(database, 'ship-meta').json);
+  assert.equal(metaOf().save_generation.resume, undefined, 'ship-meta is still being written');
+  let held = world.persistence.status();
+  assert.equal(held.pending, 1, 'the pass is still in flight');
+  assert.equal(held.exact.ok, 0, 'exact.ok does not advance before the pass finished');
+  assert.equal(held.exact.last_tick, null);
+  metaHold.resolve();
+  database.holdWhen = null;
+  await until(() => world.persistence.status().exact.ok >= 1, 'the pass to publish');
+  held = world.persistence.status();
+  assert.equal(held.pending, 0, 'exact.ok and pending change together');
+  assert.equal(held.exact.ok, 1);
+  assert.ok(
+    metaOf().save_generation.resume >= 1,
+    'ship-meta was written before the pass published',
+  );
+  assert.ok(held.exact.last_ms >= 0 && held.exact.last_tick === world.sim.tick);
+  checks.push('autosave: exact.ok is published with the finished pass, so pending is zero then');
 }
 {
   // flush: captures now, resolves at oncomplete, orders behind a write in flight, and

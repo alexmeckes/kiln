@@ -171,8 +171,11 @@ tick}))` fires only after a progress write completed; PS-8 connects it to
 `PlatformHost::committed`. The exact slot is never the commit basis.
 
 `window.enginePlayer.progress().persistence` (ship only) reports the state: `enabled`,
-`source`, `restored_tick`, `recovery`, `game_id`, write counts and the last write's
-latency and tick.
+`source`, `restored_tick`, `recovery`, `game_id`, `pending` (autosave passes in flight),
+write counts and the last write's latency and tick. A pass is the exact and progress
+writes plus `ship-meta`; its `ok` counts, latency and tick advance in the same step that
+lowers `pending`, only after all of them completed, so a reader that sees a new `ok` is
+not looking at a write still in flight.
 
 Measured in Playwright (Chromium 155 and WebKit 26.6, WebGL2, 390 x 844 at DPR 2, ship
 exports of the action game before and after its progress migration): the first exact
