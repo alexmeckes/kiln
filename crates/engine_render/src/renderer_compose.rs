@@ -1,27 +1,71 @@
 //! Named-view composition and the display-encoding pass. Views are blended into
 //! a full-surface composition target, then one pass encodes it onto the surface.
-//! Opacity, order and rectangles come from the active configuration every frame;
-//! the settings buffers and bind groups persist with the prepared targets.
+//! Pixel mode (`draw_pixel`) has no such target: pixel views are blended into the
+//! internal image, which one nearest (or sharp-bilinear) pass writes straight to the
+//! surface before `rect` views blend over it. Those translucent views mix in linear
+//! light on every surface: one that is not sRGB (a WebGPU canvas is `Rgba8Unorm` or
+//! `Bgra8Unorm`) is configured with its sRGB view format and the blend draws through
+//! that view, so the hardware decodes and encodes around the mix. Opacity, order and
+//! rectangles come from the active configuration every frame; the settings buffers and
+//! bind groups persist with the prepared targets.
+use super::pixel::PixelFit;
 use super::post::{
     DISPLAY_FORMAT, fullscreen_pass, fullscreen_pipeline, settings_buffer, texture, texture_layout,
     uniform_layout,
 };
 use super::program_shader;
 use bytemuck::{Pod, Zeroable};
-use engine_model::RenderPipeline;
+use engine_model::{PixelSettings, RenderPipeline, RenderView};
 
 /// Mirrors `ComposeSettings` in `compose.wgsl`.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
 struct ComposeSettings {
     /// Opacity, explicit display encoding, unused, unused.
     output: [f32; 4],
+    /// Pixel mode: origin x and y (surface pixels, or internal texels for a pixel
+    /// view), scale, overscan.
+    placement: [f32; 4],
+    /// Pixel mode: visible internal width and height, unused, unused.
+    visible: [f32; 4],
+    /// Pixel mode: sRGB colour of the bars, unused.
+    backdrop: [f32; 4],
+}
+impl ComposeSettings {
+    fn view(opacity: f32, encode: bool) -> Self {
+        Self {
+            output: [opacity, if encode { 1. } else { 0. }, 0., 0.],
+            ..Default::default()
+        }
+    }
+}
+
+/// The sRGB format a surface of `format` can be viewed as, when it is not sRGB itself
+/// and has one.
+fn linear_view_format(format: wgpu::TextureFormat) -> Option<wgpu::TextureFormat> {
+    let linear = format.add_srgb_suffix();
+    (!format.is_srgb() && linear.is_srgb()).then_some(linear)
+}
+/// The `view_formats` to configure a surface of `format` with, so translucent `rect`
+/// views blend in linear light: its sRGB view, when it has one.
+pub(super) fn surface_view_formats(format: wgpu::TextureFormat) -> Vec<wgpu::TextureFormat> {
+    linear_view_format(format).into_iter().collect()
 }
 
 pub(super) struct Compose {
     layout: wgpu::BindGroupLayout,
     blend: wgpu::RenderPipeline,
     display: wgpu::RenderPipeline,
+    /// Pixel mode: views blended into the internal image, and the passes that write
+    /// the internal image to the surface (nearest ×k, sharp-bilinear) and blend
+    /// `rect` views over it.
+    texel: wgpu::RenderPipeline,
+    nearest: wgpu::RenderPipeline,
+    sharp: wgpu::RenderPipeline,
+    /// Blends `rect` views over the surface: it targets the surface's sRGB view when it
+    /// has one (`linear`), so the mix happens in linear light.
+    over: wgpu::RenderPipeline,
+    linear: Option<wgpu::TextureFormat>,
     encode_surface: bool,
 }
 
@@ -33,14 +77,50 @@ struct Source {
     tone: wgpu::BindGroup,
     antialiased: wgpu::BindGroup,
 }
-/// Per-prepared-targets composition state: the target the views blend into, one
-/// source per view (primary first, then the configuration's views in order) and
-/// the display pass binding.
+/// The full-surface target the views blend into and the display pass binding.
+/// Pixel mode has neither.
+#[derive(Clone)]
+struct Composition {
+    target: wgpu::TextureView,
+    display: (wgpu::Buffer, wgpu::BindGroup),
+}
+/// Per-prepared-targets composition state: one source per view (primary first,
+/// then the configuration's views in order) and, outside pixel mode, the composition
+/// target.
 #[derive(Clone)]
 pub(super) struct Bindings {
-    composition: wgpu::TextureView,
+    composition: Option<Composition>,
     sources: Vec<Source>,
-    display: (wgpu::Buffer, wgpu::BindGroup),
+}
+
+/// What pixel mode composes: the authored settings, this surface's fit and the
+/// primary view's internal display image.
+pub(super) struct PixelDraw<'a> {
+    pub settings: &'a PixelSettings,
+    pub fit: &'a PixelFit,
+    pub primary: &'a wgpu::TextureView,
+    /// The surface through the view `rect` views blend through: its sRGB view
+    /// (`Compose::linear_view`), or the surface's own view when that is sRGB.
+    pub over: &'a wgpu::TextureView,
+}
+
+/// The views that have a rectangle of type `R` as `(source slot, rectangle,
+/// opacity)`, in composition order: by `order`, then id. Slot 0 is the primary view.
+fn ordered<R>(
+    config: &RenderPipeline,
+    rectangle: impl Fn(&RenderView) -> Option<R>,
+) -> Vec<(usize, R, f32)> {
+    let mut views: Vec<_> = config
+        .views
+        .iter()
+        .enumerate()
+        .filter_map(|(index, view)| Some((view, index + 1, rectangle(view)?)))
+        .collect();
+    views.sort_by(|a, b| (a.0.order, &a.0.id).cmp(&(b.0.order, &b.0.id)));
+    views
+        .into_iter()
+        .map(|(view, slot, rect)| (slot, rect, view.opacity))
+        .collect()
 }
 
 impl Compose {
@@ -61,26 +141,33 @@ impl Compose {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
+        let make = |entry, format, blend| {
+            fullscreen_pipeline(device, &pipeline_layout, &shader, entry, format, blend)
+        };
+        let linear = linear_view_format(surface);
         Self {
-            blend: fullscreen_pipeline(
-                device,
-                &pipeline_layout,
-                &shader,
-                "compose_fragment",
-                DISPLAY_FORMAT,
-                true,
-            ),
-            display: fullscreen_pipeline(
-                device,
-                &pipeline_layout,
-                &shader,
-                "compose_fragment",
-                surface,
-                false,
-            ),
+            blend: make("compose_fragment", DISPLAY_FORMAT, true),
+            display: make("compose_fragment", surface, false),
+            texel: make("compose_texel", DISPLAY_FORMAT, true),
+            nearest: make("compose_nearest", surface, false),
+            sharp: make("compose_sharp", surface, false),
+            over: make("compose_fragment", linear.unwrap_or(surface), true),
             layout,
+            linear,
             encode_surface: !surface.is_srgb(),
         }
+    }
+
+    /// The view of a surface frame that `rect` views blend through in pixel mode, when
+    /// the surface is not sRGB. The surface was configured with this view format
+    /// (`surface_view_formats`).
+    pub fn linear_view(&self, frame: &wgpu::Texture) -> Option<wgpu::TextureView> {
+        self.linear.map(|format| {
+            frame.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(format),
+                ..Default::default()
+            })
+        })
     }
 
     fn group(
@@ -106,23 +193,31 @@ impl Compose {
     }
 
     /// `sources` lists each view's tone-mapped and antialiased texture, primary
-    /// first, then the configuration's views in declaration order.
+    /// first, then the configuration's views in declaration order. Outside pixel mode
+    /// the views blend into a surface-sized composition target allocated here.
     pub fn bind(
         &self,
         device: &wgpu::Device,
         surface: [u32; 2],
         sources: &[(&wgpu::TextureView, &wgpu::TextureView)],
+        composition: bool,
     ) -> Bindings {
         let settings =
             |label| settings_buffer(device, std::mem::size_of::<ComposeSettings>(), label);
-        let composition = texture(
-            device,
-            surface,
-            DISPLAY_FORMAT,
-            "Linear-light composed views",
-        );
-        let display = settings("Persistent display settings");
-        let display_group = self.group(device, &composition, &display);
+        let composition = composition.then(|| {
+            let target = texture(
+                device,
+                surface,
+                DISPLAY_FORMAT,
+                "Linear-light composed views",
+            );
+            let display = settings("Persistent display settings");
+            let group = self.group(device, &target, &display);
+            Composition {
+                target,
+                display: (display, group),
+            }
+        });
         Bindings {
             sources: sources
                 .iter()
@@ -135,7 +230,6 @@ impl Compose {
                     }
                 })
                 .collect(),
-            display: (display, display_group),
             composition,
         }
     }
@@ -152,31 +246,34 @@ impl Compose {
         output: &wgpu::TextureView,
         size: [u32; 2],
     ) {
+        let composition = bindings
+            .composition
+            .as_ref()
+            .expect("outside pixel mode the targets own a composition target");
         let fxaa = config.post.fxaa;
         let mut order = vec![("primary", 0, [0., 0., 1., 1.], 1., i32::MIN)];
-        order.extend(config.views.iter().enumerate().map(|(index, view)| {
-            (
+        // Every view has a `rect` here: `pixel_rect` requires the pixel block.
+        order.extend(config.views.iter().enumerate().filter_map(|(index, view)| {
+            Some((
                 view.id.as_str(),
                 index + 1,
-                view.rect,
+                view.rect?,
                 view.opacity,
                 view.order,
-            )
+            ))
         }));
         order.sort_by_key(|(name, _, _, _, order)| (*order, *name));
         for (_, slot, _, opacity, _) in &order {
             queue.write_buffer(
                 &bindings.sources[*slot].settings,
                 0,
-                bytemuck::bytes_of(&ComposeSettings {
-                    output: [*opacity, 0., 0., 0.],
-                }),
+                bytemuck::bytes_of(&ComposeSettings::view(*opacity, false)),
             );
         }
         let mut composition_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Named view composition"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &bindings.composition,
+                view: &composition.target,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -209,13 +306,11 @@ impl Compose {
             composition_pass.draw(0..3, 0..1);
         }
         drop(composition_pass);
-        let (settings, group) = &bindings.display;
+        let (settings, group) = &composition.display;
         queue.write_buffer(
             settings,
             0,
-            bytemuck::bytes_of(&ComposeSettings {
-                output: [1., if self.encode_surface { 1. } else { 0. }, 0., 0.],
-            }),
+            bytemuck::bytes_of(&ComposeSettings::view(1., self.encode_surface)),
         );
         fullscreen_pass(
             encoder,
@@ -224,5 +319,143 @@ impl Compose {
             output,
             "Final display encoding",
         );
+    }
+
+    /// Pixel mode. Blend the pixel views into `primary` (the internal display image)
+    /// at their `pixel_rect` (offset by the overscan), write the internal image to
+    /// `output` ×k with nearest filtering (or sharp-bilinear when `fit.sharp`) with
+    /// bars of `backdrop`, then blend the `rect` views over the surface.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_pixel(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        bindings: &Bindings,
+        config: &RenderPipeline,
+        pixel: &PixelDraw,
+        output: &wgpu::TextureView,
+        size: [u32; 2],
+    ) {
+        let PixelDraw { settings, fit, .. } = pixel;
+        let m = pixel.fit.overscan;
+        let pixel_views = ordered(config, |view| view.pixel_rect);
+        for (slot, rect, opacity) in &pixel_views {
+            let mut view = ComposeSettings::view(*opacity, false);
+            view.placement = [(rect[0] + m) as f32, (rect[1] + m) as f32, 0., 0.];
+            queue.write_buffer(
+                &bindings.sources[*slot].settings,
+                0,
+                bytemuck::bytes_of(&view),
+            );
+        }
+        if !pixel_views.is_empty() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Pixel views into the internal image"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: pixel.primary,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.texel);
+            for (slot, rect, _) in &pixel_views {
+                pass.set_viewport(
+                    (rect[0] + m) as f32,
+                    (rect[1] + m) as f32,
+                    rect[2] as f32,
+                    rect[3] as f32,
+                    0.,
+                    1.,
+                );
+                pass.set_bind_group(0, &bindings.sources[*slot].tone, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+
+        let origin = fit.exact_origin(size);
+        let backdrop = settings.backdrop.map(|channel| channel as f32);
+        queue.write_buffer(
+            &bindings.sources[0].settings,
+            0,
+            bytemuck::bytes_of(&ComposeSettings {
+                output: [1., if self.encode_surface { 1. } else { 0. }, 0., 0.],
+                placement: [
+                    origin[0] as f32,
+                    origin[1] as f32,
+                    fit.scale[0] as f32,
+                    m as f32,
+                ],
+                visible: [fit.internal[0] as f32, fit.internal[1] as f32, 0., 0.],
+                backdrop: [backdrop[0], backdrop[1], backdrop[2], 0.],
+            }),
+        );
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Pixel compose to the surface"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: output,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(if fit.sharp {
+                &self.sharp
+            } else {
+                &self.nearest
+            });
+            pass.set_bind_group(0, &bindings.sources[0].tone, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        let rect_views = ordered(config, |view| view.rect);
+        if rect_views.is_empty() {
+            return;
+        }
+        // Through the sRGB view the hardware encodes the blended result; otherwise (a
+        // surface with no sRGB view) the shader does, and the mix is of encoded values.
+        let encode = self.linear.is_none() && self.encode_surface;
+        for (slot, _, opacity) in &rect_views {
+            queue.write_buffer(
+                &bindings.sources[*slot].settings,
+                0,
+                bytemuck::bytes_of(&ComposeSettings::view(*opacity, encode)),
+            );
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Rect views over the pixel surface"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: pixel.over,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.over);
+        for (slot, rect, _) in &rect_views {
+            pass.set_viewport(
+                rect[0] * size[0] as f32,
+                rect[1] * size[1] as f32,
+                rect[2] * size[0] as f32,
+                rect[3] * size[1] as f32,
+                0.,
+                1.,
+            );
+            pass.set_bind_group(0, &bindings.sources[*slot].tone, &[]);
+            pass.draw(0..3, 0..1);
+        }
     }
 }

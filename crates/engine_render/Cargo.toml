@@ -40,6 +40,10 @@ naga = { version = "=30.0.1", features = ["wgsl-in", "glsl-out"] }
 name = "runtime_rendering"
 required-features = ["native"]
 
+[[example]]
+name = "pixel_presentation"
+required-features = ["native"]
+
 [[test]]
 name = "render_status"
 required-features = ["native"]

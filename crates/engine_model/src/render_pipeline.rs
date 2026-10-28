@@ -1,5 +1,6 @@
 //! Portable render configuration. These authored values describe presentation;
 //! they never select a simulation camera or change entity activity/physics.
+use crate::pixel_mode::{PIXEL_WORLD_SIZE_RANGE, PixelSettings, validate_pixel_rect};
 use crate::{ComponentRegistry, Diagnostic};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -163,6 +164,9 @@ pub struct RenderPipeline {
     pub environment: Option<EnvironmentSettings>,
     pub transparency: TransparencyMode,
     pub post: PostProcessSettings,
+    /// Pixel presentation (docs/pixel-presentation.md); absent means pixel mode off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pixel: Option<PixelSettings>,
     /// Additional fixed-resolution targets, composited over the primary view.
     pub views: Vec<RenderView>,
 }
@@ -181,6 +185,12 @@ impl RenderPipeline {
         if let Some(environment) = &self.environment {
             environment.validate()?;
         }
+        if let Some(pixel) = &self.pixel {
+            pixel.validate()?;
+            if self.post.fxaa {
+                return Err("Pixel mode requires post.fxaa false".into());
+            }
+        }
         if self.hdr == HdrMode::Off && self.post.bloom.enabled {
             return Err("Bloom requires hdr auto or required; auto fallback must be reported by the renderer".into());
         }
@@ -191,6 +201,14 @@ impl RenderPipeline {
         let mut pixels = 0u64;
         for view in &self.views {
             view.validate()?;
+            if let Some(rect) = view.pixel_rect {
+                let pixel = self
+                    .pixel
+                    .as_ref()
+                    .ok_or("pixel_rect requires the pixel block")?;
+                validate_pixel_rect(rect, view.size, pixel.min_internal)
+                    .map_err(|message| format!("View {}: {message}", view.id))?;
+            }
             if !names.insert(&view.id) {
                 return Err(format!("Duplicate render view {}", view.id));
             }
@@ -255,6 +273,31 @@ fn validate_authored_numbers(value: &Value) -> Result<(), String> {
     if let Some(tint) = value.pointer("/post/tint").and_then(Value::as_array) {
         for number in tint {
             authored_number(Some(number), 0., 4., "/post/tint")?;
+        }
+    }
+    if let Some(pixel) = value.get("pixel").filter(|v| !v.is_null()) {
+        authored_number(
+            pixel.get("pixel_world_size"),
+            PIXEL_WORLD_SIZE_RANGE.0,
+            PIXEL_WORLD_SIZE_RANGE.1,
+            "/pixel/pixel_world_size",
+        )?;
+        if let Some(backdrop) = pixel.get("backdrop").and_then(Value::as_array) {
+            for number in backdrop {
+                authored_number(Some(number), 0., 1., "/pixel/backdrop")?;
+            }
+        }
+        for (field, high) in [
+            ("depth_threshold", 100.),
+            ("depth_slope", 1.),
+            ("normal_threshold", 2.),
+        ] {
+            authored_number(
+                pixel.pointer(&format!("/outlines/{field}")),
+                0.,
+                high,
+                &format!("/pixel/outlines/{field}"),
+            )?;
         }
     }
     if let Some(views) = value.get("views").and_then(Value::as_array) {
@@ -434,8 +477,14 @@ pub struct RenderView {
     pub size: [u32; 2],
     #[serde(default)]
     pub camera: RenderViewCamera,
-    /// Top-left normalized composition rectangle [x,y,width,height].
-    pub rect: [f32; 4],
+    /// Top-left normalized composition rectangle [x,y,width,height], drawn over the
+    /// composed surface. Exactly one of `rect` and `pixel_rect` is present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect: Option<[f32; 4]>,
+    /// Integer rectangle [x,y,width,height] in internal pixels from the top left of the
+    /// visible internal image (pixel mode only): composited before upscaling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixel_rect: Option<[u32; 4]>,
     #[serde(default)]
     pub order: i32,
     #[serde(default = "one")]
@@ -449,18 +498,27 @@ fn bounded(value: f32, min: f32, max: f32) -> bool {
 }
 impl RenderView {
     pub fn validate(&self) -> Result<(), String> {
+        let rect_ok = self.rect.is_none_or(|rect| {
+            rect.iter().all(|v| bounded(*v, 0., 1.))
+                && rect[2] > 0.
+                && rect[3] > 0.
+                && rect[0] + rect[2] <= 1.
+                && rect[1] + rect[3] <= 1.
+        });
         if !parameter_name(&self.id)
             || self.id == "primary"
             || self.size.iter().any(|n| !(16..=2048).contains(n))
-            || self.rect.iter().any(|v| !bounded(*v, 0., 1.))
-            || self.rect[2] <= 0.
-            || self.rect[3] <= 0.
-            || self.rect[0] + self.rect[2] > 1.
-            || self.rect[1] + self.rect[3] > 1.
+            || !rect_ok
             || !(-1024..=1024).contains(&self.order)
             || !bounded(self.opacity, 0., 1.)
         {
             return Err("View needs a unique ASCII name other than primary, dimensions 16..2048, an in-bounds normalized xywh rectangle, order +/-1024 and opacity 0..1".into());
+        }
+        if self.rect.is_some() == self.pixel_rect.is_some() {
+            return Err(format!(
+                "View {} needs exactly one of rect and pixel_rect",
+                self.id
+            ));
         }
         self.camera.validate()
     }
@@ -480,7 +538,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
     });
     registry.register_raw("engine.render_pipeline@1", json!({
         "description":"Read-only rendering configuration: primary scene plus up to four explicit offscreen camera views. Targets compose by (order,id); engine.view_texture@1 can sample their output as base color in the primary view. Consumers are excluded from all secondary views; no recursive feedback. Adapter HDR fallback is observable, never a simulation change.",
-        "fields":{"environment":"optional {light_direction:nonzero float3 -1..1,light_color:linear float3 0..100,ambient:linear float3 0..100,fog_color:linear float3 0..1,clear_color:sRGB float3 0..1,exposure:0.01..20,fog_density:0..1,shadows:bool}; defaults match host environment", "transparency":{"enum":["sorted","weighted"],"default":"sorted","description":"Weighted OIT requires float blending, bounds transparent triangles to4096 and radiance to64; additive effects follow resolve."},"hdr":{"enum":["off","auto","required"],"default":"auto"},"post":{"exposure":"0..16 default1","bloom":"{enabled:false,strength:0..4 default0.25,threshold:0..64 default1,radius:0.5..8 default2}","saturation":"0..4 default1","contrast":"0..4 default1","tint":"float3 0..4 default[1,1,1]","fxaa":"bool defaultfalse"},"views":"up to4 {id:ASCII identifier,size:[16..2048,16..2048],camera:{target,yaw,pitch,distance,ortho_height,projection,fov_y,near,far},rect:normalized xywh,order:+/-1024 default0,opacity:0..1 default1}"},
+        "fields":{"environment":"optional {light_direction:nonzero float3 -1..1,light_color:linear float3 0..100,ambient:linear float3 0..100,fog_color:linear float3 0..1,clear_color:sRGB float3 0..1,exposure:0.01..20,fog_density:0..1,shadows:bool}; defaults match host environment", "transparency":{"enum":["sorted","weighted"],"default":"sorted","description":"Weighted OIT requires float blending, bounds transparent triangles to4096 and radiance to64; additive effects follow resolve."},"hdr":{"enum":["off","auto","required"],"default":"auto"},"post":{"exposure":"0..16 default1","bloom":"{enabled:false,strength:0..4 default0.25,threshold:0..64 default1,radius:0.5..8 default2}","saturation":"0..4 default1","contrast":"0..4 default1","tint":"float3 0..4 default[1,1,1]","fxaa":"bool defaultfalse"},"pixel":"optional pixel mode {pixel_world_size:0.0001..100 metres per internal pixel required,min_internal:[64..1024,64..1024] required,max_internal:[64..1024,64..1024] required and at least min_internal,fallback:letterbox|sharp_bilinear default letterbox,backdrop:sRGB float3 0..1 default[0,0,0],overscan:integer 0..4 default1,snap_camera:bool defaulttrue,subpixel_compensation:bool defaulttrue and requires snap_camera and overscan>=1,outlines:{enabled:false,depth_threshold:0..100 default0.6,depth_slope:0..1 default0.0067,normal_threshold:0..2 default0.6,kernel:cross|square default cross}}; integer scale k, internal size and origin are device state reported by the renderer, not saved. Requires post.fxaa false","views":"up to4 {id:ASCII identifier,size:[16..2048,16..2048],camera:{target,yaw,pitch,distance,ortho_height,projection,fov_y,near,far},rect:normalized xywh drawn over the composed surface,pixel_rect:[x,y,w,h] integer internal pixels composited before upscaling (needs pixel, w and h equal size, inside min_internal), exactly one of rect and pixel_rect,order:+/-1024 default0,opacity:0..1 default1}"},
         "limits":{"additional_view_pixels":MAX_RENDER_VIEW_PIXELS,"additional_views":MAX_RENDER_VIEWS,"feedback":false}
     }), |value, path| {
         RenderPipeline::parse_value(value.clone()).err().map(|message| Diagnostic::new("invalid_render_pipeline",path,message)).into_iter().collect()
