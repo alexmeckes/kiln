@@ -1,7 +1,10 @@
 //! Portable render configuration. These authored values describe presentation;
 //! they never select a simulation camera or change entity activity/physics.
 use crate::pixel_mode::{PIXEL_WORLD_SIZE_RANGE, PixelSettings, validate_pixel_rect};
-use crate::{ComponentRegistry, Diagnostic};
+use crate::render_lut::{LutSettings, ToneMapping};
+use crate::{
+    AssetKind, AssetPathSegment, AssetReferenceDeclaration, ComponentRegistry, Diagnostic,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -267,6 +270,7 @@ fn validate_authored_numbers(value: &Value) -> Result<(), String> {
         ("/post/bloom/strength", 0., 4.),
         ("/post/bloom/threshold", 0., 64.),
         ("/post/bloom/radius", 0.5, 8.),
+        ("/post/lut/blend", 0., 1.),
     ] {
         authored_number(value.pointer(path), low, high, path)?;
     }
@@ -380,6 +384,9 @@ impl Default for BloomSettings {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct PostProcessSettings {
+    /// `aces` (default) or `none`, which skips the curve and clamps the graded colour.
+    #[serde(skip_serializing_if = "ToneMapping::is_aces")]
+    pub tone_mapping: ToneMapping,
     /// Multiplier of the scene environment exposure, applied during presentation.
     pub exposure: f32,
     pub bloom: BloomSettings,
@@ -387,16 +394,21 @@ pub struct PostProcessSettings {
     pub contrast: f32,
     pub tint: [f32; 3],
     pub fxaa: bool,
+    /// A colour grade applied after tone mapping (`render_lut.rs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lut: Option<LutSettings>,
 }
 impl Default for PostProcessSettings {
     fn default() -> Self {
         Self {
+            tone_mapping: ToneMapping::Aces,
             exposure: 1.,
             bloom: BloomSettings::default(),
             saturation: 1.,
             contrast: 1.,
             tint: [1.; 3],
             fxaa: false,
+            lut: None,
         }
     }
 }
@@ -412,7 +424,7 @@ impl PostProcessSettings {
         {
             return Err("Invalid postprocessing bounds: exposure 0..16; saturation/contrast/tint/bloom strength 0..4; threshold 0..64; radius 0.5..8".into());
         }
-        Ok(())
+        self.lut.as_ref().map_or(Ok(()), LutSettings::validate)
     }
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -538,9 +550,32 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
     });
     registry.register_raw("engine.render_pipeline@1", json!({
         "description":"Read-only rendering configuration: primary scene plus up to four explicit offscreen camera views. Targets compose by (order,id); engine.view_texture@1 can sample their output as base color in the primary view. Consumers are excluded from all secondary views; no recursive feedback. Adapter HDR fallback is observable, never a simulation change.",
-        "fields":{"environment":"optional {light_direction:nonzero float3 -1..1,light_color:linear float3 0..100,ambient:linear float3 0..100,fog_color:linear float3 0..1,clear_color:sRGB float3 0..1,exposure:0.01..20,fog_density:0..1,shadows:bool}; defaults match host environment", "transparency":{"enum":["sorted","weighted"],"default":"sorted","description":"Weighted OIT requires float blending, bounds transparent triangles to4096 and radiance to64; additive effects follow resolve."},"hdr":{"enum":["off","auto","required"],"default":"auto"},"post":{"exposure":"0..16 default1","bloom":"{enabled:false,strength:0..4 default0.25,threshold:0..64 default1,radius:0.5..8 default2}","saturation":"0..4 default1","contrast":"0..4 default1","tint":"float3 0..4 default[1,1,1]","fxaa":"bool defaultfalse"},"pixel":"optional pixel mode {pixel_world_size:0.0001..100 metres per internal pixel required,min_internal:[64..1024,64..1024] required,max_internal:[64..1024,64..1024] required and at least min_internal,fallback:letterbox|sharp_bilinear default letterbox,backdrop:sRGB float3 0..1 default[0,0,0],overscan:integer 0..4 default1,snap_camera:bool defaulttrue,subpixel_compensation:bool defaulttrue and requires snap_camera and overscan>=1,outlines:{enabled:false,depth_threshold:0..100 default0.6,depth_slope:0..1 default0.0067,normal_threshold:0..2 default0.6,kernel:cross|square default cross}}; integer scale k, internal size and origin are device state reported by the renderer, not saved. Requires post.fxaa false","views":"up to4 {id:ASCII identifier,size:[16..2048,16..2048],camera:{target,yaw,pitch,distance,ortho_height,projection,fov_y,near,far},rect:normalized xywh drawn over the composed surface,pixel_rect:[x,y,w,h] integer internal pixels composited before upscaling (needs pixel, w and h equal size, inside min_internal), exactly one of rect and pixel_rect,order:+/-1024 default0,opacity:0..1 default1}"},
+        "fields":{"environment":"optional {light_direction:nonzero float3 -1..1,light_color:linear float3 0..100,ambient:linear float3 0..100,fog_color:linear float3 0..1,clear_color:sRGB float3 0..1,exposure:0.01..20,fog_density:0..1,shadows:bool}; defaults match host environment", "transparency":{"enum":["sorted","weighted"],"default":"sorted","description":"Weighted OIT requires float blending, bounds transparent triangles to4096 and radiance to64; additive effects follow resolve."},"hdr":{"enum":["off","auto","required"],"default":"auto"},"post":{"exposure":"0..16 default1","bloom":"{enabled:false,strength:0..4 default0.25,threshold:0..64 default1,radius:0.5..8 default2}","saturation":"0..4 default1","contrast":"0..4 default1","tint":"float3 0..4 default[1,1,1]","fxaa":"bool defaultfalse","tone_mapping":"aces|none default aces; none is clamp(color*exposure*tint) with saturation and contrast in the usual order, no curve","lut":"optional {texture:sha256 texture asset of an N*N by N PNG strip,size:16|32,filter:nearest|linear default nearest,blend_to:optional sha256 texture of a second strip,blend:0..1 default0 and needs blend_to,blend_mode:dither|mix default dither}; the strip texel for sRGB channel indices (r,g,b) is x=b*N+r,y=g with row0 at the top; applied after tone mapping on each view's display image; dither picks one strip per internal pixel by a 4x4 Bayer threshold with blend quantized to 1/16, so a palette both strips map into is preserved; mix interpolates; both textures are declared references even while dormant"},"pixel":"optional pixel mode {pixel_world_size:0.0001..100 metres per internal pixel required,min_internal:[64..1024,64..1024] required,max_internal:[64..1024,64..1024] required and at least min_internal,fallback:letterbox|sharp_bilinear default letterbox,backdrop:sRGB float3 0..1 default[0,0,0],overscan:integer 0..4 default1,snap_camera:bool defaulttrue,subpixel_compensation:bool defaulttrue and requires snap_camera and overscan>=1,outlines:{enabled:false,depth_threshold:0..100 default0.6,depth_slope:0..1 default0.0067,normal_threshold:0..2 default0.6,kernel:cross|square default cross}}; integer scale k, internal size and origin are device state reported by the renderer, not saved. Requires post.fxaa false","views":"up to4 {id:ASCII identifier,size:[16..2048,16..2048],camera:{target,yaw,pitch,distance,ortho_height,projection,fov_y,near,far},rect:normalized xywh drawn over the composed surface,pixel_rect:[x,y,w,h] integer internal pixels composited before upscaling (needs pixel, w and h equal size, inside min_internal), exactly one of rect and pixel_rect,order:+/-1024 default0,opacity:0..1 default1}"},
         "limits":{"additional_view_pixels":MAX_RENDER_VIEW_PIXELS,"additional_views":MAX_RENDER_VIEWS,"feedback":false}
     }), |value, path| {
         RenderPipeline::parse_value(value.clone()).err().map(|message| Diagnostic::new("invalid_render_pipeline",path,message)).into_iter().collect()
     }).expect("unique render pipeline contract");
+    // A LUT used only at night is still a dependency: validation and export list both strips.
+    let lut = |field| {
+        [
+            AssetPathSegment::optional_field("post"),
+            AssetPathSegment::optional_field("lut"),
+            field,
+        ]
+    };
+    registry
+        .register_component_asset_references(
+            "engine.render_pipeline@1",
+            vec![
+                AssetReferenceDeclaration::new(
+                    AssetKind::Texture,
+                    lut(AssetPathSegment::field("texture")),
+                ),
+                AssetReferenceDeclaration::new(
+                    AssetKind::Texture,
+                    lut(AssetPathSegment::optional_field("blend_to")),
+                ),
+            ],
+        )
+        .expect("render pipeline asset references");
 }

@@ -1,4 +1,4 @@
-use engine_model::{HdrMode, RenderPipeline, SurfaceDefinition, builtin_registry};
+use engine_model::{HdrMode, RenderPipeline, SurfaceDefinition, ToneMapping, builtin_registry};
 use serde_json::{Value, json};
 
 #[test]
@@ -318,4 +318,90 @@ fn pixel_rect_views_are_bounded_exclusive_and_need_the_pixel_block() {
     let mut at_limit = pixel_view("mirror");
     at_limit["pixel_rect"] = json!([144, 384, 96, 96]);
     assert!(valid(&with(at_limit)));
+}
+
+fn lut_block() -> Value {
+    json!({"texture":"a".repeat(64),"size":16,"filter":"nearest","blend_to":"b".repeat(64),"blend":0.5,"blend_mode":"dither"})
+}
+
+#[test]
+fn lut_tone_mapping_defaults_to_aces_and_documents_without_it_serialize_unchanged() {
+    let plain = RenderPipeline::parse_value(json!({})).unwrap();
+    assert_eq!(plain.post.tone_mapping, ToneMapping::Aces);
+    assert!(plain.post.lut.is_none());
+    let encoded = serde_json::to_value(&plain).unwrap();
+    assert!(encoded["post"].get("tone_mapping").is_none());
+    assert!(encoded["post"].get("lut").is_none());
+
+    let source = json!({"hdr":"off","post":{"tone_mapping":"none","lut":lut_block()}});
+    assert!(valid(&source));
+    let pipeline = RenderPipeline::parse_value(source).unwrap();
+    assert_eq!(pipeline.post.tone_mapping, ToneMapping::None);
+    assert_eq!(pipeline.post.lut.as_ref().unwrap().blend, 0.5);
+    assert_eq!(
+        RenderPipeline::parse_value(serde_json::to_value(&pipeline).unwrap()).unwrap(),
+        pipeline
+    );
+    assert!(!valid(&json!({"post":{"tone_mapping":"reinhard"}})));
+}
+
+#[test]
+fn lut_bounds_are_rejected_at_authoring() {
+    for edit in [
+        json!({"size":24}),
+        json!({"size":null}),
+        json!({"texture":"not-a-hash"}),
+        json!({"blend":1.5}),
+        json!({"blend":-0.5}),
+        json!({"blend_mode":"add"}),
+        json!({"filter":"cubic"}),
+        json!({"extra":1}),
+    ] {
+        let mut lut = lut_block();
+        lut.as_object_mut()
+            .unwrap()
+            .extend(edit.as_object().unwrap().clone());
+        assert!(!valid(&json!({"post":{"lut":lut}})), "{edit}");
+    }
+    let mut missing = lut_block();
+    missing.as_object_mut().unwrap().remove("texture");
+    assert!(!valid(&json!({"post":{"lut":missing}})));
+    // A blend toward nothing is an authoring error; a dormant blend_to at 0 is not.
+    let mut alone = lut_block();
+    alone.as_object_mut().unwrap().remove("blend_to");
+    assert!(!valid(&json!({"post":{"lut":alone}})));
+    alone["blend"] = json!(0);
+    assert!(valid(&json!({"post":{"lut":alone}})));
+}
+
+#[test]
+fn lut_textures_are_declared_references_even_while_dormant() {
+    let registry = builtin_registry();
+    let references = |value: Value| {
+        registry
+            .component_asset_references("engine.render_pipeline@1", &value)
+            .unwrap()
+            .into_iter()
+            .map(|reference| (reference.field, reference.asset_id, reference.kind.as_str()))
+            .collect::<Vec<_>>()
+    };
+    // Blend 0 and the night strip is still a dependency, so export includes it.
+    let mut dormant = lut_block();
+    dormant["blend"] = json!(0);
+    assert_eq!(
+        references(json!({"post":{"lut":dormant}})),
+        [
+            ("/post/lut/blend_to".to_string(), "b".repeat(64), "texture"),
+            ("/post/lut/texture".to_string(), "a".repeat(64), "texture"),
+        ]
+    );
+    let mut single = lut_block();
+    single.as_object_mut().unwrap().remove("blend_to");
+    single["blend"] = json!(0);
+    assert_eq!(
+        references(json!({"post":{"lut":single}})),
+        [("/post/lut/texture".to_string(), "a".repeat(64), "texture")]
+    );
+    assert!(references(json!({})).is_empty());
+    assert!(references(json!({"post":{"exposure":2}})).is_empty());
 }
