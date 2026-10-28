@@ -9,12 +9,41 @@
 //! active configuration every frame, so editing it allocates nothing.
 use super::pixel::FitInputs;
 use super::{compose, tone};
-use engine_model::{HdrMode, RenderPipeline, TransparencyMode};
+use engine_model::{HdrMode, RenderPipeline, ToneMapping, TransparencyMode};
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 
 pub(super) const MAX_TARGET_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// The format scene colour accumulates in. `Rgba8UnormSrgb` stores encoded values and
+/// blends in linear light, so an unlit sRGB palette colour survives the dark end that
+/// the 8-bit linear `Rgba8Unorm` target merges; it is used when `hdr` resolves off in
+/// pixel mode with `tone_mapping: none`. Every other configuration keeps the format it
+/// always had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum Accumulation {
+    Rgba8Unorm,
+    Rgba8UnormSrgb,
+    Rgba16Float,
+}
+impl Accumulation {
+    pub fn format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::Rgba8Unorm => wgpu::TextureFormat::Rgba8Unorm,
+            Self::Rgba8UnormSrgb => wgpu::TextureFormat::Rgba8UnormSrgb,
+            Self::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
+        }
+    }
+    /// The name `capabilities_json().tone.accumulation` reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rgba8Unorm => "rgba8unorm",
+            Self::Rgba8UnormSrgb => "rgba8unorm_srgb",
+            Self::Rgba16Float => "rgba16float",
+        }
+    }
+}
 
 /// Every field that decides which textures exist, and nothing else. Two
 /// configurations with equal keys share one [`Prepared`].
@@ -28,6 +57,8 @@ pub(super) struct AllocationKey {
     pub pixel: Option<FitInputs>,
     /// The resolved choice (adapter support applied), not the requested mode.
     pub hdr: bool,
+    /// What `hdr`, pixel mode and `tone_mapping` resolve the scene format to.
+    pub accumulation: Accumulation,
     pub transparency: TransparencyMode,
     /// False until outline targets exist.
     pub outline_targets: bool,
@@ -48,6 +79,13 @@ impl AllocationKey {
             internal: pixel.map_or(surface, |inputs| inputs.target_size(surface)),
             pixel,
             hdr,
+            accumulation: if hdr {
+                Accumulation::Rgba16Float
+            } else if config.pixel.is_some() && config.post.tone_mapping == ToneMapping::None {
+                Accumulation::Rgba8UnormSrgb
+            } else {
+                Accumulation::Rgba8Unorm
+            },
             transparency: config.transparency,
             outline_targets: false,
             shadow_map_size,
@@ -78,6 +116,7 @@ impl AllocationKey {
         [u32; 2],
         Option<FitInputs>,
         bool,
+        Accumulation,
         u8,
         bool,
         u32,
@@ -92,6 +131,7 @@ impl AllocationKey {
             self.internal,
             self.pixel,
             self.hdr,
+            self.accumulation,
             transparency,
             self.outline_targets,
             self.shadow_map_size,
@@ -241,16 +281,22 @@ fn target(
     device: &wgpu::Device,
     passes: &Passes,
     size: [u32; 2],
-    hdr: bool,
+    accumulation: Accumulation,
     weighted: bool,
 ) -> Target {
-    let format = if hdr {
+    // Bloom needs float targets, so only the scene follows the accumulation format.
+    let format = if accumulation == Accumulation::Rgba16Float {
         wgpu::TextureFormat::Rgba16Float
     } else {
         wgpu::TextureFormat::Rgba8Unorm
     };
     let half = size.map(|v| v.div_ceil(2));
-    let scene = texture(device, size, format, "Linear scene accumulation");
+    let scene = texture(
+        device,
+        size,
+        accumulation.format(),
+        "Linear scene accumulation",
+    );
     let tone = texture(device, size, DISPLAY_FORMAT, "Tone mapped view");
     let antialiased = texture(device, size, DISPLAY_FORMAT, "Antialiased view");
     let bloom_a = texture(device, half, format, "Bloom extraction/vertical blur");
@@ -290,11 +336,11 @@ pub(super) fn prepare(
 ) -> Result<Prepared, String> {
     let bytes = validate_allocation(&key, max_dimension)?;
     let weighted = key.transparency == TransparencyMode::Weighted;
-    let primary = target(device, passes, key.internal, key.hdr, weighted);
+    let primary = target(device, passes, key.internal, key.accumulation, weighted);
     let views: Vec<Target> = key
         .views
         .iter()
-        .map(|(_, size)| target(device, passes, *size, key.hdr, weighted))
+        .map(|(_, size)| target(device, passes, *size, key.accumulation, weighted))
         .collect();
     let sources: Vec<_> = std::iter::once(&primary)
         .chain(&views)
@@ -400,6 +446,16 @@ pub(super) fn fullscreen_pass(
     output: &wgpu::TextureView,
     label: &str,
 ) {
+    fullscreen_pass_groups(encoder, pipeline, &[binding], output, label);
+}
+/// A fullscreen pass with bind groups 0, 1, … in order.
+pub(super) fn fullscreen_pass_groups(
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::RenderPipeline,
+    bindings: &[&wgpu::BindGroup],
+    output: &wgpu::TextureView,
+    label: &str,
+) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -414,7 +470,9 @@ pub(super) fn fullscreen_pass(
         ..Default::default()
     });
     pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, binding, &[]);
+    for (index, binding) in bindings.iter().enumerate() {
+        pass.set_bind_group(index as u32, *binding, &[]);
+    }
     pass.draw(0..3, 0..1);
 }
 
@@ -480,6 +538,54 @@ mod tests {
         assert_eq!(base.resized([160, 120]).surface, [160, 120]);
         assert_eq!(base.resized([160, 120]).internal, [160, 120]);
         assert_eq!(base.resized([320, 240]), base);
+    }
+
+    #[test]
+    fn accumulation_is_srgb_only_in_pixel_mode_with_tone_none_and_hdr_off() {
+        let pixel = json!({"pixel_world_size": 0.0260417, "min_internal": [240, 480],
+            "max_internal": [420, 760]});
+        let accumulation = |hdr: bool, with_pixel: bool, tone: &str| {
+            let config = pipeline(|v| {
+                v["post"]["tone_mapping"] = json!(tone);
+                if with_pixel {
+                    v["pixel"] = pixel.clone();
+                    v["views"] = json!([]);
+                }
+            });
+            AllocationKey::new(&config, [1080, 1920], hdr, 2048).accumulation
+        };
+        use Accumulation::*;
+        assert_eq!(accumulation(false, true, "none"), Rgba8UnormSrgb);
+        // Every other configuration keeps the format it always had.
+        assert_eq!(accumulation(false, true, "aces"), Rgba8Unorm);
+        assert_eq!(accumulation(false, false, "none"), Rgba8Unorm);
+        assert_eq!(accumulation(false, false, "aces"), Rgba8Unorm);
+        assert_eq!(accumulation(true, true, "none"), Rgba16Float);
+        assert_eq!(accumulation(true, false, "aces"), Rgba16Float);
+        assert_eq!(Rgba8UnormSrgb.format(), wgpu::TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(Rgba16Float.name(), "rgba16float");
+        // The grade is a live field: neither its strips nor its blend allocate.
+        let graded = |edit: fn(&mut Value)| {
+            let config = pipeline(|v| {
+                v["post"]["tone_mapping"] = json!("none");
+                v["pixel"] = pixel.clone();
+                v["views"] = json!([]);
+                edit(v);
+            });
+            AllocationKey::new(&config, [1080, 1920], false, 2048)
+        };
+        let plain = graded(|_| {});
+        for edit in [
+            (|v: &mut Value| v["post"]["lut"] = json!({"texture": "a".repeat(64), "size": 16}))
+                as fn(&mut Value),
+            |v: &mut Value| {
+                v["post"]["lut"] = json!({"texture": "c".repeat(64), "size": 32,
+                    "blend_to": "d".repeat(64), "blend": 0.75, "blend_mode": "mix",
+                    "filter": "linear"})
+            },
+        ] {
+            assert_eq!(plain, graded(edit));
+        }
     }
 
     #[test]

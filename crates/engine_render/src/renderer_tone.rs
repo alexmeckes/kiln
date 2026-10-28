@@ -1,13 +1,19 @@
-//! Bloom, exposure/tone mapping and FXAA. Each target owns one persistent
+//! Bloom, exposure/tone mapping, LUT grading and FXAA. Each target owns one persistent
 //! settings buffer and the bind groups for its textures, created with the
 //! target; a frame only rewrites the buffer and records the passes.
+//!
+//! The two display textures of a target are `tone` and `antialiased`, and a frame's
+//! result is always `tone` without FXAA and `antialiased` with it (`Target::output`).
+//! With a grade the passes alternate between them: tone mapping writes `antialiased`,
+//! the LUT pass reads it and writes `tone`, and FXAA then reads `tone`, as before.
+use super::lut::{self, Grade};
 use super::post::{
-    DISPLAY_FORMAT, fullscreen_pass, fullscreen_pipeline, settings_buffer, texture_layout,
-    uniform_layout,
+    DISPLAY_FORMAT, fullscreen_pass, fullscreen_pass_groups, fullscreen_pipeline, settings_buffer,
+    texture_layout, uniform_layout,
 };
 use super::program_shader;
 use bytemuck::{Pod, Zeroable};
-use engine_model::PostProcessSettings;
+use engine_model::{PostProcessSettings, ToneMapping};
 
 /// Mirrors `ToneSettings` in `tone.wgsl`.
 #[repr(C)]
@@ -16,11 +22,19 @@ struct ToneSettings {
     tone: [f32; 4],
     tint: [f32; 4],
     bloom: [f32; 4],
+    lut: [f32; 4],
+    view: [f32; 4],
 }
 impl ToneSettings {
-    fn new(post: &PostProcessSettings, exposure: f32, hdr: bool) -> Self {
+    fn new(post: &PostProcessSettings, exposure: f32, hdr: bool, grade: Option<&Grade>) -> Self {
+        let none = post.tone_mapping == ToneMapping::None;
         Self {
-            tone: [post.exposure * exposure, post.contrast, post.saturation, 0.],
+            tone: [
+                post.exposure * exposure,
+                post.contrast,
+                post.saturation,
+                if none { 1. } else { 0. },
+            ],
             tint: [post.tint[0], post.tint[1], post.tint[2], 1.],
             bloom: [
                 post.bloom.threshold,
@@ -28,6 +42,8 @@ impl ToneSettings {
                 post.bloom.radius,
                 if post.bloom.enabled && hdr { 1. } else { 0. },
             ],
+            lut: grade.map_or([0.; 4], |grade| grade.settings),
+            view: [grade.map_or(0, |grade| grade.overscan) as f32, 0., 0., 0.],
         }
     }
 }
@@ -37,6 +53,7 @@ pub(super) struct Tone {
     tone: wgpu::RenderPipeline,
     fxaa: wgpu::RenderPipeline,
     bloom_hdr: Option<[wgpu::RenderPipeline; 3]>,
+    pub lut: lut::Pipeline,
 }
 
 /// The textures of one target that the tone passes read and write.
@@ -59,6 +76,10 @@ pub(super) struct Bindings {
     settings: wgpu::Buffer,
     bloom: [Stage; 3],
     tone: Stage,
+    /// Tone mapping into `antialiased`, for a frame with a grade.
+    graded_tone: Stage,
+    /// The LUT pass: `antialiased` into `tone`.
+    lut: Stage,
     fxaa: Stage,
 }
 
@@ -95,6 +116,7 @@ impl Tone {
             tone: make("tone_fragment", DISPLAY_FORMAT),
             fxaa: make("fxaa_fragment", DISPLAY_FORMAT),
             bloom_hdr: hdr_supported.then(|| bloom(wgpu::TextureFormat::Rgba16Float)),
+            lut: lut::Pipeline::new(device, &layout, &shader),
             layout,
         }
     }
@@ -135,12 +157,16 @@ impl Tone {
                 stage(textures.bloom_b, textures.bloom_b, textures.bloom_a),
             ],
             tone: stage(textures.scene, textures.bloom_a, textures.tone),
+            graded_tone: stage(textures.scene, textures.bloom_a, textures.antialiased),
+            lut: stage(textures.antialiased, textures.antialiased, textures.tone),
             fxaa: stage(textures.tone, textures.tone, textures.antialiased),
             settings,
         }
     }
 
-    /// Record bloom, tone mapping and FXAA for one target; returns the pass count.
+    /// Record bloom, tone mapping, the optional LUT grade and FXAA for one target;
+    /// returns the pass count.
+    #[allow(clippy::too_many_arguments)]
     pub fn process(
         &self,
         queue: &wgpu::Queue,
@@ -149,11 +175,12 @@ impl Tone {
         post: &PostProcessSettings,
         exposure: f32,
         hdr: bool,
+        grade: Option<&Grade>,
     ) -> usize {
         queue.write_buffer(
             &bindings.settings,
             0,
-            bytemuck::bytes_of(&ToneSettings::new(post, exposure, hdr)),
+            bytemuck::bytes_of(&ToneSettings::new(post, exposure, hdr, grade)),
         );
         let mut count = 1;
         if post.bloom.enabled && hdr {
@@ -166,7 +193,11 @@ impl Tone {
             }
             count += 3;
         }
-        let stage = &bindings.tone;
+        let stage = if grade.is_some() {
+            &bindings.graded_tone
+        } else {
+            &bindings.tone
+        };
         fullscreen_pass(
             encoder,
             &self.tone,
@@ -174,6 +205,17 @@ impl Tone {
             &stage.output,
             "Final exposure and tone mapping",
         );
+        if let Some(grade) = grade {
+            let stage = &bindings.lut;
+            fullscreen_pass_groups(
+                encoder,
+                &self.lut.pipeline,
+                &[&stage.group, &grade.group],
+                &stage.output,
+                "LUT grade",
+            );
+            count += 1;
+        }
         if post.fxaa {
             let stage = &bindings.fxaa;
             fullscreen_pass(encoder, &self.fxaa, &stage.group, &stage.output, "FXAA");
