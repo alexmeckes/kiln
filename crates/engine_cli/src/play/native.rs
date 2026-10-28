@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
 };
 
 const OWNER: &str = "engine-native-play-cache-v1\n";
@@ -31,9 +31,22 @@ fn directory(path: &Path) -> Result<(), CliError> {
     }
 }
 
+/// The per-project play lease and its owned package directory. Closing the
+/// lease does not reliably release it: a process spawn on any thread briefly
+/// shares every descriptor, close-on-exec ones included, so the lock can
+/// outlive the close. Until a child holds the lease, dropping the cache
+/// releases it explicitly; after that it stays held until the child exits.
 struct Cache {
     path: PathBuf,
-    _lease: File,
+    lease: File,
+    child_holds_lease: bool,
+}
+impl Drop for Cache {
+    fn drop(&mut self) {
+        if !self.child_holds_lease {
+            let _ = fs2::FileExt::unlock(&self.lease);
+        }
+    }
 }
 impl Cache {
     fn acquire(root: &Path) -> Result<Self, CliError> {
@@ -63,14 +76,19 @@ impl Cache {
                 json!({"cause":e.to_string()}),
             )
         })?;
-        let path = play.join("native");
-        match fs::symlink_metadata(&path) {
+        let cache = Self {
+            path: play.join("native"),
+            lease,
+            child_holds_lease: false,
+        };
+        let path = &cache.path;
+        match fs::symlink_metadata(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                directory(&path)?;
+                directory(path)?;
                 crate::store::atomic_write_new(&path.join("owner"), OWNER.as_bytes())?;
             }
             _ => {
-                directory(&path)?;
+                directory(path)?;
                 let owner = path.join("owner");
                 if !fs::symlink_metadata(&owner)
                     .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
@@ -84,10 +102,6 @@ impl Cache {
                 }
             }
         }
-        let cache = Self {
-            path,
-            _lease: lease,
-        };
         cache.clear_package()?;
         Ok(cache)
     }
@@ -125,11 +139,36 @@ impl Cache {
     #[cfg(unix)]
     fn inherit(&self, inherit: bool) -> Result<(), CliError> {
         use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
-        let mut flags = fcntl_getfd(&self._lease)
+        let mut flags = fcntl_getfd(&self.lease)
             .map_err(|e| CliError::new("play_lease", e.to_string(), json!({})))?;
         flags.set(FdFlags::CLOEXEC, !inherit);
-        fcntl_setfd(&self._lease, flags)
+        fcntl_setfd(&self.lease, flags)
             .map_err(|e| CliError::new("play_lease", e.to_string(), json!({})))
+    }
+    /// Starts the player. Unix children retain the lease even if their launcher
+    /// dies. The lease is independent of source/build locks and lasts only for
+    /// this player's lifetime.
+    fn spawn(&mut self, command: &mut Command) -> Result<Child, CliError> {
+        #[cfg(unix)]
+        self.inherit(true)?;
+        let started = command.spawn();
+        #[cfg(unix)]
+        let reset = self.inherit(false);
+        let mut child = started.map_err(|e| {
+            CliError::new(
+                "play_start",
+                e.to_string(),
+                json!({"executable":Path::new(command.get_program())}),
+            )
+        })?;
+        #[cfg(unix)]
+        if let Err(error) = reset {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        self.child_holds_lease = cfg!(unix);
+        Ok(child)
     }
 }
 
@@ -169,7 +208,7 @@ pub(super) fn run(
         app_name: options.app_name.clone(),
         ..Default::default()
     };
-    let cache = Cache::acquire(root)?;
+    let mut cache = Cache::acquire(root)?;
     let output = cache.path.join("package");
     eprintln!(
         "{}",
@@ -198,26 +237,7 @@ pub(super) fn run(
     if let Some(path) = &options.report {
         command.arg("--report").arg(path);
     }
-    // Unix children retain the lease even if their launcher dies. The lease is
-    // independent of source/build locks and lasts only for this player's lifetime.
-    #[cfg(unix)]
-    cache.inherit(true)?;
-    let started = command.spawn();
-    #[cfg(unix)]
-    let reset = cache.inherit(false);
-    let mut child = started.map_err(|e| {
-        CliError::new(
-            "play_start",
-            e.to_string(),
-            json!({"executable":executable}),
-        )
-    })?;
-    #[cfg(unix)]
-    if let Err(error) = reset {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(error);
-    }
+    let mut child = cache.spawn(&mut command)?;
     eprintln!(
         "{}",
         json!({"event":"play_started","target":"native","pid":child.id(),"project":root,"scene":scene,"app_id":app_id,"launch_path":package["launch_path"],"studio_included":false,"hint":"Close the game window to finish. F5 saves; F9 loads paused; Escape pauses/resumes."})
@@ -245,11 +265,8 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    // Fork briefly inherits all descriptors before exec; keep lease tests isolated.
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[test]
     fn cache_lease_preserves_other_sessions_and_cleans_only_owned_outputs() {
-        let _test = TEST_LOCK.lock().unwrap();
         let root = tempfile::tempdir().unwrap();
         let cache = Cache::acquire(root.path()).unwrap();
         fs::create_dir(cache.path.join("package")).unwrap();
@@ -269,19 +286,28 @@ mod tests {
             development_id(&root.path().join("other"))
         );
     }
+    #[test]
+    fn dropped_lease_is_released_while_a_concurrent_spawn_shares_its_descriptor() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::acquire(root.path()).unwrap();
+        // What a spawn on another thread holds from fork until exec.
+        let shared = cache.lease.try_clone().unwrap();
+        drop(cache);
+        Cache::acquire(root.path()).unwrap();
+        drop(shared);
+    }
     #[cfg(unix)]
     #[test]
     fn running_child_retains_lease_after_launcher_drops_it() {
-        let _test = TEST_LOCK.lock().unwrap();
         let root = tempfile::tempdir().unwrap();
-        let cache = Cache::acquire(root.path()).unwrap();
-        cache.inherit(true).unwrap();
-        let mut child = Command::new("/bin/cat")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
+        let mut cache = Cache::acquire(root.path()).unwrap();
+        let mut child = cache
+            .spawn(
+                Command::new("/bin/cat")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null()),
+            )
             .unwrap();
-        cache.inherit(false).unwrap();
         drop(cache);
         let blocked = Cache::acquire(root.path()).err().map(|e| e.code);
         drop(child.stdin.take());
@@ -292,7 +318,6 @@ mod tests {
 
     #[test]
     fn unknown_cache_is_never_deleted() {
-        let _test = TEST_LOCK.lock().unwrap();
         let root = tempfile::tempdir().unwrap();
         let cache = root.path().join(".engine/play/native");
         fs::create_dir_all(&cache).unwrap();
