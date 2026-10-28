@@ -12,7 +12,7 @@
 //! The hooks never touch simulation state: ticks run through the same code as
 //! `PlayerRuntime::step` (`step_profiled` reads a clock and nothing else), and the checkpoint hash
 //! recorded every 600 ticks only reads. The API takes plain times, sizes and enums, no winit types,
-//! so CONT-6's raw-layer iOS host can call the same hooks.
+//! so the raw-layer iOS host (`native/mobile_scene.rs`) calls the same hooks at the same events.
 use super::Platform;
 use crate::{
     Result, VerifiedPackage,
@@ -96,10 +96,35 @@ impl Lab {
     /// A request that cannot run is refused: it writes a complete report whose `error` names the
     /// cause, and `run_headless` then ends the launch.
     pub(super) fn open(platform: &Platform, package: &VerifiedPackage) -> Self {
-        let Some(text) = device::request(platform) else {
+        Self::open_with(
+            device::request(platform),
+            || device::lab_dir(platform),
+            package,
+        )
+    }
+
+    /// `open` for the scene-lifecycle iOS host (`native/mobile_scene.rs`), which has no winit
+    /// `Platform`: the iOS request and directory never read one. A scene that disconnects and
+    /// reconnects starts a second host in the same process; only the first opens the lab, so the
+    /// second does not wipe the first run's outputs.
+    #[cfg(target_os = "ios")]
+    pub(crate) fn open_scene(package: &VerifiedPackage) -> Self {
+        static OPENED: AtomicBool = AtomicBool::new(false);
+        if OPENED.swap(true, Ordering::Relaxed) {
+            return Self::inactive();
+        }
+        Self::open_with(device::request_env(), device::lab_dir_home, package)
+    }
+
+    fn open_with(
+        text: Option<String>,
+        lab_dir: impl FnOnce() -> Option<PathBuf>,
+        package: &VerifiedPackage,
+    ) -> Self {
+        let Some(text) = text else {
             return Self::inactive();
         };
-        let Some(dir) = device::lab_dir(platform) else {
+        let Some(dir) = lab_dir() else {
             eprintln!("engine-lab: lab_directory_unavailable");
             return Self {
                 state: None,
@@ -884,9 +909,15 @@ mod device {
     pub const THERMAL_API: &str = "nsprocessinfo";
 
     pub fn request(_: &Platform) -> Option<String> {
-        std::env::var("ENGINE_LAB").ok().filter(|v| !v.is_empty())
+        request_env()
     }
     pub fn lab_dir(_: &Platform) -> Option<PathBuf> {
+        lab_dir_home()
+    }
+    pub fn request_env() -> Option<String> {
+        std::env::var("ENGINE_LAB").ok().filter(|v| !v.is_empty())
+    }
+    pub fn lab_dir_home() -> Option<PathBuf> {
         Some(PathBuf::from(std::env::var_os("HOME")?).join("Documents/engine-lab"))
     }
 

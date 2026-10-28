@@ -7,7 +7,12 @@
 //!
 //! `mobile.rs` keeps its loop private, so each piece reused from it is duplicated
 //! here and marked `dup:` with its origin, for MH-02a to fold back into one place.
-use super::{PlayerRuntime, admission, mobile_viewport::ui_viewport, resources::Resources};
+use super::{
+    PlayerRuntime, admission,
+    mobile::lab::{Lab, LabEvent, Phase},
+    mobile_viewport::ui_viewport,
+    resources::Resources,
+};
 use crate::{
     Result, SaveStore, VerifiedPackage,
     native_audio::NativeAudio,
@@ -16,7 +21,7 @@ use crate::{
 };
 use engine_render::SceneRenderer;
 use engine_runtime::ApplicationFactory;
-use std::{cell::Cell, ffi::c_void, fs, path::PathBuf, ptr::NonNull};
+use std::{cell::Cell, ffi::c_void, fs, path::PathBuf, ptr::NonNull, time::Instant};
 
 // dup: mobile.rs DT
 const DT: f64 = 1. / engine_core::TICK_HZ as f64;
@@ -78,6 +83,8 @@ struct Devices {
 
 pub struct SceneHost {
     root: PathBuf,
+    /// The lab hooks of `mobile.rs`, at the same events (SPK-2); inactive without a request.
+    lab: Lab,
     layer: NonNull<c_void>,
     /// Drawable size in pixels, kept while suspended so resume admits at the current size.
     pixels: [u32; 2],
@@ -214,6 +221,12 @@ impl SceneHost {
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
         let package = package()?;
+        let mut lab = Lab::open_scene(&package);
+        if let Some(done) = lab.run_headless() {
+            return Err(done
+                .err()
+                .unwrap_or_else(|| "lab headless run ended".into()));
+        }
         let runtime = PlayerRuntime::from_package(&package)?;
         if !matches!(runtime, PlayerRuntime::Scene(_)) {
             return Err("Initial mobile player supports single scenes, not world sessions".into());
@@ -230,6 +243,7 @@ impl SceneHost {
         let initial_checkpoint = runtime.engine().checkpoint()?;
         let mut host = Self {
             root,
+            lab,
             layer,
             pixels,
             scale,
@@ -265,6 +279,7 @@ impl SceneHost {
     /// every call, as the winit host's event loop stops after `fail`.
     pub fn fail(&mut self, error: String) {
         eprintln!("engine-mobile: {error}");
+        self.lab.lifecycle(LabEvent::Fault(&error));
         self.failure = Some(error);
         self.report();
         self.devices = None;
@@ -285,7 +300,7 @@ impl SceneHost {
             "trace_truncated":self.trace_truncated,"state":self.runtime.observation().ok()});
         match serde_json::to_vec(&report) {
             Ok(bytes) if bytes.len() <= 32 * 1024 * 1024 => {
-                if let Err(error) = fs::write(self.root.join("mobile-report.json"), bytes) {
+                if let Err(error) = fs::write(self.lab.full_report_path(&self.root), bytes) {
                     eprintln!("engine-mobile report: {error}");
                 }
             }
@@ -314,7 +329,7 @@ impl SceneHost {
         let mut renderer = pollster::block_on(SceneRenderer::create_native(
             instance,
             surface,
-            [width, height],
+            self.lab.surface_size([width, height]),
         ))?;
         renderer.set_grid(false);
         renderer.set_gizmos(false);
@@ -362,6 +377,8 @@ impl SceneHost {
             .last
             .replace(timestamp_s)
             .map_or(0., |last| (timestamp_s - last).max(0.));
+        self.lab
+            .frame_begin(Instant::now(), elapsed, self.accumulator);
         let rect = content_rect(self.pixels, self.scale, self.insets);
         let Some(devices) = self.devices.as_mut() else {
             return Ok(());
@@ -413,6 +430,7 @@ impl SceneHost {
             if !self.trace_truncated
                 && self.input_frames.len() < 4096
                 && self.trace_bytes + bytes <= 2 * 1024 * 1024
+                && self.lab.trace_inputs()
             {
                 self.trace_bytes += bytes;
                 self.input_frames.push(input.clone());
@@ -420,7 +438,7 @@ impl SceneHost {
                 self.trace_truncated = true;
             }
             let paused = self.runtime.paused();
-            self.runtime.step(input)?;
+            self.lab.step(&mut self.runtime, input)?;
             if self.runtime.paused() != paused {
                 devices.ui.cancel_input();
                 devices.input.reset();
@@ -438,12 +456,15 @@ impl SceneHost {
             return Ok(());
         }
         let engine = self.runtime.engine();
+        let t = self.lab.stamp();
         let frame = devices.ui.render_with_images(
             engine.world(),
             viewport.size[0],
             viewport.size[1],
             &devices.resources.ui_images,
         )?;
+        self.lab.time(Phase::Ui, t);
+        let t = self.lab.stamp();
         devices
             .overlay
             .resize(devices.size[0] as usize * devices.size[1] as usize * 4, 0);
@@ -459,6 +480,8 @@ impl SceneHost {
         devices
             .renderer
             .set_ui_overlay(devices.size[0], devices.size[1], &devices.overlay)?;
+        self.lab.time(Phase::Upload, t);
+        let t = self.lab.stamp();
         devices.renderer.set_scene_camera(
             engine.presentation_ref(),
             engine_features::follow_camera_view(engine.world())?,
@@ -484,9 +507,12 @@ impl SceneHost {
             &engine_features::extract_particles(engine.world())?,
             &engine_features::extract_trails(engine.world())?,
         )?;
+        self.lab.time(Phase::Render, t);
         devices.admitted = true;
         self.frames += 1;
-        if self.frames == 1 || self.frames.is_multiple_of(30) {
+        self.lab
+            .frame_end(self.accumulator, || devices.renderer.capabilities_json());
+        if self.lab.full_report_due(self.frames) {
             self.report();
         }
         Ok(())
@@ -512,6 +538,7 @@ impl SceneHost {
         };
         if width == 0 || height == 0 {
             devices.admitted = false;
+            self.lab.lifecycle(LabEvent::SurfaceLost);
             devices.ui.cancel_input();
             devices.input.reset();
             devices
@@ -526,7 +553,9 @@ impl SceneHost {
             devices.input.reset();
         }
         devices.size = size;
+        let [width, height] = self.lab.surface_size([width, height]);
         devices.renderer.resize(width, height)?;
+        self.lab.lifecycle(LabEvent::SurfaceRestored);
         devices
             .renderer
             .set_logical_size([size[0] as f32, size[1] as f32])?;
@@ -541,6 +570,7 @@ impl SceneHost {
         if let Some(devices) = &mut self.devices
             && devices.admitted
         {
+            self.lab.touch(phase);
             devices.ui.touch(
                 id,
                 phase,
@@ -589,6 +619,8 @@ impl SceneHost {
         self.focused = false;
         self.reset_clock();
         if was_running {
+            self.lab.lifecycle(LabEvent::Focused(false));
+            self.lab.lifecycle(LabEvent::Suspended);
             self.runtime
                 .write_slot(&self.store, &self.package.config.app_id)?;
         }
@@ -598,7 +630,11 @@ impl SceneHost {
     // dup: mobile.rs ApplicationHandler::resumed plus its Focused(true) arm
     fn resume(&mut self) -> Result<()> {
         self.open()?;
+        self.lab.lifecycle(LabEvent::Resumed);
         self.focused = self.devices.is_some();
+        if self.focused {
+            self.lab.lifecycle(LabEvent::Focused(true));
+        }
         self.reset_clock();
         if let Some(devices) = &mut self.devices {
             devices.ui.cancel_input();
