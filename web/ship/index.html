@@ -1,0 +1,42 @@
+<!doctype html>
+<!--
+  Ship shell entry. `engine export --target web --shell ship` writes this file as the
+  root index.html next to player.js, player.css and ship/. Its relative paths are the
+  export layout, so it is not meant to be served from web/ship/ in place.
+-->
+<html lang="en" data-shell="ship">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#090f18" />
+    <title>Game</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./player.css" />
+    <link rel="stylesheet" href="./ship/ship.css" />
+  </head>
+  <body>
+    <main id="game" aria-label="Game player">
+      <canvas id="canvas" tabindex="0" aria-label="Game viewport"></canvas>
+      <div id="game-ui" aria-label="Game interface"></div>
+    </main>
+    <div id="splash" role="status">
+      <p id="splash-label">Loading…</p>
+    </div>
+    <div
+      id="fatal"
+      role="alertdialog"
+      aria-labelledby="fatal-title"
+      aria-describedby="fatal-message"
+      hidden
+    >
+      <h1 id="fatal-title">The game stopped</h1>
+      <p id="fatal-message"></p>
+      <button id="fatal-restart" type="button">Restart</button>
+    </div>
+    <script type="module" src="./player.js"></script>
+  </body>
+</html>

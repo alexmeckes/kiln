@@ -1031,3 +1031,24 @@ identity. Publication probes the compiled native factory and rejects missing or
 incorrect simulation/authoring bindings while retaining the last good bundle.
 See [factory migration](build-identities.md#bind-identities-in-the-application-factory)
 and [edit-loop measurements](performance.md#gameplay-code-edit-loop--2026-10-19).
+
+### Web ship shell
+
+`engine export --target web --shell ship` writes the shipping player: no development
+navigation, playtest or progress panels, `viewport-fit=cover` with safe-area insets on
+the DOM UI, first-gesture audio unlock and resume, a back hook, a splash until the
+first submitted frame, a fatal screen and a canvas backing store at full device
+resolution (the dev player keeps its `devicePixelRatio` cap of 2). The dev player and
+its manifests are unchanged. Host tests, the export payload tests, Prettier and the
+browser acceptance (`scripts/check-ship-shell.mjs`: Chromium WebGL2 and WebGPU at
+390x844 and 412x915 with emulated safe areas, WebKit WebGL at 390x844, and the fatal
+and modal back cases) pass. The backing store is device pixels on every browser run:
+1170x2532 at DPR 3 and 1082x2402 at 2.625, checked against css size times
+`devicePixelRatio` rather than the observer the shell reads. Chromium reports
+`devicePixelContentBoxSize` and the shell uses it; Chromium is launched per ratio with
+`--force-device-scale-factor`, because its CDP device-scale emulation alone reports the
+box at css size (EI-095). WebKit has no box and takes `round(css x devicePixelRatio)`.
+Physical phones are not measured. Saves and
+restore (WEB-2), platform facts (WEB-6), the pacer's `requestAnimationFrame` policy
+(PX-16), GPU-loss recovery (WEB-3) and the Capacitor wrapper (WEB-4) are separate. See
+[web shipping](web-shipping.md).

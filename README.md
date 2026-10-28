@@ -491,7 +491,9 @@ For your own game, select its project and scene instead. Web export contains a
 standalone player, reachable scenes, referenced assets and payload hashes; it
 needs no engine service or Studio. Serve it over HTTPS or localhost with Wasm
 MIME support. Browser Save/Load uses IndexedDB. Optional project `CREDITS.md`
-attribution ships in the package.
+attribution ships in the package. Add `--shell ship` for the shipping player,
+which has no development navigation, playtest or progress panels
+([web shipping](docs/web-shipping.md)).
 
 Choose desktop or mobile flags from [the runtime table](#choose-a-runtime).
 Use a stable `--app-id com.example.game` for native saves and a fresh output

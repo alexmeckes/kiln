@@ -168,7 +168,7 @@ const renderer = {
   capabilities_json: () => '{"backend":"WebGl"}',
 };
 const context = vm.createContext({
-  mountPlaytest: () => ({ recorder: new PlaytestRecorder(), presented() {} }),
+  PlaytestRecorder,
   GameHost: FakeHost,
   RuntimeGeneration,
   WorldAssetPreloader,
@@ -189,6 +189,7 @@ const context = vm.createContext({
   URLSearchParams,
   location: { search: '?measure=1', pathname: '/index.html' },
   document: {
+    documentElement: { dataset: {} },
     querySelector: () => element('nav'),
     getElementById: element,
     addEventListener() {},
@@ -237,11 +238,16 @@ assert.equal(element('pause').disabled, false);
 assert.equal(counts.draws, 3, 'Restart preflights the replacement and resumes one RAF loop');
 assert.equal(callbacks.length, 1);
 assert.deepEqual(Object.keys(context.window.enginePlayer).sort(), [
+  'claimController',
+  'controllers',
+  'inputPreferences',
   'profile',
   'progress',
   'ready',
+  'releaseController',
   'report',
   'resetProfile',
+  'setInputPreferences',
   'setProfiling',
   'snapshot',
   'uiState',

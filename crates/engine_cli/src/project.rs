@@ -1,4 +1,5 @@
 //! Project operations shared by CLI, HTTP, and MCP transports.
+use crate::export::WebShell;
 use crate::store::{
     ApplyRequest, SceneStore, atomic_write_new, catalog_revision, digest, read_bounded,
 };
@@ -524,6 +525,18 @@ impl Project {
         web: &Path,
         output: &Path,
     ) -> Result<Value, CliError> {
+        self.export_web_shell(relative, web, output, WebShell::Dev)
+    }
+
+    /// The same payload for a chosen web player shell. Only `--target web` selects
+    /// `Ship`; packaged targets embed the dev player.
+    pub(crate) fn export_web_shell(
+        &self,
+        relative: &str,
+        web: &Path,
+        output: &Path,
+        shell: WebShell,
+    ) -> Result<Value, CliError> {
         let application_build = if crate::toolchain::has_manifest(&self.root) {
             Some(crate::toolchain::production_build(&self.root)?)
         } else {
@@ -569,7 +582,7 @@ impl Project {
         let web = fs::canonicalize(web).map_err(|e| CliError::io(web, e))?;
         // Export a positive allowlist. Studio source and service adapters never
         // enter the production package, even if the supplied web root grows.
-        let mut files = player_payloads(&web)?;
+        let mut files = player_payloads(&web, shell)?;
         // A single explicit attribution file is part of the runtime allowlist.
         // Do not recursively copy authoring folders or arbitrary project documents.
         if self
@@ -706,6 +719,9 @@ impl Project {
                 "development_service_required": false,
                 "application_build": application_build.as_ref().map(export_build_metadata)
             });
+            if shell == WebShell::Ship {
+                manifest["shell"] = json!("ship");
+            }
             if let Some(world) = &world {
                 manifest["entry_world"] = json!("world.json");
                 manifest["world_id"] = json!(world.bundle.root_scene);
@@ -803,9 +819,31 @@ pub fn is_asset_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn player_payloads(web: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
+/// Development panels the ship shell never exports. Their absence is the contract:
+/// a shipped build has no playtest or progress UI to find, only the recorder that
+/// every tick passes through.
+const DEV_ONLY_PAYLOADS: [&str; 5] = [
+    "playtest-panel.js",
+    "playtest.css",
+    "progress-panel.js",
+    "progress-cloud.js",
+    "progress-cloud-panel.js",
+];
+
+fn player_payloads(web: &Path, shell: WebShell) -> Result<Vec<(String, PathBuf)>, CliError> {
+    let entry = match shell {
+        WebShell::Dev => "player.html",
+        WebShell::Ship => "ship/index.html",
+    };
+    let ship_chrome = match shell {
+        WebShell::Dev => Vec::new(),
+        WebShell::Ship => vec![
+            ("ship/ship.js", "ship/ship.js"),
+            ("ship/ship.css", "ship/ship.css"),
+        ],
+    };
     [
-        ("index.html", "player.html"),
+        ("index.html", entry),
         ("player.js", "player.js"),
         ("player.css", "player.css"),
         ("player-runtime.js", "player-runtime.js"),
@@ -830,6 +868,8 @@ fn player_payloads(web: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
         ("pkg/engine_web_bg.wasm", "pkg/engine_web_bg.wasm"),
     ]
     .into_iter()
+    .filter(|(destination, _)| shell == WebShell::Dev || !DEV_ONLY_PAYLOADS.contains(destination))
+    .chain(ship_chrome)
     .chain(
         web.join("network-host.js")
             .exists()
@@ -1318,5 +1358,90 @@ mod build_profile_tests {
         split["identities"] = json!({"simulation":"c".repeat(64),"authoring":"d".repeat(64),
             "presentation":"e".repeat(64),"editor":"f".repeat(64)});
         assert_eq!(export_build_metadata(&split), split);
+    }
+}
+
+#[cfg(test)]
+mod payload_tests {
+    use super::*;
+
+    const DEV: [&str; 25] = [
+        "index.html",
+        "player.js",
+        "player.css",
+        "player-runtime.js",
+        "playtest-recorder.js",
+        "playtest-panel.js",
+        "playtest.css",
+        "game-host.js",
+        "controller-device.js",
+        "game-host-audio.js",
+        "audio-reverb.js",
+        "audio-stretch.js",
+        "game-host-ui.js",
+        "game-host-ui-images.js",
+        "game-host-widgets.js",
+        "desktop-storage.js",
+        "progress-storage.js",
+        "progress-panel.js",
+        "progress-cloud.js",
+        "progress-cloud-panel.js",
+        "package.json",
+        "pkg/engine_web.js",
+        "pkg/engine_web_bg.wasm",
+        "network-host.js",
+        "network-view-runtime.js",
+    ];
+
+    fn destinations(web: &Path, shell: WebShell) -> Vec<String> {
+        player_payloads(web, shell)
+            .unwrap()
+            .into_iter()
+            .map(|(destination, _)| destination)
+            .collect()
+    }
+
+    #[test]
+    fn export_payload_sets_list_the_dev_and_ship_players() {
+        let directory = tempfile::tempdir().unwrap();
+        // Export canonicalizes the web root before it lists payloads.
+        let web = fs::canonicalize(directory.path()).unwrap();
+        let web = web.as_path();
+        // Each source file holds its own name so the entry mapping is visible.
+        let sources = DEV.iter().filter(|name| **name != "index.html").chain(&[
+            "player.html",
+            "ship/index.html",
+            "ship/ship.js",
+            "ship/ship.css",
+        ]);
+        for file in sources {
+            let path = web.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, file).unwrap();
+        }
+
+        // The dev set is the pre-shell list in its original order; dev manifests
+        // list payloads in this order, so it must not change.
+        let mut expected_dev: Vec<&str> = DEV.to_vec();
+        assert_eq!(destinations(web, WebShell::Dev), expected_dev);
+
+        // The ship set drops the dev panels, adds the ship chrome before the optional
+        // network modules, and keeps the recorder every tick passes through.
+        expected_dev.retain(|name| !DEV_ONLY_PAYLOADS.contains(name));
+        let network = expected_dev.split_off(expected_dev.len() - 2);
+        expected_dev.extend(["ship/ship.js", "ship/ship.css"]);
+        expected_dev.extend(network);
+        assert_eq!(destinations(web, WebShell::Ship), expected_dev);
+
+        let entry = |shell| {
+            let payloads = player_payloads(web, shell).unwrap();
+            let (_, source) = payloads
+                .iter()
+                .find(|(name, _)| name == "index.html")
+                .unwrap();
+            fs::read_to_string(source).unwrap()
+        };
+        assert_eq!(entry(WebShell::Dev), "player.html");
+        assert_eq!(entry(WebShell::Ship), "ship/index.html");
     }
 }
