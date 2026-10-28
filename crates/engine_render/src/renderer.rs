@@ -1345,6 +1345,14 @@ impl SceneRenderer {
         {
             let live = &cache.active_config;
             let hdr_fallback = matches!(live.hdr, engine_model::HdrMode::Auto) && !active.key.hdr;
+            // Without pixel mode: blend into the composition target, then encode it.
+            // Pixel mode: pixel views, the compose pass, then `rect` views over it.
+            let composition_passes = if live.pixel.is_some() {
+                1 + usize::from(live.views.iter().any(|view| view.pixel_rect.is_some()))
+                    + usize::from(live.views.iter().any(|view| view.rect.is_some()))
+            } else {
+                2
+            };
             value["render_pipeline"] = serde_json::json!({
                 "transparency": live.transparency,
                 "weighted_transparency_supported": self.hdr_supported,
@@ -1369,9 +1377,9 @@ impl SceneRenderer {
                 "post": live.post,
                 "bloom_active": live.post.bloom.enabled && active.key.hdr,
                 "post_pass_count": self.post_pass_count,
-                "composition_pass_count": 2,
+                "composition_pass_count": composition_passes,
                 "scene_pass_count": (active.views.len() + 1) * 4,
-                "total_pass_count": self.post_pass_count + (active.views.len() + 1) * 4 + 2,
+                "total_pass_count": self.post_pass_count + (active.views.len() + 1) * 4 + composition_passes,
                 "scene_passes": [
                     "directional_shadow", "local_shadow_atlas",
                     "linear_scene_3d_and_2d", "editor_overlay"

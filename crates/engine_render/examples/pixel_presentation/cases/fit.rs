@@ -374,7 +374,19 @@ fn standard(ctx: &mut Ctx, expect: &Value) -> Result<(Vec<Assertion>, Image), St
 fn k4_1080x1920(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
     let mut expect = from_table([1080, 1920]);
     expect["ortho_height"] = json!(480. * PIXEL_WORLD_SIZE);
-    standard(ctx, &expect).map(|(assertions, _)| assertions)
+    let (mut assertions, _) = standard(ctx, &expect)?;
+    assertions.push(composition_passes(ctx, 1));
+    Ok(assertions)
+}
+/// Pixel mode composes in the pass that writes the surface, plus one for pixel views
+/// and one for `rect` views when the configuration has them.
+fn composition_passes(ctx: &Ctx, expected: u64) -> Assertion {
+    let passes = ctx.capabilities()["render_pipeline"]["composition_pass_count"].as_u64();
+    Assertion::check(
+        "pixel mode composes straight to the surface",
+        passes == Some(expected),
+        format!("{passes:?} composition passes, expected {expected}"),
+    )
 }
 fn k2_540x960(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
     let expect = expected(2, [270, 480], [0, 0], "integer");
@@ -550,6 +562,7 @@ fn pixel_view_1080x1920(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
         "blue half fills its exact cells",
         region_is(&image, [224, 32, 192, 384], view_blue),
     ));
+    assertions.push(composition_passes(ctx, 2));
     assertions.push(outside_untouched(ctx, &image, [32, 32, 384, 384])?);
     Ok(assertions)
 }

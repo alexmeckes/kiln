@@ -31,6 +31,16 @@ const receiptMatches = (ctx, expect) => {
     wrong.length ? wrong.join('; ') : JSON.stringify(receipt),
   );
 };
+// Pixel mode composes in the pass that writes the surface, plus one for pixel views and
+// one for rect views when the configuration has them.
+const compositionPasses = (ctx, expected) => {
+  const passes = ctx.capabilities().render_pipeline.composition_pass_count;
+  return assertion(
+    'pixel mode composes straight to the surface',
+    passes === expected,
+    `${passes} composition passes, expected ${expected}`,
+  );
+};
 const dimensions = (ctx, image) =>
   assertion(
     'capture is the surface',
@@ -103,7 +113,11 @@ async function outsideUntouched(ctx, image, rect) {
 }
 
 export const cases = {
-  'fit/k4_1080x1920': async (ctx) => (await standard(ctx, ctx.data.expect))[0],
+  'fit/k4_1080x1920': async (ctx) => {
+    const [assertions] = await standard(ctx, ctx.data.expect);
+    assertions.push(compositionPasses(ctx, 1));
+    return assertions;
+  },
   'fit/k2_540x960': async (ctx) => (await standard(ctx, ctx.data.expect))[0],
   // 1000×1800: k = 3, 334×600; the ceil rounding crops one pixel on each side.
   'fit/crop_1000x1800': async (ctx) => {
@@ -199,6 +213,7 @@ export const cases = {
     assertions.push(
       fromResult('blue half fills its exact cells', regionIs(image, [224, 32, 192, 384], viewBlue)),
     );
+    assertions.push(compositionPasses(ctx, 2));
     assertions.push(await outsideUntouched(ctx, image, [32, 32, 384, 384]));
     return assertions;
   },
