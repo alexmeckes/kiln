@@ -1,12 +1,13 @@
 use engine_cli::{project::Project, service::ProjectService};
 use engine_core::{
     EngineBuilder, SystemDescriptor,
-    progress::{ProgressContract, ProgressResources},
+    progress::{DurableSection, ProgressContract, ProgressResources},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeMap,
     fs,
     io::{Read, Write},
     net::TcpStream,
@@ -265,6 +266,81 @@ fn migration_previews_share_transports_without_startup_then_verify_fresh_entry()
         bytes
     );
     assert!(!directory.path().join("saves").exists());
+}
+
+const SECTION: &str = "engine.test_section@1";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Section {
+    gems: u32,
+}
+
+// The game above plus one engine-owned durable section that mirrors its progress.
+fn sectioned_application() -> Result<EngineBuilder, String> {
+    let mut builder = application()?;
+    builder.register_resource(SECTION, Section::default(), |_| Ok(()))?;
+    builder.register_durable_section(DurableSection {
+        name: SECTION.into(),
+        resource: SECTION.into(),
+        version: 1,
+        max_bytes: 1024,
+        capture: |world| {
+            Ok(json!({"gems":world.resource::<Current>().ok_or("Missing progress")?.completed}))
+        },
+        validate: |_, data| {
+            if data["gems"].as_u64().is_some_and(|gems| gems <= 100) {
+                Ok(())
+            } else {
+                Err("Gems exceed 100".into())
+            }
+        },
+        migrations: BTreeMap::new(),
+        seed: |data| Ok(data.clone()),
+    })?;
+    Ok(builder)
+}
+
+#[test]
+fn version_two_saves_with_engine_sections_inspect_prepare_and_verify() {
+    engine_runtime::install_application(sectioned_application).unwrap();
+    let (_directory, project) = fixture();
+    let observed = catalog(&project, "main.scene.json");
+    let captured = call(&project, json!({"action":"capture","path":"main.scene.json","guards":observed["guards"],
+        "ticks":2,"actions":[{"actions":{"complete":1}},{"actions":{"complete":1}}],"label":"Sections"}))
+    .unwrap();
+    let save_json = captured["capture"]["save_json"].as_str().unwrap();
+    let save: Value = serde_json::from_str(save_json).unwrap();
+    assert_eq!(save["version"], 2);
+    assert_eq!(save["data"], json!({"completed":2}));
+    assert_eq!(
+        save["engine"],
+        json!({SECTION:{"version":1,"data":{"gems":2}}})
+    );
+    let inspected = call(
+        &project,
+        json!({"action":"inspect","path":"main.scene.json","save_json":save_json}),
+    )
+    .unwrap();
+    assert_eq!(
+        inspected["save"]["compatibility"]["status"],
+        "current_schema_requires_validation"
+    );
+    let prepared = call(&project, json!({"action":"prepare","path":"main.scene.json","guards":observed["guards"],"save_json":save_json})).unwrap();
+    assert_eq!(
+        prepared["preparation"]["resource_seeds"][SECTION],
+        json!({"gems":2})
+    );
+    let verification = call(
+        &project,
+        json!({"action":"verify","path":"main.scene.json","guards":observed["guards"],
+        "save_json":save_json,"preparation_hash":prepared["preparation"]["preparation_hash"]}),
+    )
+    .unwrap();
+    let recaptured: Value =
+        serde_json::from_str(verification["verification"]["save_json"].as_str().unwrap()).unwrap();
+    assert_eq!(recaptured["engine"], save["engine"]);
+    assert_eq!(recaptured["data"], save["data"]);
 }
 
 #[test]

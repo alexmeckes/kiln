@@ -9,6 +9,8 @@ fn main() {
                 schema_version: 1,
                 label: format!("Level {level}"),
                 data: serde_json::json!({"level":level}),
+                engine: Default::default(),
+                summary: None,
                 provenance: ProgressProvenance {
                     application_identity: None,
                     catalog_hash: "0".repeat(64),

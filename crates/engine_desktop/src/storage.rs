@@ -332,7 +332,7 @@ impl SaveStore {
             let game_id = save["game_id"]
                 .as_str()
                 .ok_or("Progress save requires a game_id")?;
-            if save["version"] != 1
+            if !matches!(save["version"].as_u64(), Some(1 | 2))
                 || save["schema_version"]
                     .as_u64()
                     .is_none_or(|version| version == 0)
@@ -521,7 +521,11 @@ mod tests {
     }
 
     fn progress_item(version: u32, data: Value) -> Value {
-        let save = json!({"format":"engine-progress-save","version":1,"game_id":"com.example.quest",
+        progress_envelope_item(1, version, data)
+    }
+
+    fn progress_envelope_item(envelope: u32, version: u32, data: Value) -> Value {
+        let save = json!({"format":"engine-progress-save","version":envelope,"game_id":"com.example.quest",
             "schema_version":version,"label":"progress","data":data,"seed":17,
             "provenance":{"application_identity":null,"catalog_hash":"a".repeat(64)},"checksum":"b".repeat(64)}).to_string();
         json!({"id":"desktop:com.example.game:progress:com.example.quest:quick","slot":"quick",
@@ -628,6 +632,33 @@ mod tests {
             assert!(store.execute(serde_json::from_value(json!({"action":"put","item":item,"expected_revision":original["revision"]})).unwrap()).is_err());
             assert_eq!(fs::read(&path).unwrap(), before);
         }
+    }
+
+    #[test]
+    fn progress_envelope_versions_one_and_two_are_stored_and_others_refused() {
+        let (_temp, store) = store();
+        let put = |item: &Value, expected: Value| {
+            store.execute(
+                serde_json::from_value(
+                    json!({"action":"put","item":item,"expected_revision":expected}),
+                )
+                .unwrap(),
+            )
+        };
+        let one = progress_envelope_item(1, 1, json!({"level":1}));
+        let two = progress_envelope_item(2, 1, json!({"level":2}));
+        put(&one, Value::Null).unwrap();
+        put(&two, one["revision"].clone()).unwrap();
+        for envelope in [0, 3] {
+            let item = progress_envelope_item(envelope, 1, json!({"level":3}));
+            assert!(put(&item, two["revision"].clone()).is_err());
+        }
+        let stored = store
+            .execute(StorageRequest::Get {
+                id: two["id"].as_str().unwrap().into(),
+            })
+            .unwrap();
+        assert_eq!(stored, two);
     }
 
     #[test]

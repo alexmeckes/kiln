@@ -92,11 +92,16 @@ pub fn contract() -> Result<ProgressContract, String> {
 }
 
 pub fn builder() -> Result<EngineBuilder, String> {
+    builder_with(contract()?)
+}
+
+/// The same application around a caller-supplied contract, for example one with a summary hook.
+pub fn builder_with(contract: ProgressContract) -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
     builder.set_application_identity(&"b".repeat(64))?;
     builder.register_resource(PROGRESS, Campaign::default(), validate)?;
     builder.register_resource("demo.startup@1", StartupObservation::default(), |_| Ok(()))?;
-    builder.register_progress(contract()?)?;
+    builder.register_progress(contract)?;
     builder.add_startup_system(
         SystemDescriptor::new("demo.observe_progress"),
         |world, _| {
@@ -132,6 +137,8 @@ pub fn old_save() -> ProgressSave {
         schema_version: 1,
         label: "Legacy campaign".into(),
         data: json!({"coins":17}),
+        engine: BTreeMap::new(),
+        summary: None,
         provenance: ProgressProvenance {
             application_identity: Some("a".repeat(64)),
             catalog_hash: "a".repeat(64),
