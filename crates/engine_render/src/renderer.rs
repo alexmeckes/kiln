@@ -1418,7 +1418,7 @@ impl SceneRenderer {
                 "weighted_triangle_limit": 4096,
                 "weighted_radiance_limit": 64,
                 "hdr_requested": live.hdr,
-                "hdr_selected": active.key.accumulation.name(),
+                "hdr_selected": if active.key.hdr { "rgba16float" } else { "rgba8unorm" },
                 "hdr_supported": self.hdr_supported,
                 "hdr_active": active.key.hdr,
                 "fallback": if hdr_fallback {
