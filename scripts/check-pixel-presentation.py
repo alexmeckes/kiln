@@ -179,18 +179,19 @@ def main():
         failures += count
         rows = []
         if options.baseline_ref:
-            base_path = Path(options.base_worktree).resolve() if options.base_worktree else ROOT.with_name(ROOT.name + '-base')
-            if base_path.exists():
-                say('FAIL', f'base worktree path {base_path} already exists; remove it or pass --base-worktree')
+            path = Path(options.base_worktree).resolve() if options.base_worktree else ROOT.with_name(ROOT.name + '-base')
+            if path.exists():
+                # Not ours: leave it, and never reach the cleanup below.
+                say('FAIL', f'base worktree path {path} already exists; remove it or pass --base-worktree')
                 failures += 1
             else:
-                added = subprocess.run(['git', 'worktree', 'add', '--detach', str(base_path), options.baseline_ref],
+                added = subprocess.run(['git', 'worktree', 'add', '--detach', str(path), options.baseline_ref],
                                        cwd=ROOT, capture_output=True, text=True)
                 if added.returncode != 0:
                     say('FAIL', f'git worktree add {options.baseline_ref}: {added.stderr.strip()}')
                     failures += 1
-                    base_path = None
                 else:
+                    base_path = path
                     base_env = dict(env, CARGO_TARGET_DIR=str(ROOT / 'target'))
                     has_pixel = (base_path / PIXEL_SOURCE).is_file()
                     count, base = run_side('base-', f'[{options.baseline_ref}] ', base_path, base_env, out, logs,

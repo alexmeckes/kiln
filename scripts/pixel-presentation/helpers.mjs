@@ -88,6 +88,23 @@ export function crop(image, [x0, y0, width, height]) {
   return { width, height, data };
 }
 
+// The equal mix of two sRGB colours, blended in linear light (linear = true) or on the
+// encoded bytes. A translucent view over the surface must match the first.
+const decode = (byte) => {
+  const c = byte / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+};
+const encode = (value) => {
+  const c = Math.min(Math.max(value, 0), 1);
+  return Math.round((c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055) * 255);
+};
+export const mixRgb = (a, b, linear) =>
+  a.map((value, i) =>
+    linear ? encode((decode(value) + decode(b[i])) / 2) : Math.floor((value + b[i] + 1) / 2),
+  );
+// The largest channel difference between two colours.
+export const maxDelta = (a, b) => Math.max(...a.map((value, i) => Math.abs(value - b[i])));
+
 export const sameBytes = (a, b) =>
   a.width === b.width && a.height === b.height && a.data.every((value, i) => value === b.data[i]);
 

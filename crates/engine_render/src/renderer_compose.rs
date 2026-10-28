@@ -2,9 +2,12 @@
 //! a full-surface composition target, then one pass encodes it onto the surface.
 //! Pixel mode (`draw_pixel`) has no such target: pixel views are blended into the
 //! internal image, which one nearest (or sharp-bilinear) pass writes straight to the
-//! surface before `rect` views blend over it. Opacity, order and rectangles come
-//! from the active configuration every frame; the settings buffers and bind groups
-//! persist with the prepared targets.
+//! surface before `rect` views blend over it. Those translucent views mix in linear
+//! light on every surface: one that is not sRGB (a WebGPU canvas is `Rgba8Unorm` or
+//! `Bgra8Unorm`) is configured with its sRGB view format and the blend draws through
+//! that view, so the hardware decodes and encodes around the mix. Opacity, order and
+//! rectangles come from the active configuration every frame; the settings buffers and
+//! bind groups persist with the prepared targets.
 use super::pixel::PixelFit;
 use super::post::{
     DISPLAY_FORMAT, fullscreen_pass, fullscreen_pipeline, settings_buffer, texture, texture_layout,
@@ -37,6 +40,18 @@ impl ComposeSettings {
     }
 }
 
+/// The sRGB format a surface of `format` can be viewed as, when it is not sRGB itself
+/// and has one.
+fn linear_view_format(format: wgpu::TextureFormat) -> Option<wgpu::TextureFormat> {
+    let linear = format.add_srgb_suffix();
+    (!format.is_srgb() && linear.is_srgb()).then_some(linear)
+}
+/// The `view_formats` to configure a surface of `format` with, so translucent `rect`
+/// views blend in linear light: its sRGB view, when it has one.
+pub(super) fn surface_view_formats(format: wgpu::TextureFormat) -> Vec<wgpu::TextureFormat> {
+    linear_view_format(format).into_iter().collect()
+}
+
 pub(super) struct Compose {
     layout: wgpu::BindGroupLayout,
     blend: wgpu::RenderPipeline,
@@ -47,7 +62,10 @@ pub(super) struct Compose {
     texel: wgpu::RenderPipeline,
     nearest: wgpu::RenderPipeline,
     sharp: wgpu::RenderPipeline,
+    /// Blends `rect` views over the surface: it targets the surface's sRGB view when it
+    /// has one (`linear`), so the mix happens in linear light.
     over: wgpu::RenderPipeline,
+    linear: Option<wgpu::TextureFormat>,
     encode_surface: bool,
 }
 
@@ -81,6 +99,9 @@ pub(super) struct PixelDraw<'a> {
     pub settings: &'a PixelSettings,
     pub fit: &'a PixelFit,
     pub primary: &'a wgpu::TextureView,
+    /// The surface through the view `rect` views blend through: its sRGB view
+    /// (`Compose::linear_view`), or the surface's own view when that is sRGB.
+    pub over: &'a wgpu::TextureView,
 }
 
 /// The views that have a rectangle of type `R` as `(source slot, rectangle,
@@ -123,16 +144,30 @@ impl Compose {
         let make = |entry, format, blend| {
             fullscreen_pipeline(device, &pipeline_layout, &shader, entry, format, blend)
         };
+        let linear = linear_view_format(surface);
         Self {
             blend: make("compose_fragment", DISPLAY_FORMAT, true),
             display: make("compose_fragment", surface, false),
             texel: make("compose_texel", DISPLAY_FORMAT, true),
             nearest: make("compose_nearest", surface, false),
             sharp: make("compose_sharp", surface, false),
-            over: make("compose_fragment", surface, true),
+            over: make("compose_fragment", linear.unwrap_or(surface), true),
             layout,
+            linear,
             encode_surface: !surface.is_srgb(),
         }
+    }
+
+    /// The view of a surface frame that `rect` views blend through in pixel mode, when
+    /// the surface is not sRGB. The surface was configured with this view format
+    /// (`surface_view_formats`).
+    pub fn linear_view(&self, frame: &wgpu::Texture) -> Option<wgpu::TextureView> {
+        self.linear.map(|format| {
+            frame.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(format),
+                ..Default::default()
+            })
+        })
     }
 
     fn group(
@@ -386,17 +421,20 @@ impl Compose {
         if rect_views.is_empty() {
             return;
         }
+        // Through the sRGB view the hardware encodes the blended result; otherwise (a
+        // surface with no sRGB view) the shader does, and the mix is of encoded values.
+        let encode = self.linear.is_none() && self.encode_surface;
         for (slot, _, opacity) in &rect_views {
             queue.write_buffer(
                 &bindings.sources[*slot].settings,
                 0,
-                bytemuck::bytes_of(&ComposeSettings::view(*opacity, self.encode_surface)),
+                bytemuck::bytes_of(&ComposeSettings::view(*opacity, encode)),
             );
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Rect views over the pixel surface"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: output,
+                view: pixel.over,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {

@@ -63,7 +63,8 @@ With the optional `pixel` block ([pixel presentation](pixel-presentation.md); st
 `rect` and `pixel_rect: [x, y, w, h]`. `pixel_rect` (integer internal pixels, `w` and
 `h` equal to the view's `size`, inside `min_internal`) blends the view into the
 internal image before the integer upscale; `rect` views draw over the composed
-surface as above. `pixel_rect` without `pixel` is rejected, and pixel mode requires
+surface as above, blending in linear light at any opacity (a surface that is not sRGB
+is configured with its sRGB view format for it). `pixel_rect` without `pixel` is rejected, and pixel mode requires
 `post.fxaa: false`. Pixel mode composes straight to the surface and allocates no
 full-surface composition target.
 

@@ -3,7 +3,7 @@
 //! spheres with flat `engine.material@1` colours, an orthographic camera, `hdr: off`
 //! and `fxaa: false`. The contract's table is shared data:
 //! `test-assets/pixel-art/fit/fit-table.json`.
-use crate::images::{Image, bars_equal, blocks_uniform, colour_set};
+use crate::images::{Image, bars_equal, blocks_uniform, colour_set, max_delta, mix_rgb};
 use crate::{Assertion, Case, Ctx};
 use serde_json::{Value, json};
 
@@ -15,6 +15,13 @@ const PIXEL_WORLD_SIZE: f64 = 0.0260417;
 /// `[0.055, 0.043, 0.086]` as sRGB bytes.
 const BACKDROP: [u8; 3] = [14, 11, 22];
 const MIB: u64 = 1024 * 1024;
+/// The `rect` views' normalized rectangle: x 270..540, y 0..240 at 540×960.
+const RECT_VIEW: [f64; 4] = [0.5, 0.0, 0.5, 0.25];
+/// A blend's rounding: the hardware encodes the linear mix to 8 bits.
+const MIX_TOLERANCE: u8 = 2;
+/// How far apart linear-light and encoded-space mixes must be somewhere in the view for
+/// the case to tell them apart.
+const MIX_DISCRIMINATION: u8 = 8;
 
 fn table_row(surface: [u32; 2]) -> Value {
     let table: Value = serde_json::from_str(TABLE).expect("fit table is JSON");
@@ -239,8 +246,14 @@ pub fn cases() -> Vec<Case> {
         case(
             "rect_view_540x960",
             [540, 960],
-            mirror_scene(json!({"rect": [0.5, 0.0, 0.5, 0.25]})),
+            mirror_scene(json!({"rect": RECT_VIEW})),
             rect_view_540x960,
+        ),
+        case(
+            "rect_view_opacity_540x960",
+            [540, 960],
+            mirror_scene(json!({"rect": RECT_VIEW, "opacity": 0.5})),
+            rect_view_opacity_540x960,
         ),
         case("overscan_0_1_4", [1080, 1920], base.clone(), overscan_0_1_4),
         case(
@@ -396,14 +409,19 @@ fn k2_540x960(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
 fn crop_1000x1800(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
     let expect = expected(3, [334, 600], [-1, 0], "integer");
     let (mut assertions, image) = standard(ctx, &expect)?;
-    // The first and last columns are the cropped halves of texels 0 and 333.
+    // The first and last columns are the cropped halves of texels 0 and 333: texel 0
+    // shows two of its three pixels (columns 0-1), texel 1 spans columns 2-4 and
+    // texel 333 shows columns 998-999.
     let edge = |x: u32, y: u32| image.rgb(x, y);
     assertions.push(Assertion::check(
         "a cropped block shows two of its three pixels",
         (0..image.height).all(|y| {
-            edge(0, y) == edge(1, y) && edge(2, y) != edge(1, y) || edge(2, y) == edge(1, y)
-        }) && (0..image.height).all(|y| edge(998, y) == edge(999, y)),
-        "columns 0-1 and 998-999 are single texels",
+            edge(0, y) == edge(1, y)
+                && edge(2, y) == edge(3, y)
+                && edge(3, y) == edge(4, y)
+                && edge(998, y) == edge(999, y)
+        }),
+        "columns 0-1, 2-4 and 998-999 are single texels",
     ));
     Ok(assertions)
 }
@@ -567,26 +585,35 @@ fn pixel_view_1080x1920(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
     Ok(assertions)
 }
 
-/// Draw the same pipeline without the mirror view and require every pixel outside
-/// `rect` to match `image`: the view changes only its own cells.
-fn outside_untouched(ctx: &mut Ctx, image: &Image, rect: [u32; 4]) -> Result<Assertion, String> {
+/// The same pipeline drawn without the mirror view.
+fn bare_frame(ctx: &mut Ctx) -> Result<Image, String> {
     ctx.set_scene("without_view", &plain(json!({})))?;
     ctx.prepare_and_draw()?;
-    let bare = ctx.capture("without_view")?;
+    ctx.capture("without_view")
+}
+/// Every pixel outside `rect` matches the render without the view: the view changes
+/// only its own cells.
+fn outside_equal(image: &Image, bare: &Image, rect: [u32; 4]) -> Assertion {
     let inside = |x: u32, y: u32| {
         (rect[0]..rect[0] + rect[2]).contains(&x) && (rect[1]..rect[1] + rect[3]).contains(&y)
     };
     let differing = (0..image.height)
         .flat_map(|y| (0..image.width).map(move |x| (x, y)))
         .find(|&(x, y)| !inside(x, y) && image.rgb(x, y) != bare.rgb(x, y));
-    Ok(Assertion::check(
+    Assertion::check(
         "pixels outside the view equal the render without it",
         differing.is_none(),
         differing.map_or_else(
             || format!("outside {rect:?}"),
             |(x, y)| format!("pixel ({x}, {y}) differs"),
         ),
-    ))
+    )
+}
+/// Draw the pipeline without the mirror view and require every pixel outside `rect`
+/// to match `image`.
+fn outside_untouched(ctx: &mut Ctx, image: &Image, rect: [u32; 4]) -> Result<Assertion, String> {
+    let bare = bare_frame(ctx)?;
+    Ok(outside_equal(image, &bare, rect))
 }
 
 /// A `rect` view keeps today's behaviour in pixel mode: it is drawn over the composed
@@ -611,6 +638,50 @@ fn rect_view_540x960(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
     ];
     assertions.push(outside_untouched(ctx, &image, [270, 0, 270, 240])?);
     Ok(assertions)
+}
+
+/// A translucent `rect` view blends in linear light, as it does with pixel mode off,
+/// whatever the surface's format: its pixels are the linear-light mix of the frame
+/// without the view and the frame with the view at full opacity. (A surface that is not
+/// sRGB, such as a WebGPU canvas, must blend through its sRGB view; blending the
+/// encoded bytes lands tens of levels away on this fixture.)
+fn rect_view_opacity_540x960(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
+    let expect = expected(2, [270, 480], [0, 0], "integer");
+    ctx.record("expect", expect.clone());
+    ctx.prepare_and_draw()?;
+    let half = ctx.capture("")?;
+    ctx.set_scene(
+        "opaque",
+        &mirror_scene(json!({"rect": RECT_VIEW, "opacity": 1})),
+    )?;
+    ctx.prepare_and_draw()?;
+    let full = ctx.capture("opaque")?;
+    let bare = bare_frame(ctx)?;
+    let view = [270u32, 0, 270, 240];
+    let (mut worst, mut apart) = (0, 0);
+    for y in view[1]..view[1] + view[3] {
+        for x in view[0]..view[0] + view[2] {
+            let linear = mix_rgb(bare.rgb(x, y), full.rgb(x, y), true);
+            let encoded = mix_rgb(bare.rgb(x, y), full.rgb(x, y), false);
+            worst = worst.max(max_delta(half.rgb(x, y), linear));
+            apart = apart.max(max_delta(linear, encoded));
+        }
+    }
+    Ok(vec![
+        dimensions(ctx, &half),
+        receipt_matches(ctx, &expect),
+        Assertion::check(
+            "the translucent view is the linear-light mix of the frames without it and at full opacity",
+            worst <= MIX_TOLERANCE,
+            format!("largest channel difference {worst}, tolerance {MIX_TOLERANCE}"),
+        ),
+        Assertion::check(
+            "the fixture tells a linear-light mix from an encoded-space mix",
+            apart >= MIX_DISCRIMINATION,
+            format!("the two mixes differ by up to {apart} levels"),
+        ),
+        outside_equal(&half, &bare, view),
+    ])
 }
 
 /// Overscan renders extra rows and columns around the visible image and must not

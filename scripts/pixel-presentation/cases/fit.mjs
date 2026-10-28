@@ -9,13 +9,18 @@ import {
   crop,
   fromResult,
   matches,
+  maxDelta,
+  mixRgb,
   pack,
+  rgb,
   regionIs,
   sameBytes,
 } from '../helpers.mjs';
 
 const BACKDROP = [14, 11, 22]; // [0.055, 0.043, 0.086] as sRGB bytes
 const MIB = 1024 * 1024;
+const MIX_TOLERANCE = 2; // a blend's rounding: the hardware encodes the linear mix to 8 bits
+const MIX_DISCRIMINATION = 8; // how far apart the two mixes must be for the case to tell them apart
 
 const receiptMatches = (ctx, expect) => {
   const receipt = ctx.capabilities().pixel;
@@ -88,12 +93,15 @@ const bars = (image, left, right) => [
 const viewRed = (c) => c[0] > c[2] + 40;
 const viewBlue = (c) => c[2] > c[0] + 100;
 
-// Draw the same pipeline without the mirror view and require every pixel outside
-// `rect` to match `image`: the view changes only its own cells.
-async function outsideUntouched(ctx, image, rect) {
+// The same pipeline drawn without the mirror view.
+async function bareFrame(ctx) {
   await ctx.setScene('without_view');
   await ctx.prepareAndDraw();
-  const bare = await ctx.capture('without_view');
+  return ctx.capture('without_view');
+}
+// Every pixel outside `rect` matches the render without the view: the view changes only
+// its own cells.
+function outsideEqual(image, bare, rect) {
   let differing = null;
   for (let y = 0; y < image.height && !differing; y++)
     for (let x = 0; x < image.width; x++) {
@@ -111,6 +119,11 @@ async function outsideUntouched(ctx, image, rect) {
     differing ? `pixel (${differing[0]}, ${differing[1]}) differs` : `outside [${rect}]`,
   );
 }
+// Draw the pipeline without the mirror view and require every pixel outside `rect` to
+// match `image`.
+async function outsideUntouched(ctx, image, rect) {
+  return outsideEqual(image, await bareFrame(ctx), rect);
+}
 
 export const cases = {
   'fit/k4_1080x1920': async (ctx) => {
@@ -122,22 +135,21 @@ export const cases = {
   // 1000×1800: k = 3, 334×600; the ceil rounding crops one pixel on each side.
   'fit/crop_1000x1800': async (ctx) => {
     const [assertions, image] = await standard(ctx, ctx.data.expect);
-    const edge = (x, y) =>
-      pack([
-        image.data[(y * image.width + x) * 4],
-        image.data[(y * image.width + x) * 4 + 1],
-        image.data[(y * image.width + x) * 4 + 2],
-      ]);
+    // Texel 0 shows two of its three pixels (columns 0-1), texel 1 spans columns 2-4 and
+    // texel 333 shows columns 998-999.
+    const edge = (x, y) => pack(rgb(image, x, y));
     let cropped = true;
-    for (let y = 0; y < image.height; y++)
-      cropped &&=
-        ((edge(0, y) === edge(1, y) && edge(2, y) !== edge(1, y)) || edge(2, y) === edge(1, y)) &&
+    for (let y = 0; y < image.height && cropped; y++)
+      cropped =
+        edge(0, y) === edge(1, y) &&
+        edge(2, y) === edge(3, y) &&
+        edge(3, y) === edge(4, y) &&
         edge(998, y) === edge(999, y);
     assertions.push(
       assertion(
         'a cropped block shows two of its three pixels',
         cropped,
-        'columns 0-1 and 998-999 are single texels',
+        'columns 0-1, 2-4 and 998-999 are single texels',
       ),
     );
     return assertions;
@@ -233,6 +245,44 @@ export const cases = {
         regionIs(image, [412, 4, 124, 232], viewBlue),
       ),
       await outsideUntouched(ctx, image, [270, 0, 270, 240]),
+    ];
+  },
+  // A translucent rect view blends in linear light, as it does with pixel mode off,
+  // whatever the surface's format: the mix of the frame without the view and the frame
+  // with the view at full opacity. (A surface that is not sRGB, such as a WebGPU canvas,
+  // must blend through its sRGB view; encoded bytes land tens of levels away here.)
+  'fit/rect_view_opacity_540x960': async (ctx) => {
+    await ctx.prepareAndDraw();
+    const half = await ctx.capture('');
+    await ctx.setScene('opaque');
+    await ctx.prepareAndDraw();
+    const full = await ctx.capture('opaque');
+    const bare = await bareFrame(ctx);
+    const view = [270, 0, 270, 240];
+    let worst = 0;
+    let apart = 0;
+    for (let y = view[1]; y < view[1] + view[3]; y++)
+      for (let x = view[0]; x < view[0] + view[2]; x++) {
+        const below = rgb(bare, x, y);
+        const above = rgb(full, x, y);
+        const linear = mixRgb(below, above, true);
+        worst = Math.max(worst, maxDelta(rgb(half, x, y), linear));
+        apart = Math.max(apart, maxDelta(linear, mixRgb(below, above, false)));
+      }
+    return [
+      dimensions(ctx, half),
+      receiptMatches(ctx, ctx.data.expect),
+      assertion(
+        'the translucent view is the linear-light mix of the frames without it and at full opacity',
+        worst <= MIX_TOLERANCE,
+        `largest channel difference ${worst}, tolerance ${MIX_TOLERANCE}`,
+      ),
+      assertion(
+        'the fixture tells a linear-light mix from an encoded-space mix',
+        apart >= MIX_DISCRIMINATION,
+        `the two mixes differ by up to ${apart} levels`,
+      ),
+      outsideEqual(half, bare, view),
     ];
   },
   // Overscan renders extra rows and columns and must not change what is visible.

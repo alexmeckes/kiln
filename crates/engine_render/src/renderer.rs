@@ -599,6 +599,9 @@ impl SceneRenderer {
             {
                 config.format = format;
             }
+            // A surface that is not sRGB (a WebGPU canvas) is viewable as sRGB, which
+            // pixel mode's translucent `rect` views blend through.
+            config.view_formats = compose::surface_view_formats(config.format);
             surface.configure(&device, &config);
             config
         } else {
@@ -3412,6 +3415,9 @@ impl SceneRenderer {
             });
         let surface = [self.config.width, self.config.height];
         if let Some(pixel) = &config.pixel {
+            let linear_view = frame
+                .as_ref()
+                .and_then(|frame| self.post_passes.compose.linear_view(&frame.texture));
             self.post_passes.compose.draw_pixel(
                 &self.queue,
                 &mut encoder,
@@ -3421,6 +3427,7 @@ impl SceneRenderer {
                     settings: pixel,
                     fit: &pixel::fit(surface, pixel),
                     primary: &prepared.primary.tone,
+                    over: linear_view.as_ref().unwrap_or(&view),
                 },
                 &view,
                 surface,

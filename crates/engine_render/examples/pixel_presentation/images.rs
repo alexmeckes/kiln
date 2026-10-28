@@ -82,6 +82,40 @@ pub fn colour_set(image: &Image) -> BTreeSet<[u8; 3]> {
     colours
 }
 
+/// The equal mix of two sRGB colours, blended in linear light (`linear`) or directly
+/// on the encoded bytes. A translucent view over the surface must match the first.
+pub fn mix_rgb(a: [u8; 3], b: [u8; 3], linear: bool) -> [u8; 3] {
+    let decode = |byte: u8| {
+        let c = f64::from(byte) / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let encode = |c: f64| {
+        let c = c.clamp(0., 1.);
+        let encoded = if c <= 0.0031308 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1. / 2.4) - 0.055
+        };
+        (encoded * 255.).round() as u8
+    };
+    std::array::from_fn(|i| {
+        if linear {
+            encode((decode(a[i]) + decode(b[i])) / 2.)
+        } else {
+            (u16::from(a[i]) + u16::from(b[i])).div_ceil(2) as u8
+        }
+    })
+}
+
+/// The largest channel difference between two colours.
+pub fn max_delta(a: [u8; 3], b: [u8; 3]) -> u8 {
+    (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0)
+}
+
 #[allow(dead_code)]
 const MAX_SHIFT: i32 = 8;
 /// The integer translation `[dx, dy]` (within ±8 pixels) that turns `a` into `b`
@@ -146,6 +180,15 @@ mod tests {
         assert!(bars_equal(&split, [1, 0, 2, 2], [1, 2, 3]).is_err());
         assert!(bars_equal(&split, [3, 0, 2, 1], [9, 9, 9]).is_err());
         assert_eq!(colour_set(&split).len(), 2);
+    }
+
+    #[test]
+    fn mixes_blend_in_linear_light_or_encoded_space() {
+        // Half of white and black is 188 in linear light, 128 on the encoded bytes.
+        assert_eq!(mix_rgb([255; 3], [0; 3], true), [188; 3]);
+        assert_eq!(mix_rgb([255; 3], [0; 3], false), [128; 3]);
+        assert_eq!(mix_rgb([10, 20, 30], [10, 20, 30], true), [10, 20, 30]);
+        assert_eq!(max_delta([1, 9, 3], [4, 7, 3]), 3);
     }
 
     #[test]

@@ -878,7 +878,7 @@ are not device evidence. All output directories must be fresh.
 [--case PREFIX] [--palette FILE] [--skip-build]` runs the `pixel_presentation`
 example (a primitives-only fixture, `test-assets/pixel-art/`, on the native
 offscreen renderer) and `runtime_rendering`. With `--baseline-ref` it adds a
-detached worktree at REF (sibling `<worktree>-base`, removed afterwards), runs the
+detached worktree at REF (sibling `<worktree>-base`, or `--base-worktree PATH`; the script removes only a worktree it added, and fails without touching an existing path), runs the
 same examples there against this worktree's `target`, and requires an identical
 `pixel_sha256` for every case present at both. One `PASS`/`FAIL` line per case,
 assertion and comparison; exit 1 on any failure; goldens are never re-baselined.
