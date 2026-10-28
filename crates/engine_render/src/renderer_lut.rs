@@ -81,6 +81,8 @@ pub(super) struct Grade {
     pub group: wgpu::BindGroup,
     /// Cube size, 1 for linear filtering, 0 one strip / 1 dither / 2 mix, blend.
     pub settings: [f32; 4],
+    /// Overscan of the target being graded, in internal pixels: 0 except for the
+    /// primary target in pixel mode.
     pub overscan: u32,
 }
 
@@ -138,7 +140,6 @@ impl Pipeline {
         device: &wgpu::Device,
         lut: &LutSettings,
         strips: [&wgpu::TextureView; 2],
-        overscan: u32,
     ) -> Grade {
         let group = match self
             .groups
@@ -190,7 +191,7 @@ impl Pipeline {
                 mode,
                 blend,
             ],
-            overscan,
+            overscan: 0,
         }
     }
 }

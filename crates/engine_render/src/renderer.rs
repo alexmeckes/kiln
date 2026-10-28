@@ -3392,13 +3392,7 @@ impl SceneRenderer {
         self.grade = match &config.post.lut {
             Some(lut) => {
                 let strips = lut::strips(&self.textures, lut).map_err(error)?;
-                let overscan = config.pixel.as_ref().map_or(0, |pixel| pixel.overscan);
-                Some(
-                    self.post_passes
-                        .tone
-                        .lut
-                        .grade(&self.device, lut, strips, overscan),
-                )
+                Some(self.post_passes.tone.lut.grade(&self.device, lut, strips))
             }
             None => None,
         };
@@ -3506,6 +3500,11 @@ impl SceneRenderer {
                     (prepared.primary.size[1] as f64 * pixel.pixel_world_size) as f32;
             }
             self.update_camera();
+            // Only the primary target carries overscan; the dither pattern is anchored
+            // to the visible internal image, and every other target is its own image.
+            if let Some(grade) = &mut self.grade {
+                grade.overscan = config.pixel.as_ref().map_or(0, |pixel| pixel.overscan);
+            }
             self.draw_view(entities, particles, trails, &prepared.primary, &config.post)?;
             Ok(())
         })();
