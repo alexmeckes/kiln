@@ -1,0 +1,212 @@
+{
+  "build": {
+    "app_id": "com.engine.mobilefixture",
+    "binary_sha256": null,
+    "build": null,
+    "lab": true,
+    "simulation_identity": "abababababababababababababababababababababababababababababababab",
+    "version": "0.1.0"
+  },
+  "checkpoints": [],
+  "clock": {
+    "active_s": 0.0,
+    "elapsed_s": 0.0,
+    "run_started_ms_since_process_start": 412.3
+  },
+  "complete": true,
+  "device": {
+    "gpu": null,
+    "model": "Synthetic",
+    "os": "Android 16 (API 36)",
+    "page_size": 4096,
+    "thermal_api": "athermal",
+    "webview": null
+  },
+  "error": "tape_sha256_mismatch",
+  "format": "engine.lab-report@1",
+  "frames": {
+    "count": 0,
+    "histogram_ms": {
+      "counts": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "edges": [
+        0.0,
+        8.0,
+        12.0,
+        16.0,
+        17.0,
+        20.0,
+        25.0,
+        33.4,
+        50.0,
+        66.7,
+        100.0,
+        250.0
+      ]
+    },
+    "interval_ms": {
+      "max": 0.0,
+      "p50": 0.0,
+      "p95": 0.0,
+      "p99": 0.0
+    },
+    "share_over_2x_target": 0.0,
+    "stalls_over_100ms": 0,
+    "target_ms": 16.7,
+    "warmup_excluded_s": 10
+  },
+  "headless": null,
+  "host": {
+    "kind": "native",
+    "render_scale": 1.0,
+    "render_scale_applied": true
+  },
+  "lifecycle": [
+    {
+      "event": "launched",
+      "t_ms": 0.0,
+      "tick": 0
+    },
+    {
+      "event": "fault",
+      "t_ms": 0.0,
+      "tick": 0
+    }
+  ],
+  "mode": "play",
+  "overlay": [],
+  "phases_ms": {
+    "host.frame": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "host.render": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "host.ui": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "host.upload": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "phase.deferred_commands": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "phase.input_admission": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "phase.presentation": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "phase.restore_validation": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "phase.runtime_jobs": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "phase.time_domains": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "phase.world_validation": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "tick.total": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    }
+  },
+  "platform": [],
+  "run_id": "r-1",
+  "saves": [],
+  "series": {
+    "battery_pct": [],
+    "memory_kind": "pss",
+    "memory_mb": [],
+    "t_s": [],
+    "thermal": []
+  },
+  "ticks": {
+    "completed": 0,
+    "discarded_ms": 0.0,
+    "expected": 0,
+    "overload_discards": 0
+  },
+  "touch_to_tick_ms": {
+    "count": 0,
+    "max": 0.0,
+    "p50": 0.0,
+    "p95": 0.0,
+    "samples": []
+  },
+  "world_validation_share": 0.0
+}

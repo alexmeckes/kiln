@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://engine.local/schemas/lab-request-1.json",
+  "title": "engine.lab-request@1",
+  "description": "Request that starts a lab run on a mobile host (device-lab.md v1 fields and bounds, plus the spike's `host.render_scale`). Sent as unpadded base64url of the JSON bytes (at most 8 KiB): Android intent extra `engine.lab`, iOS environment variable `ENGINE_LAB`. Unknown fields are rejected on both sides (scripts/device-lab/lab_request.py and crates/engine_desktop/src/lab_core.rs). A `trace` tape or `scenario` file is pushed into the lab directory before launch and checked against its sha256. `scenario` belongs to headless_profile (and is required there); `fault` belongs to fault mode (and is required there) with exactly one of its two members.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "run_id", "mode", "duration_s"],
+  "properties": {
+    "format": {"const": "engine.lab-request@1"},
+    "run_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+    "mode": {"enum": ["play", "soak", "headless_profile", "fault"]},
+    "duration_s": {"type": "integer", "minimum": 1, "maximum": 7200},
+    "report_interval_ms": {"type": "integer", "minimum": 1000, "maximum": 60000},
+    "trace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tape", "path"],
+      "properties": {
+        "tape": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "path": {"type": "string", "pattern": "^tapes/[A-Za-z0-9_-]{1,64}\\.json$"}
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256", "path"],
+      "properties": {
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "path": {"type": "string", "pattern": "^scenarios/[A-Za-z0-9_-]{1,64}\\.json$"}
+      }
+    },
+    "fault": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "panic_after_s": {"type": "integer", "minimum": 1, "maximum": 3600},
+        "abort_after_s": {"type": "integer", "minimum": 1, "maximum": 3600}
+      },
+      "oneOf": [{"required": ["panic_after_s"]}, {"required": ["abort_after_s"]}]
+    },
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["render_scale"],
+      "properties": {
+        "render_scale": {"enum": [0.5, 1.0]}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"mode": {"const": "fault"}}},
+      "then": {"required": ["fault"]},
+      "else": {"not": {"required": ["fault"]}}
+    },
+    {
+      "if": {"properties": {"mode": {"const": "headless_profile"}}},
+      "then": {"required": ["scenario"], "not": {"required": ["trace"]}},
+      "else": {"not": {"required": ["scenario"]}}
+    }
+  ]
+}
