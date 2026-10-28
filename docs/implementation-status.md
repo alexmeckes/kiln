@@ -1039,11 +1039,13 @@ navigation, playtest or progress panels, `viewport-fit=cover` with safe-area ins
 the DOM UI, first-gesture audio unlock and resume, a back hook, a splash until the
 first submitted frame, a fatal screen and a canvas backing store at full device
 resolution (the dev player keeps its `devicePixelRatio` cap of 2). The dev player and
-its manifests are unchanged. Host tests and the export payload tests pass; the
-browser acceptance (`scripts/check-ship-shell.mjs`) and the Prettier check need the
-developer-approved Wasm and browser installs and have not run. WebKit support for
-`devicePixelContentBoxSize` and Chrome's treatment of the history sentinel are
-unmeasured. Saves and restore (WEB-2), platform facts (WEB-6), the pacer's
-`requestAnimationFrame` policy (PX-16), GPU-loss recovery (WEB-3) and the Capacitor
-wrapper (WEB-4) are separate. See [web shipping](web-shipping.md).
-
+its manifests are unchanged. Host tests, the export payload tests, Prettier and the
+browser acceptance (`scripts/check-ship-shell.mjs`: Chromium WebGL2 and WebGPU at
+390x844 and 412x915 with emulated safe areas, WebKit WebGL at 390x844, and the fatal
+and modal back cases) pass. WebKit has no `devicePixelContentBoxSize` and takes
+`round(css x devicePixelRatio)`; under Chromium's device-scale emulation the
+observer reports the CSS size, so the full-resolution backing store is confirmed on
+WebKit only and the canvas-size check cannot tell the difference (EI-095). Saves and
+restore (WEB-2), platform facts (WEB-6), the pacer's `requestAnimationFrame` policy
+(PX-16), GPU-loss recovery (WEB-3) and the Capacitor wrapper (WEB-4) are separate. See
+[web shipping](web-shipping.md).
