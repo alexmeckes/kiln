@@ -1,4 +1,4 @@
-"""Tests of the SPK-1 phone bring-up scripts that need no phone, emulator, Simulator or Apple ID.
+"""Tests of the SPK-1 phone bring-up scripts and CONT-6's scene-seed build that need no phone, emulator, Simulator or Apple ID.
 
 Run: python3 -m unittest discover -s scripts/mobile -p 'test_mobile.py' -v
 """
@@ -13,6 +13,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 
 MOBILE = Path(__file__).resolve().parent
 SCRIPTS = MOBILE.parent
@@ -636,6 +637,41 @@ class IosDeviceFlow(unittest.TestCase):
                               capture_output=True, text=True, cwd=SCRIPTS)
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('not an allowed fixture app id', done.stderr)
+
+
+class SceneSeedCargoEnvironment(unittest.TestCase):
+    """build-ios-scene-seed.py (CONT-6) hands cargo identity variables only when non-empty.
+
+    A template game reads them with option_env!, which gives Some("") for an empty value,
+    and the engine builder rejects that, so the Simulator app would exit at launch."""
+
+    def cargo_sees(self, extra_env, inherited):
+        seed = load('build-ios-scene-seed.py')
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+            fake = scratch / 'cargo'
+            fake.write_text('#!/bin/sh\nenv > "$DUMP"\n')
+            fake.chmod(0o755)
+            environment = dict(inherited, PATH=f'{scratch}:{os.environ["PATH"]}', DUMP=str(scratch / 'env'))
+            with unittest.mock.patch.dict(os.environ, environment):
+                with self.assertRaises(RuntimeError):  # the fake cargo reports no staticlib
+                    seed.cargo_staticlib(scratch, [], 'engine_ios_scene_game', 'aarch64-apple-ios-sim', extra_env)
+            lines = (scratch / 'env').read_text().splitlines()
+        # Only the variables under test, so a failure never prints the caller's whole environment.
+        return {name: value for name, value in (line.split('=', 1) for line in lines if '=' in line)
+                if name.startswith('ENGINE_PROJECT_') or name == 'IPHONEOS_DEPLOYMENT_TARGET'}
+
+    def test_empty_identities_never_reach_cargo(self):
+        seen = self.cargo_sees({'ENGINE_PROJECT_BUILD_ID': '', 'ENGINE_PROJECT_AUTHORING_ID': ''},
+                               {'ENGINE_PROJECT_AUTHORING_ID': '', 'ENGINE_PROJECT_BUILD_ID': ''})
+        self.assertNotIn('ENGINE_PROJECT_BUILD_ID', seen)
+        self.assertNotIn('ENGINE_PROJECT_AUTHORING_ID', seen)
+        self.assertEqual(seen['IPHONEOS_DEPLOYMENT_TARGET'], '16.0')
+
+    def test_non_empty_identities_reach_cargo(self):
+        build, authoring = '1' * 64, '2' * 64
+        seen = self.cargo_sees({'ENGINE_PROJECT_BUILD_ID': build, 'ENGINE_PROJECT_AUTHORING_ID': authoring}, {})
+        self.assertEqual((seen['ENGINE_PROJECT_BUILD_ID'], seen['ENGINE_PROJECT_AUTHORING_ID']), (build, authoring))
 
 
 if __name__ == '__main__':

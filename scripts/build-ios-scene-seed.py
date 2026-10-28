@@ -16,6 +16,9 @@ platform. Without --project the Rust side is the SDK's built-in player (the Aren
 fixture). With --project it is the project's `game::application`, built in a
 generated wrapper crate from the project's `.engine/ios-player` manifest, so run
 `engine export` for that project first (this path has not been run against a game).
+The build identity comes from the export manifest and the authoring identity from the
+caller's ENGINE_PROJECT_AUTHORING_ID. One that is empty or unset stays out of cargo's
+environment, so the game keeps its local development identity.
 """
 import argparse
 import hashlib
@@ -36,6 +39,7 @@ TARGETS = {
     'device': {'triple': 'aarch64-apple-ios', 'sdk': 'iphoneos', 'swift': 'arm64-apple-ios16.0'},
 }
 SIGNATURE = '_CodeSignature/CodeResources'
+IDENTITY_VARIABLES = ('ENGINE_PROJECT_BUILD_ID', 'ENGINE_PROJECT_AUTHORING_ID')
 # A project wrapper builds outside this checkout, where rust-toolchain.toml does not apply.
 TOOLCHAIN = '+' + re.search(r'channel\s*=\s*"([^"]+)"', (ROOT / 'rust-toolchain.toml').read_text()).group(1)
 
@@ -52,6 +56,17 @@ def output(command):
     return subprocess.check_output([str(part) for part in command], text=True, timeout=60).strip()
 
 
+def cargo_environment(extra_env, environ=os.environ):
+    """The environment cargo runs in. A game reads its identities with option_env!, so an
+    empty value is Some("") and the builder rejects it: an identity variable is set only
+    when non-empty, and an empty one inherited from the caller is dropped."""
+    environment = dict(environ, IPHONEOS_DEPLOYMENT_TARGET='16.0', **extra_env)
+    for name in IDENTITY_VARIABLES:
+        if not environment.get(name):
+            environment.pop(name, None)
+    return environment
+
+
 def cargo_staticlib(directory, package_args, crate, triple, extra_env):
     """Build the staticlib and return (path, native link arguments).
 
@@ -63,7 +78,7 @@ def cargo_staticlib(directory, package_args, crate, triple, extra_env):
         'cargo', TOOLCHAIN, 'rustc', *package_args, '--lib', '--crate-type', 'staticlib', '--release',
         '--locked', '--target', triple, '--message-format=json', '--', '--print=native-static-libs',
     ]
-    environment = dict(os.environ, IPHONEOS_DEPLOYMENT_TARGET='16.0', **extra_env)
+    environment = cargo_environment(extra_env)
     process = subprocess.Popen([str(part) for part in command], cwd=directory, env=environment,
                                stdout=subprocess.PIPE, universal_newlines=True)
     artifact, libraries = None, None
