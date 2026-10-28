@@ -1,0 +1,5 @@
+// The browser case registry: one import line and one spread line per package. Names
+// are `<module>/<case>`, matching crates/engine_render/examples/pixel_presentation/cases.
+import { cases as fit } from './fit.mjs';
+
+export const cases = { ...fit };

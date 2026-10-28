@@ -44,7 +44,7 @@ fn entity(
     colour: [f64; 3],
 ) -> (String, Value) {
     // A turn about Y so box faces are not all parallel to the view plane.
-    let rotation = if kind == "box" && index % 2 == 0 {
+    let rotation = if kind == "box" && index.is_multiple_of(2) {
         [0., 0.2182, 0., 0.9759]
     } else {
         [0., 0., 0., 1.]
@@ -146,10 +146,19 @@ fn scene(pixel: Value, views: Value, extra: Vec<(String, Value)>) -> Value {
 fn plain(edit: Value) -> Value {
     scene(pixel_block(edit), json!([]), vec![])
 }
+/// The plain scene with default HDR selection and bloom on.
+fn hdr_bloom_scene() -> Value {
+    let mut value = plain(json!({}));
+    let pipeline = &mut value["entities"]["e6000000-0000-4000-8000-000000000100"]["components"]["engine.render_pipeline@1"];
+    pipeline["hdr"] = json!("auto");
+    pipeline["post"]["bloom"] =
+        json!({"enabled": true, "strength": 0.3, "threshold": 0.6, "radius": 2});
+    value
+}
 
-/// A mirror view: a red box covering the left half of a blue wall, its right edge on
+/// A mirror view (`placement` is its `pixel_rect` or `rect`): a red box covering the left half of a blue wall, its right edge on
 /// the view's centre column. It sits at x = 100, outside the primary camera.
-fn mirror_scene() -> Value {
+fn mirror_scene(placement: Value) -> Value {
     let wall = entity(
         20,
         "Mirror wall",
@@ -167,9 +176,13 @@ fn mirror_scene() -> Value {
         [0.90, 0.15, 0.20],
     );
     subject.1["components"]["engine.transform3d@1"]["rotation"] = json!([0, 0, 0, 1]);
-    let views = json!([{"id": "mirror", "size": [96, 96], "pixel_rect": [8, 8, 96, 96],
+    let mut view = json!({"id": "mirror", "size": [96, 96],
         "camera": {"projection": "orthographic", "target": [100, 0, 0], "yaw": 0, "pitch": 0,
-            "distance": 10, "ortho_height": 2, "near": 0.05, "far": 100}}]);
+            "distance": 10, "ortho_height": 2, "near": 0.05, "far": 100}});
+    for (key, value) in placement.as_object().expect("placement is an object") {
+        view[key] = value.clone();
+    }
+    let views = json!([view]);
     scene(pixel_block(json!({})), views, vec![wall, subject])
 }
 
@@ -220,8 +233,14 @@ pub fn cases() -> Vec<Case> {
         case(
             "pixel_view_1080x1920",
             [1080, 1920],
-            mirror_scene(),
+            mirror_scene(json!({"pixel_rect": [8, 8, 96, 96]})),
             pixel_view_1080x1920,
+        ),
+        case(
+            "rect_view_540x960",
+            [540, 960],
+            mirror_scene(json!({"rect": [0.5, 0.0, 0.5, 0.25]})),
+            rect_view_540x960,
         ),
         case("overscan_0_1_4", [1080, 1920], base.clone(), overscan_0_1_4),
         case(
@@ -229,6 +248,12 @@ pub fn cases() -> Vec<Case> {
             [1080, 1920],
             base.clone(),
             resize_k4_to_k2,
+        ),
+        case(
+            "hdr_bloom_1080x1920",
+            [1080, 1920],
+            hdr_bloom_scene(),
+            hdr_bloom_1080x1920,
         ),
         case(
             "perspective_1080x1920",
@@ -525,20 +550,53 @@ fn pixel_view_1080x1920(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
         "blue half fills its exact cells",
         region_is(&image, [224, 32, 192, 384], view_blue),
     ));
-    // One pixel outside each edge is the primary scene.
-    let strips = [
-        [31, 32, 1, 384],
-        [416, 32, 1, 384],
-        [32, 31, 384, 1],
-        [32, 416, 384, 1],
+    assertions.push(outside_untouched(ctx, &image, [32, 32, 384, 384])?);
+    Ok(assertions)
+}
+
+/// Draw the same pipeline without the mirror view and require every pixel outside
+/// `rect` to match `image`: the view changes only its own cells.
+fn outside_untouched(ctx: &mut Ctx, image: &Image, rect: [u32; 4]) -> Result<Assertion, String> {
+    ctx.set_scene("without_view", &plain(json!({})))?;
+    ctx.prepare_and_draw()?;
+    let bare = ctx.capture("without_view")?;
+    let inside = |x: u32, y: u32| {
+        (rect[0]..rect[0] + rect[2]).contains(&x) && (rect[1]..rect[1] + rect[3]).contains(&y)
+    };
+    let differing = (0..image.height)
+        .flat_map(|y| (0..image.width).map(move |x| (x, y)))
+        .find(|&(x, y)| !inside(x, y) && image.rgb(x, y) != bare.rgb(x, y));
+    Ok(Assertion::check(
+        "pixels outside the view equal the render without it",
+        differing.is_none(),
+        differing.map_or_else(
+            || format!("outside {rect:?}"),
+            |(x, y)| format!("pixel ({x}, {y}) differs"),
+        ),
+    ))
+}
+
+/// A `rect` view keeps today's behaviour in pixel mode: it is drawn over the composed
+/// surface at the normalized rectangle (here x 270..540, y 0..240), filtered, not
+/// snapped to the pixel grid.
+fn rect_view_540x960(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
+    let expect = expected(2, [270, 480], [0, 0], "integer");
+    ctx.record("expect", expect.clone());
+    ctx.prepare_and_draw()?;
+    let image = ctx.capture("")?;
+    let mut assertions = vec![
+        dimensions(ctx, &image),
+        receipt_matches(ctx, &expect),
+        Assertion::from(
+            "the view's red half fills the left of its rectangle",
+            region_is(&image, [274, 4, 124, 232], view_red),
+        ),
+        Assertion::from(
+            "the view's blue half fills the right of its rectangle",
+            region_is(&image, [412, 4, 124, 232], view_blue),
+        ),
     ];
-    let outside = strips.iter().try_for_each(|strip| {
-        region_is(&image, *strip, |c| !view_red(c) && !view_blue(c)).map(|_| ())
-    });
-    assertions.push(Assertion::from(
-        "pixels just outside the view belong to the primary scene",
-        outside.map(|()| "four edge strips"),
-    ));
+    assertions.push(outside_untouched(ctx, &image, [270, 0, 270, 240])?);
     Ok(assertions)
 }
 
@@ -627,4 +685,23 @@ fn perspective_1080x1920(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
     let mut expect = expected(4, [270, 480], [0, 0], "integer");
     expect["ortho_height"] = Value::Null;
     standard(ctx, &expect).map(|(assertions, _)| assertions)
+}
+
+/// With the default HDR selection and bloom on, the primary view accumulates in
+/// RGBA16F where the adapter allows it and bloom runs at the internal size; compose
+/// is unchanged. Bloom is active exactly when HDR is.
+fn hdr_bloom_1080x1920(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
+    let expect = expected(4, [270, 480], [0, 0], "integer");
+    let (mut assertions, _) = standard(ctx, &expect)?;
+    let pipeline = ctx.capabilities()["render_pipeline"].clone();
+    assertions.push(Assertion::check(
+        "bloom is active exactly when HDR is",
+        pipeline["bloom_active"] == pipeline["hdr_active"]
+            && pipeline["post"]["bloom"]["enabled"] == true,
+        format!(
+            "hdr_active {}, bloom_active {}",
+            pipeline["hdr_active"], pipeline["bloom_active"]
+        ),
+    ));
+    Ok(assertions)
 }

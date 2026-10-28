@@ -872,6 +872,28 @@ for WebGPU execution and WebGL2 portable execution/compute rejection. See
 [verification scope](../docs/runtime-rendering-verification.md); CPU tests alone
 are not device evidence. All output directories must be fresh.
 
+### Pixel presentation
+
+`python3 scripts/check-pixel-presentation.py --output NEW_DIRECTORY [--baseline-ref REF]
+[--case PREFIX] [--palette FILE] [--skip-build]` runs the `pixel_presentation`
+example (a primitives-only fixture, `test-assets/pixel-art/`, on the native
+offscreen renderer) and `runtime_rendering`. With `--baseline-ref` it adds a
+detached worktree at REF (sibling `<worktree>-base`, removed afterwards), runs the
+same examples there against this worktree's `target`, and requires an identical
+`pixel_sha256` for every case present at both. One `PASS`/`FAIL` line per case,
+assertion and comparison; exit 1 on any failure; goldens are never re-baselined.
+The example alone is `cargo run -p engine_render --features native --example
+pixel_presentation --locked -- NEW_DIRECTORY [--case PREFIX] [--palette FILE.json]
+[--bench]`; it writes `native.json`, one PNG per capture and `fixture.json`.
+`node scripts/check-pixel-presentation-browser.mjs --output NEW_DIRECTORY --fixture
+NATIVE_DIRECTORY [--backend all|webgpu|webgl] [--web web] [--port N] [--case PREFIX]`
+replays that fixture on WebGPU and WebGL2 (needs `scripts/build-web.sh` and
+`npm ci`), reads frames back by screenshotting the canvas element, runs the same
+assertions and reports any byte difference from native with its maximum channel
+delta. Each later pixel package adds one module and one registry line on each
+side (`cases/mod.rs`, `scripts/pixel-presentation/cases/index.mjs`). Output
+directories must be fresh.
+
 ### Native desktop audio DSP
 
 `python3 scripts/check-native-audio-dsp.py --output NEW_DIRECTORY` reuses SDK

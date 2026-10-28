@@ -58,6 +58,15 @@ are `perspective`, `orthographic` or flat XY `2d`. View textures may supply mesh
 secondary views, so there is no feedback cycle.
 Picking uses the primary camera; secondary views do not expose a picking API.
 
+With the optional `pixel` block ([pixel presentation](pixel-presentation.md); status in
+[implementation status](implementation-status.md)) a view carries exactly one of
+`rect` and `pixel_rect: [x, y, w, h]`. `pixel_rect` (integer internal pixels, `w` and
+`h` equal to the view's `size`, inside `min_internal`) blends the view into the
+internal image before the integer upscale; `rect` views draw over the composed
+surface as above. `pixel_rect` without `pixel` is rejected, and pixel mode requires
+`post.fxaa: false`. Pixel mode composes straight to the surface and allocates no
+full-surface composition target.
+
 There are at most four additional views, each 16–2,048 pixels per dimension,
 with at most 4,194,304 additional pixels in total. Device allocation limits and
 the 256 MiB active target budget apply as well. Retained targets, pending candidates

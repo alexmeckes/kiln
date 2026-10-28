@@ -23,7 +23,13 @@ const types = {
 };
 export async function staticServer(
   directory,
-  { routes = new Map(), assets = null, compression = true, verifyAssetHashes = false } = {},
+  {
+    routes = new Map(),
+    assets = null,
+    compression = true,
+    verifyAssetHashes = false,
+    port = 0,
+  } = {},
 ) {
   const root = await realpath(directory);
   const assetRoot = assets ? await realpath(assets) : null;
@@ -111,7 +117,7 @@ export async function staticServer(
   });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+    server.listen(port, '127.0.0.1', resolve);
   });
   return {
     url: `http://127.0.0.1:${server.address().port}`,
