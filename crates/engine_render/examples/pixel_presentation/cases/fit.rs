@@ -7,10 +7,7 @@ use crate::images::{Image, bars_equal, blocks_uniform, colour_set, max_delta, mi
 use crate::{Assertion, Case, Ctx};
 use serde_json::{Value, json};
 
-const TABLE: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../test-assets/pixel-art/fit/fit-table.json"
-));
+const TABLE: &str = include_str!("../../../../../test-assets/pixel-art/fit/fit-table.json");
 const PIXEL_WORLD_SIZE: f64 = 0.0260417;
 /// `[0.055, 0.043, 0.086]` as sRGB bytes.
 const BACKDROP: [u8; 3] = [14, 11, 22];
