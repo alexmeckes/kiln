@@ -285,7 +285,7 @@ A newly prepared handle starts with OS state INACTIVE and no surface.
 | H5 | `device_loss.readmit(devices)` (`device_loss.rs`) | devices lost | MH-02b | the loss is a fault, as today |
 | H6 | resource ownership, poll and readiness (`core.rs`) | devices present | MH-02a (today's code) | — |
 | H7 | tick loop: accumulator capped by `pacing.tick_cap()` (stub: 4 ticks) | ACTIVE and admitted | MH-02a | — |
-| H7.1 | sample input: `ui.take_input`, `input.sample` (`core.rs`) | each tick | MH-02a | today's code |
+| H7.1 | sample input: `touch.refresh`, `ui.take_input`, `input.sample` (`core.rs`, `touch.rs`) | each tick | MH-02a | today's code |
 | H7.2 | `lab.tape_input(tick, sampled)` | each tick | SPK-3 | sampled input unchanged |
 | H7.3 | `services.before_step(world, &mut input, host_ms)` | each tick | MH-09 | nothing appended |
 | H7.4 | trace record when `lab.trace_inputs()` | each tick | SPK-2 | today's trace condition |
@@ -293,10 +293,10 @@ A newly prepared handle starts with OS state INACTIVE and no surface.
 | H7.6 | `services.after_step(world, host_ms)` | after a fully validated step | MH-09 | nothing dispatched |
 | H7.7 | `saves.after_tick(world)` (immediate save after a durable grant) | after a step | MH-07 | nothing |
 | H8 | resource start (`core.rs`) | render | MH-02a | today's code |
-| H9 | `world_ui.project(renderer, world) -> anchors` (`world_ui.rs`) | render | MH-05 | no anchors |
+| H9 | `world_ui.project(renderer, world) -> anchors` (`world_ui.rs`) | render, after the scene camera is set | MH-05 | no anchors |
 | H10 | `ui_scale.paint(ui, world, anchors) -> dirty` inside `lab.time(Phase::Ui)` (`ui_scale.rs`) | render | MH-06 | today's full raster at logical size |
 | H11 | overlay upload inside `lab.time(Phase::Upload)` (`ui_scale.rs`) | render | MH-06 | today's full upload |
-| H12 | `quality.apply(renderer)` (`quality.rs`) | render | PX-17 | nothing |
+| H12 | `quality.apply(renderer, &QualityFrame{interval_ms, render_ms, target_ms})` (`quality.rs`): the time since the previous rendered frame, the previous frame's H13 draw time and `1000 / pacing.preferred_rate()`; a changed frame cap goes to `pacing.set_frame_cap(fps)` (feeds H17) and a changed UI divisor to `ui_scale.set_quality_divisor(d)` (takes effect at the next H10) | render | PX-17 | nothing |
 | H13 | draw inside `lab.time(Phase::Render)`; a `Lost` status goes to `device_loss.lost()` | render | MH-02a draw, MH-02b loss | today's draw; fault on loss |
 | H14 | `share.capture(renderer, services)` (`share.rs`) | a `share.image` request is pending | MH-15 (with PX-21's capture) | nothing |
 | H15 | `lab.frame_end(t, ticks_run)`; development report when `lab.full_report_due(frames)` | every frame | SPK-2; MH-02b gates the report | today's report cadence |
@@ -446,11 +446,14 @@ public protocol EngineModuleContext: AnyObject {
     func lab(_ event: Data)                    // lab-only modules (D4)
     func log(_ level: EhLogLevel, _ message: String)
 }
+public protocol ServiceRouterFactory {
+    func makeRouter(table: [String: EngineModule], context: EngineModuleContext) -> ServiceRouter
+}
 ```
 
-  Kotlin: `interface EngineModule { val services: List<String>; fun onCreate(activity: Activity, savedInstanceState: Bundle?); fun onNewIntent(intent: Intent); fun receive(service: String, message: ByteArray); fun osState(state: Int) }` constructed by its factory with `interface EngineModuleContext { fun send(message: ByteArray); val activity: Activity; val application: Application; fun lab(event: ByteArray); fun log(level: Int, message: String) }`; `id`, `version` and `services` also come from the generated registry. Every hook except `receive` has an empty default.
+  Kotlin: `interface EngineModule { val services: List<String>; fun onCreate(activity: Activity, savedInstanceState: Bundle?); fun onNewIntent(intent: Intent); fun receive(service: String, message: ByteArray); fun osState(state: Int) }` constructed by its factory with `interface EngineModuleContext { fun send(message: ByteArray); val activity: Activity; val application: Application; fun lab(event: ByteArray); fun log(level: Int, message: String) }`, and `interface ServiceRouterFactory { fun makeRouter(table: Map<String, EngineModule>, context: EngineModuleContext): ServiceRouter }`; `id`, `version` and `services` also come from the generated registry. Every hook except `receive` has an empty default.
 - **R4 Registry.** The shell core instantiates every generated module at launch (iOS before `application(_:didFinishLaunchingWithOptions:)` returns, so a notifications module can set its delegate there; Android in `EngineActivity.onCreate`), fans out the launch and lifecycle hooks in registry order, and builds `EhConfig.modules_json`: `{"modules":[{"id","version","services"}]}`, at most 64 modules and 16 KiB, unknown fields rejected. Modules start SDKs only on their first `begin_session` (B2), which carries the live-ops decisions.
-- **R5 Router.** The shell core passes every `service_request` to `ServiceRouter.deliver(service:message:)`, which hands it to the module registered for that service. MH-03a/MH-04a ship a table router; MH-09 replaces it with the production `ServiceRouter` in `hosts/modules/core.router/` (in-order marshalling of `send` to the engine thread, `EH_BUSY` re-posting, the echo module) behind the same protocol.
+- **R5 Router.** The shell core passes every `service_request` to `ServiceRouter.deliver(service:message:)`, which hands it to the module registered for that service. MH-03a/MH-04a ship a table router; MH-09 replaces it with the production `ServiceRouter` in `hosts/modules/core.router/` (in-order marshalling of `send` to the engine thread, `EH_BUSY` re-posting, the echo module) behind the same protocol. A module that conforms to `ServiceRouterFactory` supplies the router; with none, the shell uses the table router.
 - **R6 Presentation.** Modules present full-screen UI from `context.presenter` / `context.activity` and never create windows or activities of the shell.
 - **R7 Lab modules** (`channels = ["lab"]`, for example `lab.overlay_proxy`) report through `context.lab(...)`, which calls `engine_host_lab_event`.
 - Tests: XCTest `RegistrySeamTests.testStubModuleRegistersWithoutSharedEdits` (MH-03a) and `RegistrySeamTest.stubModuleRegistersWithoutSharedEdits` (MH-04a): a stub module directory added to a fixture export produces a running module whose `receive` sees a routed message, and the diff of shared shell files is empty.
@@ -589,3 +592,6 @@ The draft's open questions are settled for version 1:
 - The frame stages, their owners and the stubs MH-02a creates are fixed (H1–H17), including the twelve SPK-0 lab hook sites (D5).
 - The registration seam (R1–R7) adds `services` to `module.toml` and generated module registries.
 - Back, environment, clock, recovery and share-image transfer rules are new (U4, E1, B6, F4, B9).
+- MH-09b, developer-approved Oct 29, 2026 (in-place amendment): R3 adds the `ServiceRouterFactory` protocol (Swift) and interface (Kotlin), and R5 lets a module that conforms to it supply the router.
+- MH-05, developer-approved Oct 29, 2026 (in-place amendment): H7.1 calls `touch.refresh` before `ui.take_input`, and H9 runs after the scene camera is set.
+- PX-17, developer-approved Oct 29, 2026 (in-place amendment): H12 becomes `quality.apply(renderer, &QualityFrame{…})`, feeding `pacing.set_frame_cap` and `ui_scale.set_quality_divisor`.
