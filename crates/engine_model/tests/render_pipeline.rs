@@ -2,6 +2,73 @@ use engine_model::{HdrMode, RenderPipeline, SurfaceDefinition, builtin_registry}
 use serde_json::{Value, json};
 
 #[test]
+fn resolution_policy_is_bounded_and_legacy_serialization_stays_unchanged() {
+    assert!(
+        serde_json::to_value(RenderPipeline::default())
+            .unwrap()
+            .get("resolution")
+            .is_none()
+    );
+    for settings in [
+        json!({}),
+        json!({"scale":0.125}),
+        json!({"size":[320,180],"fit":"integer","filter":"nearest"}),
+        json!({"size":[4096,16],"fit":"contain","backdrop":[0.5,0.2,0.1]}),
+    ] {
+        assert!(valid(&json!({"resolution":settings})), "{settings}");
+    }
+    for settings in [
+        json!({"scale":0.124999999999}),
+        json!({"scale":1.00000000001}),
+        json!({"size":[15,320]}),
+        json!({"size":[4097,320]}),
+        json!({"size":[320,180],"scale":0.5}),
+        json!({"fit":"contain"}),
+        json!({"fit":"integer"}),
+        json!({"backdrop":[0,1.00000000001,0]}),
+        json!({"size":[320.5,180]}),
+        json!({"filter":"cubic"}),
+        json!({"unknown":true}),
+    ] {
+        assert!(!valid(&json!({"resolution":settings})), "{settings}");
+    }
+}
+
+#[test]
+fn resolution_fit_is_centered_bounded_and_reports_small_window_fallback() {
+    use engine_model::{RenderResolution, ResolutionFit};
+    let policy = RenderResolution {
+        size: Some([320, 180]),
+        fit: ResolutionFit::Integer,
+        ..Default::default()
+    };
+    assert_eq!(policy.resolve([1920, 1080]).viewport, [0, 0, 1920, 1080]);
+    assert_eq!(policy.resolve([1000, 700]).viewport, [20, 80, 960, 540]);
+    let small = policy.resolve([200, 200]);
+    assert!(small.integer_fallback);
+    assert_eq!(small.internal, [320, 180]);
+    assert_eq!(small.viewport, [0, 44, 200, 112]);
+    let contain = RenderResolution {
+        fit: ResolutionFit::Contain,
+        ..policy
+    };
+    assert_eq!(contain.resolve([1000, 700]).viewport, [0, 69, 1000, 562]);
+    let scaled = RenderResolution {
+        scale: 0.5,
+        ..Default::default()
+    };
+    assert_eq!(scaled.resolve([801, 601]).internal, [401, 301]);
+    assert_eq!(scaled.resolve([1, 1]).internal, [1, 1]);
+    // Tiny and extreme aspect windows still have a nonempty in-bounds viewport.
+    for width in [1, 15, 16, 319, 320, 321, 1000, 16384] {
+        for height in [1, 15, 16, 179, 180, 181, 700, 16384] {
+            let [x, y, w, h] = contain.resolve([width, height]).viewport;
+            assert!(w > 0 && h > 0 && x + w <= width && y + h <= height);
+        }
+    }
+}
+
+#[test]
 fn borrowed_surface_validation_preserves_typed_admission_and_diagnostics() {
     let mut registry = builtin_registry();
     // The allocation-free default path must not remove the existing typed

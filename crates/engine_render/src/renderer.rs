@@ -399,6 +399,7 @@ pub struct SceneRenderer {
     hdr_supported: bool,
     active_hdr: bool,
     active_view_size: [u32; 2],
+    drawing_views: bool,
     post_pass_count: usize,
     view_receipts: Vec<serde_json::Value>,
     presentation_time: f32,
@@ -985,6 +986,7 @@ impl SceneRenderer {
             manual: default_pipeline.clone(),
             manual_key: prepared.key.clone(),
             active_key: prepared.key.clone(),
+            presentation_config: default_pipeline.clone(),
             active_config: default_pipeline,
             allocations: 1,
             allocation_bytes: prepared.bytes,
@@ -1123,6 +1125,7 @@ impl SceneRenderer {
             hdr_supported,
             active_hdr: hdr_supported,
             active_view_size: [width, height],
+            drawing_views: false,
             post_pass_count: 0,
             view_receipts: Vec::new(),
             presentation_time: 0.,
@@ -1383,6 +1386,8 @@ impl SceneRenderer {
             let live = &cache.active_config;
             let hdr_fallback = matches!(live.hdr, engine_model::HdrMode::Auto) && !active.key.hdr;
             value["render_pipeline"] = serde_json::json!({
+                "resolution": live.resolution,
+                "resolved_resolution": post::resolved(live, active.key.surface),
                 "transparency": live.transparency,
                 "weighted_transparency_supported": self.hdr_supported,
                 "weighted_triangle_limit": 4096,
@@ -1417,8 +1422,8 @@ impl SceneRenderer {
                 "picking": "primary view geometry; fragment effects do not change picking",
                 "view_sampling": "read-only same entities and presentation time; each view submission precedes the next camera upload",
             });
-            value["scene_color_bytes"] = (u64::from(self.config.width)
-                * u64::from(self.config.height)
+            value["scene_color_bytes"] = (u64::from(active.key.internal[0])
+                * u64::from(active.key.internal[1])
                 * if active.key.hdr { 8 } else { 4 })
             .into();
         }
@@ -1470,9 +1475,31 @@ impl SceneRenderer {
     /// top-left coordinates; Z is clip depth. Null means behind or depth-clipped.
     /// This observes the render camera only and never reads or writes gameplay.
     pub fn project_world_points(&self, json: &str) -> Result<String, RenderError> {
-        self.camera
+        let projected = self
+            .camera
             .project_points_json(self.aspect(), json)
-            .map_err(error)
+            .map_err(error)?;
+        if self.primary_resolution().viewport == [0, 0, self.config.width, self.config.height] {
+            return Ok(projected);
+        }
+        let mut points: serde_json::Value = serde_json::from_str(&projected).map_err(error)?;
+        let [x, y, width, height] = self.primary_resolution().viewport;
+        for point in points
+            .as_array_mut()
+            .ok_or_else(|| error("Invalid projected point array"))?
+        {
+            if let Some(values) = point.as_array_mut() {
+                values[0] = serde_json::json!(
+                    (x as f64 + values[0].as_f64().unwrap() * width as f64)
+                        / self.config.width as f64
+                );
+                values[1] = serde_json::json!(
+                    (y as f64 + values[1].as_f64().unwrap() * height as f64)
+                        / self.config.height as f64
+                );
+            }
+        }
+        Ok(points.to_string())
     }
     pub fn set_camera(&mut self, json: &str) -> Result<(), RenderError> {
         self.camera = Camera::parse(json).map_err(error)?;
@@ -1539,6 +1566,9 @@ impl SceneRenderer {
         if !z.is_finite() || z.abs() > 100_000. {
             return Err(error("2D plane Z must be finite and bounded"));
         }
+        let Some([nx, ny]) = self.primary_coordinate(nx, ny) else {
+            return Ok("null".into());
+        };
         let (origin, direction) = self.camera.ray(self.aspect(), nx, ny);
         if direction.z.abs() < 1e-7 {
             return Err(error("Camera ray is parallel to the requested XY plane"));
@@ -1616,6 +1646,16 @@ impl SceneRenderer {
         entities: &[RenderEntity],
         follow_camera: Option<engine_features::FollowCameraView>,
     ) -> bool {
+        if let Ok(config) = self.selected_render_config(entities)
+            && let Ok(key) = self.allocation_key(&config)
+        {
+            let mut cache = self.render_cache.borrow_mut();
+            if cache.prepared.iter().any(|prepared| prepared.key == key) {
+                cache.presentation_config = config.clone();
+                self.active_view_size =
+                    post::resolved(&config, [self.config.width, self.config.height]).internal;
+            }
+        }
         if let Some(view) = follow_camera {
             self.apply_follow_view(view);
             true
@@ -1691,6 +1731,9 @@ impl SceneRenderer {
         if !(0. ..1.).contains(&nx) || !(0. ..1.).contains(&ny) {
             return Ok(None);
         }
+        let Some([nx, ny]) = self.primary_coordinate(nx, ny) else {
+            return Ok(None);
+        };
         let (origin, direction) = self.camera.ray(self.aspect(), nx, ny);
         let ray = engine_features::PointerRay {
             origin: origin.to_array(),
@@ -1704,6 +1747,9 @@ impl SceneRenderer {
         if !plane_y.is_finite() {
             return Err(error("Ground plane must be finite"));
         }
+        let Some([nx, ny]) = self.primary_coordinate(nx, ny) else {
+            return Ok("null".into());
+        };
         let (origin, direction) = self.camera.ray(self.aspect(), nx, ny);
         if direction.y.abs() < 1e-6 {
             return Ok("null".into());
@@ -2276,7 +2322,7 @@ impl SceneRenderer {
             drop(cache);
             self.config.width = width;
             self.config.height = height;
-            self.active_view_size = [width, height];
+            self.active_view_size = self.primary_resolution().internal;
             if let Some(surface) = &self.surface {
                 surface.configure(&self.device, &self.config);
             }
@@ -2294,6 +2340,9 @@ impl SceneRenderer {
         if !nx.is_finite() || !ny.is_finite() {
             return String::new();
         }
+        let Some([nx, ny]) = self.primary_coordinate(nx, ny) else {
+            return String::new();
+        };
         let (origin, direction) = self.camera.ray(self.aspect(), nx, ny);
         if let Ok(quads) = sprites::quads(entities)
             && let Some(id) = sprites::pick(&quads, origin, direction)
@@ -2438,6 +2487,9 @@ impl SceneRenderer {
         if !self.gizmos || !nx.is_finite() || !ny.is_finite() {
             return String::new();
         }
+        let Some([nx, ny]) = self.primary_coordinate(nx, ny) else {
+            return String::new();
+        };
         let Some(entity) = entities.iter().find(|e| e.id == self.selected) else {
             return String::new();
         };
@@ -2473,6 +2525,12 @@ impl SceneRenderer {
     ) -> Result<String, RenderError> {
         finite_pair(start_x, start_y)?;
         finite_pair(end_x, end_y)?;
+        let [start_x, start_y] = self
+            .primary_coordinate(start_x, start_y)
+            .ok_or_else(|| error("Drag starts outside the world viewport"))?;
+        let [end_x, end_y] = self
+            .primary_coordinate(end_x, end_y)
+            .ok_or_else(|| error("Drag ends outside the world viewport"))?;
         let axis = match axis {
             "x" => Vec3::X,
             "y" => Vec3::Y,
@@ -3049,8 +3107,36 @@ impl SceneRenderer {
         Ok((values, key))
     }
 
+    /// Physical surface pixels and the admitted primary world's presentation rectangle.
+    /// UI continues to use the entire surface independently of this mapping.
+    pub fn viewport_mapping_json(&self) -> String {
+        let mut value =
+            serde_json::to_value(self.primary_resolution()).expect("resolution serializes");
+        value["surface"] = serde_json::json!([self.config.width, self.config.height]);
+        value.to_string()
+    }
+    fn primary_resolution(&self) -> engine_model::ResolvedResolution {
+        let cache = self.render_cache.borrow();
+        post::resolved(
+            &cache.presentation_config,
+            [self.config.width, self.config.height],
+        )
+    }
+    // Canvas input includes letterbox bars. Those pixels never address world geometry.
+    fn primary_coordinate(&self, nx: f32, ny: f32) -> Option<[f32; 2]> {
+        post::primary_coordinate(
+            [self.config.width, self.config.height],
+            self.primary_resolution().viewport,
+            [nx, ny],
+        )
+    }
     fn aspect(&self) -> f32 {
-        self.active_view_size[0] as f32 / self.active_view_size[1] as f32
+        let size = if self.drawing_views {
+            self.active_view_size
+        } else {
+            self.primary_resolution().internal
+        };
+        size[0] as f32 / size[1] as f32
     }
     fn scene_pipelines(&self) -> &ScenePipelines {
         if self.active_hdr {
@@ -3231,6 +3317,7 @@ impl SceneRenderer {
         if cache.prepared.iter().any(|prepared| prepared.key == key) {
             // The allocation exists; only the live configuration changes.
             if manual {
+                cache.presentation_config = config.clone();
                 cache.manual = config;
                 cache.manual_key = key;
             }
@@ -3275,6 +3362,7 @@ impl SceneRenderer {
                 return Err(error("Render configuration preparation was superseded"));
             }
             if manual {
+                cache.presentation_config = config.clone();
                 cache.manual = config;
                 cache.manual_key = key;
             }
@@ -3381,6 +3469,10 @@ impl SceneRenderer {
             self.fog_density = environment.fog_density as f32;
             self.shadows = environment.shadows;
         }
+        self.active_view_size = prepared.primary.size;
+        self.update_camera();
+        self.render_cache.borrow_mut().presentation_config = config.clone();
+        self.drawing_views = true;
         let primary_camera = self.camera.clone();
         let primary_flags = (self.grid, self.gizmos);
         self.active_hdr = prepared.key.hdr;
@@ -3428,10 +3520,11 @@ impl SceneRenderer {
             self.fog_density,
             self.shadows,
         ) = host_environment;
+        self.drawing_views = false;
         self.camera = primary_camera;
         self.grid = primary_flags.0;
         self.gizmos = primary_flags.1;
-        self.active_view_size = [self.config.width, self.config.height];
+        self.active_view_size = prepared.primary.size;
         self.update_camera();
         // Do not let per-draw material groups pin outputs after the target cache
         // retires a failed/superseded candidate. GPU submissions retain their own
@@ -3521,7 +3614,9 @@ impl SceneRenderer {
         self.view_projection = self.camera.matrix(self.aspect());
     }
     fn project(&self, point: Vec3) -> Option<Vec2> {
-        let p = self.view_projection * point.extend(1.0);
+        // Admission may change the primary aspect before another frame updates
+        // GPU uniforms. CPU gizmo hit tests must observe the admitted mapping.
+        let p = self.camera.matrix(self.aspect()) * point.extend(1.0);
         if p.w <= 0.0 {
             return None;
         }
@@ -3707,12 +3802,18 @@ impl SceneRenderer {
             return false;
         };
         let settings = entity.camera2d.as_ref().unwrap();
+        let resolved = self.primary_resolution();
+        let logical = self.logical_viewport();
+        let viewport = [
+            logical[0] * resolved.viewport[2] as f32 / self.config.width as f32,
+            logical[1] * resolved.viewport[3] as f32 / self.config.height as f32,
+        ];
         self.camera = Camera::authored_2d(
             entity_matrix(entity).transform_point3(Vec3::ZERO),
             settings.height,
             settings.minimum_width,
             settings.viewport_insets,
-            self.logical_viewport(),
+            viewport,
             self.aspect(),
         );
         self.update_camera();

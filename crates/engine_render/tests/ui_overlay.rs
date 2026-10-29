@@ -19,7 +19,7 @@ fn bitmap_overlay_nearest_preserves_blocks_and_legacy_linear_stays_available() {
     renderer.set_ui_overlay_nearest(true);
     renderer.draw_entities(&[], &[]).unwrap();
     let nearest = renderer.capture_rgba().unwrap();
-    for (index, pixel) in nearest.rgba.chunks_exact(4).enumerate() {
+    for (index, pixel) in nearest.rgba.as_chunks::<4>().0.iter().enumerate() {
         let expected = if index % 8 < 4 { 0 } else { 255 };
         assert_eq!(&pixel[..3], &[expected; 3]);
         assert_eq!(pixel[3], 255);

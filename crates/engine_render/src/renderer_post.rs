@@ -4,7 +4,8 @@
 //! holds what they share (formats, fullscreen pipeline and pass helpers).
 //!
 //! Targets are keyed by [`AllocationKey`], which contains only the fields that
-//! decide what is allocated. Everything else in a `RenderPipeline` (cameras,
+//! decide what is allocated now or after a resize. Everything else in a
+//! `RenderPipeline` (cameras,
 //! rectangles, opacity, order, exposure, tint, bloom, FXAA) is read from the
 //! active configuration every frame, so editing it allocates nothing.
 use super::{compose, tone};
@@ -15,13 +16,17 @@ use std::hash::{Hash, Hasher};
 pub(super) const MAX_TARGET_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-/// Every field that decides which textures exist, and nothing else. Two
+/// Every field that decides which textures exist now or after resize. Two
 /// configurations with equal keys share one [`Prepared`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct AllocationKey {
     pub surface: [u32; 2],
-    /// Size of the primary view target; equal to `surface` until pixel mode.
+    /// Resolved primary world target size.
     pub internal: [u32; 2],
+    // Resize identity retains source policy: equal current dimensions can diverge
+    // on the next resize (fixed versus scaled), so they cannot share a descriptor.
+    resolution_size: Option<[u32; 2]>,
+    resolution_scale_bits: u64,
     /// The resolved choice (adapter support applied), not the requested mode.
     pub hdr: bool,
     pub transparency: TransparencyMode,
@@ -40,7 +45,13 @@ impl AllocationKey {
     ) -> Self {
         Self {
             surface,
-            internal: surface,
+            internal: resolved(config, surface).internal,
+            resolution_size: config.resolution.as_ref().and_then(|r| r.size),
+            resolution_scale_bits: config
+                .resolution
+                .as_ref()
+                .map_or(1f64, |r| r.scale)
+                .to_bits(),
             hdr,
             transparency: config.transparency,
             outline_targets: false,
@@ -56,7 +67,13 @@ impl AllocationKey {
     pub fn resized(&self, surface: [u32; 2]) -> Self {
         Self {
             surface,
-            internal: surface,
+            internal: self.resolution_size.unwrap_or_else(|| {
+                surface.map(|v| {
+                    (f64::from(v) * f64::from_bits(self.resolution_scale_bits))
+                        .round()
+                        .max(1.) as u32
+                })
+            }),
             ..self.clone()
         }
     }
@@ -68,6 +85,8 @@ impl AllocationKey {
     ) -> (
         [u32; 2],
         [u32; 2],
+        Option<[u32; 2]>,
+        u64,
         bool,
         u8,
         bool,
@@ -81,6 +100,8 @@ impl AllocationKey {
         (
             self.surface,
             self.internal,
+            self.resolution_size,
+            self.resolution_scale_bits,
             self.hdr,
             transparency,
             self.outline_targets,
@@ -138,6 +159,8 @@ pub(super) struct Cache {
     pub active_key: AllocationKey,
     /// The configuration of the last completed draw, read by capabilities.
     pub active_config: RenderPipeline,
+    /// Admitted primary mapping, including configuration changes before the next draw.
+    pub presentation_config: RenderPipeline,
     pub generation: u64,
     pub pending_bytes: u64,
     /// Counted by every `prepare` call, so a test can prove a frame allocated nothing.
@@ -161,6 +184,39 @@ impl Cache {
         self.allocation_bytes += bytes;
     }
 }
+/// Convert full-surface normalized coordinates to primary-image coordinates.
+/// Half-open bounds exclude letterbox bars and the far edge consistently with pointer input.
+pub(super) fn primary_coordinate(
+    surface: [u32; 2],
+    viewport: [u32; 4],
+    point: [f32; 2],
+) -> Option<[f32; 2]> {
+    let [x, y, width, height] = viewport;
+    let px = point[0] * surface[0] as f32 - x as f32;
+    let py = point[1] * surface[1] as f32 - y as f32;
+    if !px.is_finite()
+        || !py.is_finite()
+        || px < 0.
+        || py < 0.
+        || px >= width as f32
+        || py >= height as f32
+    {
+        return None;
+    }
+    Some([px / width as f32, py / height as f32])
+}
+
+pub(super) fn resolved(
+    config: &RenderPipeline,
+    surface: [u32; 2],
+) -> engine_model::ResolvedResolution {
+    config
+        .resolution
+        .clone()
+        .unwrap_or_default()
+        .resolve(surface)
+}
+
 pub(super) fn hdr_enabled(config: &RenderPipeline, supported: bool) -> Result<bool, String> {
     if config.transparency == TransparencyMode::Weighted && !supported {
         return Err("Weighted transparency requires RGBA16Float rendering/blending; no silent sorting fallback".into());
@@ -180,6 +236,9 @@ fn target_bytes([width, height]: [u32; 2], hdr: bool) -> u64 {
 }
 /// Byte count and dimension check for an already validated configuration's key.
 pub(super) fn validate_allocation(key: &AllocationKey, max_dimension: u32) -> Result<u64, String> {
+    if key.surface.iter().any(|v| *v == 0 || *v > max_dimension) {
+        return Err("Composition surface exceeds the adapter dimension limit".into());
+    }
     let dimensions = std::iter::once(key.internal).chain(key.views.iter().map(|(_, size)| *size));
     // Composition blends decoded linear values in an sRGB target before final encoding.
     let mut bytes = u64::from(key.surface[0]) * u64::from(key.surface[1]) * 4;
@@ -463,6 +522,67 @@ mod tests {
         assert_eq!(base.resized([160, 120]).surface, [160, 120]);
         assert_eq!(base.resized([160, 120]).internal, [160, 120]);
         assert_eq!(base.resized([320, 240]), base);
+    }
+
+    #[test]
+    fn letterbox_input_matches_projection_and_excludes_bars() {
+        let config = pipeline(|v| v["resolution"] = json!({"size": [160, 90], "fit": "integer"}));
+        let surface = [800, 600];
+        let r = resolved(&config, surface);
+        assert_eq!(r.viewport, [0, 75, 800, 450]);
+        assert_eq!(
+            primary_coordinate(surface, r.viewport, [0.5, 0.5]),
+            Some([0.5, 0.5])
+        );
+        assert_eq!(primary_coordinate(surface, r.viewport, [0.5, 0.1]), None);
+        assert_eq!(primary_coordinate(surface, r.viewport, [0.5, 0.9]), None);
+        assert_eq!(primary_coordinate(surface, r.viewport, [1., 0.5]), None);
+        let small = resolved(&config, [80, 60]);
+        assert!(small.integer_fallback);
+        assert_eq!(
+            primary_coordinate([80, 60], small.viewport, [0.5, 0.5]),
+            Some([0.5, 23. / 45.])
+        );
+        // The same camera projection used by drawing is scaled into the viewport,
+        // then maps back to its original image coordinate at the input boundary.
+        let camera = super::super::camera::Camera {
+            perspective: false,
+            ..Default::default()
+        };
+        let value: serde_json::Value =
+            serde_json::from_str(&camera.project_points_json(160. / 90., "[[0,0,0]]").unwrap())
+                .unwrap();
+        let image = [
+            value[0][0].as_f64().unwrap() as f32,
+            value[0][1].as_f64().unwrap() as f32,
+        ];
+        let surface_point = [image[0], (75. + image[1] * 450.) / 600.];
+        assert_eq!(
+            primary_coordinate(surface, r.viewport, surface_point),
+            Some(image)
+        );
+    }
+
+    #[test]
+    fn primary_resolution_allocations_preserve_resize_policy() {
+        let fixed = pipeline(|v| {
+            v["resolution"] = json!({"size": [160, 90], "filter": "nearest", "fit": "integer"})
+        });
+        let fixed_key = key(&fixed);
+        assert_eq!(fixed_key.internal, [160, 90]);
+        assert_eq!(fixed_key.resized([800, 600]).internal, [160, 90]);
+        let scaled = pipeline(|v| v["resolution"] = json!({"scale": 0.5}));
+        let scaled_key = key(&scaled);
+        assert_eq!(scaled_key.internal, [160, 120]);
+        assert_eq!(scaled_key.resized([801, 601]).internal, [401, 301]);
+        assert!(
+            validate_allocation(&fixed_key, 2048).unwrap()
+                < validate_allocation(&key(&pipeline(|_| {})), 2048).unwrap()
+        );
+        let changed_sampling = pipeline(
+            |v| v["resolution"] = json!({"size": [160, 90], "filter": "linear", "fit": "contain", "backdrop": [0.2, 0.1, 0.3]}),
+        );
+        assert_eq!(fixed_key, key(&changed_sampling));
     }
 
     #[test]

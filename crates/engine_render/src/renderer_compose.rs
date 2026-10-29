@@ -153,7 +153,15 @@ impl Compose {
         size: [u32; 2],
     ) {
         let fxaa = config.post.fxaa;
-        let mut order = vec![("primary", 0, [0., 0., 1., 1.], 1., i32::MIN)];
+        let resolved = super::post::resolved(config, size);
+        let [x, y, width, height] = resolved.viewport;
+        let primary_rect = [
+            x as f32 / size[0] as f32,
+            y as f32 / size[1] as f32,
+            width as f32 / size[0] as f32,
+            height as f32 / size[1] as f32,
+        ];
+        let mut order = vec![("primary", 0, primary_rect, 1., i32::MIN)];
         order.extend(config.views.iter().enumerate().map(|(index, view)| {
             (
                 view.id.as_str(),
@@ -169,7 +177,17 @@ impl Compose {
                 &bindings.sources[*slot].settings,
                 0,
                 bytemuck::bytes_of(&ComposeSettings {
-                    output: [*opacity, 0., 0., 0.],
+                    output: [
+                        *opacity,
+                        0.,
+                        if *slot == 0 && resolved.filter == engine_model::ResolutionFilter::Nearest
+                        {
+                            1.
+                        } else {
+                            0.
+                        },
+                        0.,
+                    ],
                 }),
             );
         }
@@ -180,7 +198,12 @@ impl Compose {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: srgb_to_linear(resolved.backdrop[0]),
+                        g: srgb_to_linear(resolved.backdrop[1]),
+                        b: srgb_to_linear(resolved.backdrop[2]),
+                        a: 1.,
+                    }),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -224,5 +247,13 @@ impl Compose {
             output,
             "Final display encoding",
         );
+    }
+}
+
+fn srgb_to_linear(value: f64) -> f64 {
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
     }
 }

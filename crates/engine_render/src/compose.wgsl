@@ -5,7 +5,14 @@ struct ComposeSettings {
 };
 @group(0) @binding(1) var<uniform> settings: ComposeSettings;
 @fragment fn compose_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
-    var color = sample_image(source_image,input.uv).rgb;
+    var color: vec3<f32>;
+    if settings.output.z > 0.5 {
+        let size = vec2<i32>(textureDimensions(source_image, 0));
+        let pixel = clamp(vec2<i32>(floor(input.uv * vec2<f32>(size))), vec2<i32>(0), size - vec2<i32>(1));
+        color = finite_texel(textureLoad(source_image, pixel, 0)).rgb;
+    } else {
+        color = sample_image(source_image,input.uv).rgb;
+    }
     if settings.output.y > 0.5 {
         color = select(color*12.92,1.055*pow(max(color,vec3(0.)),vec3(1./2.4))-vec3(0.055),color>vec3(0.0031308));
     }

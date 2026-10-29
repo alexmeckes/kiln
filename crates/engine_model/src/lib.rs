@@ -54,6 +54,10 @@ mod debug_draw;
 pub mod gpu_particles;
 pub mod instances;
 mod render_pipeline;
+mod render_resolution;
+pub use render_resolution::{
+    RenderResolution, ResolutionFilter, ResolutionFit, ResolvedResolution,
+};
 mod view_texture;
 pub use debug_draw::{
     DEBUG_CIRCLE_SEGMENTS, DEBUG_DRAW, DebugCircle, DebugDraw, DebugLine, MAX_DEBUG_SEGMENTS,

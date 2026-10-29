@@ -630,6 +630,15 @@ fn v1_bytes_unchanged_without_sections() {
         .unwrap();
     let mut captured = engine.capture_progress("Golden").unwrap();
     let mut legacy_catalog = engine.catalog();
+    // Preserve the pinned old-build oracle despite additive presentation
+    // metadata; never remove resolution data from an actual save or runtime.
+    assert!(
+        legacy_catalog["components"]["engine.render_pipeline@1"]["fields"]
+            .as_object_mut()
+            .unwrap()
+            .remove("resolution")
+            .is_some()
+    );
     for name in ["engine.instance_set@1", "engine.instance_burst@1"] {
         legacy_catalog["components"]
             .as_object_mut()

@@ -49,16 +49,35 @@ assert.deepEqual(wasm, native);
 assert.equal(native.result.checkpoint_roundtrip, true);
 assert.equal(native.result.continued.tick, 10);
 assert.notDeepEqual(native.result.presentation, native.result.continued_presentation);
+const nativeResolution = JSON.parse(
+  run(resolve(root, 'target/debug/examples/procedural_geometry'), ['--resolution'], true),
+);
+const wasmResolution = JSON.parse(
+  require(
+    resolve(root, 'target/procedural_geometry-node/procedural_geometry.js'),
+  ).run_resolution_continuation(),
+);
+assert.equal(nativeResolution.ok, true, JSON.stringify(nativeResolution));
+assert.deepEqual(wasmResolution, nativeResolution);
+assert.equal(nativeResolution.result.length, 3);
+for (const result of nativeResolution.result) {
+  assert.equal(result.checkpoint_roundtrip, true);
+  assert.equal(result.continued.tick, 10);
+  assert.ok(result.presentation.some((entity) => entity.render_pipeline?.resolution));
+}
 const report = {
   ok: true,
   comparison:
     'Complete native/Wasm procedural geometry presentation, geometry updates, saved checkpoint and uninterrupted/restored continuation',
   checkpoint_roundtrip: true,
+  resolution_continuation_cases: nativeResolution.result.length,
   state_hash: native.result.continued.state_hash,
 };
 mkdirSync(resolve(root, 'target'), { recursive: true });
 writeFileSync(resolve(root, 'target/procedural_geometry-native.json'), JSON.stringify(native));
 writeFileSync(resolve(root, 'target/procedural_geometry-wasm.json'), JSON.stringify(wasm));
+writeFileSync(resolve(root, 'target/resolution-native.json'), JSON.stringify(nativeResolution));
+writeFileSync(resolve(root, 'target/resolution-wasm.json'), JSON.stringify(wasmResolution));
 writeFileSync(
   resolve(root, 'target/procedural_geometry-conformance.json'),
   JSON.stringify(report, null, 2) + '\n',

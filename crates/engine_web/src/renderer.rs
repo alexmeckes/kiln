@@ -142,6 +142,11 @@ impl ArenaRenderer {
         self.renderer.camera_json()
     }
 
+    /// Device-only world target dimensions and placement within the full UI surface.
+    pub fn viewport_mapping_json(&self) -> String {
+        self.renderer.viewport_mapping_json()
+    }
+
     /// Bounded world-to-canvas debug projection. Returned X/Y are normalized
     /// top-left coordinates; Z is clip depth. Null means behind or depth-clipped.
     /// This observes the render camera only and never reads or writes gameplay.

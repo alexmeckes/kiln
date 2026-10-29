@@ -79,10 +79,19 @@ fn run_tape(mut e: Engine) -> (String, String, u32) {
     }
     let mut cp = e.checkpoint().unwrap();
     // Keep the historical no-host-lane behavioral oracle despite intentional
-    // additive instance registrations. Validate the real checkpoint first;
+    // additive instance registrations and render-resolution descriptor. Validate the real checkpoint first;
     // only its catalog identity and dependent digest are projected for this
     // test's old-build comparison. No scene/resource/event value is removed.
     let mut legacy_catalog = e.catalog();
+    // This field did not exist in the pinned oracle's catalog. Only metadata
+    // is projected; authored pipelines and all runtime values remain intact.
+    assert!(
+        legacy_catalog["components"]["engine.render_pipeline@1"]["fields"]
+            .as_object_mut()
+            .unwrap()
+            .remove("resolution")
+            .is_some()
+    );
     for name in ["engine.instance_set@1", "engine.instance_burst@1"] {
         legacy_catalog["components"]
             .as_object_mut()

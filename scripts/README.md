@@ -37,6 +37,13 @@ ambient desktop typing/clicking cannot change the recorded scenario. Real window
 focus, visibility, resize and close events still apply; scripted device evidence
 does not establish physical keyboard/mouse coverage.
 
+World-resolution checks reuse the existing instance fixture and SDK cache:
+`cargo test -p engine_render --features native --test resolution --locked -j2 -- --nocapture`
+uses the native GPU; `node scripts/check-render-resolution.mjs --output NEW_DIRECTORY`
+uses current `web/pkg` on real WebGPU/WebGL2. The latter closes its server/browser
+in `finally` and retains reports/screenshots without creating a game or build cache.
+See [resolution semantics and measurement limits](../docs/render-resolution.md).
+
 ## Choose the right entrypoint
 
 | Task | Entrypoint | Inputs and effects |

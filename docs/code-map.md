@@ -222,6 +222,11 @@ counter fixture; see [stable settings](build-identities.md#stable-project-build-
 
 ### Browser, rendering and measurement
 
+Primary world resolution belongs to model `render_resolution.rs`, renderer
+`renderer_{post,compose}.rs` and shared renderer viewport queries. Run model
+`render_pipeline`, native renderer `resolution`, and
+`scripts/check-render-resolution.mjs`; see [contract](render-resolution.md).
+
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |
 | Render explicit populations or analytic mesh bursts | `crates/engine_model/src/instances.rs`, `engine_core/src/instances.rs`, `engine_render/src/renderer_{instance_sets,bursts}.rs`, `engine_cli/src/instance_assets.rs` | Model `instances`, CLI `instance_assets`, core `render_extensions`, native renderer `--features native --test instances`, scalar `scripts/check-instance-vectors.mjs --output NEW_DIRECTORY`, and `scripts/check-instances-browser.mjs --output NEW_DIRECTORY` on both backends; see [instance rendering](instance-rendering.md). |

@@ -68,6 +68,13 @@ accounting. Tracked texture bytes describe allocations, not measured driver
 residency. Secondary views redraw geometry and shadows; their CPU/GPU cost grows
 with scene complexity as well as pixel count.
 
+## Primary world resolution
+
+The optional `resolution` field separates the primary world target from the
+full-size UI surface. It supports proportional scaling, fixed dimensions,
+nearest/linear composition and contain/integer letterboxing. Picking and
+projection share the resolved viewport; see [sizing, input and verification](render-resolution.md).
+
 ## Portable material programs
 
 A `.material` asset is exact UTF-8 JSON, content-addressed by SHA256. For example:
