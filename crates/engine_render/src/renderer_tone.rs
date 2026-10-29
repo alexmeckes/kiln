@@ -20,7 +20,16 @@ struct ToneSettings {
 impl ToneSettings {
     fn new(post: &PostProcessSettings, exposure: f32, hdr: bool) -> Self {
         Self {
-            tone: [post.exposure * exposure, post.contrast, post.saturation, 0.],
+            tone: [
+                post.exposure * exposure,
+                post.contrast,
+                post.saturation,
+                if post.tone_mapping == engine_model::ToneMapping::None {
+                    1.
+                } else {
+                    0.
+                },
+            ],
             tint: [post.tint[0], post.tint[1], post.tint[2], 1.],
             bloom: [
                 post.bloom.threshold,
@@ -180,5 +189,29 @@ impl Tone {
             count += 1;
         }
         count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tone_mapping_selection_changes_only_reserved_uniform_lane() {
+        let default = PostProcessSettings::default();
+        let aces = ToneSettings::new(&default, 1., true);
+        assert_eq!(aces.tone, [1., 1., 1., 0.]);
+        let none = ToneSettings::new(
+            &PostProcessSettings {
+                tone_mapping: engine_model::ToneMapping::None,
+                ..default
+            },
+            1.,
+            true,
+        );
+        assert_eq!(&none.tone[..3], &aces.tone[..3]);
+        assert_eq!(none.tone[3], 1.);
+        assert_eq!(none.tint, aces.tint);
+        assert_eq!(none.bloom, aces.bloom);
     }
 }

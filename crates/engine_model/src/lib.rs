@@ -32,8 +32,8 @@ pub use lighting2d::{
 };
 mod presentation2d;
 pub use material::{
-    AlphaMode, LightDefinition, LightKind, MaterialFeatures, MaterialTextureTransforms,
-    TextureTransform,
+    AlphaMode, LightDefinition, LightKind, MaterialFeatures, MaterialShading,
+    MaterialTextureTransforms, TextureTransform,
 };
 mod decals;
 mod environment;
@@ -65,7 +65,7 @@ pub use debug_draw::{
 pub use render_pipeline::{
     BloomSettings, EnvironmentSettings, HdrMode, MAX_RENDER_VIEW_PIXELS, MAX_RENDER_VIEWS,
     MAX_SURFACE_PARAMETERS, PostProcessSettings, RenderPipeline, RenderView, RenderViewCamera,
-    SurfaceDefinition, TransparencyMode, ViewProjection,
+    SurfaceDefinition, ToneMapping, TransparencyMode, ViewProjection,
 };
 pub use view_texture::{VIEW_TEXTURE, ViewTexture};
 mod physics_authoring;

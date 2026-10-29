@@ -11,6 +11,21 @@ pub enum AlphaMode {
     Mask,
     Blend,
 }
+
+/// Controls only the lighting equation; alpha, depth, fog and post-processing
+/// retain their independent contracts.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialShading {
+    #[default]
+    Pbr,
+    Unlit,
+}
+impl MaterialShading {
+    pub fn is_pbr(&self) -> bool {
+        *self == Self::Pbr
+    }
+}
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum LightKind {
@@ -81,6 +96,8 @@ impl MaterialTextureTransforms {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct MaterialFeatures {
+    #[serde(skip_serializing_if = "MaterialShading::is_pbr")]
+    pub shading: MaterialShading,
     pub opacity: f32,
     pub alpha_mode: AlphaMode,
     pub alpha_cutoff: f32,
@@ -97,6 +114,7 @@ pub struct MaterialFeatures {
 impl Default for MaterialFeatures {
     fn default() -> Self {
         Self {
+            shading: MaterialShading::Pbr,
             opacity: 1.,
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
@@ -186,6 +204,7 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
     };
     let mut errors = Vec::new();
     let fields = [
+        "shading",
         "color",
         "roughness",
         "metallic",
@@ -268,6 +287,15 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
             ));
         }
     }
+    if let Some(value) = object.get("shading")
+        && !matches!(value.as_str(), Some("pbr" | "unlit"))
+    {
+        errors.push(Diagnostic::new(
+            "invalid_material_channel",
+            format!("{path}/shading"),
+            "Expected pbr or unlit",
+        ));
+    }
     if let Some(value) = object.get("alpha_mode")
         && !matches!(value.as_str(), Some("opaque" | "mask" | "blend"))
     {
@@ -336,6 +364,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
     registry.register_raw("engine.material@1", json!({
         "description":"UV0/UV1 metallic-roughness material with independent UV transforms and ambient occlusion. Color/emissive textures are sRGB, normal/MR are linear. MR uses green roughness and blue metallic. Blended surfaces have geometric picking and no shadow casting.",
         "fields": {
+            "shading":{"enum":["pbr","unlit"],"default":"pbr","description":"Unlit uses linear base color plus emission, ignoring lights, shadows, lightmaps and ambient occlusion. Alpha/depth/picking, fog and post-processing remain unchanged."},
             "color":{"type":"number_array","length":3,"minimum":0,"maximum":1},
             "roughness":{"type":"number","minimum":0,"maximum":1},
             "metallic":{"type":"number","minimum":0,"maximum":1},

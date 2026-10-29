@@ -2,6 +2,32 @@ use engine_model::{HdrMode, RenderPipeline, SurfaceDefinition, builtin_registry}
 use serde_json::{Value, json};
 
 #[test]
+fn tone_mapping_choice_is_explicit_and_default_bytes_stay_unchanged() {
+    let default = RenderPipeline::parse_value(json!({})).unwrap();
+    let explicit = RenderPipeline::parse_value(json!({"post":{"tone_mapping":"aces"}})).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&default).unwrap(),
+        serde_json::to_vec(&explicit).unwrap()
+    );
+    assert!(
+        serde_json::to_value(default).unwrap()["post"]
+            .get("tone_mapping")
+            .is_none()
+    );
+    let bypass =
+        RenderPipeline::parse_value(json!({"post":{"tone_mapping":"none","exposure":2}})).unwrap();
+    assert_eq!(bypass.post.tone_mapping, engine_model::ToneMapping::None);
+    assert_eq!(bypass.post.exposure, 2.);
+    assert_eq!(
+        serde_json::to_value(&bypass).unwrap()["post"]["tone_mapping"],
+        json!("none")
+    );
+    for value in [json!("linear"), json!(null), json!(0), json!(false)] {
+        assert!(!valid(&json!({"post":{"tone_mapping":value}})));
+    }
+}
+
+#[test]
 fn resolution_policy_is_bounded_and_legacy_serialization_stays_unchanged() {
     assert!(
         serde_json::to_value(RenderPipeline::default())

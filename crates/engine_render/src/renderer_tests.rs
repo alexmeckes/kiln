@@ -1062,6 +1062,7 @@ fn material_adapter_preserves_all_roles_and_alpha_without_changing_geometry() {
         ),
         (Some(0), Some(1), Some(0), Some(1))
     );
+    assert_eq!(part.features.shading, engine_model::MaterialShading::Pbr);
     assert_eq!(part.features.alpha_mode, 1.);
     assert_eq!(part.features.alpha_cutoff, 0.4);
     assert_eq!(part.features.opacity, 0.6);
@@ -1488,6 +1489,42 @@ fn material_uniforms_keep_independent_uv_sets_and_occlusion_strength() {
         values[7], 0.,
         "rotated normal maps derive their tangent frame"
     );
+}
+
+#[test]
+fn unlit_material_uniform_preserves_pbr_defaults_and_splits_batches() {
+    let default = material::Values::default().parameters(false);
+    let authored = engine_core::RenderMaterialFeatures::default();
+    assert_eq!(
+        material::Values::authored(&authored).parameters(false),
+        default
+    );
+    assert_eq!(default[9], 0f32.to_bits());
+    let unlit = engine_core::RenderMaterialFeatures {
+        shading: engine_model::MaterialShading::Unlit,
+        ..authored
+    };
+    let parameters = material::Values::authored(&unlit).parameters(false);
+    for index in 0..52 {
+        assert_eq!(
+            parameters[index],
+            if index == 9 {
+                1f32.to_bits()
+            } else {
+                default[index]
+            }
+        );
+    }
+    #[cfg(feature = "native")]
+    {
+        let textures = std::array::from_fn(|_| super::TextureKey::White);
+        let pbr_key = super::MaterialKey::new(textures.clone(), default);
+        let unlit_key = super::MaterialKey::new(textures, parameters);
+        assert!(
+            pbr_key != unlit_key,
+            "shading modes cannot share a material batch"
+        );
+    }
 }
 
 #[test]

@@ -10,6 +10,7 @@ pub(super) struct Values {
     pub alpha_cutoff: f32,
     pub double_sided: bool,
     pub occlusion_strength: f32,
+    pub shading: engine_model::MaterialShading,
     pub transforms: [engine_model::TextureTransform; 5],
 }
 impl Default for Values {
@@ -22,6 +23,7 @@ impl Default for Values {
             alpha_cutoff: 0.5,
             double_sided: false,
             occlusion_strength: 1.,
+            shading: engine_model::MaterialShading::Pbr,
             transforms: [engine_model::TextureTransform::default(); 5],
         }
     }
@@ -40,6 +42,7 @@ impl Values {
             alpha_cutoff: value.alpha_cutoff,
             double_sided: value.double_sided,
             occlusion_strength: value.occlusion_strength,
+            shading: value.shading,
             transforms: value.texture_transforms.maps(),
         }
     }
@@ -56,6 +59,8 @@ impl Values {
             alpha_cutoff: value.alpha_cutoff,
             double_sided: value.double_sided,
             occlusion_strength: value.occlusion_strength,
+            // Shared GLB import preserves its existing PBR contract.
+            shading: engine_model::MaterialShading::Pbr,
             transforms: value
                 .texture_transforms
                 .map(|map| engine_model::TextureTransform {
@@ -84,7 +89,11 @@ impl Values {
                 0.
             },
             self.occlusion_strength,
-            0.,
+            if self.shading == engine_model::MaterialShading::Unlit {
+                1.
+            } else {
+                0.
+            },
             0.,
             0.,
         ]);

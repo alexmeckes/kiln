@@ -39,6 +39,11 @@ separate [durable progress](progress-saves.md) contract for game-owned migration
 
 ## Runtime primitives
 
+[Unlit 3D materials and selectable tone mapping](unlit-materials.md) provide
+independent `shading: "unlit"` and `post.tone_mapping: "none"` options, preserving
+PBR/ACES defaults, alpha/depth/picking and explicit fog/post effects. LDR target
+quantization remains; this does not implement palette-exact pixel/toon rendering.
+
 [Independent world resolution](render-resolution.md) supports a proportional or
 fixed primary target, nearest/linear composition and centered contain/integer
 fit. UI remains full-surface; pointer queries reject letterbox regions. Existing

@@ -83,6 +83,21 @@ fn run_tape(mut e: Engine) -> (String, String, u32) {
     // only its catalog identity and dependent digest are projected for this
     // test's old-build comparison. No scene/resource/event value is removed.
     let mut legacy_catalog = e.catalog();
+    // Additive presentation choices were absent from the pinned catalog too.
+    for (component, path, field) in [
+        ("engine.material@1", "/fields", "shading"),
+        ("engine.render_pipeline@1", "/fields/post", "tone_mapping"),
+    ] {
+        assert!(
+            legacy_catalog["components"][component]
+                .pointer_mut(path)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(field)
+                .is_some()
+        );
+    }
     // This field did not exist in the pinned oracle's catalog. Only metadata
     // is projected; authored pipelines and all runtime values remain intact.
     assert!(

@@ -497,6 +497,7 @@ mod tests {
             |v: &mut Value| v["post"]["contrast"] = json!(1.5),
             |v: &mut Value| v["post"]["bloom"] = json!({"enabled": true, "strength": 0.4}),
             |v: &mut Value| v["post"]["fxaa"] = json!(true),
+            |v: &mut Value| v["post"]["tone_mapping"] = json!("none"),
         ] {
             assert_eq!(base, key(&pipeline(edit)));
         }

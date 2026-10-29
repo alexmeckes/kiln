@@ -65,12 +65,28 @@ for (const result of nativeResolution.result) {
   assert.equal(result.continued.tick, 10);
   assert.ok(result.presentation.some((entity) => entity.render_pipeline?.resolution));
 }
+const nativeUnlit = JSON.parse(
+  run(resolve(root, 'target/debug/examples/procedural_geometry'), ['--unlit'], true),
+);
+const wasmUnlit = JSON.parse(
+  require(
+    resolve(root, 'target/procedural_geometry-node/procedural_geometry.js'),
+  ).run_unlit_continuation(),
+);
+assert.equal(nativeUnlit.ok, true, JSON.stringify(nativeUnlit));
+assert.deepEqual(wasmUnlit, nativeUnlit);
+assert.equal(nativeUnlit.result.length, 4);
+for (const result of nativeUnlit.result) {
+  assert.equal(result.checkpoint_roundtrip, true);
+  assert.equal(result.continued.tick, 10);
+}
 const report = {
   ok: true,
   comparison:
     'Complete native/Wasm procedural geometry presentation, geometry updates, saved checkpoint and uninterrupted/restored continuation',
   checkpoint_roundtrip: true,
   resolution_continuation_cases: nativeResolution.result.length,
+  shading_tone_continuation_cases: nativeUnlit.result.length,
   state_hash: native.result.continued.state_hash,
 };
 mkdirSync(resolve(root, 'target'), { recursive: true });
@@ -78,6 +94,8 @@ writeFileSync(resolve(root, 'target/procedural_geometry-native.json'), JSON.stri
 writeFileSync(resolve(root, 'target/procedural_geometry-wasm.json'), JSON.stringify(wasm));
 writeFileSync(resolve(root, 'target/resolution-native.json'), JSON.stringify(nativeResolution));
 writeFileSync(resolve(root, 'target/resolution-wasm.json'), JSON.stringify(wasmResolution));
+writeFileSync(resolve(root, 'target/unlit-native.json'), JSON.stringify(nativeUnlit));
+writeFileSync(resolve(root, 'target/unlit-wasm.json'), JSON.stringify(wasmUnlit));
 writeFileSync(
   resolve(root, 'target/procedural_geometry-conformance.json'),
   JSON.stringify(report, null, 2) + '\n',

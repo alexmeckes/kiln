@@ -44,6 +44,14 @@ uses current `web/pkg` on real WebGPU/WebGL2. The latter closes its server/brows
 in `finally` and retains reports/screenshots without creating a game or build cache.
 See [resolution semantics and measurement limits](../docs/render-resolution.md).
 
+Unlit/tone checks reuse the procedural triangle: native
+`cargo test -p engine_render --features native --test unlit --locked -j2 -- --nocapture`
+and real-browser `node scripts/check-unlit-browser.mjs --output NEW_DIRECTORY`.
+The browser helper supports `--baseline` before a renderer change and
+`--reference BASELINE/report.json` afterward for exact default-image comparison.
+It closes its browser/server in `finally` without creating a game or compiler
+cache. See [color semantics and proof bounds](../docs/unlit-materials.md).
+
 ## Choose the right entrypoint
 
 | Task | Entrypoint | Inputs and effects |

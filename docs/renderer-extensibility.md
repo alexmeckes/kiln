@@ -103,7 +103,7 @@ The component selects that immutable asset and supplies optional typed overrides
 ```
 
 `engine.material@1` still describes the underlying PBR material and alpha mode.
-The surface program modifies fragment values. An optional bounded
+The surface program modifies fragment values before the selected PBR/unlit equation. An optional bounded
 [vertex hook](vertex-programs.md) deforms static mesh presentation with explicit
 conservative bounds. Programs cannot change animation, collision or picking. Picking remains geometric even when an
 effect makes pixels transparent. Material output alpha participates in the
@@ -215,13 +215,21 @@ candidate admission. See [world preloading](worlds.md#background-render-asset-pr
 
 ## Stylized colors and bloom
 
+[Unlit materials and tone selection](unlit-materials.md) provide independent
+`material.shading: "unlit"` and `post.tone_mapping: "none"` controls. The default
+remains PBR plus ACES. Unlit bypasses 3D lighting; fog, alpha and post-processing
+remain explicit. Tone bypass preserves the existing HDR/LDR formats and their
+precision limits.
+
 Surface programs run before lighting, fog and final tone mapping. Writing a base
-color does not bypass those later stages. For an emission-driven palette, set the
+color alone does not bypass those later stages; choose the explicit shading and
+tone options when those bypasses are intended. For an emission-driven palette, set the
 underlying material's PBR contribution deliberately and return linear emission;
 verify the result under the selected render pipeline. An inverse tone-map trick
 is not a general unlit mode: exposure, fog, bloom and output clipping still apply.
 
-Bloom extracts `max(linear_scene_rgb - threshold, 0)` before exposure and ACES.
+Bloom extracts `max(linear_scene_rgb - threshold, 0)` before exposure and the
+selected tone mapping (ACES by default).
 Its threshold is in pre-exposure scene units, not displayed brightness. Lowering
 exposure does not stop an HDR surface from contributing bloom. To debug colored
 halos, disable bloom first, inspect the linear emission/base values, then tune

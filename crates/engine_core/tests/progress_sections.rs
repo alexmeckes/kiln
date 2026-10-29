@@ -630,6 +630,21 @@ fn v1_bytes_unchanged_without_sections() {
         .unwrap();
     let mut captured = engine.capture_progress("Golden").unwrap();
     let mut legacy_catalog = engine.catalog();
+    // Only newly added schema metadata is projected for the historical oracle.
+    for (component, path, field) in [
+        ("engine.material@1", "/fields", "shading"),
+        ("engine.render_pipeline@1", "/fields/post", "tone_mapping"),
+    ] {
+        assert!(
+            legacy_catalog["components"][component]
+                .pointer_mut(path)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(field)
+                .is_some()
+        );
+    }
     // Preserve the pinned old-build oracle despite additive presentation
     // metadata; never remove resolution data from an actual save or runtime.
     assert!(

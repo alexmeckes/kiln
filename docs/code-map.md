@@ -222,6 +222,11 @@ counter fixture; see [stable settings](build-identities.md#stable-project-build-
 
 ### Browser, rendering and measurement
 
+Unlit 3D shading and tone selection belong to model/core material contracts,
+`renderer_material.rs`, `arena.wgsl`, and `renderer_tone.rs`/`tone.wgsl`. See
+[their semantics and checks](unlit-materials.md). Keep default serialized values,
+material batch separation and portable derivative ordering intact.
+
 Primary world resolution belongs to model `render_resolution.rs`, renderer
 `renderer_{post,compose}.rs` and shared renderer viewport queries. Run model
 `render_pipeline`, native renderer `resolution`, and

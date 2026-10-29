@@ -7,13 +7,18 @@ fn report() -> Result<Value, String> {
     report_with_resolution(None)
 }
 fn report_with_resolution(resolution: Option<Value>) -> Result<Value, String> {
+    report_with_material(resolution.map(|value| json!({"resolution":value})), None)
+}
+fn report_with_material(pipeline: Option<Value>, material: Option<Value>) -> Result<Value, String> {
     let mut source: Value = serde_json::from_str(include_str!(
         "../../../scripts/fixtures/procedural-triangle.scene.json"
     ))
     .map_err(|e| e.to_string())?;
-    if let Some(resolution) = resolution {
-        source["entities"][ID]["components"]["engine.render_pipeline@1"] =
-            json!({"resolution":resolution});
+    if let Some(pipeline) = pipeline {
+        source["entities"][ID]["components"]["engine.render_pipeline@1"] = pipeline;
+    }
+    if let Some(material) = material {
+        source["entities"][ID]["components"]["engine.material@1"] = material;
     }
     let scene: Scene = serde_json::from_value(source).map_err(|e| e.to_string())?;
     let mut builder = EngineBuilder::new();
@@ -84,10 +89,36 @@ pub fn run_resolution_continuation() -> String {
 fn main() {
     println!(
         "{}",
-        if std::env::args().any(|arg| arg == "--resolution") {
+        if std::env::args().any(|arg| arg == "--unlit") {
+            run_unlit_continuation()
+        } else if std::env::args().any(|arg| arg == "--resolution") {
             run_resolution_continuation()
         } else {
             run_procedural_geometry()
         }
     );
+}
+
+/// Material and post choices travel through the same complete snapshots and
+/// restored moving geometry as the pre-existing fixture; no device state is saved.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn run_unlit_continuation() -> String {
+    let result: Result<Vec<_>, String> = [
+        ("pbr", "aces"),
+        ("unlit", "aces"),
+        ("unlit", "none"),
+        ("pbr", "none"),
+    ]
+    .into_iter()
+    .map(|(shading, tone)| {
+        report_with_material(
+            Some(json!({"post":{"tone_mapping":tone}})),
+            Some(json!({"color":[0.02,0.25,0.8],"roughness":0.5,"metallic":0,"shading":shading})),
+        )
+    })
+    .collect();
+    match result {
+        Ok(result) => json!({"ok":true,"result":result}).to_string(),
+        Err(error) => json!({"ok":false,"error":error}).to_string(),
+    }
 }

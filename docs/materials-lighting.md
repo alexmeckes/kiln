@@ -9,10 +9,11 @@ complete simulation state or checkpoints.
 ## Authoring contracts
 
 `engine.material@1` keeps its required `color`, `roughness` and `metallic` fields.
-Its optional channels are:
+Its optional channels are (see [unlit and tone mapping](unlit-materials.md) for color-space semantics):
 
 | Field                        | Default   | Meaning                                                                             |
 | ---------------------------- | --------- | ----------------------------------------------------------------------------------- |
+| `shading` | `pbr` | `pbr` or `unlit`; the latter bypasses 3D lighting, retaining alpha/depth, fog and post |
 | `color_texture`              | null      | PNG/JPEG content ID; RGB decoded from sRGB, alpha linear                            |
 | `normal_texture`             | null      | Linear tangent-space normal map, positive green along the tangent frame's bitangent |
 | `normal_scale`               | 1         | Scales the sampled normal's X/Y before normalization; 0–16                          |
@@ -87,7 +88,8 @@ before 2D overlays.
 
 The default sorting can show ordering artifacts for intersecting, concave or mutually overlapping triangles. Opt-in [weighted transparency](area-transparency.md) blends 3D mesh/effect fragments independently of primitive sorting, subject to documented approximation and device/budget bounds.
 Fog remains a surface operation. Lighting, emission and transparency now accumulate
-in the selected linear scene target before final exposure and ACES tone mapping.
+in the selected linear scene target before final exposure and the selected tone mapping
+(ACES by default; `post.tone_mapping: "none"` bypasses ACES only).
 See [renderer extensibility](renderer-extensibility.md) for HDR capability fallback,
 bloom, color adjustment, FXAA and authored fragment programs. Picking remains
 geometric, including through visually transparent or masked pixels. It does not

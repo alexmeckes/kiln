@@ -2,7 +2,7 @@
 @group(0) @binding(0) var source_image: texture_2d<f32>;
 @group(0) @binding(1) var bloom_image: texture_2d<f32>;
 struct ToneSettings {
-    tone: vec4<f32>, // exposure, contrast, saturation, unused
+    tone: vec4<f32>, // exposure, contrast, saturation, bypass ACES
     tint: vec4<f32>,
     bloom: vec4<f32>, // threshold, strength, radius, enabled
 };
@@ -35,7 +35,10 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
     if settings.bloom.w > 0.5 {
         color += sample_image(bloom_image,input.uv).rgb * settings.bloom.y;
     }
-    color = aces(max(color * settings.tone.x,vec3(0.)));
+    color = max(color * settings.tone.x,vec3(0.));
+    if settings.tone.w < 0.5 {
+        color = aces(color);
+    }
     color = mix(vec3(luma(color)),color,settings.tone.z);
     color = (color-vec3(0.5))*settings.tone.y+vec3(0.5);
     return vec4(clamp(color*settings.tint.rgb,vec3(0.),vec3(1.)),1.);

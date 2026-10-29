@@ -3,8 +3,9 @@
 Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Design drafted 2026-10-26, frozen 2026-10-26. Explicit instance sets and analytic
 bursts are implemented; see [their executable contract](instance-rendering.md).
 The `render_pipeline.pixel` block, toon shading and outlines below remain planned.
-[Independent world resolution](render-resolution.md) is a separate, smaller
-primitive and does not implement that complete block.
+[Independent world resolution](render-resolution.md) and
+[unlit materials with ACES bypass](unlit-materials.md) are implemented as smaller
+primitives; they do not implement that complete block or palette-exact LDR.
 [Implementation status](implementation-status.md) stays authoritative. Companion designs: [mobile hosts](mobile-hosts.md) (UI raster,
 pacing, quality tiers) and [device lab](device-lab.md) (measurement and budgets).
 A change to a frozen schema, bound or state class needs a new review and sign-off.
@@ -19,7 +20,8 @@ are pixel sprites drawn 1:1 inside the 3D world.
 
 Historical design baseline from `crates/engine_render` at commit `4ff6666`.
 Subsequent work added allocation-only target keys, persistent post uniforms,
-[GPU recovery](device-recovery.md) and [world resolution](render-resolution.md);
+[GPU recovery](device-recovery.md), [world resolution](render-resolution.md) and
+[unlit/tone selection](unlit-materials.md);
 the bullets below describe the original motivation, not current API status.
 
 - Primary view targets are allocated at surface size (`renderer_post.rs::prepare`). Tone and compose passes reconstruct with an explicit 4-tap bilinear filter (`post.wgsl::sample_image`). Composition draws every view into a full-surface `Rgba8UnormSrgb` composition target, then a display-encoding pass writes the surface (`Passes::compose`). For a 1179×2556 phone the HDR target set, composition target included, is about 96 MB by `validate_allocation`'s own count.
