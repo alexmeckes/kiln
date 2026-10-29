@@ -132,7 +132,21 @@ impl Project {
                 .map_err(effect_error)?;
                 result["scope"] =
                     json!("complete_engine_only_effect_scene_without_application_callbacks");
-                result["preview"] = json!({"scene":loaded.model,"seed":seed.unwrap_or(1),"ticks":ticks,"checkpoint":simulation.engine().checkpoint().map_err(effect_error)?,"snapshot":simulation.engine().snapshot().map_err(effect_error)?,"particles":engine_features::extract_particles(simulation.engine().world()).map_err(effect_error)?,"trails":engine_features::extract_trails(simulation.engine().world()).map_err(effect_error)?,"browser_constructor":"WasmSimulation.effects_preview","gpu_verified":false});
+                // Serialize typed f32 fields through their actual wire format,
+                // as Wasm does. json! alone widens them to f64 before encoding
+                // (for example -0.65 becomes -0.6499999761581421), breaking
+                // complete native/Wasm preview comparisons without a state change.
+                result["preview"] = json!({
+                    "scene":wire_value(&loaded.model)?,
+                    "seed":seed.unwrap_or(1),
+                    "ticks":ticks,
+                    "checkpoint":wire_value(&simulation.engine().checkpoint().map_err(effect_error)?)?,
+                    "snapshot":wire_value(&simulation.engine().snapshot().map_err(effect_error)?)?,
+                    "particles":wire_value(&engine_features::extract_particles(simulation.engine().world()).map_err(effect_error)?)?,
+                    "trails":wire_value(&engine_features::extract_trails(simulation.engine().world()).map_err(effect_error)?)?,
+                    "browser_constructor":"WasmSimulation.effects_preview",
+                    "gpu_verified":false
+                });
             }
             EffectsRequest::Inspect { emitter, .. } => {
                 let ids: Vec<_> = match emitter {

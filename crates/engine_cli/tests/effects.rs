@@ -364,3 +364,51 @@ fn complete_scene_preview_preserves_guards_and_rejects_stale_requests() {
         "effects_conflict"
     );
 }
+
+#[test]
+fn complete_scene_preview_uses_direct_runtime_float_serialization() {
+    let (directory, project) = fixture();
+    let observed = project.inspect("scene.json").unwrap();
+    let mut source: Value =
+        serde_json::from_slice(&fs::read(directory.path().join("scene.json")).unwrap()).unwrap();
+    source["entities"][EMITTER]["components"]["engine.transform3d@1"]["translation"] =
+        json!([2.1, 3.2, -0.65]);
+    apply(&project, &observed, source.clone(), "fractional-position").unwrap();
+    let observed = project
+        .effects(
+            serde_json::from_value(json!({
+                "action":"inspect", "scene":"scene.json"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let response = project
+        .effects(
+            serde_json::from_value(json!({
+                "action":"preview_scene", "scene":"scene.json", "ticks":12, "seed":7,
+                "document_revision":observed["document_revision"],
+                "validation_catalog":observed["validation_catalog"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let simulation =
+        engine_runtime::effects_preview(serde_json::from_value(source).unwrap(), 12, 7).unwrap();
+    let snapshot = simulation.engine().snapshot().unwrap();
+    // This is the direct serialization used by the Wasm state_json transport.
+    let expected: Value = serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
+    assert_ne!(
+        serde_json::to_value(&snapshot).unwrap(),
+        expected,
+        "The fixture must exercise f32 widening, not only exactly representable values"
+    );
+    assert_eq!(response["preview"]["snapshot"], expected);
+    let particles = engine_features::extract_particles(simulation.engine().world()).unwrap();
+    let expected_particles: Value =
+        serde_json::from_slice(&serde_json::to_vec(&particles).unwrap()).unwrap();
+    assert_eq!(response["preview"]["particles"], expected_particles);
+    let checkpoint = simulation.engine().checkpoint().unwrap();
+    let expected_checkpoint: Value =
+        serde_json::from_slice(&serde_json::to_vec(&checkpoint).unwrap()).unwrap();
+    assert_eq!(response["preview"]["checkpoint"], expected_checkpoint);
+}

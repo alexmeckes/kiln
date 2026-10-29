@@ -1,0 +1,678 @@
+{
+  "entities": {
+    "e5000000-0000-4000-8000-000000000001": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "metallic": 0,
+          "outline": {
+            "color": [
+              0.012,
+              0.028,
+              0.045
+            ],
+            "width": 1
+          },
+          "roughness": 0.8,
+          "shading": "toon",
+          "toon": {
+            "ambient_scale": 1,
+            "bands": [
+              [
+                0.025,
+                0.12,
+                0.14
+              ],
+              [
+                0.045,
+                0.3,
+                0.32
+              ],
+              [
+                0.22,
+                0.63,
+                0.57
+              ]
+            ],
+            "light_scale": 0.25,
+            "texture_mode": "none",
+            "thresholds": [
+              0,
+              0.55,
+              0.9
+            ]
+          }
+        },
+        "engine.render_pipeline@1": {
+          "environment": {
+            "ambient": [
+              0.75,
+              0.75,
+              0.75
+            ],
+            "clear_color": [
+              0.075,
+              0.14,
+              0.18
+            ],
+            "fog_density": 0,
+            "light_color": [
+              1,
+              1,
+              1
+            ],
+            "light_direction": [
+              -0.6,
+              -0.7,
+              -0.4
+            ],
+            "shadows": false
+          },
+          "hdr": "required",
+          "post": {
+            "fxaa": false,
+            "tone_mapping": "none"
+          },
+          "resolution": {
+            "backdrop": [
+              0.035,
+              0.065,
+              0.09
+            ],
+            "filter": "nearest",
+            "fit": "integer",
+            "overscan": 1,
+            "size": [
+              240,
+              135
+            ],
+            "snap_camera": true,
+            "subpixel_compensation": true
+          }
+        },
+        "engine.shape@1": {
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.05,
+            1.9,
+            0.6
+          ],
+          "translation": [
+            -0.65,
+            -0.1,
+            0
+          ]
+        }
+      },
+      "label": "Subject",
+      "parent": null
+    },
+    "e5000000-0000-4000-8000-000000000002": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.028,
+            0.065,
+            0.085
+          ],
+          "metallic": 0,
+          "roughness": 0.8,
+          "shading": "unlit"
+        },
+        "engine.shape@1": {
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            20,
+            12,
+            0.1
+          ],
+          "translation": [
+            0,
+            0,
+            -1.1
+          ]
+        }
+      },
+      "label": "Overscan coverage backdrop",
+      "parent": null
+    },
+    "e5000000-0000-4000-8000-000000000003": {
+      "components": {
+        "engine.ui@1": {
+          "background": [
+            0.035,
+            0.065,
+            0.09,
+            0.96
+          ],
+          "color": [
+            0.92,
+            0.94,
+            0.87,
+            1
+          ],
+          "font_size": 18,
+          "kind": "panel",
+          "rect": [
+            20,
+            20,
+            300,
+            110
+          ],
+          "text": "",
+          "visible": true,
+          "z_index": 10
+        },
+        "engine.ui_style@1": {
+          "overrides": {
+            "normal": {
+              "border_color": [
+                0.3,
+                0.65,
+                0.61,
+                1
+              ],
+              "border_width": 1
+            }
+          }
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "spans": [],
+          "vertical_align": "center",
+          "wrap": "none"
+        }
+      },
+      "label": "HUD panel",
+      "parent": null
+    },
+    "e5000000-0000-4000-8000-000000000004": {
+      "components": {
+        "engine.ui@1": {
+          "background": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "color": [
+            0.92,
+            0.94,
+            0.87,
+            1
+          ],
+          "font_size": 24,
+          "kind": "text",
+          "rect": [
+            36,
+            31,
+            260,
+            30
+          ],
+          "text": "TIDAL FORMS",
+          "visible": true,
+          "z_index": 11
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "spans": [],
+          "vertical_align": "center",
+          "wrap": "none"
+        }
+      },
+      "label": "Study title",
+      "parent": null
+    },
+    "e5000000-0000-4000-8000-000000000005": {
+      "components": {
+        "engine.ui@1": {
+          "background": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "color": [
+            0.56,
+            0.76,
+            0.75,
+            1
+          ],
+          "font_size": 13,
+          "kind": "text",
+          "rect": [
+            36,
+            66,
+            270,
+            24
+          ],
+          "text": "TOON / OUTLINE / SCROLL",
+          "visible": true,
+          "z_index": 11
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "spans": [],
+          "vertical_align": "center",
+          "wrap": "none"
+        }
+      },
+      "label": "Study subtitle",
+      "parent": null
+    },
+    "e5000000-0000-4000-8000-000000000006": {
+      "components": {
+        "engine.ui@1": {
+          "background": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "color": [
+            0.92,
+            0.94,
+            0.87,
+            1
+          ],
+          "font_size": 12,
+          "kind": "text",
+          "rect": [
+            36,
+            93,
+            275,
+            20
+          ],
+          "text": "240 × 135  •  nearest + overscan",
+          "visible": true,
+          "z_index": 11
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "spans": [],
+          "vertical_align": "center",
+          "wrap": "none"
+        }
+      },
+      "label": "Resolution receipt",
+      "parent": null
+    },
+    "e5000000-0000-4000-8000-000000000007": {
+      "components": {
+        "engine.ui@1": {
+          "background": [
+            0.87,
+            0.72,
+            0.44,
+            1
+          ],
+          "color": [
+            0.045,
+            0.09,
+            0.11,
+            1
+          ],
+          "font_size": 15,
+          "kind": "button",
+          "rect": [
+            20,
+            148,
+            160,
+            42
+          ],
+          "text": "STYLE SAMPLE",
+          "visible": true,
+          "z_index": 10
+        },
+        "engine.ui_style@1": {
+          "overrides": {
+            "hover": {
+              "background": [
+                0.99,
+                0.83,
+                0.5,
+                1
+              ]
+            },
+            "normal": {
+              "border_color": [
+                0.98,
+                0.87,
+                0.6,
+                1
+              ],
+              "border_width": 1
+            },
+            "pressed": {
+              "background": [
+                0.7,
+                0.55,
+                0.3,
+                1
+              ],
+              "face_offset": [
+                0,
+                1
+              ]
+            }
+          }
+        },
+        "engine.ui_text@1": {
+          "align": "center",
+          "spans": [],
+          "vertical_align": "center",
+          "wrap": "none"
+        }
+      },
+      "label": "Style sample button",
+      "parent": null
+    },
+    "e5000000-0000-4000-8000-000000000008": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_left",
+          "background": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "color": [
+            0.72,
+            0.84,
+            0.83,
+            1
+          ],
+          "font_size": 14,
+          "kind": "text",
+          "rect": [
+            20,
+            20,
+            350,
+            24
+          ],
+          "text": "A quiet study in shape, light and motion.",
+          "visible": true,
+          "z_index": 10
+        },
+        "engine.ui_text@1": {
+          "align": "start",
+          "spans": [],
+          "vertical_align": "center",
+          "wrap": "none"
+        }
+      },
+      "label": "Footer",
+      "parent": null
+    },
+    "e5000000-0000-4000-8000-000000000009": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "metallic": 0,
+          "outline": {
+            "color": [
+              0.012,
+              0.028,
+              0.045
+            ],
+            "width": 1
+          },
+          "roughness": 0.8,
+          "shading": "toon",
+          "toon": {
+            "ambient_scale": 1,
+            "bands": [
+              [
+                0.22,
+                0.13,
+                0.06
+              ],
+              [
+                0.55,
+                0.34,
+                0.13
+              ],
+              [
+                0.92,
+                0.68,
+                0.3
+              ]
+            ],
+            "light_scale": 0.25,
+            "texture_mode": "none",
+            "thresholds": [
+              0,
+              0.55,
+              0.9
+            ]
+          }
+        },
+        "engine.shape@1": {
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.45,
+            1.45,
+            1.45
+          ],
+          "translation": [
+            1.0,
+            -0.1,
+            0
+          ]
+        }
+      },
+      "label": "Sand orb",
+      "parent": null
+    },
+    "e5000000-0000-4000-8000-000000000010": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "metallic": 0,
+          "outline": {
+            "color": [
+              0.012,
+              0.028,
+              0.045
+            ],
+            "width": 2
+          },
+          "roughness": 0.8,
+          "shading": "toon",
+          "toon": {
+            "ambient_scale": 1,
+            "bands": [
+              [
+                0.025,
+                0.12,
+                0.14
+              ],
+              [
+                0.045,
+                0.3,
+                0.32
+              ],
+              [
+                0.22,
+                0.63,
+                0.57
+              ]
+            ],
+            "light_scale": 0.25,
+            "texture_mode": "none",
+            "thresholds": [
+              0,
+              0.55,
+              0.9
+            ]
+          }
+        },
+        "engine.shape@1": {
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.65,
+            0.85,
+            0.65
+          ],
+          "translation": [
+            2.15,
+            -0.55,
+            0.1
+          ]
+        }
+      },
+      "label": "Teal pebble",
+      "parent": null
+    },
+    "e5000000-0000-4000-8000-000000000011": {
+      "components": {
+        "engine.camera2d@1": {
+          "height": 5.0,
+          "minimum_width": 8.0
+        },
+        "engine.sequence@1": {
+          "autoplay": true,
+          "cues": [],
+          "duration_ticks": 480,
+          "looped": true,
+          "sections": {},
+          "tracks": [
+            {
+              "keys": [
+                {
+                  "easing": "smooth_step",
+                  "tick": 0,
+                  "value": {
+                    "type": "vec3",
+                    "value": [
+                      -0.45,
+                      0.0,
+                      0.0
+                    ]
+                  }
+                },
+                {
+                  "easing": "smooth_step",
+                  "tick": 240,
+                  "value": {
+                    "type": "vec3",
+                    "value": [
+                      0.45,
+                      0.0,
+                      0.0
+                    ]
+                  }
+                },
+                {
+                  "easing": "smooth_step",
+                  "tick": 480,
+                  "value": {
+                    "type": "vec3",
+                    "value": [
+                      -0.45,
+                      0.0,
+                      0.0
+                    ]
+                  }
+                }
+              ],
+              "target": {
+                "entity_id": "e5000000-0000-4000-8000-000000000011",
+                "property": "transform.translation"
+              },
+              "weight": 1.0
+            }
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "Camera scroll",
+      "parent": null
+    }
+  },
+  "id": "e5000000-0000-4000-8000-000000000000",
+  "label": "Tidal Forms — compensated camera study",
+  "schema_version": 1
+}

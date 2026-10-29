@@ -149,6 +149,22 @@ fn run_cases(
     batch: bool,
     captures: Vec<FeedbackCapture>,
 ) -> Result<Value, CliError> {
+    if !super::has_manifest(project.root()) {
+        return Err(CliError::new(
+            "feedback_requires_manifest",
+            "Native feedback requires an engine.toml game project. Use scenario for scene-only CPU checks, or the guarded capture-scene helper for engine-only browser previews.",
+            json!({
+                "path":project.root().join("engine.toml"),
+                "required":"engine.toml",
+                "alternatives":{
+                    "cpu":"engine scenario --project ROOT --request SCENARIO.json",
+                    "engine_only_browser":"node SDK/scripts/capture-scene.mjs --project ROOT --request GUARDED_PREVIEW.json --output NEW_DIRECTORY"
+                },
+                "guide":"docs/scene-capture.md",
+                "build_started":false
+            }),
+        ));
+    }
     let started = Instant::now();
     let build = if captures.is_empty() {
         super::native_build::prepare(project, None)?
@@ -365,6 +381,54 @@ fn execute_cases_observed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_only_feedback_reports_supported_routes_without_building() {
+        let temporary = tempfile::tempdir().unwrap();
+        let project = Project::open(temporary.path()).unwrap();
+        for captures in [
+            vec![],
+            vec![FeedbackCapture {
+                at: 0,
+                output: temporary.path().join("capture.png"),
+                width: 320,
+                height: 240,
+            }],
+        ] {
+            let error = run(
+                &project,
+                FeedbackRequest {
+                    scenario: request(1, 1),
+                    captures,
+                    timeout_ms: 1000,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "feedback_requires_manifest");
+            assert_eq!(error.details["build_started"], false);
+            assert!(
+                error.details["alternatives"]["engine_only_browser"]
+                    .as_str()
+                    .unwrap()
+                    .contains("capture-scene.mjs")
+            );
+            assert!(!temporary.path().join(".engine").exists());
+            assert!(!temporary.path().join("capture.png").exists());
+        }
+        let error = run_batch(
+            &project,
+            FeedbackBatchRequest {
+                cases: vec![FeedbackCase {
+                    id: "one".into(),
+                    scenario: request(1, 1),
+                }],
+                timeout_ms: 1000,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "feedback_requires_manifest");
+        assert!(!temporary.path().join(".engine").exists());
+    }
 
     #[test]
     fn invalid_deadlines_are_rejected_without_building_or_changing_selection() {

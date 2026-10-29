@@ -45,6 +45,10 @@ it; ordinary checkpoints restore its exact pending deliveries and sequence clock
 CLI results say `gpu_verified:false`; visual/device acceptance is separate.
 Audio cues are simulated, but an audio-enabled host is required to audition sound.
 
+For a manifest-free engine-only fixture, [guarded scene capture](scene-capture.md)
+turns the same `preview_scene` request into a browser image with player UI and
+complete native/Wasm state comparison. No custom capture harness is needed.
+
 ## Repeatable combined fixture and cost checks
 
 ```sh

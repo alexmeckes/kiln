@@ -357,6 +357,7 @@ Choose the smallest tool that answers the question:
 | Can I wire a new Rust contract before building Wasm? | [Native authoring](docs/native-authoring.md): discovery, validated source inspection, guarded apply and UI layout batches |
 | Did gameplay produce the expected state? | [Compact scenarios](docs/scenario-feedback.md) or [isolated debugger experiments](docs/debugger.md) |
 | Does gameplay update the HUD correctly? | [Live scenario UI observations](docs/scenario-feedback.md#observe-live-ui-at-input-boundaries): bound text, layout and eligibility assertions, including save restoration |
+| Need a screenshot of an engine-only scene fixture? | [Guarded scene capture](docs/scene-capture.md): shared player rendering/UI, exact native/Wasm state checks, no game build or export |
 | Need to see a gameplay edit before building Wasm? | [Native feedback screenshots](docs/native-feedback-capture.md): current-state frames with source and unchanged-state evidence |
 | Does the UI or effect look right? | [Visual overrides](docs/visual-preview.md), [combined effects preview](docs/effects-preview.md) or [an exact-frame Studio handoff](docs/debugger.md#direct-agent-handoff-to-an-open-studio) |
 | Can a reported bug recur? | [Playtest recording → regression](docs/playtest-recording.md) |

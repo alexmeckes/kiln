@@ -76,6 +76,8 @@ The browser helper owns and closes its server/browser in `finally`; it creates n
 private compiler cache. Run the procedural-geometry helper for complete native/Wasm
 save continuation. See [camera compensation](../docs/render-resolution.md#compensated-scrolling-and-overscan).
 
+Scene-only visual feedback: `node scripts/capture-scene.mjs --project ROOT --request GUARDED_PREVIEW.json --output NEW_DIRECTORY`. It uses the existing effects preview request and current CLI/Wasm without building/exporting. One frame/backend, original guards, exact native/Wasm state, shared player UI, frozen runtime/assets and owned browser/server teardown; see [scope and limits](../docs/scene-capture.md). `node scripts/check-capture-scene.mjs` covers admission and exact-state failure checks.
+
 ## Choose the right entrypoint
 
 | Task | Entrypoint | Inputs and effects |

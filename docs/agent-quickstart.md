@@ -120,6 +120,7 @@ constitute acceptance evidence. See [launch cost, saves and options](../README.m
 | Can I wire newly compiled contracts before Wasm? | `native-authoring --project "$PROJECT" --request REQUEST.json` | Native discovery, source inspection, scene apply and UI batches; preserve the returned context |
 | Do several scenarios still work? | `feedback --project "$PROJECT" --batch --request BATCH.json` | One build/worker, immutable preparation reuse and fresh runtime state per case |
 | Does gameplay produce the expected UI? | `feedback` with scenario `ui_observations` | Live bound text, geometry and interaction assertions at chosen boundaries; save continuation when requested |
+| What does an engine-only scene fixture look like? | [Guarded scene capture](scene-capture.md) | One browser frame with shared player UI and complete native/Wasm state checks; no game manifest, build or export |
 | What does that running state look like? | [`feedback --captures CAPTURES.json`](native-feedback-capture.md) | Native GPU frames at input boundaries; no export or Wasm build |
 | Do native and Wasm agree? | `verify --project "$PROJECT" --mode iteration --output NEW_DIRECTORY` | Paired build, declared tests, authored UI and exact state/save parity |
 | Does the actual player work? | `verify --project "$PROJECT" --target web --output NEW_DIRECTORY` | Full web packaging and device checks; use `--target macos` separately on a Mac |
@@ -132,6 +133,11 @@ Choose an existing scenario from the declared suite. A batch contains
 For wiring after a Rust edit, follow [native authoring](native-authoring.md).
 Its explicit route leaves the browser publication unchanged; ordinary discovery
 still requires a current paired build.
+
+Native feedback requires an `engine.toml` game project. For a scene-only fixture,
+use `scenario` for CPU assertions or [scene capture](scene-capture.md) for an
+engine-only visual preview. A manifest requirement is not a reason to create a
+new game merely to inspect a fixture.
 
 Feedback leaves the selected native/Wasm publication unchanged and reports
 `acceptance:false`. Ordinary feedback and iteration are CPU checks; iteration
