@@ -126,7 +126,7 @@ struct _engine_VertexOutput {
     @location(10) terrain_normal: vec3<f32>,
     @location(11) lod_fade: f32,
     @location(12) no_shadows: f32,
-    @location(13) @interpolate(flat) palette_row: f32,
+    @location(13) @interpolate(flat) instance_metadata: vec2<f32>,
 };
 // ENGINE_MATERIAL_PROGRAM
 // Both color and depth consume the same bounded mesh-local deformation.
@@ -163,7 +163,7 @@ fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     let transformed = mat3x3<f32>(cross(b,c),cross(c,a),cross(a,b)) * normal;
     return transformed / dot(a,cross(b,c));
 }
-@vertex fn _engine_vertex_main(input: _engine_VertexInput) -> _engine_VertexOutput {
+@vertex fn _engine_vertex_main(input: _engine_VertexInput, @builtin(instance_index) instance_index: u32) -> _engine_VertexOutput {
     let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
     let skin = _engine_skin_matrix(input);
     var local = skin * vec4<f32>(input.position, 1.0);
@@ -190,7 +190,7 @@ fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     output.terrain_normal = input.normal;
     output.lod_fade = input.normal0.w;
     output.no_shadows = input.normal1.w;
-    output.palette_row = input.normal2.w;
+    output.instance_metadata = vec2<f32>(input.normal2.w,f32(instance_index));
     // Terrain has no skeleton. Reuse inactive skin/UV1 lanes so WebGL2 stays
     // within its portable sixteen vertex attributes. Maps still use UV0.
     if input.material.z < -0.5 {
@@ -360,7 +360,7 @@ fn _engine_mapped_normal(input: _engine_VertexOutput, uv: vec2<f32>, normal_texe
 }
 
 // Color-packed 24-bit depth is portable on WebGL, unlike noncomparison depth reads.
-@fragment fn _engine_fragment_soft_depth(input: _engine_VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn _engine_packed_depth(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
     if _engine_lod_discard(input.clip.xy,input.lod_fade) {discard;}
     let effect = _engine_material(MaterialInput(input.color,_engine_surface.emissive_normal.rgb,input.normal,input.uv,input.world,_engine_camera.lights_info.z));
     let texel = textureSample(_engine_base_color_texture,_engine_base_color_sampler,_engine_mapped_uv(0u,effect.uv,input.uv1));
@@ -369,6 +369,20 @@ fn _engine_mapped_normal(input: _engine_VertexOutput, uv: vec2<f32>, normal_texe
     if (!double_sided && !facing) || (_engine_surface.alpha.x==1. && texel.a*effect.base_color.a<_engine_surface.alpha.y) {discard;}
     let packed = u32(clamp(input.clip.z,0.,1.)*16777215.);
     return vec4<f32>(f32((packed>>16u)&255u),f32((packed>>8u)&255u),f32(packed&255u),255.)/255.;
+}
+
+@fragment fn _engine_fragment_soft_depth(input: _engine_VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    return _engine_packed_depth(input,front);
+}
+struct _engine_OutlineDepth { @location(0) depth: vec4<f32>, @location(1) identity: vec4<f32> };
+@fragment fn _engine_fragment_outline_depth(input: _engine_VertexOutput, @builtin(front_facing) front: bool) -> _engine_OutlineDepth {
+    let depth=_engine_packed_depth(input,front);
+    let policy=u32(_engine_surface.occlusion.z);
+    let owner=policy%1024u;
+    let serial=select(0u,(u32(input.instance_metadata.y)-u32(_engine_surface.occlusion.w))&65535u,policy>=1024u);
+    let id=select(0u,(owner<<16u)|serial,owner>0u);
+    let encoded=vec4<f32>(f32((id>>24u)&255u),f32((id>>16u)&255u),f32((id>>8u)&255u),f32(id&255u))/255.;
+    return _engine_OutlineDepth(depth,encoded);
 }
 
 
@@ -437,7 +451,7 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
     var color = base;
     if _engine_surface.occlusion.y > 1.5 {
         let intensity = _engine_toon_intensity(input, n, l, nl, shadow);
-        color = _engine_toon_color(intensity, input.palette_row, base);
+        color = _engine_toon_color(intensity, input.instance_metadata.x, base);
     } else if _engine_surface.occlusion.y < 0.5 {
         var reflected = vec3<f32>(0.);
         if _engine_image_lighting.sh[0].w>0.5 {

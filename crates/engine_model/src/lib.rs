@@ -32,7 +32,7 @@ pub use lighting2d::{
 };
 mod presentation2d;
 pub use material::{
-    AlphaMode, LightDefinition, LightKind, MaterialFeatures, MaterialShading,
+    AlphaMode, LightDefinition, LightKind, MaterialFeatures, MaterialOutline, MaterialShading,
     MaterialTextureTransforms, TextureTransform, ToonShading, ToonTextureMode,
 };
 mod decals;

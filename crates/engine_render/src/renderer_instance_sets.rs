@@ -26,6 +26,7 @@ fn instance_buffer_key(e: &RenderEntity, set: &engine_model::instances::Instance
     let mut buffer_features = e.material_features.clone();
     if let Some(features) = &mut buffer_features {
         features.toon = None;
+        features.outline = None;
     }
     // Visible range is deliberately excluded: prefix edits never rebuild GPU data.
     serde_json::json!([
@@ -509,6 +510,15 @@ mod tests {
         toon.row_offset = 7;
         toon.palette = Some("d".repeat(64));
         assert_eq!(original, instance_buffer_key(&entity, &set));
+        entity.material_features.as_mut().unwrap().outline = Some(engine_model::MaterialOutline {
+            color: [1., 0., 1.],
+            width: 4,
+        });
+        assert_eq!(
+            original,
+            instance_buffer_key(&entity, &set),
+            "outline style changes do not upload the static table"
+        );
         entity.material_features.as_mut().unwrap().opacity = 0.5;
         assert_ne!(
             original,

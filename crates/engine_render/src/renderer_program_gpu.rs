@@ -21,6 +21,7 @@ pub(super) struct Program {
     pub oit: Option<super::oit::Pair>,
     pub shadow: wgpu::RenderPipeline,
     pub soft_depth: wgpu::RenderPipeline,
+    pub outline_depth: wgpu::RenderPipeline,
     pub bytes: usize,
     pub metadata: String,
 }
@@ -126,6 +127,13 @@ pub(super) fn prepare(
         "vertex_deformation": source.vertex.is_some(),
     }).to_string();
     Program {
+        outline_depth: super::geometry_pipeline_mode(
+            device,
+            &shader,
+            &layout,
+            wgpu::TextureFormat::Rgba8Unorm,
+            super::GeometryPass::Outline,
+        ),
         oit: hdr.then(|| super::oit::Pair {
             accumulation: super::geometry_pipeline_mode(
                 device,

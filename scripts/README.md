@@ -61,6 +61,12 @@ uses `cargo test -p engine_render --features native --test camera_snap --locked 
 See [toon semantics](../docs/toon-materials.md). The procedural
 geometry conformance helper compares complete native/Wasm saved continuation.
 
+Material silhouette checks reuse the existing procedural geometry and instances:
+`cargo test -p engine_render --features native --test outlines --locked -j2`
+and `node scripts/check-outlines-browser.mjs --output NEW_DIRECTORY`. Build current
+matching CLI/Wasm first. The browser helper closes its browser/server in `finally`;
+no game or private build cache is created. See [bounds and evidence](../docs/material-outlines.md).
+
 ## Choose the right entrypoint
 
 | Task | Entrypoint | Inputs and effects |

@@ -14,6 +14,8 @@ pub struct Material {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toon: Option<engine_model::ToonShading>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<engine_model::MaterialOutline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_texture: Option<String>,
     pub color: [f32; 3],
     pub roughness: f32,
@@ -73,6 +75,7 @@ impl Material {
         let features = RenderMaterialFeatures {
             shading: self.shading,
             toon: self.toon.clone(),
+            outline: self.outline.clone(),
             opacity: self.opacity,
             alpha_mode: self.alpha_mode,
             alpha_cutoff: self.alpha_cutoff,

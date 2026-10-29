@@ -89,7 +89,9 @@ pub fn run_resolution_continuation() -> String {
 fn main() {
     println!(
         "{}",
-        if std::env::args().any(|arg| arg == "--toon") {
+        if std::env::args().any(|arg| arg == "--outline") {
+            run_outline_continuation()
+        } else if std::env::args().any(|arg| arg == "--toon") {
             run_toon_continuation()
         } else if std::env::args().any(|arg| arg == "--unlit") {
             run_unlit_continuation()
@@ -138,6 +140,22 @@ pub fn run_toon_continuation() -> String {
         report_with_material(
             Some(json!({"post":{"tone_mapping":"none"}})),
             Some(json!({"color":[0.02,0.25,0.8],"roughness":0.5,"metallic":0,"shading":"toon","toon":toon})),
+        )
+    }).collect();
+    match result {
+        Ok(result) => json!({"ok":true,"result":result}).to_string(),
+        Err(error) => json!({"ok":false,"error":error}).to_string(),
+    }
+}
+
+/// Outline styles are checkpointed declarations; masks and derived GPU edges are not.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn run_outline_continuation() -> String {
+    let cases = [(1, "opaque"), (2, "mask"), (4, "blend")];
+    let result: Result<Vec<_>, String> = cases.into_iter().map(|(width, alpha)| {
+        report_with_material(
+            Some(json!({"resolution":{"size":[64,64],"filter":"nearest","snap_camera":true},"post":{"tone_mapping":"none"}})),
+            Some(json!({"color":[0.02,0.25,0.8],"roughness":0.5,"metallic":0,"shading":"unlit","alpha_mode":alpha,"outline":{"color":[0.8,0.1,0.03],"width":width}})),
         )
     }).collect();
     match result {

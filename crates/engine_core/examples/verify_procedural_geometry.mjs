@@ -96,11 +96,28 @@ for (const result of nativeToon.result) {
   assert.equal(result.continued.tick, 10);
   assert.ok(result.presentation.some((entity) => entity.material_features?.toon));
 }
+const nativeOutline = JSON.parse(
+  run(resolve(root, 'target/debug/examples/procedural_geometry'), ['--outline'], true),
+);
+const wasmOutline = JSON.parse(
+  require(
+    resolve(root, 'target/procedural_geometry-node/procedural_geometry.js'),
+  ).run_outline_continuation(),
+);
+assert.equal(nativeOutline.ok, true, JSON.stringify(nativeOutline));
+assert.deepEqual(wasmOutline, nativeOutline);
+assert.equal(nativeOutline.result.length, 3);
+for (const result of nativeOutline.result) {
+  assert.equal(result.checkpoint_roundtrip, true);
+  assert.equal(result.continued.tick, 10);
+  assert.ok(result.presentation.some((entity) => entity.material_features?.outline));
+}
 const report = {
   ok: true,
   comparison:
     'Complete native/Wasm procedural geometry presentation, geometry updates, saved checkpoint and uninterrupted/restored continuation',
   checkpoint_roundtrip: true,
+  outline_continuation_cases: nativeOutline.result.length,
   toon_continuation_cases: nativeToon.result.length,
   resolution_continuation_cases: nativeResolution.result.length,
   shading_tone_continuation_cases: nativeUnlit.result.length,
@@ -111,6 +128,8 @@ writeFileSync(resolve(root, 'target/procedural_geometry-native.json'), JSON.stri
 writeFileSync(resolve(root, 'target/procedural_geometry-wasm.json'), JSON.stringify(wasm));
 writeFileSync(resolve(root, 'target/resolution-native.json'), JSON.stringify(nativeResolution));
 writeFileSync(resolve(root, 'target/resolution-wasm.json'), JSON.stringify(wasmResolution));
+writeFileSync(resolve(root, 'target/outline-native.json'), JSON.stringify(nativeOutline));
+writeFileSync(resolve(root, 'target/outline-wasm.json'), JSON.stringify(wasmOutline));
 writeFileSync(resolve(root, 'target/toon-native.json'), JSON.stringify(nativeToon));
 writeFileSync(resolve(root, 'target/toon-wasm.json'), JSON.stringify(wasmToon));
 writeFileSync(resolve(root, 'target/unlit-native.json'), JSON.stringify(nativeUnlit));

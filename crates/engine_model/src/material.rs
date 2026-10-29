@@ -153,6 +153,31 @@ impl MaterialTextureTransforms {
     }
 }
 
+/// Optional silhouette style. RGB is linear; width is measured in internal
+/// view pixels. Blended surfaces retain the style but are not sources.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct MaterialOutline {
+    pub color: [f32; 3],
+    pub width: u8,
+}
+impl Default for MaterialOutline {
+    fn default() -> Self {
+        Self {
+            color: [0.; 3],
+            width: 1,
+        }
+    }
+}
+impl MaterialOutline {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.color.iter().any(|v| !bounded(*v, 0., 1.)) || !(1..=4).contains(&self.width) {
+            return Err("Outline requires finite linear RGB in [0,1] and integer width in [1,4] internal pixels".into());
+        }
+        Ok(())
+    }
+}
+
 /// Additional material channels. Color/emissive images are sRGB; normal and
 /// metallic-roughness images are linear data. Each map selects UV0 or UV1 independently.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -162,6 +187,8 @@ pub struct MaterialFeatures {
     pub shading: MaterialShading,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub toon: Option<ToonShading>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<MaterialOutline>,
     pub opacity: f32,
     pub alpha_mode: AlphaMode,
     pub alpha_cutoff: f32,
@@ -180,6 +207,7 @@ impl Default for MaterialFeatures {
         Self {
             shading: MaterialShading::Pbr,
             toon: None,
+            outline: None,
             opacity: 1.,
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
@@ -271,6 +299,7 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
     let fields = [
         "shading",
         "toon",
+        "outline",
         "color",
         "roughness",
         "metallic",
@@ -403,6 +432,27 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
             "Toon shading requires a toon configuration",
         ));
     }
+    if let Some(value) = object.get("outline").filter(|v| !v.is_null()) {
+        let raw_valid = value.as_object().is_some_and(|fields| {
+            fields.get("color").is_none_or(|value| {
+                value
+                    .as_array()
+                    .is_some_and(|rgb| rgb.len() == 3 && rgb.iter().all(|v| number_in(v, 0., 1.)))
+            })
+        });
+        let result = serde_json::from_value::<MaterialOutline>(value.clone())
+            .map_err(|e| e.to_string())
+            .and_then(|outline| outline.validate());
+        if !raw_valid || result.is_err() {
+            errors.push(Diagnostic::new(
+                "invalid_outline",
+                format!("{path}/outline"),
+                result.err().unwrap_or_else(|| {
+                    "Outline authored RGB must remain in [0,1] before f32 conversion".into()
+                }),
+            ));
+        }
+    }
     if let Some(value) = object.get("alpha_mode")
         && !matches!(value.as_str(), Some("opaque" | "mask" | "blend"))
     {
@@ -473,6 +523,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
         "fields": {
             "shading":{"enum":["pbr","unlit","toon"],"default":"pbr","description":"Unlit uses linear base color plus emission, ignoring lights, shadows, lightmaps and ambient occlusion. Alpha/depth/picking, fog and post-processing remain unchanged."},
             "toon":{"type":"object_or_null","optional":true,"description":"Required for toon shading; validated even while dormant. Exactly one of bands (linear RGB) or palette (sRGB texture atlas). Atlas width equals threshold count and height is 1..256; row selection clamps row + instance palette row + row_offset to atlas height.","fields":{"thresholds":{"type":"number_array","min_length":2,"max_length":8,"minimum":0,"maximum":64,"first":0,"strictly_increasing":true},"bands":{"type":"array_or_null","description":"2..8 linear RGB triplets in [0,1], matching thresholds"},"palette":{"type":"string_or_null","format":"sha256"},"row":{"type":"integer","minimum":0,"maximum":255,"default":0},"row_offset":{"type":"integer","minimum":0,"maximum":255,"default":0},"light_scale":{"type":"number","minimum":0,"maximum":16,"default":toon_light_scale()},"ambient_scale":{"type":"number","minimum":0,"maximum":16,"default":1},"texture_mode":{"enum":["none","multiply"],"default":"none"}}},
+            "outline":{"type":"object_or_null","optional":true,"description":"Optional silhouette style; null/omitted disables. Opaque/mask sources only; blend retains dormant style. RGB is linear; width is each view's internal pixels. Renderer admits at most 512 active eligible outlined entity/style owners, including offscreen sources; inactive/blend/nonmesh/outline_ids:none sources do not count.","fields":{"color":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[0,0,0]},"width":{"type":"integer","minimum":1,"maximum":4,"default":1}}},
             "color":{"type":"number_array","length":3,"minimum":0,"maximum":1},
             "roughness":{"type":"number","minimum":0,"maximum":1},
             "metallic":{"type":"number","minimum":0,"maximum":1},

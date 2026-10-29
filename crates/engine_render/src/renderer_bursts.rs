@@ -67,12 +67,15 @@ impl SceneRenderer {
                             "Analytic bursts require opaque or cutout mesh materials",
                         ));
                     }
-                    let material = self.attach_environment(
+                    let mut material = self.attach_environment(
                         material,
                         e,
                         environment.select(entity_matrix(e).transform_point3(Vec3::ZERO)),
                     )?;
                     let start = instances.len() as u32;
+                    if f32::from_bits(material.parameters[10]) >= 1024. {
+                        material.parameters[11] = (start as f32).to_bits();
+                    }
                     for (t, row) in &transforms {
                         if t.scale <= 0. {
                             continue;

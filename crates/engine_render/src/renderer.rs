@@ -47,6 +47,8 @@ mod material_gpu;
 mod morph;
 #[path = "renderer_oit.rs"]
 mod oit;
+#[path = "renderer_outline.rs"]
+mod outline;
 #[path = "renderer_particles.rs"]
 mod particles;
 #[path = "renderer_post.rs"]
@@ -348,6 +350,7 @@ impl TransparentDraw<'_> {
 
 struct ScenePipelines {
     soft_depth: wgpu::RenderPipeline,
+    outline_depth: wgpu::RenderPipeline,
     opaque: wgpu::RenderPipeline,
     blend: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
@@ -410,6 +413,8 @@ pub struct SceneRenderer {
     active_view_size: [u32; 2],
     drawing_views: bool,
     post_pass_count: usize,
+    outline_frame: outline::Frame,
+    outline_pass_count: usize,
     view_receipts: Vec<serde_json::Value>,
     presentation_time: f32,
     camera_buffer: wgpu::Buffer,
@@ -787,6 +792,10 @@ impl SceneRenderer {
         };
         let material_layout = material_gpu::layout(&device);
         let default_program = program_shader::default_program();
+        // Renderer pipelines, including optional outline entrypoints, are admitted
+        // as one device candidate. Backend validation errors must not escape uncaught.
+        let pipeline_oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let pipeline_validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Scene PBR and editor overlays"),
             source: wgpu::ShaderSource::Wgsl(program_shader::mesh(&default_program).into()),
@@ -837,6 +846,13 @@ impl SceneRenderer {
             )
         };
         let make_scene = |format| ScenePipelines {
+            outline_depth: geometry_pipeline_mode(
+                &device,
+                &shader,
+                &material_pipeline_layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+                GeometryPass::Outline,
+            ),
             soft_depth: geometry_pipeline_kind(
                 &device,
                 &shader,
@@ -1090,6 +1106,13 @@ impl SceneRenderer {
                 ..Default::default()
             },
         );
+        let pipeline_failure = pipeline_validation.pop().await;
+        let allocation_failure = pipeline_oom.pop().await;
+        if let Some(failure) = pipeline_failure.or(allocation_failure) {
+            return Err(error(format!(
+                "Renderer pipeline admission failed: {failure}"
+            )));
+        }
         let mut result = Self {
             #[cfg(target_arch = "wasm32")]
             canvas,
@@ -1138,6 +1161,8 @@ impl SceneRenderer {
             active_view_size: [width, height],
             drawing_views: false,
             post_pass_count: 0,
+            outline_frame: outline::Frame::default(),
+            outline_pass_count: 0,
             view_receipts: Vec::new(),
             presentation_time: 0.,
             camera_buffer,
@@ -1382,6 +1407,7 @@ impl SceneRenderer {
             "receiver_contract":"opted-in sprites and tilemaps; linear base color lit, emission unlit",
             "uniform_bytes":std::mem::size_of::<lighting2d::Uniforms>()
         });
+        value["outlines"] = serde_json::json!({"supported":true,"maximum_owners":outline::MAX_OWNERS,"active_owners":self.outline_frame.count(),"pass_count":self.outline_pass_count,"width_internal_pixels":[1,4],"shape":"outward square/Chebyshev dilation","identity":"exact sorted entity owner and 16-bit instance index; no hashes","source":"opaque/mask 3D geometry; blend styles dormant","instances":"entity, instance and none; burst indices aligned across mesh parts","order":"after opaque before transparency, sprites and post","fog":"outline color is linear unlit; no additional fog","prepass":"RGBA8 packed24 depth plus RGBA8 exact32 identity MRT","extra_target_bytes_per_pixel":4,"style_uniform_bytes_per_view":outline::STYLE_BYTES,"pipeline_preparation":"eager renderer/program admission; no optional targets/style buffers/passes without eligible source","batching":"outlined automatic batches split by owner; explicit instance tables retain buffers across style edits"});
         value["toon_shading"] = serde_json::json!({"supported":true,"bands":[2,8],"palette":"sRGB atlas, integer mip-zero fetch; alpha ignored","row":"clamp(base row + row offset + instance palette row, 0, atlas height - 1)","inline":"linear RGB; row selection ignored","lighting":"Lambert luminance directional + bounded local lights with shadows; ambient hemisphere; no image/specular/lightmap contribution","max_fragment_textures":14,"row_variation":"instance lane; no material batch split or static table upload"});
         value["sprites"] = serde_json::json!({"quad_count":self.sprite_count,"batch_count":self.sprite_batch_count,"maximum_quads":engine_model::MAX_2D_QUADS + engine_features::MAX_WORLD_PARTICLES as usize,"maximum_sprite_tile_quads":engine_model::MAX_2D_QUADS,"maximum_particle_quads":engine_features::MAX_WORLD_PARTICLES,"blend":"straight alpha in linear scene accumulation before shared post","atlas_sampling":"clamp to frame, mip zero; nearest or linear","order":"layer, world Z, UUID, tile index","picking":"sprite rectangle, deformed skin triangles or occupied tile; no alpha mask","compositing":"2D layer after 3D transparent content, before bloom/tone/FXAA"});
         value["sprites"]["visibility"] = serde_json::json!(self.sprite_visibility);
@@ -1427,7 +1453,7 @@ impl SceneRenderer {
                 "post_pass_count": self.post_pass_count,
                 "composition_pass_count": 2,
                 "scene_pass_count": (active.views.len() + 1) * 4,
-                "total_pass_count": self.post_pass_count + (active.views.len() + 1) * 4 + 2,
+                "total_pass_count": self.post_pass_count + self.outline_pass_count + (active.views.len() + 1) * 4 + 2,
                 "scene_passes": [
                     "directional_shadow", "local_shadow_atlas",
                     "linear_scene_3d_and_2d", "editor_overlay"
@@ -1662,7 +1688,7 @@ impl SceneRenderer {
         follow_camera: Option<engine_features::FollowCameraView>,
     ) -> bool {
         if let Ok(config) = self.selected_render_config(entities)
-            && let Ok(key) = self.allocation_key(&config)
+            && let Ok(key) = self.scene_allocation_key(&config, entities)
         {
             let mut cache = self.render_cache.borrow_mut();
             if cache.prepared.iter().any(|prepared| prepared.key == key) {
@@ -2656,6 +2682,21 @@ impl SceneRenderer {
         self.draw_geometry_batch(pass, batch, skin_bindings, false);
     }
 
+    fn draw_outline_batch(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batch: &Batch,
+        skins: &[SkinBinding],
+    ) {
+        pass.set_pipeline(&self.scene_pipelines().outline_depth);
+        if let Some(id) = &batch.material.program {
+            pass.set_pipeline(&self.programs.borrow().programs[id].outline_depth);
+        }
+        pass.set_bind_group(0, &self.camera_group, &[]);
+        pass.set_bind_group(1, &self.shadow_group, &[]);
+        self.draw_geometry_batch(pass, batch, skins, false);
+    }
+
     /// Color and all shadow passes bind the same immutable vertex sample,
     /// material and palette. A caller selects only its pipeline and camera.
     fn draw_geometry_batch(
@@ -2805,6 +2846,7 @@ impl SceneRenderer {
     }
     fn validate_environment(&self, entities: &[RenderEntity]) -> Result<(), RenderError> {
         environment::frame(entities).map_err(error)?;
+        outline::requires_targets(entities).map_err(error)?;
         for e in entities {
             if e.material_features.as_ref().is_some_and(|f| {
                 f.shading == engine_model::MaterialShading::Toon && f.toon.is_none()
@@ -3119,6 +3161,7 @@ impl SceneRenderer {
         let parameters = values.parameters(textures[1] != TextureKey::White);
         let mut key =
             self.attach_surface(MaterialKey::new(textures, parameters), e.surface.as_ref())?;
+        self.outline_frame.apply(e, &mut key.parameters);
         if let Some(toon) = features.and_then(|f| f.toon.as_ref()) {
             key.toon_parameters = toon::parameters(Some(toon));
             key.toon_palette = self.external_texture(toon.palette.as_deref())?;
@@ -3302,6 +3345,15 @@ impl SceneRenderer {
             self.shadow_size,
         ))
     }
+    fn scene_allocation_key(
+        &self,
+        config: &engine_model::RenderPipeline,
+        entities: &[RenderEntity],
+    ) -> Result<post::AllocationKey, String> {
+        let mut key = self.allocation_key(config)?;
+        key.outline_targets = outline::requires_targets(entities)?;
+        Ok(key)
+    }
     fn allocation_ready(&self, config: &engine_model::RenderPipeline) -> bool {
         self.allocation_key(config).is_ok_and(|key| {
             self.render_cache
@@ -3320,8 +3372,16 @@ impl SceneRenderer {
         {
             return false;
         }
-        self.selected_render_config(entities)
-            .is_ok_and(|config| self.allocation_ready(&config))
+        self.selected_render_config(entities).is_ok_and(|config| {
+            self.scene_allocation_key(&config, entities)
+                .is_ok_and(|key| {
+                    self.render_cache
+                        .borrow()
+                        .prepared
+                        .iter()
+                        .any(|p| p.key == key)
+                })
+        })
     }
     pub fn prepare_scene_render_pipeline(
         &mut self,
@@ -3335,7 +3395,12 @@ impl SceneRenderer {
         sprites::validate(entities).map_err(error)?;
         terrain::sources(entities).map_err(error)?;
         self.validate_environment(entities)?;
-        let targets = self.stage_render_pipeline(self.selected_render_config(entities)?, false)?;
+        let outlines = outline::requires_targets(entities).map_err(error)?;
+        let targets = self.stage_render_pipeline_targets(
+            self.selected_render_config(entities)?,
+            false,
+            outlines,
+        )?;
         self.stage_gpu_particles(entities, targets)
     }
     pub fn configure_render_pipeline(&mut self, json: &str) -> Result<Admission, RenderError> {
@@ -3387,8 +3452,17 @@ impl SceneRenderer {
         config: engine_model::RenderPipeline,
         manual: bool,
     ) -> Result<Admission, RenderError> {
+        self.stage_render_pipeline_targets(config, manual, false)
+    }
+    fn stage_render_pipeline_targets(
+        &mut self,
+        config: engine_model::RenderPipeline,
+        manual: bool,
+        outlines: bool,
+    ) -> Result<Admission, RenderError> {
         config.validate().map_err(error)?;
-        let key = self.allocation_key(&config).map_err(error)?;
+        let mut key = self.allocation_key(&config).map_err(error)?;
+        key.outline_targets = outlines;
         let mut cache = self.render_cache.borrow_mut();
         cache.generation = cache.generation.wrapping_add(1);
         let generation = cache.generation;
@@ -3476,7 +3550,9 @@ impl SceneRenderer {
         self.prepare_procedural(entities)?;
         self.prepare_terrain(entities)?;
         let config = self.selected_render_config(entities)?;
-        let key = self.allocation_key(&config).map_err(error)?;
+        let mut key = self.allocation_key(&config).map_err(error)?;
+        let outline_frame = outline::Frame::new(entities).map_err(error)?;
+        key.outline_targets = outline_frame.enabled();
         let prepared = self
             .render_cache
             .borrow()
@@ -3487,6 +3563,8 @@ impl SceneRenderer {
             .ok_or_else(|| {
                 error("Render configuration is not prepared; await prepare_scene_render_pipeline before candidate admission")
             })?;
+        self.outline_frame = outline_frame;
+        self.outline_pass_count = 0;
         // Bind groups retain TextureViews. Drop prior view bindings before replacing
         // targets, including same-name views resized or prepared for another scene.
         self.materials.retain(|key, _| {
@@ -4874,7 +4952,45 @@ impl SceneRenderer {
             &self.effective_camera(),
             target.size,
         );
-        if particle_instances.iter().any(|p| p.soft_distance > 0.) {
+        if let Some(outlines) = &target.outline {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Opaque outline packed-depth and identity prepass"),
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &target.soft_depth,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &outlines.ids,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+            for batch in batches.iter().filter(|batch| !batch.blended) {
+                self.draw_outline_batch(&mut pass, batch, &skin_bindings);
+            }
+            self.outline_pass_count += 1;
+        } else if particle_instances.iter().any(|p| p.soft_distance > 0.) {
             // Reuse opaque geometry, mask/program discard, skin and LOD with packed depth output.
             // A color texture avoids unsupported noncomparison depth sampling on WebGL.
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -4947,6 +5063,17 @@ impl SceneRenderer {
             for batch in batches.iter().filter(|batch| !batch.blended) {
                 self.draw_mesh_batch(&mut pass, batch, &skin_bindings, false, None);
             }
+        }
+        if let Some(outlines) = &target.outline {
+            self.post_passes.outline.draw(
+                &self.queue,
+                &mut encoder,
+                outlines,
+                &target.scene,
+                &self.outline_frame,
+                self.active_hdr,
+            );
+            self.outline_pass_count += 1;
         }
         if let Some(targets) = &target.oit {
             // WebGL lacks independent MRT blending. Separate passes implement
@@ -5456,6 +5583,7 @@ enum GeometryPass {
     Blend,
     Shadow,
     Soft,
+    Outline,
     Oit(oit::Phase),
 }
 fn geometry_pipeline_mode(
@@ -5468,6 +5596,18 @@ fn geometry_pipeline_mode(
     let shadow = mode == GeometryPass::Shadow;
     let blended = mode == GeometryPass::Blend || matches!(mode, GeometryPass::Oit(_));
     let soft = mode == GeometryPass::Soft;
+    let outline_targets = [
+        Some(wgpu::ColorTargetState {
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        }),
+        Some(wgpu::ColorTargetState {
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        }),
+    ];
     let targets = [Some(wgpu::ColorTargetState {
         format,
         blend: blended.then_some(wgpu::BlendState::ALPHA_BLENDING),
@@ -5516,13 +5656,17 @@ fn geometry_pipeline_mode(
                 "_engine_fragment_oit"
             } else if mode == GeometryPass::Oit(oit::Phase::Revealage) {
                 "_engine_fragment_reveal"
+            } else if mode == GeometryPass::Outline {
+                "_engine_fragment_outline_depth"
             } else if soft {
                 "_engine_fragment_soft_depth"
             } else {
                 "_engine_fragment_main"
             }),
             compilation_options: Default::default(),
-            targets: if shadow {
+            targets: if mode == GeometryPass::Outline {
+                &outline_targets
+            } else if shadow {
                 &[]
             } else if let Some(targets) = &oit_targets {
                 targets

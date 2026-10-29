@@ -9,9 +9,10 @@ node-local geometry convention as `engine.mesh@1.node_index`.
 
 These primitives implement the instance sections of [pixel presentation](pixel-presentation.md).
 They work with the existing opaque/cutout material and packed-depth/shadow paths.
-World pixel mode and outline id buffers remain separate planned features.
-`palette_row` selects [toon material](toon-materials.md) atlas rows; `outline_ids`
-do not currently change pixels. Bursts are sampled continuously; [camera snapping](render-resolution.md)
+`palette_row` selects [toon material](toon-materials.md) atlas rows. `outline_ids`
+selects per-instance, per-entity or disabled silhouette sources for
+[material outlines](material-outlines.md). The full world pixel pipeline remains
+a separate planned feature. Bursts are sampled continuously; [camera snapping](render-resolution.md)
 changes the view, not individual burst transforms. Per-instance snapping remains
 part of the planned world pixel renderer. This is ordinary 3D presentation, with no
 per-instance gameplay authority.

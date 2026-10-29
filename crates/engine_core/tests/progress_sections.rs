@@ -634,6 +634,7 @@ fn v1_bytes_unchanged_without_sections() {
     for (component, path, field) in [
         ("engine.material@1", "/fields", "shading"),
         ("engine.material@1", "/fields", "toon"),
+        ("engine.material@1", "/fields", "outline"),
         ("engine.render_pipeline@1", "/fields/post", "tone_mapping"),
     ] {
         assert!(

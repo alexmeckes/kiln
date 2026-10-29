@@ -8,7 +8,7 @@
 //! `RenderPipeline` (cameras,
 //! rectangles, opacity, order, exposure, tint, bloom, FXAA) is read from the
 //! active configuration every frame, so editing it allocates nothing.
-use super::{compose, tone};
+use super::{compose, outline, tone};
 use engine_model::{HdrMode, RenderPipeline, TransparencyMode};
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
@@ -30,7 +30,7 @@ pub(super) struct AllocationKey {
     /// The resolved choice (adapter support applied), not the requested mode.
     pub hdr: bool,
     pub transparency: TransparencyMode,
-    /// False until outline targets exist.
+    /// Scene requires silhouette IDs and style tables.
     pub outline_targets: bool,
     pub shadow_map_size: u32,
     /// Each secondary view's id and size, in declaration order.
@@ -133,6 +133,7 @@ pub(super) struct Target {
     pub depth: wgpu::TextureView,
     pub soft_depth: wgpu::TextureView,
     pub oit: Option<super::oit::Targets>,
+    pub outline: Option<outline::Targets>,
     pub tone: wgpu::TextureView,
     pub antialiased: wgpu::TextureView,
     /// Bloom, tone and FXAA settings buffer and bind groups for these textures.
@@ -247,6 +248,9 @@ pub(super) fn validate_allocation(key: &AllocationKey, max_dimension: u32) -> Re
             return Err("Render target exceeds the adapter's dimension limit".into());
         }
         bytes += target_bytes(dimensions, key.hdr);
+        if key.outline_targets {
+            bytes += u64::from(dimensions[0]) * u64::from(dimensions[1]) * 4 + outline::STYLE_BYTES;
+        }
         if key.transparency == TransparencyMode::Weighted {
             bytes += u64::from(dimensions[0]) * u64::from(dimensions[1]) * 12;
         }
@@ -287,6 +291,7 @@ fn target(
     size: [u32; 2],
     hdr: bool,
     weighted: bool,
+    outlines: bool,
 ) -> Target {
     let format = if hdr {
         wgpu::TextureFormat::Rgba16Float
@@ -299,16 +304,18 @@ fn target(
     let antialiased = texture(device, size, DISPLAY_FORMAT, "Antialiased view");
     let bloom_a = texture(device, half, format, "Bloom extraction/vertical blur");
     let bloom_b = texture(device, half, format, "Bloom horizontal blur");
+    let soft_depth = texture(
+        device,
+        size,
+        wgpu::TextureFormat::Rgba8Unorm,
+        "Packed opaque soft particle depth",
+    );
     Target {
         size,
         oit: weighted.then(|| super::oit::Targets::new(device, size)),
         depth: texture(device, size, wgpu::TextureFormat::Depth24Plus, "View depth"),
-        soft_depth: texture(
-            device,
-            size,
-            wgpu::TextureFormat::Rgba8Unorm,
-            "Packed opaque soft particle depth",
-        ),
+        outline: outlines.then(|| passes.outline.target(device, size, &soft_depth)),
+        soft_depth,
         post: passes.tone.bind(
             device,
             tone::Textures {
@@ -334,11 +341,27 @@ pub(super) fn prepare(
 ) -> Result<Prepared, String> {
     let bytes = validate_allocation(&key, max_dimension)?;
     let weighted = key.transparency == TransparencyMode::Weighted;
-    let primary = target(device, passes, key.internal, key.hdr, weighted);
+    let primary = target(
+        device,
+        passes,
+        key.internal,
+        key.hdr,
+        weighted,
+        key.outline_targets,
+    );
     let views: Vec<Target> = key
         .views
         .iter()
-        .map(|(_, size)| target(device, passes, *size, key.hdr, weighted))
+        .map(|(_, size)| {
+            target(
+                device,
+                passes,
+                *size,
+                key.hdr,
+                weighted,
+                key.outline_targets,
+            )
+        })
         .collect();
     let sources: Vec<_> = std::iter::once(&primary)
         .chain(&views)
@@ -357,12 +380,14 @@ pub(super) fn prepare(
 pub(super) struct Passes {
     pub tone: tone::Tone,
     pub compose: compose::Compose,
+    pub outline: outline::Passes,
 }
 impl Passes {
     pub fn new(device: &wgpu::Device, surface: wgpu::TextureFormat, hdr_supported: bool) -> Self {
         Self {
             tone: tone::Tone::new(device, hdr_supported),
             compose: compose::Compose::new(device, surface),
+            outline: outline::Passes::new(device, hdr_supported),
         }
     }
 }
@@ -584,6 +609,25 @@ mod tests {
             |v| v["resolution"] = json!({"size": [160, 90], "filter": "linear", "fit": "contain", "backdrop": [0.2, 0.1, 0.3]}),
         );
         assert_eq!(fixed_key, key(&changed_sampling));
+    }
+
+    #[test]
+    fn outline_budget_is_optional_and_includes_each_view_style_buffer() {
+        let mut key = key(&pipeline(|_| {}));
+        let baseline = validate_allocation(&key, 2048).unwrap();
+        assert!(!key.outline_targets);
+        key.outline_targets = true;
+        let pixels = u64::from(key.internal[0]) * u64::from(key.internal[1])
+            + key
+                .views
+                .iter()
+                .map(|(_, s)| u64::from(s[0]) * u64::from(s[1]))
+                .sum::<u64>();
+        assert_eq!(
+            validate_allocation(&key, 2048).unwrap() - baseline,
+            pixels * 4 + (key.views.len() as u64 + 1) * outline::STYLE_BYTES
+        );
+        assert!(key.resized([160, 120]).outline_targets);
     }
 
     #[test]

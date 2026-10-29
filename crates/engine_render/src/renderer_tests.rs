@@ -144,6 +144,11 @@ fn shader_validates_and_translates_every_entrypoint_to_webgl() {
         program_shader::COMPOSE,
         include_str!("oit-resolve.wgsl"),
         include_str!("ui-overlay.wgsl"),
+        &format!(
+            "{}\n{}",
+            include_str!("fullscreen.wgsl"),
+            include_str!("outline.wgsl")
+        ),
     ] {
         validate_shader(source);
     }

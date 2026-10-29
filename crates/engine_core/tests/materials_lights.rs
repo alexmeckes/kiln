@@ -140,3 +140,42 @@ fn schemas_reject_bad_channels_unknown_fields_and_light_overflow() {
             .is_empty()
     );
 }
+
+#[test]
+fn outline_style_projects_and_restores_without_changing_default_material_bytes() {
+    let source = json!({"color":[1,1,1],"roughness":0.5,"metallic":0});
+    let plain: Material = serde_json::from_value(source.clone()).unwrap();
+    let mut disabled = source.clone();
+    disabled["outline"] = serde_json::Value::Null;
+    let disabled: Material = serde_json::from_value(disabled).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&plain).unwrap(),
+        serde_json::to_vec(&disabled).unwrap()
+    );
+    assert!(plain.features().is_none());
+    let mut styled = source;
+    styled["outline"] = json!({"color":[0.25,0.5,0.75],"width":3});
+    // A blended material retains its authored style even though it cannot be
+    // an outline source. Render eligibility never deletes checkpoint data.
+    styled["alpha_mode"] = json!("blend");
+    let material: Material = serde_json::from_value(styled.clone()).unwrap();
+    assert_eq!(material.features().unwrap().outline, material.outline);
+    let mut authored = scene();
+    authored.entities.insert(
+        "85000000-0000-4000-8000-000000000021".into(),
+        entity(json!({"engine.transform3d@1":Transform::default(),"engine.material@1":styled})),
+    );
+    let mut engine = EngineBuilder::new().build(authored, 21).unwrap();
+    let presentation = engine.presentation();
+    assert_eq!(
+        presentation[0].material_features.as_ref().unwrap().outline,
+        Some(engine_model::MaterialOutline {
+            color: [0.25, 0.5, 0.75],
+            width: 3
+        })
+    );
+    let checkpoint = engine.checkpoint().unwrap();
+    engine.advance(5, InputState::default()).unwrap();
+    engine.restore(checkpoint).unwrap();
+    assert_eq!(engine.presentation(), presentation);
+}
