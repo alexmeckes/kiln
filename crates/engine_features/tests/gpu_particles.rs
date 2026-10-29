@@ -383,6 +383,27 @@ fn emission_order_decides_whether_the_birth_frame_is_age_zero_or_one() {
 }
 
 #[test]
+fn emitting_before_the_state_exists_creates_it_instead_of_failing() {
+    let mut emitted = 0;
+    let run = burst_run(512, 60)
+        .edited_candidate(|world| {
+            world.remove_component::<GpuParticleState>(ID)?;
+            emitted = emit_gpu_particle_burst(
+                world,
+                ID,
+                GpuParticleBurst {
+                    count: 100,
+                    origin: None,
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(emitted, 100);
+    assert_eq!((state(&run).live(), state(&run).next_serial), (100, 1));
+}
+
+#[test]
 fn restart_clears_bursts_and_a_mode_change_requires_it() {
     let (run, _) = emit(&burst_run(512, 60), 100, None);
     assert_eq!(state(&run).next_serial, 1);

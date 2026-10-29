@@ -124,6 +124,10 @@ pub fn emit_gpu_particle_burst(
     {
         return Err("GPU particle burst origin must be finite within 100000 metres".into());
     }
+    // An emitter inserted this tick has no state until `features.gpu_particles` runs.
+    if world.get::<GpuParticleState>(id).is_none() {
+        restart_gpu_particles(world, id)?;
+    }
     let state = &mut world
         .get_mut::<GpuParticleState>(id)
         .ok_or("GPU particle state missing")?
