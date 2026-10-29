@@ -14,8 +14,10 @@ use engine_model::RenderPipeline;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct ComposeSettings {
-    /// Opacity, explicit display encoding, unused, unused.
+    /// Opacity, explicit display encoding, nearest reconstruction, unused.
     output: [f32; 4],
+    /// Normalized source origin and visible extent within a padded target.
+    crop: [f32; 4],
 }
 
 pub(super) struct Compose {
@@ -143,6 +145,7 @@ impl Compose {
     /// Blend the primary view and the live configuration's views into the
     /// composition target, then encode it to `output`. `config` is the active
     /// configuration, whose view list matches the prepared targets' allocation key.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         queue: &wgpu::Queue,
@@ -151,6 +154,7 @@ impl Compose {
         config: &RenderPipeline,
         output: &wgpu::TextureView,
         size: [u32; 2],
+        compensation: [f32; 2],
     ) {
         let fxaa = config.post.fxaa;
         let resolved = super::post::resolved(config, size);
@@ -177,6 +181,18 @@ impl Compose {
                 &bindings.sources[*slot].settings,
                 0,
                 bytemuck::bytes_of(&ComposeSettings {
+                    crop: if *slot == 0 {
+                        [
+                            (resolved.overscan as f32 + compensation[0])
+                                / resolved.target[0] as f32,
+                            (resolved.overscan as f32 + compensation[1])
+                                / resolved.target[1] as f32,
+                            resolved.internal[0] as f32 / resolved.target[0] as f32,
+                            resolved.internal[1] as f32 / resolved.target[1] as f32,
+                        ]
+                    } else {
+                        [0., 0., 1., 1.]
+                    },
                     output: [
                         *opacity,
                         0.,
@@ -238,6 +254,7 @@ impl Compose {
             0,
             bytemuck::bytes_of(&ComposeSettings {
                 output: [1., if self.encode_surface { 1. } else { 0. }, 0., 0.],
+                crop: [0., 0., 1., 1.],
             }),
         );
         fullscreen_pass(

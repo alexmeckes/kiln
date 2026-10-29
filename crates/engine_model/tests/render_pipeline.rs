@@ -329,3 +329,51 @@ fn camera_snapping_is_explicit_bounded_and_default_bytes_unchanged() {
         assert!(!valid(&json!({"resolution":{"snap_camera":value}})));
     }
 }
+
+#[test]
+fn compensated_scrolling_requires_padding_and_preserves_default_bytes() {
+    let omitted = RenderPipeline::parse_value(json!({"resolution":{}})).unwrap();
+    let disabled = RenderPipeline::parse_value(json!({"resolution":{
+        "subpixel_compensation":false,"overscan":0
+    }}))
+    .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&omitted).unwrap(),
+        serde_json::to_vec(&disabled).unwrap()
+    );
+    let encoded = serde_json::to_value(&omitted).unwrap();
+    assert!(encoded["resolution"].get("subpixel_compensation").is_none());
+    assert!(encoded["resolution"].get("overscan").is_none());
+    for padding in 1..=4 {
+        let source = json!({"resolution":{
+            "size":[48,32],"filter":"nearest","fit":"integer",
+            "snap_camera":true,"subpixel_compensation":true,"overscan":padding
+        }});
+        assert!(valid(&source));
+        let pipeline = RenderPipeline::parse_value(source).unwrap();
+        let restored: RenderPipeline =
+            serde_json::from_value(serde_json::to_value(&pipeline).unwrap()).unwrap();
+        assert_eq!(pipeline, restored);
+        let resolved = pipeline.resolution.unwrap().resolve([200, 180]);
+        assert_eq!(resolved.internal, [48, 32]);
+        assert_eq!(resolved.target, [48 + 2 * padding, 32 + 2 * padding]);
+        assert_eq!(resolved.overscan, padding);
+        assert_eq!(resolved.viewport, [4, 26, 192, 128]);
+    }
+    assert!(valid(&json!({"resolution":{"overscan":2}})));
+    for invalid in [
+        json!({"subpixel_compensation":true}),
+        json!({"subpixel_compensation":true,"overscan":1}),
+        json!({"subpixel_compensation":true,"snap_camera":true}),
+        json!({"overscan":5}),
+        json!({"overscan":-1}),
+        json!({"overscan":0.5}),
+        json!({"overscan":null}),
+        json!({"overscan":"1"}),
+        json!({"overscan":4294967296u64}),
+        json!({"subpixel_compensation":1}),
+        json!({"subpixel_compensation":null}),
+    ] {
+        assert!(!valid(&json!({"resolution":invalid})), "{invalid}");
+    }
+}

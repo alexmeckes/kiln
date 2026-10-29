@@ -39,13 +39,9 @@ pub(super) fn bind(
     depth: &wgpu::TextureView,
     camera: &super::camera::Camera,
     size: [u32; 2],
+    projection: glam::Mat4,
 ) -> wgpu::BindGroup {
-    let mut values = Vec::from(
-        camera
-            .matrix(size[0] as f32 / size[1] as f32)
-            .inverse()
-            .to_cols_array(),
-    );
+    let mut values = Vec::from(projection.inverse().to_cols_array());
     values.extend(
         (camera.target - camera.eye())
             .normalize()

@@ -230,7 +230,7 @@ material batch separation and portable derivative ordering intact.
 Primary world resolution belongs to model `render_resolution.rs`, renderer
 `renderer_{post,compose,camera_snap}.rs` and shared renderer viewport queries. Run model
 `render_pipeline`, native renderer `resolution`, and
-`scripts/check-render-resolution.mjs`; see [contract](render-resolution.md).
+`scripts/check-render-resolution.mjs`; compensated scrolling additionally uses native `camera_compensation` and `scripts/check-camera-compensation.mjs`; see [contract](render-resolution.md).
 
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |

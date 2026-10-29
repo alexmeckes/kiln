@@ -21,8 +21,10 @@ pub(super) const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct AllocationKey {
     pub surface: [u32; 2],
-    /// Resolved primary world target size.
+    /// Visible primary world dimensions.
     pub internal: [u32; 2],
+    pub target: [u32; 2],
+    overscan: u32,
     // Resize identity retains source policy: equal current dimensions can diverge
     // on the next resize (fixed versus scaled), so they cannot share a descriptor.
     resolution_size: Option<[u32; 2]>,
@@ -46,6 +48,8 @@ impl AllocationKey {
         Self {
             surface,
             internal: resolved(config, surface).internal,
+            target: resolved(config, surface).target,
+            overscan: resolved(config, surface).overscan,
             resolution_size: config.resolution.as_ref().and_then(|r| r.size),
             resolution_scale_bits: config
                 .resolution
@@ -65,15 +69,17 @@ impl AllocationKey {
     }
     /// The same allocation after the surface changed size.
     pub fn resized(&self, surface: [u32; 2]) -> Self {
+        let internal = self.resolution_size.unwrap_or_else(|| {
+            surface.map(|v| {
+                (f64::from(v) * f64::from_bits(self.resolution_scale_bits))
+                    .round()
+                    .max(1.) as u32
+            })
+        });
         Self {
             surface,
-            internal: self.resolution_size.unwrap_or_else(|| {
-                surface.map(|v| {
-                    (f64::from(v) * f64::from_bits(self.resolution_scale_bits))
-                        .round()
-                        .max(1.) as u32
-                })
-            }),
+            internal,
+            target: internal.map(|v| v.saturating_add(self.overscan.saturating_mul(2))),
             ..self.clone()
         }
     }
@@ -85,6 +91,8 @@ impl AllocationKey {
     ) -> (
         [u32; 2],
         [u32; 2],
+        [u32; 2],
+        u32,
         Option<[u32; 2]>,
         u64,
         bool,
@@ -100,6 +108,8 @@ impl AllocationKey {
         (
             self.surface,
             self.internal,
+            self.target,
+            self.overscan,
             self.resolution_size,
             self.resolution_scale_bits,
             self.hdr,
@@ -240,7 +250,7 @@ pub(super) fn validate_allocation(key: &AllocationKey, max_dimension: u32) -> Re
     if key.surface.iter().any(|v| *v == 0 || *v > max_dimension) {
         return Err("Composition surface exceeds the adapter dimension limit".into());
     }
-    let dimensions = std::iter::once(key.internal).chain(key.views.iter().map(|(_, size)| *size));
+    let dimensions = std::iter::once(key.target).chain(key.views.iter().map(|(_, size)| *size));
     // Composition blends decoded linear values in an sRGB target before final encoding.
     let mut bytes = u64::from(key.surface[0]) * u64::from(key.surface[1]) * 4;
     for dimensions in dimensions {
@@ -344,7 +354,7 @@ pub(super) fn prepare(
     let primary = target(
         device,
         passes,
-        key.internal,
+        key.target,
         key.hdr,
         weighted,
         key.outline_targets,
@@ -628,6 +638,31 @@ mod tests {
             pixels * 4 + (key.views.len() as u64 + 1) * outline::STYLE_BYTES
         );
         assert!(key.resized([160, 120]).outline_targets);
+    }
+
+    #[test]
+    fn overscan_is_bounded_allocation_identity_while_camera_flags_are_live() {
+        let padded = pipeline(|v| v["resolution"] = json!({"size":[64,48],"overscan":1}));
+        let padded_key = key(&padded);
+        assert_eq!(padded_key.internal, [64, 48]);
+        assert_eq!(padded_key.target, [66, 50]);
+        assert_eq!(padded_key.resized([800, 600]).target, [66, 50]);
+        let compensated = pipeline(|v| {
+            v["resolution"] =
+                json!({"size":[64,48],"overscan":1,"snap_camera":true,"subpixel_compensation":true})
+        });
+        assert_eq!(padded_key, key(&compensated));
+        assert!(validate_allocation(&padded_key, 64).is_err());
+        let plain = key(&pipeline(|v| v["resolution"] = json!({"size":[64,48]})));
+        assert!(
+            validate_allocation(&padded_key, 2048).unwrap()
+                > validate_allocation(&plain, 2048).unwrap()
+        );
+        let scaled = key(&pipeline(|v| {
+            v["resolution"] = json!({"scale":0.5,"overscan":4})
+        }));
+        assert_eq!(scaled.resized([801, 601]).target, [409, 309]);
+        assert!(validate_allocation(&scaled.resized([u32::MAX, u32::MAX]), 2048).is_err());
     }
 
     #[test]

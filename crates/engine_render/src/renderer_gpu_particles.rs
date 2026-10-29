@@ -524,6 +524,7 @@ impl SceneRenderer {
                 }),
                 ..Default::default()
             });
+            self.set_world_viewport(&mut pass, target.size);
             for (_, source, owner) in &draws {
                 let pipelines = if self.active_hdr {
                     cache.hdr.as_ref().unwrap_or(&cache.ldr)

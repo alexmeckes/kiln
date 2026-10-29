@@ -65,6 +65,9 @@ pub fn run_procedural_geometry() -> String {
 pub fn run_resolution_continuation() -> String {
     let cases = [
         json!({"scale":0.5}),
+        json!({"size":[48,48],"fit":"integer","filter":"nearest","snap_camera":true,"subpixel_compensation":true,"overscan":1}),
+        json!({"size":[64,48],"fit":"contain","filter":"linear","snap_camera":true,"subpixel_compensation":true,"overscan":4}),
+        json!({"scale":0.5,"overscan":2}),
         json!({"size":[320,180],"filter":"nearest","fit":"integer","snap_camera":true}),
         json!({"size":[160,120],"filter":"linear","fit":"contain","backdrop":[0.1,0.2,0.3]}),
     ];

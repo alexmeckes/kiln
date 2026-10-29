@@ -79,28 +79,20 @@ intended target with representative content and explicit gameplay assertions.
 
 ## Implemented features and approved designs
 
-The capability table below describes code you can use now. Recent additions include
-[`engine play`](#play-without-the-editor) for standalone playtesting,
-[BigNum](docs/big-numbers.md) for deterministic large non-negative values, and
-[collection buttons](docs/ui-collections.md#collection-buttons-and-live-prices)
-whose clicks and scrolling survive live price updates.
+Use [Capabilities](#capabilities) to find a subsystem, then read its linked
+contract for exact fields, bounds and checks. For an existing game, the selected
+application's `discover` output determines which contracts are registered.
 
-Presentation primitives now include shared UI faces and motion, overshoot easing,
-bitmap text and text effects, integer UI grids, explicit render instance sets,
-and deterministic analytic bursts. See [stylized UI](docs/ui-stylized.md) and
-[instance rendering](docs/instance-rendering.md) for bounds and host behavior.
-Browser and native desktop players can reconstruct lost GPU resources while
-retaining the runtime session; [device recovery](docs/device-recovery.md) defines
-retry limits and failure behavior.
+| Area | Available now | Separate approved designs |
+| --- | --- | --- |
+| Presentation | [Stylized UI](docs/ui-stylized.md), [instances/bursts](docs/instance-rendering.md), [toon palettes](docs/toon-materials.md), [material silhouettes](docs/material-outlines.md), [world resolution and compensated camera scrolling](docs/render-resolution.md) | Complete pixel-world pipeline, crease effects and palette-exact LDR |
+| Runtime recovery | [Browser and native desktop GPU reconstruction](docs/device-recovery.md), retaining the running session within the host's documented bounds | Replacement mobile embedding hosts |
+| Distribution | [Standalone play](#play-without-the-editor), web/desktop exports and bounded Android/iOS development packages | Platform SDK services (ads, purchases and consent), store release automation |
 
-Several approved documents still describe future work: platform SDK services
-(ads, purchases and consent), replacement mobile embedding hosts, the complete
-pixel-world pipeline, crease effects and store release automation. Their design PRs do
-not establish shipping support. Bounded [toon ramps](docs/toon-materials.md),
-[world resolution and camera snapping](docs/render-resolution.md), and the
-existing Android/iOS exports are available independently. See the
-[implementation/design boundary](docs/implementation-status.md#recent-integration-and-design-status)
-before choosing an API or export target.
+Approved designs and merged design PRs do not establish shipping support. Check
+[implementation status](docs/implementation-status.md#recent-integration-and-design-status)
+before choosing an API or export target. No single subsystem fixture certifies a
+complete game or every device.
 
 ## Choose a runtime
 
@@ -399,7 +391,7 @@ choosing an export. Domain guides describe operations, bounds and verification;
 | Runtime animation | Owned property tweens with runtime endpoints, explicit replacement, domain clocks and saved continuation | [Tweens](docs/runtime-tweens.md) |
 | Procedural geometry | Bounded runtime triangle meshes with shared materials, bounds, picking and shadows | [Procedural meshes](docs/procedural-geometry.md) |
 | Animation | Rigs/clips, controllers, blend spaces/layers, root motion, retargeting, IK, motion warping, foot planting, morphs and sequences | [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Advanced animation](docs/advanced-animation.md) · [Sequences](docs/sequences.md) |
-| Rendering | PBR/unlit/toon materials with per-instance palette rows, depth-aware per-object silhouettes, selectable ACES/bypass tone mapping, image lighting, probes/lightmaps, local/area shadows, weighted transparency, mesh LOD, perspective/orthographic follow cameras, owned camera overrides/blends/shake with opt-in final obstruction, camera targets, independent world resolution with sharp UI and opt-in orthographic camera snapping, HDR/post-processing, portable fragment/vertex programs and camera-output material textures | [Capabilities](docs/render-capabilities.md) · [Cameras](docs/cameras.md) · [Composition](docs/camera-composition.md) · [Obstruction](docs/camera-obstruction.md) · [Environment](docs/environment-lighting.md) · [Area lights/transparency](docs/area-transparency.md) · [Extensions](docs/renderer-extensibility.md) · [Unlit/color semantics](docs/unlit-materials.md) · [Toon palettes](docs/toon-materials.md) · [Outlines](docs/material-outlines.md) · [World resolution](docs/render-resolution.md) · [Vertex programs](docs/vertex-programs.md) · [Render textures](docs/render-textures.md) |
+| Rendering | PBR/unlit/toon materials with per-instance palette rows, depth-aware per-object silhouettes, selectable ACES/bypass tone mapping, image lighting, probes/lightmaps, local/area shadows, weighted transparency, mesh LOD, perspective/orthographic follow cameras, owned camera overrides/blends/shake with opt-in final obstruction, camera targets, independent world resolution with sharp UI and opt-in orthographic camera snapping/compensated scrolling, HDR/post-processing, portable fragment/vertex programs and camera-output material textures | [Capabilities](docs/render-capabilities.md) · [Cameras](docs/cameras.md) · [Composition](docs/camera-composition.md) · [Obstruction](docs/camera-obstruction.md) · [Environment](docs/environment-lighting.md) · [Area lights/transparency](docs/area-transparency.md) · [Extensions](docs/renderer-extensibility.md) · [Unlit/color semantics](docs/unlit-materials.md) · [Toon palettes](docs/toon-materials.md) · [Outlines](docs/material-outlines.md) · [World resolution](docs/render-resolution.md) · [Vertex programs](docs/vertex-programs.md) · [Render textures](docs/render-textures.md) |
 | UI and input | Controller player claims, guarded rebinding, bounded feedback, context stacks, shared action edges/buffering, 3D cursor-plane bindings, responsive layout with intrinsic containers, reusable UI-subtree prefabs, [modal focus scopes](docs/ui-focus.md), [typed drag and drop](docs/ui-drag.md), [anchored popups and delayed tooltips](docs/ui-popups.md) and [virtualized lists/grids with live-price buttons, images, badges, touch scrolling and item drag/drop](docs/ui-collections.md), world-anchored roots, progress fills, images/nine-slice panels, themes, measured text, focus, virtual controls, form widgets, font shaping and localization | [Controllers](docs/controller-input.md) · [Input contexts](docs/input-contexts.md) · [Pointer planes](docs/pointer-input.md) · [UI](docs/ui.md) · [World roots](docs/ui.md#world-space-roots) · [Progress fills](docs/ui.md#progress-fills) · [Visual styling](docs/ui-visuals.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
 | Effects | Pooled HDR particles, shaped/timed emission, visual collision responses, sub-emitters, mesh particles, trails, clipped decals and opt-in compute-driven visual particles | [Particles](docs/particles.md) · [Expanded effects](docs/effects-expansion.md) · [Trails](docs/trails.md) · [GPU particles](docs/gpu-particles.md) |
 | Audio | Clip/stream playback, mixing/buses, fades/ducking, synchronized music, spatial audio, room/reverb and occlusion contracts | [Audio and device bounds](docs/audio.md) |

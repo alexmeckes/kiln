@@ -7,9 +7,10 @@ The `render_pipeline.pixel` block, full toon schema and full outline design belo
 contract; they do not implement the crease or strength-multiplier schema below.
 [Material toon ramps](toon-materials.md) implement a smaller independent contract
 on `engine.material@1`; they do not implement the frozen `engine.toon_shading@1` schema.
-[Independent world resolution](render-resolution.md) and
-[unlit materials with ACES bypass](unlit-materials.md) are implemented as smaller
-primitives; they do not implement that complete block or palette-exact LDR.
+[Independent world resolution](render-resolution.md),
+[compensated orthographic scrolling](render-resolution.md#compensated-scrolling-and-overscan),
+and [unlit materials with ACES bypass](unlit-materials.md) are implemented as
+smaller primitives; they do not implement that complete block or palette-exact LDR.
 [Implementation status](implementation-status.md) stays authoritative. Companion designs: [mobile hosts](mobile-hosts.md) (UI raster,
 pacing, quality tiers) and [device lab](device-lab.md) (measurement and budgets).
 A change to a frozen schema, bound or state class needs a new review and sign-off.

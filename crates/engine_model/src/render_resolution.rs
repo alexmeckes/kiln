@@ -33,10 +33,20 @@ pub struct RenderResolution {
     /// Snap only the primary orthographic presentation camera to internal pixels.
     #[serde(skip_serializing_if = "is_false")]
     pub snap_camera: bool,
+    /// Compensate the snapped camera's residual in primary composition.
+    #[serde(skip_serializing_if = "is_false")]
+    pub subpixel_compensation: bool,
+    /// Extra internal texels on each side, outside the visible world image.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub overscan: u32,
 }
 
 fn is_false(value: &bool) -> bool {
     !value
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 impl Default for RenderResolution {
@@ -48,13 +58,19 @@ impl Default for RenderResolution {
             fit: ResolutionFit::Stretch,
             backdrop: [0.; 3],
             snap_camera: false,
+            subpixel_compensation: false,
+            overscan: 0,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
 pub struct ResolvedResolution {
+    /// Visible world image dimensions, before surface fitting.
     pub internal: [u32; 2],
+    /// Allocated primary dimensions, including guard texels on every side.
+    pub target: [u32; 2],
+    pub overscan: u32,
     /// Top-left surface-pixel rectangle [x, y, width, height].
     pub viewport: [u32; 4],
     pub filter: ResolutionFilter,
@@ -65,6 +81,14 @@ pub struct ResolvedResolution {
 
 impl RenderResolution {
     pub fn validate(&self) -> Result<(), String> {
+        if self.overscan > 4 {
+            return Err("Resolution overscan must be an integer within 0..4".into());
+        }
+        if self.subpixel_compensation && (!self.snap_camera || self.overscan == 0) {
+            return Err(
+                "Subpixel compensation requires snap_camera and overscan of at least 1".into(),
+            );
+        }
         if !self.scale.is_finite() || !(0.125..=1.).contains(&self.scale) {
             return Err("Resolution scale must be finite and within 0.125..1".into());
         }
@@ -115,6 +139,8 @@ impl RenderResolution {
         };
         ResolvedResolution {
             internal,
+            target: internal.map(|side| side.saturating_add(self.overscan.saturating_mul(2))),
+            overscan: self.overscan,
             viewport: [
                 (width - fitted[0]) / 2,
                 (height - fitted[1]) / 2,

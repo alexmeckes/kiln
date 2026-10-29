@@ -27,7 +27,8 @@ For a fixed pixel image with integer enlargement and centered bars, use:
 These are fields of an ordinary guarded render-pipeline component; discover its
 contract through `engine discover` or `engine schema` and publish through the
 existing scene operations. This is independent of the broader planned
-[`pixel` presentation block](pixel-presentation.md): it does not add object snapping, palette-exact tone mapping or outlines. The
+[`pixel` presentation block](pixel-presentation.md): it does not add object snapping or palette-exact tone mapping.
+[Material silhouettes](material-outlines.md) have a separate opt-in contract. The
 bounded `snap_camera` option below independently quantizes the primary camera.
 
 ## Sizing and placement
@@ -39,6 +40,8 @@ bounded `snap_camera` option below independently quantizes the primary camera.
 | `filter`   | `linear` by default, or `nearest`. Applies only to primary-world upscaling; secondary views retain their existing filter.                 |
 | `fit`      | `stretch` by default. `contain` and `integer` require fixed `size`.                                                                       |
 | `snap_camera` | Boolean, default false. Quantize the primary orthographic/2D presentation camera in its view plane; perspective remains unchanged with an `unsupported_projection` receipt. |
+| `subpixel_compensation` | Boolean, default false. Compensate the supported camera’s snap residual in primary composition; requires `snap_camera` and `overscan >= 1`. |
+| `overscan` | Integer 0–4, default 0. Extra internal texels on each edge, outside the visible image. Included in target budgets. |
 | `backdrop` | Three encoded sRGB channels in 0–1, default black. Fills uncovered surface pixels.                                                        |
 
 `stretch` fills the surface and may distort fixed-resolution content when aspect
@@ -78,24 +81,82 @@ checkpoints retain the exact authored `snap_camera` flag and camera components.
 This is a presentation operation: it never changes simulation transforms,
 velocity, interpolation samples or save authority. Moving objects continue to
 move normally through the camera-relative image; their positions and vertices
-are not snapped. There is no residual composition compensation, overscan,
-frame pacing or full frozen `pixel` block in this option. A camera may jump one
-internal pixel at a grid boundary; smooth subpixel camera scrolling is not the
-purpose of this option.
+are not snapped. With compensation disabled, a camera may jump one internal
+pixel at a grid boundary. The optional compensation below addresses that motion;
+frame pacing and the full frozen `pixel` block remain separate.
 
-Drawing, visibility/LOD, projected points, gizmos, picking and pointer/plane
-queries use the same effective camera, including the existing surface-to-world
-viewport mapping. The option is live configuration and does not allocate render
+With snapping alone, drawing, visibility/LOD, projected points, gizmos, picking
+and pointer/plane queries use the same effective camera, including the existing
+surface-to-world viewport mapping. The option is live configuration and does not allocate render
 targets. Device reconstruction and resize derive the camera again from source.
 `viewport_mapping_json().camera_snap` reports `enabled`, `applied`, `reason`,
 `world_step` (null when inactive) and world-space `offset`. Reasons are `disabled`,
-`orthographic` and `unsupported_projection`; `applied` means the supported policy
-is active even if the current offset is zero.
+`orthographic`, `unsupported_projection` and (only for compensated mode)
+`precision_limit`; `applied` means the supported policy is active even if the
+current offset is zero. `crop_offset_internal` reports the primary composition
+shift in internal texels, with top-left image coordinates; it is zero for
+secondary/perspective paths and precision fallback.
+
+## Compensated scrolling and overscan
+
+For a stable low-resolution grid with finer camera scrolling, use:
+
+```json
+{
+  "resolution": {
+    "size": [320, 180],
+    "fit": "integer",
+    "filter": "nearest",
+    "snap_camera": true,
+    "subpixel_compensation": true,
+    "overscan": 1
+  }
+}
+```
+
+`size` and the reported `internal` dimensions remain the **visible** world image.
+The allocated `target` adds `2 * overscan` to each dimension. For example, the
+320×180 image above renders into 322×182 texels, then crops its guard border.
+The orthographic raster camera expands its view to retain the same world units
+per internal pixel. Geometry in the margin is rendered normally; the compositor
+never reveals unrendered edges during the bounded half-texel snap residual.
+
+Composition offsets the crop by the difference between the original and snapped
+camera positions, expressed in internal texels. With nearest filtering at 4×
+enlargement, a quarter-internal-pixel camera movement can move the displayed
+image by one surface pixel rather than waiting for a four-pixel jump. This
+retains sharp sampling; it does not interpolate simulation or promise smooth
+motion below a physical pixel. Linear filtering remains available and blends
+texels. Zoom and rotation still establish a new grid. At extreme world-coordinate/zoom
+ratios, f32 cannot represent a sufficiently small snap step. If the represented
+camera shift exceeds the bounded half-texel residual, compensated mode falls
+back to the source camera with zero crop shift and reports `precision_limit`.
+It never clamps the crop independently of the camera or exposes unrendered edges.
+Legacy snap-only behavior is unchanged.
+
+Public picking, rays and world projection use the original visible camera when
+compensation is applied, which is equivalent to the shifted crop of the expanded
+snapped view. Ordinary rasterization still quantizes visible edges. Letterbox
+bars remain outside the world. UI and secondary-view placement stay in surface
+coordinates and receive no primary compensation.
+
+Perspective cameras have no snap residual. They render their original projection
+into the center of the padded target and use a fixed crop. Post-processing
+still runs over the padded texture, so bloom/FXAA near the visible border may
+differ from an unpadded image. Padding is independent
+of camera projection, so switching projections or moving the camera does not
+reallocate targets. Overscan without compensation is valid and uses a fixed crop.
+Changing the overscan amount can allocate targets; toggling compensation with the
+same padding does not. Guard pixels count toward the existing device-size and
+256 MiB target limits, and rejected candidates retain the working renderer.
+
+Only authored settings enter checkpoints. Crop offsets, expanded raster cameras,
+resolved target dimensions and GPU resources are reconstructed per device.
 
 ## Input and device state
 
 `SceneRenderer::viewport_mapping_json()` and the matching Wasm renderer method
-report `surface`, `internal`, `viewport` (top-left surface-pixel x/y/width/height),
+report `surface`, visible `internal`, padded `target`, `overscan`, `viewport` (top-left surface-pixel x/y/width/height),
 `filter`, `backdrop`, `integer_fallback` and `camera_snap`. These are device observations, not
 saved gameplay state.
 
@@ -143,7 +204,7 @@ establish GPU-only duration, display latency or physical-phone performance. Pixe
 counterfactuals are checked within each backend; native/Wasm state parity does
 not promise identical pixels across GPUs.
 
-Target cache identity retains fixed-size versus proportional-size policy even when both currently resolve to equal dimensions: a later surface resize must preserve each admitted policy. Switching between those source policies can therefore prepare a new target set. Changes to filter, fit, backdrop or camera snapping reuse admitted targets and allocate no textures.
+Target cache identity retains fixed-size versus proportional-size policy even when both currently resolve to equal dimensions: a later surface resize must preserve each admitted policy. Switching between those source policies can therefore prepare a new target set. Overscan participates in allocation identity and resize accounting. Changes to filter, fit, backdrop, camera snapping or compensation reuse admitted targets and allocate no textures when the padding is unchanged.
 
 ## Recorded fixture measurement (2026-10-28)
 
@@ -181,3 +242,42 @@ PBR/unlit browser baselines when given `--reference BASELINE/report.json`.
 Reports are retained locally in `test-results/camera-snap-native/report.json` and
 `test-results/toon-browser/report.json`; these are bounded correctness checks,
 not performance measurements or a physical-mobile certification.
+
+## Compensated-scrolling acceptance (2026-10-29)
+
+Repeat the shared scene with:
+
+```sh
+cargo test -p engine_render --features native --test camera_compensation --test camera_compensation_effects --locked -j2
+node scripts/check-camera-compensation.mjs --output test-results/NEW-COMPENSATION
+node crates/engine_core/examples/verify_procedural_geometry.mjs
+```
+
+The recorded run passed 45 Metal captures and 46 each on actual WebGPU and WebGL2.
+It checks exact one-surface-pixel X/Y pans at 4× enlargement, positive/negative
+snap crossings, rotated camera axes, border coverage, linear filtering, integer
+fallback, resize, projected points/rays/picking and real browser pointer input.
+Width-two outlines with one guard texel retain their shape across snap boundaries.
+Surface UI and named secondary views stay fixed. Full checkpoints remain unchanged
+and restored scenes reproduce the captured pixels. Excess target budgets are
+rejected without replacing working targets; extreme coordinates report the
+precision fallback. Camera motion keeps allocation counters unchanged.
+
+A separate Metal effects check covers compute billboards, soft-particle depth
+fading and opaque occlusion with padded perspective views, plus compensated
+orthographic motion. All 31 prior PBR/unlit/toon/instance/burst/snap images per
+browser backend remain byte-exact. Complete native/Wasm checkpoint and moving
+geometry continuation matches for six resolution policies, including guard-only
+and nearest/linear compensated settings.
+
+At 192×192 surface and 48×48 visible internal size, tracked active targets use
+211,968 bytes without padding, 217,456 with one guard texel and 223,168 with two.
+These are allocation accounting and correctness checks, not GPU timing or
+physical-mobile certification. Existing device-recovery and packaged-player
+records retain their original source scope.
+
+Evidence: `test-results/camera-compensation-20261028/`,
+`test-results/camera-compensation-native/`,
+`test-results/camera-compensation-browser/`, and
+`test-results/camera-compensation-toon-regression/`. The browser helper closes
+its owned server/browser in `finally`; all builds reuse the SDK cache.

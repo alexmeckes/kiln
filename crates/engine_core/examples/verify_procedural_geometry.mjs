@@ -59,7 +59,7 @@ const wasmResolution = JSON.parse(
 );
 assert.equal(nativeResolution.ok, true, JSON.stringify(nativeResolution));
 assert.deepEqual(wasmResolution, nativeResolution);
-assert.equal(nativeResolution.result.length, 3);
+assert.equal(nativeResolution.result.length, 6);
 for (const result of nativeResolution.result) {
   assert.equal(result.checkpoint_roundtrip, true);
   assert.equal(result.continued.tick, 10);

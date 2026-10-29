@@ -1462,8 +1462,8 @@ impl SceneRenderer {
                 "picking": "primary view geometry; fragment effects do not change picking",
                 "view_sampling": "read-only same entities and presentation time; each view submission precedes the next camera upload",
             });
-            value["scene_color_bytes"] = (u64::from(active.key.internal[0])
-                * u64::from(active.key.internal[1])
+            value["scene_color_bytes"] = (u64::from(active.key.target[0])
+                * u64::from(active.key.target[1])
                 * if active.key.hdr { 8 } else { 4 })
             .into();
         }
@@ -1488,7 +1488,7 @@ impl SceneRenderer {
             "vertex_deformation": {"supported":true,"static_meshes":true,"skinning":false,"morphs":false,"bounds":"enforced_local_radius","picking":"undeformed_geometry"},
             "immutable_source_sha256": true,
         });
-        value["camera_snapping"] = serde_json::json!({"field":"engine.render_pipeline@1.resolution.snap_camera","default":false,"projections":["orthographic","2d"],"perspective":"unsupported_projection; unchanged","scope":"primary camera only; camera_json retains unsnapped source; viewport_mapping.camera_snap reports effective offset and step","objects":"unsnapped","compensation":false});
+        value["camera_snapping"] = serde_json::json!({"field":"engine.render_pipeline@1.resolution.snap_camera","default":false,"projections":["orthographic","2d"],"perspective":"unsupported_projection; unchanged","scope":"primary camera only; camera_json retains unsnapped source; viewport_mapping.camera_snap reports effective offset and step","objects":"unsnapped","compensation":"optional resolution.subpixel_compensation with overscan1..4; fractional internal crop; precision_limit source-camera fallback"});
         value["camera_modes"] = serde_json::json!(["perspective", "orthographic", "2d"]);
         value.to_string()
     }
@@ -2481,7 +2481,7 @@ impl SceneRenderer {
                 // Picking can precede first draw: generate the same selected tier
                 // on CPU rather than falling back to a box or stale cached mesh.
                 let distance = self
-                    .effective_camera()
+                    .raster_observer_camera()
                     .eye()
                     .distance(entity_matrix(entity).transform_point3(Vec3::ZERO));
                 source.sampled_mesh(distance).ok().and_then(|mesh| {
@@ -3202,20 +3202,54 @@ impl SceneRenderer {
         let mut value =
             serde_json::to_value(self.primary_resolution()).expect("resolution serializes");
         value["surface"] = serde_json::json!([self.config.width, self.config.height]);
+        value["crop_offset_internal"] = serde_json::json!(self.primary_compensation());
         value["camera_snap"] =
             serde_json::to_value(self.camera_snap().1).expect("camera snap serializes");
         value.to_string()
     }
     fn camera_snap(&self) -> (Camera, camera_snap::Receipt) {
-        let enabled = self.snapping_primary
-            && self
-                .render_cache
-                .borrow()
-                .presentation_config
-                .resolution
-                .as_ref()
-                .is_some_and(|r| r.snap_camera);
-        camera_snap::resolve(&self.camera, self.primary_resolution().internal[1], enabled)
+        let cache = self.render_cache.borrow();
+        let settings = cache.presentation_config.resolution.as_ref();
+        let enabled = self.snapping_primary && settings.is_some_and(|r| r.snap_camera);
+        let compensate = self.snapping_primary && settings.is_some_and(|r| r.subpixel_compensation);
+        let height = post::resolved(
+            &cache.presentation_config,
+            [self.config.width, self.config.height],
+        )
+        .internal[1];
+        camera_snap::resolve_presentation(&self.camera, height, enabled, compensate)
+    }
+    fn primary_compensation(&self) -> [f32; 2] {
+        let cache = self.render_cache.borrow();
+        let enabled = cache
+            .presentation_config
+            .resolution
+            .as_ref()
+            .is_some_and(|r| r.snap_camera && r.subpixel_compensation);
+        let height = post::resolved(
+            &cache.presentation_config,
+            [self.config.width, self.config.height],
+        )
+        .internal[1];
+        camera_snap::compensation(&self.camera, height, enabled)
+    }
+    /// Geometry selection observes the raster camera even when compensated input
+    /// rays use the source camera. This keeps LOD thresholds stable at picking.
+    fn raster_observer_camera(&self) -> Camera {
+        if self.drawing_views {
+            return self.render_camera;
+        }
+        let enabled = self
+            .render_cache
+            .borrow()
+            .presentation_config
+            .resolution
+            .as_ref()
+            .is_some_and(|r| r.snap_camera);
+        if !enabled || self.camera.perspective {
+            return self.camera;
+        }
+        self.camera_snap().0
     }
     fn effective_camera(&self) -> Camera {
         // During draws update_camera derives once for each view. Public queries
@@ -3231,7 +3265,14 @@ impl SceneRenderer {
                 .resolution
                 .as_ref()
                 .is_some_and(|r| r.snap_camera);
-        if !enabled || self.camera.perspective {
+        let compensated = self
+            .render_cache
+            .borrow()
+            .presentation_config
+            .resolution
+            .as_ref()
+            .is_some_and(|r| r.subpixel_compensation);
+        if !enabled || self.camera.perspective || compensated {
             return self.camera;
         }
         camera_snap::resolve(&self.camera, self.primary_resolution().internal[1], true).0
@@ -3253,11 +3294,44 @@ impl SceneRenderer {
     }
     fn aspect(&self) -> f32 {
         let size = if self.drawing_views {
-            self.active_view_size
+            if self.snapping_primary && self.camera.perspective {
+                self.primary_resolution().internal
+            } else {
+                self.active_view_size
+            }
         } else {
             self.primary_resolution().internal
         };
         size[0] as f32 / size[1] as f32
+    }
+    fn world_viewport(&self, size: [u32; 2]) -> [f32; 4] {
+        if self.snapping_primary && self.camera.perspective {
+            let resolved = self.primary_resolution();
+            let guard = resolved.overscan as f32;
+            [
+                guard,
+                guard,
+                resolved.internal[0] as f32,
+                resolved.internal[1] as f32,
+            ]
+        } else {
+            [0., 0., size[0] as f32, size[1] as f32]
+        }
+    }
+    fn set_world_viewport(&self, pass: &mut wgpu::RenderPass<'_>, size: [u32; 2]) {
+        let [x, y, w, h] = self.world_viewport(size);
+        if x != 0. || y != 0. {
+            pass.set_viewport(x, y, w, h, 0., 1.);
+        }
+    }
+    fn soft_depth_projection(&self, size: [u32; 2]) -> Mat4 {
+        let [x, y, w, h] = self.world_viewport(size);
+        if x == 0. && y == 0. {
+            self.view_projection
+        } else {
+            Mat4::from_scale(Vec3::new(w / size[0] as f32, h / size[1] as f32, 1.))
+                * self.view_projection
+        }
     }
     fn scene_pipelines(&self) -> &ScenePipelines {
         if self.active_hdr {
@@ -3743,6 +3817,7 @@ impl SceneRenderer {
             &config,
             &view,
             [self.config.width, self.config.height],
+            self.primary_compensation(),
         );
         #[cfg(not(target_arch = "wasm32"))]
         self.ui_overlay.draw(&mut encoder, &view);
@@ -3771,6 +3846,16 @@ impl SceneRenderer {
     }
     fn update_camera(&mut self) {
         self.render_camera = self.camera_snap().0;
+        if self.drawing_views && self.snapping_primary && !self.camera.perspective {
+            let resolved = self.primary_resolution();
+            if resolved.overscan > 0 {
+                self.render_camera = camera_snap::padded_camera(
+                    self.render_camera,
+                    resolved.internal,
+                    resolved.target,
+                );
+            }
+        }
         self.view_projection = self.render_camera.matrix(self.aspect());
     }
     fn project(&self, point: Vec3) -> Option<Vec2> {
@@ -3846,7 +3931,7 @@ impl SceneRenderer {
     fn terrain_geometry(&self, entity: &RenderEntity) -> Result<Geometry, String> {
         let source = entity.terrain.as_ref().ok_or("Missing terrain source")?;
         let distance = self
-            .effective_camera()
+            .raster_observer_camera()
             .eye()
             .distance(entity_matrix(entity).transform_point3(Vec3::ZERO));
         Ok(Geometry::Terrain(
@@ -3982,7 +4067,7 @@ impl SceneRenderer {
     fn geometry_visible(&self, entity: &RenderEntity) -> bool {
         entity.lod.as_ref().is_none_or(|lod| {
             lod.visible_at(
-                self.effective_camera()
+                self.raster_observer_camera()
                     .eye()
                     .distance(entity_matrix(entity).transform_point3(Vec3::ZERO)),
             )
@@ -4951,6 +5036,7 @@ impl SceneRenderer {
             &target.soft_depth,
             &self.effective_camera(),
             target.size,
+            self.soft_depth_projection(target.size),
         );
         if let Some(outlines) = &target.outline {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -4985,6 +5071,7 @@ impl SceneRenderer {
                 }),
                 ..Default::default()
             });
+            self.set_world_viewport(&mut pass, target.size);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             for batch in batches.iter().filter(|batch| !batch.blended) {
                 self.draw_outline_batch(&mut pass, batch, &skin_bindings);
@@ -5014,6 +5101,7 @@ impl SceneRenderer {
                 }),
                 ..Default::default()
             });
+            self.set_world_viewport(&mut pass, target.size);
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_bind_group(1, &self.shadow_group, &[]);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
@@ -5048,6 +5136,7 @@ impl SceneRenderer {
                 }),
                 ..Default::default()
             });
+            self.set_world_viewport(&mut pass, target.size);
             // The editor grid is a background reference. Draw it first without depth writes so
             // opaque geometry covers it consistently, including low-precision WebGL depth paths.
             if grid_count > 0 {
@@ -5111,6 +5200,7 @@ impl SceneRenderer {
                     }),
                     ..Default::default()
                 });
+                self.set_world_viewport(&mut pass, target.size);
                 pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
                 for draw in &transparent_draws {
                     if !draw.additive() {
@@ -5153,6 +5243,7 @@ impl SceneRenderer {
                 }),
                 ..Default::default()
             });
+            self.set_world_viewport(&mut pass, target.size);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             for draw in &transparent_draws {
                 if !weighted || draw.additive() {
@@ -5241,6 +5332,7 @@ impl SceneRenderer {
                 }),
                 ..Default::default()
             });
+            self.set_world_viewport(&mut pass, target.size);
             pass.set_vertex_buffer(0, self.line_buffer.slice(..));
             pass.set_bind_group(0, &self.camera_group, &[]);
             if debug_depth_end > editor_count {

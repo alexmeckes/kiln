@@ -67,6 +67,15 @@ and `node scripts/check-outlines-browser.mjs --output NEW_DIRECTORY`. Build curr
 matching CLI/Wasm first. The browser helper closes its browser/server in `finally`;
 no game or private build cache is created. See [bounds and evidence](../docs/material-outlines.md).
 
+Compensated camera scrolling uses a small shared scene and the SDK cache:
+`cargo test -p engine_render --features native --test camera_compensation --test camera_compensation_effects --locked -j2`
+and `node scripts/check-camera-compensation.mjs --output NEW_DIRECTORY`.
+Build current matching CLI/Wasm first. The fixture checks pans across snap boundaries,
+edge coverage, coordinate mapping, resize, restoration and stable allocation counters.
+The browser helper owns and closes its server/browser in `finally`; it creates no
+private compiler cache. Run the procedural-geometry helper for complete native/Wasm
+save continuation. See [camera compensation](../docs/render-resolution.md#compensated-scrolling-and-overscan).
+
 ## Choose the right entrypoint
 
 | Task | Entrypoint | Inputs and effects |

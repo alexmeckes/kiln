@@ -7,10 +7,13 @@ their recorded source and host, not every later build.
 
 | Your task | Start here |
 | --- | --- |
-| Play an existing game without Studio | `"$ENGINE" play --project "$PROJECT"`; native window by default; `--target web --no-open` returns a browser URL |
+| Play an existing game without Studio | On macOS: `"$ENGINE" play --project "$PROJECT"`; elsewhere use `--target web --no-open` for a browser URL. Scene-only projects also require `--scene`. |
 | Create a game | [Independent-project setup](../README.md#create-an-independent-game), then this page |
 | Edit or repair a game | [Select the application](#find-the-right-application), discover contracts, then make a guarded edit |
 | Change the engine | [AGENTS.md](../AGENTS.md) → one [code-map row](code-map.md#where-to-make-a-change) → its domain contract and checks |
+
+Set `ENGINE` and `PROJECT` using [the application-selection steps](#find-the-right-application)
+before running these command examples.
 
 ## Check feature availability
 
@@ -73,17 +76,23 @@ Both forms refuse pending transaction recovery and never run game startup.
    `{"operation":"list","kind":"component","search":"sprite"}` in
    `$PROJECT/.engine/scratch/discover.json`, then run
    `"$ENGINE" discover --project "$PROJECT" --request "$PROJECT/.engine/scratch/discover.json"`.
-   Fetch the exact descriptor with `operation:"get"`, or use `kind:"operation"`
-   for a command's request schema. Retain its catalog identity and page cursors.
+   Fetch the exact descriptor with a request such as
+   `{"operation":"get","kind":"component","name":"engine.sprite@1","catalog_revision":"OBSERVED_REVISION"}`,
+   using the name and catalog revision returned by discovery. Use `kind:"operation"`
+   for a command's request schema. Retain the observed catalog identity and page
+   cursors; see [focused discovery](discovery.md) for complete request shapes.
 2. **Observe the destination.** Use source-only inspection for one scene or
    [query](project-query.md) for a selection across documents. Address entities
    by stable UUID, not label or ECS index.
-3. **Prepare with the original guards.** Use `apply` for one scene,
-   `transact` for coordinated documents, or a [change plan](changes.md) for tested
-   candidates. Preserve the complete consumed read set, including unchanged
-   dependencies. Never substitute a newer revision into an old candidate.
-4. **Test, publish and retain evidence.** Evaluate a change-plan candidate before
-   publishing its exact writes. `ok:true` means the operation returned;
+3. **Prepare with the original guards.** Construct the edit request, or use the
+   relevant recipe/asset preparation operation. Preserve the complete consumed
+   read set, including unchanged dependencies. Never substitute a newer revision
+   into an old candidate. Use a [change plan](changes.md) when a candidate must
+   be evaluated before publication.
+4. **Publish, check and retain evidence.** `apply` publishes a single-scene edit;
+   `transact` publishes coordinated document edits. These are mutations, not
+   dry-run preparation commands. For a change plan, evaluate first, then publish
+   its exact tested writes. `ok:true` means the operation returned;
    assertion-bearing operations also require `result.passed:true`. Retry an
    uncertain mutation with the same request ID and payload. Reconsider a candidate
    after a confirmed conflict.
@@ -91,9 +100,13 @@ Both forms refuse pending transaction recovery and never run game startup.
 Game rules belong in the game's Rust crate. Author scenes through shared project
 operations. Generated `web/pkg`, `target`, `.engine/builds` and exports are outputs.
 
-For human playtesting, use `"$ENGINE" play --project "$PROJECT"` to launch the
-native desktop window. It uses the manifest entry scene, preserves the selected
+For human playtesting on macOS, use `"$ENGINE" play --project "$PROJECT"` to
+launch the native desktop window. It uses the manifest entry scene, preserves the selected
 dev preview and pins the session's release export. Close the window to finish.
+For a scene-only project, supply the chosen scene explicitly, for example
+`"$ENGINE" play --project "$PROJECT" --scene examples/physics.scene.json` in this
+SDK checkout. Native convenience launch currently targets macOS; use the existing
+export route for a Windows native package.
 `--target web --no-open` instead serves a standalone browser player and emits its
 URL on stderr as `event:"play_ready"`; Ctrl-C stops serving. It does not watch edits or
 constitute acceptance evidence. See [launch cost, saves and options](../README.md#play-without-the-editor).
