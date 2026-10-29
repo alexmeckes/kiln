@@ -296,6 +296,25 @@ mod tests {
         Cache::acquire(root.path()).unwrap();
         drop(shared);
     }
+    /// Acquires the lease once nothing holds it, waiting at most five seconds. A
+    /// process spawned on another test's thread holds a duplicate of every open
+    /// descriptor from fork until exec, so after the last real holder is gone the
+    /// lock can stay busy for a few milliseconds. Only the test that cannot
+    /// release the lease explicitly (the child held it) needs this.
+    fn acquire_when_free(root: &Path) -> Cache {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match Cache::acquire(root) {
+                Err(error)
+                    if error.code == "play_in_use" && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                result => return result.unwrap(),
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn running_child_retains_lease_after_launcher_drops_it() {
@@ -313,7 +332,7 @@ mod tests {
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
         assert_eq!(blocked.as_deref(), Some("play_in_use"));
-        Cache::acquire(root.path()).unwrap();
+        acquire_when_free(root.path());
     }
 
     #[test]

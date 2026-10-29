@@ -72,6 +72,18 @@ fn plain_directory(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+/// The donor's build lock for the length of one seed attempt. Closing the file
+/// does not reliably release it: a process spawn on any other thread briefly
+/// shares every descriptor, close-on-exec ones included, so the lock can outlive
+/// the close and the next attempt on the same donor reads busy. Unlocking
+/// releases it for every duplicate.
+struct SourceLock(fs::File);
+impl Drop for SourceLock {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
 fn seed_from(
     root: &Path,
     manifest: &Manifest,
@@ -108,6 +120,7 @@ fn seed_from(
         .open(&lock_path)
         .map_err(|error| CliError::io(&lock_path, error))?;
     fs2::FileExt::try_lock_exclusive(&source_lock).map_err(|_| skip("cache_seed_source_busy"))?;
+    let _source_lock = SourceLock(source_lock);
     let (source_root, source_manifest) = super::manifest(&source)?;
     if source_root != source || source_manifest.engine_path != manifest.engine_path {
         return Err(skip("cache_seed_sdk_mismatch"));
@@ -523,6 +536,25 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, "cache_seed_source_busy");
         assert!(!target_directory(root.path()).exists());
+    }
+
+    #[test]
+    fn donor_lock_is_released_while_a_spawned_child_still_shares_its_descriptor() {
+        let source = tempfile::tempdir().unwrap();
+        let path = source.path().join("build.lock");
+        let lock = fs::File::create(&path).unwrap();
+        fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+        // A process spawned on another thread holds a duplicate of every open
+        // descriptor until it execs; `try_clone` is the same duplicate.
+        let child = lock.try_clone().unwrap();
+        drop(SourceLock(lock));
+        let next = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert!(fs2::FileExt::try_lock_exclusive(&next).is_ok());
+        drop(child);
     }
 
     #[test]
