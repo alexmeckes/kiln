@@ -16,6 +16,7 @@ use engine_model::Scene;
 use engine_render::SceneRenderer;
 use images::Image;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 /// The camera every case starts with. Pixel mode resizes an orthographic camera's
@@ -113,6 +114,15 @@ impl Ctx {
     /// Values the browser check reads back: expected receipts and scene variants.
     pub fn record(&mut self, key: &str, value: Value) {
         self.data.insert(key.into(), value);
+    }
+    /// Admit a texture asset (PNG bytes) under its sha256 id and return the id. `label`
+    /// names the bytes in `fixture.json` (as hex), so the browser check admits the same asset.
+    pub fn import_texture(&mut self, label: &str, bytes: &[u8]) -> Result<String, String> {
+        let id = format!("{:x}", Sha256::digest(bytes));
+        self.renderer.import_texture(&id, bytes)?;
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        self.record(&format!("texture:{label}"), json!({"id": id, "hex": hex}));
+        Ok(id)
     }
     pub fn resize(&mut self, surface: [u32; 2]) -> Result<(), String> {
         self.renderer.resize(surface[0], surface[1])?;

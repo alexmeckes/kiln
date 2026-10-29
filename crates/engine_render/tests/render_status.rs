@@ -116,3 +116,145 @@ fn a_lost_device_is_a_recoverable_status_and_draws_nothing() {
     let fresh = native_renderer();
     assert_eq!(fresh.status(), RenderStatus::Ready);
 }
+
+// LUT strips are ordinary texture assets: their references are declared, and the
+// renderer checks their dimensions when it admits the configuration.
+const IDENTITY32: &[u8] = include_bytes!("../../../test-assets/pixel-art/palette/identity32.png");
+const SNAP16: &[u8] = include_bytes!("../../../test-assets/pixel-art/palette/snap16.png");
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn lut_pipeline(texture: &str, size: u32, blend_to: Option<&str>) -> Value {
+    let mut lut = json!({"texture": texture, "size": size});
+    if let Some(second) = blend_to {
+        lut["blend_to"] = json!(second);
+    }
+    json!({"hdr": "off", "post": {"tone_mapping": "none", "lut": lut}})
+}
+fn rejection(renderer: &mut SceneRenderer, pipeline: &Value) -> String {
+    match renderer.configure_render_pipeline(&pipeline.to_string()) {
+        Ok(_) => panic!("{pipeline} was admitted"),
+        Err(message) => message,
+    }
+}
+
+#[test]
+fn lut_admission_requires_loaded_strips_of_exactly_n_squared_by_n_pixels() {
+    let mut renderer = native_renderer();
+    let (identity, snap) = (sha256(IDENTITY32), sha256(SNAP16));
+    let missing = rejection(&mut renderer, &lut_pipeline(&identity, 32, None));
+    assert!(missing.contains("is not loaded"), "{missing}");
+
+    renderer
+        .import_texture(&identity, IDENTITY32)
+        .expect("strip");
+    // A 1024x32 strip is a size 32 cube, not a size 16 one.
+    let wrong = rejection(&mut renderer, &lut_pipeline(&identity, 16, None));
+    assert!(
+        wrong.contains("1024x32") && wrong.contains("exactly 256x16"),
+        "{wrong}"
+    );
+    // The second strip is checked too.
+    renderer.import_texture(&snap, SNAP16).expect("strip");
+    let second = rejection(&mut renderer, &lut_pipeline(&snap, 16, Some(&identity)));
+    assert!(
+        second.contains(&identity) && second.contains("exactly 256x16"),
+        "{second}"
+    );
+
+    configure(
+        &mut renderer,
+        &lut_pipeline(&identity, 32, None).to_string(),
+    );
+    configure(
+        &mut renderer,
+        &lut_pipeline(&snap, 16, Some(&snap)).to_string(),
+    );
+    renderer
+        .draw_entities(&entities(), &[])
+        .expect("graded draw");
+    let tone: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+    assert_eq!(tone["tone"]["lut"]["size"], 16);
+    assert_eq!(tone["tone"]["tone_mapping"], "none");
+}
+
+#[test]
+fn lut_strips_are_listed_as_missing_and_retained_even_when_dormant() {
+    let (identity, snap) = (sha256(IDENTITY32), sha256(SNAP16));
+    let scene = json!({"schema_version":1,"id":"e5000000-0000-4000-8000-000000000000","label":"Grade","entities":{
+        "e5000000-0000-4000-8000-000000000001":{"label":"Pipeline","parent":null,"components":{
+            "engine.transform3d@1":{"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+            // Blend 0: the night strip is dormant but still a declared dependency.
+            "engine.render_pipeline@1": lut_pipeline(&snap, 16, Some(&identity))
+        }}
+    }});
+    let mut builder = EngineBuilder::new();
+    builder
+        .add_plugin(engine_features::FeaturesPlugin)
+        .expect("features plugin");
+    let entities = builder
+        .build(serde_json::from_value(scene).expect("scene"), 17)
+        .expect("engine")
+        .presentation();
+    let mut renderer = native_renderer();
+    let listed = |json: String| -> Vec<String> { serde_json::from_str(&json).unwrap() };
+    let mut expected = vec![identity.clone(), snap.clone()];
+    expected.sort();
+    assert_eq!(
+        listed(renderer.missing_textures(&entities, vec![])),
+        expected
+    );
+    assert!(!renderer.render_pipeline_ready(&entities));
+
+    renderer.import_texture(&snap, SNAP16).expect("strip");
+    assert_eq!(
+        listed(renderer.missing_textures(&entities, vec![])),
+        vec![identity.clone()]
+    );
+    renderer
+        .import_texture(&identity, IDENTITY32)
+        .expect("strip");
+    assert!(listed(renderer.missing_textures(&entities, vec![])).is_empty());
+    // A 32 cube was declared as a second strip of a size 16 grade: admission refuses it.
+    let wrong = match renderer.prepare_scene_render_pipeline(&entities) {
+        Ok(_) => panic!("a 1024x32 strip was admitted as a size 16 LUT"),
+        Err(message) => message,
+    };
+    assert!(wrong.contains("exactly 256x16"), "{wrong}");
+    let assets: Value =
+        serde_json::from_str(&renderer.render_asset_ids(&entities, vec![])).unwrap();
+    let retained: Vec<_> = assets["textures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(retained, expected);
+}
+
+#[test]
+fn prewarm_compiles_the_srgb_scene_pipelines_once_and_weighted_transparency_is_refused() {
+    let mut renderer = native_renderer();
+    assert_eq!(counters(&renderer)["pipeline_prepares"], 0);
+    let compiled = renderer.prewarm().expect("prewarm");
+    assert!(compiled > 0);
+    assert_eq!(counters(&renderer)["pipeline_prepares"], compiled);
+    assert_eq!(renderer.prewarm().expect("second prewarm"), 0);
+    assert_eq!(counters(&renderer)["pipeline_prepares"], compiled);
+
+    let pixel =
+        json!({"pixel_world_size": 0.03125, "min_internal": [64, 64], "max_internal": [64, 64]});
+    let weighted = rejection(
+        &mut renderer,
+        &json!({"hdr": "off", "transparency": "weighted", "pixel": pixel,
+            "post": {"tone_mapping": "none"}}),
+    );
+    assert!(weighted.contains("rgba8unorm_srgb"), "{weighted}");
+    // Tone mapping aces keeps the 8-bit linear scene and its weighted resolve.
+    configure(
+        &mut renderer,
+        &json!({"hdr": "off", "transparency": "weighted", "pixel": pixel}).to_string(),
+    );
+}

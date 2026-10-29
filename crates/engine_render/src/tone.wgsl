@@ -1,12 +1,18 @@
-// Bloom, exposure and tone mapping, and FXAA. Assembled after fullscreen.wgsl.
+// Bloom, exposure and tone mapping, LUT grading and FXAA. Assembled after fullscreen.wgsl.
 @group(0) @binding(0) var source_image: texture_2d<f32>;
 @group(0) @binding(1) var bloom_image: texture_2d<f32>;
 struct ToneSettings {
-    tone: vec4<f32>, // exposure, contrast, saturation, unused
+    tone: vec4<f32>, // exposure, contrast, saturation, 1 for tone_mapping none
     tint: vec4<f32>,
     bloom: vec4<f32>, // threshold, strength, radius, enabled
+    lut: vec4<f32>, // size, 1 for linear filtering, 0 one strip / 1 dither / 2 mix, blend
+    view: vec4<f32>, // overscan in internal pixels, unused
 };
 @group(0) @binding(2) var<uniform> settings: ToneSettings;
+// LUT strips (N*N by N, texel x = b*N + r, y = g, row 0 at the top), read as raw bytes.
+// The second strip is the first when the grade has none.
+@group(1) @binding(0) var lut_a: texture_2d<f32>;
+@group(1) @binding(1) var lut_b: texture_2d<f32>;
 fn source(uv: vec2<f32>) -> vec3<f32> { return sample_image(source_image,uv).rgb; }
 fn aces(color: vec3<f32>) -> vec3<f32> {
     let finite = finite_texel(vec4(color,1.)).rgb;
@@ -35,10 +41,79 @@ fn blur(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
     if settings.bloom.w > 0.5 {
         color += sample_image(bloom_image,input.uv).rgb * settings.bloom.y;
     }
-    color = aces(max(color * settings.tone.x,vec3(0.)));
+    if settings.tone.w > 0.5 {
+        // tone_mapping none: no curve; the final clamp is the only limit.
+        color = finite_texel(vec4(color * settings.tone.x,1.)).rgb;
+    } else {
+        color = aces(max(color * settings.tone.x,vec3(0.)));
+    }
     color = mix(vec3(luma(color)),color,settings.tone.z);
     color = (color-vec3(0.5))*settings.tone.y+vec3(0.5);
     return vec4(clamp(color*settings.tint.rgb,vec3(0.),vec3(1.)),1.);
+}
+fn srgb_encode(color: vec3<f32>) -> vec3<f32> {
+    let value = clamp(color,vec3(0.),vec3(1.));
+    return select(value*12.92,1.055*pow(value,vec3(1./2.4))-vec3(0.055),value>vec3(0.0031308));
+}
+fn srgb_decode(color: vec3<f32>) -> vec3<f32> {
+    return select(color/12.92,pow((color+vec3(0.055))/1.055,vec3(2.4)),color>vec3(0.04045));
+}
+fn lut_texel(lut: texture_2d<f32>, size: i32, index: vec3<i32>) -> vec3<f32> {
+    return textureLoad(lut,vec2<i32>(index.z*size+index.x,index.y),0).rgb;
+}
+// `color` is sRGB-encoded in 0..1; the result is the strip's encoded colour.
+fn lut_lookup(lut: texture_2d<f32>, color: vec3<f32>) -> vec3<f32> {
+    let size = i32(settings.lut.x);
+    let top = vec3<i32>(size-1);
+    let position = color*f32(size-1);
+    if settings.lut.y > 0.5 {
+        let base = floor(position);
+        let weight = position-base;
+        let low = min(vec3<i32>(base),top);
+        let high = min(low+vec3<i32>(1),top);
+        let c000 = lut_texel(lut,size,vec3(low.x,low.y,low.z));
+        let c100 = lut_texel(lut,size,vec3(high.x,low.y,low.z));
+        let c010 = lut_texel(lut,size,vec3(low.x,high.y,low.z));
+        let c110 = lut_texel(lut,size,vec3(high.x,high.y,low.z));
+        let c001 = lut_texel(lut,size,vec3(low.x,low.y,high.z));
+        let c101 = lut_texel(lut,size,vec3(high.x,low.y,high.z));
+        let c011 = lut_texel(lut,size,vec3(low.x,high.y,high.z));
+        let c111 = lut_texel(lut,size,vec3(high.x,high.y,high.z));
+        let near = mix(mix(c000,c100,weight.x),mix(c010,c110,weight.x),weight.y);
+        let far = mix(mix(c001,c101,weight.x),mix(c011,c111,weight.x),weight.y);
+        return mix(near,far,weight.z);
+    }
+    return lut_texel(lut,size,min(vec3<i32>(floor(position+vec3(0.5))),top));
+}
+// The 4x4 Bayer matrix 0 8 2 10 / 12 4 14 6 / 3 11 1 9 / 15 7 13 5.
+fn bayer(cell: vec2<u32>) -> f32 {
+    let x = cell.x ^ cell.y;
+    return f32(((x & 1u) << 3u) | ((cell.y & 1u) << 2u) | (((x >> 1u) & 1u) << 1u) | ((cell.y >> 1u) & 1u));
+}
+// Grades the display image. The input is the 8-bit sRGB image tone mapping wrote, so
+// each channel is rounded to its byte before it indexes the cube, and the result is
+// rounded to a byte: an identity strip then returns exactly the bytes it was given.
+@fragment fn lut_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(floor(input.position.xy));
+    let linear = finite_texel(textureLoad(source_image,pixel,0)).rgb;
+    let color = floor(srgb_encode(linear)*255.+vec3(0.5))/255.;
+    var graded: vec3<f32>;
+    if settings.lut.z > 1.5 {
+        graded = mix(lut_lookup(lut_a,color),lut_lookup(lut_b,color),settings.lut.w);
+    } else if settings.lut.z > 0.5 {
+        // Internal-image coordinates, so overscan does not move the pattern.
+        let cell = bitcast<vec2<u32>>(pixel-vec2<i32>(i32(settings.view.x))) & vec2<u32>(3u);
+        if (bayer(cell)+0.5)/16. < settings.lut.w {
+            graded = lut_lookup(lut_b,color);
+        } else {
+            graded = lut_lookup(lut_a,color);
+        }
+    } else {
+        graded = lut_lookup(lut_a,color);
+    }
+    // Round to the byte here: a hardware sRGB write of a fractional dark value may
+    // truncate, and the grade's result is a byte by definition.
+    return vec4(srgb_decode(floor(graded*255.+vec3(0.5))/255.),1.);
 }
 @fragment fn fxaa_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
     let texel = 1. / vec2<f32>(textureDimensions(source_image,0));

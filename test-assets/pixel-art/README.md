@@ -33,3 +33,18 @@ that (1170×2532, 1179×2556, 1320×2868, 1080×2400, 1440×3200, 1620×2160 and
 2064×2752) are proven by the unit test and the byte-count test, not by a capture;
 the fit cases capture 1080×1920 and 1920×1080 from the table, and 540×960,
 1000×1800, 1921×1081 and 200×300 beyond it.
+
+## `palette/`
+
+`palette/palette48.json` (48 generic sRGB colours, each alone in its cell of the 16³ and
+32³ nearest grids), the four LUT strips generated from it (`snap16.png`, `snap32.png`,
+`identity32.png`, `grade16.png`) and `make_palette.py`, which regenerates them
+(`--check` compares). The palette cases render 48 emissive-only quads, one per colour,
+at 768×576 in pixel mode (k = 4, 8×6 cells of 24×24 internal pixels) and prove tone
+`none` byte-exact, the counterfactual 8-bit linear target, identity and snap LUTs, and
+the dither crossfade. The example's `--palette FILE.json` replaces `palette48.json` in
+`palette/unlit48` and the counterfactual only; the LUT cases keep the fixture palette
+their strips were generated from. The LUT strips are admitted as texture assets under
+their sha256 ids, and `fixture.json` carries their bytes for the browser check. See
+`palette/README.md` for the strip layout.
+

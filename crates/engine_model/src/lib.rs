@@ -53,6 +53,7 @@ pub use render_detail::{LodDefinition, MeshLevel, MeshLodDefinition};
 mod debug_draw;
 pub mod gpu_particles;
 mod pixel_mode;
+mod render_lut;
 mod render_pipeline;
 mod view_texture;
 pub use debug_draw::{
@@ -61,6 +62,9 @@ pub use debug_draw::{
 pub use pixel_mode::{
     MAX_INTERNAL_SIDE, MAX_OVERSCAN, MIN_INTERNAL_SIDE, OutlineKernel, PIXEL_WORLD_SIZE_RANGE,
     PixelFallback, PixelOutlineSettings, PixelSettings, validate_pixel_rect,
+};
+pub use render_lut::{
+    LUT_DITHER_STEPS, LUT_SIZES, LutBlendMode, LutFilter, LutSettings, ToneMapping,
 };
 pub use render_pipeline::{
     BloomSettings, EnvironmentSettings, HdrMode, MAX_RENDER_VIEW_PIXELS, MAX_RENDER_VIEWS,
