@@ -29,6 +29,7 @@ window.ready = (async () => {
       return runtime.map_input(sample);
     },
     ui_layout: (request) => runtime.ui_layout(request),
+    ui_focus: (request) => runtime.ui_focus(request),
     ui_font_data: (italic) => runtime.ui_font_data(italic),
   };
   const render = () => {

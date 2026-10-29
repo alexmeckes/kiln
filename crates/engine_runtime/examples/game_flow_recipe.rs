@@ -1,6 +1,8 @@
 #[allow(dead_code)]
 #[path = "support/game_flow_recipe.rs"]
 mod fixture;
+#[path = "support/ui_focus_call.rs"]
+mod ui_focus_call;
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn run_game_flow_recipe() -> String {
     serde_json::to_string(&fixture::run().expect("game flow fixture")).unwrap()
@@ -54,6 +56,9 @@ impl GameFlowHarness {
             &q,
         )?)
         .map_err(|e| e.to_string())
+    }
+    pub fn ui_focus(&self, json: &str) -> Result<String, String> {
+        ui_focus_call::ui_focus(json)
     }
     pub fn ui_font_data(&self, italic: bool) -> Vec<u8> {
         engine_features::ui_font_bytes(italic).to_vec()

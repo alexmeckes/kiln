@@ -1,6 +1,7 @@
 // Actual DOM/input adapter against a mocked Rust layout and mapping boundary.
 // Layout arithmetic, GPU hit testing and device capture still need real browser checks.
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import { GameHost } from '../web/game-host.js';
 
 class Node {
@@ -681,4 +682,25 @@ try {
   globalThis.window = saved.window;
   globalThis.document = saved.document;
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: saved.navigator });
+}
+
+// Real layout reports always carry `routing`, so GameHostUi calls simulation.ui_focus on every
+// render. A browser fixture that hand-builds the simulation it passes to renderUi must therefore
+// serve ui_focus wherever it serves ui_layout (EI-241: the interaction and game-flow probes did not).
+{
+  const fixtures = new URL('./fixtures/', import.meta.url);
+  const serving = readdirSync(fixtures).filter(
+    (name) =>
+      /\.(mjs|html)$/.test(name) &&
+      /^\s*(?:async\s+)?ui_layout\s*(?::|\([^)]*\)\s*\{)/m.test(
+        readFileSync(new URL(name, fixtures), 'utf8'),
+      ),
+  );
+  assert(serving.length > 0, 'No browser fixture serves ui_layout; update this contract check');
+  for (const name of serving)
+    assert.match(
+      readFileSync(new URL(name, fixtures), 'utf8'),
+      /^\s*(?:async\s+)?ui_focus\s*(?::|\([^)]*\)\s*\{)/m,
+      `${name} serves ui_layout without ui_focus`,
+    );
 }
