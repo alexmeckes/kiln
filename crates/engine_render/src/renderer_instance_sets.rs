@@ -20,6 +20,31 @@ pub(super) struct CachedSet {
     pub bounds: (Vec3, Vec3),
     pub bytes: usize,
 }
+fn instance_buffer_key(e: &RenderEntity, set: &engine_model::instances::InstanceSet) -> String {
+    // Toon settings live in material bindings, not these immutable transforms.
+    // In particular palette row animation must not upload the static table again.
+    let mut buffer_features = e.material_features.clone();
+    if let Some(features) = &mut buffer_features {
+        features.toon = None;
+    }
+    // Visible range is deliberately excluded: prefix edits never rebuild GPU data.
+    serde_json::json!([
+        set.table,
+        set.mesh,
+        set.mesh_node,
+        entity_matrix(e).to_cols_array(),
+        e.color,
+        e.roughness,
+        e.metallic,
+        e.material_override,
+        e.color_texture,
+        buffer_features,
+        e.surface,
+        set.shadows
+    ])
+    .to_string()
+}
+
 impl SceneRenderer {
     pub fn import_instance_table(&mut self, id: &str, bytes: &[u8]) -> Result<String, RenderError> {
         if id != format!("{:x}", sha2::Sha256::digest(bytes)) {
@@ -176,22 +201,7 @@ impl SceneRenderer {
             if parts.is_empty() {
                 return Err(error("Instance set mesh_node has no geometry"));
             }
-            // Visible range is deliberately excluded: prefix edits never rebuild GPU data.
-            let key = serde_json::json!([
-                set.table,
-                set.mesh,
-                set.mesh_node,
-                entity_matrix(e).to_cols_array(),
-                e.color,
-                e.roughness,
-                e.metallic,
-                e.material_override,
-                e.color_texture,
-                e.material_features,
-                e.surface,
-                set.shadows
-            ])
-            .to_string();
+            let key = instance_buffer_key(e, set);
             if self.instance_sets.get(&e.id).is_none_or(|c| c.key != key) {
                 let bytes = parts
                     .len()
@@ -280,7 +290,7 @@ impl SceneRenderer {
                 );
             }
             let cached = &self.instance_sets[&e.id];
-            let clip = self.camera.matrix(self.aspect());
+            let clip = self.effective_camera().matrix(self.aspect());
             let points: Vec<_> = corners(cached.bounds.0, cached.bounds.1)
                 .into_iter()
                 .map(|p| clip * p.extend(1.))
@@ -473,5 +483,37 @@ impl SceneRenderer {
             }
         }
         lo.is_finite().then_some((lo, hi))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn toon_row_and_palette_edits_preserve_static_buffer_key() {
+        let mut entity: RenderEntity = serde_json::from_value(serde_json::json!({
+            "id":"set", "label":"Set", "kind":"none", "translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1],"color":[1,1,1],"role":"object","active":true,
+            "material_override": true,
+            "material_features": {"shading":"toon", "toon":{"thresholds":[0.,0.5],"palette":"a".repeat(64)}}
+        })).unwrap();
+        let set: engine_model::instances::InstanceSet = serde_json::from_value(serde_json::json!({"mesh":"b".repeat(64),"mesh_node":0,"table":"c".repeat(64),"visible":[0,10]})).unwrap();
+        let original = instance_buffer_key(&entity, &set);
+        let toon = entity
+            .material_features
+            .as_mut()
+            .unwrap()
+            .toon
+            .as_mut()
+            .unwrap();
+        toon.row = 3;
+        toon.row_offset = 7;
+        toon.palette = Some("d".repeat(64));
+        assert_eq!(original, instance_buffer_key(&entity, &set));
+        entity.material_features.as_mut().unwrap().opacity = 0.5;
+        assert_ne!(
+            original,
+            instance_buffer_key(&entity, &set),
+            "instance alpha lives in the static vertex buffer"
+        );
     }
 }

@@ -21,7 +21,7 @@ impl SceneRenderer {
             return vec![(e.clone(), 0.)];
         }
         let distance = self
-            .camera
+            .effective_camera()
             .eye()
             .distance(entity_matrix(e).transform_point3(Vec3::ZERO));
         let (wanted, blend) = lod.sample(distance);
@@ -61,7 +61,7 @@ impl SceneRenderer {
                     continue;
                 }
                 let (wanted, blend) = lod.sample(
-                    self.camera
+                    self.effective_camera()
                         .eye()
                         .distance(entity_matrix(e).transform_point3(Vec3::ZERO)),
                 );
@@ -115,7 +115,7 @@ impl SceneRenderer {
                     continue;
                 }
                 let (wanted, blend) = lod.sample(
-                    self.camera
+                    self.effective_camera()
                         .eye()
                         .distance(entity_matrix(e).transform_point3(Vec3::ZERO)),
                 );

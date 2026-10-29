@@ -40,6 +40,9 @@ struct Vertex {
 #[path = "renderer_camera.rs"]
 mod camera;
 #[cfg(not(feature = "native"))]
+#[path = "renderer_camera_snap.rs"]
+mod camera_snap;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_debug.rs"]
 mod debug;
 #[cfg(not(feature = "native"))]
@@ -89,6 +92,9 @@ mod terrain;
 #[cfg(not(feature = "native"))]
 #[path = "renderer_texture.rs"]
 mod texture;
+#[cfg(not(feature = "native"))]
+#[path = "renderer_toon.rs"]
+mod toon;
 #[cfg(not(feature = "native"))]
 #[path = "renderer_trails.rs"]
 mod trails;

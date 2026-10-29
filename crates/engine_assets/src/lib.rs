@@ -22,7 +22,7 @@ pub use retarget_anatomy::{AnatomicalAxis, AnatomicalCalibration, ResolvedCalibr
 pub mod atlas;
 pub mod bitmap_font;
 mod texture_inspect;
-pub use texture_inspect::{TextureInspection, inspect_texture};
+pub use texture_inspect::{TextureInspection, inspect_texture, inspect_toon_palette};
 mod textures;
 
 mod instances;

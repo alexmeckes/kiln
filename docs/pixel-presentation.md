@@ -2,7 +2,9 @@
 
 Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Design drafted 2026-10-26, frozen 2026-10-26. Explicit instance sets and analytic
 bursts are implemented; see [their executable contract](instance-rendering.md).
-The `render_pipeline.pixel` block, toon shading and outlines below remain planned.
+The `render_pipeline.pixel` block, full toon schema and outlines below remain planned.
+[Material toon ramps](toon-materials.md) implement a smaller independent contract
+on `engine.material@1`; they do not implement the frozen `engine.toon_shading@1` schema.
 [Independent world resolution](render-resolution.md) and
 [unlit materials with ACES bypass](unlit-materials.md) are implemented as smaller
 primitives; they do not implement that complete block or palette-exact LDR.

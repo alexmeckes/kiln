@@ -30,6 +30,13 @@ pub struct RenderResolution {
     pub fit: ResolutionFit,
     /// Encoded sRGB clear color outside the primary viewport.
     pub backdrop: [f64; 3],
+    /// Snap only the primary orthographic presentation camera to internal pixels.
+    #[serde(skip_serializing_if = "is_false")]
+    pub snap_camera: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl Default for RenderResolution {
@@ -40,6 +47,7 @@ impl Default for RenderResolution {
             filter: ResolutionFilter::Linear,
             fit: ResolutionFit::Stretch,
             backdrop: [0.; 3],
+            snap_camera: false,
         }
     }
 }

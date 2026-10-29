@@ -228,7 +228,7 @@ Unlit 3D shading and tone selection belong to model/core material contracts,
 material batch separation and portable derivative ordering intact.
 
 Primary world resolution belongs to model `render_resolution.rs`, renderer
-`renderer_{post,compose}.rs` and shared renderer viewport queries. Run model
+`renderer_{post,compose,camera_snap}.rs` and shared renderer viewport queries. Run model
 `render_pipeline`, native renderer `resolution`, and
 `scripts/check-render-resolution.mjs`; see [contract](render-resolution.md).
 
@@ -245,6 +245,7 @@ Primary world resolution belongs to model `render_resolution.rs`, renderer
 | Author widgets and locale dictionaries | `crates/engine_features/src/{ui_widgets,ui_locale}.rs`, `web/game-host-widgets.js`, core `InputState` | Feature `ui_widgets` and CLI `ui_widgets` tests; `node crates/engine_features/examples/verify_ui_widgets.mjs`, host checks and real browser controls; see [controls/localization](ui-controls.md) |
 | Change 2D rendering/cameras | `crates/engine_model/src/presentation2d.rs`, `crates/engine_core/src/presentation2d.rs`, `crates/engine_render/src/renderer_sprites*.rs` | Presentation/shader tests, tactics native/Wasm comparison and both GPU backends; `scripts/check-sprite-culling-browser.mjs` checks camera work counters, immutable state and optional exact baseline pixels |
 | Light 2D sprites and tilemaps | `crates/engine_model/src/lighting2d.rs`, `crates/engine_core/src/lighting2d.rs`, `crates/engine_render/src/renderer_lighting2d.rs` | Model/renderer lighting tests, `node scripts/check-lighting-expansion.mjs test-results/NEW-PROOF`, `node scripts/check-lighting-expansion-browser.mjs --output test-results/NEW-BROWSER-PROOF`, Wasm Clippy and real `/lighting2d-capabilities.html` on both backends; see [2D lighting](lighting2d.md) |
+| Change toon ramps or palette rows | `engine_model/src/material.rs`, `engine_assets/src/texture_inspect.rs`, `engine_render/src/renderer_toon.rs` and `toon.wgsl` | Model toon/CLI material tests, native `--test toon`, `scripts/check-toon-browser.mjs` and procedural geometry native/Wasm continuation; [contract](toon-materials.md) |
 | Change PBR maps, alpha or local lights | `crates/engine_model/src/material.rs`, `crates/engine_assets/src/geometry.rs`, `crates/engine_render/src/renderer_{material,material_gpu,lighting}.rs` | Material/asset tests, shader tests, Wasm Clippy, both GPU backends; see [material contracts](materials-lighting.md) |
 | Change local shadows, material UV/AO, distance LOD or morph rendering | `crates/engine_model/src/{material,render_detail}.rs`, `crates/engine_render/src/renderer_{local_shadows,material,morph}.rs` | Model/renderer tests, shader translation, Wasm Clippy, isolated `serve-render-capabilities.py` fixture on both backends; see [contracts](render-capabilities.md) |
 | Change authored surface programs, HDR or secondary views | `crates/engine_model/src/render_pipeline.rs`, `crates/engine_assets/src/material_program/`, `crates/engine_cli/src/material.rs`, `crates/engine_render/src/renderer_{program_shader,program_gpu,post}.rs`, `crates/engine_web/src/renderer.rs` | Shared compiler/model/core/CLI tests, renderer WGSL/GLSL tests, Wasm Clippy, host admission and both GPU backends; see [renderer extensibility](renderer-extensibility.md) |

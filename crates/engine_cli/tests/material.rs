@@ -285,6 +285,7 @@ fn fake_web(root: &std::path::Path) {
         "player.js",
         "player.css",
         "player-runtime.js",
+        "renderer-recovery.js",
         "playtest-recorder.js",
         "playtest-panel.js",
         "playtest.css",
@@ -294,6 +295,7 @@ fn fake_web(root: &std::path::Path) {
         "audio-reverb.js",
         "audio-stretch.js",
         "game-host-ui.js",
+        "game-host-ui-stylized.js",
         "game-host-ui-images.js",
         "game-host-widgets.js",
         "desktop-storage.js",
@@ -481,4 +483,28 @@ fn tracked_program_reimport_publishes_new_bytes_and_rechecks_texture_integrity()
             .unwrap(),
         source.as_bytes()
     );
+}
+
+#[test]
+fn dormant_toon_palette_requires_existing_texture_with_matching_dimensions() {
+    let (_dir, project, texture) = fixture();
+    let mut scene = engine_model::Scene::from_json(
+        &fs::read_to_string(project.root().join("main.scene.json")).unwrap(),
+    )
+    .unwrap();
+    scene.entities.get_mut(ENTITY).unwrap().components.insert(
+        "engine.material@1".into(),
+        json!({"color":[1,1,1],"roughness":0.5,"metallic":0,"shading":"pbr",
+            "toon":{"thresholds":[0,1],"palette":texture}}),
+    );
+    let error = project.validate_assets(&scene).unwrap_err();
+    assert_eq!(error.code, "invalid_toon_palette");
+    scene
+        .entities
+        .get_mut(ENTITY)
+        .unwrap()
+        .components
+        .get_mut("engine.material@1")
+        .unwrap()["toon"]["palette"] = json!("f".repeat(64));
+    assert!(project.validate_assets(&scene).is_err());
 }

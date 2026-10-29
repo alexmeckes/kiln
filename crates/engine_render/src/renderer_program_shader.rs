@@ -46,6 +46,7 @@ pub(super) fn mesh(program: &str) -> String {
         "// ENGINE_MATERIAL_PROGRAM",
         &format!("{program}\n{bindings}\n{SANITIZE}\n{OIT}"),
     );
+    source.push_str(include_str!("toon.wgsl"));
     for module in PRESENTATION_MODULES {
         source.push('\n');
         source.push_str(module);

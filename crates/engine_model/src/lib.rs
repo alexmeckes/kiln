@@ -33,7 +33,7 @@ pub use lighting2d::{
 mod presentation2d;
 pub use material::{
     AlphaMode, LightDefinition, LightKind, MaterialFeatures, MaterialShading,
-    MaterialTextureTransforms, TextureTransform,
+    MaterialTextureTransforms, TextureTransform, ToonShading, ToonTextureMode,
 };
 mod decals;
 mod environment;
@@ -1367,6 +1367,13 @@ pub fn builtin_registry() -> ComponentRegistry {
                     [AssetPathSegment::optional_field(field)],
                 )
             })
+            .chain(std::iter::once(AssetReferenceDeclaration::new(
+                AssetKind::Texture,
+                [
+                    AssetPathSegment::optional_field("toon"),
+                    AssetPathSegment::optional_field("palette"),
+                ],
+            )))
             .collect(),
         )
         .expect("builtin material assets");

@@ -34,6 +34,7 @@ enum Output {
         descriptors: BTreeMap<usize, glb::ImportedTexture>,
     },
     Texture {
+        size: [u32; 2],
         environment: environment::ImageLighting,
         bytes: usize,
     },
@@ -58,6 +59,10 @@ impl PendingUpload {
     }
     pub(super) fn texture(id: &str, metadata: String, prepared: PreparedTexture) -> Self {
         let bytes = prepared.image.bytes() * 2;
+        let size = [
+            prepared.image.levels[0].width,
+            prepared.image.levels[0].height,
+        ];
         Self {
             id: id.into(),
             metadata,
@@ -67,6 +72,7 @@ impl PendingUpload {
             ]),
             views: BTreeMap::new(),
             output: Output::Texture {
+                size,
                 environment: prepared.environment,
                 bytes,
             },
@@ -182,7 +188,11 @@ impl PendingUpload {
                 renderer.instance_sets.retain(|_, c| c.mesh != self.id);
                 renderer.assets.insert(self.id, asset);
             }
-            Output::Texture { environment, bytes } => {
+            Output::Texture {
+                size,
+                environment,
+                bytes,
+            } => {
                 renderer.check_texture_budget(bytes, 3)?;
                 let view = &self.views[&(0, true)];
                 let sampler = |linear| texture::Sampler {
@@ -194,6 +204,7 @@ impl PendingUpload {
                     mipmaps: false,
                 };
                 let asset = TextureAsset {
+                    size,
                     environment,
                     bytes,
                     maps: GpuTexture {

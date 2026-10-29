@@ -29,7 +29,7 @@ Approved designs remain distinct from executable APIs:
 | --- | --- |
 | [Platform services](platform-services.md) | SDK purchases, ads, consent/ATT, notifications, analytics and remote configuration remain planned. |
 | [Mobile embedding hosts](mobile-hosts.md) | The C ABI header and compatibility checks exist; the replacement embedding runtime and SDK hosts remain planned. Use the existing [Android](mobile-exports.md) and [iOS](ios-exports.md) export contracts. |
-| [Pixel presentation](pixel-presentation.md) | Explicit instance sets and analytic bursts are implemented; the world pixel pipeline, toon shading and outlines remain planned. Existing sprites, particles and rendering features retain their own contracts. |
+| [Pixel presentation](pixel-presentation.md) | Explicit instance sets and analytic bursts are implemented; bounded material toon ramps are implemented; the complete world pixel pipeline and outlines remain planned. Existing sprites, particles and rendering features retain their own contracts. |
 | [Stylized UI](ui-stylized.md) | Collection interaction, face states, bitmap fonts, text effects, UI pixel grids, presentation motion and overshoot are implemented. Target-specific checks and remaining bounds are in the guide. |
 | [Release pipeline](release-pipeline.md) and [device lab](device-lab.md) | Store signing/upload automation and the proposed device-lab system remain planned; existing package/check scripts have narrower documented scope. |
 
@@ -39,6 +39,11 @@ separate [durable progress](progress-saves.md) contract for game-owned migration
 
 ## Runtime primitives
 
+[Toon materials](toon-materials.md) add 2..8 lighting bands, inline linear colors
+or immutable sRGB palette atlases, and per-instance/burst row selection. Shared
+alpha, emission, fog and post-processing remain explicit; palette-exact LDR and
+the full pixel-presentation design remain separate.
+
 [Unlit 3D materials and selectable tone mapping](unlit-materials.md) provide
 independent `shading: "unlit"` and `post.tone_mapping: "none"` options, preserving
 PBR/ACES defaults, alpha/depth/picking and explicit fog/post effects. LDR target
@@ -46,9 +51,11 @@ quantization remains; this does not implement palette-exact pixel/toon rendering
 
 [Independent world resolution](render-resolution.md) supports a proportional or
 fixed primary target, nearest/linear composition and centered contain/integer
-fit. UI remains full-surface; pointer queries reject letterbox regions. Existing
+fit, with opt-in primary orthographic camera snapping. The effective camera
+is shared by drawing and pointer mapping; physics and authored transforms stay
+unchanged. Perspective and secondary cameras are not snapped. UI remains full-surface; pointer queries reject letterbox regions. Existing
 GPU admission, resize and browser/native recovery retain the policy. The broader
-world pixel, toon and outline design remains separate.
+complete world pixel and outline design remains separate.
 
 Four opt-in [data primitives](core-primitives.md#data-sharing-primitives) add
 bounded incremental mutation journals with independent saved cursors,

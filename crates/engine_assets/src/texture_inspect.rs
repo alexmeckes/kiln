@@ -225,3 +225,49 @@ mod tests {
         );
     }
 }
+
+/// Admit the bounded sRGB toon atlas independently of GPU upload.
+pub fn inspect_toon_palette(
+    bytes: &[u8],
+    threshold_count: usize,
+) -> Result<TextureInspection, Vec<Diagnostic>> {
+    let info = inspect_texture(bytes)?;
+    if !(2..=8).contains(&threshold_count)
+        || info.width as usize != threshold_count
+        || !(1..=256).contains(&info.height)
+    {
+        return Err(vec![Diagnostic::new(
+            "toon_palette_dimensions",
+            "/image",
+            "Toon palette width must equal its 2..8 thresholds and height must be 1..256",
+        )]);
+    }
+    Ok(info)
+}
+
+#[cfg(test)]
+mod toon_tests {
+    use super::*;
+    use image::ImageEncoder;
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(
+                &vec![255; (width * height * 4) as usize],
+                width,
+                height,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+        bytes
+    }
+    #[test]
+    fn palette_dimensions_are_admitted_on_cpu() {
+        assert!(inspect_toon_palette(&png(2, 1), 2).is_ok());
+        assert!(inspect_toon_palette(&png(8, 256), 8).is_ok());
+        for (w, h, n) in [(3, 1, 2), (2, 257, 2), (1, 1, 1), (9, 1, 9)] {
+            assert!(inspect_toon_palette(&png(w, h), n).is_err());
+        }
+        assert!(inspect_toon_palette(b"missing image", 2).is_err());
+    }
+}

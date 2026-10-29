@@ -12,6 +12,8 @@ pub struct Material {
     #[serde(default, skip_serializing_if = "engine_model::MaterialShading::is_pbr")]
     pub shading: engine_model::MaterialShading,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toon: Option<engine_model::ToonShading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_texture: Option<String>,
     pub color: [f32; 3],
     pub roughness: f32,
@@ -70,6 +72,7 @@ impl Material {
     pub fn features(&self) -> Option<RenderMaterialFeatures> {
         let features = RenderMaterialFeatures {
             shading: self.shading,
+            toon: self.toon.clone(),
             opacity: self.opacity,
             alpha_mode: self.alpha_mode,
             alpha_cutoff: self.alpha_cutoff,

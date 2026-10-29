@@ -444,8 +444,12 @@ impl SceneRenderer {
         else {
             return Ok(());
         };
-        let camera_frame =
-            Mat4::look_at_rh(self.camera.eye(), self.camera.target, Vec3::Y).inverse();
+        let camera_frame = Mat4::look_at_rh(
+            self.effective_camera().eye(),
+            self.effective_camera().target,
+            Vec3::Y,
+        )
+        .inverse();
         let right = camera_frame.x_axis.truncate();
         let up = camera_frame.y_axis.truncate();
         let mut draws = Vec::new();

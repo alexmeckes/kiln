@@ -52,6 +52,15 @@ The browser helper supports `--baseline` before a renderer change and
 It closes its browser/server in `finally` without creating a game or compiler
 cache. See [color semantics and proof bounds](../docs/unlit-materials.md).
 
+Toon checks reuse the procedural triangle and instance tables:
+`cargo test -p engine_render --features native --test toon --locked -j2 -- --nocapture`
+and `node scripts/check-toon-browser.mjs --output NEW_DIRECTORY`. Build current
+CLI/Wasm first. They check band boundaries, atlas rows, lighting, batching and
+save restoration. The browser helper also checks camera snapping; native snapping
+uses `cargo test -p engine_render --features native --test camera_snap --locked -j2`.
+See [toon semantics](../docs/toon-materials.md). The procedural
+geometry conformance helper compares complete native/Wasm saved continuation.
+
 ## Choose the right entrypoint
 
 | Task | Entrypoint | Inputs and effects |

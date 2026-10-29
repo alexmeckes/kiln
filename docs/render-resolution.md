@@ -27,8 +27,8 @@ For a fixed pixel image with integer enlargement and centered bars, use:
 These are fields of an ordinary guarded render-pipeline component; discover its
 contract through `engine discover` or `engine schema` and publish through the
 existing scene operations. This is independent of the broader planned
-[`pixel` presentation block](pixel-presentation.md): it does not add camera or
-object snapping, toon shading, palette-exact tone mapping or outlines.
+[`pixel` presentation block](pixel-presentation.md): it does not add object snapping, palette-exact tone mapping or outlines. The
+bounded `snap_camera` option below independently quantizes the primary camera.
 
 ## Sizing and placement
 
@@ -38,6 +38,7 @@ object snapping, toon shading, palette-exact tone mapping or outlines.
 | `size`     | Optional fixed integer dimensions, each 16–4096. Requires `scale` to remain 1. Existing device and render-target byte limits still apply. |
 | `filter`   | `linear` by default, or `nearest`. Applies only to primary-world upscaling; secondary views retain their existing filter.                 |
 | `fit`      | `stretch` by default. `contain` and `integer` require fixed `size`.                                                                       |
+| `snap_camera` | Boolean, default false. Quantize the primary orthographic/2D presentation camera in its view plane; perspective remains unchanged with an `unsupported_projection` receipt. |
 | `backdrop` | Three encoded sRGB channels in 0–1, default black. Fills uncovered surface pixels.                                                        |
 
 `stretch` fills the surface and may distort fixed-resolution content when aspect
@@ -53,11 +54,49 @@ layout uses the displayed world viewport's logical dimensions. Changing scale
 does not change an authored camera height; odd-size target rounding can slightly
 change aspect. UI anchors and UI input still use the whole surface.
 
+## Orthographic camera snapping
+
+Add `"snap_camera": true` to `resolution` to keep subpixel camera translation
+from continuously sliding the primary world image. This also works without a
+fixed size or reduced scale; the resolved internal height defines the grid.
+Perspective cameras are unsupported and render unchanged. Named secondary views
+retain their existing cameras.
+
+For an orthographic camera with visible height `H` and internal target height
+`h`, one grid step is `H / h` world units. The renderer projects the unsnapped
+camera target onto its view-plane right and up axes, rounds each coordinate to
+the nearest step (half steps away from zero), and shifts the effective eye and
+target together. The grid is anchored at the world origin. Depth, rotation,
+clipping and orthographic height retain their source values. Changing rotation,
+zoom or internal dimensions establishes a new grid. Display stretching can make
+horizontal and vertical surface pixels differ in size; the grid still refers
+to internal pixels.
+
+The effective camera is derived afresh from the unsnapped source. Repeated draws
+never accumulate snap offsets. `camera_json()` retains the source camera, and
+checkpoints retain the exact authored `snap_camera` flag and camera components.
+This is a presentation operation: it never changes simulation transforms,
+velocity, interpolation samples or save authority. Moving objects continue to
+move normally through the camera-relative image; their positions and vertices
+are not snapped. There is no residual composition compensation, overscan,
+frame pacing or full frozen `pixel` block in this option. A camera may jump one
+internal pixel at a grid boundary; smooth subpixel camera scrolling is not the
+purpose of this option.
+
+Drawing, visibility/LOD, projected points, gizmos, picking and pointer/plane
+queries use the same effective camera, including the existing surface-to-world
+viewport mapping. The option is live configuration and does not allocate render
+targets. Device reconstruction and resize derive the camera again from source.
+`viewport_mapping_json().camera_snap` reports `enabled`, `applied`, `reason`,
+`world_step` (null when inactive) and world-space `offset`. Reasons are `disabled`,
+`orthographic` and `unsupported_projection`; `applied` means the supported policy
+is active even if the current offset is zero.
+
 ## Input and device state
 
 `SceneRenderer::viewport_mapping_json()` and the matching Wasm renderer method
 report `surface`, `internal`, `viewport` (top-left surface-pixel x/y/width/height),
-`filter`, `backdrop` and `integer_fallback`. These are device observations, not
+`filter`, `backdrop`, `integer_fallback` and `camera_snap`. These are device observations, not
 saved gameplay state.
 
 Picking, pointer rays, ground/XY plane queries, projected world points and editor
@@ -104,7 +143,7 @@ establish GPU-only duration, display latency or physical-phone performance. Pixe
 counterfactuals are checked within each backend; native/Wasm state parity does
 not promise identical pixels across GPUs.
 
-Target cache identity retains fixed-size versus proportional-size policy even when both currently resolve to equal dimensions: a later surface resize must preserve each admitted policy. Switching between those source policies can therefore prepare a new target set. Changes to filter, fit, or backdrop reuse admitted targets and allocate no textures.
+Target cache identity retains fixed-size versus proportional-size policy even when both currently resolve to equal dimensions: a later surface resize must preserve each admitted policy. Switching between those source policies can therefore prepare a new target set. Changes to filter, fit, backdrop or camera snapping reuse admitted targets and allocate no textures.
 
 ## Recorded fixture measurement (2026-10-28)
 
@@ -127,3 +166,18 @@ native/Wasm checkpoint continuation. Repeatable checks are above; local evidence
 is in `test-results/render-resolution-native`,
 `test-results/render-resolution-browser-input` and
 `test-results/render-resolution-20261028`.
+
+
+## Camera-snap acceptance (2026-10-28)
+
+Run `cargo test -p engine_render --features native --test camera_snap --locked -j2`
+and `node scripts/check-toon-browser.mjs --output NEW_DIRECTORY` for the small
+triangle fixture. Native Metal and actual WebGPU/WebGL2 checked identical frames
+for subpixel camera pans, exactly one internal pixel of translation at a grid
+boundary, unchanged source camera/state, resize projection/picking/ray agreement,
+exact saved restoration and no additional target allocations. Perspective output
+and mappings match with snapping on/off. The helper also preserves the previous
+PBR/unlit browser baselines when given `--reference BASELINE/report.json`.
+Reports are retained locally in `test-results/camera-snap-native/report.json` and
+`test-results/toon-browser/report.json`; these are bounded correctness checks,
+not performance measurements or a physical-mobile certification.

@@ -20,10 +20,72 @@ pub enum MaterialShading {
     #[default]
     Pbr,
     Unlit,
+    Toon,
 }
 impl MaterialShading {
     pub fn is_pbr(&self) -> bool {
         *self == Self::Pbr
+    }
+}
+/// Whether palette RGB is multiplied by the existing base-color path.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToonTextureMode {
+    #[default]
+    None,
+    Multiply,
+}
+
+/// Bounded stepped-light palette. Inline bands are linear RGB; atlas RGB is sRGB.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ToonShading {
+    pub thresholds: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bands: Option<Vec<[f32; 3]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<String>,
+    #[serde(default)]
+    pub row: u16,
+    #[serde(default)]
+    pub row_offset: u16,
+    #[serde(default = "toon_light_scale")]
+    pub light_scale: f32,
+    #[serde(default = "toon_ambient_scale")]
+    pub ambient_scale: f32,
+    #[serde(default)]
+    pub texture_mode: ToonTextureMode,
+}
+fn toon_light_scale() -> f32 {
+    0.8 / std::f32::consts::PI
+}
+fn toon_ambient_scale() -> f32 {
+    1.
+}
+impl ToonShading {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(2..=8).contains(&self.thresholds.len())
+            || self.thresholds.first() != Some(&0.)
+            || self.thresholds.iter().any(|v| !bounded(*v, 0., 64.))
+            || self.thresholds.windows(2).any(|v| v[0] >= v[1])
+        {
+            return Err("Toon thresholds require 2..8 strictly increasing finite values in [0,64], starting at zero".into());
+        }
+        if self.row > 255
+            || self.row_offset > 255
+            || !bounded(self.light_scale, 0., 16.)
+            || !bounded(self.ambient_scale, 0., 16.)
+        {
+            return Err(
+                "Toon rows require 0..255 and finite light/ambient scales in [0,16]".into(),
+            );
+        }
+        match (&self.bands, &self.palette) {
+            (Some(bands), None) if bands.len() == self.thresholds.len()
+                && bands.iter().flatten().all(|v| bounded(*v, 0., 1.)) => Ok(()),
+            (None, Some(id)) if asset(id) => Ok(()),
+            _ => Err("Toon requires exactly one of linear RGB bands matching thresholds or a lowercase SHA256 palette texture".into()),
+        }
     }
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -98,6 +160,8 @@ impl MaterialTextureTransforms {
 pub struct MaterialFeatures {
     #[serde(skip_serializing_if = "MaterialShading::is_pbr")]
     pub shading: MaterialShading,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toon: Option<ToonShading>,
     pub opacity: f32,
     pub alpha_mode: AlphaMode,
     pub alpha_cutoff: f32,
@@ -115,6 +179,7 @@ impl Default for MaterialFeatures {
     fn default() -> Self {
         Self {
             shading: MaterialShading::Pbr,
+            toon: None,
             opacity: 1.,
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
@@ -205,6 +270,7 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     let fields = [
         "shading",
+        "toon",
         "color",
         "roughness",
         "metallic",
@@ -288,12 +354,53 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
         }
     }
     if let Some(value) = object.get("shading")
-        && !matches!(value.as_str(), Some("pbr" | "unlit"))
+        && !matches!(value.as_str(), Some("pbr" | "unlit" | "toon"))
     {
         errors.push(Diagnostic::new(
             "invalid_material_channel",
             format!("{path}/shading"),
-            "Expected pbr or unlit",
+            "Expected pbr, unlit or toon",
+        ));
+    }
+    if let Some(value) = object.get("toon").filter(|v| !v.is_null()) {
+        let raw_valid = value.as_object().is_some_and(|v| {
+            v.get("thresholds")
+                .and_then(|x| x.as_array())
+                .is_some_and(|xs| {
+                    xs.first().and_then(|x| x.as_f64()) == Some(0.)
+                        && xs.iter().all(|x| number_in(x, 0., 64.))
+                        && xs.windows(2).all(|x| x[0].as_f64() < x[1].as_f64())
+                })
+                && ["light_scale", "ambient_scale"]
+                    .iter()
+                    .all(|k| v.get(*k).is_none_or(|x| number_in(x, 0., 16.)))
+                && v.get("bands").filter(|x| !x.is_null()).is_none_or(|x| {
+                    x.as_array().is_some_and(|bands| {
+                        bands.iter().all(|band| {
+                            band.as_array().is_some_and(|rgb| {
+                                rgb.len() == 3 && rgb.iter().all(|x| number_in(x, 0., 1.))
+                            })
+                        })
+                    })
+                })
+        });
+        let result = serde_json::from_value::<ToonShading>(value.clone())
+            .map_err(|e| e.to_string())
+            .and_then(|toon| toon.validate());
+        if !raw_valid || result.is_err() {
+            errors.push(Diagnostic::new(
+                "invalid_toon",
+                format!("{path}/toon"),
+                result.err().unwrap_or_else(|| {
+                    "Toon authored numbers exceed bounds before f32 conversion".into()
+                }),
+            ));
+        }
+    } else if object.get("shading").and_then(|v| v.as_str()) == Some("toon") {
+        errors.push(Diagnostic::new(
+            "invalid_toon",
+            format!("{path}/toon"),
+            "Toon shading requires a toon configuration",
         ));
     }
     if let Some(value) = object.get("alpha_mode")
@@ -364,7 +471,8 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
     registry.register_raw("engine.material@1", json!({
         "description":"UV0/UV1 metallic-roughness material with independent UV transforms and ambient occlusion. Color/emissive textures are sRGB, normal/MR are linear. MR uses green roughness and blue metallic. Blended surfaces have geometric picking and no shadow casting.",
         "fields": {
-            "shading":{"enum":["pbr","unlit"],"default":"pbr","description":"Unlit uses linear base color plus emission, ignoring lights, shadows, lightmaps and ambient occlusion. Alpha/depth/picking, fog and post-processing remain unchanged."},
+            "shading":{"enum":["pbr","unlit","toon"],"default":"pbr","description":"Unlit uses linear base color plus emission, ignoring lights, shadows, lightmaps and ambient occlusion. Alpha/depth/picking, fog and post-processing remain unchanged."},
+            "toon":{"type":"object_or_null","optional":true,"description":"Required for toon shading; validated even while dormant. Exactly one of bands (linear RGB) or palette (sRGB texture atlas). Atlas width equals threshold count and height is 1..256; row selection clamps row + instance palette row + row_offset to atlas height.","fields":{"thresholds":{"type":"number_array","min_length":2,"max_length":8,"minimum":0,"maximum":64,"first":0,"strictly_increasing":true},"bands":{"type":"array_or_null","description":"2..8 linear RGB triplets in [0,1], matching thresholds"},"palette":{"type":"string_or_null","format":"sha256"},"row":{"type":"integer","minimum":0,"maximum":255,"default":0},"row_offset":{"type":"integer","minimum":0,"maximum":255,"default":0},"light_scale":{"type":"number","minimum":0,"maximum":16,"default":toon_light_scale()},"ambient_scale":{"type":"number","minimum":0,"maximum":16,"default":1},"texture_mode":{"enum":["none","multiply"],"default":"none"}}},
             "color":{"type":"number_array","length":3,"minimum":0,"maximum":1},
             "roughness":{"type":"number","minimum":0,"maximum":1},
             "metallic":{"type":"number","minimum":0,"maximum":1},

@@ -633,6 +633,7 @@ fn v1_bytes_unchanged_without_sections() {
     // Only newly added schema metadata is projected for the historical oracle.
     for (component, path, field) in [
         ("engine.material@1", "/fields", "shading"),
+        ("engine.material@1", "/fields", "toon"),
         ("engine.render_pipeline@1", "/fields/post", "tone_mapping"),
     ] {
         assert!(
@@ -654,6 +655,13 @@ fn v1_bytes_unchanged_without_sections() {
             .remove("resolution")
             .is_some()
     );
+    // The dormant palette edge is additive metadata, not saved gameplay state.
+    let references = legacy_catalog["components"]["engine.material@1"]["asset_references"]
+        .as_array_mut()
+        .unwrap();
+    let count = references.len();
+    references.retain(|reference| reference["path"][0]["name"] != "toon");
+    assert_eq!(references.len(), count - 1);
     for name in ["engine.instance_set@1", "engine.instance_burst@1"] {
         legacy_catalog["components"]
             .as_object_mut()

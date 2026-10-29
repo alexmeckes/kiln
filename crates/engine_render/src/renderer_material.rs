@@ -89,10 +89,10 @@ impl Values {
                 0.
             },
             self.occlusion_strength,
-            if self.shading == engine_model::MaterialShading::Unlit {
-                1.
-            } else {
-                0.
+            match self.shading {
+                engine_model::MaterialShading::Pbr => 0.,
+                engine_model::MaterialShading::Unlit => 1.,
+                engine_model::MaterialShading::Toon => 2.,
             },
             0.,
             0.,

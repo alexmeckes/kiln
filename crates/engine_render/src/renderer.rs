@@ -12,6 +12,8 @@ use std::{
 use wgpu::util::DeviceExt;
 #[path = "renderer_camera.rs"]
 mod camera;
+#[path = "renderer_camera_snap.rs"]
+mod camera_snap;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "renderer_capture.rs"]
 mod capture;
@@ -63,6 +65,8 @@ mod program_shader;
 mod soft_particles;
 #[path = "renderer_status.rs"]
 mod status;
+#[path = "renderer_toon.rs"]
+mod toon;
 pub use status::RenderStatus;
 #[path = "renderer_sprites.rs"]
 mod sprites;
@@ -283,6 +287,8 @@ struct MaterialKey {
     environment_texture: TextureKey,
     lightmap_texture: TextureKey,
     environment_parameters: [u32; 52],
+    toon_parameters: [u32; toon::PARAMETER_COUNT],
+    toon_palette: TextureKey,
 }
 impl MaterialKey {
     fn new(textures: [TextureKey; 5], parameters: [u32; 52]) -> Self {
@@ -296,10 +302,13 @@ impl MaterialKey {
             environment_texture: TextureKey::White,
             lightmap_texture: TextureKey::White,
             environment_parameters: [0; 52],
+            toon_parameters: [0; toon::PARAMETER_COUNT],
+            toon_palette: TextureKey::White,
         }
     }
 }
 struct TextureAsset {
+    size: [u32; 2],
     maps: GpuTexture,
     environment: environment::ImageLighting,
     sprite_nearest: wgpu::BindGroup,
@@ -456,6 +465,8 @@ pub struct SceneRenderer {
     morph_buffers: BTreeMap<Geometry, wgpu::Buffer>,
     morph_vertices: usize,
     camera: Camera,
+    snapping_primary: bool,
+    render_camera: Camera,
     view_projection: Mat4,
     capabilities: serde_json::Value,
     selected: String,
@@ -1182,6 +1193,8 @@ impl SceneRenderer {
             morph_buffers: BTreeMap::new(),
             morph_vertices: 0,
             camera: Camera::default(),
+            snapping_primary: true,
+            render_camera: Camera::default(),
             view_projection: Mat4::IDENTITY,
             capabilities,
             selected: String::new(),
@@ -1324,7 +1337,7 @@ impl SceneRenderer {
         value["instance_sets"] = serde_json::json!(self.instance_set_receipts);
         value["instance_bursts"] = serde_json::json!(self.burst_receipts);
         value["mesh_batches"] = serde_json::json!({"instances":self.mesh_instance_count,"draw_batches":self.mesh_batch_count,"lod_culled_entities":self.lod_culled,"sharing":"opaque/masked geometry + material + skin palette; transforms and colors instanced","transparent":"stable depth-sorted primitive draws","picking":"stable entity UUID, same selected LOD"});
-        value["materials"] = serde_json::json!({"shading":["pbr","unlit"],"unlit":"linear base-color factors and decoded color textures plus emission, followed by fog and shared post; ignores 3D lighting","maps":["base_color_srgb","normal_linear","metallic_roughness_linear_gb","emissive_srgb","occlusion_linear_r"],"uv_sets":[0,1],"uv_transforms":"per-map offset + rotation * (UV * scale)","alpha":["opaque","mask","blend"],"transparent_order":"sorted center depth by default; opt-in weighted OIT with additive effects after resolve","normal_basis":"authored tangent or world/UV derivatives","active_bindings":self.materials.len(),"max_bindings":2048,"active_punctual_lights":self.light_count,"max_punctual_lights":lighting::MAX_LIGHTS});
+        value["materials"] = serde_json::json!({"shading":["pbr","unlit","toon"],"unlit":"linear base-color factors and decoded color textures plus emission, followed by fog and shared post; ignores 3D lighting","maps":["base_color_srgb","normal_linear","metallic_roughness_linear_gb","emissive_srgb","occlusion_linear_r"],"uv_sets":[0,1],"uv_transforms":"per-map offset + rotation * (UV * scale)","alpha":["opaque","mask","blend"],"transparent_order":"sorted center depth by default; opt-in weighted OIT with additive effects after resolve","normal_basis":"authored tangent or world/UV derivatives","active_bindings":self.materials.len(),"max_bindings":2048,"active_punctual_lights":self.light_count,"max_punctual_lights":lighting::MAX_LIGHTS});
         value["particles"] = serde_json::json!({
             "active_count":self.particle_count, "culled_count":self.particle_culled, "hidden_count":self.particle_hidden,
             "billboard_batch_count":self.particle_batch_count, "maximum_particles":engine_features::MAX_WORLD_PARTICLES,
@@ -1369,6 +1382,7 @@ impl SceneRenderer {
             "receiver_contract":"opted-in sprites and tilemaps; linear base color lit, emission unlit",
             "uniform_bytes":std::mem::size_of::<lighting2d::Uniforms>()
         });
+        value["toon_shading"] = serde_json::json!({"supported":true,"bands":[2,8],"palette":"sRGB atlas, integer mip-zero fetch; alpha ignored","row":"clamp(base row + row offset + instance palette row, 0, atlas height - 1)","inline":"linear RGB; row selection ignored","lighting":"Lambert luminance directional + bounded local lights with shadows; ambient hemisphere; no image/specular/lightmap contribution","max_fragment_textures":14,"row_variation":"instance lane; no material batch split or static table upload"});
         value["sprites"] = serde_json::json!({"quad_count":self.sprite_count,"batch_count":self.sprite_batch_count,"maximum_quads":engine_model::MAX_2D_QUADS + engine_features::MAX_WORLD_PARTICLES as usize,"maximum_sprite_tile_quads":engine_model::MAX_2D_QUADS,"maximum_particle_quads":engine_features::MAX_WORLD_PARTICLES,"blend":"straight alpha in linear scene accumulation before shared post","atlas_sampling":"clamp to frame, mip zero; nearest or linear","order":"layer, world Z, UUID, tile index","picking":"sprite rectangle, deformed skin triangles or occupied tile; no alpha mask","compositing":"2D layer after 3D transparent content, before bloom/tone/FXAA"});
         value["sprites"]["visibility"] = serde_json::json!(self.sprite_visibility);
         value["sprites"]["visibility_scope"] = "last view; sprite/tile cells only; skipped tile cells include empty slots; picking and asset residency are unculled".into();
@@ -1448,6 +1462,7 @@ impl SceneRenderer {
             "vertex_deformation": {"supported":true,"static_meshes":true,"skinning":false,"morphs":false,"bounds":"enforced_local_radius","picking":"undeformed_geometry"},
             "immutable_source_sha256": true,
         });
+        value["camera_snapping"] = serde_json::json!({"field":"engine.render_pipeline@1.resolution.snap_camera","default":false,"projections":["orthographic","2d"],"perspective":"unsupported_projection; unchanged","scope":"primary camera only; camera_json retains unsnapped source; viewport_mapping.camera_snap reports effective offset and step","objects":"unsnapped","compensation":false});
         value["camera_modes"] = serde_json::json!(["perspective", "orthographic", "2d"]);
         value.to_string()
     }
@@ -1476,7 +1491,7 @@ impl SceneRenderer {
     /// This observes the render camera only and never reads or writes gameplay.
     pub fn project_world_points(&self, json: &str) -> Result<String, RenderError> {
         let projected = self
-            .camera
+            .effective_camera()
             .project_points_json(self.aspect(), json)
             .map_err(error)?;
         if self.primary_resolution().viewport == [0, 0, self.config.width, self.config.height] {
@@ -1569,7 +1584,7 @@ impl SceneRenderer {
         let Some([nx, ny]) = self.primary_coordinate(nx, ny) else {
             return Ok("null".into());
         };
-        let (origin, direction) = self.camera.ray(self.aspect(), nx, ny);
+        let (origin, direction) = self.effective_camera().ray(self.aspect(), nx, ny);
         if direction.z.abs() < 1e-7 {
             return Err(error("Camera ray is parallel to the requested XY plane"));
         }
@@ -1734,7 +1749,7 @@ impl SceneRenderer {
         let Some([nx, ny]) = self.primary_coordinate(nx, ny) else {
             return Ok(None);
         };
-        let (origin, direction) = self.camera.ray(self.aspect(), nx, ny);
+        let (origin, direction) = self.effective_camera().ray(self.aspect(), nx, ny);
         let ray = engine_features::PointerRay {
             origin: origin.to_array(),
             direction: direction.to_array(),
@@ -1750,7 +1765,7 @@ impl SceneRenderer {
         let Some([nx, ny]) = self.primary_coordinate(nx, ny) else {
             return Ok("null".into());
         };
-        let (origin, direction) = self.camera.ray(self.aspect(), nx, ny);
+        let (origin, direction) = self.effective_camera().ray(self.aspect(), nx, ny);
         if direction.y.abs() < 1e-6 {
             return Ok("null".into());
         }
@@ -2032,6 +2047,10 @@ impl SceneRenderer {
                     e.material_features
                         .as_ref()
                         .and_then(|m| m.occlusion_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.toon.as_ref())
+                        .and_then(|t| t.palette.as_ref()),
                     e.light2d_receiver
                         .as_ref()
                         .and_then(|r| r.normal_texture.as_ref()),
@@ -2178,6 +2197,10 @@ impl SceneRenderer {
                     e.material_features
                         .as_ref()
                         .and_then(|m| m.occlusion_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.toon.as_ref())
+                        .and_then(|t| t.palette.as_ref()),
                     e.light2d_receiver
                         .as_ref()
                         .and_then(|r| r.normal_texture.as_ref()),
@@ -2343,7 +2366,7 @@ impl SceneRenderer {
         let Some([nx, ny]) = self.primary_coordinate(nx, ny) else {
             return String::new();
         };
-        let (origin, direction) = self.camera.ray(self.aspect(), nx, ny);
+        let (origin, direction) = self.effective_camera().ray(self.aspect(), nx, ny);
         if let Ok(quads) = sprites::quads(entities)
             && let Some(id) = sprites::pick(&quads, origin, direction)
         {
@@ -2432,7 +2455,7 @@ impl SceneRenderer {
                 // Picking can precede first draw: generate the same selected tier
                 // on CPU rather than falling back to a box or stale cached mesh.
                 let distance = self
-                    .camera
+                    .effective_camera()
                     .eye()
                     .distance(entity_matrix(entity).transform_point3(Vec3::ZERO));
                 source.sampled_mesh(distance).ok().and_then(|mesh| {
@@ -2543,7 +2566,7 @@ impl SceneRenderer {
             .ok_or_else(|| error("No selected entity"))?;
         let origin = Vec3::from_array(entity.translation);
         let measure = |nx, ny| {
-            let (ro, rd) = self.camera.ray(self.aspect(), nx, ny);
+            let (ro, rd) = self.effective_camera().ray(self.aspect(), nx, ny);
             let b = axis.dot(rd);
             let denom = 1. - b * b;
             if denom < 0.0001 {
@@ -2764,6 +2787,10 @@ impl SceneRenderer {
                         f32::from_bits(key.program_parameters[slot * 4 + channel])
                     })
                 }),
+                material_gpu::ToonBinding {
+                    palette: &self.texture_maps(&key.toon_palette).srgb,
+                    parameters: key.toon_parameters.map(f32::from_bits),
+                },
                 material_gpu::EnvironmentBinding {
                     maps: [
                         (&environment_map.srgb, &self.environment_sampler),
@@ -2779,6 +2806,21 @@ impl SceneRenderer {
     fn validate_environment(&self, entities: &[RenderEntity]) -> Result<(), RenderError> {
         environment::frame(entities).map_err(error)?;
         for e in entities {
+            if e.material_features.as_ref().is_some_and(|f| {
+                f.shading == engine_model::MaterialShading::Toon && f.toon.is_none()
+            }) {
+                return Err(error("Toon shading requires toon settings"));
+            }
+            if let Some(toon) = e.material_features.as_ref().and_then(|f| f.toon.as_ref()) {
+                toon.validate().map_err(error)?;
+                if let Some(id) = &toon.palette {
+                    let texture = self
+                        .textures
+                        .get(id)
+                        .ok_or_else(|| error(format!("Toon palette {id} is not admitted")))?;
+                    toon::validate_palette(texture.size, toon.thresholds.len()).map_err(error)?;
+                }
+            }
             let vertex_program = e.surface.as_ref().is_some_and(|surface| {
                 self.programs
                     .borrow()
@@ -3077,6 +3119,10 @@ impl SceneRenderer {
         let parameters = values.parameters(textures[1] != TextureKey::White);
         let mut key =
             self.attach_surface(MaterialKey::new(textures, parameters), e.surface.as_ref())?;
+        if let Some(toon) = features.and_then(|f| f.toon.as_ref()) {
+            key.toon_parameters = toon::parameters(Some(toon));
+            key.toon_palette = self.external_texture(toon.palette.as_deref())?;
+        }
         if let Some(t) = &e.terrain
             && t.layers.iter().any(|l| l.texture.is_some())
         {
@@ -3113,7 +3159,39 @@ impl SceneRenderer {
         let mut value =
             serde_json::to_value(self.primary_resolution()).expect("resolution serializes");
         value["surface"] = serde_json::json!([self.config.width, self.config.height]);
+        value["camera_snap"] =
+            serde_json::to_value(self.camera_snap().1).expect("camera snap serializes");
         value.to_string()
+    }
+    fn camera_snap(&self) -> (Camera, camera_snap::Receipt) {
+        let enabled = self.snapping_primary
+            && self
+                .render_cache
+                .borrow()
+                .presentation_config
+                .resolution
+                .as_ref()
+                .is_some_and(|r| r.snap_camera);
+        camera_snap::resolve(&self.camera, self.primary_resolution().internal[1], enabled)
+    }
+    fn effective_camera(&self) -> Camera {
+        // During draws update_camera derives once for each view. Public queries
+        // derive live so synchronous policy admission cannot leave stale input.
+        if self.drawing_views {
+            return self.render_camera;
+        }
+        let enabled = self.snapping_primary
+            && self
+                .render_cache
+                .borrow()
+                .presentation_config
+                .resolution
+                .as_ref()
+                .is_some_and(|r| r.snap_camera);
+        if !enabled || self.camera.perspective {
+            return self.camera;
+        }
+        camera_snap::resolve(&self.camera, self.primary_resolution().internal[1], true).0
     }
     fn primary_resolution(&self) -> engine_model::ResolvedResolution {
         let cache = self.render_cache.borrow();
@@ -3473,7 +3551,7 @@ impl SceneRenderer {
         self.update_camera();
         self.render_cache.borrow_mut().presentation_config = config.clone();
         self.drawing_views = true;
-        let primary_camera = self.camera.clone();
+        let primary_camera = self.camera;
         let primary_flags = (self.grid, self.gizmos);
         self.active_hdr = prepared.key.hdr;
         self.post_pass_count = 0;
@@ -3482,6 +3560,7 @@ impl SceneRenderer {
             // draw_view submits before the next view writes shared camera,
             // light and instance buffers. Encoding all views and submitting
             // only once would let earlier views observe the final camera.
+            self.snapping_primary = false;
             for (view, target) in config.views.iter().zip(&prepared.views) {
                 self.camera = Camera::parse(&serde_json::to_string(&view.camera).map_err(error)?)
                     .map_err(error)?;
@@ -3502,7 +3581,8 @@ impl SceneRenderer {
                     "post_passes": self.post_pass_count - before,
                 }));
             }
-            self.camera = primary_camera.clone();
+            self.snapping_primary = true;
+            self.camera = primary_camera;
             self.grid = primary_flags.0;
             self.gizmos = primary_flags.1;
             self.active_view_size = prepared.primary.size;
@@ -3521,6 +3601,7 @@ impl SceneRenderer {
             self.shadows,
         ) = host_environment;
         self.drawing_views = false;
+        self.snapping_primary = true;
         self.camera = primary_camera;
         self.grid = primary_flags.0;
         self.gizmos = primary_flags.1;
@@ -3611,12 +3692,13 @@ impl SceneRenderer {
         Ok(())
     }
     fn update_camera(&mut self) {
-        self.view_projection = self.camera.matrix(self.aspect());
+        self.render_camera = self.camera_snap().0;
+        self.view_projection = self.render_camera.matrix(self.aspect());
     }
     fn project(&self, point: Vec3) -> Option<Vec2> {
         // Admission may change the primary aspect before another frame updates
         // GPU uniforms. CPU gizmo hit tests must observe the admitted mapping.
-        let p = self.camera.matrix(self.aspect()) * point.extend(1.0);
+        let p = self.effective_camera().matrix(self.aspect()) * point.extend(1.0);
         if p.w <= 0.0 {
             return None;
         }
@@ -3625,7 +3707,7 @@ impl SceneRenderer {
     }
     fn gizmo_scale(&self, origin: Vec3) -> f32 {
         if self.camera.perspective {
-            (self.camera.eye().distance(origin) * 0.13).max(0.05)
+            (self.effective_camera().eye().distance(origin) * 0.13).max(0.05)
         } else {
             self.camera.ortho_height * 0.14
         }
@@ -3686,7 +3768,7 @@ impl SceneRenderer {
     fn terrain_geometry(&self, entity: &RenderEntity) -> Result<Geometry, String> {
         let source = entity.terrain.as_ref().ok_or("Missing terrain source")?;
         let distance = self
-            .camera
+            .effective_camera()
             .eye()
             .distance(entity_matrix(entity).transform_point3(Vec3::ZERO));
         Ok(Geometry::Terrain(
@@ -3822,7 +3904,7 @@ impl SceneRenderer {
     fn geometry_visible(&self, entity: &RenderEntity) -> bool {
         entity.lod.as_ref().is_none_or(|lod| {
             lod.visible_at(
-                self.camera
+                self.effective_camera()
                     .eye()
                     .distance(entity_matrix(entity).transform_point3(Vec3::ZERO)),
             )
@@ -4023,7 +4105,8 @@ impl SceneRenderer {
         // Validate the complete lighting candidate before writing any frame buffers.
         let lighting2d = lighting2d::extract(entities).map_err(error)?;
         let sprite_frame =
-            sprites::visible_quads(entities, self.camera.matrix(self.aspect())).map_err(error)?;
+            sprites::visible_quads(entities, self.effective_camera().matrix(self.aspect()))
+                .map_err(error)?;
         self.sprite_visibility = sprite_frame.statistics;
         let mut sprite_quads = sprite_frame.quads;
         // Camera visibility must not hide missing assets or invalid authored
@@ -4065,7 +4148,7 @@ impl SceneRenderer {
             .collect();
         let mut particle_frame = particles::frame(
             particle_instances,
-            &self.camera,
+            &self.effective_camera(),
             self.aspect(),
             &hidden_emitters,
         )
@@ -4137,7 +4220,7 @@ impl SceneRenderer {
                 };
                 append(self.geometry(&geometry), entity_matrix(receiver))?;
             }
-            let quads = decals::project(owner, &source, &self.camera).map_err(error)?;
+            let quads = decals::project(owner, &source, &self.effective_camera()).map_err(error)?;
             decal_output += quads.len();
             if decal_output > decals::MAX_OUTPUT {
                 return Err(error("Decal view exceeds 8192 output triangles"));
@@ -4145,9 +4228,13 @@ impl SceneRenderer {
             particle_frame.billboards.extend(quads);
         }
         self.effects_receipts = [decal_input, decal_output, particle_triangles];
-        let trail_frame =
-            trails::frame(trail_strips, &self.camera, self.aspect(), &hidden_emitters)
-                .map_err(error)?;
+        let trail_frame = trails::frame(
+            trail_strips,
+            &self.effective_camera(),
+            self.aspect(),
+            &hidden_emitters,
+        )
+        .map_err(error)?;
         for chunk in &trail_frame.chunks {
             if let Some(texture) = chunk.texture
                 && !self.textures.contains_key(texture)
@@ -4206,7 +4293,8 @@ impl SceneRenderer {
             BTreeMap::new();
         let mut transparent = Vec::new();
         let mut admitted_instances = 0;
-        let view_direction = (self.camera.target - self.camera.eye()).normalize();
+        let view_direction =
+            (self.effective_camera().target - self.effective_camera().eye()).normalize();
         let mut skin_bindings = Vec::new();
         self.skin_draws = 0;
         self.skin_vertices = 0;
@@ -4370,7 +4458,7 @@ impl SceneRenderer {
                     };
                     if features.blended() {
                         transparent.push((
-                            (draw_center - self.camera.eye()).dot(view_direction),
+                            (draw_center - self.effective_camera().eye()).dot(view_direction),
                             (
                                 geometry,
                                 material,
@@ -4395,7 +4483,7 @@ impl SceneRenderer {
                     let Geometry::Terrain(source, tier) = &key else {
                         unreachable!()
                     };
-                    self.terrain_receipts.push(serde_json::json!({"entity":e.id,"source":source,"tier":tier,"blend":terrain.lod_sample(self.camera.eye().distance(entity_matrix(e).transform_point3(Vec3::ZERO))).1,"triangles":self.geometry(&key).count/3}));
+                    self.terrain_receipts.push(serde_json::json!({"entity":e.id,"source":source,"tier":tier,"blend":terrain.lod_sample(self.effective_camera().eye().distance(entity_matrix(e).transform_point3(Vec3::ZERO))).1,"triangles":self.geometry(&key).count/3}));
                     key
                 } else {
                     match e.kind.as_str() {
@@ -4422,7 +4510,7 @@ impl SceneRenderer {
                 let mut instance = Instance::new(e, e.color, e.roughness, e.metallic);
                 if let Some(terrain) = &e.terrain {
                     let distance = self
-                        .camera
+                        .effective_camera()
                         .eye()
                         .distance(entity_matrix(e).transform_point3(Vec3::ZERO));
                     instance.material[2] = -1. - terrain.lod_sample(distance).1;
@@ -4432,7 +4520,7 @@ impl SceneRenderer {
                 if features.blended() {
                     let center = entity_matrix(e).transform_point3(Vec3::ZERO);
                     transparent.push((
-                        (center - self.camera.eye()).dot(view_direction),
+                        (center - self.effective_camera().eye()).dot(view_direction),
                         (key, material, None, instance, e.id.as_str(), 0),
                     ));
                 } else {
@@ -4635,7 +4723,7 @@ impl SceneRenderer {
             local_projections: local_plan.projections,
             view_projection: self.view_projection.to_cols_array_2d(),
             light_projection: light_projection.to_cols_array_2d(),
-            eye: self.camera.eye().extend(1.).to_array(),
+            eye: self.effective_camera().eye().extend(1.).to_array(),
             light_direction: self.light_direction.extend(0.).to_array(),
             light_color: self.light_color.extend(0.).to_array(),
             ambient_exposure: self.ambient.extend(self.exposure).to_array(),
@@ -4783,7 +4871,7 @@ impl SceneRenderer {
             &self.device,
             &self.soft_layout,
             &target.soft_depth,
-            &self.camera,
+            &self.effective_camera(),
             target.size,
         );
         if particle_instances.iter().any(|p| p.soft_distance > 0.) {

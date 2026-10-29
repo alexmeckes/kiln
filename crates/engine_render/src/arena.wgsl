@@ -126,6 +126,7 @@ struct _engine_VertexOutput {
     @location(10) terrain_normal: vec3<f32>,
     @location(11) lod_fade: f32,
     @location(12) no_shadows: f32,
+    @location(13) @interpolate(flat) palette_row: f32,
 };
 // ENGINE_MATERIAL_PROGRAM
 // Both color and depth consume the same bounded mesh-local deformation.
@@ -189,6 +190,7 @@ fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     output.terrain_normal = input.normal;
     output.lod_fade = input.normal0.w;
     output.no_shadows = input.normal1.w;
+    output.palette_row = input.normal2.w;
     // Terrain has no skeleton. Reuse inactive skin/UV1 lanes so WebGL2 stays
     // within its portable sixteen vertex attributes. Maps still use UV0.
     if input.material.z < -0.5 {
@@ -433,7 +435,10 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
     // Unlit retains material-program color/UV/normal preparation, alpha policy,
     // emission and fog. Derivative texture reads above remain unconditional.
     var color = base;
-    if _engine_surface.occlusion.y < 0.5 {
+    if _engine_surface.occlusion.y > 1.5 {
+        let intensity = _engine_toon_intensity(input, n, l, nl, shadow);
+        color = _engine_toon_color(intensity, input.palette_row, base);
+    } else if _engine_surface.occlusion.y < 0.5 {
         var reflected = vec3<f32>(0.);
         if _engine_image_lighting.sh[0].w>0.5 {
             reflected = _engine_environment_specular(reflect(-v,n),roughness);

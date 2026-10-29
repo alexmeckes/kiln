@@ -1,7 +1,7 @@
 use glam::{Mat4, Vec3};
 use serde_json::{Value, json};
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(super) struct Camera {
     pub target: Vec3,
     pub yaw: f32,

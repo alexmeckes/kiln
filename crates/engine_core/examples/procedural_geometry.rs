@@ -65,7 +65,7 @@ pub fn run_procedural_geometry() -> String {
 pub fn run_resolution_continuation() -> String {
     let cases = [
         json!({"scale":0.5}),
-        json!({"size":[320,180],"filter":"nearest","fit":"integer"}),
+        json!({"size":[320,180],"filter":"nearest","fit":"integer","snap_camera":true}),
         json!({"size":[160,120],"filter":"linear","fit":"contain","backdrop":[0.1,0.2,0.3]}),
     ];
     let reports: Result<Vec<_>, String> = cases
@@ -89,7 +89,9 @@ pub fn run_resolution_continuation() -> String {
 fn main() {
     println!(
         "{}",
-        if std::env::args().any(|arg| arg == "--unlit") {
+        if std::env::args().any(|arg| arg == "--toon") {
+            run_toon_continuation()
+        } else if std::env::args().any(|arg| arg == "--unlit") {
             run_unlit_continuation()
         } else if std::env::args().any(|arg| arg == "--resolution") {
             run_resolution_continuation()
@@ -117,6 +119,27 @@ pub fn run_unlit_continuation() -> String {
         )
     })
     .collect();
+    match result {
+        Ok(result) => json!({"ok":true,"result":result}).to_string(),
+        Err(error) => json!({"ok":false,"error":error}).to_string(),
+    }
+}
+
+/// Inline and asset-backed ramps are authored checkpoint data. This CPU proof
+/// compares declarations and continuation; GPU fixtures separately admit pixels.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn run_toon_continuation() -> String {
+    let cases = [
+        json!({"thresholds":[0,0.5,1],"bands":[[0.02,0.04,0.08],[0.2,0.4,0.6],[0.8,0.9,1]]}),
+        json!({"thresholds":[0,0.5],"bands":[[0.1,0.2,0.3],[0.8,0.7,0.6]],"texture_mode":"multiply","light_scale":0.5,"ambient_scale":0.25}),
+        json!({"thresholds":[0,0.5,1],"palette":"a".repeat(64),"row":2,"row_offset":1}),
+    ];
+    let result: Result<Vec<_>, String> = cases.into_iter().map(|toon| {
+        report_with_material(
+            Some(json!({"post":{"tone_mapping":"none"}})),
+            Some(json!({"color":[0.02,0.25,0.8],"roughness":0.5,"metallic":0,"shading":"toon","toon":toon})),
+        )
+    }).collect();
     match result {
         Ok(result) => json!({"ok":true,"result":result}).to_string(),
         Err(error) => json!({"ok":false,"error":error}).to_string(),

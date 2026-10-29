@@ -97,6 +97,26 @@ pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         },
         count: None,
     });
+    entries.push(wgpu::BindGroupLayoutEntry {
+        binding: 25,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    });
+    entries.push(wgpu::BindGroupLayoutEntry {
+        binding: 26,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: wgpu::BufferSize::new(192),
+        },
+        count: None,
+    });
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("PBR five-map material"),
         entries: &entries,
@@ -107,6 +127,11 @@ pub(super) struct EnvironmentBinding<'a> {
     pub maps: [(&'a wgpu::TextureView, &'a wgpu::Sampler); 2],
     pub parameters: [f32; 52],
 }
+pub(super) struct ToonBinding<'a> {
+    pub palette: &'a wgpu::TextureView,
+    pub parameters: [f32; super::toon::PARAMETER_COUNT],
+}
+#[allow(clippy::too_many_arguments)]
 pub(super) fn bind(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -114,6 +139,7 @@ pub(super) fn bind(
     parameters: Parameters,
     program_maps: [(&wgpu::TextureView, &wgpu::Sampler); 4],
     program_parameters: [[f32; 4]; 16],
+    toon: ToonBinding<'_>,
     environment: EnvironmentBinding<'_>,
 ) -> wgpu::BindGroup {
     let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -174,9 +200,35 @@ pub(super) fn bind(
         binding: 24,
         resource: environment_buffer.as_entire_binding(),
     });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 25,
+        resource: wgpu::BindingResource::TextureView(toon.palette),
+    });
+    let toon_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Immutable toon bands and row selection"),
+        contents: bytemuck::cast_slice(&toon.parameters),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 26,
+        resource: toon_buffer.as_entire_binding(),
+    });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Immutable material textures and factors"),
         layout,
         entries: &entries,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn toon_keeps_existing_material_uniform_layout() {
+        assert_eq!(std::mem::size_of::<Parameters>(), 208);
+        assert_eq!(
+            std::mem::size_of::<[f32; super::super::toon::PARAMETER_COUNT]>(),
+            192
+        );
+    }
 }

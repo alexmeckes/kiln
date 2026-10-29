@@ -9,10 +9,11 @@ node-local geometry convention as `engine.mesh@1.node_index`.
 
 These primitives implement the instance sections of [pixel presentation](pixel-presentation.md).
 They work with the existing opaque/cutout material and packed-depth/shadow paths.
-World pixel mode, toon palettes and outline id buffers remain separate planned
-features: `palette_row` and `outline_ids` retain and validate authored values but
-do not currently change pixels. Bursts are sampled continuously; pixel snapping
-will require the world pixel renderer. This is ordinary 3D presentation, with no
+World pixel mode and outline id buffers remain separate planned features.
+`palette_row` selects [toon material](toon-materials.md) atlas rows; `outline_ids`
+do not currently change pixels. Bursts are sampled continuously; [camera snapping](render-resolution.md)
+changes the view, not individual burst transforms. Per-instance snapping remains
+part of the planned world pixel renderer. This is ordinary 3D presentation, with no
 per-instance gameplay authority.
 
 ## Immutable tables

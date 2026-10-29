@@ -1,0 +1,1624 @@
+{
+  "palette": "2c48ce03277d3c34b72e31e91442be8336dfc39eaeca8dc02f3c9cc4fadf9520",
+  "cases": [
+    {
+      "name": "below",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "bands": [
+                    [0.02, 0, 0],
+                    [0, 0.2, 0],
+                    [0, 0, 0.8]
+                  ],
+                  "light_scale": 1,
+                  "ambient_scale": 0
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.4999, 0.4999, 0.4999],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected_linear": [0.02, 0, 0]
+    },
+    {
+      "name": "boundary",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "bands": [
+                    [0.02, 0, 0],
+                    [0, 0.2, 0],
+                    [0, 0, 0.8]
+                  ],
+                  "light_scale": 1,
+                  "ambient_scale": 0
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected_linear": [0, 0.2, 0]
+    },
+    {
+      "name": "high",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "bands": [
+                    [0.02, 0, 0],
+                    [0, 0.2, 0],
+                    [0, 0, 0.8]
+                  ],
+                  "light_scale": 1,
+                  "ambient_scale": 0
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [1.0001, 1.0001, 1.0001],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected_linear": [0, 0, 0.8]
+    },
+    {
+      "name": "atlas-row0",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "light_scale": 1,
+                  "ambient_scale": 0,
+                  "palette": "2c48ce03277d3c34b72e31e91442be8336dfc39eaeca8dc02f3c9cc4fadf9520",
+                  "row": 0,
+                  "row_offset": 0
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected_srgb": [128, 0, 0]
+    },
+    {
+      "name": "atlas-row1",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "light_scale": 1,
+                  "ambient_scale": 0,
+                  "palette": "2c48ce03277d3c34b72e31e91442be8336dfc39eaeca8dc02f3c9cc4fadf9520",
+                  "row": 1,
+                  "row_offset": 0
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected_srgb": [0, 128, 0]
+    },
+    {
+      "name": "atlas-offset",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "light_scale": 1,
+                  "ambient_scale": 0,
+                  "palette": "2c48ce03277d3c34b72e31e91442be8336dfc39eaeca8dc02f3c9cc4fadf9520",
+                  "row": 0,
+                  "row_offset": 1
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected_srgb": [0, 128, 0]
+    },
+    {
+      "name": "atlas-clamp",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "light_scale": 1,
+                  "ambient_scale": 0,
+                  "palette": "2c48ce03277d3c34b72e31e91442be8336dfc39eaeca8dc02f3c9cc4fadf9520",
+                  "row": 255,
+                  "row_offset": 255
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected_srgb": [128, 128, 0]
+    },
+    {
+      "name": "multiply",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "bands": [
+                    [0.02, 0, 0],
+                    [0, 0.2, 0],
+                    [0, 0, 0.8]
+                  ],
+                  "light_scale": 1,
+                  "ambient_scale": 0,
+                  "texture_mode": "multiply"
+                },
+                "color_texture": "b46fadf5f8e8bd44079d9d478d50b4aca93f8d2779f728f6533e2a75e5da35d8"
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected_linear": [0, 0.020980052602375704, 0]
+    },
+    {
+      "name": "ignore-base",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [1, 0, 1],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "bands": [
+                    [0.02, 0, 0],
+                    [0, 0.2, 0],
+                    [0, 0, 0.8]
+                  ],
+                  "light_scale": 1,
+                  "ambient_scale": 0
+                },
+                "color_texture": "b46fadf5f8e8bd44079d9d478d50b4aca93f8d2779f728f6533e2a75e5da35d8"
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "same": "boundary"
+    },
+    {
+      "name": "alpha-opaque",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "bands": [
+                    [0.02, 0, 0],
+                    [0, 0.2, 0],
+                    [0, 0, 0.8]
+                  ],
+                  "light_scale": 1,
+                  "ambient_scale": 0
+                },
+                "alpha_mode": "opaque",
+                "opacity": 0.25,
+                "alpha_cutoff": 0.5
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "same": "boundary"
+    },
+    {
+      "name": "alpha-mask",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "bands": [
+                    [0.02, 0, 0],
+                    [0, 0.2, 0],
+                    [0, 0, 0.8]
+                  ],
+                  "light_scale": 1,
+                  "ambient_scale": 0
+                },
+                "alpha_mode": "mask",
+                "opacity": 0.25,
+                "alpha_cutoff": 0.5
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "different": "boundary"
+    },
+    {
+      "name": "alpha-blend",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "bands": [
+                    [0.02, 0, 0],
+                    [0, 0.2, 0],
+                    [0, 0, 0.8]
+                  ],
+                  "light_scale": 1,
+                  "ambient_scale": 0
+                },
+                "alpha_mode": "blend",
+                "opacity": 0.25,
+                "alpha_cutoff": 0.5
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "different": "boundary"
+    },
+    {
+      "name": "local-dark",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "bands": [
+                    [0.02, 0, 0],
+                    [0, 0.2, 0],
+                    [0, 0, 0.8]
+                  ],
+                  "light_scale": 1,
+                  "ambient_scale": 0
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0, 0, 0],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected_linear": [0.02, 0, 0]
+    },
+    {
+      "name": "local-lit",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "bands": [
+                    [0.02, 0, 0],
+                    [0, 0.2, 0],
+                    [0, 0, 0.8]
+                  ],
+                  "light_scale": 1,
+                  "ambient_scale": 0
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0, 0, 0],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          },
+          "e5000000-0000-4000-8000-000000000003": {
+            "label": "Point",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 3],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.light@1": {
+                "kind": "point",
+                "color": [1, 1, 1],
+                "intensity": 8,
+                "range": 10
+              }
+            }
+          }
+        }
+      },
+      "different": "local-dark"
+    },
+    {
+      "name": "shadow-off",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "bands": [
+                    [0.02, 0, 0],
+                    [0, 0.2, 0],
+                    [0, 0, 0.8]
+                  ],
+                  "light_scale": 1,
+                  "ambient_scale": 0
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0.8, 0, 1],
+                  "light_color": [1, 1, 1],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          },
+          "e5000000-0000-4000-8000-000000000004": {
+            "label": "Occluder",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0.8, 0, 1],
+                "rotation": [0, 0, 0, 1],
+                "scale": [0.5, 0.5, 0.3]
+              },
+              "engine.shape@1": {
+                "kind": "box",
+                "color": [1, 1, 1]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "shadow-on",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "e5000000-0000-4000-8000-000000000001": {
+            "label": "Subject",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.procedural_mesh@1": {
+                "vertices": [
+                  {
+                    "position": [-1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0, 1]
+                  },
+                  {
+                    "position": [1, -1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [1, 1]
+                  },
+                  {
+                    "position": [0, 1, 0],
+                    "normal": [0, 0, 1],
+                    "uv": [0.5, 0]
+                  }
+                ],
+                "indices": [0, 1, 2]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "bands": [
+                    [0.02, 0, 0],
+                    [0, 0.2, 0],
+                    [0, 0, 0.8]
+                  ],
+                  "light_scale": 1,
+                  "ambient_scale": 0
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0.8, 0, 1],
+                  "light_color": [1, 1, 1],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": true,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          },
+          "e5000000-0000-4000-8000-000000000004": {
+            "label": "Occluder",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0.8, 0, 1],
+                "rotation": [0, 0, 0, 1],
+                "scale": [0.5, 0.5, 0.3]
+              },
+              "engine.shape@1": {
+                "kind": "box",
+                "color": [1, 1, 1]
+              }
+            }
+          }
+        }
+      },
+      "different": "shadow-off",
+      "center_different": "shadow-off"
+    },
+    {
+      "name": "instances-row0",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "8f92e564-daed-441f-bf39-be968e3afc51": {
+            "label": "Existing instances",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.instance_set@1": {
+                "mesh": "0f4a67ec7e3ae856bf472053193a24b17859204a70d8965cdd35e4d96cf4243c",
+                "mesh_node": 0,
+                "table": "8bf8b77ef04d41c034c802f15195ab4c51ee0e2beaaf25070fddbbaeadcacbf4",
+                "visible": [0, 1300],
+                "shadows": "receive_only",
+                "outline_ids": "instance"
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "light_scale": 1,
+                  "ambient_scale": 0,
+                  "palette": "2c48ce03277d3c34b72e31e91442be8336dfc39eaeca8dc02f3c9cc4fadf9520",
+                  "row_offset": 0
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "instances": true
+    },
+    {
+      "name": "instances-row1",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "8f92e564-daed-441f-bf39-be968e3afc51": {
+            "label": "Existing instances",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.instance_set@1": {
+                "mesh": "0f4a67ec7e3ae856bf472053193a24b17859204a70d8965cdd35e4d96cf4243c",
+                "mesh_node": 0,
+                "table": "8bf8b77ef04d41c034c802f15195ab4c51ee0e2beaaf25070fddbbaeadcacbf4",
+                "visible": [0, 1300],
+                "shadows": "receive_only",
+                "outline_ids": "instance"
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "light_scale": 1,
+                  "ambient_scale": 0,
+                  "palette": "2c48ce03277d3c34b72e31e91442be8336dfc39eaeca8dc02f3c9cc4fadf9520",
+                  "row_offset": 1
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "instances": true
+    },
+    {
+      "name": "instances-clamp",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "8f92e564-daed-441f-bf39-be968e3afc51": {
+            "label": "Existing instances",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.instance_set@1": {
+                "mesh": "0f4a67ec7e3ae856bf472053193a24b17859204a70d8965cdd35e4d96cf4243c",
+                "mesh_node": 0,
+                "table": "8bf8b77ef04d41c034c802f15195ab4c51ee0e2beaaf25070fddbbaeadcacbf4",
+                "visible": [0, 1300],
+                "shadows": "receive_only",
+                "outline_ids": "instance"
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "light_scale": 1,
+                  "ambient_scale": 0,
+                  "palette": "2c48ce03277d3c34b72e31e91442be8336dfc39eaeca8dc02f3c9cc4fadf9520",
+                  "row_offset": 255
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "instances": true
+    },
+    {
+      "name": "instances-row0-repeat",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "8f92e564-daed-441f-bf39-be968e3afc51": {
+            "label": "Existing instances",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.instance_set@1": {
+                "mesh": "0f4a67ec7e3ae856bf472053193a24b17859204a70d8965cdd35e4d96cf4243c",
+                "mesh_node": 0,
+                "table": "8bf8b77ef04d41c034c802f15195ab4c51ee0e2beaaf25070fddbbaeadcacbf4",
+                "visible": [0, 1300],
+                "shadows": "receive_only",
+                "outline_ids": "instance"
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "light_scale": 1,
+                  "ambient_scale": 0,
+                  "palette": "2c48ce03277d3c34b72e31e91442be8336dfc39eaeca8dc02f3c9cc4fadf9520",
+                  "row_offset": 0
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              }
+            }
+          }
+        }
+      },
+      "instances": true,
+      "same": "instances-row0"
+    },
+    {
+      "name": "burst-row0",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "8f92e564-daed-441f-bf39-be968e3afc51": {
+            "label": "Existing instances",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "light_scale": 1,
+                  "ambient_scale": 0,
+                  "palette": "2c48ce03277d3c34b72e31e91442be8336dfc39eaeca8dc02f3c9cc4fadf9520",
+                  "row_offset": 0
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              },
+              "engine.instance_burst@1": {
+                "mesh": "0f4a67ec7e3ae856bf472053193a24b17859204a70d8965cdd35e4d96cf4243c",
+                "mesh_node": 0,
+                "max_live": 512,
+                "surface": {
+                  "kind": "dome",
+                  "center": [0, 0.1, 0],
+                  "radius": 3.2,
+                  "height": 1.4,
+                  "exponent": 1.6
+                },
+                "bursts": [
+                  {
+                    "start_tick": 0,
+                    "seed": 7,
+                    "count": 24,
+                    "origin": [0, 3, 1],
+                    "target": {
+                      "center": [0, 0, 0],
+                      "radius": 2.5
+                    },
+                    "flight_ticks": 40,
+                    "apex": 2,
+                    "bounces": 2,
+                    "restitution": 0.35,
+                    "spin": 12,
+                    "settle_ticks": 20,
+                    "end": "hold",
+                    "end_ticks": 20,
+                    "palette_row": 0
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "burst": true
+    },
+    {
+      "name": "burst-row2",
+      "scene": {
+        "schema_version": 1,
+        "id": "e5000000-0000-4000-8000-000000000000",
+        "label": "Existing runtime triangle material proof",
+        "entities": {
+          "8f92e564-daed-441f-bf39-be968e3afc51": {
+            "label": "Existing instances",
+            "parent": null,
+            "components": {
+              "engine.transform3d@1": {
+                "translation": [0, 0, 0],
+                "rotation": [0, 0, 0, 1],
+                "scale": [1, 1, 1]
+              },
+              "engine.material@1": {
+                "color": [0.2, 0.4, 0.7],
+                "roughness": 0.8,
+                "metallic": 0,
+                "shading": "toon",
+                "toon": {
+                  "thresholds": [0, 0.5, 1],
+                  "light_scale": 1,
+                  "ambient_scale": 0,
+                  "palette": "2c48ce03277d3c34b72e31e91442be8336dfc39eaeca8dc02f3c9cc4fadf9520",
+                  "row_offset": 0
+                }
+              },
+              "engine.render_pipeline@1": {
+                "environment": {
+                  "light_direction": [0, 0, 1],
+                  "light_color": [0.5, 0.5, 0.5],
+                  "ambient": [0, 0, 0],
+                  "fog_density": 0,
+                  "shadows": false,
+                  "clear_color": [0, 0, 0]
+                },
+                "hdr": "required",
+                "post": {
+                  "tone_mapping": "none",
+                  "fxaa": false
+                }
+              },
+              "engine.instance_burst@1": {
+                "mesh": "0f4a67ec7e3ae856bf472053193a24b17859204a70d8965cdd35e4d96cf4243c",
+                "mesh_node": 0,
+                "max_live": 512,
+                "surface": {
+                  "kind": "dome",
+                  "center": [0, 0.1, 0],
+                  "radius": 3.2,
+                  "height": 1.4,
+                  "exponent": 1.6
+                },
+                "bursts": [
+                  {
+                    "start_tick": 0,
+                    "seed": 7,
+                    "count": 24,
+                    "origin": [0, 3, 1],
+                    "target": {
+                      "center": [0, 0, 0],
+                      "radius": 2.5
+                    },
+                    "flight_ticks": 40,
+                    "apex": 2,
+                    "bounces": 2,
+                    "restitution": 0.35,
+                    "spin": 12,
+                    "settle_ticks": 20,
+                    "end": "hold",
+                    "end_ticks": 20,
+                    "palette_row": 2
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "burst": true,
+      "different": "burst-row0"
+    }
+  ]
+}

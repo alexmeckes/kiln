@@ -307,3 +307,25 @@ fn curved_primitives_admit_only_registered_kinds() {
             .is_empty()
     );
 }
+
+#[test]
+fn camera_snapping_is_explicit_bounded_and_default_bytes_unchanged() {
+    let omitted = RenderPipeline::parse_value(json!({"resolution":{"size":[320,180]}})).unwrap();
+    let disabled =
+        RenderPipeline::parse_value(json!({"resolution":{"size":[320,180],"snap_camera":false}}))
+            .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&omitted).unwrap(),
+        serde_json::to_vec(&disabled).unwrap()
+    );
+    assert!(
+        serde_json::to_value(&omitted).unwrap()["resolution"]
+            .get("snap_camera")
+            .is_none()
+    );
+    let enabled = RenderPipeline::parse_value(json!({"resolution":{"snap_camera":true}})).unwrap();
+    assert!(enabled.resolution.unwrap().snap_camera);
+    for value in [json!(null), json!(1), json!("true"), json!({})] {
+        assert!(!valid(&json!({"resolution":{"snap_camera":value}})));
+    }
+}

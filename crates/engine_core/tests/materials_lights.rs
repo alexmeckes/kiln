@@ -78,7 +78,13 @@ fn shading_is_explicit_bounded_and_default_preserves_legacy_bytes() {
         unlit.features().unwrap().shading,
         engine_model::MaterialShading::Unlit
     );
-    for value in [json!("toon"), json!(null), json!(true), json!(1), json!({})] {
+    for value in [
+        json!("unknown"),
+        json!(null),
+        json!(true),
+        json!(1),
+        json!({}),
+    ] {
         explicit["shading"] = value;
         let errors = registry.validate_component("engine.material@1", &explicit);
         assert!(errors.iter().any(|error| error.path.ends_with("/shading")));
