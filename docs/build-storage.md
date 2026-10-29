@@ -19,7 +19,7 @@ exports, saves, selected builds and authored files were retained.
   caller `CARGO_BUILD_JOBS` does not invalidate a publication. Direct Cargo commands
   still need their own job limit. See [stable settings](build-identities.md#stable-project-build-settings).
 - Keep one warm `.engine/target` per active game. Use `engine verify --mode
-  iteration` during edits and full verification at acceptance boundaries.
+iteration` during edits and full verification at acceptance boundaries.
 - Keep the SDK's `target` while actively developing; inspect its size at task
   completion. At 8 GiB, inventory generated directories and decide which are
   unused after Cargo, services and proof children stop. Prune only explicitly
@@ -118,3 +118,34 @@ scene, and rejects any game target/publication tree. For an offline fixture owne
 by the current task, inspect with `clean-build-artifacts.py --project PATH
 --legacy-desktop-fixture`, then repeat with `--apply`. Normal projects still
 require their manifest; this is not a general manifestless-directory cleaner.
+
+## October 29 cache audit
+
+The checkout occupied about 71 GiB: roughly 43 GiB of SDK Cargo output,
+11 GiB in the active Workshop fixture, and 17 GiB of retained evidence. The
+engine source under `crates/` was only 29 MiB. Multiple target triples, build
+profiles and feature/dependency combinations retained many compiled variants;
+for example, 130 `engine_features` library/metadata files occupied 7.2 GiB.
+Disabling incremental compilation does not remove these ordinary Cargo outputs.
+
+With the verification coordinator held at a completed build boundary and no
+Cargo processes running, the audit removed 17.8 GiB of generated artifacts:
+unused explicit-host/iOS/Android target caches, 697 SDK-owned library/metadata
+files older than both October 28 and their own current crate source, and two
+obsolete Workshop publications. Open-file checks preceded deletion. Current
+executables retained identical hashes and the retained CLI passed `--help`.
+Third-party dependencies, current native/Wasm caches, sources, reports, saves and
+exports were preserved. This was an explicit inventory-based cleanup, not a
+reusable age-only deletion policy.
+
+After the final native/Wasm, browser and native device checks completed, normal
+bounded Workshop cleanup removed another 14.9 GiB of compiler output and an
+obsolete publication. The total inventoried removal was **32.7 GiB**. Current
+selected/latest publications and the independently retained native app remain
+usable without that compiler cache. Source, saves, reports and exports were kept.
+
+At future SDK maintenance boundaries, inspect obsolete engine library variants
+and unused target triples as well as incremental directories; deleting all of
+`target` would unnecessarily discard useful dependencies. Explicitly retained
+fixture caches must be cleaned when their follow-up finishes. Local deletion
+inventories and checks are in `test-results/storage-audit-20261029/`.
