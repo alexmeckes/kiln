@@ -1672,6 +1672,9 @@ fn resolve_from_source_projected(
             visible,
         );
     }
+    // Modal-covered controls remain painted, but cannot compete for activation.
+    // Diagnose overlap only after shared routing has resolved that eligibility.
+    crate::ui_focus::apply(source, &mut resolver.report)?;
     let active = resolver
         .report
         .elements
@@ -1692,7 +1695,6 @@ fn resolve_from_source_projected(
             }
         }
     }
-    crate::ui_focus::apply(source, &mut resolver.report)?;
     crate::ui_drag::apply(source, &mut resolver.report)?;
     for id in popup_roots {
         let popup = tree.nodes[&id].popup.as_ref().unwrap();

@@ -255,7 +255,7 @@
         {
           "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
           "op": "eq",
-          "value": true
+          "value": false
         },
         {
           "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",
@@ -317,7 +317,7 @@
         {
           "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
           "op": "eq",
-          "value": true
+          "value": false
         },
         {
           "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",
@@ -379,7 +379,7 @@
         {
           "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
           "op": "eq",
-          "value": true
+          "value": false
         },
         {
           "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",
@@ -441,7 +441,7 @@
         {
           "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
           "op": "eq",
-          "value": true
+          "value": false
         },
         {
           "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",
@@ -503,7 +503,7 @@
         {
           "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
           "op": "eq",
-          "value": true
+          "value": false
         },
         {
           "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",
@@ -565,7 +565,7 @@
         {
           "path": "/elements/10000000-0000-4000-8000-000000000107/interactive",
           "op": "eq",
-          "value": true
+          "value": false
         },
         {
           "path": "/elements/10000000-0000-4000-8000-000000000108/clip/2",

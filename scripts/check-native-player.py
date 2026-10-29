@@ -469,13 +469,16 @@ def check_modal_routing(output, common):
         {'op': 'save'},
     ])
     sample('back', key('Enter'), settle=True)
-    sample('loaded', [{'op': 'load'}, {'op': 'pause', 'paused': False}], settle=True)
+    sample('loaded_paused', [{'op': 'load'}], settle=True)
+    # Exercise the advertised native resume key through the keyboard adapter.
+    # An explicit pause(false) operation would hide a modal swallowing Escape.
+    sample('resumed', key('Escape'), settle=True)
     sample('back_after_load', key('Enter'), settle=True)
     sample('closed', click(420, 160), settle=True)
     report = run_player(output, common, script, 'modal', 'modal-script.json')
     steps = [entry for entry in report['trace'] if entry['operation']['op'] == 'step']
     observed = {name: steps[index] for name, index in observations.items()}
-    expected = [None, outer, outer, inner, inner, inner, outer, inner, outer, None]
+    expected = [None, outer, outer, inner, inner, inner, outer, inner, inner, outer, None]
     check([entry['ui_modal'] for entry in observed.values()] == expected,
           'Native modal routing did not follow nested/save/load transitions')
     check([entry['ui_focus'] for entry in observed.values()] == expected,
@@ -487,9 +490,29 @@ def check_modal_routing(output, common):
     controller = observed['controller']['operation']['input']['actions']
     check(controller.get('move', 0) == controller.get('pad_fire', 0) == 0,
           'Controller cancel or held gameplay input escaped the native modal')
+    loaded = observed['loaded_paused']['state']['snapshot']
+    resumed = observed['resumed']['state']['snapshot']
+    saved = next(entry['state']['snapshot'] for entry in report['trace']
+                 if entry['operation']['op'] == 'save')
+    pause = 'engine.player_pause@1'
+    resource = 'fixture.native_observations@1'
+    check(loaded['resources'][pause]['paused'] is True,
+          'Loading an open modal must leave the native player paused')
+    check(loaded['tick'] == saved['tick']
+          and loaded['resources'][resource] == saved['resources'][resource],
+          'Paused modal samples advanced the restored game')
+    check(resumed['resources'][pause]['paused'] is False
+          and resumed['resources'][resource]['steps'] == loaded['resources'][resource]['steps'] + 2,
+          'Escape did not resume the native schedule through a loaded modal')
+    for modal in [outer, inner]:
+        for component in ['engine.ui@1', 'engine.ui_focus_scope@1']:
+            check(resumed['scene']['entities'][modal]['components'][component]
+                  == loaded['scene']['entities'][modal]['components'][component],
+                  'Resume Escape changed the restored modal instead of preserving it')
     check(not report['paused'], 'Modal Escape leaked into global pause')
     return {'passed': True, 'nested_scopes': True, 'save_load_focus_reset': True,
-            'background_devices_blocked': True, 'physical_input_tested': False}
+            'escape_resumes_loaded_modal': True, 'background_devices_blocked': True,
+            'physical_input_tested': False}
 
 
 def check_drag_routing(output, common):

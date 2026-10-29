@@ -62,6 +62,25 @@ fn accepts_window_event(scripted: bool, event: &WindowEvent<'_>) -> bool {
         )
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum EscapePriority {
+    CancelAdmission,
+    Resume,
+    Ui,
+}
+
+fn escape_priority(down: bool, repeat: bool, pending: bool, paused: bool) -> EscapePriority {
+    if down && !repeat {
+        if pending {
+            return EscapePriority::CancelAdmission;
+        }
+        if paused {
+            return EscapePriority::Resume;
+        }
+    }
+    EscapePriority::Ui
+}
+
 #[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
@@ -904,8 +923,17 @@ impl Player {
     }
 
     fn key(&mut self, code: &str, down: bool, repeat: bool) -> Result<()> {
-        if code == "Escape" && down && !repeat && self.pending.is_some() {
-            return self.cancel_admission();
+        if code == "Escape" {
+            match escape_priority(down, repeat, self.pending.is_some(), self.paused()) {
+                EscapePriority::CancelAdmission => return self.cancel_admission(),
+                // Loading pauses the schedule, including modal close callbacks
+                // and animations. Resume before UI routing so an open saved
+                // modal cannot consume the only native host resume control.
+                EscapePriority::Resume => {
+                    return self.control(&Operation::Pause { paused: false }, true);
+                }
+                EscapePriority::Ui => {}
+            }
         }
         if code == "ShiftLeft" {
             self.shift[0] = down;
@@ -1951,6 +1979,35 @@ pub(super) fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn escape_resumes_a_paused_modal_but_keeps_running_modal_routing() {
+        use super::{EscapePriority, escape_priority};
+
+        // Modal UI gets Escape only while running. Resuming must not submit a
+        // close action to a saved dialog whose animation is still suspended.
+        assert_eq!(
+            escape_priority(true, false, false, true),
+            EscapePriority::Resume
+        );
+        assert_eq!(
+            escape_priority(true, false, false, false),
+            EscapePriority::Ui
+        );
+        assert_eq!(
+            escape_priority(false, false, false, true),
+            EscapePriority::Ui
+        );
+        assert_eq!(escape_priority(true, true, false, true), EscapePriority::Ui);
+
+        // Cancelling an in-flight load/travel keeps its existing precedence.
+        for paused in [false, true] {
+            assert_eq!(
+                escape_priority(true, false, true, paused),
+                EscapePriority::CancelAdmission
+            );
+        }
+    }
+
     #[test]
     fn wheel_units_and_direction_match_logical_downward_pixels() {
         use super::*;

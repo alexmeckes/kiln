@@ -26,6 +26,10 @@ structural replacement intentionally invalidates input captures. Consume
 `UiCollectionEvents` after `features.ui_widgets` and keep purchase rules in the game.
 See the [numeric](big-numbers.md) and [collection](ui-collections.md) contracts.
 
+For a button with a cooldown, changing labels and an animated modal, start with
+[interactive UI composition](interactive-ui.md). It maps existing primitives to
+the Workshop example, including system ordering, input ownership and saved motion.
+
 ## Find the right application
 
 Read the project's instructions and `git status --short` before editing. Preserve

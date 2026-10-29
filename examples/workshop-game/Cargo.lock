@@ -703,6 +703,7 @@ dependencies = [
  "serde",
  "serde_json",
  "symphonia",
+ "ttf-parser",
 ]
 
 [[package]]
@@ -738,6 +739,7 @@ version = "0.1.0"
 dependencies = [
  "bevy_ecs",
  "engine_model",
+ "engine_numeric",
  "glam 0.30.10",
  "libm",
  "serde",
@@ -791,10 +793,19 @@ name = "engine_model"
 version = "0.1.0"
 dependencies = [
  "glam 0.30.10",
+ "libm",
  "serde",
  "serde_json",
  "sha2",
  "uuid",
+]
+
+[[package]]
+name = "engine_numeric"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "serde",
 ]
 
 [[package]]

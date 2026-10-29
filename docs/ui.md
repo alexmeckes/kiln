@@ -27,6 +27,9 @@ messages with the observed value revision; querying layout remains read-only.
 [Images, nine-slice panels and reusable themes](ui-visuals.md) add shared visual
 styles and native typed-widget painting. State paints leave hit geometry stable.
 
+[Interactive UI composition](interactive-ui.md) connects styles, actions, timers,
+modal focus and saved tweens in the existing Workshop example.
+
 [Shared drag and drop](ui-drag.md) adds typed sources/targets, shared pointer
 recognition and revision-guarded fixed-tick delivery. Game plugins own drop effects.
 

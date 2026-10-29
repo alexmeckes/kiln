@@ -126,7 +126,10 @@ fixed ticks, up to 64 tracks, 4,096 total keys, 128 cues and 32 named sections.
 Keys start at tick zero and increase strictly. Values are explicitly tagged
 `scalar`, `vec2`, `vec3`, `vec4` or `quaternion`; the registered target validates
 their exact type and legal range. Easing belongs to the interval leaving a key:
-`linear`, `step`, `ease_in`, `ease_out` or `smooth_step`.
+`linear`, `step`, `ease_in`, `ease_out` or `smooth_step`. Parameterized curves
+use objects: `{"back_out": {"overshoot": 1.70158}}`, for example. `back_in`,
+`back_in_out` and `spring` are also available; see
+[curve parameters and bounds](ui-stylized.md#b-overshoot-and-spring-easing).
 
 Properties have one sequence owner, including paused and completed sequences.
 [Runtime property tweens](runtime-tweens.md) share these typed adapters but cannot

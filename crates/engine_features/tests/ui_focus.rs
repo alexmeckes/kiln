@@ -90,6 +90,46 @@ fn nested_modal_restores_and_hidden_scope_closes() {
         Some(id(1))
     );
 }
+
+#[test]
+fn overlap_diagnostics_use_modal_eligibility_and_keep_same_modal_conflicts() {
+    let mut scene = fixture();
+    scene
+        .entities
+        .retain(|entity, _| [id(1), id(2), id(3)].contains(entity));
+    let panel = scene
+        .entities
+        .get_mut(&id(2))
+        .unwrap()
+        .components
+        .get_mut(UI)
+        .unwrap();
+    panel["kind"] = "panel".into();
+    panel["action"] = serde_json::Value::Null;
+    scope(&mut scene, 2, true, 3);
+
+    let report = resolve(&scene);
+    assert_eq!(report.elements[&id(1)].clip, report.elements[&id(3)].clip);
+    assert!(!report.elements[&id(1)].interactive);
+    assert!(report.elements[&id(3)].interactive);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code != "ui_interactive_overlap")
+    );
+
+    // A second eligible control in the same modal still competes at this point.
+    scene.entities.insert(id(4), scene.entities[&id(3)].clone());
+    let report = resolve(&scene);
+    let overlaps = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "ui_interactive_overlap")
+        .map(|diagnostic| (diagnostic.entity.clone(), diagnostic.related.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(overlaps, vec![(id(3), Some(id(4)))]);
+}
 #[test]
 fn changed_lifetime_cannot_restore_focus() {
     let mut s = fixture();

@@ -1550,6 +1550,13 @@
             "value": 1
           }
         },
+        "engine.ui_style@1": {
+          "attention": true,
+          "disabled": false,
+          "name": "workshop",
+          "overrides": {},
+          "theme": "10000000-0000-4000-8000-000000000109"
+        },
         "engine.ui_text@1": {
           "align": "start",
           "line_height": 1.2,
@@ -1616,6 +1623,375 @@
         }
       },
       "label": "Focus timer",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000109": {
+      "components": {
+        "engine.ui_theme@1": {
+          "styles": {
+            "workshop": {
+              "attention": {
+                "background": [
+                  0.08,
+                  0.38,
+                  0.38,
+                  1
+                ],
+                "border_color": [
+                  0.4,
+                  0.95,
+                  0.8,
+                  1
+                ]
+              },
+              "disabled": {
+                "background": [
+                  0.1,
+                  0.14,
+                  0.17,
+                  1
+                ],
+                "border_color": [
+                  0.23,
+                  0.29,
+                  0.32,
+                  1
+                ],
+                "color": [
+                  0.48,
+                  0.59,
+                  0.63,
+                  1
+                ]
+              },
+              "focused": {
+                "border_color": [
+                  1,
+                  0.72,
+                  0.23,
+                  1
+                ],
+                "border_width": 3
+              },
+              "hover": {
+                "background": [
+                  0.1,
+                  0.48,
+                  0.46,
+                  1
+                ]
+              },
+              "normal": {
+                "background": [
+                  0.03,
+                  0.19,
+                  0.24,
+                  1
+                ],
+                "border_color": [
+                  0.13,
+                  0.5,
+                  0.56,
+                  1
+                ],
+                "border_width": 2,
+                "color": [
+                  0.88,
+                  1,
+                  1,
+                  1
+                ]
+              },
+              "pressed": {
+                "background": [
+                  0.03,
+                  0.27,
+                  0.28,
+                  1
+                ],
+                "face_offset": [
+                  0,
+                  2
+                ]
+              },
+              "release_ms": 100
+            }
+          }
+        }
+      },
+      "label": "Workshop panel theme",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000110": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "center",
+          "background": [
+            0.018,
+            0.07,
+            0.09,
+            1
+          ],
+          "kind": "panel",
+          "rect": [
+            0,
+            0,
+            420,
+            310
+          ],
+          "visible": false,
+          "z_index": 2000
+        },
+        "engine.ui_focus_scope@1": {
+          "active": true,
+          "default_focus": "10000000-0000-4000-8000-000000000114",
+          "modal": true,
+          "order": 100
+        },
+        "engine.ui_layout@1": {
+          "direction": "column",
+          "gap": 12,
+          "height": {
+            "kind": "px",
+            "value": 310
+          },
+          "max_size": [
+            420,
+            32768
+          ],
+          "padding": [
+            20,
+            20,
+            20,
+            20
+          ],
+          "width": {
+            "kind": "percent",
+            "value": 90
+          }
+        },
+        "engine.ui_motion@1": {
+          "offset": [
+            0,
+            -32
+          ]
+        }
+      },
+      "label": "Focus guide modal",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000111": {
+      "components": {
+        "engine.ui@1": {
+          "color": [
+            0.88,
+            1,
+            1,
+            1
+          ],
+          "font_size": 16,
+          "kind": "text",
+          "rect": [
+            0,
+            0,
+            380,
+            42
+          ],
+          "text": "FOCUS / WIDER DELIVERY GATE",
+          "z_index": 2001
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 42
+          },
+          "order": 111,
+          "parent": "10000000-0000-4000-8000-000000000110",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
+        },
+        "engine.ui_text@1": {
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
+        }
+      },
+      "label": "Focus guide 111",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000112": {
+      "components": {
+        "engine.ui@1": {
+          "color": [
+            0.88,
+            1,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "text",
+          "rect": [
+            0,
+            0,
+            380,
+            76
+          ],
+          "text": "Activate Focus to widen the amber gate for 3 seconds. Then recharge for 6 seconds.",
+          "z_index": 2001
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 76
+          },
+          "order": 112,
+          "parent": "10000000-0000-4000-8000-000000000110",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
+        },
+        "engine.ui_text@1": {
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
+        }
+      },
+      "label": "Focus guide 112",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000113": {
+      "components": {
+        "engine.ui@1": {
+          "color": [
+            0.88,
+            1,
+            1,
+            1
+          ],
+          "font_size": 12,
+          "kind": "text",
+          "rect": [
+            0,
+            0,
+            380,
+            58
+          ],
+          "text": "Release before activating again. The guide blocks aim and launch; gameplay time continues.",
+          "z_index": 2001
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 58
+          },
+          "order": 113,
+          "parent": "10000000-0000-4000-8000-000000000110",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
+        },
+        "engine.ui_text@1": {
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
+        }
+      },
+      "label": "Focus guide 113",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000114": {
+      "components": {
+        "engine.ui@1": {
+          "action": "guide_close",
+          "color": [
+            0.88,
+            1,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            380,
+            40
+          ],
+          "text": "RESUME WORKSHOP",
+          "z_index": 2001
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 40
+          },
+          "order": 114,
+          "parent": "10000000-0000-4000-8000-000000000110",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
+        },
+        "engine.ui_style@1": {
+          "attention": false,
+          "disabled": false,
+          "name": "workshop",
+          "overrides": {},
+          "theme": "10000000-0000-4000-8000-000000000109"
+        },
+        "engine.ui_text@1": {
+          "max_lines": 4,
+          "vertical_align": "center",
+          "wrap": "word"
+        }
+      },
+      "label": "Focus guide 114",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000115": {
+      "components": {
+        "engine.ui@1": {
+          "action": "guide_open",
+          "font_size": 12,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            260,
+            34
+          ],
+          "text": "FOCUS GUIDE",
+          "z_index": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 34
+          },
+          "order": 5,
+          "parent": "10000000-0000-4000-8000-000000008000",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
+        },
+        "engine.ui_style@1": {
+          "attention": false,
+          "disabled": false,
+          "name": "workshop",
+          "overrides": {},
+          "theme": "10000000-0000-4000-8000-000000000109"
+        },
+        "engine.ui_text@1": {
+          "align": "center",
+          "vertical_align": "center"
+        }
+      },
+      "label": "Focus guide opener",
       "parent": null
     },
     "10000000-0000-4000-8000-000000000200": {

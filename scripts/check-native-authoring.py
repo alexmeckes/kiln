@@ -25,6 +25,11 @@ ROOT = Path(__file__).resolve().parent.parent
 SCENE = 'scenes/main.scene.json'
 FOCUS_TIMER = '10000000-0000-4000-8000-000000000108'
 DESCRIPTION = b'Widen the delivery gate for three seconds'
+WORKSHOP_CASES = frozenset(f'tests/{name}.scenario.json' for name in (
+    'launch', 'aim', 'idle', 'completion', 'focus-active', 'focus-expiry',
+    'focus-held-cooldown', 'focus-rearm', 'focus-pause', 'focus-delivery',
+    'focus-gamepad', 'interactive-panel',
+))
 spec = importlib.util.spec_from_file_location('owned_process', ROOT / 'scripts/check-desktop-export.py')
 owned = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(owned)
@@ -41,6 +46,15 @@ def save(path, value):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def require_workshop_suite(paths):
+    """Require the fixture's regressions without rejecting new declared cases."""
+    require(isinstance(paths, list) and all(isinstance(path, str) for path in paths),
+            'Workshop suite must be a list of scenario paths')
+    require(len(paths) == len(set(paths)), 'Workshop suite contains duplicate scenarios')
+    require(WORKSHOP_CASES.issubset(paths),
+            'Workshop suite omitted required cases: ' + ', '.join(sorted(WORKSHOP_CASES - set(paths))))
 
 
 def selection(project):
@@ -75,8 +89,7 @@ def validate_iteration(output, summary):
         require(all(report['coverage'].get(key) == 'passed' for key in coverage),
                 'Iteration verification omitted required coverage')
     declared = json.loads((directory / 'discovery.json').read_text())['result']['manifest']['tests']
-    require(len(declared) == 11 and len([path for path in declared if '/focus-' in path]) == 7,
-            'Expected every existing Workshop case, including all seven Focus cases')
+    require_workshop_suite(declared)
     scenarios = detail['tests']['scenarios']
     require(detail['tests']['rust_tests'] == 'passed' and detail['scenario_count'] == len(declared)
             and [case['path'] for case in scenarios] == declared
@@ -287,6 +300,7 @@ class Proof:
                 and feedback['scenario']['continuation']['passed'], 'Focus feedback/assertions/save continuation failed')
         self.report['selection_after_native'] = selection(self.project)
         verification = self.call('iteration', ['verify', '--mode', 'iteration', '--target', 'web',
+                                               '--timeout', str(self.args.timeout),
                                               '--output', self.output / 'iteration'], native=False)
         self.report['iteration'] = verification
         self.report['iteration_detail'] = validate_iteration(self.output, verification)
