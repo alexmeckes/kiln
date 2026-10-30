@@ -165,10 +165,12 @@ class StorageTests(unittest.TestCase):
 
     def test_low_disk_blocks_proof_before_compilation(self):
         from types import SimpleNamespace
+        import evidence_storage
         with patch.object(storage.shutil, 'disk_usage', return_value=SimpleNamespace(free=6 * 1024 ** 3)):
             with self.assertRaisesRegex(RuntimeError, 'requires 12 GiB'):
                 storage.require_build_space(self.project)
-        with patch.object(storage.shutil, 'disk_usage', return_value=SimpleNamespace(free=20 * 1024 ** 3)):
+        with patch.object(storage.shutil, 'disk_usage', return_value=SimpleNamespace(free=20 * 1024 ** 3)), \
+                patch.object(evidence_storage, 'EVIDENCE_ROOT', self.project.parent / 'evidence'):
             storage.require_build_space(self.project)
 
     @unittest.skipUnless(shutil.which('lsof') and os.name == 'posix', 'Live lsof check requires POSIX/lsof')

@@ -109,6 +109,73 @@ Deletion guards and lifecycle behavior run in SDK CI:
 python3 scripts/check-build-storage.py
 ```
 
+## Retaining test evidence and old packages
+
+`test-results/` has an **8 GiB maintenance budget**. Before and after an evidence
+run, check it without compiling anything:
+
+```sh
+python3 scripts/clean-test-artifacts.py --check
+```
+
+The shared Python `require_build_space` preflight also checks this budget and
+refuses another disposable proof when it is exceeded. Direct Cargo commands,
+independent tools and older JavaScript helpers do not all call that preflight;
+their owners must run the explicit check. This is a maintenance gate, not a
+filesystem quota or a promise that concurrent writers cannot exceed the limit.
+No preflight deletes evidence automatically.
+
+Stop proof writers, inspect the retirement plan, then apply it:
+
+```sh
+python3 scripts/clean-test-artifacts.py
+python3 scripts/clean-test-artifacts.py --apply
+python3 scripts/clean-test-artifacts.py --check
+```
+
+This separate tool operates only on this checkout's `test-results/`, never a
+user's project or the SDK `target`. It retires compiled payloads of at least
+1 MiB from runs with **no modification or metadata activity for seven days**.
+Candidates are identified by Wasm, ELF, Mach-O or APK/IPA signatures, not merely
+by a filename. `--minimum-age-days N` explicitly changes the retention window
+(minimum one day). Files directly under `test-results/` are not retirement
+candidates.
+
+Reports, JSON traces, authored fixtures, saves, screenshots, source assets and
+package metadata remain at their original paths. Recent packages remain runnable;
+retired historical packages deliberately do not. Rebuild them before attempting
+another replay. Existing reports remain evidence of their recorded build, not
+proof that a removed executable is still present or that current sources pass.
+
+Pin a run that must remain runnable with `touch test-results/RUN/.keep`.
+Historical `.engine/debug` or `.engine/changes` records also pin the whole run.
+New activity anywhere inside a run preserves the entire run. Symlinks are not
+followed, hard-linked payloads are preserved, and nested mounts protect their run.
+All retained material, including pins, counts toward the budget. If eligible
+payload retirement cannot bring usage below budget, review the largest remaining
+runs for a separately authorized archive or removal; do not silently delete
+reports, remove pins or increase the budget to make a check pass.
+
+Applying uses a nonblocking maintenance lock and `lsof`, rejects live users of
+candidate runs, recomputes its plan and rechecks paths/activity after hashing.
+Before unlinking, it durably writes each payload's path, SHA-256, original file
+identity and size to `RUN/.retired-artifacts.json`. A removal is marked `removed`
+only after unlinking. An interrupted run may leave `pending` entries; inspect
+the file's presence rather than treating those as successful removal receipts.
+Failure can leave earlier runs retired, with their receipts intact. This remains
+offline maintenance: do not start new writers while it runs.
+
+Check the safety rules without building the engine:
+
+```sh
+python3 scripts/check-evidence-storage.py
+```
+
+Tests cover recent activity, explicit/historical pins, symlinks and path
+replacement, hard links, mounts, preservation of reports/saves/media, receipt
+write failures, interrupted deletion, real open-file exclusion and the shared
+proof budget gate.
+
 The SDK dev/test profile disables incremental compilation. Warm dependency artifacts are still reused; this avoids accumulating several gigabytes of engine incremental graphs between focused proofs. Independent game workspaces retain their own profile policy and must still perform proof teardown. The 8GiB SDK maintenance trigger also covers old dependency/test artifacts left after feature-set changes.
 
 Bundled-scene desktop acceptance fixtures have no `engine.toml`. Their proof owner
@@ -149,3 +216,13 @@ and unused target triples as well as incremental directories; deleting all of
 `target` would unnecessarily discard useful dependencies. Explicitly retained
 fixture caches must be cleaned when their follow-up finishes. Local deletion
 inventories and checks are in `test-results/storage-audit-20261029/`.
+
+The subsequent evidence-retention pass retired 426 compiled payloads from 184
+runs inactive for at least seven days, removing another **10.17 GiB**. Evidence
+usage fell to **7.46 GiB**. Metadata checks confirmed 26,017 retained files were
+unchanged, all 426 removal receipts were verified, and the latest Workshop native
+app retained its exact executable hash. That app's run has an explicit `.keep`
+pin until a newer equivalent acceptance replaces it. Reports, saves, screenshots
+and fixture sources remain available; the retired old packages need rebuilding
+before execution. Local inventories, receipts and preservation checks are recorded
+under the same audit directory. These are recorded audit figures, not live usage.
