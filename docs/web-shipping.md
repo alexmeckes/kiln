@@ -91,8 +91,10 @@ which is when `enginePlayer.ready` resolves.
 
 **Fatal.** Any `fail(error)` shows `#fatal` with the message (600 characters at most)
 and a Restart button. Restart makes both saves current (`persistence.flush('fatal')`,
-waiting at most 1.5 s), reloads the page, and boot restores from the last good save
-([Persistence](#persistence)).
+waiting at most 1.5 s), then reloads the page even when that flush failed, and boot
+restores from the last good save ([Persistence](#persistence)). After a Wasm trap
+(`wasm32-unknown-unknown` aborts on panic) every later call on the simulation throws, so
+that flush writes nothing and the last completed save is the one restored.
 
 **Throttle.** Hidden pages draw nothing and tick nothing: the browser stops
 `requestAnimationFrame`, and `draw()` admits no simulation time while
@@ -169,7 +171,9 @@ flight is never doubled (the timer stays due and the next frame retries), a `flu
 behind it, and nothing is captured while a player operation replaces the simulation.
 Serialization (`save_game`, `save_progress`) happens synchronously inside `tick` and
 `flush`, never inside a step and never from a database callback; it only reads the
-simulation, so a replay hash is the same with autosave on or off.
+simulation, so a replay hash is the same with autosave on or off. Neither throws into its
+caller: a pass that cannot read the simulation (after a trap) fails, and `flush` resolves
+`{reason, exact: null, progress: null, error}`.
 
 **Durability.** `SaveSlots` requests `durability: 'strict'` for every readwrite
 transaction, through the database handle it gives its callers (so `ProgressSlots` is
@@ -230,8 +234,9 @@ replaces `host.projectWorldPoints` (see Layout), so it must run before the first
   `SaveSlots` and `ProgressSlots` on a fake IndexedDB under a fake simulation: strict
   durability on every readwrite transaction, each restore branch, quarantine order and
   the third failure, foreign game ids, Retry, Export and Start new, autosave timing on a
-  fake clock, no capture inside a step, the replay hash with autosave on and off, and the
-  recovery screen and fatal flush in `ship.js`.
+  fake clock, no capture inside a step, the replay hash with autosave on and off, the
+  recovery screen and fatal flush in `ship.js`, and Restart after a trapped simulation
+  (one reload, no flush throws).
 - `cargo test -p engine_cli --lib -- export project::payload_tests`: both payload
   sets, the manifest, and the refusal for non-web targets.
 - `node scripts/check-ship-shell.mjs --export DIR --output NEW_DIR`: Playwright on

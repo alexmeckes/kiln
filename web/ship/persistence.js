@@ -629,6 +629,8 @@ export class ShipPersistence {
    * Both writes now: visibility hidden, pagehide, a fatal screen before it reloads, and a
    * platform request. Resolves when both transactions completed:
    * { exact, progress } each { ok, slot, generation, tick, ms } or { ok: false, error }.
+   * Never throws or rejects: a pass that cannot capture (a simulation that trapped throws on
+   * every call) resolves { reason, exact: null, progress: null, error }.
    */
   flush(reason) {
     if (!this.enabled) return Promise.resolve({ reason, exact: null, progress: null });
@@ -645,10 +647,17 @@ export class ShipPersistence {
 
   /**
    * Serialize now, synchronously, between ticks; write when earlier writes are done. The
-   * simulation is only read, so autosave on or off cannot change a replay.
+   * simulation is only read, so autosave on or off cannot change a replay. Always returns a
+   * promise: a capture that throws (after a Wasm trap every call on the simulation does)
+   * rejects it, so neither tick() nor flush() throws into its caller.
    */
   pass(reason, wants) {
-    const captured = this.capture(wants);
+    let captured;
+    try {
+      captured = this.capture(wants);
+    } catch (error) {
+      return Promise.reject(error);
+    }
     this.pending++;
     const run = this.queue
       .then(() => this.commit(reason, captured))

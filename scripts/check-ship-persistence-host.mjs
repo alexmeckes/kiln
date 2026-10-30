@@ -1344,5 +1344,65 @@ function makeChrome() {
   assert.equal(stuck.platform.reloads, 1);
   checks.push('chrome: the fatal Restart flushes, with a time bound, then reloads');
 }
+{
+  // After a Wasm trap (panic=abort) the simulation stays mutably borrowed and every later call
+  // on it throws synchronously. The saves cannot be made current, but Restart still reloads
+  // into the last completed save, and the hidden and pagehide flushes do not throw.
+  // An unhandled rejection anywhere here fails the whole check (the handler at the top).
+  const database = new FakeDatabase();
+  const page = await playedSession(database, { flushes: 1 });
+  page.frame(1, 5);
+  const saved = slot(database, 'resume').json;
+  for (const name of Object.getOwnPropertyNames(FakeSimulation.prototype)) {
+    if (name === 'constructor') continue;
+    page.sim[name] = () => {
+      throw new Error('recursive use of an object detected which would lead to unsafe aliasing');
+    };
+  }
+  const { api, platform, elements } = makeChrome();
+  api.persistence = page.persistence;
+  const chrome = mountShip(api, platform);
+  chrome.fatal(new Error('RuntimeError: unreachable'));
+  assert.equal(elements.get('fatal').hidden, false);
+
+  for (const reason of ['hidden', 'pagehide']) {
+    let flushed;
+    assert.doesNotThrow(() => {
+      flushed = page.persistence.flush(reason);
+    }, `flush('${reason}') on a trapped simulation`);
+    const result = await flushed;
+    assert.equal(result.reason, reason);
+    assert.equal(result.exact, null);
+    assert.equal(result.progress, null);
+    assert.match(result.error, /recursive use of an object/);
+  }
+  assert.doesNotThrow(() => page.persistence.tick(EXACT_INTERVAL_MS), 'an autosave pass');
+
+  elements.get('fatal-restart').emit('click');
+  elements.get('fatal-restart').emit('click');
+  await until(() => platform.reloads > 0, 'the reload after a failed flush');
+  for (let turn = 0; turn < 5; turn++) await settle();
+  assert.equal(platform.reloads, 1, 'reloads exactly once');
+  assert.equal(slot(database, 'resume').json, saved, 'the last completed save is kept');
+  assert.equal(page.persistence.status().pending, 0, 'no pass was left in flight');
+
+  // Whatever a persistence does, a flush that throws or rejects never keeps the player here.
+  for (const flush of [
+    () => {
+      throw new Error('thrown');
+    },
+    () => Promise.reject(new Error('rejected')),
+  ]) {
+    const other = makeChrome();
+    other.api.persistence = { flush, on() {} };
+    mountShip(other.api, other.platform);
+    other.elements.get('fatal-restart').emit('click');
+    other.elements.get('fatal-restart').emit('click');
+    await until(() => other.platform.reloads > 0, 'the reload');
+    await settle();
+    assert.equal(other.platform.reloads, 1);
+  }
+  checks.push('chrome: Restart reloads once after a Wasm trap, and no flush throws');
+}
 
 console.log(JSON.stringify({ ok: true, checks }, null, 2));

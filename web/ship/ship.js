@@ -75,9 +75,14 @@ function mountFatal(api, platform, setSplash) {
   async function reload() {
     if (reloading) return;
     reloading = true;
-    // The next boot restores from the last good save; make that save current first.
-    const flushed = api.persistence?.flush('fatal');
-    if (flushed) await Promise.race([flushed, wait(platform, FATAL_FLUSH_MS)]);
+    try {
+      // The next boot restores from the last good save; make that save current first.
+      const flushed = api.persistence?.flush('fatal');
+      if (flushed) await Promise.race([flushed, wait(platform, FATAL_FLUSH_MS)]);
+    } catch {
+      // A flush that fails (a simulation that trapped throws on every call) still reloads:
+      // the last completed save is the one boot restores.
+    }
     location.reload();
   }
   restart.addEventListener('click', reload);
