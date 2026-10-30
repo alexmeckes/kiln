@@ -13,26 +13,12 @@ use crate::{Assertion, Case, Ctx};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-const PALETTE: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../test-assets/pixel-art/palette/palette48.json"
-));
-const SNAP16: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../test-assets/pixel-art/palette/snap16.png"
-));
-const SNAP32: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../test-assets/pixel-art/palette/snap32.png"
-));
-const IDENTITY32: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../test-assets/pixel-art/palette/identity32.png"
-));
-const GRADE16: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../test-assets/pixel-art/palette/grade16.png"
-));
+const PALETTE: &str = include_str!("../../../../../test-assets/pixel-art/palette/palette48.json");
+const SNAP16: &[u8] = include_bytes!("../../../../../test-assets/pixel-art/palette/snap16.png");
+const SNAP32: &[u8] = include_bytes!("../../../../../test-assets/pixel-art/palette/snap32.png");
+const IDENTITY32: &[u8] =
+    include_bytes!("../../../../../test-assets/pixel-art/palette/identity32.png");
+const GRADE16: &[u8] = include_bytes!("../../../../../test-assets/pixel-art/palette/grade16.png");
 
 const SURFACE: [u32; 2] = [768, 576];
 const K: u32 = 4;
