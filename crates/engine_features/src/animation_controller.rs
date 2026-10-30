@@ -1,5 +1,5 @@
 //! State selection over reusable pose graphs. Graph clocks remain the only
-//! playback clocks; controller state records decisions and frozen visual fades.
+//! playback clocks; controller state records decisions and bounded visual fades.
 use crate::*;
 use engine_core::{Component, EngineBuilder, EngineWorld, MAX_TICK, Transform};
 use engine_model::{Diagnostic, ValidationContext};
@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "animation_controller_clock.rs"]
 mod clock;
+#[path = "animation_controller_fade.rs"]
+mod fade;
 #[path = "animation_controller_runtime.rs"]
 mod runtime;
 pub(crate) use clock::{
@@ -95,6 +97,20 @@ pub struct AnimationControllerTransition {
     #[serde(default = "yes")]
     pub interruptible: bool,
     pub sync: AnimationTransitionSync,
+    #[serde(default, skip_serializing_if = "AnimationFadeMode::is_frozen")]
+    pub fade_mode: AnimationFadeMode,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationFadeMode {
+    #[default]
+    Frozen,
+    Live,
+}
+impl AnimationFadeMode {
+    fn is_frozen(&self) -> bool {
+        *self == Self::Frozen
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -131,6 +147,18 @@ pub struct AnimationControllerFade {
     /// Frozen root-stripped, pre-IK local pose, including an interrupted fade.
     pub from_pose: BTreeMap<String, Transform>,
     pub elapsed_ticks: u32,
+    /// A live outgoing graph and its interrupted fade. At most four retained
+    /// live sources; source events and root movement never acquire authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<Box<AnimationControllerSource>>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationControllerSource {
+    pub state: String,
+    pub blend: AnimationBlendState,
+    pub previous_clips: BTreeMap<String, BlendClipState>,
+    pub fade: Option<AnimationControllerFade>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -383,19 +411,7 @@ fn validate_state(state: &AnimationControllerState) -> Result<(), String> {
         return Err("Invalid bounded controller observation".into());
     }
     if let Some(fade) = &state.fade {
-        if fade.transition >= 128
-            || fade.elapsed_ticks > 3600
-            || fade.from_pose.is_empty()
-            || fade.from_pose.len() > 128
-        {
-            return Err("Invalid controller fade".into());
-        }
-        for (name, pose) in &fade.from_pose {
-            if !self::name(name) {
-                return Err("Invalid fade joint name".into());
-            }
-            crate::rig::validate_pose(pose)?;
-        }
+        self::fade::validate_shape(fade, 0)?;
     }
     for event in &state.events {
         if !name(&event.leaf)
@@ -465,19 +481,19 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<AnimationController>(ANIMATION_CONTROLLER,json!({
         "requires":[RIG,ANIMATION_PARAMETERS],
-        "description":"Exclusive state-selected graph playback. Highest priority matching transition then authored index; a match to current state blocks lower-priority fallback. Frozen root-stripped pre-IK visual fades; destination-only root motion. Runs inside features.animation_blend.",
+        "description":"Exclusive state-selected graph playback. Highest priority matching transition then authored index; a match to current state blocks lower-priority fallback. Default frozen or opt-in bounded live outgoing pre-IK fades; destination-only root motion and events. Runs inside features.animation_blend.",
         "bounds":{"states":32,"graphs":16,"aggregate_nodes":256,"aggregate_leaves":128,"transitions":128,"sync_groups_per_state":8,"crossed_ticks_per_leaf":16},
         "fields":{
             "initial":"Existing state name",
             "autoplay":{"type":"boolean","default":true},
             "graphs":"Named AnimationBlendGraph values; embedded autoplay is superseded by controller autoplay",
             "states":"{name:{graph,sync_groups:[{leader,followers}],events:{kind:none}|{kind:leaf,leaf}|{kind:sources,sources:[{leaf,condition:AnimationCondition|null}],deduplicate_markers:false}}}. Sync groups are disjoint looped leaves; followers use integer normalized phase floor. Explicit sources emit regardless of pose weight; optional sampled conditions gate each stream. Sources are visited in authored order; optional marker-name dedup retains the first occurrence per sample. Nonmarker records remain per leaf.",
-            "transitions":"[{from:state or *,to,priority,conditions:[AnimationCondition],blend_ticks,interruptible:true,sync:{kind:restart}|{kind:phase,source_leaf,target_leaf}}]. Phase sets destination entry clocks before normal advancement, never synthesizes root travel."
+            "transitions":"[{from:state or *,to,priority,conditions:[AnimationCondition],blend_ticks,interruptible:true,fade_mode:frozen|live,sync:{kind:restart}|{kind:phase,source_leaf,target_leaf}}]. Phase sets destination entry clocks before normal advancement, never synthesizes root travel."
         }
     }),validate_animation_controller)?;
     builder.register_component::<AnimationControllerState>(ANIMATION_CONTROLLER_STATE,json!({
         "requires":[ANIMATION_CONTROLLER,ANIMATION_BLEND_STATE],"scope":"runtime",
-        "description":"Checkpointed decision, sampled typed parameters, previous destination clocks, explicit events and frozen pre-IK fade. AnimationBlendState remains the sole current clock/weight record. Missing paired states are pending initialization; restore reconstructs current pose, events and decisions exactly.",
+        "description":"Checkpointed decision, sampled typed parameters, previous destination clocks, explicit events and frozen/live pre-IK fade. AnimationBlendState owns destination clocks; a live fade retains at most four outgoing graph clock records. Missing paired states are pending initialization; restore reconstructs current pose, events and decisions exactly.",
         "fields": {
             "state": "Selected state name",
             "sampled_parameters": "AnimationParameters used for decision and graph sample",
@@ -493,7 +509,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 "fade_before": "Prior fade progress {transition,elapsed_ticks}, or null; reconstructed to validate interruption policy",
                 "reason": "Bounded explanation of this decision"
             },
-            "fade": "null or {transition,from_pose,elapsed_ticks}",
+            "fade": "null or {transition,from_pose,elapsed_ticks,live?:{state,blend,previous_clips,fade}}; live fades have an empty from_pose; outgoing clocks advance but never emit events/root motion",
             "previous_clips": "Exact pre-advance destination clocks after phase handoff",
             "advanced": "Whether this sample crossed ordinary clock intervals",
             "events": "Ordered {leaf,clip,kind,tick,cycle,marker} records from explicit admitted leaves, max 256 per sample"

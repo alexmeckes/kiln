@@ -32,30 +32,105 @@ try {
     await page.goto(address.toString());
     await page.waitForFunction(() => window.fixtureReport !== undefined, {}, { timeout: 120000 });
     const report = await page.evaluate(() => window.fixtureReport);
-    if (report.passed) {
-      // Legacy CLI runtime discovery is a union of optional plugins; compare
-      // the complete authored component catalog to the browser's type-only preview.
-      const catalog = await page.evaluate(() => window.fixtureCatalog.components);
-      await writeFile(resolve(output, `${backend}-components.json`), JSON.stringify(catalog));
-      assert.ok(
-        isDeepStrictEqual(catalog, nativeCatalog),
-        'Current native CLI and production Wasm component catalogs differ',
+    try {
+      if (report.passed) {
+        // Legacy CLI runtime discovery is a union of optional plugins; compare
+        // the complete authored component catalog to the browser's type-only preview.
+        const catalog = await page.evaluate(() => window.fixtureCatalog.components);
+        await writeFile(resolve(output, `${backend}-components.json`), JSON.stringify(catalog));
+        assert.ok(
+          isDeepStrictEqual(catalog, nativeCatalog),
+          'Current native CLI and production Wasm component catalogs differ',
+        );
+        report.matching_native_wasm_component_catalog = true;
+        assert.equal(await page.evaluate(() => window.surfaceLab.value()), false);
+        // The rounded corner is clipped, while the center is a live shared widget.
+        await page.mouse.click(181, 21);
+        assert.equal(await page.evaluate(() => window.surfaceLab.commit()), false);
+        await page.mouse.click(240, 70);
+        assert.equal(await page.evaluate(() => window.surfaceLab.commit()), true);
+        const saved = await page.evaluate(() => window.surfaceLab.save());
+        await page.mouse.click(240, 70);
+        assert.equal(await page.evaluate(() => window.surfaceLab.commit()), false);
+        assert.deepEqual(await page.evaluate(() => window.surfaceLab.load()), saved);
+        assert.equal(await page.evaluate(() => window.surfaceLab.value()), true);
+        const pick = await page.evaluate(() => window.surfaceLab.pick(84, 84));
+        assert.equal(pick.entity, 'e5100000-0000-4000-8000-000000000001');
+        assert.equal(await page.evaluate(() => window.surfaceLab.pick(21, 21)), null);
+        assert.equal(await page.evaluate(() => window.surfaceLab.pick(130, 84)), null);
+        // Screenshot pixels include DOM masks; canvas readback alone cannot prove them.
+        await page.evaluate(() => window.surfaceLab.draw());
+        const png = await page.screenshot({ clip: { x: 0, y: 0, width: 320, height: 240 } });
+        const pixels = await page.evaluate(async (base64) => {
+          const image = new Image();
+          image.src = 'data:image/png;base64,' + base64;
+          await image.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = 320;
+          canvas.height = 240;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(image, 0, 0);
+          return [
+            [84, 84],
+            [21, 21],
+            [181, 21],
+            [210, 45],
+            [130, 84],
+          ].map(([x, y]) => [...ctx.getImageData(x, y, 1, 1).data]);
+        }, png.toString('base64'));
+        assert.ok(pixels[0][0] > pixels[0][1] * 1.5, 'DOM panel hid the red GPU viewport');
+        assert.ok(
+          Math.abs(pixels[1][0] - pixels[1][1]) < 3,
+          'Circular corner did not retain lower panel',
+        );
+        assert.ok(
+          Math.abs(pixels[2][0] - pixels[2][1]) < 3,
+          'Rounded widget corner painted outside mask',
+        );
+        // The shared toggle uses the platform checkbox face, not its entity's
+        // authored background. Sample away from the checkmark itself.
+        assert.ok(pixels[3][2] > pixels[2][2] + 100, 'Masked widget face did not paint');
+        assert.deepEqual(pixels[4], pixels[1], 'Ancestor mask failed to clip the viewport');
+        await page.evaluate(() => window.surfaceLab.resize());
+        assert.deepEqual(await page.evaluate(() => window.surfaceLab.pick(84, 84)), pick);
+        assert.equal(
+          await page.evaluate(() => window.surfaceLab.replace()),
+          true,
+          'New runtime retained old UI view geometry',
+        );
+        report.ui_surfaces = {
+          real_pointer: true,
+          exact_save_restore: true,
+          resize: true,
+          candidate_owner_cleanup: true,
+          pixels,
+        };
+      }
+      await writeFile(
+        resolve(output, `${backend}.json`),
+        JSON.stringify({ ...report, page_errors: errors, console: consoleMessages }, null, 2),
       );
-      report.matching_native_wasm_component_catalog = true;
+      await page.screenshot({ path: resolve(output, `${backend}.png`) });
+      if (!report.passed || errors.length)
+        throw new Error(
+          `${backend}: ${JSON.stringify(report)}; ${errors}; console: ${JSON.stringify(consoleMessages)}`,
+        );
+      await page.close();
+      console.log(
+        `${backend}: ${report.cases.filter((item) => item.pixel_sha256).length} rendered, ${report.cases.filter((item) => item.unsupported_rejected).length} unsupported admissions rejected`,
+      );
+    } catch (error) {
+      await writeFile(
+        resolve(output, `${backend}-failure.json`),
+        JSON.stringify(
+          { error: String(error), report, page_errors: errors, console: consoleMessages },
+          null,
+          2,
+        ),
+      );
+      await page.screenshot({ path: resolve(output, `${backend}-failure.png`) }).catch(() => {});
+      throw error;
     }
-    await writeFile(
-      resolve(output, `${backend}.json`),
-      JSON.stringify({ ...report, page_errors: errors, console: consoleMessages }, null, 2),
-    );
-    await page.screenshot({ path: resolve(output, `${backend}.png`) });
-    if (!report.passed || errors.length)
-      throw new Error(
-        `${backend}: ${JSON.stringify(report)}; ${errors}; console: ${JSON.stringify(consoleMessages)}`,
-      );
-    await page.close();
-    console.log(
-      `${backend}: ${report.cases.filter((item) => item.pixel_sha256).length} rendered, ${report.cases.filter((item) => item.unsupported_rejected).length} unsupported admissions rejected`,
-    );
   }
 } finally {
   await browser.close();

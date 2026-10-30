@@ -142,6 +142,7 @@ fn shader_validates_and_translates_every_entrypoint_to_webgl() {
         include_str!("present.wgsl"),
         program_shader::TONE,
         program_shader::COMPOSE,
+        program_shader::UI_VIEWS,
         include_str!("oit-resolve.wgsl"),
         include_str!("ui-overlay.wgsl"),
         &format!(

@@ -144,6 +144,10 @@ const gameHost = new GameHost(canvas, $('game-ui'), {
     notify(`Sound warning: ${error.message}`, true);
   },
   assetUrl: (id) => (state.connected ? `/assets/${id}` : `./assets/${id}`),
+  presentUiViews: (simulation, report, scale, x, y) =>
+    simulation
+      ? state.renderer?.set_ui_views?.(simulation, JSON.stringify(report), scale, x, y)
+      : state.renderer?.clear_ui_views?.(),
   projectWorldPoints: (points) =>
     state.renderer ? JSON.parse(state.renderer.project_world_points(JSON.stringify(points))) : [],
   pointerRay: (x, y) => (state.renderer ? JSON.parse(state.renderer.pointer_ray(x, y)) : null),

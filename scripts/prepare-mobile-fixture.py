@@ -9,7 +9,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def prepare(project, modal=False, ui_grid=False):
+def prepare(project, modal=False, ui_grid=False, presentation_surfaces=False):
     project.mkdir(parents=True, exist_ok=False)
     (project / 'scenes').mkdir()
     shutil.copy2(ROOT / 'examples/arena.scene.json', project / 'scenes/main.scene.json')
@@ -47,6 +47,20 @@ def prepare(project, modal=False, ui_grid=False):
             'engine.ui@1': {'kind': 'button', 'text': label, 'rect': rect, 'font_size': 18, 'background': [0.12, 0.25, 0.4, 1]},
             'engine.ui_control@1': {'kind': 'hold', 'action': action, 'value': 1},
         }}})
+    if presentation_surfaces:
+        for operation in operations:
+            if 'engine.ui_control@1' in operation['entity']['components']:
+                operation['entity']['components']['engine.ui_mask@1'] = {'kind': 'rounded_rect', 'radius': 12}
+        operations.append({'op': 'entity.create', 'document_id': observed['document_id'],
+            'entity_id': 'ec000000-0000-4000-8000-000000000021',
+            'entity': {'label': 'Masked camera viewport', 'parent': None, 'components': {
+                'engine.ui@1': {'kind': 'panel', 'rect': [20, 270, 128, 96]},
+                'engine.ui_mask@1': {'kind': 'ellipse'},
+                'engine.ui_viewport@1': {'view': 'preview'},
+                'engine.render_pipeline@1': {'views': [{'id': 'preview', 'size': [128, 128],
+                    'camera': {'projection': 'orthographic', 'target': [0, 0, 0], 'yaw': 0.4, 'pitch': 0.5, 'distance': 12, 'ortho_height': 8},
+                    'rect': [0, 0, 1, 1], 'opacity': 0}]},
+            }}})
     if ui_grid:
         operations.append({'op': 'entity.create', 'document_id': observed['document_id'],
             'entity_id': 'ec000000-0000-4000-8000-000000000020',
@@ -73,5 +87,6 @@ if __name__ == '__main__':
         help='Wrap both touch controls in an active full-viewport modal focus scope',
     )
     parser.add_argument('--ui-grid', action='store_true', help='Exercise shared integer UI raster and touch mapping')
+    parser.add_argument('--presentation-surfaces', action='store_true', help='Exercise geometric masks and a live UI camera viewport')
     args = parser.parse_args()
-    prepare(args.project.resolve(), modal=args.modal, ui_grid=args.ui_grid)
+    prepare(args.project.resolve(), modal=args.modal, ui_grid=args.ui_grid, presentation_surfaces=args.presentation_surfaces)

@@ -199,6 +199,7 @@ mod tests {
         )]);
         let mut rgba = vec![0; 6 * 6 * 4];
         Canvas {
+            masks: &[],
             width: 6,
             height: 6,
             pixels: &mut rgba,
@@ -253,6 +254,7 @@ mod tests {
         )]);
         let mut rgba = vec![0; 8];
         let mut canvas = Canvas {
+            masks: &[],
             width: 2,
             height: 1,
             pixels: &mut rgba,

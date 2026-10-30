@@ -17,6 +17,7 @@ const artifactFiles = [
   'pkg/engine_web_bg.wasm',
   'player-runtime.js',
   'game-host-ui.js',
+  'game-host-ui-masks.js',
   'game-host-ui-stylized.js',
   'game-host-ui-images.js',
   'game-host-widgets.js',

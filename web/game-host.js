@@ -16,6 +16,7 @@ export class GameHost extends AudioDevice {
       pointerWorld = () => null,
       pointerRay = () => null,
       projectWorldPoints = null,
+      presentUiViews = null,
       inspectAudio = null,
       decodeFlac = null,
       decodeCompressed = null,
@@ -31,6 +32,7 @@ export class GameHost extends AudioDevice {
     this.pointerWorld = pointerWorld;
     this.pointerRay = pointerRay;
     this.projectWorldPoints = projectWorldPoints;
+    this.presentUiViews = presentUiViews;
     this.pointer = null;
     this.ray = null;
     this.pointerCanvas = null;
@@ -351,6 +353,7 @@ export class GameHost extends AudioDevice {
     if (transition) this.transitionAudio(transition);
     else this.configureAudio(scene);
     this.ui.reset();
+    this.presentUiViews?.(null, this.ui.report, 1, 0, 0);
     this.clearInput();
     this.pointerLockError = null;
     this.keyboardCodes.clear();
@@ -654,6 +657,7 @@ export class GameHost extends AudioDevice {
   reset() {
     this.resetAudio();
     this.ui.reset();
+    this.presentUiViews?.(null, this.ui.report, 1, 0, 0);
     this.clearInput();
   }
   update(
@@ -671,6 +675,7 @@ export class GameHost extends AudioDevice {
     this.updateControllerFeedback(simulation, playing && running);
     if (!playing) {
       this.layer.hidden = true;
+      this.presentUiViews?.(null, { ...this.ui.report, elements: {} }, 1, 0, 0);
       this.stopVoices();
       return;
     }
@@ -683,6 +688,18 @@ export class GameHost extends AudioDevice {
     const previousModal = this.ui.report.routing?.active_modal;
     const previousLifetimes = this.ui.report.routing?.lifetimes;
     this.ui.render(scene, simulation, this.projectWorldPoints, alpha);
+    if (this.presentUiViews) {
+      const canvas = this.canvas.getBoundingClientRect(),
+        layer = this.layer.getBoundingClientRect();
+      const scale = (this.canvas.width || canvas.width) / (canvas.width || 1);
+      this.presentUiViews(
+        simulation,
+        this.ui.report,
+        scale,
+        (layer.left - canvas.left) * scale,
+        (layer.top - canvas.top) * scale,
+      );
+    }
     const currentLifetimes = this.ui.report.routing?.lifetimes;
     if (
       previousLifetimes &&

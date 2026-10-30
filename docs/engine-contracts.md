@@ -571,7 +571,11 @@ GPU caches are derived; complete candidate geometry validates before publication
 `docs/vertex-programs.md` defines presentation-only local displacement with an
 enforced radius. Color/depth/shadows share the hook; picking/collision retain
 original geometry and unsupported animation combinations reject explicitly.
-`docs/render-textures.md` defines one-way secondary-camera material textures.
+`docs/render-textures.md` defines one-way secondary-camera material textures and
+bounded UI viewports. Reuse admitted GPU targets; UI mask geometry and view-local
+picking share resolved coordinates. Host surfaces belong to their current runtime
+and never enter snapshots. `docs/ui-visuals.md` defines inherited geometric masks:
+painting and pointer observations share shapes, while layout/focus remain rectangular.
 Exclude consumers from producer views and release draw bindings before retiring
 target allocations. `docs/gpu-particles.md` defines compute-only visual effects:
 saved source/phase inputs are authoritative, GPU buffers never enter saves and

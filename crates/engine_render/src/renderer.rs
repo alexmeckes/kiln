@@ -364,7 +364,12 @@ struct ScenePipelines {
     additive_trails_xy: wgpu::RenderPipeline,
 }
 
+#[path = "renderer_ui_views.rs"]
+mod ui_views;
+
 pub struct SceneRenderer {
+    ui_views: ui_views::Views,
+    ui_view_surfaces: Vec<engine_features::UiViewSurface>,
     pending_upload: Option<upload::PendingUpload>,
     #[cfg(target_arch = "wasm32")]
     canvas: web_sys::HtmlCanvasElement,
@@ -1092,6 +1097,7 @@ impl SceneRenderer {
                 ..Default::default()
             },
         );
+        let ui_views = ui_views::Views::new(&device, config.format);
         #[cfg(not(target_arch = "wasm32"))]
         let ui_overlay = ui_overlay::Overlay::new(&device, config.format);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1120,6 +1126,8 @@ impl SceneRenderer {
             logical_size: [width as f32, height as f32],
             #[cfg(not(target_arch = "wasm32"))]
             ui_overlay,
+            ui_views,
+            ui_view_surfaces: Vec::new(),
             surface,
             #[cfg(not(target_arch = "wasm32"))]
             offscreen_output,
@@ -2393,6 +2401,49 @@ impl SceneRenderer {
             return String::new();
         };
         let (origin, direction) = self.effective_camera().ray(self.aspect(), nx, ny);
+        self.pick_ray(entities, origin, direction, self.raster_observer_camera())
+    }
+    /// Normalized top-left coordinates within a named view, independently of
+    /// its optional screen overlay. Producer filtering and LOD match that view.
+    pub fn pick_view(
+        &self,
+        entities: &[RenderEntity],
+        name: &str,
+        nx: f32,
+        ny: f32,
+    ) -> Result<String, RenderError> {
+        if !nx.is_finite() || !ny.is_finite() {
+            return Err(error("View coordinates must be finite"));
+        }
+        let config = self.selected_render_config(entities)?;
+        let view = config
+            .views
+            .iter()
+            .find(|v| v.id == name)
+            .ok_or_else(|| error("Unknown named view"))?;
+        if !self.render_pipeline_ready(entities) {
+            return Err(error("Named view pipeline is not admitted"));
+        }
+        if !(0.0..1.0).contains(&nx) || !(0.0..1.0).contains(&ny) {
+            return Ok(String::new());
+        }
+        let camera =
+            Camera::parse(&serde_json::to_string(&view.camera).map_err(error)?).map_err(error)?;
+        let (origin, direction) = camera.ray(view.size[0] as f32 / view.size[1] as f32, nx, ny);
+        let source: Vec<_> = entities
+            .iter()
+            .filter(|e| e.view_texture.is_none())
+            .cloned()
+            .collect();
+        Ok(self.pick_ray(&source, origin, direction, camera))
+    }
+    fn pick_ray(
+        &self,
+        entities: &[RenderEntity],
+        origin: Vec3,
+        direction: Vec3,
+        camera: Camera,
+    ) -> String {
         if let Ok(quads) = sprites::quads(entities)
             && let Some(id) = sprites::pick(&quads, origin, direction)
         {
@@ -2400,14 +2451,22 @@ impl SceneRenderer {
         }
         let mut best = (f32::INFINITY, String::new());
         for authored in entities {
-            let selected = self.mesh_level_selection(authored);
+            let selected = self.mesh_level_selection_at(authored, camera);
             let entity = &selected[if selected.len() == 2 && selected[0].1 >= 0.5 {
                 1
             } else {
                 0
             }]
             .0;
-            if !entity.active || !self.geometry_visible(entity) {
+            if !entity.active
+                || !entity.lod.as_ref().is_none_or(|lod| {
+                    lod.visible_at(
+                        camera
+                            .eye()
+                            .distance(entity_matrix(entity).transform_point3(Vec3::ZERO)),
+                    )
+                })
+            {
                 continue;
             }
             let inverse = entity_matrix(entity).inverse();
@@ -2480,8 +2539,7 @@ impl SceneRenderer {
             } else if let Some(source) = &entity.terrain {
                 // Picking can precede first draw: generate the same selected tier
                 // on CPU rather than falling back to a box or stale cached mesh.
-                let distance = self
-                    .raster_observer_camera()
+                let distance = camera
                     .eye()
                     .distance(entity_matrix(entity).transform_point3(Vec3::ZERO));
                 source.sampled_mesh(distance).ok().and_then(|mesh| {
@@ -3819,6 +3877,8 @@ impl SceneRenderer {
             [self.config.width, self.config.height],
             self.primary_compensation(),
         );
+        self.ui_views
+            .draw(self, &mut encoder, &view, &prepared, &config)?;
         #[cfg(not(target_arch = "wasm32"))]
         self.ui_overlay.draw(&mut encoder, &view);
         self.queue.submit([encoder.finish()]);

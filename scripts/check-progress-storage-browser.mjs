@@ -15,6 +15,7 @@ for (const name of [
   'game-host.js',
   'controller-device.js',
   'game-host-ui.js',
+  'game-host-ui-masks.js',
   'game-host-ui-images.js',
   'game-host-widgets.js',
   'game-host-audio.js',

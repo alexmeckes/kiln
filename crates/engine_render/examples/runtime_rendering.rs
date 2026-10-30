@@ -1,4 +1,6 @@
 //! Small GPU contract fixture, no window or game. Writes shared browser inputs.
+#[path = "../../engine_features/examples/support/presentation_surfaces.rs"]
+mod surfaces;
 use engine_core::EngineBuilder;
 use engine_model::Scene;
 use engine_render::SceneRenderer;
@@ -101,6 +103,8 @@ fn main() -> Result<(), String> {
         json!({"name":"gpu_start","scene":gpu_scene(0),"time":0,"requires_compute":true}),
         json!({"name":"gpu_shift","scene":gpu_scene(30),"time":0,"requires_compute":true}),
         json!({"name":"mesh_edited","scene":edited_mesh,"time":0}),
+        json!({"name":"ui_view_red","scene":surfaces::scene([1.,0.,0.]),"time":0}),
+        json!({"name":"ui_view_blue","scene":surfaces::scene([0.,0.,1.]),"time":0}),
     ];
     let fixture = json!({"program":program,"program_id":id,"camera":camera,"cases":cases});
     std::fs::write(
@@ -124,6 +128,15 @@ fn main() -> Result<(), String> {
         let entities = engine.presentation();
         pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
         renderer.set_presentation_time(case["time"].as_f64().unwrap() as f32)?;
+        let layout = engine_features::resolve_world_ui_layout(
+            engine.world(),
+            &engine_features::UiLayoutRequest {
+                device: None,
+                viewport: [320., 240.],
+                scroll: Default::default(),
+            },
+        )?;
+        renderer.set_ui_views(layout.view_surfaces(1.)?)?;
         renderer.draw_entities(&entities, &[])?;
         let capture = renderer.capture_rgba()?;
         let name = case["name"].as_str().unwrap();
@@ -137,15 +150,53 @@ fn main() -> Result<(), String> {
         if renderer.capture_rgba()?.rgba != capture.rgba {
             return Err(format!("{name}: restore redraw differs"));
         }
-        observations.push(
-            json!({"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true}),
-        );
+        if name.starts_with("ui_view_") {
+            let pick: Value = serde_json::from_str(&renderer.pick_ui_view(
+                &entities,
+                surfaces::VIEW,
+                [84., 84.],
+            )?)
+            .unwrap();
+            if pick["entity"] != surfaces::SOURCE
+                || renderer.pick_ui_view(&entities, surfaces::VIEW, [21., 21.])? != "null"
+                || !renderer.pick(&entities, 0.5, 0.5).is_empty()
+            {
+                return Err("UI view pick/mask/primary separation failed".into());
+            }
+            renderer.resize(640, 480)?;
+            pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
+            renderer.set_ui_views(layout.view_surfaces(2.)?)?;
+            renderer.draw_entities(&entities, &[])?;
+            let resized: Value = serde_json::from_str(&renderer.pick_ui_view(
+                &entities,
+                surfaces::VIEW,
+                [168., 168.],
+            )?)
+            .unwrap();
+            if resized != pick {
+                return Err("Resized view pick differs".into());
+            }
+            renderer.resize(320, 240)?;
+            pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
+            renderer.set_ui_views(layout.view_surfaces(1.)?)?;
+            renderer.draw_entities(&entities, &[])?;
+            if renderer.capture_rgba()?.rgba != capture.rgba {
+                return Err("Resize restoration changed pixels".into());
+            }
+        }
+        observations.push(json!({"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout}));
     }
-    for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 8)] {
+    for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 8), (9, 10)] {
         if observations[a]["pixel_sha256"] == observations[b]["pixel_sha256"] {
             return Err("Expected visual difference absent".into());
         }
     }
+    renderer.set_ui_views(Vec::new())?;
+    std::fs::write(
+        output.join("ui-layouts.json"),
+        serde_json::to_vec_pretty(&observations).unwrap(),
+    )
+    .map_err(|e| e.to_string())?;
     // Malformed candidate admission must leave the last usable configuration live.
     let mut builder = EngineBuilder::new();
     builder.add_plugin(engine_features::FeaturesPlugin)?;

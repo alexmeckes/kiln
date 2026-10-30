@@ -19,6 +19,7 @@ const identityFiles = [
   'pkg/engine_web.js',
   'player-runtime.js',
   'game-host-ui.js',
+  'game-host-ui-masks.js',
   'game-host-ui-images.js',
 ];
 const identities = async () =>

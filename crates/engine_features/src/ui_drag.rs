@@ -172,6 +172,8 @@ pub struct UiDragCollection {
 pub struct UiDragElement {
     pub rect: [f32; 4],
     pub clip: [f32; 4],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clip_masks: Vec<crate::UiResolvedMask>,
     pub z_index: i32,
     #[serde(default)]
     pub interactive: bool,
@@ -199,6 +201,7 @@ impl UiDragObservation {
                         UiDragElement {
                             rect: e.rect,
                             clip: e.clip,
+                            clip_masks: e.clip_masks.clone(),
                             z_index: e.z_index,
                             interactive: e.interactive,
                             visible: e.visible,
@@ -318,6 +321,7 @@ fn top_interactive_at(report: &UiDragObservation, point: [f32; 2]) -> Option<&st
                 && available(element)
                 && contains(element.rect, point)
                 && contains(element.clip, point)
+                && crate::ui_masks_contain(&element.clip_masks, point)
         })
         .max_by(|(a, x), (b, y)| (x.z_index, a).cmp(&(y.z_index, b)))
         .map(|(id, _)| id.as_str())
@@ -404,6 +408,7 @@ pub fn ui_drag_observation_transition(
         || state.revisions.len() > crate::MAX_UI_ELEMENTS
         || report.elements.iter().any(|(id, e)| {
             !entity_id(id)
+                || crate::validate_ui_masks(&e.clip_masks).is_err()
                 || e.rect.iter().chain(&e.clip).any(|v| !v.is_finite())
                 || e.source.as_ref().is_some_and(|s| {
                     validate_ui_drag_source(&s.source).is_err()
@@ -501,11 +506,12 @@ pub fn ui_drag_observation_transition(
             && point.iter().all(|v| v.is_finite())
             && top_interactive_at(report, point) == Some(entity.as_str()) =>
         {
-            if let Some(e) = report
-                .elements
-                .get(&entity)
-                .filter(|e| available(e) && contains(e.rect, point) && contains(e.clip, point))
-                && let Some(source) = e.source.as_ref().filter(|s| !s.source.disabled)
+            if let Some(e) = report.elements.get(&entity).filter(|e| {
+                available(e)
+                    && contains(e.rect, point)
+                    && contains(e.clip, point)
+                    && crate::ui_masks_contain(&e.clip_masks, point)
+            }) && let Some(source) = e.source.as_ref().filter(|s| !s.source.disabled)
             {
                 let item = if let Some(collection) = &e.collection {
                     let local = [point[0] - e.rect[0], point[1] - e.rect[1]];

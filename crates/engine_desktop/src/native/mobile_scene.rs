@@ -453,6 +453,18 @@ impl SceneHost {
             viewport.size[1],
             &devices.resources.ui_images,
         )?;
+        let mut surfaces = frame.layout.view_surfaces(devices.scale as f32)?;
+        let origin = viewport.origin.map(|v| v as f32 * devices.scale as f32);
+        for surface in &mut surfaces {
+            for rect in std::iter::once(&mut surface.rect)
+                .chain(std::iter::once(&mut surface.clip))
+                .chain(surface.masks.iter_mut().map(|m| &mut m.rect))
+            {
+                rect[0] += origin[0];
+                rect[1] += origin[1];
+            }
+        }
+        devices.renderer.set_ui_views(surfaces)?;
         devices.renderer.set_ui_overlay_nearest(frame.bitmap_text);
         if frame.layout.grid.is_some() {
             let surface = self.pixels;

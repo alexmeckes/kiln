@@ -869,6 +869,7 @@ fn player_payloads(web: &Path, shell: WebShell) -> Result<Vec<(String, PathBuf)>
         ("audio-reverb.js", "audio-reverb.js"),
         ("audio-stretch.js", "audio-stretch.js"),
         ("game-host-ui.js", "game-host-ui.js"),
+        ("game-host-ui-masks.js", "game-host-ui-masks.js"),
         ("game-host-ui-stylized.js", "game-host-ui-stylized.js"),
         ("game-host-ui-images.js", "game-host-ui-images.js"),
         ("game-host-widgets.js", "game-host-widgets.js"),
@@ -1385,7 +1386,7 @@ mod build_profile_tests {
 mod payload_tests {
     use super::*;
 
-    const DEV: [&str; 27] = [
+    const DEV: [&str; 28] = [
         "index.html",
         "player.js",
         "player.css",
@@ -1400,6 +1401,7 @@ mod payload_tests {
         "audio-reverb.js",
         "audio-stretch.js",
         "game-host-ui.js",
+        "game-host-ui-masks.js",
         "game-host-ui-stylized.js",
         "game-host-ui-images.js",
         "game-host-widgets.js",

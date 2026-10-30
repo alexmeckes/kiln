@@ -12,6 +12,7 @@ cargo test -p engine_assets --test material_program --locked
 node crates/engine_core/examples/verify_procedural_geometry.mjs
 node crates/engine_features/examples/verify_runtime_tweens.mjs
 node crates/engine_features/examples/verify_gpu_particles.mjs
+node crates/engine_features/examples/verify_controller_conformance.mjs
 ```
 
 Actual GPU output and browser capability rejection:
@@ -36,9 +37,20 @@ must produce identical pixels on the same device/backend. WebGL2 runs the portab
 cases and must reject compute particles during admission. It does not silently
 skip them or pretend to produce equivalent CPU effects.
 
+The UI cases add a named camera embedded in a nested rounded/elliptical mask,
+view-specific picking, resize and owner replacement. Browser screenshots include
+the DOM overlay to detect lower panels hiding GPU views. Real pointer clicks
+check a masked toggle's corner and center, followed by exact save/load. Complete
+native/Wasm layout reports are compared, including inherited mask geometry.
+Controller conformance additionally checks live outgoing fade clocks, interrupted
+fades, pause and checkpoint continuation; frozen fades remain the default.
+
 These checks establish actual feature execution, not exact pixel equality across
 GPUs, particle performance superiority, all host export/lifecycle behavior or
 physical collision with shader-displaced geometry. Native/Wasm complete-state
 parity is checked separately by the CPU fixtures.
 
 Recorded results: [2026-10-22 acceptance](runtime-rendering-acceptance.json).
+The [2026-10-30 presentation acceptance](presentation-surfaces-acceptance.json)
+records the extended UI/live-fade fixtures, real browser input, native package
+save/relaunch, and Android/iOS Simulator lifecycle and exact Wasm replay checks.

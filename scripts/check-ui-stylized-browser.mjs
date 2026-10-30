@@ -23,6 +23,7 @@ const report = {
     await Promise.all(
       [
         'web/game-host-ui.js',
+        'web/game-host-ui-masks.js',
         'web/game-host-ui-stylized.js',
         'web/game-host-ui-images.js',
         'web/game-host-widgets.js',

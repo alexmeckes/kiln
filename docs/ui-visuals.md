@@ -207,3 +207,33 @@ resolved face rectangle. Keyboard editing, IME and keyboard selection stay on
 that control. Toggles, sliders and select pickers forward activation through the
 same revision-guarded widget queue. Form faces without a positive painted size
 retain their logical hit rectangle and paint nothing.
+
+## Shared geometric masks
+
+Add `engine.ui_mask@1` beside `engine.ui@1`:
+
+```json
+{"kind":"ellipse"}
+```
+
+Other shapes are `{"kind":"rounded_rect","radius":16}` and
+`{"kind":"polygon","points":[[0,0],[1,0],[0.5,1]]}`. Polygon vertices must form a
+strictly convex polygon of 3–32 normalized points in either winding order. Radius
+is 0–4096 layout units, clamped to half the resolved width/height.
+
+The mask uses its owner's resolved rectangle and intersects the ordinary clip
+and every inherited mask, up to eight shapes. Layout descendants inherit it;
+a detached popup starts a fresh chain. Scroll and layout movement resample mask
+rectangles. Masks clip all paint, pointer hits, captured-pointer cancellation,
+drag/drop, collection touch and popup hover. Existing capture ownership and each
+control’s leave/cancel policy stay unchanged. Keyboard navigation and layout
+allocation retain rectangular bounds. This is geometric clipping, not arbitrary
+alpha-texture masking. Edge antialiasing is device-specific.
+
+The resolved `clip_masks` field is shared by browser/native painters and transient
+input observations. `UiResolvedElement::contains_point` and `UiResolvedMask::contains`
+provide Rust predicates; browser captured pointers call `ui_mask_hit` in Wasm.
+Transport observations validate mask bounds before use. Saves retain authored
+shapes; device geometry and SVG/GPU objects are reconstructed after restore.
+
+For live camera images in UI, see [interactive viewports](render-textures.md#interactive-ui-viewports).

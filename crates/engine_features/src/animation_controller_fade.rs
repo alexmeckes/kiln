@@ -1,0 +1,205 @@
+//! Bounded live outgoing graphs. Interruption retains the existing blend tree,
+//! so its clocks keep moving without capturing IK or synthesizing root travel.
+use super::*;
+type Pose = BTreeMap<String, Transform>;
+pub(super) const MAX_LIVE_SOURCES: usize = 4;
+
+pub(super) fn validate_shape(fade: &AnimationControllerFade, depth: usize) -> Result<(), String> {
+    if fade.transition >= 128 || fade.elapsed_ticks > 3600 || depth > MAX_LIVE_SOURCES {
+        return Err("Invalid controller fade or more than four live outgoing sources".into());
+    }
+    if let Some(source) = &fade.live {
+        if depth == MAX_LIVE_SOURCES
+            || !fade.from_pose.is_empty()
+            || !name(&source.state)
+            || source.blend.clips.len() > 32
+            || source.previous_clips.len() > 32
+        {
+            return Err("Live fade requires bounded outgoing clocks and no frozen pose".into());
+        }
+        if let Some(nested) = &source.fade {
+            validate_shape(nested, depth + 1)?;
+        }
+    } else {
+        if fade.from_pose.is_empty() || fade.from_pose.len() > 128 {
+            return Err("Frozen fade requires 1..128 joint poses".into());
+        }
+        for (joint, pose) in &fade.from_pose {
+            if !name(joint) {
+                return Err("Invalid fade joint name".into());
+            }
+            crate::rig::validate_pose(pose)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn advance(
+    controller: &AnimationController,
+    rig: &Rig,
+    fade: &mut Option<AnimationControllerFade>,
+    playing_tick: bool,
+) -> Result<(), String> {
+    let Some(current) = fade else {
+        return Ok(());
+    };
+    validate_shape(current, 0)?;
+    if let Some(source) = &mut current.live {
+        let node = controller
+            .states
+            .get(&source.state)
+            .ok_or("Missing outgoing state")?;
+        source.previous_clips = source.blend.clips.clone();
+        if playing_tick {
+            source.blend.clips = advance_clocks(node, rig, &source.previous_clips)?;
+        }
+        advance(controller, rig, &mut source.fade, playing_tick)?;
+    }
+    if playing_tick {
+        current.elapsed_ticks += 1;
+        let transition = controller
+            .transitions
+            .get(current.transition as usize)
+            .ok_or("Unknown outgoing fade transition")?;
+        if current.elapsed_ticks >= transition.blend_ticks {
+            *fade = None;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn prepare(
+    world: &EngineWorld,
+    id: &str,
+    controller: &AnimationController,
+    parameters: &AnimationParameters,
+    fade: &mut Option<AnimationControllerFade>,
+) -> Result<(), String> {
+    let Some(current) = fade else {
+        return Ok(());
+    };
+    validate_shape(current, 0)?;
+    if let Some(source) = &mut current.live {
+        let node = controller
+            .states
+            .get(&source.state)
+            .ok_or("Missing outgoing state")?;
+        let graph = &controller.graphs[&node.graph];
+        source.blend.sampled_parameters = crate::animation_blend::parameters(graph, parameters)?;
+        source.blend.sampled_tick = world.tick();
+        source.blend.weights =
+            crate::animation_blend::evaluate_graph(world, id, graph, &source.blend)?.1;
+        prepare(world, id, controller, parameters, &mut source.fade)?;
+    }
+    Ok(())
+}
+
+pub(super) fn apply(
+    world: &EngineWorld,
+    id: &str,
+    controller: &AnimationController,
+    state: &AnimationControllerState,
+    poses: &mut Pose,
+) -> Result<(), String> {
+    if let Some(fade) = &state.fade {
+        validate_shape(fade, 0)?;
+        apply_inner(world, id, controller, &state.state, state, fade, poses)?;
+    }
+    Ok(())
+}
+
+fn apply_inner(
+    world: &EngineWorld,
+    id: &str,
+    controller: &AnimationController,
+    selected: &str,
+    state: &AnimationControllerState,
+    fade: &AnimationControllerFade,
+    poses: &mut Pose,
+) -> Result<(), String> {
+    let transition = controller
+        .transitions
+        .get(fade.transition as usize)
+        .ok_or("Unknown fade transition")?;
+    if transition.to != selected
+        || transition.blend_ticks == 0
+        || fade.elapsed_ticks >= transition.blend_ticks
+        || (transition.fade_mode == AnimationFadeMode::Live) != fade.live.is_some()
+    {
+        return Err("Fade source, target or progress disagrees with its transition".into());
+    }
+    let from = if let Some(source) = &fade.live {
+        if transition.from != "*" && transition.from != source.state {
+            return Err("Live outgoing state disagrees with transition source".into());
+        }
+        let node = controller
+            .states
+            .get(&source.state)
+            .ok_or("Unknown outgoing state")?;
+        let graph = &controller.graphs[&node.graph];
+        let rig = world.get::<Rig>(id).ok_or("Missing outgoing rig")?;
+        crate::animation_blend::validate_clocks(graph, rig, &source.blend)?;
+        validate_sync_clocks(node, rig, &source.blend.clips)?;
+        let mut prior = source.blend.clone();
+        prior.clips = source.previous_clips.clone();
+        crate::animation_blend::validate_clocks(graph, rig, &prior)?;
+        validate_sync_clocks(node, rig, &prior.clips)?;
+        let expected = if state.advanced {
+            advance_clocks(node, rig, &prior.clips)?
+        } else {
+            prior.clips
+        };
+        if expected != source.blend.clips
+            || !source.blend.playing
+            || source.blend.sampled_tick != state.decision.tick
+            || source.blend.sampled_parameters
+                != crate::animation_blend::parameters(graph, &state.sampled_parameters)?
+        {
+            return Err("Live outgoing clocks or sampled parameters disagree".into());
+        }
+        let (mut from, weights) =
+            crate::animation_blend::evaluate_graph(world, id, graph, &source.blend)?;
+        if weights != source.blend.weights {
+            return Err("Live outgoing graph weights disagree".into());
+        }
+        crate::root_motion::strip_pose(world, id, &mut from)?;
+        if let Some(nested) = &source.fade {
+            apply_inner(
+                world,
+                id,
+                controller,
+                &source.state,
+                state,
+                nested,
+                &mut from,
+            )?;
+        }
+        from
+    } else {
+        fade.from_pose.clone()
+    };
+    if poses.keys().ne(from.keys()) {
+        return Err("Fade source must contain exactly the rig joints".into());
+    }
+    if let Some(root) = world.get::<RootMotion>(id) {
+        let joint = world
+            .get::<Joint>(&root.source_joint)
+            .ok_or("Missing root-motion joint")?;
+        for axis in 0..3 {
+            if root.axes[axis]
+                && from[&joint.name].translation[axis] != joint.rest.translation[axis]
+            {
+                return Err("Fade must preserve extracted translation axes at rest".into());
+            }
+        }
+    }
+    for (joint, pose) in poses {
+        *pose = crate::rig::blend_pose(
+            &from[joint],
+            pose,
+            fade.elapsed_ticks as f32 / transition.blend_ticks as f32,
+        );
+        crate::rig::validate_pose(pose)?;
+    }
+    Ok(())
+}

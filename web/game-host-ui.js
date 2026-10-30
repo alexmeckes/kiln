@@ -1,3 +1,4 @@
+import { UiMaskClips, viewOcclusion } from './game-host-ui-masks.js';
 import {
   pickUiPaint,
   textEffectCopies,
@@ -109,6 +110,7 @@ export class GameHostUi {
     this.unlock = unlock;
     this.onError = onError;
     this.nodes = new Map();
+    this.maskClips = new UiMaskClips(layer);
     this.widgets = new WidgetDevices(this);
     this.collectionTouch = new CollectionTouch(this);
     // Cache only values this adapter has written, never authored/layout state.
@@ -123,6 +125,7 @@ export class GameHostUi {
     this.released = new Map();
     this.scroll = {};
     this.report = emptyReport();
+    this.viewportElements = [];
     this.scene = null;
     this.simulation = null;
     this.enabled = false;
@@ -223,12 +226,14 @@ export class GameHostUi {
       node.remove();
     }
     this.nodes.clear();
+    this.maskClips.clear();
     this.nodeValues = new WeakMap();
     this.controlSignatures.clear();
     this.focusIds.clear();
     this.scrollTargets.clear();
     this.scroll = {};
     this.report = emptyReport();
+    this.viewportElements = [];
     this.scene = null;
     this.simulation = null;
     this.rejectedControls = 0;
@@ -343,6 +348,9 @@ export class GameHostUi {
     if (this.report.routing && Object.keys(this.report.popups || {}).length)
       this.transitionFocus({ kind: 'reconcile' });
     this.transitionPopup();
+    this.viewportElements = Object.entries(this.report.elements).filter(
+      ([, e]) => e.viewport && e.visible,
+    );
     // All controls are sibling DOM nodes. Stable ranks preserve Rust's paint/hit
     // order even when a lower UUID is spawned or its device node is recreated.
     const stackOrder = new Map(
@@ -505,7 +513,11 @@ export class GameHostUi {
           'hidden',
           !resolved.visible || rect[2] <= 0 || rect[3] <= 0,
         );
-        this.writeGeometry(paintNode, { rect, clip: resolved.paint_clip || resolved.clip });
+        this.writeGeometry(paintNode, {
+          rect,
+          clip: resolved.paint_clip || resolved.clip,
+          clip_masks: resolved.clip_masks,
+        });
         this.write(node, 'property', 'ariaLabel', textReport?.plain_text ?? ui.text);
         this.writeColor(node, 'background', [0, 0, 0, 0]);
         this.write(node, 'style', 'boxShadow', '');
@@ -550,6 +562,7 @@ export class GameHostUi {
         this.writeGeometry(node.paintControl, {
           rect: uiFaceRect(resolved.rect, paint, inherited),
           clip: resolved.paint_clip || resolved.clip,
+          clip_masks: resolved.clip_masks,
         });
         const face = uiFaceRect(resolved.rect, paint, inherited);
         this.write(
@@ -613,6 +626,7 @@ export class GameHostUi {
         this.writeGeometry(node.baseNode, {
           rect: uiFaceRect(resolved.rect, null, inherited),
           clip: resolved.paint_clip || resolved.clip,
+          clip_masks: resolved.clip_masks,
         });
         this.write(node.baseNode, 'property', 'hidden', !resolved.visible);
         this.writeColor(
@@ -628,6 +642,7 @@ export class GameHostUi {
         delete node.baseNode;
         this.writeImage(node, resolved.image, simulation);
       }
+      if (resolved.viewport) this.writeColor(node, 'background', [0, 0, 0, 0]);
       this.write(node, 'style', 'zIndex', String(stackOrder.get(id) * 2));
       if (separatePaint || node.paintControl)
         this.write(paintNode, 'style', 'zIndex', String(stackOrder.get(id) * 2 + 1));
@@ -664,6 +679,7 @@ export class GameHostUi {
         this.widgets.forget(id);
         delete this.scroll[id];
       }
+    this.maskClips.prune();
     if (this.report.routing) this.transitionFocus({ kind: 'reconcile' });
     else if (this.focused && !this.focusIds.has(this.focused)) this.focus(null);
   }
@@ -733,6 +749,7 @@ export class GameHostUi {
           {
             rect: element.rect,
             clip: element.clip,
+            clip_masks: element.clip_masks || [],
             z_index: element.z_index,
             visible: element.visible,
             interactive: element.interactive === true,
@@ -1226,11 +1243,26 @@ export class GameHostUi {
   }
   writeGeometry(node, resolved) {
     const values = this.values(node);
+    const ownerId =
+      node.dataset.entityId?.replace(/-(face|base)$/, '') || node.dataset.paintControlId;
+    const owner = this.report.elements[ownerId];
+    const occluders = this.viewportElements
+      .filter(
+        ([id, e]) =>
+          e.viewport &&
+          e.visible &&
+          owner &&
+          (e.z_index > owner.z_index || (e.z_index === owner.z_index && id > ownerId)),
+      )
+      .map(([, e]) => ({ rect: e.rect, clip: e.clip, clip_masks: e.clip_masks }));
+    const occlusionSignature = JSON.stringify(occluders);
     if (
       values.geometry &&
       resolved.rect.every((v, i) => v === values.geometry[i]) &&
       resolved.clip.every((v, i) => v === values.geometry[i + 4]) &&
-      values.gridSignature === JSON.stringify(this.report.grid)
+      values.gridSignature === JSON.stringify(this.report.grid) &&
+      values.maskSignature === JSON.stringify(resolved.clip_masks || []) &&
+      values.occlusionSignature === occlusionSignature
     )
       return;
     const grid = this.report.grid,
@@ -1238,7 +1270,7 @@ export class GameHostUi {
       dpr = globalThis.devicePixelRatio || 1,
       origin = grid?.origin?.map((v) => v / dpr) || [0, 0];
     const [x, y, w, h] = resolved.rect,
-      [cx, cy, cw, ch] = resolved.clip;
+      maskSignature = JSON.stringify(resolved.clip_masks || []);
     const style = {
       left: `${origin[0] + x * factor}px`,
       top: `${origin[1] + y * factor}px`,
@@ -1250,10 +1282,14 @@ export class GameHostUi {
       transformOrigin: '0 0',
       imageRendering: grid ? 'pixelated' : '',
       // Rust supplies both rectangles. CSS only applies that clipping result.
-      clipPath: `inset(${Math.max(0, cy - y)}px ${Math.max(0, x + w - cx - cw)}px ${Math.max(0, y + h - cy - ch)}px ${Math.max(0, cx - x)}px)`,
+      clipPath: this.maskClips.clip(node, resolved),
+      maskImage: viewOcclusion(resolved.rect, occluders),
+      maskMode: 'luminance',
     };
     for (const [key, value] of Object.entries(style)) this.write(node, 'style', key, value);
     values.geometry = [...resolved.rect, ...resolved.clip];
+    values.maskSignature = maskSignature;
+    values.occlusionSignature = occlusionSignature;
     values.gridSignature = JSON.stringify(this.report.grid);
   }
   createNode(id, tag, formProxy = false) {
@@ -1506,13 +1542,16 @@ export class GameHostUi {
     if (!owner || !this.enabled) return;
     if (!owner.control && !owner.drag) {
       const point = this.dragCoordinates(event),
-        clip = this.report.elements[owner.entity]?.clip;
+        element = this.report.elements[owner.entity],
+        clip = element?.clip;
       if (
         clip &&
         (point[0] < clip[0] ||
           point[1] < clip[1] ||
           point[0] >= clip[0] + clip[2] ||
-          point[1] >= clip[1] + clip[3])
+          point[1] >= clip[1] + clip[3] ||
+          (element.clip_masks?.length &&
+            !this.simulation.ui_mask_hit(JSON.stringify({ masks: element.clip_masks, point }))))
       ) {
         owner.canceled = true;
         this.suppressClick.add(owner.entity);

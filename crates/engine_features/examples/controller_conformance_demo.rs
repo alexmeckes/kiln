@@ -1,5 +1,39 @@
 #[path = "support/controller_conformance.rs"]
 mod fixture;
+#[path = "support/presentation_surfaces.rs"]
+mod surfaces;
+
+fn live_continuation() -> Result<serde_json::Value, String> {
+    let scene = fixture::live_scene();
+    let inputs = fixture::tape();
+    let mut engine = fixture::builder()?.build(scene.clone(), 43)?;
+    let mut frames = vec![engine.snapshot()?];
+    let mut checkpoints = Vec::new();
+    for (index, input) in inputs.iter().enumerate() {
+        engine.step(input.clone())?;
+        frames.push(engine.snapshot()?);
+        if [6, 7, 9, 12, 14, 20].contains(&(index + 1)) {
+            checkpoints.push((index + 1, engine.checkpoint()?));
+        }
+    }
+    for (cut, checkpoint) in &checkpoints {
+        let mut restored = fixture::builder()?.build(scene.clone(), 43)?;
+        restored.restore(
+            serde_json::from_str(&serde_json::to_string(checkpoint).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?,
+        )?;
+        if restored.snapshot()? != frames[*cut] {
+            return Err("Live fade immediate restore differs".into());
+        }
+        for (index, input) in inputs.iter().enumerate().skip(*cut) {
+            restored.step(input.clone())?;
+            if restored.snapshot()? != frames[index + 1] {
+                return Err("Live fade continuation differs".into());
+            }
+        }
+    }
+    Ok(serde_json::json!({"frames":frames,"checkpoints":checkpoints,"exact_continuation":true}))
+}
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn run_controller_conformance() -> String {
@@ -87,6 +121,8 @@ pub fn run_controller_conformance() -> String {
             }
         }
         Ok(serde_json::json!({
+            "live_fades":live_continuation()?,
+            "ui_surfaces":surfaces::conformance()?,
             "catalog":engine.catalog(),
             "frames":frames,
             "checkpoints":checkpoints,

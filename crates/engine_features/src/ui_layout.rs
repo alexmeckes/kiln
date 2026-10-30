@@ -151,6 +151,8 @@ impl UiLayoutRequest {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiResolvedElement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<crate::UiViewport>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub face_chain: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,6 +182,8 @@ pub struct UiResolvedElement {
     /// Actual painted/hittable part of this element, intersected with viewport
     /// and ancestor clips. Children may extend beyond it for visible overflow.
     pub clip: [f32; 4],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clip_masks: Vec<crate::UiResolvedMask>,
     /// Scrollable inner content extent, excluding padding; at least inner size.
     pub content_size: [f32; 2],
     pub scroll: [f32; 2],
@@ -652,6 +656,8 @@ impl<'a> Tree<'a> {
             heights: RefCell::new(BTreeMap::new()),
         };
         tree.measure_containers()?;
+        crate::ui_mask::validate_source(source)?;
+        crate::ui_viewport::validate_source(source)?;
         Ok(tree)
     }
     fn measure_containers(&mut self) -> Result<(), String> {
@@ -1351,6 +1357,8 @@ impl Resolver<'_, '_> {
         self.report.elements.insert(
             id.into(),
             UiResolvedElement {
+                clip_masks: Vec::new(),
+                viewport: None,
                 face_chain: chain,
                 paint_clip: has_paint_clip.then_some(ancestor_clip),
                 drag_source: None,
@@ -1674,6 +1682,8 @@ fn resolve_from_source_projected(
     }
     // Modal-covered controls remain painted, but cannot compete for activation.
     // Diagnose overlap only after shared routing has resolved that eligibility.
+    crate::ui_mask::apply(source, &mut resolver.report)?;
+    crate::ui_viewport::apply(source, &mut resolver.report)?;
     crate::ui_focus::apply(source, &mut resolver.report)?;
     let active = resolver
         .report
@@ -1783,6 +1793,7 @@ fn resolve_from_source_projected(
                     id.clone(),
                     crate::UiPopupHoverSurface {
                         clip: element.clip,
+                        clip_masks: element.clip_masks.clone(),
                         z_index: element.z_index,
                     },
                 )

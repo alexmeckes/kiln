@@ -381,6 +381,7 @@ fn dormant_cue_variants_are_in_export_manifest_and_verified_payload() {
         "audio-reverb.js",
         "audio-stretch.js",
         "game-host-ui.js",
+        "game-host-ui-masks.js",
         "game-host-ui-images.js",
         "game-host-widgets.js",
         "desktop-storage.js",

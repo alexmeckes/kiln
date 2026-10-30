@@ -233,3 +233,45 @@ fn long_lists_keep_keyboard_focus_visible_and_use_source_indices() {
     commit(&mut ui, &mut engine);
     assert_eq!(value(&engine), UiValue::Selections(vec!["id125".into()]));
 }
+
+#[test]
+fn masked_toggle_paint_and_pointer_hits_use_the_same_shape() {
+    let engine = engine(json!({"kind":"toggle","initial":false}))
+        .edited_candidate(|w| {
+            w.insert(ID, UiMask::Ellipse)?;
+            let mut element = w.get::<UiElement>(ID).unwrap().clone();
+            element.background = [1., 0., 0., 1.];
+            element.text.clear();
+            w.insert(ID, element)?;
+            Ok(())
+        })
+        .unwrap();
+    let mut ui = NativeUi::new();
+    let frame = ui.render(engine.world(), 320, 180).unwrap();
+    let pixel = |x: usize, y: usize| &frame.rgba[(y * 320 + x) * 4..(y * 320 + x) * 4 + 4];
+    assert_eq!(pixel(9, 9), [0, 0, 0, 0]);
+    assert!(pixel(100, 50)[3] > 0);
+    assert!(ui.hit([9., 9.], true).is_none());
+    assert_eq!(ui.hit([100., 50.], true), Some(ID.into()));
+    ui.pointer_move([9., 9.]);
+    ui.pointer_button(true);
+    ui.pointer_button(false);
+    assert!(ui.take_input(engine.world()).unwrap().messages.is_empty());
+}
+
+#[path = "../../engine_features/examples/support/presentation_surfaces.rs"]
+mod surfaces;
+#[test]
+fn view_images_erase_lower_panels_only_within_their_shared_mask() {
+    let mut b = EngineBuilder::new();
+    b.add_plugin(FeaturesPlugin).unwrap();
+    let e = b.build(surfaces::scene([1., 0., 0.]), 17).unwrap();
+    let mut ui = NativeUi::new();
+    let frame = ui.render(e.world(), 320, 240).unwrap();
+    let pixel = |x: usize, y: usize| &frame.rgba[(y * 320 + x) * 4..(y * 320 + x) * 4 + 4];
+    assert_eq!(pixel(84, 84), [0, 0, 0, 0]);
+    assert_eq!(pixel(21, 21)[3], 255);
+    assert!(pixel(240, 70)[1] > 100);
+    assert_eq!(ui.hit([181., 21.], true), None);
+    assert_eq!(ui.hit([240., 70.], true), Some(surfaces::BUTTON.into()));
+}

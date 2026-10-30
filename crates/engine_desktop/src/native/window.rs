@@ -214,6 +214,7 @@ fn prepare_devices(
     // at the rejected scene. The caller repaints its retained UI on rejection.
     let previous_camera = renderer.camera_json();
     let drawing = (|| {
+        renderer.set_ui_views(frame.layout.view_surfaces(device.scale)?)?;
         renderer.set_ui_overlay_nearest(frame.bitmap_text);
         if frame.layout.grid.is_some() {
             renderer.set_ui_overlay(
@@ -1117,6 +1118,8 @@ impl Player {
             &self.resources.ui_images,
             &projections,
         )?;
+        self.renderer
+            .set_ui_views(frame.layout.view_surfaces(self.scale as f32)?)?;
         self.renderer.set_ui_overlay_nearest(frame.bitmap_text);
         if frame.layout.grid.is_some() {
             self.renderer.set_ui_overlay(

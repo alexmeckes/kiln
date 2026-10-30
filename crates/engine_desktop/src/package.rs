@@ -139,6 +139,7 @@ impl DesktopConfig {
                 "controller-device.js",
                 "game-host-audio.js",
                 "game-host-ui.js",
+                "game-host-ui-masks.js",
                 "game-host-ui-stylized.js",
                 "game-host-ui-images.js",
                 "desktop-storage.js",
@@ -212,6 +213,7 @@ pub(crate) fn allowed_payload(path: &str) -> bool {
             | "audio-reverb.js"
             | "audio-stretch.js"
             | "game-host-ui.js"
+            | "game-host-ui-masks.js"
             | "game-host-ui-stylized.js"
             | "game-host-ui-images.js"
             | "game-host-widgets.js"
@@ -392,6 +394,7 @@ pub(crate) fn test_package() -> (tempfile::TempDir, std::path::PathBuf, Verified
         "controller-device.js",
         "game-host-audio.js",
         "game-host-ui.js",
+        "game-host-ui-masks.js",
         "game-host-ui-stylized.js",
         "game-host-ui-images.js",
         "game-host-widgets.js",
@@ -443,7 +446,11 @@ mod tests {
     #[test]
     fn browser_runtime_modules_are_admitted_and_required() {
         let (_temp, _root, package) = test_package();
-        for module in ["renderer-recovery.js", "game-host-ui-stylized.js"] {
+        for module in [
+            "renderer-recovery.js",
+            "game-host-ui-stylized.js",
+            "game-host-ui-masks.js",
+        ] {
             assert!(allowed_payload(module));
             let mut config = package.config.clone();
             config.payloads.retain(|payload| payload.path != module);

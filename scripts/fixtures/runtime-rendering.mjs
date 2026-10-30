@@ -1,3 +1,4 @@
+import { GameHost } from '/game-host.js';
 // Same scenes as the native offscreen proof. Device pixels are compared within
 // each backend; native/Wasm simulation parity is verified by the CPU fixtures.
 import init, {
@@ -9,6 +10,12 @@ import init, {
 const check = (ok, message) => {
   if (!ok) throw new Error(message);
 };
+const stable = (value) =>
+  JSON.stringify(value, function (key, v) {
+    return v && !Array.isArray(v) && typeof v === 'object'
+      ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)))
+      : v;
+  });
 const hash = async (bytes) =>
   [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
     .map((b) => b.toString(16).padStart(2, '0'))
@@ -23,6 +30,7 @@ try {
     catalogSimulation.free();
   }
   const fixture = await (await fetch('/runtime-rendering-data.json')).json();
+  const nativeLayouts = await (await fetch('/runtime-ui-layouts.json')).json();
   const backend = new URL(location.href).searchParams.get('backend') || 'webgpu';
   const canvas = document.querySelector('#canvas');
   const renderer = await ArenaRenderer.create(canvas, backend);
@@ -74,6 +82,14 @@ try {
         continue;
       }
       await renderer.prepare_scene_render_pipeline(simulation);
+      const layout = JSON.parse(
+        simulation.ui_layout(JSON.stringify({ viewport: [320, 240], scroll: {} })),
+      );
+      check(
+        stable(layout) === stable(nativeLayouts.find((v) => v.name === item.name).layout),
+        `${item.name}: native/Wasm layout differs`,
+      );
+      renderer.set_ui_views(simulation, JSON.stringify(layout), 1, 0, 0);
       const pixels = await capture(simulation);
       check(simulation.checkpoint_json() === checkpoint, `${item.name}: draw mutated checkpoint`);
       simulation.restore_checkpoint(checkpoint);
@@ -96,6 +112,7 @@ try {
     [2, 3],
     [4, 5],
     [0, 8],
+    [9, 10],
   ])
     check(
       observations[a].pixel_sha256 !== observations[b].pixel_sha256,
@@ -106,6 +123,84 @@ try {
       observations[6].pixel_sha256 !== observations[7].pixel_sha256,
       'GPU particle phase did not change pixels',
     );
+  // Keep one existing fixture alive for physical browser pointer and DOM paint checks.
+  const uiCase = fixture.cases.find((v) => v.name === 'ui_view_red');
+  const simulation = new WasmSimulation(JSON.stringify(uiCase.scene), 17);
+  await renderer.prepare_scene_render_pipeline(simulation);
+  const host = new GameHost(canvas, document.querySelector('#game-ui'), {
+    onError: (e) => {
+      throw e;
+    },
+    presentUiViews: (sim, report, scale, x, y) =>
+      sim
+        ? renderer.set_ui_views(sim, JSON.stringify(report), scale, x, y)
+        : renderer.clear_ui_views(),
+  });
+  host.audioEnabled = false;
+  host.ui.unlock = () => {};
+  host.configure(uiCase.scene);
+  function draw() {
+    host.update(JSON.parse(simulation.game_host_state_json()), {
+      simulation,
+      running: true,
+      playing: true,
+    });
+    renderer.draw(simulation);
+  }
+  const owner = 'e5100000-0000-4000-8000-000000000003',
+    button = 'e5100000-0000-4000-8000-000000000004';
+  let saved;
+  window.surfaceLab = {
+    draw,
+    value: () => host.ui.report.elements[button].widget.value.value,
+    commit() {
+      simulation.action_step(1, JSON.stringify(host.input(simulation)));
+      draw();
+      return this.value();
+    },
+    save() {
+      saved = simulation.checkpoint_json();
+      return JSON.parse(saved);
+    },
+    load() {
+      host.reset();
+      simulation.restore_checkpoint(saved);
+      draw();
+      return JSON.parse(simulation.checkpoint_json());
+    },
+    pick(x, y) {
+      return JSON.parse(renderer.pick_ui_view(simulation, owner, x, y));
+    },
+    async resize() {
+      const stage = document.querySelector('#stage');
+      stage.style.width = '640px';
+      stage.style.height = '480px';
+      renderer.resize(640, 480);
+      await renderer.prepare_scene_render_pipeline(simulation);
+      draw();
+    },
+    async replace() {
+      // Destroy an owner before allocating another runtime of the same scene.
+      // An allocator may reuse its address; geometry must still be rejected.
+      const source = JSON.stringify(fixture.cases[9].scene);
+      const donor = WasmSimulation.editor(source, 17);
+      renderer.set_ui_views(donor, JSON.stringify(host.ui.report), 1, 0, 0);
+      donor.free();
+      const candidate = WasmSimulation.editor(source, 17);
+      await renderer.prepare_scene_render_pipeline(candidate);
+      renderer.draw(candidate);
+      let rejected = false;
+      try {
+        renderer.pick_ui_view(candidate, owner, 84, 84);
+      } catch {
+        rejected = true;
+      }
+      candidate.free();
+      draw();
+      return rejected;
+    },
+  };
+  draw();
   window.fixtureReport = {
     passed: true,
     backend,

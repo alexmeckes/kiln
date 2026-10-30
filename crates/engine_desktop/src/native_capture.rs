@@ -194,6 +194,7 @@ impl NativeCapture {
                 json!({"id": id, "visual": visual, "ui": element})
             })
             .collect();
+        renderer.set_ui_views(frame.layout.view_surfaces(1.)?)?;
         renderer.set_ui_overlay_nearest(frame.bitmap_text);
         renderer.set_ui_overlay(width, height, &frame.surface_rgba([width, height])?)?;
         let tick = engine.tick();

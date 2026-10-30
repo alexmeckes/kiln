@@ -301,6 +301,45 @@ pub fn curved_scene() -> Scene {
     scene
 }
 
+/// Same independent fixture with continuing outgoing graph clocks. Longer
+/// blends retain an interrupted source through pause, explicit sample and seek.
+#[allow(dead_code)] // Shared fixture is also included by frozen-controller-only tests.
+pub fn live_scene() -> Scene {
+    let mut scene = scene();
+    let clips = &mut scene
+        .entities
+        .get_mut(OWNER)
+        .unwrap()
+        .components
+        .get_mut(RIG)
+        .unwrap()["clips"];
+    for (name, duration) in [("short", 4), ("long", 12)] {
+        clips[name]["tracks"].as_array_mut().unwrap().push(json!({
+            "joint":"upper", "property":"rotation", "keys":[
+                {"tick":0,"value":[0,0,0,1]},
+                {"tick":duration/2,"value":glam::Quat::from_rotation_z(-0.6).to_array()},
+                {"tick":duration,"value":[0,0,0,1]}
+            ]
+        }));
+    }
+
+    let transitions = scene
+        .entities
+        .get_mut(OWNER)
+        .unwrap()
+        .components
+        .get_mut(CONTROLLER)
+        .unwrap()["transitions"]
+        .as_array_mut()
+        .unwrap();
+    for transition in transitions {
+        transition["fade_mode"] = json!("live");
+        transition["blend_ticks"] = json!(12);
+        transition["interruptible"] = json!(true);
+    }
+    scene
+}
+
 /// Each element is one complete fixed update, including intentional interruptions.
 pub fn tape() -> Vec<InputState> {
     let mut result = Vec::new();

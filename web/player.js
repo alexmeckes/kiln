@@ -55,6 +55,10 @@ const host = new GameHost(canvas, document.getElementById('game-ui'), {
   decodeFlac: (bytes) => WasmSimulation.decode_flac_audio(bytes),
   decodeCompressed: (bytes) => WasmSimulation.decode_compressed_audio(bytes),
   onAudioError: audioWarning,
+  presentUiViews: (simulation, report, scale, x, y) =>
+    simulation
+      ? renderer?.set_ui_views?.(simulation, JSON.stringify(report), scale, x, y)
+      : renderer?.clear_ui_views?.(),
   projectWorldPoints: (points) =>
     renderer ? JSON.parse(renderer.project_world_points(JSON.stringify(points))) : [],
   pointerRay: (x, y) => (renderer ? JSON.parse(renderer.pointer_ray(x, y)) : null),

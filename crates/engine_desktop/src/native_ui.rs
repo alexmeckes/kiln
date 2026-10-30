@@ -455,7 +455,7 @@ impl NativeUi {
             let paint = resolved.visual.as_ref().map(|visual| {
                 visual
                     .paint_released(
-                        contains(resolved.clip, self.pointer),
+                        resolved.contains_point(self.pointer),
                         self.pointer_owner.as_deref() == Some(id)
                             || self.drag.source() == Some(id)
                             || self.touches.values().any(|(owner, _)| owner == id)
@@ -845,11 +845,13 @@ impl NativeUi {
             let mut ordered: Vec<_> = self.nodes.iter().collect();
             ordered.sort_by_key(|(id, node)| (node.resolved.z_index, *id));
             let mut canvas = Canvas {
+                masks: &[],
                 width,
                 height,
                 pixels: &mut pixels,
             };
             for (id, node) in ordered {
+                canvas.masks = &node.resolved.clip_masks;
                 if !node.resolved.visible {
                     continue;
                 }
@@ -882,6 +884,9 @@ impl NativeUi {
                 }
                 if !face_layers && let Some(image) = &node.resolved.image {
                     canvas.image(image, &images[&image.texture], base_rect, paint_clip);
+                }
+                if node.resolved.viewport.is_some() {
+                    canvas.clear_region(node.resolved.rect, node.resolved.clip);
                 }
                 if let Some(paint) = &node.paint {
                     let [x, y, w, h] = face_rect;
@@ -1083,6 +1088,7 @@ impl NativeUi {
                 }
             }
             if let Some(feedback) = &self.drag.feedback {
+                canvas.masks = &[];
                 let clip = [0., 0., width as f32, height as f32];
                 if let Some(target) = &feedback.target {
                     canvas.rect(target.marker, clip, [0.2, 0.9, 0.6, 0.6]);
@@ -1125,7 +1131,7 @@ impl NativeUi {
             .filter(|(_, node)| {
                 node.resolved.visible
                     && (!interactive || node.resolved.interactive)
-                    && contains(node.resolved.clip, point)
+                    && node.resolved.contains_point(point)
             })
             .max_by_key(|(id, node)| (node.resolved.z_index, *id))
             .map(|(id, _)| id.clone())
@@ -1227,7 +1233,7 @@ impl NativeUi {
         } else if let Some(id) = self.pointer_owner.take() {
             if self.widgets.is_widget(&id) {
                 if let Some(node) = self.nodes.get(&id)
-                    && contains(node.resolved.clip, self.pointer)
+                    && node.resolved.contains_point(self.pointer)
                 {
                     self.widgets.click(
                         &id,
@@ -1239,7 +1245,7 @@ impl NativeUi {
                 return true;
             }
             if self.nodes.get(&id).is_some_and(|node| {
-                node.control.is_none() && contains(node.resolved.clip, self.pointer)
+                node.control.is_none() && node.resolved.contains_point(self.pointer)
             }) {
                 self.mark_released(&id);
                 self.pulses.insert(id);
@@ -1429,7 +1435,7 @@ impl NativeUi {
                     self.pending_controls.remove(&id);
                 } else if self.widgets.is_widget(&id) {
                     if let Some(node) = self.nodes.get(&id)
-                        && contains(node.resolved.clip, point)
+                        && node.resolved.contains_point(point)
                     {
                         self.widgets.click(
                             &id,
@@ -1439,7 +1445,7 @@ impl NativeUi {
                         );
                     }
                 } else if self.nodes.get(&id).is_some_and(|node| {
-                    node.control.is_none() && contains(node.resolved.clip, point)
+                    node.control.is_none() && node.resolved.contains_point(point)
                 }) {
                     self.mark_released(&id);
                     self.pulses.insert(id);
@@ -1453,7 +1459,7 @@ impl NativeUi {
         if let Some(id) = self.drag.take_tap()
             && let Some(node) = self.nodes.get(&id)
             && node.resolved.collection.is_some()
-            && contains(node.resolved.clip, point)
+            && node.resolved.contains_point(point)
         {
             self.widgets.click(&id, point, node.resolved.rect, 0.);
         }
@@ -1882,9 +1888,39 @@ struct Canvas<'a> {
     width: u32,
     height: u32,
     pixels: &'a mut [u8],
+    masks: &'a [engine_features::UiResolvedMask],
 }
 impl Canvas<'_> {
+    fn clear_region(&mut self, rect: [f32; 4], clip: [f32; 4]) {
+        let left = rect[0].max(clip[0]).max(0.).floor() as u32;
+        let top = rect[1].max(clip[1]).max(0.).floor() as u32;
+        let right = (rect[0] + rect[2])
+            .min(clip[0] + clip[2])
+            .min(self.width as f32)
+            .max(0.)
+            .ceil() as u32;
+        let bottom = (rect[1] + rect[3])
+            .min(clip[1] + clip[3])
+            .min(self.height as f32)
+            .max(0.)
+            .ceil() as u32;
+        for y in top..bottom {
+            for x in left..right {
+                let point = [x as f32 + 0.5, y as f32 + 0.5];
+                if contains(rect, point)
+                    && contains(clip, point)
+                    && engine_features::ui_masks_contain(self.masks, point)
+                {
+                    let start = ((y * self.width + x) * 4) as usize;
+                    self.pixels[start..start + 4].fill(0);
+                }
+            }
+        }
+    }
     fn pixel(&mut self, x: u32, y: u32, color: [f32; 4], coverage: f32) {
+        if !engine_features::ui_masks_contain(self.masks, [x as f32 + 0.5, y as f32 + 0.5]) {
+            return;
+        }
         let offset = ((y * self.width + x) * 4) as usize;
         let dest = &mut self.pixels[offset..offset + 4];
         let alpha = color[3] * coverage;

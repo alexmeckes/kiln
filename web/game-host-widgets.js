@@ -922,6 +922,7 @@ export class CollectionTouch {
       source: e.widget.value.value.source,
       rect: e.rect,
       clip: e.clip,
+      clip_masks: e.clip_masks || [],
       enabled:
         host.enabled &&
         e.visible &&

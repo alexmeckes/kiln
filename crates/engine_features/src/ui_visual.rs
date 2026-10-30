@@ -629,7 +629,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                     AssetPathSegment::object_values(64),
                 ]
             } else {
-                vec![AssetPathSegment::field("overrides")]
+                vec![AssetPathSegment::optional_field("overrides")]
             };
             path.extend([
                 AssetPathSegment::optional_field(state),

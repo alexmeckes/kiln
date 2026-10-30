@@ -928,7 +928,16 @@ after rebuilding the matching CLI and web package. Run
 `node scripts/check-runtime-rendering.mjs http://127.0.0.1:PORT/runtime-rendering.html NEW_BROWSER_DIRECTORY`
 for WebGPU execution and WebGL2 portable execution/compute rejection. See
 [verification scope](../docs/runtime-rendering-verification.md); CPU tests alone
-are not device evidence. All output directories must be fresh.
+are not device evidence. The shared UI cases check nested geometric masks,
+camera viewports and picking, real browser clicks, resize, runtime replacement,
+and save/load. All output directories must be fresh.
+
+`node crates/engine_features/examples/verify_controller_conformance.mjs` also
+checks live/frozen animation fades and complete UI layout/mask/viewport reports
+across native/Wasm checkpoint continuation using the shared SDK cache.
+`prepare-mobile-fixture.py --project NEW_PROJECT --presentation-surfaces` adds
+masked touch controls and a camera viewport to the existing mobile fixture;
+use the Android/iOS player and exact replay checks above for host regressions.
 
 ### Native desktop audio DSP
 

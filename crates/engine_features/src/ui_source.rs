@@ -55,6 +55,8 @@ impl<'a> UiSource<'a> {
                     || entity.components.contains_key(crate::UI_PROGRESS)
                     || entity.components.contains_key(crate::UI_STYLE)
                     || entity.components.contains_key(crate::UI_IMAGE)
+                    || entity.components.contains_key(crate::UI_MASK)
+                    || entity.components.contains_key(crate::UI_VIEWPORT)
                     || entity.components.contains_key(UI_WIDGET)
                     || entity.components.contains_key(UI_LAYOUT)
                     || entity.components.contains_key(UI_CONTROL)
@@ -62,6 +64,8 @@ impl<'a> UiSource<'a> {
             }),
             Self::World(world) => {
                 world.get::<crate::UiPopup>(id).is_some()
+                    || world.get::<crate::UiMask>(id).is_some()
+                    || world.get::<crate::UiViewport>(id).is_some()
                     || world.get::<crate::UiDragSource>(id).is_some()
                     || world.get::<crate::UiDropTarget>(id).is_some()
                     || world.get::<crate::UiFocusScope>(id).is_some()

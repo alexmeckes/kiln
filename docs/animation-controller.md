@@ -95,17 +95,24 @@ noninterruptible fade blocks state changes until the tick after it completes;
 its destination graph continues advancing normally.
 
 Entering another state initializes its graph clocks, optionally transfers phase,
-then advances them for that tick. A visual fade captures the currently displayed
-animation pose **after root stripping and before IK**. An interruption reconstructs
-that pose from retained graph clocks and any existing fade, rather than copying
-already IK-modified joint transforms. The frozen source blends toward the live
-destination pose; elapsed fade time advances once per playing tick. A duration of
-zero or one produces the destination pose on the entry tick.
+then advances them for that tick. `fade_mode` defaults to `"frozen"`: capture the
+currently displayed pose **after root stripping and before IK**, then blend it
+toward the live destination. An interruption reconstructs the pose from retained
+clocks and fades, never from already IK-modified transforms.
 
-Only the **destination graph** supplies root-motion intent during a visual fade.
-The frozen source has no continuing clock or root velocity. Neither a changed
-blend weight nor the difference between absolute old/new root poses becomes
-movement. Root extraction happens before fade interpolation, followed by IK once.
+Set `"fade_mode":"live"` on a transition to keep the outgoing graph advancing.
+Its clocks, synchronized followers, sampled parameters and any interrupted fade
+are retained in controller state. Both sides sample the current parameters on
+playing ticks or explicit `sample`; pause freezes their clocks and fade progress.
+`seek` clears the entire fade chain. At most four outgoing sources may coexist;
+a fifth nested live interruption rejects rather than silently changing modes.
+Finished inner fades retire their sources. Mixed frozen/live interruptions are
+allowed. A duration of zero or one produces the destination on its entry tick.
+
+Only the **destination graph** supplies events and root-motion intent in either
+mode. Continuing an outgoing visual clock does not reissue markers, loop/finish
+observations or root displacement. Root extraction precedes interpolation; IK
+runs once after the complete pose is blended.
 This policy is explicit; it does not attempt to infer gameplay authority from
 visual blend weights. See [root motion](root-motion.md) and
 [collision-aware consumption](character-root-motion.md).
@@ -173,7 +180,7 @@ history on every update.
 | `state`              | Selected authored state.                                                                                                                                           |
 | `sampled_parameters` | Typed parameter values at the last decision/sample; later live edits may be pending.                                                                               |
 | `decision`           | Tick, kind, source state, applicable transition condition results, all matching indices, selected index, whether taken, fade lock, prior fade progress and reason. |
-| `fade`               | Transition index, bounded frozen root-stripped/pre-IK joint pose and elapsed ticks.                                                                                |
+| `fade`               | Transition index, elapsed ticks, and either a frozen root-stripped/pre-IK pose or bounded outgoing graph clocks/parameters/nested fade.                                                                                |
 | `previous_clips`     | Destination clocks before the sampled advance, after any phase handoff.                                                                                            |
 | `advanced`           | Whether this sample represents an ordinary tick interval.                                                                                                          |
 | `events`             | Ordered records emitted by that sample, not a queue to consume repeatedly.                                                                                         |
@@ -228,8 +235,7 @@ builds, guarded campaign transaction, browser captures and exact continuation ev
 Motion matching, inertialization, automatic transition generation, a visual graph
 editor, full-body IK, foot planting and automatic retarget calibration remain
 outside this contract. Sync groups use integer sampled clip time and explicit leaders; there
-is no automatic foot-contact phase detection. Visual fades deliberately use a
-frozen source and destination-only root intent.
+is no automatic foot-contact phase detection. Visual fades retain destination-only gameplay events and root intent in both modes.
 
 ## Multiple explicit event streams
 
@@ -237,4 +243,4 @@ frozen source and destination-only root intent.
 sampled typed conditions and optional first-source marker-name deduplication.
 See [animation event and modifier contracts](animation-modifiers.md#events-across-blending)
 for ordering, event bounds and restored observations. Existing `leaf` and `none`
-behavior is unchanged; outgoing frozen poses remain silent.
+behavior is unchanged; outgoing frozen poses and live sources remain silent.

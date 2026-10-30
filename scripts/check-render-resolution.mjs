@@ -32,6 +32,7 @@ const identityFiles = [
   'player-runtime.js',
   'renderer-recovery.js',
   'game-host-ui.js',
+  'game-host-ui-masks.js',
   'game-host-ui-stylized.js',
   'game-host-ui-images.js',
   'game-host-widgets.js',

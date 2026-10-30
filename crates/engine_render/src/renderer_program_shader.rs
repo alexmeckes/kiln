@@ -96,3 +96,9 @@ fn _engine_material(input:MaterialInput)->MaterialOutput {
 "#;
 
 const OIT: &str = include_str!("oit-output.wgsl");
+
+pub(super) const UI_VIEWS: &str = concat!(
+    include_str!("fullscreen.wgsl"),
+    "\n",
+    include_str!("ui-views.wgsl")
+);

@@ -294,7 +294,7 @@ impl Widgets {
         for (id, d) in &mut self.drafts {
             if d.pressed_button.is_some()
                 && !layout.elements.get(id).is_some_and(|e| {
-                    hit(e.clip, point)
+                    e.contains_point(point)
                         && Self::button_hit(d, point, e.rect).as_ref() == d.pressed_button.as_ref()
                 })
             {
