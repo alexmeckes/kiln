@@ -124,7 +124,7 @@ WEB-4's wrapper supplies a real one.
 
 A game without a `ProgressContract` has the exact slot only.
 
-**Restore** (`restore()` resolves `{source: 'resume' | 'progress' | 'fresh' | 'recovery', slot?, tick?}`):
+**Restore** (`restore()` resolves `{source: 'resume' | 'progress' | 'fresh' | 'recovery', slot?, tick?, storage?, error?}`):
 
 1. The exact `resume` slot, when its simulation identity (the fields `restored_candidate`
    and the session restore compare: engine version, catalog hash, scene or world revision)
@@ -142,7 +142,15 @@ transaction and the next candidate is tried. A failure while both slots are take
 the restore: nothing moves, autosave stays off and `restore()` resolves `recovery`. A
 candidate that fails for a reason outside the record (its assets could not be fetched, a
 committed install fault) rejects the restore, because the record says nothing about it.
-Without a usable IndexedDB the game starts fresh and does not save.
+
+Storage is never a reason for the game not to start. If IndexedDB cannot be opened, read or
+written (a private window, blocked site data, a full quota), or `crypto.subtle` is missing
+(an insecure origin: revisions are SHA-256 digests), `restore()` and `retry()` still resolve,
+with the game already installed (the restored candidate when the fault came after it was
+installed, otherwise the fresh game), `storage: 'unavailable'` and the `error`, and autosave
+stays off for the session. A missing `crypto.subtle` is treated that way before any record is
+read. Once storage has faulted nothing more is quarantined, superseded or written, so a
+record that could not be examined is never replaced; the next boot tries again.
 
 **Recovery screen** (`#recovery`, `ship.js`): Retry runs `restore()` again; Export
 downloads every record under the app as one `engine-ship-export` JSON file through an

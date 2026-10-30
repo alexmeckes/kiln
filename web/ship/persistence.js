@@ -22,6 +22,14 @@
 // quarantine slots are taken, nothing more is moved: restore reports `recovery`, autosave
 // stays off and the shell shows Retry, Export and Start new.
 //
+// Storage is never a reason for the game not to start. If IndexedDB cannot be read or written
+// (a private window, blocked site data, a full quota) or crypto.subtle is missing (an insecure
+// origin), restore and retry still resolve, with the game already installed (the restored
+// candidate if the fault came after it was installed, else the fresh game), `storage:
+// 'unavailable'` and the error, and autosave stays off for the session so that no record is
+// overwritten unexamined. Only faults outside storage (a candidate's assets, a committed
+// install, an abort) reject, because they say something about the runtime, not the records.
+//
 // Constructor options:
 //   simulation()   the current WasmSimulation, or null before the first install
 //   prepare(json, preparationHash)  player.js prepareSimulation: a candidate for (null, null)
@@ -245,7 +253,9 @@ export class ShipPersistence {
 
   /**
    * Boot, and Retry: install the best saved game, or a fresh one.
-   * Resolves { source: 'resume' | 'progress' | 'fresh' | 'recovery', slot?, tick? }.
+   * Resolves { source: 'resume' | 'progress' | 'fresh' | 'recovery', slot?, tick? }, plus
+   * `storage: 'unavailable'` and `error` when storage faulted and autosave stays off. It
+   * rejects only for faults outside storage (see the header).
    */
   async restore() {
     this.claim();
@@ -268,30 +278,48 @@ export class ShipPersistence {
 
   async restoreInside() {
     this.enabled = false;
-    const records = this.storage();
-    try {
-      await this.loadMeta(records);
-    } catch (error) {
-      // No usable IndexedDB (a private window, blocked site data): play without saving.
-      await this.ensureOwner();
-      this.settleRecovery(null);
-      this.outcome = { source: 'fresh', storage: 'unavailable', error: describe(error) };
-      return this.outcome;
+    // Revisions are SHA-256 digests: without crypto.subtle no record can be checked or written.
+    let fault = globalThis.crypto?.subtle
+      ? null
+      : new Error('crypto.subtle is missing: saves need a secure origin');
+    if (!fault) {
+      try {
+        await this.loadMeta(this.storage());
+      } catch (error) {
+        fault = error;
+      }
     }
     const owner = await this.ensureOwner();
+    if (fault) return this.storageUnavailable(fault);
     this.gameId = parseObject(owner.progress_catalog_json?.())?.game_id ?? null;
     this.progressSlots = null;
 
-    const failures = [];
+    const attempt = { failures: [], restored: null };
     try {
-      return await this.restoreFromStore(owner, failures);
+      return await this.restoreFromStore(owner, attempt);
     } catch (error) {
-      if (error !== NEEDS_RECOVERY) throw error;
-      return this.recoveryOutcome(failures);
+      if (error === NEEDS_RECOVERY) return this.recoveryOutcome(attempt.failures);
+      rethrowHostFault(error);
+      // A read or write failed, or bookkeeping did: keep what is installed and do not save.
+      return this.storageUnavailable(error, attempt);
     }
   }
 
-  async restoreFromStore(owner, failures) {
+  /** Play on without saving: the installed game (restored or fresh), autosave off. */
+  storageUnavailable(error, { failures = [], restored = null } = {}) {
+    this.enabled = false;
+    this.settleRecovery(null);
+    this.outcome = {
+      ...(restored ?? { source: 'fresh' }),
+      quarantined: failures.map((entry) => entry.quarantine).filter(Boolean),
+      storage: 'unavailable',
+      error: describe(error),
+    };
+    return this.outcome;
+  }
+
+  async restoreFromStore(owner, attempt) {
+    const { failures } = attempt;
     const exact = await this.records.get(EXACT);
     const ring = this.gameId ? await this.readRing() : [];
     const verdict = exact ? await this.classifyExact(owner, exact) : {};
@@ -306,6 +334,8 @@ export class ShipPersistence {
     if (exactFirst) restored = await this.tryExact(exact, failures);
     restored ??= await this.tryRing(ring, failures);
     if (!restored && usableExact && !exactFirst) restored = await this.tryExact(exact, failures);
+    // Installed from here on: a later storage fault keeps this game.
+    attempt.restored = restored;
 
     const outcome = restored ?? { source: 'fresh' };
     // Something is installed and nothing awaits the player's choice: leave recovery.

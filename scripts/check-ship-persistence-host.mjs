@@ -55,6 +55,8 @@ class FakeDatabase {
   // Holds back oncomplete of a readwrite transaction by the ids it put: (ids) => deferred | null.
   holdWhen = null;
   unavailable = false;
+  // Reads work and every readwrite transaction aborts with this error (a full quota).
+  failWrites = null;
   handles = [];
 
   transaction(name, mode, options) {
@@ -92,6 +94,10 @@ class FakeDatabase {
       working = mode === 'readwrite' ? new Map(this.records) : this.records;
       while (operations.length && !aborted) operations.shift()();
       if (aborted) return transaction.onabort?.();
+      if (mode === 'readwrite' && this.failWrites) {
+        transaction.error = this.failWrites;
+        return transaction.onabort?.();
+      }
       await this.gate?.promise;
       await this.holdWhen?.(written)?.promise;
       if (mode === 'readwrite') this.records = working;
@@ -759,6 +765,132 @@ function corrupt(database, name, json = garbage) {
   unsaved.frame(EXACT_INTERVAL_MS, 1);
   assert.equal(offline.log.length, 0);
   checks.push('restore: asset failures and a missing database never quarantine or block the game');
+}
+{
+  // IndexedDB reads work but every write fails (EI-260): the game still starts, nothing saves,
+  // and no record is touched. The shell used to fail to boot here, on every reload.
+  const quota = () =>
+    Object.assign(new Error('The quota has been exceeded'), { name: 'QuotaExceededError' });
+  const unsaved = async (page, expectation) => {
+    const outcome = await page.persistence.restore();
+    assert.equal(outcome.storage, 'unavailable');
+    assert.match(outcome.error, /quota has been exceeded/);
+    assert.equal(page.persistence.status().enabled, false, 'autosave stays off');
+    assert.equal(page.persistence.status().recovery, null, 'no recovery screen');
+    assert.deepEqual([outcome.source, outcome.slot ?? null], expectation);
+    const { tick, state, seeded } = page.sim;
+    const attempts = page.database.readwrite().length;
+    page.frame(EXACT_INTERVAL_MS, 1);
+    assert.deepEqual(await page.persistence.flush('hidden'), {
+      reason: 'hidden',
+      exact: null,
+      progress: null,
+    });
+    assert.equal(page.database.readwrite().length, attempts, 'nothing is written afterwards');
+    return { outcome, tick, state, seeded };
+  };
+  const failing = (database, options) => {
+    const page = openPage(database, options);
+    page.database = database;
+    return page;
+  };
+
+  // A fresh database: the fresh owner stays installed.
+  const fresh = new FakeDatabase();
+  fresh.failWrites = quota();
+  const first = failing(fresh);
+  const started = await unsaved(first, ['fresh', null]);
+  assert.equal(first.installs, 1, 'one fresh game');
+  assert.equal(started.tick, 0);
+  assert.equal(fresh.records.size, 0);
+
+  // A played session of the same build: the exact checkpoint is the game that is running.
+  const played = new FakeDatabase();
+  await playedSession(played, { flushes: 2 });
+  played.failWrites = quota();
+  const before = snapshotOf(played);
+  const second = failing(played);
+  const resumed = await unsaved(second, ['resume', 'resume']);
+  assert.equal(resumed.outcome.tick, 60);
+  assert.equal(resumed.tick, 60);
+  assert.equal(resumed.state, expectedState(second, 60), 'the restored state is exact');
+  assert.equal(second.installs, 2, 'the fresh owner, then the restored checkpoint');
+  assert.equal(snapshotOf(played), before, 'every record is as it was');
+
+  // Another build: progress restores; the superseded copy could not be written.
+  const stale = new FakeDatabase();
+  await playedSession(stale, { catalog: 'build-A' });
+  stale.failWrites = quota();
+  const staleBefore = snapshotOf(stale);
+  const migrated = failing(stale, { catalog: 'build-B' });
+  const progressed = await unsaved(migrated, ['progress', `progress:${GAME}:0`]);
+  assert.equal(progressed.seeded, 30, 'the new build resumes from the progress data');
+  assert.equal(snapshotOf(stale), staleBefore, 'the old exact slot is still where it was');
+
+  // A failing record that cannot be moved to quarantine stays where it is: the game starts
+  // fresh and nothing overwrites the record.
+  const damaged = new FakeDatabase();
+  await playedSession(damaged);
+  corrupt(damaged, 'resume');
+  damaged.failWrites = quota();
+  const damagedBefore = snapshotOf(damaged);
+  const blocked = failing(damaged);
+  const none = await blocked.persistence.restore();
+  assert.deepEqual([none.source, none.storage], ['fresh', 'unavailable']);
+  assert.equal(slot(damaged, 'resume').json, garbage, 'the failing bytes were not overwritten');
+  assert.equal(snapshotOf(damaged), damagedBefore);
+  assert.equal(blocked.persistence.status().enabled, false);
+
+  // Retry from the recovery screen meets the same fault: it resolves and the screen closes.
+  const stuck = new FakeDatabase();
+  await playedSession(stuck, { flushes: 1 });
+  stuck.records.delete(PREFIX + 'resume');
+  const good = slot(stuck, `progress:${GAME}:0`).json;
+  corrupt(stuck, `progress:${GAME}:0`, 'bad');
+  for (let index = 0; index < 2; index++) {
+    const id = `${PREFIX}quarantine:${index}`;
+    stuck.records.set(id, { id, slot: `quarantine:${index}`, json: `old${index}`, reason: 'x' });
+  }
+  const shown = failing(stuck);
+  assert.equal((await shown.persistence.restore()).source, 'recovery');
+  stuck.records.set(PREFIX + `progress:${GAME}:0`, {
+    ...slot(stuck, `progress:${GAME}:0`),
+    json: good,
+  });
+  stuck.failWrites = quota();
+  const retried = await shown.persistence.retry();
+  assert.deepEqual([retried.source, retried.storage], ['progress', 'unavailable']);
+  assert.equal(shown.persistence.status().recovery, null);
+  assert.equal(shown.persistence.status().enabled, false);
+  checks.push(
+    'restore: a storage write fault resolves with the installed game and autosave off, records untouched',
+  );
+}
+{
+  // Without crypto.subtle (an insecure origin) no revision can be computed: storage counts as
+  // unavailable before any record is read, so a stale exact slot is neither digested nor moved.
+  const database = new FakeDatabase();
+  await playedSession(database, { catalog: 'build-A' });
+  const before = snapshotOf(database);
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  Object.defineProperty(globalThis, 'crypto', { value: {}, configurable: true, writable: true });
+  try {
+    const page = openPage(database, { catalog: 'build-B' });
+    const attempts = database.log.length;
+    const outcome = await page.persistence.restore();
+    assert.deepEqual([outcome.source, outcome.storage], ['fresh', 'unavailable']);
+    assert.match(outcome.error, /crypto\.subtle/);
+    assert.equal(page.installs, 1);
+    assert.equal(page.persistence.status().enabled, false);
+    assert.equal(database.log.length, attempts, 'no record was read or written');
+    assert.equal(snapshotOf(database), before, 'nothing was quarantined or superseded');
+    assert.equal((await page.persistence.retry()).storage, 'unavailable');
+  } finally {
+    Object.defineProperty(globalThis, 'crypto', original);
+  }
+  checks.push(
+    'restore: a missing crypto.subtle is storage unavailable, before any record is touched',
+  );
 }
 {
   // The exact identity compares what restored_candidate compares.
