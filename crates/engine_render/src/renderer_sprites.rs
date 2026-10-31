@@ -240,10 +240,23 @@ impl ClipTransform {
 }
 
 pub(super) fn quads(entities: &[RenderEntity]) -> Result<Vec<Quad<'_>>, String> {
-    Ok(assemble(entities, None)?.quads)
+    let mut quads = assemble(entities, None)?.quads;
+    sort_quads(&mut quads);
+    Ok(quads)
 }
 
+#[cfg(test)]
 pub(super) fn visible_quads(
+    entities: &[RenderEntity],
+    view_projection: Mat4,
+) -> Result<Frame<'_>, String> {
+    let mut frame = extract_visible_quads(entities, view_projection)?;
+    sort_quads(&mut frame.quads);
+    Ok(frame)
+}
+
+/// Preserve source order until the renderer adds XY particles and sorts once.
+pub(super) fn extract_visible_quads(
     entities: &[RenderEntity],
     view_projection: Mat4,
 ) -> Result<Frame<'_>, String> {
@@ -460,7 +473,6 @@ fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<
             }
         }
     }
-    sort_quads(&mut result);
     statistics.emitted_quads = result.len();
     Ok(Frame {
         quads: result,
@@ -472,13 +484,21 @@ fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<
 pub(super) fn sort_quads(result: &mut [Quad<'_>]) {
     #[cfg(feature = "allocation-tracing")]
     let _preparation = crate::allocation_probe::PreparationScope::new(2);
-    result.sort_by(|a, b| {
+    #[cfg(feature = "allocation-tracing")]
+    let mut comparisons = 0;
+    super::sort::stable_by(result, |a, b| {
+        #[cfg(feature = "allocation-tracing")]
+        {
+            comparisons += 1;
+        }
         a.layer
             .cmp(&b.layer)
             .then_with(|| a.depth.total_cmp(&b.depth))
             .then_with(|| a.entity.cmp(b.entity))
             .then_with(|| a.index.cmp(&b.index))
     });
+    #[cfg(feature = "allocation-tracing")]
+    crate::allocation_probe::record_sort(0, result.len(), comparisons);
 }
 
 #[derive(Clone, Copy, Debug)]

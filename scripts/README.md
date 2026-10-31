@@ -8,6 +8,11 @@ reductions, and records timings as diagnostics under external load. It owns no
 Cargo cache and retains bounded reports/logs. See the
 [protocol and limits](../docs/render-hotpaths.md).
 
+For stable draw sorting, `check-sorting-work.py BASELINE/native.json
+CANDIDATE/native.json NEW_REPORT.json --self-test` checks sort invocation/comparison
+counts, allocation reductions and exact output using the same instrumented fixture.
+See the [ordering contract](../docs/sorting-work.md).
+
 For particle expansion scratch, `check-particle-work.py BASELINE/native.json
 CANDIDATE/native.json NEW_REPORT.json --self-test` verifies preparation counters,
 bounded warm reuse and exact pixels/state using the existing instrumented fixture.

@@ -1,5 +1,9 @@
 # Implementation status
 
+Renderer [stable draw sorting](sorting-work.md) avoids sorting allocations for
+already ordered lists and removes the redundant sprite-only draw sort. Unordered
+lists retain adaptive stable sorting; there is no additional retained cache.
+
 Renderer [particle expansion scratch](particle-scratch-work.md) reuses an empty
 billboard array across views with scoped borrowed lifetimes, error cleanup and a
 2 MiB retention cap, separate from the 6 MiB upload-staging cap.

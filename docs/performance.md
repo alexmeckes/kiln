@@ -1,5 +1,29 @@
 # Web packaging and performance evidence
 
+## Stable draw sorting — 2026-10-31
+
+[Ordered-stream checks and one combined sprite sort](sorting-work.md) remove
+106,496 requested allocation bytes from the existing mixed draw without retaining
+another cache. Eight warm samples used the same opt-in instrumentation and SDK
+profile on both sides; this busy-host check gates allocations and work, not time.
+
+| Native fixture | Requested bytes before → after | Allocation calls before → after |
+| --- | --- | --- |
+| Mixed | 393,510 → 287,014 (27.1% reduction) | 578 → 575 |
+| Three views | 1,166,862 → 847,374 | 1,661 → 1,652 |
+| Overlapping alpha sprites + XY/billboard particles | 815,894 → 762,646 | 591 → 589 |
+| Overlap, three views | 2,434,014 → 2,274,270 | 1,700 → 1,694 |
+
+Mixed sprite comparisons fall from 254 to 127 per view; overlapping sprite
+comparisons fall from 2,046 to 1,921. Small and empty draws retain their allocation
+counts/bytes. Already ordered sprite and transparency lists allocate nothing for
+sorting; unordered sprite lists still use the standard adaptive stable sort.
+All 178 native case pixels, projected scenes, diagnostics and saved pixels match.
+The [source-pinned acceptance](sorting-work-acceptance.json) records native and
+real browser checks. This does not establish FPS, frame time or a universal
+comparison reduction on arbitrary unordered inputs.
+
+
 ## Scoped particle expansion reuse — 2026-10-31
 
 [Preparation attribution](particle-scratch-work.md) identified billboard-array

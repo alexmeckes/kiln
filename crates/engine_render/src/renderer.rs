@@ -88,6 +88,8 @@ mod empty_vec;
 mod particle_scratch;
 #[path = "renderer_selection.rs"]
 mod selection;
+#[path = "renderer_sort.rs"]
+mod sort;
 #[path = "renderer_sprites.rs"]
 mod sprites;
 #[path = "renderer_sprites_gpu.rs"]
@@ -4587,7 +4589,7 @@ impl SceneRenderer {
         let sprite_frame = {
             #[cfg(feature = "allocation-tracing")]
             let _preparation = crate::allocation_probe::PreparationScope::new(0);
-            sprites::visible_quads(entities, self.effective_camera().matrix(self.aspect()))
+            sprites::extract_visible_quads(entities, self.effective_camera().matrix(self.aspect()))
                 .map_err(error)?
         };
         self.sprite_visibility = sprite_frame.statistics;

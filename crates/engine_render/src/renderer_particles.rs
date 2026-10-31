@@ -242,13 +242,21 @@ pub(super) struct TransparentEntry<'a> {
 pub(super) fn sort_transparent(entries: &mut [TransparentEntry<'_>]) {
     #[cfg(feature = "allocation-tracing")]
     let _preparation = crate::allocation_probe::PreparationScope::new(3);
-    entries.sort_by(|a, b| {
+    #[cfg(feature = "allocation-tracing")]
+    let mut comparisons = 0;
+    super::sort::stable_by(entries, |a, b| {
+        #[cfg(feature = "allocation-tracing")]
+        {
+            comparisons += 1;
+        }
         b.depth
             .total_cmp(&a.depth)
             .then_with(|| a.entity.cmp(b.entity))
             .then_with(|| transparent_kind(a.item).cmp(&transparent_kind(b.item)))
             .then_with(|| a.index.cmp(&b.index))
     });
+    #[cfg(feature = "allocation-tracing")]
+    crate::allocation_probe::record_sort(1, entries.len(), comparisons);
 }
 
 fn transparent_kind(item: TransparentItem) -> u8 {

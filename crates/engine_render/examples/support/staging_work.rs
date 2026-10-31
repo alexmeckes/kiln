@@ -59,5 +59,36 @@ pub fn cases(texture: &str) -> Vec<Value> {
         entities.insert(id(5000),entity([0.;3],json!({"engine.render_pipeline@1":{"hdr":"off","environment":{"shadows":false},"views":views}})));
         result.push(json!({"name":format!("staging_{mode}"),"live_runtime":true,"advance_ticks":1,"time":0,"camera":camera,"scene":{"schema_version":1,"id":id(0),"label":"Staging work","entities":entities}}));
     }
+    // Overlapping alpha layers, XY particles and equal-depth billboards expose
+    // ordering mistakes that sparse upload populations would hide.
+    for (source, name) in [(0, "staging_sorting"), (1, "staging_sorting_multiview")] {
+        let mut case = result[source].clone();
+        case["name"] = json!(name);
+        for (i, (_, e)) in case["scene"]["entities"]
+            .as_object_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            let c = &mut e["components"];
+            if c.get("engine.sprite@1").is_some() {
+                c["engine.transform3d@1"]["translation"] = json!([0, 0, 0.3]);
+                c["engine.sprite@1"]["size"] = json!([0.7, 0.7]);
+                c["engine.sprite@1"]["layer"] = json!((i % 7) as i32 - 3);
+                c["engine.sprite@1"]["tint"] = json!([i as f32 / 512., 0.3, 0.8, 0.15]);
+            }
+            if c.get("engine.particle_emitter@1").is_some() {
+                let xy = i % 2 == 0;
+                c["engine.transform3d@1"]["translation"] =
+                    json!([0, 0, if xy { 0.3 } else { 0.6 }]);
+                let emitter = &mut c["engine.particle_emitter@1"];
+                emitter["dimension"] = json!(if xy { "xy" } else { "billboard" });
+                emitter["position_min"] = json!([-0.2, -0.2, 0]);
+                emitter["position_max"] = json!([0.2, 0.2, 0]);
+                emitter["color"] = json!([{"time":0,"value":[0.2,0.8,0.4,0.25]},{"time":1,"value":[0.2,0.8,0.4,0.25]}]);
+            }
+        }
+        result.push(case);
+    }
     result
 }

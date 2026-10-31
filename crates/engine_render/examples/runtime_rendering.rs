@@ -632,6 +632,7 @@ fn main() -> Result<(), String> {
                 #[cfg(feature = "allocation-tracing")]
                 {
                     sample["stages"] = json!(engine_render::allocation_probe::counts());
+                    sample["sorting"] = json!(engine_render::allocation_probe::sorting_counts());
                     sample["preparation"] =
                         json!(engine_render::allocation_probe::preparation_counts());
                     sample["environment_diagnostics"] =

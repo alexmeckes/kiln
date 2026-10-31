@@ -17,6 +17,7 @@ pub const PREPARATION_STAGES: [&str; 4] = [
     "transparent_sorting",
 ];
 thread_local! {
+    static SORTING_COUNTS: Cell<[[u64; 3]; 2]> = const { Cell::new([[0; 3]; 2]) };
     static STAGE: Cell<Option<usize>> = const { Cell::new(None) };
     static COUNTS: Cell<[[u64; 2]; 6]> = const { Cell::new([[0; 2]; 6]) };
     static PREPARATION_ACTIVE: Cell<Option<usize>> = const { Cell::new(None) };
@@ -57,6 +58,7 @@ pub fn record(bytes: usize) {
     });
 }
 pub fn reset() {
+    SORTING_COUNTS.with(|c| c.set([[0; 3]; 2]));
     COUNTS.with(|c| c.set([[0; 2]; 6]));
     ENVIRONMENT_COUNTS.with(|c| c.set([0; 2]));
     PREPARATION_COUNTS.with(|c| c.set([[0; 2]; 4]));
@@ -109,4 +111,18 @@ impl Drop for PreparationScope {
     fn drop(&mut self) {
         PREPARATION_ACTIVE.with(|active| active.set(self.0));
     }
+}
+
+/// Sprite and transparent sort invocations, input items and key comparisons.
+pub fn sorting_counts() -> [[u64; 3]; 2] {
+    SORTING_COUNTS.with(Cell::get)
+}
+pub(crate) fn record_sort(index: usize, items: usize, comparisons: u64) {
+    SORTING_COUNTS.with(|c| {
+        let mut counts = c.get();
+        counts[index][0] += 1;
+        counts[index][1] += items as u64;
+        counts[index][2] += comparisons;
+        c.set(counts);
+    });
 }
