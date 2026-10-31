@@ -1,0 +1,232 @@
+{
+  "passed": true,
+  "date": "2026-10-31",
+  "base_commit": "47468e224c7b7337a02613a0004150ad8f31c949",
+  "scope": "Capture environment-lighting draw diagnostics as owned typed records and defer JSON until requested. Preserve field values, order, explicit nulls and report publication/reset boundaries. No simulation, shader, save-format, new game or host changes.",
+  "source_sha256": {
+    "crates/engine_render/src/renderer.rs": "37394a67720e50d264585221e5cf2aa3ac4c802f20606c1016c9b9c11631b035",
+    "crates/engine_render/src/renderer_diagnostics.rs": "b5293cea917245a219e1ae00ff0ecacb3ea50b68fc8a36ff536b2b6dccd54d0a",
+    "crates/engine_render/src/allocation_probe.rs": "ccfd690a193d7895fbac6a29654ca5dc867600030d189f13a8d8d83f56311689",
+    "crates/engine_render/tests/diagnostic_work.rs": "33be3279b49a247f447cf76bdc1380f6ddf8db7c6a0606727bbb3b00091a6964",
+    "crates/engine_render/examples/runtime_rendering.rs": "4d0e59864ee75958dba9f6ed522b6018e68a65f0115fb0742cea2e8d64b154ab",
+    "scripts/fixtures/runtime-rendering.mjs": "5ced110e4e52b2dc7a0f705c65fbb7fdb71f120edc42f64fd07023d6985517a3",
+    "scripts/check-diagnostic-work.py": "2647758f468e2337ea1db062b1cd6d8805aaea6061c0f37c969cbab08401571a"
+  },
+  "baseline_source": {
+    "base_commit": "47468e224c7b7337a02613a0004150ad8f31c949",
+    "source_sha256": {
+      "crates/engine_render/src/renderer.rs": "33b93a40ab3bee6b8f211cadffc6acb87a1545f7b985d9a61aef8596626d675f",
+      "crates/engine_render/src/allocation_probe.rs": "ccfd690a193d7895fbac6a29654ca5dc867600030d189f13a8d8d83f56311689",
+      "crates/engine_render/examples/runtime_rendering.rs": "6e8081ae3cdb6c41e71b1befde7412ba8d4fdd3d67b253d00f3008ff3e29a699"
+    },
+    "instrumentation_patch_sha256": "f8fad4069752a5b8128de6adcbab02b2a65c0291756b308b80c2fcafa7c2aa56",
+    "executable_sha256": "e50ea50aac3a387f3bae395637525885aea82dfa4d736df8d3b36161cc311fdc"
+  },
+  "toolchain": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "measurement_profile": "dev native with opt-in allocation-tracing, same SDK cache/profile/instrumentation on both sides, -j2. Production release Wasm omits tracing. No timing gate.",
+  "focused_capture_comparison": {
+    "draws": 256,
+    "exact_json": true,
+    "new_calls": 256,
+    "new_requested_bytes": 9216,
+    "old_calls": 1280,
+    "old_requested_bytes": 177408
+  },
+  "native_work_comparison": {
+    "passed": true,
+    "exact_native_pixel_and_diagnostic_cases": 176,
+    "timing_gate": false,
+    "counter_units": [
+      "allocation_calls",
+      "requested_bytes"
+    ],
+    "scope": "Nested environment counters are a subset of grouping, never added to its total. Empty-frame requested bytes are diagnostic.",
+    "cases": [
+      {
+        "name": "staging_mixed",
+        "environment_draws": 256,
+        "calls": {
+          "baseline": 1611.0,
+          "candidate": 587.0
+        },
+        "requested_bytes": {
+          "baseline": 1036726.0,
+          "candidate": 868054.0
+        },
+        "environment_diagnostics": {
+          "baseline": [
+            1280.0,
+            177408.0
+          ],
+          "candidate": [
+            256.0,
+            9216.0
+          ]
+        },
+        "mesh_grouping": {
+          "baseline": [
+            1288.0,
+            265712.0
+          ],
+          "candidate": [
+            264.0,
+            97520.0
+          ]
+        }
+      },
+      {
+        "name": "staging_multiview",
+        "environment_draws": 256,
+        "calls": {
+          "baseline": 4760.0,
+          "candidate": 1688.0
+        },
+        "requested_bytes": {
+          "baseline": 3095694.0,
+          "candidate": 2590158.0
+        },
+        "environment_diagnostics": {
+          "baseline": [
+            3840.0,
+            532224.0
+          ],
+          "candidate": [
+            768.0,
+            27648.0
+          ]
+        },
+        "mesh_grouping": {
+          "baseline": [
+            3864.0,
+            797136.0
+          ],
+          "candidate": [
+            792.0,
+            292560.0
+          ]
+        }
+      },
+      {
+        "name": "staging_small",
+        "environment_draws": 1,
+        "calls": {
+          "baseline": 311.0,
+          "candidate": 307.0
+        },
+        "requested_bytes": {
+          "baseline": 81291.0,
+          "candidate": 80154.0
+        },
+        "environment_diagnostics": {
+          "baseline": [
+            5.0,
+            693.0
+          ],
+          "candidate": [
+            1.0,
+            36.0
+          ]
+        },
+        "mesh_grouping": {
+          "baseline": [
+            7.0,
+            16421.0
+          ],
+          "candidate": [
+            3.0,
+            15764.0
+          ]
+        }
+      },
+      {
+        "name": "staging_empty",
+        "environment_draws": 0,
+        "calls": {
+          "baseline": 263.0,
+          "candidate": 263.0
+        },
+        "requested_bytes": {
+          "baseline": 38158.0,
+          "candidate": 37678.0
+        },
+        "environment_diagnostics": {
+          "baseline": [
+            0.0,
+            0.0
+          ],
+          "candidate": [
+            0.0,
+            0.0
+          ]
+        },
+        "mesh_grouping": {
+          "baseline": [
+            0.0,
+            0.0
+          ],
+          "candidate": [
+            0.0,
+            0.0
+          ]
+        }
+      }
+    ],
+    "negative_controls": 7
+  },
+  "browser_comparison": {
+    "webgpu": {
+      "passed": true,
+      "rendered_and_exact_native_diagnostic_reports": 176,
+      "expected_rejections": 0,
+      "previous_outcomes_unchanged": 176,
+      "mixed_rejected_draw_recovered": true,
+      "matching_native_wasm_catalog": true
+    },
+    "webgl": {
+      "passed": true,
+      "rendered_and_exact_native_diagnostic_reports": 114,
+      "expected_rejections": 62,
+      "previous_outcomes_unchanged": 176,
+      "mixed_rejected_draw_recovered": true,
+      "matching_native_wasm_catalog": true
+    }
+  },
+  "checks": {
+    "renderer_library_tests": 120,
+    "staging_lifecycle_tests": 2,
+    "selection_tests": 3,
+    "diagnostic_tests": 3,
+    "diagnostic_tests_with_and_without_tracing": true,
+    "actual_native_weighted_rejection_diagnostics": true,
+    "native_clippy_with_and_without_tracing": true,
+    "wasm_clippy": true,
+    "host_checks": 51,
+    "format": true,
+    "whitespace": true
+  },
+  "retention": {
+    "empty_array_capacity_limit_bytes": 2097152,
+    "scope": "Prior-view strings are dropped at the existing reset point; arrays above this bound are released then. Current live report and reader JSON may exceed it; no report truncation."
+  },
+  "limits": [
+    "Caller-thread allocation counts and requested bytes do not establish frame time, FPS, live memory or GPU/driver heaps.",
+    "Owned ID copies still allocate; JSON requests still pay serialization cost.",
+    "Environment diagnostic counters are a nested subset of grouping, not an additional stage.",
+    "Only environment draw receipts change representation; mesh-LOD and terrain receipts retain their existing paths.",
+    "Same-backend baseline/restored pixels match; cross-backend pixel equality is not asserted.",
+    "No new native window/audio, mobile or packaged-game certification."
+  ],
+  "storage": {
+    "removed_files": 7,
+    "removed_allocated_bytes": 265142272,
+    "retained_cli_verified": true,
+    "allocation_note": "Hard-linked aliases counted once only when all links were removed; APFS shared extents may reduce physical reclamation.",
+    "evidence_budget": {
+      "allocated_bytes": 7588663296,
+      "limit_bytes": 8589934592,
+      "within_budget": true
+    },
+    "new_game_or_disposable_cache": false
+  },
+  "local_evidence": "test-results/diagnostic-work-20261031"
+}

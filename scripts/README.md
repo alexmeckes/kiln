@@ -8,6 +8,11 @@ reductions, and records timings as diagnostics under external load. It owns no
 Cargo cache and retains bounded reports/logs. See the
 [protocol and limits](../docs/render-hotpaths.md).
 
+For deferred environment diagnostics, `check-diagnostic-work.py BASELINE/native.json
+CANDIDATE/native.json NEW_REPORT.json --self-test` compares nested capture work,
+complete report values, pixels and state. Use the same `native,allocation-tracing`
+fixture build on both sides; [protocol and retention bounds](../docs/diagnostic-work.md).
+
 For draw-list selection, build `runtime_rendering` with `native,allocation-tracing`
 and use `check-draw-work.py BASELINE/native.json CANDIDATE/native.json NEW_REPORT.json
 --self-test`. It checks stage allocations, exact pixels/state and existing staging

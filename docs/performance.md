@@ -1,5 +1,23 @@
 # Web packaging and performance evidence
 
+## Deferred environment report JSON — 2026-10-31
+
+[Environment receipt capture](diagnostic-work.md) accounted for 1,280 of 1,288
+mesh-grouping allocation calls in the existing mixed fixture. Typed owned records
+remove per-draw JSON map/key construction while preserving exact report values.
+The capture block falls to 256 calls / 9,216 requested bytes from 1,280 / 177,408.
+JSON is constructed when readers request capabilities; owned ID copies remain.
+
+Across eight warmed native draws, whole-draw calls fall from 1,611 to 587 (63.6%)
+and requested bytes from 1,036,726 to 868,054 (16.3%). Three views fall from 4,760
+to 1,688 calls and 3,095,694 to 2,590,158 bytes. Small draws improve; empty draws
+keep 263 calls, with requested bytes decreasing by 480 in this build. These are
+caller-thread allocation totals, not live-memory or FPS measurements.
+
+All 176 native images, environment reports, full projected scenes and saved pixels
+match the baseline. See the [source-pinned acceptance](diagnostic-work-acceptance.json)
+for browser checks, error recovery, retention bounds and evidence scope.
+
 ## Borrowed draw-list selection — 2026-10-31
 
 [Stage attribution](draw-selection-work.md) found mesh selection was the largest

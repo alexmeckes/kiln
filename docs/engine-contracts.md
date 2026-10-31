@@ -478,6 +478,11 @@ assets remain dependencies. Renderer projections never alter receiver geometry.
 
 `docs/effect-materials.md` binds existing owner surfaces to CPU quads and standalone/attached trails. Preserve dormant asset closure, typed overrides and fixed-tick shader time. Never regroup transparent draws by material; retain zero-alpha geometry for custom fragments, apply soft fade afterward and keep geometry/history unchanged. Effect bindings reject vertex hooks, mesh/compute particles and misleading detached previews.
 
+[Environment diagnostics](diagnostic-work.md) own last-view IDs as typed records
+and construct JSON only for readers. Preserve field names, explicit nulls, order
+and the existing report-reset/rejected-draw boundary. Drop prior-view strings at
+reset and retire empty backing capacity above 2 MiB; do not truncate live reports.
+
 [Draw-list selection](draw-selection-work.md) borrows unchanged projections and
 owns only active mesh-LOD replacements until draw encoding finishes. Preserve
 source iteration order, original identities, resident fallback and complementary

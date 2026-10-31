@@ -1,5 +1,9 @@
 # Implementation status
 
+Renderer [environment diagnostics](diagnostic-work.md) capture owned typed records
+and defer JSON objects until a reader asks. Exact report values, per-view reset
+and rejection behavior are preserved; empty retained capacity has a 2 MiB bound.
+
 Renderer [draw-list selection](draw-selection-work.md) borrows ordinary entities
 and owns only active mesh-LOD replacements. Opt-in fixture attribution records
 per-stage allocations; production builds omit the probes. Existing fallback,

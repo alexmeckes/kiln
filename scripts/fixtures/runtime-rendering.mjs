@@ -169,6 +169,11 @@ try {
       renderer.set_ui_views(simulation, JSON.stringify(layout), 1, 0, 0);
       const pixels = await capture(simulation);
       const visibility = JSON.parse(renderer.capabilities_json());
+      checkSame(
+        visibility.environment_lighting,
+        nativeLayouts.find((v) => v.name === item.name).environment_diagnostics,
+        `${item.name}: native/Wasm environment diagnostics differ`,
+      );
       let stagingWork = null;
       if (item.name.startsWith('staging_')) {
         const receipt = () => JSON.parse(renderer.capabilities_json()).cpu_staging;
@@ -557,6 +562,7 @@ try {
         pixel_sha256: await hash(pixels),
         exact_restore_pixels: true,
         material_reuse: materialReuse,
+        environment_diagnostics: visibility.environment_lighting,
         staging_work: stagingWork,
         decal_work: item.name.startsWith('decal_work_') ? visibility.effects_expansion : null,
       });

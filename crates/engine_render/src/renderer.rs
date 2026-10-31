@@ -80,6 +80,8 @@ mod status;
 #[path = "renderer_toon.rs"]
 mod toon;
 pub use status::RenderStatus;
+#[path = "renderer_diagnostics.rs"]
+mod diagnostics;
 #[path = "renderer_selection.rs"]
 mod selection;
 #[path = "renderer_sprites.rs"]
@@ -457,7 +459,7 @@ pub struct SceneRenderer {
     white_texture: GpuTexture,
     environment_sampler: wgpu::Sampler,
     view_texture_sampler: wgpu::Sampler,
-    environment_receipts: Vec<serde_json::Value>,
+    environment_receipts: diagnostics::EnvironmentDraws,
     material_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
     programs: Rc<RefCell<program_gpu::Cache>>,
@@ -1213,7 +1215,7 @@ impl SceneRenderer {
             soft_layout,
             environment_sampler,
             view_texture_sampler,
-            environment_receipts: Vec::new(),
+            environment_receipts: diagnostics::EnvironmentDraws::default(),
             white_texture,
             material_layout,
             shadow_layout,
@@ -4785,7 +4787,7 @@ impl SceneRenderer {
         self.lod_culled = 0;
         self.mesh_lod_receipts.clear();
         self.terrain_receipts.clear();
-        self.environment_receipts.clear();
+        self.environment_receipts.begin_view();
         let environment = environment::frame(entities).map_err(error)?;
         #[cfg(feature = "allocation-tracing")]
         work.stage(1);
@@ -4813,7 +4815,13 @@ impl SceneRenderer {
                 || e.terrain.is_some()
                 || ["box", "sphere", "capsule", "cylinder", "ring"].contains(&e.kind.as_str())
             {
-                self.environment_receipts.push(serde_json::json!({"entity":e.id,"environment":selected_environment.map(|v|v.entity),"lightmap":e.lightmap.as_ref().map(|v| &v.texture)}));
+                #[cfg(feature = "allocation-tracing")]
+                let _diagnostics = crate::allocation_probe::EnvironmentScope::new();
+                self.environment_receipts.push(
+                    &e.id,
+                    selected_environment.map(|v| v.entity),
+                    e.lightmap.as_ref().map(|v| v.texture.as_str()),
+                );
             }
             if let Some(id) = &e.mesh_id {
                 let asset = self.assets.get(id).ok_or_else(|| {
