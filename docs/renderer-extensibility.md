@@ -56,7 +56,7 @@ Views compose over the primary view in `(order, id)` order. Camera projections
 are `perspective`, `orthographic` or flat XY `2d`. View textures may supply mesh/primitive base-color maps through
 [`engine.view_texture@1`](render-textures.md). All consumers are excluded from
 secondary views, so there is no feedback cycle.
-Picking uses the primary camera; secondary views do not expose a picking API.
+Picking defaults to the primary camera. Named-view queries and UI viewport picking are explicit; see [view textures](render-textures.md).
 
 There are at most four additional views, each 16–2,048 pixels per dimension,
 with at most 4,194,304 additional pixels in total. Device allocation limits and
@@ -67,6 +67,11 @@ tone mapping, FXAA, the half-resolution bloom pair and linear composition target
 accounting. Tracked texture bytes describe allocations, not measured driver
 residency. Secondary views redraw geometry and shadows; their CPU/GPU cost grows
 with scene complexity as well as pixel count.
+
+Custom [screen effects](screen-effects.md) add up to four ordered `post.effects`
+passes. Their `domain: "post"` programs read preceding linear color and original
+opaque depth. Two reusable targets per view are included in the same budgets;
+tone mapping and UI follow the chain.
 
 ## Primary world resolution
 

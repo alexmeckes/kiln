@@ -48,14 +48,22 @@ const WRAPPER: &str = r#"
 pub(super) fn compile(
     program: &MaterialProgram,
 ) -> Result<CompiledMaterialProgram, MaterialProgramDiagnostic> {
+    let post = program.domain == ProgramDomain::Post;
+    let entry_name = if post {
+        "post_effect"
+    } else {
+        "material_effect"
+    };
     let functions = source::validate(&program.source)?;
     if functions.len() > MAX_PROGRAM_FUNCTIONS
-        || !functions.iter().any(|(name, _)| name == "material_effect")
+        || !functions.iter().any(|(name, _)| name == entry_name)
     {
         return Err(at_source(
             program,
             "material_function_contract",
-            "Source must define material_effect(input: MaterialInput) -> MaterialOutput and at most 16 functions",
+            format!(
+                "Source must define {entry_name} with the selected domain interface and at most 16 functions"
+            ),
             0,
         ));
     }
@@ -80,7 +88,12 @@ pub(super) fn compile(
             role: value.role,
         })
         .collect();
-    let mut prelude = TYPES.to_string();
+    let mut prelude = if post {
+        include_str!("post.wgsl")
+    } else {
+        TYPES
+    }
+    .to_string();
     for binding in &parameter_bindings {
         let swizzle = ["x", "xy", "xyz", "xyzw"][binding.kind.width() - 1];
         prelude.push_str(&format!(
@@ -108,7 +121,7 @@ pub(super) fn compile(
             0,
         ));
     }
-    if !has_vertex {
+    if !has_vertex && !post {
         prelude.push_str("fn vertex_effect(input: VertexInput) -> VertexOutput { return vertex_default(input); }\n");
     }
     let radius = program.vertex.as_ref().map_or(0., |v| v.max_displacement);
@@ -116,7 +129,13 @@ pub(super) fn compile(
     let source_start = prelude.len();
     let wgsl = format!("{prelude}{}\n", program.source);
     let vertex_wrapper = "@vertex fn _engine_vertex_validate(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> { let result = vertex_effect(VertexInput(position, vec3<f32>(0.,1.,0.), vec2<f32>(0.), 0.)); return vec4<f32>(result.position + result.normal * 0.001, 1.); }";
-    let complete = format!("{wgsl}{WRAPPER}{vertex_wrapper}");
+    let post_wrapper = "@fragment fn _engine_program_validate(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { return post_effect(PostInput(uv, screen_color(uv), screen_depth(uv), _engine_post_settings.time_seconds)); }";
+    let post_vertex = "@vertex fn _engine_vertex_validate(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(position,1.); }";
+    let complete = format!(
+        "{wgsl}{}{}",
+        if post { post_wrapper } else { WRAPPER },
+        if post { post_vertex } else { vertex_wrapper }
+    );
     let source_location = |location: Option<naga::SourceLocation>| -> usize {
         location
             .and_then(|l| (l.offset as usize).checked_sub(source_start))
@@ -124,7 +143,7 @@ pub(super) fn compile(
             .unwrap_or_else(|| {
                 functions
                     .iter()
-                    .find(|(name, _)| name == "material_effect")
+                    .find(|(name, _)| name == entry_name)
                     .unwrap()
                     .1
             })
@@ -137,7 +156,7 @@ pub(super) fn compile(
             source_location(e.location(&complete)),
         )
     })?;
-    if module.global_variables.len() != 1 + 2 * texture_bindings.len()
+    if module.global_variables.len() != 1 + usize::from(post) * 3 + 2 * texture_bindings.len()
         || module.entry_points.len() != 2
         || module.constants.len() > 64
     {
@@ -179,12 +198,36 @@ pub(super) fn compile(
     let entry = module
         .functions
         .iter()
-        .find(|(_, f)| f.name.as_deref() == Some("material_effect"))
+        .find(|(_, f)| f.name.as_deref() == Some(entry_name))
         .unwrap()
         .0;
     let mut visiting = Vec::new();
     let mut cost = expanded_cost(&module, entry, &mut costs, &mut visiting)
         .map_err(|e| at_source(program, "material_program_cost", e, 0))?;
+    if post {
+        // The engine constructs PostInput before invoking authored code. Charge
+        // those implicit reads too, even when authored code only uses `color`.
+        for name in ["screen_color", "screen_depth"] {
+            let handle = module
+                .functions
+                .iter()
+                .find(|(_, f)| f.name.as_deref() == Some(name))
+                .unwrap()
+                .0;
+            let input_cost = expanded_cost(&module, handle, &mut costs, &mut visiting)
+                .map_err(|e| at_source(program, "material_program_cost", e, 0))?;
+            cost.0 = cost.0.saturating_add(input_cost.0);
+            cost.1 = cost.1.saturating_add(input_cost.1);
+        }
+        if cost.0 > MAX_PROGRAM_EXPANDED_COST || cost.1 > MAX_PROGRAM_TEXTURE_SAMPLES {
+            return Err(at_source(
+                program,
+                "material_program_cost",
+                "Post inputs and authored work exceed 8192 operations or 32 texture samples",
+                0,
+            ));
+        }
+    }
     // Also inspect unreachable helpers. A future small source edit must not
     // activate a hidden unbounded loop or resource operation.
     for (handle, _) in module.functions.iter() {
@@ -284,7 +327,12 @@ fn expanded_cost(
         function
             .expressions
             .iter()
-            .filter(|(_, e)| matches!(e, Expression::ImageSample { .. }))
+            .filter(|(_, e)| {
+                matches!(
+                    e,
+                    Expression::ImageSample { .. } | Expression::ImageLoad { .. }
+                )
+            })
             .count(),
     );
     let mut calls = Vec::new();

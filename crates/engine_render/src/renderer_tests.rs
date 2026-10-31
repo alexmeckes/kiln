@@ -1997,3 +1997,12 @@ fn gpu_particle_shader_has_valid_compute_and_billboard_entrypoints() {
     assert_eq!(entrypoints, ["simulate", "vertex", "fragment"]);
     assert_eq!(module.entry_points[0].workgroup_size, [64, 1, 1]);
 }
+
+#[cfg(feature = "native")]
+#[test]
+fn post_shader_assembles_the_real_portable_fullscreen_interface() {
+    let source = serde_json::json!({"format":"engine-material-program","version":1,"domain":"post","source":"fn post_effect(input: PostInput) -> vec4<f32> { return mix(screen_color(input.uv),input.color,screen_depth(input.uv)); }"});
+    let program =
+        engine_assets::MaterialProgram::parse(&serde_json::to_vec(&source).unwrap()).unwrap();
+    validate_shader(&super::effects::shader(&program.compile().unwrap().wgsl));
+}

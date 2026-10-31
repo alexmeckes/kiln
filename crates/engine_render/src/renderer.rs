@@ -27,6 +27,8 @@ mod bursts;
 mod compose;
 #[path = "renderer_debug.rs"]
 mod debug;
+#[path = "renderer_effects.rs"]
+mod effects;
 #[path = "renderer_gltf.rs"]
 mod glb;
 #[path = "renderer_gpu_particles.rs"]
@@ -1492,7 +1494,8 @@ impl SceneRenderer {
             "max_source_bytes": program_gpu::MAX_PROGRAM_BYTES,
             "parameters": 16,
             "textures": 4,
-            "stages": ["mesh", "shadow", "sprite", "tilemap"],
+            "stages": ["mesh", "shadow", "sprite", "tilemap", "post"],
+            "post_effects": {"max_passes":4,"domain":"post","input":"preceding linear color and original normalized opaque depth; background1","order":"after scene, before bloom/tone/FXAA/UI","targets_per_view":2,"time":"fixed-tick presentation seconds","history":false},
             "vertex_deformation": {"supported":true,"static_meshes":true,"skinning":false,"morphs":false,"bounds":"enforced_local_radius","picking":"undeformed_geometry"},
             "immutable_source_sha256": true,
         });
@@ -2096,11 +2099,7 @@ impl SceneRenderer {
             .cloned()
             .collect();
         textures.extend(particle_textures);
-        let programs: BTreeSet<_> = entities
-            .iter()
-            .filter_map(|entity| entity.surface.as_ref())
-            .map(|surface| surface.program.clone())
-            .collect();
+        let programs = self.program_ids(entities);
         let cache = self.programs.borrow();
         for id in &programs {
             if let Some(program) = cache.programs.get(id) {
@@ -2262,8 +2261,8 @@ impl SceneRenderer {
                 .filter(|id| !self.textures.contains_key(id)),
         );
         let programs = self.programs.borrow();
-        for surface in entities.iter().filter_map(|entity| entity.surface.as_ref()) {
-            if let Some(program) = programs.programs.get(&surface.program) {
+        for id in self.program_ids(entities) {
+            if let Some(program) = programs.programs.get(&id) {
                 missing.extend(
                     program
                         .compiled
@@ -2719,7 +2718,7 @@ impl SceneRenderer {
         });
         if let Some(id) = &batch.material.program {
             let programs = self.programs.borrow();
-            let program = &programs.programs[id];
+            let program = programs.programs[id].surface();
             let pipelines = if self.active_hdr {
                 program.hdr.as_ref().unwrap_or(&program.ldr)
             } else {
@@ -2748,7 +2747,7 @@ impl SceneRenderer {
     ) {
         pass.set_pipeline(&self.scene_pipelines().outline_depth);
         if let Some(id) = &batch.material.program {
-            pass.set_pipeline(&self.programs.borrow().programs[id].outline_depth);
+            pass.set_pipeline(&self.programs.borrow().programs[id].surface().outline_depth);
         }
         pass.set_bind_group(0, &self.camera_group, &[]);
         pass.set_bind_group(1, &self.shadow_group, &[]);
@@ -2766,7 +2765,7 @@ impl SceneRenderer {
     ) {
         if shadow {
             if let Some(id) = &batch.material.program {
-                pass.set_pipeline(&self.programs.borrow().programs[id].shadow);
+                pass.set_pipeline(&self.programs.borrow().programs[id].surface().shadow);
             } else {
                 pass.set_pipeline(&self.shadow_pipeline);
             }
@@ -3024,8 +3023,16 @@ impl SceneRenderer {
     }
     fn attach_surface(
         &self,
+        key: MaterialKey,
+        surface: Option<&engine_model::SurfaceDefinition>,
+    ) -> Result<MaterialKey, RenderError> {
+        self.attach_program(key, surface, engine_assets::ProgramDomain::Surface)
+    }
+    fn attach_program(
+        &self,
         mut key: MaterialKey,
         surface: Option<&engine_model::SurfaceDefinition>,
+        domain: engine_assets::ProgramDomain,
     ) -> Result<MaterialKey, RenderError> {
         let Some(surface) = surface else {
             return Ok(key);
@@ -3038,6 +3045,9 @@ impl SceneRenderer {
                 surface.program
             ))
         })?;
+        if program.source.domain != domain {
+            return Err(error("Shader program domain does not match its binding"));
+        }
         let values = program
             .source
             .resolve_parameters(&surface.parameters)
@@ -3145,6 +3155,7 @@ impl SceneRenderer {
             source,
             compiled,
             program_gpu::Layouts {
+                post: &self.post_passes.effects,
                 camera: &self.camera_layout,
                 shadows: &self.shadow_layout,
                 material: &self.material_layout,
@@ -3193,13 +3204,33 @@ impl SceneRenderer {
         }
         Ok(promise)
     }
+    fn program_ids(&self, entities: &[RenderEntity]) -> BTreeSet<String> {
+        let mut ids: BTreeSet<_> = entities
+            .iter()
+            .filter_map(|e| e.surface.as_ref())
+            .map(|s| s.program.clone())
+            .collect();
+        for config in entities.iter().filter_map(|e| e.render_pipeline.as_ref()) {
+            ids.extend(config.post.effects.iter().map(|s| s.program.clone()));
+        }
+        // Manual preview configuration also owns its immutable effect dependencies.
+        ids.extend(
+            self.render_cache
+                .borrow()
+                .manual
+                .post
+                .effects
+                .iter()
+                .map(|s| s.program.clone()),
+        );
+        ids
+    }
     pub fn missing_material_programs(&self, entities: &[RenderEntity]) -> String {
         let cache = self.programs.borrow();
-        let missing: BTreeSet<_> = entities
-            .iter()
-            .filter_map(|entity| entity.surface.as_ref())
-            .map(|surface| &surface.program)
-            .filter(|id| !cache.programs.contains_key(*id))
+        let missing: BTreeSet<_> = self
+            .program_ids(entities)
+            .into_iter()
+            .filter(|id| !cache.programs.contains_key(id))
             .collect();
         serde_json::json!(missing).to_string()
     }
@@ -3420,6 +3451,25 @@ impl SceneRenderer {
         self.presentation_time = seconds;
         Ok(())
     }
+    fn post_materials(
+        &self,
+        settings: &engine_model::PostProcessSettings,
+    ) -> Result<Vec<MaterialKey>, RenderError> {
+        settings
+            .effects
+            .iter()
+            .map(|effect| {
+                self.attach_program(
+                    MaterialKey::new(
+                        std::array::from_fn(|_| TextureKey::White),
+                        material::Values::default().parameters(false),
+                    ),
+                    Some(effect),
+                    engine_assets::ProgramDomain::Post,
+                )
+            })
+            .collect()
+    }
     fn selected_render_config(
         &self,
         entities: &[RenderEntity],
@@ -3436,7 +3486,13 @@ impl SceneRenderer {
         // Targets are shared by every configuration with the same allocation, so
         // the live fields of the selected one are validated here, every time.
         config.validate().map_err(error)?;
+        self.post_materials(&config.post)?;
         for entity in entities {
+            // Dormant pipelines can become active without an asset-load boundary.
+            if let Some(pipeline) = &entity.render_pipeline {
+                pipeline.validate().map_err(error)?;
+                self.post_materials(&pipeline.post)?;
+            }
             if let Some(binding) = &entity.view_texture {
                 binding.validate().map_err(error)?;
                 if !config.views.iter().any(|view| view.id == binding.view) {
@@ -3487,6 +3543,9 @@ impl SceneRenderer {
         Ok(key)
     }
     fn allocation_ready(&self, config: &engine_model::RenderPipeline) -> bool {
+        if self.post_materials(&config.post).is_err() {
+            return false;
+        }
         self.allocation_key(config).is_ok_and(|key| {
             self.render_cache
                 .borrow()
@@ -3505,6 +3564,9 @@ impl SceneRenderer {
             return false;
         }
         self.selected_render_config(entities).is_ok_and(|config| {
+            if self.post_materials(&config.post).is_err() {
+                return false;
+            }
             self.scene_allocation_key(&config, entities)
                 .is_ok_and(|key| {
                     self.render_cache
@@ -3593,6 +3655,7 @@ impl SceneRenderer {
         outlines: bool,
     ) -> Result<Admission, RenderError> {
         config.validate().map_err(error)?;
+        self.post_materials(&config.post)?;
         let mut key = self.allocation_key(&config).map_err(error)?;
         key.outline_targets = outlines;
         let mut cache = self.render_cache.borrow_mut();
@@ -4908,6 +4971,8 @@ impl SceneRenderer {
             batches.iter().map(|batch| batch.material.clone()).collect();
         material_keys.extend(sprite_materials.iter().cloned());
         material_keys.insert(particle_material.clone());
+        let post_materials = self.post_materials(settings)?;
+        material_keys.extend(post_materials.iter().cloned());
         self.admit_materials(material_keys)?;
         if instances.len() > 50_000 {
             return Err(error(
@@ -5137,7 +5202,9 @@ impl SceneRenderer {
                 self.draw_outline_batch(&mut pass, batch, &skin_bindings);
             }
             self.outline_pass_count += 1;
-        } else if particle_instances.iter().any(|p| p.soft_distance > 0.) {
+        } else if target.effects.is_some()
+            || particle_instances.iter().any(|p| p.soft_distance > 0.)
+        {
             // Reuse opaque geometry, mask/program discard, skin and LOD with packed depth output.
             // A color texture avoids unsupported noncomparison depth sampling on WebGL.
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -5344,7 +5411,7 @@ impl SceneRenderer {
                 pass.set_bind_group(2, &self.materials[material], &[]);
                 if let Some(id) = &material.program {
                     let programs = self.programs.borrow();
-                    let program = &programs.programs[id];
+                    let program = programs.programs[id].surface();
                     let color = if self.active_hdr {
                         program.hdr.as_ref().unwrap_or(&program.ldr)
                     } else {
@@ -5362,6 +5429,33 @@ impl SceneRenderer {
             }
         }
         self.encode_gpu_particles(&mut encoder, entities, target)?;
+        if let Some(effects) = &target.effects {
+            self.queue.write_buffer(
+                &effects.settings,
+                0,
+                bytemuck::cast_slice(&[self.presentation_time, 0., 0., 0.]),
+            );
+            let programs = self.programs.borrow();
+            for (index, material) in post_materials.iter().enumerate() {
+                let program = programs.programs[material.program.as_ref().unwrap()]
+                    .post
+                    .as_ref()
+                    .expect("post domain was admitted");
+                let pipeline = if self.active_hdr {
+                    program.hdr.as_ref().unwrap_or(&program.ldr)
+                } else {
+                    &program.ldr
+                };
+                effects.encode(
+                    &mut encoder,
+                    pipeline,
+                    &self.materials[material],
+                    index,
+                    post_materials.len(),
+                );
+            }
+            self.post_pass_count += post_materials.len();
+        }
         self.post_pass_count += self.post_passes.tone.process(
             &self.queue,
             &mut encoder,

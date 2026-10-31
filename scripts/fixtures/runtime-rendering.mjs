@@ -45,6 +45,27 @@ try {
   );
   check((await hash(program)) === fixture.program_id, 'Program content hash differs');
   await renderer.import_material_program(fixture.program_id, program);
+  const dependencyProbe = WasmSimulation.editor(
+    JSON.stringify(fixture.cases.find((v) => v.name === 'post_order_a').scene),
+    17,
+  );
+  try {
+    check(
+      JSON.parse(renderer.missing_material_programs(dependencyProbe)).length === 2,
+      'Post programs absent from loading discovery',
+    );
+    check(
+      JSON.parse(renderer.render_asset_ids(dependencyProbe)).programs.length === 2,
+      'Post programs absent from lifetime ownership',
+    );
+  } finally {
+    dependencyProbe.free();
+  }
+  for (const program of fixture.post_programs) {
+    const bytes = new TextEncoder().encode(program.source);
+    check((await hash(bytes)) === program.id, 'Post program content hash differs');
+    await renderer.import_material_program(program.id, bytes);
+  }
   const readback = document.createElement('canvas');
   readback.width = 320;
   readback.height = 240;
@@ -63,6 +84,7 @@ try {
       }),
     );
   }
+  let postAllocations;
   const observations = [];
   for (const item of fixture.cases) {
     window.fixtureCase = item.name;
@@ -91,6 +113,51 @@ try {
       );
       renderer.set_ui_views(simulation, JSON.stringify(layout), 1, 0, 0);
       const pixels = await capture(simulation);
+      if (item.name.startsWith('post_') && item.name !== 'post_secondary') {
+        const allocations = stable(JSON.parse(renderer.capabilities_json()).render_targets);
+        check(
+          postAllocations === undefined || allocations === postAllocations,
+          'Live post edits allocated targets',
+        );
+        postAllocations = allocations;
+      }
+      if (item.name === 'post_order_a') {
+        for (const program of [fixture.program_id, 'f'.repeat(64)]) {
+          const invalid = structuredClone(item.scene);
+          invalid.entities['e5000000-0000-4000-8000-000000000001'].components[
+            'engine.render_pipeline@1'
+          ].post.effects[0].program = program;
+          const candidate = WasmSimulation.editor(JSON.stringify(invalid), 17);
+          let rejected = false;
+          try {
+            await renderer.prepare_scene_render_pipeline(candidate);
+          } catch {
+            rejected = true;
+          } finally {
+            candidate.free();
+          }
+          check(rejected, 'Invalid post binding admitted');
+          check(
+            (await hash(await capture(simulation))) === (await hash(pixels)),
+            'Rejected post changed live output',
+          );
+        }
+        const invalid = new TextEncoder().encode(
+          JSON.stringify({
+            format: 'engine-material-program',
+            version: 1,
+            domain: 'post',
+            source: 'fn post_effect(input: PostInput) -> f32 { return 1.; }',
+          }),
+        );
+        let rejected = false;
+        try {
+          await renderer.import_material_program(await hash(invalid), invalid);
+        } catch {
+          rejected = true;
+        }
+        check(rejected, 'Invalid post shader admitted');
+      }
       check(simulation.checkpoint_json() === checkpoint, `${item.name}: draw mutated checkpoint`);
       simulation.restore_checkpoint(checkpoint);
       const restored = await capture(simulation);
@@ -98,7 +165,11 @@ try {
         (await hash(pixels)) === (await hash(restored)),
         `${item.name}: restored pixels differ`,
       );
+      const pixel = (x, y) => [...pixels.slice((y * 320 + x) * 4, (y * 320 + x) * 4 + 4)];
+      if (item.name === 'post_depth')
+        check(pixel(160, 120)[1] > pixel(160, 120)[0] + 40, 'Depth effect missed opaque center');
       observations.push({
+        samples: { center: pixel(160, 120), corner: pixel(5, 5) },
         name: item.name,
         pixel_sha256: await hash(pixels),
         exact_restore_pixels: true,
@@ -113,6 +184,10 @@ try {
     [4, 5],
     [0, 8],
     [9, 10],
+    [11, 12],
+    [11, 13],
+    [14, 15],
+    [15, 16],
   ])
     check(
       observations[a].pixel_sha256 !== observations[b].pixel_sha256,
@@ -123,6 +198,28 @@ try {
       observations[6].pixel_sha256 !== observations[7].pixel_sha256,
       'GPU particle phase did not change pixels',
     );
+  check(
+    stable(observations[11].samples.corner) === stable(observations[13].samples.corner),
+    'Depth effect tinted background',
+  );
+  const postCase = fixture.cases.find((v) => v.name === 'post_order_a');
+  const postSimulation = WasmSimulation.editor(JSON.stringify(postCase.scene), 17);
+  try {
+    renderer.clear_ui_views();
+    await renderer.prepare_scene_render_pipeline(postSimulation);
+    const baseline = await hash(await capture(postSimulation));
+    renderer.resize(400, 300);
+    await renderer.prepare_scene_render_pipeline(postSimulation);
+    await capture(postSimulation);
+    renderer.resize(320, 240);
+    await renderer.prepare_scene_render_pipeline(postSimulation);
+    check(
+      (await hash(await capture(postSimulation))) === baseline,
+      'Post resize roundtrip changed pixels',
+    );
+  } finally {
+    postSimulation.free();
+  }
   // Keep one existing fixture alive for physical browser pointer and DOM paint checks.
   const uiCase = fixture.cases.find((v) => v.name === 'ui_view_red');
   const simulation = new WasmSimulation(JSON.stringify(uiCase.scene), 17);
@@ -203,6 +300,9 @@ try {
   draw();
   window.fixtureReport = {
     passed: true,
+    post_live_edits_reuse_targets: true,
+    post_resize_roundtrip: true,
+    post_rejected_candidates_preserved_pixels: true,
     backend,
     cases: observations,
     capabilities: JSON.parse(renderer.capabilities_json()),

@@ -112,11 +112,31 @@ for (const result of nativeOutline.result) {
   assert.equal(result.continued.tick, 10);
   assert.ok(result.presentation.some((entity) => entity.material_features?.outline));
 }
+const nativePost = JSON.parse(
+  run(resolve(root, 'target/debug/examples/procedural_geometry'), ['--post'], true),
+);
+const wasmPost = JSON.parse(
+  require(
+    resolve(root, 'target/procedural_geometry-node/procedural_geometry.js'),
+  ).run_post_continuation(),
+);
+assert.equal(nativePost.ok, true, JSON.stringify(nativePost));
+assert.deepEqual(wasmPost, nativePost);
+assert.equal(nativePost.result.length, 4);
+for (const [index, result] of nativePost.result.entries()) {
+  assert.equal(result.checkpoint_roundtrip, true);
+  assert.equal(result.continued.tick, 10);
+  const pipeline = result.continued_presentation.find((e) => e.render_pipeline).render_pipeline;
+  assert.equal(pipeline.post.effects.length, index + 1);
+}
+writeFileSync(resolve(root, 'target/post-effects-native.json'), JSON.stringify(nativePost));
+writeFileSync(resolve(root, 'target/post-effects-wasm.json'), JSON.stringify(wasmPost));
 const report = {
   ok: true,
   comparison:
     'Complete native/Wasm procedural geometry presentation, geometry updates, saved checkpoint and uninterrupted/restored continuation',
   checkpoint_roundtrip: true,
+  post_effect_continuation_cases: nativePost.result.length,
   outline_continuation_cases: nativeOutline.result.length,
   toon_continuation_cases: nativeToon.result.length,
   resolution_continuation_cases: nativeResolution.result.length,

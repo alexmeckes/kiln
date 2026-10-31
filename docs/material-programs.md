@@ -8,6 +8,11 @@ parameters, four named textures and 16 KiB of WGSL inside a 64 KiB document.
 The shared `engine_assets::MaterialProgram` compiler defines the complete source
 contract and returns diagnostics with JSON paths and source-relative WGSL locations.
 
+`domain` defaults to `surface`. Explicit `domain: "post"` selects the
+[screen color/depth interface](screen-effects.md) and binds through
+`engine.render_pipeline@1.post.effects`. `inspect` accepts both domains;
+`prepare`/`preview` target surfaces only.
+
 A visible entity selects its program using `engine.surface@1`:
 
 ```json

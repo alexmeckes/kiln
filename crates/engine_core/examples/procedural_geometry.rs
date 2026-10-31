@@ -92,7 +92,9 @@ pub fn run_resolution_continuation() -> String {
 fn main() {
     println!(
         "{}",
-        if std::env::args().any(|arg| arg == "--outline") {
+        if std::env::args().any(|arg| arg == "--post") {
+            run_post_continuation()
+        } else if std::env::args().any(|arg| arg == "--outline") {
             run_outline_continuation()
         } else if std::env::args().any(|arg| arg == "--toon") {
             run_toon_continuation()
@@ -160,6 +162,19 @@ pub fn run_outline_continuation() -> String {
             Some(json!({"resolution":{"size":[64,64],"filter":"nearest","snap_camera":true},"post":{"tone_mapping":"none"}})),
             Some(json!({"color":[0.02,0.25,0.8],"roughness":0.5,"metallic":0,"shading":"unlit","alpha_mode":alpha,"outline":{"color":[0.8,0.1,0.03],"width":width}})),
         )
+    }).collect();
+    match result {
+        Ok(result) => json!({"ok":true,"result":result}).to_string(),
+        Err(error) => json!({"ok":false,"error":error}).to_string(),
+    }
+}
+
+/// Effect asset IDs, pass order and overrides survive complete checkpoint continuation.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn run_post_continuation() -> String {
+    let result: Result<Vec<_>, String> = (1..=4).map(|count| {
+        let effects: Vec<_> = (0..count).map(|index| json!({"program":format!("{index:064x}"),"parameters":{"offset":index as f32 / 16.}})).collect();
+        report_with_material(Some(json!({"post":{"effects":effects},"resolution":{"size":[64,48]}})), None)
     }).collect();
     match result {
         Ok(result) => json!({"ok":true,"result":result}).to_string(),

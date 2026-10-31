@@ -74,6 +74,12 @@ fn gpu_scene(phase: u32) -> Value {
     );
     value
 }
+fn post_scene(effects: Value, view: bool) -> Value {
+    let mut value = scene([0.9, 0.1, 0.05], false, view, None);
+    let pipeline = &mut value["entities"]["e5000000-0000-4000-8000-000000000001"]["components"]["engine.render_pipeline@1"];
+    pipeline["post"] = json!({"effects":effects});
+    value
+}
 fn main() -> Result<(), String> {
     let output = PathBuf::from(
         std::env::args()
@@ -93,7 +99,17 @@ fn main() -> Result<(), String> {
     let mut edited_mesh = scene([1., 0., 0.], true, false, None);
     edited_mesh["entities"]["e5000000-0000-4000-8000-000000000001"]["components"]["engine.procedural_mesh@1"]
         ["vertices"][2]["position"] = json!([0., 0.2, 0.]);
-    let cases = vec![
+    let post_programs: Vec<_> = [
+        ("distort", "fn post_effect(input: PostInput) -> vec4<f32> { return screen_color(input.uv + vec2<f32>(param_offset(),0.)); }"),
+        ("depth", "fn post_effect(input: PostInput) -> vec4<f32> { return mix(input.color, vec4<f32>(0.,0.8,0.1,1.), select(0.,0.8,input.depth < 0.999)); }"),
+    ].into_iter().map(|(name, source)| {
+        let document = json!({"format":"engine-material-program","version":1,"domain":"post","parameters":{"offset":{"type":"float","default":0.18}},"source":source});
+        let source = serde_json::to_string(&document).unwrap();
+        json!({"name":name,"id":format!("{:x}",Sha256::digest(source.as_bytes())),"source":source})
+    }).collect();
+    let distortion = json!({"program":post_programs[0]["id"]});
+    let depth = json!({"program":post_programs[1]["id"]});
+    let mut cases = vec![
         json!({"name":"mesh_red","scene":scene([1.,0.,0.],true,false,None),"time":0}),
         json!({"name":"mesh_blue","scene":scene([0.,0.,1.],true,false,None),"time":0}),
         json!({"name":"vertex_start","scene":scene([1.,0.5,0.],true,false,Some(&id)),"time":0}),
@@ -106,7 +122,16 @@ fn main() -> Result<(), String> {
         json!({"name":"ui_view_red","scene":surfaces::scene([1.,0.,0.]),"time":0}),
         json!({"name":"ui_view_blue","scene":surfaces::scene([0.,0.,1.]),"time":0}),
     ];
-    let fixture = json!({"program":program,"program_id":id,"camera":camera,"cases":cases});
+    cases.extend([
+        json!({"name":"post_identity","scene":post_scene(json!([{"program":post_programs[0]["id"],"parameters":{"offset":0}}]),false),"time":0}),
+        json!({"name":"post_distortion","scene":post_scene(json!([distortion]),false),"time":0}),
+        json!({"name":"post_depth","scene":post_scene(json!([depth]),false),"time":0}),
+        json!({"name":"post_order_a","scene":post_scene(json!([distortion,depth]),false),"time":0}),
+        json!({"name":"post_order_b","scene":post_scene(json!([depth,distortion]),false),"time":0}),
+        json!({"name":"post_four","scene":post_scene(json!([distortion,depth,distortion,depth]),false),"time":0}),
+        json!({"name":"post_secondary","scene":post_scene(json!([depth]),true),"time":0}),
+    ]);
+    let fixture = json!({"program":program,"program_id":id,"post_programs":post_programs,"camera":camera,"cases":cases});
     std::fs::write(
         output.join("fixture.json"),
         serde_json::to_vec_pretty(&fixture).unwrap(),
@@ -117,6 +142,25 @@ fn main() -> Result<(), String> {
     renderer.set_gizmos(false);
     renderer.set_camera(&camera.to_string())?;
     pollster::block_on(renderer.import_material_program(&id, &bytes)?)?;
+    let probe = EngineBuilder::new().build(
+        serde_json::from_value(cases[14]["scene"].clone()).unwrap(),
+        17,
+    )?;
+    let missing: Vec<String> =
+        serde_json::from_str(&renderer.missing_material_programs(&probe.presentation())).unwrap();
+    let assets: Value =
+        serde_json::from_str(&renderer.render_asset_ids(&probe.presentation(), Vec::new()))
+            .unwrap();
+    if missing.len() != 2 || assets["programs"].as_array().unwrap().len() != 2 {
+        return Err("Post assets are absent from renderer discovery/lifetime ownership".into());
+    }
+    for program in &post_programs {
+        pollster::block_on(renderer.import_material_program(
+            program["id"].as_str().unwrap(),
+            program["source"].as_str().unwrap().as_bytes(),
+        )?)?;
+    }
+    let mut post_allocations = None;
     let mut observations = Vec::new();
     for case in &cases {
         let source: Scene =
@@ -139,6 +183,17 @@ fn main() -> Result<(), String> {
         renderer.set_ui_views(layout.view_surfaces(1.)?)?;
         renderer.draw_entities(&entities, &[])?;
         let capture = renderer.capture_rgba()?;
+        let capabilities: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+        if case["name"].as_str().unwrap().starts_with("post_") && case["name"] != "post_secondary" {
+            let allocations = capabilities["render_targets"].clone();
+            if post_allocations
+                .as_ref()
+                .is_some_and(|prior| prior != &allocations)
+            {
+                return Err("Changing post parameters/order/count reallocated targets".into());
+            }
+            post_allocations = Some(allocations);
+        }
         let name = case["name"].as_str().unwrap();
         std::fs::write(output.join(format!("{name}.png")), capture.png_bytes()?)
             .map_err(|e| e.to_string())?;
@@ -184,12 +239,31 @@ fn main() -> Result<(), String> {
                 return Err("Resize restoration changed pixels".into());
             }
         }
-        observations.push(json!({"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout}));
+        let pixel =
+            |x: usize, y: usize| capture.rgba[(y * 320 + x) * 4..(y * 320 + x) * 4 + 4].to_vec();
+        if name == "post_depth" && pixel(160, 120)[1] <= pixel(160, 120)[0].saturating_add(40) {
+            return Err("Depth effect did not identify opaque center".into());
+        }
+        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout}));
     }
-    for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 8), (9, 10)] {
+    for (a, b) in [
+        (0, 1),
+        (2, 3),
+        (4, 5),
+        (6, 7),
+        (0, 8),
+        (9, 10),
+        (11, 12),
+        (11, 13),
+        (14, 15),
+        (15, 16),
+    ] {
         if observations[a]["pixel_sha256"] == observations[b]["pixel_sha256"] {
             return Err("Expected visual difference absent".into());
         }
+    }
+    if observations[11]["samples"]["corner"] != observations[13]["samples"]["corner"] {
+        return Err("Depth effect tinted the background sentinel".into());
     }
     renderer.set_ui_views(Vec::new())?;
     std::fs::write(
@@ -197,6 +271,49 @@ fn main() -> Result<(), String> {
         serde_json::to_vec_pretty(&observations).unwrap(),
     )
     .map_err(|e| e.to_string())?;
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(engine_features::FeaturesPlugin)?;
+    let post_engine = builder.build(
+        serde_json::from_value(cases[14]["scene"].clone()).unwrap(),
+        17,
+    )?;
+    let post_entities = post_engine.presentation();
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&post_entities)?)?;
+    renderer.draw_entities(&post_entities, &[])?;
+    let baseline = renderer.capture_rgba()?.pixel_sha256();
+    for program in [id.clone(), "f".repeat(64)] {
+        let mut invalid = post_entities.clone();
+        invalid
+            .iter_mut()
+            .find_map(|e| e.render_pipeline.as_mut())
+            .unwrap()
+            .post
+            .effects[0]
+            .program = program;
+        if renderer.prepare_scene_render_pipeline(&invalid).is_ok() {
+            return Err("Invalid post dependency/domain admitted".into());
+        }
+        renderer.draw_entities(&post_entities, &[])?;
+        if renderer.capture_rgba()?.pixel_sha256() != baseline {
+            return Err("Rejected post changed pixels".into());
+        }
+    }
+    let invalid = br#"{"format":"engine-material-program","version":1,"domain":"post","source":"fn post_effect(input: PostInput) -> f32 { return 1.; }"}"#;
+    if renderer
+        .import_material_program(&format!("{:x}", Sha256::digest(invalid)), invalid)
+        .is_ok()
+    {
+        return Err("Invalid post shader admitted".into());
+    }
+    renderer.resize(400, 300)?;
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&post_entities)?)?;
+    renderer.draw_entities(&post_entities, &[])?;
+    renderer.resize(320, 240)?;
+    pollster::block_on(renderer.prepare_scene_render_pipeline(&post_entities)?)?;
+    renderer.draw_entities(&post_entities, &[])?;
+    if renderer.capture_rgba()?.pixel_sha256() != baseline {
+        return Err("Post resize roundtrip changed pixels".into());
+    }
     // Malformed candidate admission must leave the last usable configuration live.
     let mut builder = EngineBuilder::new();
     builder.add_plugin(engine_features::FeaturesPlugin)?;
@@ -265,7 +382,7 @@ fn main() -> Result<(), String> {
     if renderer.capture_rgba()?.pixel_sha256() != baseline {
         return Err("Candidate admission evicted live GPU population".into());
     }
-    let report = json!({"passed":true,"gpu_candidate_cancellation_and_supersession":true,"rejected_candidates_preserved_pixels":2,"cases":observations,"capabilities":serde_json::from_str::<Value>(&renderer.capabilities_json()).unwrap()});
+    let report = json!({"passed":true,"post_live_edits_reuse_targets":true,"post_resize_roundtrip":true,"post_rejected_candidates_preserved_pixels":true,"gpu_candidate_cancellation_and_supersession":true,"rejected_candidates_preserved_pixels":2,"cases":observations,"capabilities":serde_json::from_str::<Value>(&renderer.capabilities_json()).unwrap()});
     std::fs::write(
         output.join("native.json"),
         serde_json::to_vec_pretty(&report).unwrap(),

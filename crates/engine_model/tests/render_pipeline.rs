@@ -377,3 +377,20 @@ fn compensated_scrolling_requires_padding_and_preserves_default_bytes() {
         assert!(!valid(&json!({"resolution":invalid})), "{invalid}");
     }
 }
+
+#[test]
+fn post_effects_are_bounded_declared_assets_and_preserve_legacy_serialization() {
+    let id = "a".repeat(64);
+    let base = engine_model::RenderPipeline::default();
+    assert!(
+        serde_json::to_value(&base).unwrap()["post"]
+            .get("effects")
+            .is_none()
+    );
+    let mut value =
+        serde_json::json!({"post":{"effects":[{"program":id,"parameters":{"offset":0.1}}]}});
+    let pipeline = engine_model::RenderPipeline::parse_value(value.clone()).unwrap();
+    assert_eq!(pipeline.post.effects.len(), 1);
+    value["post"]["effects"] = serde_json::json!(vec![serde_json::json!({"program":id}); 5]);
+    assert!(engine_model::RenderPipeline::parse_value(value).is_err());
+}

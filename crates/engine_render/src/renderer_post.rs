@@ -34,6 +34,7 @@ pub(super) struct AllocationKey {
     pub transparency: TransparencyMode,
     /// Scene requires silhouette IDs and style tables.
     pub outline_targets: bool,
+    pub custom_effects: bool,
     pub shadow_map_size: u32,
     /// Each secondary view's id and size, in declaration order.
     pub views: Vec<(String, [u32; 2])>,
@@ -59,6 +60,7 @@ impl AllocationKey {
             hdr,
             transparency: config.transparency,
             outline_targets: false,
+            custom_effects: !config.post.effects.is_empty(),
             shadow_map_size,
             views: config
                 .views
@@ -98,6 +100,7 @@ impl AllocationKey {
         bool,
         u8,
         bool,
+        bool,
         u32,
         &[(String, [u32; 2])],
     ) {
@@ -115,6 +118,7 @@ impl AllocationKey {
             self.hdr,
             transparency,
             self.outline_targets,
+            self.custom_effects,
             self.shadow_map_size,
             &self.views,
         )
@@ -148,6 +152,7 @@ pub(super) struct Target {
     pub antialiased: wgpu::TextureView,
     /// Bloom, tone and FXAA settings buffer and bind groups for these textures.
     pub post: tone::Bindings,
+    pub effects: Option<super::effects::Targets>,
 }
 impl Target {
     pub fn output(&self, fxaa: bool) -> &wgpu::TextureView {
@@ -258,6 +263,11 @@ pub(super) fn validate_allocation(key: &AllocationKey, max_dimension: u32) -> Re
             return Err("Render target exceeds the adapter's dimension limit".into());
         }
         bytes += target_bytes(dimensions, key.hdr);
+        if key.custom_effects {
+            bytes +=
+                u64::from(dimensions[0]) * u64::from(dimensions[1]) * if key.hdr { 16 } else { 8 };
+            bytes += 16;
+        }
         if key.outline_targets {
             bytes += u64::from(dimensions[0]) * u64::from(dimensions[1]) * 4 + outline::STYLE_BYTES;
         }
@@ -302,6 +312,7 @@ fn target(
     hdr: bool,
     weighted: bool,
     outlines: bool,
+    effects: bool,
 ) -> Target {
     let format = if hdr {
         wgpu::TextureFormat::Rgba16Float
@@ -320,6 +331,9 @@ fn target(
         wgpu::TextureFormat::Rgba8Unorm,
         "Packed opaque soft particle depth",
     );
+    let effects = effects.then(|| {
+        super::effects::Targets::new(device, &passes.effects, size, format, &scene, &soft_depth)
+    });
     Target {
         size,
         oit: weighted.then(|| super::oit::Targets::new(device, size)),
@@ -329,13 +343,14 @@ fn target(
         post: passes.tone.bind(
             device,
             tone::Textures {
-                scene: &scene,
+                scene: effects.as_ref().map_or(&scene, |t| &t.ping[0]),
                 bloom_a: &bloom_a,
                 bloom_b: &bloom_b,
                 tone: &tone,
                 antialiased: &antialiased,
             },
         ),
+        effects,
         scene,
         tone,
         antialiased,
@@ -358,6 +373,7 @@ pub(super) fn prepare(
         key.hdr,
         weighted,
         key.outline_targets,
+        key.custom_effects,
     );
     let views: Vec<Target> = key
         .views
@@ -370,6 +386,7 @@ pub(super) fn prepare(
                 key.hdr,
                 weighted,
                 key.outline_targets,
+                key.custom_effects,
             )
         })
         .collect();
@@ -388,6 +405,7 @@ pub(super) fn prepare(
 
 /// The post pipelines, created once with the renderer.
 pub(super) struct Passes {
+    pub effects: wgpu::BindGroupLayout,
     pub tone: tone::Tone,
     pub compose: compose::Compose,
     pub outline: outline::Passes,
@@ -395,6 +413,7 @@ pub(super) struct Passes {
 impl Passes {
     pub fn new(device: &wgpu::Device, surface: wgpu::TextureFormat, hdr_supported: bool) -> Self {
         Self {
+            effects: super::effects::layout(device),
             tone: tone::Tone::new(device, hdr_supported),
             compose: compose::Compose::new(device, surface),
             outline: outline::Passes::new(device, hdr_supported),
@@ -663,6 +682,34 @@ mod tests {
         }));
         assert_eq!(scaled.resized([801, 601]).target, [409, 309]);
         assert!(validate_allocation(&scaled.resized([u32::MAX, u32::MAX]), 2048).is_err());
+    }
+
+    #[test]
+    fn post_targets_are_bounded_and_live_pass_edits_reuse_two_textures() {
+        let base = pipeline(|_| {});
+        let mut config = base.clone();
+        config.post.effects.push(engine_model::SurfaceDefinition {
+            program: "a".repeat(64),
+            parameters: Default::default(),
+        });
+        let one = key(&config);
+        let baseline = validate_allocation(&key(&base), 2048).unwrap();
+        let pixels = u64::from(one.target[0]) * u64::from(one.target[1])
+            + one
+                .views
+                .iter()
+                .map(|(_, s)| u64::from(s[0]) * u64::from(s[1]))
+                .sum::<u64>();
+        assert_eq!(
+            validate_allocation(&one, 2048).unwrap() - baseline,
+            pixels * 16 + 16 * (one.views.len() as u64 + 1)
+        );
+        config.post.effects = vec![config.post.effects[0].clone(); 4];
+        config.post.effects[0]
+            .parameters
+            .insert("offset".into(), json!(0.2));
+        assert_eq!(key(&config), one);
+        assert!(one.resized([640, 480]).custom_effects);
     }
 
     #[test]

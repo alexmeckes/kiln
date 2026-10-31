@@ -509,3 +509,94 @@ fn dormant_toon_palette_requires_existing_texture_with_matching_dimensions() {
         .unwrap()["toon"]["palette"] = json!("f".repeat(64));
     assert!(project.validate_assets(&scene).is_err());
 }
+
+#[test]
+fn post_effect_assets_use_guarded_apply_and_reject_wrong_domains_and_parameters() {
+    let (dir, project, texture) = fixture();
+    let source = json!({"format":"engine-material-program","version":1,"domain":"post","textures":{"noise":{"asset":texture,"role":"data"}},"parameters":{"amount":{"type":"float","default":0.25}},"source":"fn post_effect(input: PostInput) -> vec4<f32> { return screen_color(input.uv + vec2<f32>(param_amount(),0.)); }"}).to_string();
+    let observed = inspect(&project, &source);
+    assert_eq!(observed["program"]["domain"], "post");
+    assert_eq!(
+        project
+            .material(
+                serde_json::from_value(prepare_request(&observed, &source, "prepare")).unwrap()
+            )
+            .unwrap_err()
+            .code,
+        "material_domain_mismatch"
+    );
+    let imported = project.import_asset(source.as_bytes()).unwrap();
+    let inspect = project.inspect("main.scene.json").unwrap();
+    let request = |component: &str, value: Value, id: &str| {
+        json!({
+            "protocol_version":"1.0","request_id":id,"method":"project.apply","params":{
+                "documents":{inspect["document_id"].as_str().unwrap():inspect["document_revision"]},
+                "validation_catalog":engine_cli::store::catalog_revision(),
+                "operations":[{"op":"component.add","document_id":inspect["document_id"],"entity_id":ENTITY,"component":component,"value":value}]
+            }
+        })
+    };
+    for (component, value, id) in [
+        (
+            SURFACE,
+            json!({"program":imported["asset_id"]}),
+            "wrong-domain",
+        ),
+        (
+            "engine.render_pipeline@1",
+            json!({"post":{"effects":[{"program":imported["asset_id"],"parameters":{"unknown":0.5}}]}}),
+            "wrong-parameter",
+        ),
+        (
+            "engine.render_pipeline@1",
+            json!({"post":{"effects":[{"program":"f".repeat(64)}]}}),
+            "missing-program",
+        ),
+    ] {
+        assert!(
+            project
+                .apply(
+                    "main.scene.json",
+                    serde_json::from_value(request(component, value, id)).unwrap()
+                )
+                .is_err()
+        );
+        assert_eq!(
+            project.inspect("main.scene.json").unwrap()["document_revision"],
+            inspect["document_revision"]
+        );
+    }
+    let request = request(
+        "engine.render_pipeline@1",
+        json!({"post":{"effects":[{"program":imported["asset_id"],"parameters":{"amount":0.1}}]}}),
+        "post-publish",
+    );
+    project
+        .apply(
+            "main.scene.json",
+            serde_json::from_value(request.clone()).unwrap(),
+        )
+        .unwrap();
+    project
+        .apply("main.scene.json", serde_json::from_value(request).unwrap())
+        .unwrap();
+    let web = tempfile::tempdir().unwrap();
+    fake_web(web.path());
+    let output = dir.path().join("post-export");
+    let exported = project
+        .export("main.scene.json", web.path(), &output)
+        .unwrap();
+    let assets = exported["manifest"]["assets"].as_array().unwrap();
+    assert!(assets.contains(&imported["asset_id"]));
+    assert!(assets.contains(&json!(texture)));
+    fs::remove_file(dir.path().join(format!("assets/{texture}.png"))).unwrap();
+    assert!(
+        project
+            .export(
+                "main.scene.json",
+                web.path(),
+                &dir.path().join("missing-texture-export")
+            )
+            .is_err()
+    );
+}

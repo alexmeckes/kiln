@@ -1325,6 +1325,20 @@ pub fn builtin_registry() -> ComponentRegistry {
     render_extension_validation::register(&mut registry);
     presentation2d::register(&mut registry);
     lighting2d::register(&mut registry);
+    registry
+        .register_component_asset_references(
+            "engine.render_pipeline@1",
+            vec![AssetReferenceDeclaration::new(
+                AssetKind::MaterialProgram,
+                [
+                    AssetPathSegment::optional_field("post"),
+                    AssetPathSegment::optional_field("effects"),
+                    AssetPathSegment::array_items(render_pipeline::MAX_POST_EFFECTS as u32),
+                    AssetPathSegment::field("program"),
+                ],
+            )],
+        )
+        .expect("builtin post effect assets");
     for (component, kind, field) in [
         ("engine.mesh@1", AssetKind::Mesh, "asset"),
         ("engine.surface@1", AssetKind::MaterialProgram, "program"),

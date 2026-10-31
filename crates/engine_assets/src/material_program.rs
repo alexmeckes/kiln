@@ -125,9 +125,25 @@ pub struct ProgramTexture {
     #[serde(default)]
     pub role: ProgramTextureRole,
 }
+/// Selects the engine-owned shader interface. Omission preserves surface assets.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgramDomain {
+    #[default]
+    Surface,
+    Post,
+}
+impl ProgramDomain {
+    pub fn is_surface(&self) -> bool {
+        *self == Self::Surface
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialProgram {
+    #[serde(default, skip_serializing_if = "ProgramDomain::is_surface")]
+    pub domain: ProgramDomain,
     pub format: String,
     pub version: u32,
     #[serde(default)]
@@ -259,6 +275,13 @@ impl MaterialProgram {
     }
     fn validate_contract(&self) -> MaterialProgramResult<()> {
         let mut errors = Vec::new();
+        if self.domain == ProgramDomain::Post && self.vertex.is_some() {
+            errors.push(MaterialProgramDiagnostic::new(
+                "post_vertex_contract",
+                "/vertex",
+                "Post effects cannot declare vertex deformation",
+            ));
+        }
         if self.format != MATERIAL_PROGRAM_FORMAT || self.version != 1 {
             errors.push(MaterialProgramDiagnostic::new(
                 "material_program_format",

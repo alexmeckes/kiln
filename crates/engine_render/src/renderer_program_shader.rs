@@ -21,6 +21,7 @@ pub(super) const COMPOSE: &str = concat!(
 const PRESENTATION_MODULES: &[&str] = &[];
 pub(super) fn default_program() -> String {
     engine_assets::MaterialProgram {
+        domain: engine_assets::ProgramDomain::Surface,
         format: engine_assets::MATERIAL_PROGRAM_FORMAT.into(),
         version: 1,
         label: String::new(),

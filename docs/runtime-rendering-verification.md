@@ -45,6 +45,12 @@ native/Wasm layout reports are compared, including inherited mask geometry.
 Controller conformance additionally checks live outgoing fade clocks, interrupted
 fades, pause and checkpoint continuation; frozen fades remain the default.
 
+The post-effect cases add distortion, opaque depth tint, ordered and four-pass
+chains, secondary views, rejected shader/domain/dependency candidates, stable
+target allocations across live edits, and resize/save redraw. The procedural
+geometry helper compares complete native/Wasm state with one through four passes.
+See [screen effects](screen-effects.md) for the depth and color contract.
+
 These checks establish actual feature execution, not exact pixel equality across
 GPUs, particle performance superiority, all host export/lifecycle behavior or
 physical collision with shader-displaced geometry. Native/Wasm complete-state
@@ -54,3 +60,5 @@ Recorded results: [2026-10-22 acceptance](runtime-rendering-acceptance.json).
 The [2026-10-30 presentation acceptance](presentation-surfaces-acceptance.json)
 records the extended UI/live-fade fixtures, real browser input, native package
 save/relaunch, and Android/iOS Simulator lifecycle and exact Wasm replay checks.
+
+Recorded screen-effect results: [2026-10-30 acceptance](screen-effects-acceptance.json).
