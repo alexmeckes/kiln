@@ -35,7 +35,9 @@ a named camera texture whose source is outside the primary view, and saved-phase
 GPU particles. Textured GPU cases independently check atlas frames, size/color/rotation
 curves, exact restored pixels and cumulative buffer allocation stability during
 phase/style changes. Texture discovery, retention and missing-image admission are
-also checked. Rendering must not mutate checkpoints. Redrawing a restored save
+also checked. Finite cases check fixed world births versus moving local particles,
+drain/stop/destruction/restart, serials crossing 32 bits, rejected birth matrices,
+restored pixels and buffer reuse through live births and expiration. Rendering must not mutate checkpoints. Redrawing a restored save
 must produce identical pixels on the same device/backend. WebGL2 runs the portable
 cases and must reject compute particles during admission. It does not silently
 skip them or pretend to produce equivalent CPU effects.
@@ -67,3 +69,5 @@ save/relaunch, and Android/iOS Simulator lifecycle and exact Wasm replay checks.
 Recorded screen-effect results: [2026-10-30 acceptance](screen-effects-acceptance.json).
 
 Recorded GPU atlas/curve results: [2026-10-30 acceptance](gpu-particle-style-acceptance.json).
+
+Recorded finite-emission results: [2026-10-31 acceptance](gpu-emission-acceptance.json).

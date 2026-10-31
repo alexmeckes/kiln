@@ -962,6 +962,7 @@ impl Plugin for FeaturesPlugin {
             SystemDescriptor::new("features.gpu_particles")
                 .after("features.particles")
                 .reads(engine_model::gpu_particles::GPU_PARTICLE_EMITTER)
+                .reads("engine.transform3d@1")
                 .writes(engine_model::gpu_particles::GPU_PARTICLE_STATE),
             gpu_particles::update,
         )?;

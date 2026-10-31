@@ -27,6 +27,7 @@ fn sources(opaque: bool) -> Vec<RenderEntity> {
         size_curve: Vec::new(),
         color_curve: Vec::new(),
         rotation_curve: Vec::new(),
+        emission: None,
     };
     let hash = engine_features::gpu_particles::gpu_particle_source_hash(&source).unwrap();
     let mut gpu = entity("gpu", "none", [0.7, 0.7, -0.3], [1.; 3]);

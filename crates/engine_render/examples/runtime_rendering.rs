@@ -66,6 +66,7 @@ fn gpu_scene(phase: u32) -> Value {
         size_curve: Vec::new(),
         color_curve: Vec::new(),
         rotation_curve: Vec::new(),
+        emission: None,
     };
     let hash = engine_features::gpu_particles::gpu_particle_source_hash(&source).unwrap();
     components.insert(
@@ -106,6 +107,77 @@ fn gpu_effect_scene(texture: &str, phase: u32, style: &str) -> Value {
     components["engine.gpu_particle_state@1"]["source_hash"] =
         json!(engine_features::gpu_particles::gpu_particle_source_hash(&parsed).unwrap());
     scene
+}
+fn finite_cases(texture: &str) -> Result<Vec<Value>, String> {
+    use engine_features::gpu_particles::*;
+    const OWNER: &str = "e5000000-0000-4000-8000-000000000001";
+    let mut cases = Vec::new();
+    for space in ["world", "local"] {
+        let mut value = gpu_effect_scene(texture, 0, "none");
+        let components = value["entities"][OWNER]["components"]
+            .as_object_mut()
+            .unwrap();
+        components.remove(GPU_PARTICLE_STATE);
+        let source = &mut components[GPU_PARTICLE_EMITTER];
+        source["count"] = json!(64);
+        source["lifetime_ticks"] = json!(12);
+        source["size"] = json!(0.35);
+        source["position_extent"] = json!([0.15, 0.15, 0]);
+        source["emission"] = json!({"space":space,"burst":4,"rate_per_second":60,"autoplay":true});
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(engine_features::FeaturesPlugin)?;
+        let mut engine = builder.build(serde_json::from_value(value).unwrap(), 17)?;
+        for x in [-0.8, -0.2, 0.4] {
+            engine = engine.edited_candidate(|w| {
+                let mut t = w.get::<engine_core::Transform>(OWNER).unwrap().clone();
+                t.translation[0] = x;
+                w.insert(OWNER, t)
+            })?;
+            engine.advance(1, engine_core::InputState::default())?;
+        }
+        let mut record = |name: String, run: &engine_core::Engine| -> Result<(), String> {
+            cases.push(json!({"name":name,"scene":run.checkpoint()?.scene,"time":0,"requires_compute":run.world().get::<GpuParticleState>(OWNER).is_some()}));
+            Ok(())
+        };
+        record(format!("finite_{space}_before"), &engine)?;
+        engine = engine.edited_candidate(|w| {
+            let mut t = w.get::<engine_core::Transform>(OWNER).unwrap().clone();
+            t.translation[0] = 1.1;
+            w.insert(OWNER, t)
+        })?;
+        record(format!("finite_{space}_moved"), &engine)?;
+        if space == "world" {
+            // Append control cases after both space comparisons below.
+            let mut drained = engine.edited_candidate(|w| drain_gpu_particles(w, OWNER))?;
+            drained.advance(12, engine_core::InputState::default())?;
+            record("finite_drained".into(), &drained)?;
+            let stopped = engine.edited_candidate(|w| stop_gpu_particles(w, OWNER))?;
+            record("finite_stopped".into(), &stopped)?;
+            let destroyed = engine.edited_candidate(|w| w.despawn(OWNER).map(|_| ()))?;
+            record("finite_destroyed".into(), &destroyed)?;
+            let mut restarted = engine.edited_candidate(|w| restart_gpu_particles(w, OWNER))?;
+            restarted.advance(1, engine_core::InputState::default())?;
+            record("finite_restarted".into(), &restarted)?;
+            let high = engine.edited_candidate(|w| {
+                let stream = w
+                    .get_mut::<GpuParticleState>(OWNER)
+                    .unwrap()
+                    .0
+                    .stream
+                    .as_mut()
+                    .unwrap();
+                let base = u64::from(u32::MAX) - 2;
+                stream.batches.truncate(1);
+                stream.batches[0].first_serial = base;
+                stream.next_serial = base + u64::from(stream.live_count());
+                stream.dropped = base;
+                stream.retired = 0;
+                Ok(())
+            })?;
+            record("finite_high_serial".into(), &high)?;
+        }
+    }
+    Ok(cases)
 }
 fn post_scene(effects: Value, view: bool) -> Value {
     let mut value = scene([0.9, 0.1, 0.05], false, view, None);
@@ -195,6 +267,7 @@ fn main() -> Result<(), String> {
     ] {
         cases.push(json!({"name":name,"scene":gpu_effect_scene(&texture_id,phase,style),"time":0,"requires_compute":true}));
     }
+    cases.extend(finite_cases(&texture_id)?);
     let fixture = json!({"texture_id":texture_id,"texture_bytes":texture_bytes,"program":program,"program_id":id,"post_programs":post_programs,"camera":camera,"cases":cases});
     std::fs::write(
         output.join("fixture.json"),
@@ -295,7 +368,7 @@ fn main() -> Result<(), String> {
             post_allocations = Some(allocations);
         }
         let name = case["name"].as_str().unwrap();
-        if cases[18..].iter().any(|v| v["name"] == name) {
+        if cases[18..25].iter().any(|v| v["name"] == name) {
             let count =
                 capabilities["gpu_particles"]["resources"]["allocated_owner_buffers"].clone();
             if gpu_allocations
@@ -321,6 +394,43 @@ fn main() -> Result<(), String> {
             let after: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
             if after["gpu_particles"]["resources"] != before {
                 return Err("Steady-state GPU particles allocated buffers".into());
+            }
+        }
+        if name == "finite_world_before" {
+            use engine_features::gpu_particles::*;
+            let before = capabilities["gpu_particles"]["resources"].clone();
+            let mut invalid = entities.clone();
+            let state = invalid
+                .iter_mut()
+                .find_map(|e| e.gpu_particle_state.as_mut())
+                .unwrap();
+            state.stream.as_mut().unwrap().batches[0]
+                .birth_frame
+                .as_mut()
+                .unwrap()[3][3] = 0.;
+            if renderer.prepare_scene_render_pipeline(&invalid).is_ok() {
+                return Err("Forged GPU birth frame admitted".into());
+            }
+            let mut evolving = engine.restored_candidate(checkpoint.clone())?;
+            for _ in 0..20 {
+                evolving.advance(1, engine_core::InputState::default())?;
+                renderer.draw_entities(&evolving.presentation(), &[])?;
+            }
+            evolving = evolving.edited_candidate(|w| {
+                drain_gpu_particles(w, "e5000000-0000-4000-8000-000000000001")
+            })?;
+            evolving.advance(12, engine_core::InputState::default())?;
+            renderer.draw_entities(&evolving.presentation(), &[])?;
+            if !gpu_particles_finished(evolving.world(), "e5000000-0000-4000-8000-000000000001")? {
+                return Err("Finite fixture failed to drain".into());
+            }
+            let after: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+            if after["gpu_particles"]["resources"] != before {
+                return Err("Finite births/retirement allocated buffers".into());
+            }
+            renderer.draw_entities(&entities, &[])?;
+            if renderer.capture_rgba()?.rgba != capture.rgba {
+                return Err("Finite saved inputs did not reconstruct original pixels".into());
             }
         }
         std::fs::write(output.join(format!("{name}.png")), capture.png_bytes()?)
@@ -404,6 +514,16 @@ fn main() -> Result<(), String> {
         if observations[a]["pixel_sha256"] == observations[b]["pixel_sha256"] {
             return Err("Expected visual difference absent".into());
         }
+    }
+    let pixels = |name: &str| {
+        observations.iter().find(|v| v["name"] == name).unwrap()["pixel_sha256"].clone()
+    };
+    if pixels("finite_world_before") != pixels("finite_world_moved")
+        || pixels("finite_local_before") == pixels("finite_local_moved")
+        || pixels("finite_drained") != pixels("finite_stopped")
+        || pixels("finite_world_moved") == pixels("finite_restarted")
+    {
+        return Err("Finite world/local birth or lifetime control pixels failed".into());
     }
     if observations[11]["samples"]["corner"] != observations[13]["samples"]["corner"] {
         return Err("Depth effect tinted the background sentinel".into());

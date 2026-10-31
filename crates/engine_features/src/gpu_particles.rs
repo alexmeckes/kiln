@@ -19,17 +19,7 @@ pub fn gpu_particle_source_hash(
     ))
 }
 fn validate_state(state: &GpuParticleState) -> Result<(), String> {
-    if state.0.source_hash.len() != 64
-        || !state
-            .0
-            .source_hash
-            .bytes()
-            .all(|v| v.is_ascii_hexdigit() && !v.is_ascii_uppercase())
-        || state.0.phase_tick >= 3600
-    {
-        return Err("Invalid GPU particle source pin or phase".into());
-    }
-    Ok(())
+    state.0.validate()
 }
 fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     let mut count = 0;
@@ -62,7 +52,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     out
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.register_component::<GpuParticleEmitter>(GPU_PARTICLE_EMITTER,json!({"requires":["engine.transform3d@1"],"description":"Compute-only local-space looping ballistic particles. Explicit compute/storage support required; no WebGL fallback.","fields":{"count":{"type":"integer","minimum":1,"maximum":8192},"lifetime_ticks":{"type":"integer","minimum":1,"maximum":3600},"seed":{"type":"integer"},"position_extent":{"type":"vec3"},"velocity_min":{"type":"vec3"},"velocity_max":{"type":"vec3"},"acceleration":{"type":"vec3"},"size":{"type":"number"},"color":{"type":"vec4"},"playing":{"type":"boolean"},"additive":{"type":"boolean"},"texture":{"type":"object_or_null","fields":{"asset":"lowercase SHA256 PNG/JPEG","columns":"1..64","rows":"1..64","frame_ticks":"1..3600","looped":"boolean"}},"size_curve":{"type":"array","max_length":8,"description":"Empty or 2..8 keys {time,value}; strictly increasing times with endpoints 0,1. Absolute world metres 0..100."},"color_curve":{"type":"array","max_length":8,"description":"Empty or 2..8 keys {time,value}; strictly increasing times with endpoints 0,1. Absolute linear RGBA 0..1; replaces legacy fade."},"rotation_curve":{"type":"array","max_length":8,"description":"Empty or 2..8 keys {time,value}; strictly increasing times with endpoints 0,1. Absolute billboard radians -1000..1000."}}}),|v|v.0.validate())?;
+    builder.register_component::<GpuParticleEmitter>(GPU_PARTICLE_EMITTER,json!({"requires":["engine.transform3d@1"],"description":"Compute-only ballistic particles; optional bounded finite emission and world-space births. Explicit compute/storage support required; no WebGL fallback.","fields":{"emission":{"type":"object_or_null","description":"Null preserves legacy loops. Finite mode: count is capacity; 64 live batches, 16 queued bursts. Fields: space local/world, burst 0..8192, rate_per_second 0..12000, autoplay default true. Birth frames sample completed movement. Owner destruction cancels the effect. Rust controls: emit_gpu_particles, drain_gpu_particles, stop_gpu_particles, restart_gpu_particles, gpu_particles_finished."},"count":{"type":"integer","minimum":1,"maximum":8192},"lifetime_ticks":{"type":"integer","minimum":1,"maximum":3600},"seed":{"type":"integer"},"position_extent":{"type":"vec3"},"velocity_min":{"type":"vec3"},"velocity_max":{"type":"vec3"},"acceleration":{"type":"vec3"},"size":{"type":"number"},"color":{"type":"vec4"},"playing":{"type":"boolean"},"additive":{"type":"boolean"},"texture":{"type":"object_or_null","fields":{"asset":"lowercase SHA256 PNG/JPEG","columns":"1..64","rows":"1..64","frame_ticks":"1..3600","looped":"boolean"}},"size_curve":{"type":"array","max_length":8,"description":"Empty or 2..8 keys {time,value}; strictly increasing times with endpoints 0,1. Absolute world metres 0..100."},"color_curve":{"type":"array","max_length":8,"description":"Empty or 2..8 keys {time,value}; strictly increasing times with endpoints 0,1. Absolute linear RGBA 0..1; replaces legacy fade."},"rotation_curve":{"type":"array","max_length":8,"description":"Empty or 2..8 keys {time,value}; strictly increasing times with endpoints 0,1. Absolute billboard radians -1000..1000."}}}),|v|v.0.validate())?;
     builder.register_component_asset_references(
         GPU_PARTICLE_EMITTER,
         vec![AssetReferenceDeclaration::new(
@@ -73,7 +63,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             ],
         )],
     )?;
-    builder.register_component::<GpuParticleState>(GPU_PARTICLE_STATE,json!({"requires":[GPU_PARTICLE_EMITTER],"description":"Saved source pin and bounded fixed-tick phase for compute-only visual particles","fields":{"source_hash":{"type":"string"},"phase_tick":{"type":"integer","minimum":0,"maximum":3599}}}),validate_state)?;
+    builder.register_component::<GpuParticleState>(GPU_PARTICLE_STATE,json!({"requires":[GPU_PARTICLE_EMITTER],"description":"Saved source pin/phase and optional stream: ordered birth batches, pending bursts, emitting flag, rate remainder and exact serial/drop/retirement receipts. Owner-bound; restore never resamples birth frames.","fields":{"source_hash":{"type":"string"},"phase_tick":{"type":"integer","minimum":0,"maximum":3599}}}),validate_state)?;
     builder
         .model_registry_mut()
         .register_scene_validator("engine.gpu_particles.scene@1", validate_scene)
@@ -86,6 +76,15 @@ pub fn restart_gpu_particles(world: &mut EngineWorld, id: &str) -> Result<(), St
     let state = GpuParticleState(engine_model::gpu_particles::GpuParticleState {
         source_hash: gpu_particle_source_hash(source)?,
         phase_tick: 0,
+        stream: source.emission.as_ref().map(|e| GpuParticleStream {
+            emitting: e.autoplay,
+            pending: if e.autoplay && e.burst > 0 {
+                vec![e.burst]
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        }),
     });
     world.insert(id, state)
 }
@@ -111,6 +110,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             .get::<GpuParticleState>(&id)
             .ok_or("GPU particle state missing")?
             .0;
+        state.validate_for(source)?;
         if state.source_hash != gpu_particle_source_hash(source)?
             || state.phase_tick >= source.lifetime_ticks
         {
@@ -129,6 +129,138 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
+/// Queue a finite burst for the next accepted active tick. Its frame samples after movement.
+pub fn emit_gpu_particles(world: &mut EngineWorld, id: &str, count: u32) -> Result<(), String> {
+    if !(1..=MAX_GPU_PARTICLES_PER_EMITTER).contains(&count) {
+        return Err("GPU burst count must be 1..8192".into());
+    }
+    let stream = stream_mut(world, id)?;
+    if stream.pending.len() >= MAX_GPU_PARTICLE_REQUESTS {
+        return Err("GPU burst queue is full".into());
+    }
+    stream.pending.push(count);
+    Ok(())
+}
+fn stream_mut<'a>(
+    world: &'a mut EngineWorld,
+    id: &str,
+) -> Result<&'a mut GpuParticleStream, String> {
+    let source = &world
+        .get::<GpuParticleEmitter>(id)
+        .ok_or("No GPU particle emitter")?
+        .0;
+    let state = &world
+        .get::<GpuParticleState>(id)
+        .ok_or("GPU particle state missing")?
+        .0;
+    source.validate()?;
+    state.validate_for(source)?;
+    if state.source_hash != gpu_particle_source_hash(source)? {
+        return Err("GPU source changed without restart".into());
+    }
+    world
+        .get_mut::<GpuParticleState>(id)
+        .unwrap()
+        .0
+        .stream
+        .as_mut()
+        .ok_or_else(|| "Control requires finite GPU emission".into())
+}
+/// Cancel pending/automatic births while allowing existing batches to expire.
+pub fn drain_gpu_particles(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    let stream = stream_mut(world, id)?;
+    stream.emitting = false;
+    stream.pending.clear();
+    Ok(())
+}
+/// Cancel pending/automatic births and immediately clear existing batches.
+pub fn stop_gpu_particles(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    let stream = stream_mut(world, id)?;
+    stream.emitting = false;
+    stream.pending.clear();
+    stream.retired += u64::from(stream.live_count());
+    stream.batches.clear();
+    Ok(())
+}
+pub fn gpu_particles_finished(world: &EngineWorld, id: &str) -> Result<bool, String> {
+    let source = &world
+        .get::<GpuParticleEmitter>(id)
+        .ok_or("No GPU particle emitter")?
+        .0;
+    let state = &world
+        .get::<GpuParticleState>(id)
+        .ok_or("GPU particle state missing")?
+        .0;
+    source.validate()?;
+    state.validate_for(source)?;
+    if state.source_hash != gpu_particle_source_hash(source)? {
+        return Err("GPU source changed without restart".into());
+    }
+    Ok(match (&source.emission, &state.stream) {
+        (Some(e), Some(s)) => {
+            s.batches.is_empty() && s.pending.is_empty() && (!s.emitting || e.rate_per_second == 0)
+        }
+        _ => false,
+    })
+}
+/// Construct one bounded cohort per tick. Serial ranges include drops so capacity
+/// never perturbs future random samples. No per-particle CPU positions are generated.
+fn advance_stream(
+    source: &engine_model::gpu_particles::GpuParticleEmitter,
+    stream: &mut GpuParticleStream,
+    frame: [[f32; 4]; 4],
+) -> Result<(), String> {
+    for batch in &mut stream.batches {
+        batch.age_ticks += 1;
+    }
+    stream.batches.retain(|batch| {
+        if batch.age_ticks >= source.lifetime_ticks {
+            stream.retired += u64::from(batch.count);
+            false
+        } else {
+            true
+        }
+    });
+    let emission = source.emission.as_ref().unwrap();
+    let mut requested: u64 = stream.pending.iter().map(|n| u64::from(*n)).sum();
+    stream.pending.clear();
+    if stream.emitting {
+        let rate = stream.rate_remainder + emission.rate_per_second;
+        requested += u64::from(rate / 60);
+        stream.rate_remainder = rate % 60;
+    }
+    if requested == 0 {
+        return Ok(());
+    }
+    let next = stream
+        .next_serial
+        .checked_add(requested)
+        .filter(|n| *n <= MAX_GPU_PARTICLE_SERIAL)
+        .ok_or("GPU serial range exhausted")?;
+    let available = source.count - stream.live_count();
+    let admitted = if stream.batches.len() == MAX_GPU_PARTICLE_BATCHES {
+        0
+    } else {
+        requested.min(u64::from(available)) as u32
+    };
+    if admitted > 0 {
+        let birth_frame = if emission.space == GpuParticleSpace::World {
+            validate_gpu_birth_frame(&frame)?;
+            Some(frame)
+        } else {
+            None
+        };
+        stream.batches.push(GpuParticleBatch {
+            first_serial: stream.next_serial,
+            count: admitted,
+            age_ticks: 0,
+            birth_frame,
+        });
+    }
+    stream.next_serial = next;
+    stream.dropped += requested - u64::from(admitted);
+    Ok(())
+}
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     initialize(world, context)?;
     if context.dt == 0. {
@@ -139,9 +271,13 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         if !source.playing || !world.is_entity_active(&id) {
             continue;
         }
-        let lifetime = source.lifetime_ticks;
-        let state = world.get_mut::<GpuParticleState>(&id).unwrap();
-        state.0.phase_tick = (state.0.phase_tick + 1) % lifetime;
+        let mut state = world.get::<GpuParticleState>(&id).unwrap().0.clone();
+        if let Some(stream) = &mut state.stream {
+            advance_stream(source, stream, world.world_matrix(&id)?.to_cols_array_2d())?;
+        }
+        state.phase_tick = (state.phase_tick + 1) % source.lifetime_ticks;
+        state.validate_for(source)?;
+        world.get_mut::<GpuParticleState>(&id).unwrap().0 = state;
     }
     Ok(())
 }

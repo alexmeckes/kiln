@@ -45,6 +45,8 @@ const wasm = JSON.parse(
 assert.equal(native.ok, true, JSON.stringify(native));
 assert.deepEqual(wasm, native);
 assert.equal(native.result.checkpoint_roundtrip, true);
+assert.equal(native.result.finite.length, 2);
+for (const finite of native.result.finite) assert.deepEqual(finite.restored, finite.restarted);
 assert.equal(native.result.continued.tick, 260);
 assert.notDeepEqual(native.result.presentation, native.result.continued_presentation);
 const report = {

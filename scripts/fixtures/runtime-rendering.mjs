@@ -139,6 +139,22 @@ try {
           'GPU steady-state buffers changed',
         );
       }
+      if (item.name === 'finite_world_before') {
+        const before = stable(JSON.parse(renderer.capabilities_json()).gpu_particles.resources);
+        for (let i = 0; i < 20; i++) {
+          simulation.step(1, '{}');
+          await capture(simulation);
+        }
+        check(
+          stable(JSON.parse(renderer.capabilities_json()).gpu_particles.resources) === before,
+          'Finite births/retirement allocated buffers',
+        );
+        simulation.restore_checkpoint(checkpoint);
+        check(
+          (await hash(await capture(simulation))) === (await hash(pixels)),
+          'Finite restore resampled births',
+        );
+      }
       if (item.name.startsWith('post_') && item.name !== 'post_secondary') {
         const allocations = stable(JSON.parse(renderer.capabilities_json()).render_targets);
         check(
@@ -246,6 +262,22 @@ try {
     stable(observations[11].samples.corner) === stable(observations[13].samples.corner),
     'Depth effect tinted background',
   );
+  if (backend !== 'webgl') {
+    const pixels = (name) => observations.find((v) => v.name === name).pixel_sha256;
+    check(
+      pixels('finite_world_before') === pixels('finite_world_moved'),
+      'World births followed their owner',
+    );
+    check(
+      pixels('finite_local_before') !== pixels('finite_local_moved'),
+      'Local births did not follow their owner',
+    );
+    check(pixels('finite_drained') === pixels('finite_stopped'), 'Drain/stop retained particles');
+    check(
+      pixels('finite_world_moved') !== pixels('finite_restarted'),
+      'Restart did not use current birth frame',
+    );
+  }
   const postCase = fixture.cases.find((v) => v.name === 'post_order_a');
   const postSimulation = WasmSimulation.editor(JSON.stringify(postCase.scene), 17);
   try {

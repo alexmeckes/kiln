@@ -20,6 +20,7 @@ fn source() -> engine_model::gpu_particles::GpuParticleEmitter {
         size_curve: Vec::new(),
         color_curve: Vec::new(),
         rotation_curve: Vec::new(),
+        emission: None,
     }
 }
 fn builder() -> EngineBuilder {
@@ -305,4 +306,174 @@ fn omitted_options_preserve_source_bytes_and_curves_are_guarded() {
         changed.checkpoint().unwrap(),
         restored.checkpoint().unwrap()
     );
+}
+
+fn finite(count: u32, life: u32, burst: u32, rate: u32) -> Engine {
+    let mut value = scene();
+    let mut emitter = source();
+    emitter.count = count;
+    emitter.lifetime_ticks = life;
+    emitter.emission = Some(GpuParticleEmission {
+        space: GpuParticleSpace::World,
+        burst,
+        rate_per_second: rate,
+        autoplay: true,
+    });
+    value.entities.get_mut(ID).unwrap().components.insert(
+        GPU_PARTICLE_EMITTER.into(),
+        serde_json::to_value(emitter).unwrap(),
+    );
+    builder().build(value, 17).unwrap()
+}
+fn stream(run: &Engine) -> &GpuParticleStream {
+    run.world()
+        .get::<GpuParticleState>(ID)
+        .unwrap()
+        .0
+        .stream
+        .as_ref()
+        .unwrap()
+}
+fn moved(run: &Engine, x: f32) -> Engine {
+    run.edited_candidate(|world| {
+        let mut t = world.get::<engine_core::Transform>(ID).unwrap().clone();
+        t.translation[0] = x;
+        world.insert(ID, t)
+    })
+    .unwrap()
+}
+#[test]
+fn finite_births_capture_completed_frames_and_drain_stop_restart_destroy() {
+    let mut run = moved(&finite(4, 4, 2, 60), 1.);
+    assert_eq!(stream(&run).pending, [2]);
+    run.advance(1, InputState::default()).unwrap();
+    assert_eq!(stream(&run).live_count(), 3);
+    assert_eq!(stream(&run).batches[0].birth_frame.unwrap()[3][0], 1.);
+    run = moved(&run, 2.);
+    run.advance(2, InputState::default()).unwrap();
+    assert_eq!(
+        (
+            stream(&run).live_count(),
+            stream(&run).next_serial,
+            stream(&run).dropped
+        ),
+        (4, 5, 1)
+    );
+    assert_eq!(stream(&run).batches[0].birth_frame.unwrap()[3][0], 1.);
+    assert_eq!(stream(&run).batches[1].birth_frame.unwrap()[3][0], 2.);
+    let saved = run.checkpoint().unwrap();
+    let mut restored = run.restored_candidate(saved.clone()).unwrap();
+    let before = stream(&run).clone();
+    run.set_player_paused(true).unwrap();
+    run.advance(7, InputState::default()).unwrap();
+    assert_eq!(stream(&run), &before);
+    run.restore(saved).unwrap();
+    run.advance(2, InputState::default()).unwrap();
+    restored.advance(2, InputState::default()).unwrap();
+    assert_eq!(run.checkpoint().unwrap(), restored.checkpoint().unwrap());
+    run = run
+        .edited_candidate(|w| {
+            emit_gpu_particles(w, ID, 3)?;
+            drain_gpu_particles(w, ID)
+        })
+        .unwrap();
+    assert!(stream(&run).pending.is_empty());
+    run.advance(4, InputState::default()).unwrap();
+    assert!(gpu_particles_finished(run.world(), ID).unwrap());
+    run = moved(&run, 100.);
+    run = run
+        .edited_candidate(|w| restart_gpu_particles(w, ID))
+        .unwrap();
+    assert_eq!(stream(&run).next_serial, 0);
+    run.advance(1, InputState::default()).unwrap();
+    assert_eq!(stream(&run).batches[0].birth_frame.unwrap()[3][0], 100.);
+    run = run.edited_candidate(|w| stop_gpu_particles(w, ID)).unwrap();
+    assert!(gpu_particles_finished(run.world(), ID).unwrap());
+    run = run
+        .edited_candidate(|w| emit_gpu_particles(w, ID, 2))
+        .unwrap();
+    assert!(!gpu_particles_finished(run.world(), ID).unwrap());
+    run.advance(1, InputState::default()).unwrap();
+    assert_eq!(stream(&run).live_count(), 2);
+    assert!(!stream(&run).emitting);
+    let saved = run.checkpoint().unwrap();
+    let mut removed = run.edited_candidate(|w| w.despawn(ID).map(|_| ())).unwrap();
+    removed.advance(1, InputState::default()).unwrap();
+    assert!(removed.world().get::<GpuParticleState>(ID).is_none());
+    run.restore(saved).unwrap();
+    assert_eq!(stream(&run).live_count(), 2);
+}
+#[test]
+fn finite_fractional_rates_batch_budget_and_pending_backpressure_are_bounded() {
+    let mut slow = finite(8, 120, 0, 1);
+    slow.advance(59, InputState::default()).unwrap();
+    assert_eq!(
+        (stream(&slow).live_count(), stream(&slow).rate_remainder),
+        (0, 59)
+    );
+    slow.advance(1, InputState::default()).unwrap();
+    assert_eq!(
+        (stream(&slow).live_count(), stream(&slow).rate_remainder),
+        (1, 0)
+    );
+    let mut busy = finite(8192, 3600, 0, 60);
+    busy.advance(65, InputState::default()).unwrap();
+    assert_eq!(
+        (
+            stream(&busy).batches.len(),
+            stream(&busy).live_count(),
+            stream(&busy).dropped
+        ),
+        (64, 64, 1)
+    );
+    let queued = slow
+        .edited_candidate(|w| {
+            for _ in 0..MAX_GPU_PARTICLE_REQUESTS {
+                emit_gpu_particles(w, ID, 1)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        queued
+            .edited_candidate(|w| emit_gpu_particles(w, ID, 1))
+            .is_err()
+    );
+    let mut replay = queued
+        .restored_candidate(queued.checkpoint().unwrap())
+        .unwrap();
+    replay.advance(1, InputState::default()).unwrap();
+    assert_eq!(stream(&replay).live_count(), 8);
+    assert_eq!(stream(&replay).dropped, 9);
+}
+#[test]
+fn finite_restore_rejects_forged_batches_receipts_frames_and_modes() {
+    let mut run = finite(8, 60, 2, 60);
+    run.advance(2, InputState::default()).unwrap();
+    let original = run.checkpoint().unwrap();
+    for (path, value) in [
+        ("/stream/next_serial", json!(0)),
+        ("/stream/rate_remainder", json!(60)),
+        ("/stream/batches/1/first_serial", json!(0)),
+        ("/stream/batches/1/age_ticks", json!(59)),
+        ("/stream/batches/0/birth_frame", json!(null)),
+        ("/stream/batches/0/birth_frame/3/3", json!(0)),
+        ("/stream/retired", json!(9)),
+        ("/stream/pending", json!([0])),
+        ("/stream", json!(null)),
+    ] {
+        let mut forged = original.clone();
+        let state = forged
+            .scene
+            .entities
+            .get_mut(ID)
+            .unwrap()
+            .components
+            .get_mut(GPU_PARTICLE_STATE)
+            .unwrap();
+        *state.pointer_mut(path).unwrap() = value;
+        checksum(&mut forged);
+        assert!(run.restore(forged).is_err(), "{path}");
+        assert_eq!(run.checkpoint().unwrap(), original);
+    }
 }

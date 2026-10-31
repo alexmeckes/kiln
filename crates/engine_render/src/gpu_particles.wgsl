@@ -1,4 +1,5 @@
 struct ColorKey { time: vec4<f32>, value: vec4<f32> }
+struct BirthBatch { model: mat4x4<f32>, range: vec4<u32>, serial: vec4<u32> }
 struct Input {
     model: mat4x4<f32>,
     view_projection: mat4x4<f32>,
@@ -15,8 +16,10 @@ struct Input {
     size_keys: array<vec4<f32>,8>,
     rotation_keys: array<vec4<f32>,8>,
     color_keys: array<ColorKey,8>,
+    emission: vec4<u32>,
+    batches: array<BirthBatch,64>,
 }
-struct Particle { position_size: vec4<f32>, color: vec4<f32> }
+struct Particle { position_size: vec4<f32>, color: vec4<f32>, age: vec4<f32> }
 @group(0) @binding(0) var<uniform> source: Input;
 @group(0) @binding(1) var<storage,read_write> particles: array<Particle>;
 fn hash(value: u32) -> u32 {
@@ -26,7 +29,7 @@ fn hash(value: u32) -> u32 {
     return n ^ (n >> 16u);
 }
 fn random(value: u32) -> f32 {return f32(hash(value) & 0x00ffffffu) / 16777216.0;}
-// Recomputed from saved inputs in both stages: no extra instance storage or history.
+// Legacy loops use seeded age offsets; finite batches carry exact accepted tick ages.
 fn phase_tick(i: u32) -> u32 {
     let offset = hash(hash(i ^ source.parameters.w) ^ 17u) % source.parameters.z;
     return (source.parameters.y + offset) % source.parameters.z;
@@ -58,15 +61,33 @@ fn color_curve(age: f32) -> vec4<f32> {
 fn simulate(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= source.parameters.x {return;}
-    let key = hash(i ^ source.parameters.w);
-    let phase = phase_tick(i);
+    var key = hash(i ^ source.parameters.w);
+    var phase = phase_tick(i);
+    var model = source.model;
+    if source.emission.x != 0u {
+        // Cohorts are disjoint compact draw ranges, bounded to 64 per owner.
+        for (var b=0u; b<64u; b+=1u) {
+            if b < source.emission.y {
+                let batch=source.batches[b];
+                if i >= batch.range.x && i < batch.range.x+batch.range.y {
+                    let low=batch.range.w+(i-batch.range.x);
+                    let high=batch.serial.x+select(0u,1u,low<batch.range.w);
+                    key=hash(low ^ (high*0x9e3779b9u) ^ source.parameters.w);
+                    phase=batch.range.z;
+                    model=batch.model;
+                    break;
+                }
+            }
+        }
+    }
     let age = f32(phase) / 60.0;
     let fraction = f32(phase) / f32(source.parameters.z);
     let position = (vec3<f32>(random(key),random(key ^ 1u),random(key ^ 2u))*2.0-1.0)*source.extent_size.xyz;
     let velocity = mix(source.velocity_min.xyz,source.velocity_max.xyz,vec3<f32>(random(key ^ 3u),random(key ^ 4u),random(key ^ 5u)));
-    let world = source.model * vec4<f32>(position + velocity*age + source.acceleration.xyz*(0.5*age*age),1.0);
+    let world = model * vec4<f32>(position + velocity*age + source.acceleration.xyz*(0.5*age*age),1.0);
     particles[i].position_size = vec4<f32>(world.xyz,scalar_curve(source.size_keys,source.curves.x,fraction,source.extent_size.w));
     particles[i].color = color_curve(fraction);
+    particles[i].age = vec4<f32>(f32(phase),0.,0.,0.);
 }
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
@@ -75,10 +96,10 @@ struct VertexOut {
     @location(2) @interpolate(flat) frame: u32,
 }
 @vertex
-fn vertex(@builtin(instance_index) particle: u32, @builtin(vertex_index) index: u32, @location(0) position_size:vec4<f32>, @location(1) color:vec4<f32>) -> VertexOut {
+fn vertex(@builtin(vertex_index) index: u32, @location(0) position_size:vec4<f32>, @location(1) color:vec4<f32>, @location(2) age:vec4<f32>) -> VertexOut {
     let corners = array<vec2<f32>,6>(vec2<f32>(-0.5,-0.5),vec2<f32>(0.5,-0.5),vec2<f32>(0.5,0.5),vec2<f32>(-0.5,-0.5),vec2<f32>(0.5,0.5),vec2<f32>(-0.5,0.5));
     let corner=corners[index];
-    let phase = phase_tick(particle);
+    let phase = u32(age.x);
     let angle = scalar_curve(source.rotation_keys,source.curves.z,f32(phase)/f32(source.parameters.z),0.0);
     var rotated = corner;
     if angle != 0.0 { rotated = vec2<f32>(cos(angle)*corner.x-sin(angle)*corner.y,sin(angle)*corner.x+cos(angle)*corner.y); }

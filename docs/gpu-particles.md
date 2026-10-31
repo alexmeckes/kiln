@@ -22,7 +22,7 @@ no CPU particle fallback.
 }
 ```
 
-Every particle has a seeded local birth position, velocity and stable age offset.
+Without `emission`, every particle has a seeded local birth position, velocity and stable age offset.
 At each sampled saved phase the GPU computes ballistic motion and, by default,
 linear lifetime alpha fade and a soft circular billboard. Positions follow the owner's complete
 current world matrix. Size is in world metres. This local-space looping effect
@@ -32,7 +32,61 @@ then its storage buffer is consumed directly as the billboard instance vertex
 buffer. CPU work uploads one bounded source/camera uniform per owner, never an
 expanded particle array.
 
-Optional styling uses the same saved phase and seeded per-particle age offset:
+## Finite emission and world-space births
+
+Merge this optional emission object into the source above:
+
+```json
+{
+  "emission": {"space": "world", "burst": 24, "rate_per_second": 60, "autoplay": true}
+}
+```
+
+In this mode, `count` is live capacity rather than a permanently looping population.
+`burst` (0–8,192) is queued on initialization/restart when `autoplay` is true.
+`rate_per_second` (0–12,000) uses an integer remainder at 60 fixed ticks per second.
+A zero rate gives a one-shot effect. Defaults are local space, zero burst/rate and
+autoplay enabled. Omitting `emission` preserves legacy serialization and looping.
+
+Each accepted tick first ages and retires old particles, then admits queued and
+rate-generated births as one batch. World-space batches capture the owner's
+complete affine world matrix after movement; later emitter motion does not move
+those particles. That saved frame transforms the seeded birth position, velocity
+and acceleration. Local-space batches use the owner's current matrix instead.
+No CPU per-particle positions or GPU readback are stored.
+
+Use these functions from `engine_features::gpu_particles` in an ordered game system:
+
+| Function | Effect |
+| --- | --- |
+| `emit_gpu_particles(world, entity, count)` | Queue 1–8,192 births for the next accepted tick; does not resume automatic emission. |
+| `drain_gpu_particles(world, entity)` | Stop the rate, discard pending requests and let live particles expire. |
+| `stop_gpu_particles(world, entity)` | Stop the rate and immediately clear pending and live particles. |
+| `restart_gpu_particles(world, entity)` | Repin the source, reset counters and age, and reapply autoplay/initial burst. |
+| `gpu_particles_finished(world, entity)` | True when no pending/live particles or future automatic births remain; false for legacy looping sources. |
+
+Queue requests before `features.gpu_particles` to emit in the same accepted tick.
+Initialization/restart does not sample a birth frame: it is captured when the
+request is consumed. Global pause, inherited inactivity and `playing: false`
+freeze pending requests, rate remainder and batch ages. Explicit bursts after
+stop/drain work without restarting the rate. Destroying the effect entity cancels
+all its batches. To let an effect outlive a character, spawn it on an independent
+effect entity and drain it before destroying that entity.
+
+Each owner allows **64 live birth batches and 16 queued requests**, separately from
+particle capacity. A full batch table drops new births even when particle slots
+remain. Capacity drops consume their requested serial range; they are counted and
+never retried. A rejected queue request does not mutate state. Serial counters are
+bounded to the exact JSON integer range (2^53−1); restart resets them. Saved state
+contains batch ages, counts, seed ranges, world birth frames, pending requests,
+rate remainder and dropped/retired counters. Restore validates bounds, ordering,
+source pins and accounting without reissuing births. GPU reconstruction mixes both
+halves of the serial, including ranges crossing 32 bits.
+
+## Appearance
+
+Optional styling uses particle age: seeded phase offsets for legacy loops and
+saved batch ages for finite emission:
 
 ```json
 {
@@ -59,7 +113,8 @@ alpha multiplies evaluated alpha. Sampling is nearest, with no mip selection and
 UVs clamped inside the selected cell. Columns/rows are 1–64 and must divide the
 imported image dimensions exactly. Frames run left-to-right, then top-to-bottom,
 using integer particle age divided by `frame_ticks` (1–3,600). `looped: true`
-wraps frames; false holds the last frame until the particle's lifetime loops.
+wraps frames; false holds the last frame until the particle expires or its legacy
+lifetime loops.
 The texture is a declared asset dependency for project validation, resource loading,
 retention and exports. Missing textures or incompatible grid dimensions reject
 renderer admission, including dormant sources. Import uses the existing shared
@@ -78,7 +133,8 @@ pixels are presentation observations, not deterministic gameplay state.
 
 A scene admits 32 emitters and 65,536 particles, with 1–8,192 particles per emitter
 and lifetimes of 1–3,600 ticks. Inactive sources reserve capacity too. Instance
-output is 32 bytes per particle: at most 2 MiB, plus at most 32 input buffers of 800 bytes.
+output is 48 bytes per particle: at most 3 MiB, plus at most 32 input buffers of 6,960 bytes.
+The storage binding requirement is 393,216 bytes; each owner still uses two buffers.
 Buffers are cached by the complete sorted owner/count population and reused across
 frames. The renderer retains the active population and the latest prepared
 candidate; subsequent preparation releases obsolete candidate populations. The renderer validates complete inputs
@@ -86,7 +142,7 @@ and backend support before preparing the candidate render pipeline. Pipeline and
 created inside device validation/out-of-memory scopes; publication awaits both
 target and particle admission. Cancellation releases reservations and superseded
 candidates cannot replace current buffers. Retained plus pending output and input
-buffers are bounded to 4 MiB + 50 KiB during staging. At most two admissions
+buffers are bounded to 6 MiB + 435 KiB (6,736,896 bytes) during staging. At most two admissions
 may be pending, bounding candidate pipeline and metadata overhead too. Draws
 reject unprepared populations and never allocate particle buffers.
 
@@ -111,5 +167,6 @@ and input bytes per emitter so a
 steady-state check can detect allocation churn rather than only retained size.
 
 Run `node crates/engine_features/examples/verify_gpu_particles.mjs` for exact
-native/Wasm saved-input, pause and checkpoint continuation evidence. The combined
+native/Wasm saved-input, pause, pending-burst, drain, stop, restart, destruction and
+checkpoint continuation evidence in both finite coordinate spaces. The combined
 `runtime_rendering` renderer example separately executes compute and pixel readback.

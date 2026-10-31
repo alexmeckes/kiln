@@ -3,6 +3,13 @@ use super::*;
 use engine_model::gpu_particles::*;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+struct BirthBatch {
+    model: [[f32; 4]; 4],
+    range: [u32; 4],  // draw start, count, age ticks, low serial
+    serial: [u32; 4], // high serial, padding
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 struct Input {
     model: [[f32; 4]; 4],
     view_projection: [[f32; 4]; 4],
@@ -19,6 +26,8 @@ struct Input {
     size_keys: [[f32; 4]; MAX_GPU_PARTICLE_CURVE_KEYS],
     rotation_keys: [[f32; 4]; MAX_GPU_PARTICLE_CURVE_KEYS],
     color_keys: [[[f32; 4]; 2]; MAX_GPU_PARTICLE_CURVE_KEYS],
+    emission: [u32; 4],
+    batches: [BirthBatch; MAX_GPU_PARTICLE_BATCHES],
 }
 #[derive(Clone)]
 struct Owner {
@@ -64,7 +73,7 @@ fn population(entities: &[RenderEntity]) -> BTreeMap<String, u32> {
 fn population_key(sources: &BTreeMap<String, u32>) -> String {
     serde_json::to_string(sources).expect("bounded GPU populations serialize")
 }
-const MAX_INPUT_OUTPUT_BYTES: u64 = MAX_GPU_PARTICLES as u64 * 32
+const MAX_INPUT_OUTPUT_BYTES: u64 = MAX_GPU_PARTICLES as u64 * 48
     + MAX_GPU_PARTICLE_EMITTERS as u64 * std::mem::size_of::<Input>() as u64;
 #[cfg(not(target_arch = "wasm32"))]
 async fn admitted(value: Admission) -> Result<(), RenderError> {
@@ -97,7 +106,7 @@ fn render_pipeline(
     format: wgpu::TextureFormat,
     additive: bool,
 ) -> wgpu::RenderPipeline {
-    let attributes = wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x4];
+    let attributes = wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4];
     let blend = if additive {
         wgpu::BlendState {
             color: wgpu::BlendComponent {
@@ -122,7 +131,7 @@ fn render_pipeline(
             entry_point: Some("vertex"),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: 32,
+                array_stride: 48,
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &attributes,
             })],
@@ -216,7 +225,7 @@ impl Cache {
     fn owner(&self, device: &wgpu::Device, capacity: u32) -> Owner {
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("GPU particle compute output instances"),
-            size: u64::from(capacity) * 32,
+            size: u64::from(capacity) * 48,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX,
             mapped_at_creation: false,
         });
@@ -287,6 +296,7 @@ pub(super) fn validate(entities: &[RenderEntity], supported: bool) -> Result<(),
         {
             return Err("GPU particle source pin/phase does not match saved emitter".into());
         }
+        state.validate_for(source)?;
         let model = entity_matrix(e);
         if !model.is_finite() || model.to_cols_array().iter().any(|v| v.abs() > 1_000_000.) {
             return Err("GPU particle transform exceeds finite frame bounds".into());
@@ -361,7 +371,7 @@ impl SceneRenderer {
         let key = population_key(&sources);
         let bytes: u64 = sources
             .values()
-            .map(|count| u64::from(*count) * 32 + std::mem::size_of::<Input>() as u64)
+            .map(|count| u64::from(*count) * 48 + std::mem::size_of::<Input>() as u64)
             .sum();
         let mut state = self.gpu_particles.borrow_mut();
         if state.pending_admissions >= 2 {
@@ -376,7 +386,7 @@ impl SceneRenderer {
         let retained: u64 = state.prepared.values().map(|entry| entry.bytes).sum();
         if retained + state.pending_bytes + reserved > MAX_INPUT_OUTPUT_BYTES * 2 {
             return Err(error(
-                "Active and pending GPU particles exceed 4 MiB plus bounded input buffers",
+                "Active and pending GPU particles exceed 6 MiB plus bounded input buffers",
             ));
         }
         state.generation = state.generation.wrapping_add(1);
@@ -504,13 +514,43 @@ impl SceneRenderer {
                 .as_ref()
                 .ok_or_else(|| error("GPU particle state missing"))?;
             let owner = &cache.owners[&e.id];
+            let live_count = state
+                .stream
+                .as_ref()
+                .map_or(source.count, |s| s.live_count());
+            let mut batches = [BirthBatch::zeroed(); MAX_GPU_PARTICLE_BATCHES];
+            if let Some(stream) = &state.stream {
+                let mut start = 0;
+                for (slot, batch) in batches.iter_mut().zip(&stream.batches) {
+                    *slot = BirthBatch {
+                        model: batch
+                            .birth_frame
+                            .unwrap_or_else(|| entity_matrix(e).to_cols_array_2d()),
+                        range: [
+                            start,
+                            batch.count,
+                            batch.age_ticks,
+                            batch.first_serial as u32,
+                        ],
+                        serial: [(batch.first_serial >> 32) as u32, 0, 0, 0],
+                    };
+                    start += batch.count;
+                }
+            }
             let input = Input {
                 model: entity_matrix(e).to_cols_array_2d(),
+                emission: [
+                    u32::from(state.stream.is_some()),
+                    state.stream.as_ref().map_or(0, |s| s.batches.len() as u32),
+                    0,
+                    0,
+                ],
+                batches,
                 view_projection: self.view_projection.to_cols_array_2d(),
                 right: right.extend(0.).to_array(),
                 up: up.extend(0.).to_array(),
                 parameters: [
-                    source.count,
+                    live_count,
                     state.phase_tick,
                     source.lifetime_ticks,
                     source.seed,
@@ -555,7 +595,7 @@ impl SceneRenderer {
             };
             self.queue
                 .write_buffer(&owner.input, 0, bytemuck::bytes_of(&input));
-            draws.push((e, source, owner));
+            draws.push((e, source, owner, live_count));
         }
         if draws.is_empty() {
             return Ok(());
@@ -566,9 +606,11 @@ impl SceneRenderer {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&cache.compute);
-            for (_, source, owner) in &draws {
+            for (_, _, owner, live_count) in &draws {
                 pass.set_bind_group(0, &owner.compute_group, &[]);
-                pass.dispatch_workgroups(source.count.div_ceil(64), 1, 1);
+                if *live_count > 0 {
+                    pass.dispatch_workgroups(live_count.div_ceil(64), 1, 1);
+                }
             }
         }
         {
@@ -594,7 +636,7 @@ impl SceneRenderer {
                 ..Default::default()
             });
             self.set_world_viewport(&mut pass, target.size);
-            for (_, source, owner) in &draws {
+            for (_, source, owner, live_count) in &draws {
                 let pipelines = if self.active_hdr {
                     cache.hdr.as_ref().unwrap_or(&cache.ldr)
                 } else {
@@ -608,10 +650,20 @@ impl SceneRenderer {
                 });
                 pass.set_bind_group(1, texture, &[]);
                 pass.set_vertex_buffer(0, owner.output.slice(..));
-                pass.draw(0..6, 0..source.count);
+                pass.draw(0..6, 0..*live_count);
             }
         }
-        self.gpu_particle_receipts=draws.iter().map(|(e,source,_)|serde_json::json!({"entity":e.id,"particles":source.count,"phase_tick":e.gpu_particle_state.as_ref().unwrap().phase_tick,"workgroups":source.count.div_ceil(64),"output_bytes":u64::from(source.count)*32})).collect();
+        self.gpu_particle_receipts = draws
+            .iter()
+            .map(|(e, source, _, live)| {
+                serde_json::json!({
+                    "entity":e.id,"capacity":source.count,"particles":live,
+                    "phase_tick":e.gpu_particle_state.as_ref().unwrap().phase_tick,
+                    "workgroups":live.div_ceil(64),"output_bytes":u64::from(source.count)*48,
+                    "finite":source.emission.is_some()
+                })
+            })
+            .collect();
         Ok(())
     }
 }

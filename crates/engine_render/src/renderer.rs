@@ -587,14 +587,14 @@ impl SceneRenderer {
                 .flags
                 .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
             && adapter_limits.max_storage_buffers_per_shader_stage >= 1
-            && adapter_limits.max_storage_buffer_binding_size >= 262144
+            && adapter_limits.max_storage_buffer_binding_size >= 393216
             && adapter_limits.max_compute_invocations_per_workgroup >= 64
             && adapter_limits.max_compute_workgroup_size_x >= 64
             && adapter_limits.max_compute_workgroups_per_dimension >= 128;
         let mut limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits);
         if gpu_particles_supported {
             limits.max_storage_buffers_per_shader_stage = 1;
-            limits.max_storage_buffer_binding_size = 262144;
+            limits.max_storage_buffer_binding_size = 393216;
             limits.max_compute_invocations_per_workgroup = 64;
             limits.max_compute_workgroup_size_x = 64;
             limits.max_compute_workgroup_size_y = 1;
@@ -1342,7 +1342,7 @@ impl SceneRenderer {
         value["local_shadows"] = serde_json::json!({"supported":true,"max_faces":local_shadows::MAX_FACES,"active_faces":self.local_shadow_faces,"point_faces":6,"spot_faces":1,"rect_faces":4,"rect_samples":4,"atlas_size":self.shadow_size,"face_size":self.shadow_size / local_shadows::ATLAS_COLUMNS,"filter":"four-tap comparison PCF; clamped per-face","caster_alpha":"opaque and mask only"});
         value["environment_lighting"] = serde_json::json!({"draws":self.environment_receipts,"max_probes":8,"diffuse":"nine image-derived SH coefficients","reflection":"16 GGX importance samples with mip filtering","probes":"static sphere selected at owner origin by priority/distance/UUID","lightmaps":"explicit sRGB irradiance replaces diffuse ambient"});
         value["effects_expansion"] = serde_json::json!({"decal_input_triangles":self.effects_receipts[0],"decal_output_triangles":self.effects_receipts[1],"mesh_particle_triangles":self.effects_receipts[2],"soft_depth":"opaque prepass, view-space metres","decals":"explicit receiver clipping, read-only"});
-        value["gpu_particles"] = serde_json::json!({"supported":self.gpu_particles_supported,"compute":true,"max_emitters":32,"max_particles":65536,"instance_stride":32,"max_output_bytes":2097152,"draws":self.gpu_particle_receipts,"fallback":"none; WebGL2 explicitly unsupported"});
+        value["gpu_particles"] = serde_json::json!({"supported":self.gpu_particles_supported,"compute":true,"max_emitters":32,"max_particles":65536,"instance_stride":48,"max_output_bytes":3145728,"draws":self.gpu_particle_receipts,"fallback":"none; WebGL2 explicitly unsupported"});
         value["gpu_particles"]["resources"] = self.gpu_particle_resource_receipts();
         value["procedural_geometry"] = serde_json::json!({
             "max_meshes":engine_core::procedural_geometry::MAX_PROCEDURAL_MESHES,
