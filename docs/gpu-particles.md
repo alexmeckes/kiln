@@ -32,6 +32,9 @@ then its storage buffer is consumed directly as the billboard instance vertex
 buffer. CPU work uploads one bounded source/camera uniform per owner, never an
 expanded particle array.
 
+Optional [quad alignment and stretching](particle-billboards.md) adds aspect ratio,
+velocity alignment and capped speed-based height through a shared `billboard` object.
+
 ## Finite emission and world-space births
 
 Merge this optional emission object into the source above:
@@ -224,7 +227,7 @@ pixels are presentation observations, not deterministic gameplay state.
 
 A scene admits 32 emitters and 65,536 particles, with 1–8,192 particles per emitter
 and lifetimes of 1–3,600 ticks. Inactive sources reserve capacity too. Instance
-output is 48 bytes per particle: at most 3 MiB, plus at most 32 input buffers of 7,008 bytes.
+output is 48 bytes per particle: at most 3 MiB, plus at most 32 input buffers of 7,024 bytes.
 The storage binding requirement is 393,216 bytes; each owner still uses two buffers.
 Buffers are cached by the complete sorted owner/count population and reused across
 frames. The renderer retains the active population and the latest prepared

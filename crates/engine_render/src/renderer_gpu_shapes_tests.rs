@@ -30,6 +30,12 @@ impl Probe {
         Self { renderer, pipeline }
     }
     fn sample(&self, input: Input) -> Vec<Vec3> {
+        self.sample_full(input)
+            .into_iter()
+            .map(|p| Vec3::new(p[0], p[1], p[2]))
+            .collect()
+    }
+    fn sample_full(&self, input: Input) -> Vec<[f32; 12]> {
         let device = &self.renderer.device;
         let input_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
@@ -90,12 +96,7 @@ impl Probe {
             .unwrap();
         let mapped = readback.slice(..).get_mapped_range().unwrap();
         let values: &[f32] = bytemuck::cast_slice(&mapped);
-        let points = values
-            .as_chunks::<12>()
-            .0
-            .iter()
-            .map(|p| Vec3::new(p[0], p[1], p[2]))
-            .collect();
+        let points = values.as_chunks::<12>().0.to_vec();
         drop(mapped);
         readback.unmap();
         points
@@ -247,5 +248,45 @@ fn production_gpu_shape_distributions_and_transformed_motion() {
                 "reconstructed GPU inputs changed output"
             );
         }
+    }
+}
+
+#[test]
+fn production_gpu_billboard_geometry_uses_completed_velocity_and_caps() {
+    let probe = Probe::new();
+    let mut input = input(ParticleShape::Box, ParticleVelocityShape::Box, 60);
+    input.velocity_min = [1., 2., 0., 0.];
+    input.velocity_max = input.velocity_min;
+    input.acceleration = [0., 0.5, 0., 0.];
+    input.billboard = [0.25, 1., 0.5, 2.];
+    input.extent_size[3] = 0.5;
+    input.right = [1., 0., 0., 0.];
+    input.up = [0., 1., 0., 0.];
+    let frame = Mat4::from_scale_rotation_translation(
+        Vec3::new(2., 0.5, 1.),
+        glam::Quat::from_rotation_z(0.7),
+        Vec3::new(10., 4., 1.),
+    );
+    input.batches[0].model = frame.to_cols_array_2d();
+    input.model = Mat4::from_translation(Vec3::splat(1000.)).to_cols_array_2d();
+    let expected = frame.transform_vector3(Vec3::new(1., 2.5, 0.));
+    for sample in probe.sample_full(input) {
+        assert_eq!(sample[8], 60.);
+        near(sample[3], 0.125, 0.00001);
+        near(sample[9], 0.5 + expected.length() * 0.5, 0.00001);
+        near(sample[10], expected.y / expected.length(), 0.00001);
+        near(sample[11], -expected.x / expected.length(), 0.00001);
+    }
+    input.billboard[2] = 10.;
+    for sample in probe.sample_full(input) {
+        near(sample[9], 2., 0.00001);
+    }
+    input.velocity_min = [0.; 4];
+    input.velocity_max = [0.; 4];
+    input.acceleration = [0.; 4];
+    for sample in probe.sample_full(input) {
+        near(sample[9], 0.5, 0.00001);
+        near(sample[10], 1., 0.00001);
+        near(sample[11], 0., 0.00001);
     }
 }

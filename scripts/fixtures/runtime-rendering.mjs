@@ -116,10 +116,11 @@ try {
           item.preview_ticks,
           17,
         )
-      : item.requires_compute
+      : item.requires_compute || item.live_runtime
         ? new WasmSimulation(JSON.stringify(item.scene), 17)
         : WasmSimulation.editor(JSON.stringify(item.scene), 17);
     try {
+      if (item.advance_ticks) simulation.step(item.advance_ticks, '{}');
       if (item.time) simulation.step(Math.round(item.time * 60), '{}');
       // Static editor previews intentionally have no ticking systems. Effects
       // under continuation tests need the live feature runtime (or sequence preview).
@@ -127,7 +128,8 @@ try {
       if (
         item.preview_owner ||
         item.name.startsWith('visibility_') ||
-        item.name.startsWith('shape_')
+        item.name.startsWith('shape_') ||
+        item.name.startsWith('alignment_')
       ) {
         checkSame(
           JSON.parse(checkpoint).scene,
@@ -412,6 +414,22 @@ try {
     stable(observations[11].samples.corner) === stable(observations[13].samples.corner),
     'Depth effect tinted background',
   );
+  for (const kind of backend === 'webgpu' ? ['cpu', 'gpu'] : ['cpu']) {
+    const pixels = (name) =>
+      observations.find((v) => v.name === `alignment_${kind}_${name}`).pixel_sha256;
+    for (const [a, b] of [
+      ['plain', 'aspect'],
+      ['aspect', 'aligned'],
+      ['aligned', 'capped'],
+      ['aligned', 'camera'],
+    ])
+      check(pixels(a) !== pixels(b), `Missing billboard geometry difference: ${kind} ${a}/${b}`);
+    for (const [a, b] of [
+      ['stationary', 'stationary_fixed'],
+      ['parallel', 'parallel_fixed'],
+    ])
+      check(pixels(a) === pixels(b), `Unstable billboard fallback: ${kind} ${a}/${b}`);
+  }
   if (backend !== 'webgl') {
     const pixels = (name) => observations.find((v) => v.name === name).pixel_sha256;
     check(

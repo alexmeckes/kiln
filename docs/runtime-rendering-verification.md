@@ -124,9 +124,19 @@ GPU readback is test-only and never enters simulation. The feature conformance
 helper additionally compares complete local/world shaped checkpoints, pending
 bursts, pause, cancellation and continuation across native/Wasm.
 
-[Shaped-emission acceptance](gpu-shapes-acceptance.json) records the current
+[Shaped-emission acceptance](gpu-shapes-acceptance.json) records the shaped-emission
 shader revision and compatibility comparison. On Metal and WebGPU, 57 of 58 earlier captures
 are bit-identical; the initial legacy loop differs at seven pixels by at most two
 8-bit color levels. Its authored source and source pin are unchanged. This is
 separate from the required exact save/redraw check within a build, which passes.
 Do not interpret saved-input parity as a cross-revision GPU pixel guarantee.
+
+Quad alignment adds 22 authored cases shared by native and browser: eleven CPU
+and eleven GPU cases. Each advances the live runtime before saving. Native draws
+now include extracted CPU particles as well as entity-owned GPU effects. Cases
+check aspect/alignment/stretch counterfactuals, maximum length, zero/parallel
+fallbacks, perspective cameras, nonuniform local/world frames, offscreen
+continuation, native/Wasm scene equality and exact save redraw. WebGL runs the
+CPU cases and explicitly rejects GPU cases. The CPU/GPU conformance helpers also
+compare complete shaped/stretched saves and derived velocity. See
+[quad geometry](particle-billboards.md) for units and fallback semantics.

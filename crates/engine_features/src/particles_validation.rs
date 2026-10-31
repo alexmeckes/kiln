@@ -29,6 +29,20 @@ pub fn validate_particle_emitter(source: &ParticleEmitter) -> Result<(), String>
     {
         return Err("Particle capacity must be 1..2048, rate 0..12000/s, burst 0..8192".into());
     }
+    if let Some(billboard) = &source.billboard {
+        if source.mesh.is_some() {
+            return Err(
+                "Particle billboard geometry is only supported for quads, not mesh particles"
+                    .into(),
+            );
+        }
+        billboard.validate(
+            source
+                .size
+                .iter()
+                .fold(0.0_f32, |peak, key| peak.max(key.value)),
+        )?;
+    }
     if !source.soft_distance.is_finite()
         || !(0. ..=100.).contains(&source.soft_distance)
         || (source.soft_distance > 0. && source.dimension != ParticleDimension::Billboard)
@@ -474,6 +488,9 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
                 );
             }
             presentation::particle_position(source, particle, local_frame)?;
+            if source.billboard.is_some() {
+                presentation::particle_velocity(source, particle, local_frame)?;
+            }
         }
     }
     Ok(())

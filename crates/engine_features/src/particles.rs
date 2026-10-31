@@ -40,7 +40,7 @@ pub const MAX_PARTICLE_LIFETIME: u32 = 3600;
 pub const MAX_PARTICLE_TIMED_BURSTS: usize = 32;
 pub const MAX_PARTICLE_BURST_PERIOD: u32 = 3600;
 
-pub use engine_model::{ParticleShape, ParticleVelocityShape};
+pub use engine_model::{ParticleBillboard, ParticleShape, ParticleVelocityShape};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -161,6 +161,8 @@ pub struct ParticleEmitter {
     pub collision: Option<ParticleCollision>,
     pub sub_emitters: Vec<ParticleSubEmitter>,
     pub size: Vec<ParticleSizeKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billboard: Option<ParticleBillboard>,
     pub color: Vec<ParticleColorKey>,
     pub rotation: [f32; 2],
     pub angular_velocity: [f32; 2],
@@ -192,6 +194,7 @@ impl Default for ParticleEmitter {
             acceleration: [0., -9.8, 0.],
             collision: None,
             sub_emitters: Vec::new(),
+            billboard: None,
             size: vec![
                 ParticleSizeKey {
                     time: 0.,
@@ -274,6 +277,11 @@ pub struct ParticleRenderInstance {
     /// World-space diameter, independent of emitter transform scale.
     pub size: f32,
     pub rotation: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billboard: Option<ParticleBillboard>,
+    /// Instantaneous world velocity; omitted for legacy square particles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity: Option<[f32; 3]>,
     /// Linear HDR RGB 0..64 and alpha 0..1; normal exposure/tone mapping applies.
     pub color: [f32; 4],
     pub uv_rect: [f32; 4],
@@ -311,6 +319,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "acceleration":{"type":"number_array","length":3},
             "collision":{"type":"object_or_null","description":"World-space point sweeps: dimension xy/xyz, response bounce/kill, restitution/friction 0..1, max_hits 1..16, memberships/filter u32. At most 512 reserved colliding particles/world. At most one sweep/hit per particle/tick; bounce discards unused tick displacement."},
             "sub_emitters":{"type":"array","max_length":2,"items":{"trigger":"collision/death","target":"emitter UUID","count":"1..16"},"description":"Acyclic references, delivered after the complete particle update for next-tick admission. Full target queues drop requests with source receipts."},
+            "billboard":{"type":"object_or_null","description":"Quad-only {aspect_ratio:0.0625..16 (width/base height), velocity_aligned:bool, stretch_seconds:0..10, max_length:0.0001..100 >= every size key}. Defaults 1,false,0,100. Align local +Y with projected instantaneous world velocity, then apply authored rotation. Zero/projected-parallel velocity retains authored rotation. Full world speed stretches height; emitter transform motion is excluded."},
             "size":{"type":"array","min_length":2,"max_length":16,"items":{"time":"strictly increasing 0..1, endpoints required","value":"0..100 world metres"}},
             "color":{"type":"array","min_length":2,"max_length":16,"items":{"time":"strictly increasing 0..1, endpoints required","value":"linear HDR RGB 0..64, alpha 0..1; mesh RGB above1 becomes emissive excess"}},
             "rotation":{"type":"number_array","length":2},"angular_velocity":{"type":"number_array","length":2},

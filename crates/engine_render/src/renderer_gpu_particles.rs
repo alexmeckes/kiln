@@ -18,9 +18,10 @@ struct Input {
     up: [f32; 4],
     parameters: [u32; 4],
     extent_size: [f32; 4],
-    shape: [f32; 4], // kind (box/disk/sphere), inner radius, outer radius
-    cone: [f32; 4],  // axis, half angle
-    speed: [f32; 4], // kind (box/cone), min/max speed
+    billboard: [f32; 4], // zero disables; aspect, aligned, stretch seconds, max length
+    shape: [f32; 4],     // kind (box/disk/sphere), inner radius, outer radius
+    cone: [f32; 4],      // axis, half angle
+    speed: [f32; 4],     // kind (box/cone), min/max speed
     velocity_min: [f32; 4],
     velocity_max: [f32; 4],
     acceleration: [f32; 4],
@@ -654,6 +655,14 @@ impl SceneRenderer {
                     source.position_extent[2],
                     source.size,
                 ],
+                billboard: source.billboard.as_ref().map_or([0.; 4], |s| {
+                    [
+                        s.aspect_ratio,
+                        f32::from(s.velocity_aligned),
+                        s.stretch_seconds,
+                        s.max_length,
+                    ]
+                }),
                 shape: shape_input(&source.shape),
                 cone: cone_input(&source.velocity_shape),
                 speed: speed_input(&source.velocity_shape),

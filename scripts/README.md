@@ -1142,3 +1142,10 @@ For distribution statistics, run the native renderer library test
 it requires a real compute adapter and reads transient GPU output only in the test.
 See [the verification guide](../docs/runtime-rendering-verification.md) for commands
 and backend limits. Reuse the SDK cache and retain only reports/captures after the proof.
+
+The shared runtime-rendering proof includes CPU/GPU aspect ratio, velocity
+alignment and capped stretching. CPU cases execute on WebGL and WebGPU; compute
+cases require WebGPU/native. `verify_particles.mjs` and `verify_gpu_particles.mjs`
+cover complete saved-input and derived-velocity continuation. Native library tests
+also check geometry fallbacks, culling bounds and actual GPU geometry readback;
+see [particle quad geometry](../docs/particle-billboards.md).

@@ -5,6 +5,7 @@ use serde_json::json;
 const ID: &str = "dd100000-0000-4000-8000-000000000001";
 fn source() -> engine_model::gpu_particles::GpuParticleEmitter {
     engine_model::gpu_particles::GpuParticleEmitter {
+        billboard: None,
         shape: Default::default(),
         velocity_shape: Default::default(),
         count: 128,

@@ -6,6 +6,9 @@ pool per emitter. They do not create ECS entities, run game rules or consume the
 engine's gameplay seed. A preset is an ordinary emitter component: reuse it in a
 prefab or on multiple entities. Game plugins select when and where it fires.
 
+Optional [quad alignment and stretching](particle-billboards.md) adds aspect ratio,
+velocity alignment and capped speed-based height through a shared `billboard` object.
+
 ## Authoring
 
 An emitter requires `engine.transform3d@1`. All omitted source fields take the

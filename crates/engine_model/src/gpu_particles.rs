@@ -1,5 +1,5 @@
 //! Explicit compute-only visual particles. No per-particle simulation authority.
-use crate::{ParticleShape, ParticleVelocityShape};
+use crate::{ParticleBillboard, ParticleShape, ParticleVelocityShape};
 use serde::{Deserialize, Serialize};
 pub const GPU_PARTICLE_EMITTER: &str = "engine.gpu_particle_emitter@1";
 pub const GPU_PARTICLE_STATE: &str = "engine.gpu_particle_state@1";
@@ -93,6 +93,8 @@ pub struct GpuParticleEmitter {
     pub velocity_max: [f32; 3],
     pub acceleration: [f32; 3],
     pub size: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billboard: Option<ParticleBillboard>,
     pub color: [f32; 4],
     #[serde(default)]
     pub additive: bool,
@@ -124,6 +126,13 @@ fn playing() -> bool {
 }
 impl GpuParticleEmitter {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(billboard) = &self.billboard {
+            billboard.validate(
+                self.size_curve
+                    .iter()
+                    .fold(self.size, |peak, key| peak.max(key.value)),
+            )?;
+        }
         self.shape.validate()?;
         self.velocity_shape.validate()?;
         if !self.shape.is_box() && self.position_extent != [0.; 3] {

@@ -2,7 +2,7 @@
 //! Runtime clocks, particle budgets and random state remain in engine_features.
 use super::{camera::Camera, sprites};
 use engine_features::{ParticleBlend, ParticleDimension, ParticleRenderInstance};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use std::collections::BTreeSet;
 
 pub(super) struct ParticleQuad<'a> {
@@ -29,6 +29,42 @@ fn visible(model: Mat4, view_projection: Mat4) -> bool {
         && !points.iter().all(|p| p.y > p.w)
         && !points.iter().all(|p| p.z < 0.)
         && !points.iter().all(|p| p.z > p.w)
+}
+
+/// +Y follows projected velocity; the authored angle is applied afterward.
+/// No camera observation or velocity projection is written back to a save.
+fn billboard_geometry(
+    particle: &ParticleRenderInstance,
+    mut basis: Mat4,
+) -> Result<(Mat4, f32, f32), String> {
+    let Some(style) = &particle.billboard else {
+        return Ok((basis, particle.size, particle.size));
+    };
+    style.validate(particle.size)?;
+    let velocity = Vec3::from_array(particle.velocity.ok_or("Missing particle velocity")?);
+    if !velocity.is_finite() || velocity.abs().max_element() > 10_000_000. {
+        return Err("Invalid particle velocity".into());
+    }
+    let speed_squared = velocity.length_squared();
+    if style.velocity_aligned {
+        let x = velocity.dot(basis.x_axis.truncate());
+        let y = velocity.dot(basis.y_axis.truncate());
+        let projected = x * x + y * y;
+        // Relative threshold avoids unstable normalization for camera-parallel
+        // travel, with an absolute floor for stationary/subnormal particles.
+        if projected > 1e-12 * speed_squared.max(1.) {
+            let inverse = 1. / projected.sqrt();
+            basis *= Mat4::from_cols(
+                Vec4::new(y * inverse, -x * inverse, 0., 0.),
+                Vec4::new(x * inverse, y * inverse, 0., 0.),
+                Vec4::Z,
+                Vec4::W,
+            );
+        }
+    }
+    let height =
+        (particle.size + speed_squared.sqrt() * style.stretch_seconds).min(style.max_length);
+    Ok((basis, particle.size * style.aspect_ratio, height))
 }
 
 pub(super) fn frame<'a>(
@@ -100,17 +136,26 @@ pub(super) fn frame<'a>(
         {
             return Err("Particle presentation contains invalid geometry or color".into());
         }
+        if particle.billboard.is_some() != particle.velocity.is_some() {
+            return Err(
+                "Particle billboard geometry requires paired instantaneous velocity".into(),
+            );
+        }
         if particle.mesh.is_some() {
+            if particle.billboard.is_some() {
+                return Err("Mesh particles cannot use billboard geometry".into());
+            }
             continue;
         }
         let basis = match particle.dimension {
             ParticleDimension::Xy => Mat4::IDENTITY,
             ParticleDimension::Billboard => billboard_basis,
         };
+        let (basis, width, height) = billboard_geometry(particle, basis)?;
         let model = Mat4::from_translation(position)
             * basis
             * Mat4::from_rotation_z(particle.rotation)
-            * Mat4::from_scale(Vec3::new(particle.size, particle.size, 1.))
+            * Mat4::from_scale(Vec3::new(width, height, 1.))
             * Mat4::from_translation(Vec3::new(-0.5, -0.5, 0.));
         if particle.size == 0. || particle.color[3] <= 0. || !visible(model, view_projection) {
             result.culled += 1;

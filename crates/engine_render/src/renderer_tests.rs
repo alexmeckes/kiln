@@ -1168,6 +1168,8 @@ fn point_light_admission_does_not_require_an_unused_direction() {
 
 fn particle_instance(emitter: &str) -> engine_features::ParticleRenderInstance {
     engine_features::ParticleRenderInstance {
+        billboard: None,
+        velocity: None,
         mesh: None,
         soft_distance: 0.,
         emitter: emitter.into(),
@@ -2014,4 +2016,42 @@ fn post_shader_assembles_the_real_portable_fullscreen_interface() {
     let program =
         engine_assets::MaterialProgram::parse(&serde_json::to_vec(&source).unwrap()).unwrap();
     validate_shader(&super::effects::shader(&program.compile().unwrap().wgsl));
+}
+
+#[test]
+fn particle_billboard_geometry_aligns_caps_and_falls_back_without_mutating_inputs() {
+    use engine_features::{ParticleBillboard, ParticleDimension};
+    let mut particle = particle_instance("aligned");
+    particle.dimension = ParticleDimension::Xy;
+    particle.size = 0.5;
+    particle.billboard = Some(ParticleBillboard {
+        aspect_ratio: 0.25,
+        velocity_aligned: true,
+        stretch_seconds: 2.,
+        max_length: 3.,
+    });
+    particle.velocity = Some([2., 0., 0.]);
+    let camera = camera::Camera::default();
+    let model = |p: &engine_features::ParticleRenderInstance| {
+        let input = [p.clone()];
+        let frame = particles::frame(&input, &camera, 1., &Default::default()).unwrap();
+        glam::Mat4::from_cols_array_2d(&frame.xy[0].instance.model)
+    };
+    let before = particle.clone();
+    let m = model(&particle);
+    assert!((m.x_axis.truncate().length() - 0.125).abs() < 1e-6);
+    assert!((m.y_axis.truncate() - Vec3::new(3., 0., 0.)).length() < 1e-6);
+    assert_eq!(particle, before);
+    particle.velocity = Some([0.; 3]);
+    let stationary = model(&particle);
+    assert!((stationary.y_axis.truncate() - Vec3::new(0., 0.5, 0.)).length() < 1e-6);
+    particle.velocity = Some([0., 0., 2.]);
+    let parallel = model(&particle);
+    assert!((parallel.y_axis.truncate() - Vec3::new(0., 3., 0.)).length() < 1e-6);
+    particle.rotation = std::f32::consts::FRAC_PI_2;
+    particle.velocity = Some([2., 0., 0.]);
+    let rotated = model(&particle);
+    assert!((rotated.y_axis.truncate() - Vec3::new(0., 3., 0.)).length() < 1e-5);
+    particle.billboard.as_mut().unwrap().max_length = 0.1;
+    assert!(particles::frame(&[particle], &camera, 1., &Default::default()).is_err());
 }

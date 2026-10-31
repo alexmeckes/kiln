@@ -137,6 +137,12 @@ fn shaped_schedules() -> Result<Vec<Value>, String> {
         ),
     ] {
         let source = ParticleEmitter {
+            billboard: Some(ParticleBillboard {
+                aspect_ratio: 0.25,
+                velocity_aligned: true,
+                stretch_seconds: 0.2,
+                max_length: 2.,
+            }),
             autoplay: true,
             capacity: 16,
             burst: 2,

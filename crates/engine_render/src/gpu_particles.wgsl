@@ -7,6 +7,7 @@ struct Input {
     up: vec4<f32>,
     parameters: vec4<u32>, // count, phase ticks, lifetime ticks, seed
     extent_size: vec4<f32>,
+    billboard: vec4<f32>, // zero disables; aspect, aligned, stretch seconds, max length
     shape: vec4<f32>, // kind, inner radius, outer radius
     cone: vec4<f32>, // axis, half angle
     speed: vec4<f32>, // kind, min speed, max speed
@@ -130,6 +131,26 @@ fn simulate(@builtin(global_invocation_id) id: vec3<u32>) {
     particles[i].position_size = vec4<f32>(world.xyz,scalar_curve(source.size_keys,source.curves.x,fraction,source.extent_size.w));
     particles[i].color = color_curve(fraction);
     particles[i].age = vec4<f32>(f32(phase),0.,0.,0.);
+    if source.billboard.x != 0.0 {
+        let world_velocity=(model*vec4<f32>(velocity+source.acceleration.xyz*age,0.0)).xyz;
+        let speed_squared=dot(world_velocity,world_velocity);
+        let size=particles[i].position_size.w;
+        let height=min(size+sqrt(speed_squared)*source.billboard.z,source.billboard.w);
+        let angle=scalar_curve(source.rotation_keys,source.curves.z,fraction,0.0);
+        var right=vec2<f32>(1.0,0.0);
+        if angle != 0.0 { right=vec2<f32>(cos(angle),sin(angle)); }
+        if source.billboard.y != 0.0 {
+            let projected=vec2<f32>(dot(world_velocity,source.right.xyz),dot(world_velocity,source.up.xyz));
+            let squared=dot(projected,projected);
+            if squared > 1e-12*max(1.0,speed_squared) {
+                let direction=projected/sqrt(squared);
+                right=vec2<f32>(direction.y,-direction.x)*right.x+direction*right.y;
+            }
+        }
+        // Compute geometry once per particle/view, retaining the 48-byte output.
+        particles[i].position_size.w=size*source.billboard.x;
+        particles[i].age=vec4<f32>(f32(phase),height,right);
+    }
 }
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
@@ -143,10 +164,17 @@ fn vertex(@builtin(vertex_index) index: u32, @location(0) position_size:vec4<f32
     let corners = array<vec2<f32>,6>(vec2<f32>(-0.5,-0.5),vec2<f32>(0.5,-0.5),vec2<f32>(0.5,0.5),vec2<f32>(-0.5,-0.5),vec2<f32>(0.5,0.5),vec2<f32>(-0.5,0.5));
     let corner=corners[index];
     let phase = u32(age.x);
-    let angle = scalar_curve(source.rotation_keys,source.curves.z,f32(phase)/f32(source.parameters.z),0.0);
-    var rotated = corner;
-    if angle != 0.0 { rotated = vec2<f32>(cos(angle)*corner.x-sin(angle)*corner.y,sin(angle)*corner.x+cos(angle)*corner.y); }
-    let world=position_size.xyz + (source.right.xyz*rotated.x+source.up.xyz*rotated.y)*position_size.w;
+    var world: vec3<f32>;
+    if source.billboard.x != 0.0 {
+        let right=age.zw;
+        let offset=right*(corner.x*position_size.w)+vec2<f32>(-right.y,right.x)*(corner.y*age.y);
+        world=position_size.xyz+source.right.xyz*offset.x+source.up.xyz*offset.y;
+    } else {
+        let angle = scalar_curve(source.rotation_keys,source.curves.z,f32(phase)/f32(source.parameters.z),0.0);
+        var rotated = corner;
+        if angle != 0.0 { rotated = vec2<f32>(cos(angle)*corner.x-sin(angle)*corner.y,sin(angle)*corner.x+cos(angle)*corner.y); }
+        world=position_size.xyz + (source.right.xyz*rotated.x+source.up.xyz*rotated.y)*position_size.w;
+    }
     var output:VertexOut;
     output.clip=source.view_projection*vec4<f32>(world,1.0);
     output.world=world;

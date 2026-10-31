@@ -60,6 +60,10 @@ fn bounds(source: &GpuParticleEmitter, model: Mat4, age: Option<u32>) -> Bounds 
         .fold(f64::from(source.size), |size, key| {
             size.max(f64::from(key.value))
         });
+    let size = source
+        .billboard
+        .as_ref()
+        .map_or(size, |style| f64::from(style.radius(size as f32)));
     // GPU arithmetic may fuse operations or flush subnormals. Retain a generous
     // roundoff envelope from absolute operands, including cancelled motion terms.
     let t = f64::from(age.unwrap_or(source.lifetime_ticks)) / 60.;
@@ -144,6 +148,23 @@ mod tests {
     }
     fn pose(x: f32, y: f32, z: f32) -> Mat4 {
         Mat4::from_translation(glam::Vec3::new(x, y, z))
+    }
+    #[test]
+    fn stretched_and_wide_billboards_keep_offscreen_centers_visible() {
+        let mut s = source();
+        assert!(!visible(&s, &state(), pose(2., 0., 0.5), Mat4::IDENTITY));
+        s.billboard = Some(engine_model::ParticleBillboard {
+            aspect_ratio: 16.,
+            ..Default::default()
+        });
+        assert!(visible(&s, &state(), pose(2., 0., 0.5), Mat4::IDENTITY));
+        s.billboard = Some(engine_model::ParticleBillboard {
+            stretch_seconds: 0.5,
+            max_length: 3.,
+            ..Default::default()
+        });
+        assert!(visible(&s, &state(), pose(2., 0., 0.5), Mat4::IDENTITY));
+        assert!(!visible(&s, &state(), pose(8., 0., 0.5), Mat4::IDENTITY));
     }
     #[test]
     fn shaped_radius_and_cone_motion_keep_visible_edges() {

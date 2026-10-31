@@ -20,6 +20,7 @@ fn finite_report(space: GpuParticleSpace, shape: Option<Value>) -> Result<Value,
         .get_mut(GPU_PARTICLE_EMITTER)
         .unwrap();
     if let Some(shape) = shape {
+        value["billboard"] = json!({"aspect_ratio":0.25,"velocity_aligned":true,"stretch_seconds":0.3,"max_length":2});
         value["shape"] = shape;
         value["position_extent"] = json!([0, 0, 0]);
         value["velocity_min"] = json!([0, 0, 0]);

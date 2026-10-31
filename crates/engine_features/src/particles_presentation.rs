@@ -70,6 +70,28 @@ pub(super) fn particle_position(
     Ok(position)
 }
 
+/// Derivative of the same trajectory used for position, excluding motion of the
+/// emitter frame itself. Collision particles use their completed solver velocity.
+pub(super) fn particle_velocity(
+    source: &ParticleEmitter,
+    particle: &Particle,
+    local_frame: Mat4,
+) -> Result<[f32; 3], String> {
+    let velocity = if let Some(motion) = &particle.motion {
+        Vec3::from_array(motion.velocity)
+    } else {
+        let frame = Mat4::from_cols_array_2d(&particle.birth_frame);
+        local_frame.transform_vector3(
+            frame.transform_vector3(sampling::velocity(source, particle.serial))
+                + Vec3::from_array(source.acceleration) * (particle.age_ticks as f32 / 60.),
+        )
+    };
+    if !velocity.is_finite() || velocity.abs().max_element() > 10_000_000. {
+        return Err("Particle velocity exceeds finite presentation bounds".into());
+    }
+    Ok(velocity.to_array())
+}
+
 pub(super) fn render_particle(
     id: &str,
     source: &ParticleEmitter,
@@ -117,6 +139,12 @@ pub(super) fn render_particle(
         position: position.to_array(),
         size,
         rotation,
+        billboard: source.billboard.clone(),
+        velocity: source
+            .billboard
+            .as_ref()
+            .map(|_| particle_velocity(source, particle, local_frame))
+            .transpose()?,
         color,
         uv_rect,
         texture: source.texture.as_ref().map(|t| t.asset.clone()),

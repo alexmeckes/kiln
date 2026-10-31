@@ -12,6 +12,7 @@ fn entity(id: &str, kind: &str, position: [f32; 3], scale: [f32; 3]) -> RenderEn
 }
 fn sources(opaque: bool) -> Vec<RenderEntity> {
     let source = GpuParticleEmitter {
+        billboard: None,
         shape: Default::default(),
         velocity_shape: Default::default(),
         count: 1,
@@ -45,6 +46,8 @@ fn sources(opaque: bool) -> Vec<RenderEntity> {
 }
 fn particle(soft: bool) -> ParticleRenderInstance {
     ParticleRenderInstance {
+        billboard: None,
+        velocity: None,
         emitter: "cpu".into(),
         serial: 0,
         position: [0., 0., 0.3],
