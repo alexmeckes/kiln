@@ -65,6 +65,7 @@ parent preserves a child's already recorded cancellation reason.
 | Runtime jobs | Running and pending work becomes cancelled before successful publication | Already completed/cancelled receipts remain until acknowledged |
 | Deferred commands | Queued batches become cancelled receipts without executing | Already applied effects and terminal receipts remain unchanged |
 | Runtime property tweens | Attached tweens stop immediately and release property ownership | Last sampled values remain; no terminal acknowledgement |
+| Reservations | Waiting requests and grants are cancelled; capacity is freed immediately | Detached terminal receipts remain until taken; waiters promote at the next accepted boundary |
 | Scalar modifiers | Contributions on any target are removed and resolved values recomputed | Current bases and unrelated contributions remain; no terminal acknowledgement |
 
 A scope owns subscriptions, not arbitrary published messages. Cancelling it does
@@ -166,3 +167,7 @@ entities may differ from the scope owner; both incarnations are checked.
 
 [Runtime property tweens](runtime-tweens.md) optionally attach their captured
 interpolation to a scope; the target may differ from the action owner.
+
+[Reservations](reservations.md) attach scarce-capacity requests to a scope. Their
+terminal receipts detach scope references, so scope release does not require
+acknowledgement; the separately bounded reservation ledger still does.

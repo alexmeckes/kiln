@@ -64,6 +64,14 @@ separate [durable progress](progress-saves.md) contract for game-owned migration
 
 ## Runtime primitives
 
+[Ownership-scoped reservations](reservations.md) add fixed-capacity pools, strict
+FIFO all-or-nothing grants, immediate release/cancellation and next-boundary
+promotion. Pool and claimant incarnations remain distinct; live checks reject
+stale owners before cleanup. Paused boundaries settle requests, while restore
+preserves historical state without grants. Bounded terminal receipts require
+acknowledgement. This is logical coordination, not automatic navigation or
+multi-resource deadlock prevention.
+
 [Material outlines](material-outlines.md) add opt-in, depth-aware outer silhouettes
 for opaque and cutout 3D objects, with linear RGB and 1..4 internal-pixel widths.
 Each object has an exact derived identity; instance tables retain their explicit

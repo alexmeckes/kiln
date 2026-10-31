@@ -1,5 +1,11 @@
 # Build, authoring and verification scripts
 
+For ownership-scoped capacity, `node scripts/check-reservations.mjs NEW_DIRECTORY`
+compares complete native/Node-Wasm traces and saved continuation for eight small
+contention cases. It reuses the SDK target (`-j2`), requires 12 GiB free and the
+evidence budget, retains compressed traces/bindings and creates no new game.
+See the [reservation contract](../docs/reservations.md).
+
 The existing runtime-rendering proof also covers [CPU effect materials](../docs/effect-materials.md): native/Wasm initial and continued scene equality, same-backend saved pixels, rejection recovery and stable geometry-buffer/target capacity. It reuses the SDK cache and adds no game project.
 
 For renderer allocation work, `check-render-hotpaths.py` alternates two prebuilt

@@ -56,6 +56,7 @@ pub mod queries;
 pub mod random;
 pub mod relationships;
 pub mod reparent;
+pub mod reservations;
 pub mod scopes;
 pub mod spatial;
 pub mod spatial_overlaps;
@@ -2307,6 +2308,7 @@ impl Engine {
         // subscription or independent timer can publish at this boundary.
         scopes::expire(&mut self.world);
         value_modifiers::expire(&mut self.world);
+        reservations::advance(&mut self.world);
         if gameplay_admitted && jobs::execution_enabled(&self.registry) {
             profiling::observe_phase(&mut profiler, "runtime_jobs", || {
                 jobs::advance(&mut self.world)

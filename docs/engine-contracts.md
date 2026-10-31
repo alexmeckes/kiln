@@ -148,6 +148,13 @@ validates bindings without executing cleanup. Release closed subtrees only after
 retained timer/job references are acknowledged; IDs never recycle. Scope metadata
 must participate in adapter byte admission and checked access remains explicit.
 
+`docs/reservations.md` defines fixed-capacity incarnation-owned pools and scoped
+FIFO requests. Grant all-or-nothing in request order only after deferred work and
+scope expiry at accepted boundaries, including paused calls. Release/cancel frees
+capacity immediately but never grants synchronously. Live checks must reject stale
+owners before cleanup. Preserve historical queue/grants on restore, detach terminal
+scope bindings, retain receipts until acknowledged, and never bypass an older waiter.
+
 `docs/atomic-commands.md` defines opt-in mixed deferred entity/resource/message
 batches. Stage complete candidates before publication, keep exact value and entity
 preimages distinct from incarnation guards, and reject stale work at its boundary.

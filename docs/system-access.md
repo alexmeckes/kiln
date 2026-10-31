@@ -202,3 +202,10 @@ also requires `$entities` read), and both atomic submission methods recheck the
 complete read set even for externally constructed batches. Guarded data is never
 rewritten just to assert a dependency. Actual effects retain their write checks;
 see [read-only preconditions](atomic-commands.md#read-only-preconditions).
+
+`$reservations` exposes the opt-in capacity ledger. Read permits pool/request
+observations; write permits creation, removal, request, release and receipt take.
+Pool creation additionally reads `$entities`; request and live-grant checking
+read `$entities` and `$scopes`. Historical observations need only ledger read.
+`$scopes` write retains broad cancellation authority without ledger permission.
+See [reservations](reservations.md) for FIFO, expiry, retirement and save semantics.
