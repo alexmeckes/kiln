@@ -3,7 +3,7 @@
 use super::{camera::Camera, sprites};
 use engine_features::{ParticleBlend, ParticleDimension, ParticleRenderInstance};
 use glam::{Mat4, Vec3, Vec4};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct ParticleQuad<'a> {
     pub depth: f32,
@@ -72,6 +72,7 @@ pub(super) fn frame<'a>(
     camera: &Camera,
     aspect: f32,
     hidden_emitters: &BTreeSet<&str>,
+    surfaces: &BTreeMap<&str, &'a engine_model::SurfaceDefinition>,
 ) -> Result<Frame<'a>, String> {
     if particles.len() > engine_features::MAX_WORLD_PARTICLES as usize {
         return Err("Particle presentation exceeds 8192 live particles".into());
@@ -99,6 +100,10 @@ pub(super) fn frame<'a>(
         if hidden_emitters.contains(particle.emitter.as_str()) {
             result.hidden += 1;
             continue;
+        }
+        let surface = surfaces.get(particle.emitter.as_str()).copied();
+        if surface.is_some() && particle.mesh.is_some() {
+            return Err("Mesh particle surface programs are unsupported".into());
         }
         let position = Vec3::from_array(particle.position);
         if !particle.soft_distance.is_finite()
@@ -157,12 +162,15 @@ pub(super) fn frame<'a>(
             * Mat4::from_rotation_z(particle.rotation)
             * Mat4::from_scale(Vec3::new(width, height, 1.))
             * Mat4::from_translation(Vec3::new(-0.5, -0.5, 0.));
-        if particle.size == 0. || particle.color[3] <= 0. || !visible(model, view_projection) {
+        if particle.size == 0.
+            || (particle.color[3] <= 0. && surface.is_none())
+            || !visible(model, view_projection)
+        {
             result.culled += 1;
             continue;
         }
         let quad = sprites::Quad {
-            surface: None,
+            surface,
             normal_texture: None,
             entity: &particle.emitter,
             texture: particle.texture.as_deref(),

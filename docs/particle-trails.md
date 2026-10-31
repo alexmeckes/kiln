@@ -104,7 +104,7 @@ and straight paths, disabled/broken trails, detached/cut/expired tails, local/wo
 frames, XY and perspective views. It compares full native/Wasm scene state and
 exact same-runtime saved redraws on Metal, WebGPU and WebGL. No new game or
 independent Cargo cache is required. These trails share the existing unlit ribbon
-limitations: no trail collision, lighting or arbitrary material programs. Optional
+limitations: no trail collision or lighting. [Fragment material programs](effect-materials.md) use the particle emitter’s surface; vertex programs remain unsupported. Optional
 [soft intersections](soft-trails.md) use the trail's own `soft_distance`, independent
 of the particle quad.
 

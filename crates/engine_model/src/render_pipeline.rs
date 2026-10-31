@@ -502,7 +502,7 @@ impl RenderView {
 
 pub(crate) fn register(registry: &mut ComponentRegistry) {
     registry.register::<SurfaceDefinition>("engine.surface@1", json!({
-        "description":"Portable authored material asset with typed scalar/vec2/vec3/vec4 overrides. Optional bounded vertex hooks support static meshes/primitives; fragments also support sprites/tiles. Program-specific names and types validate with the immutable asset. Simulation and collision remain unchanged.",
+        "description":"Portable authored material asset with typed scalar/vec2/vec3/vec4 overrides. Optional bounded vertex hooks support static meshes/primitives; fragments also support sprites/tiles, CPU particle quads and standalone/attached trails through the emitter owner. Effect geometry rejects vertex hooks, mesh particles and compute particles. Program-specific names and types validate with the immutable asset. Simulation and collision remain unchanged.",
         "fields":{"program":{"type":"string","format":"sha256","asset_kind":"material_program"},"parameters":{"type":"object","default":{},"max_properties":16,"values":"finite scalar or vec2/vec3/vec4 within +/-10000; names 1..32 ASCII identifiers"}}
     }), SurfaceDefinition::validate).expect("unique surface contract");
     registry.set_borrowed_validator("engine.surface@1", |value, path| {

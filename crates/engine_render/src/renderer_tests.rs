@@ -1191,7 +1191,14 @@ fn hdr_particles_keep_quad_radiance_and_split_mesh_emission() {
     let mut input = [particle_instance("effect")];
     input[0].color = [4., 2., 0.5, 0.25];
     let camera = camera::Camera::default();
-    let frame = particles::frame(&input, &camera, 1., &Default::default()).unwrap();
+    let frame = particles::frame(
+        &input,
+        &camera,
+        1.,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(frame.billboards[0].quad.instance.tint, input[0].color);
     input[0].mesh = Some("a".repeat(64));
     let meshes = particles::meshes(&input, &Default::default()).unwrap();
@@ -1201,7 +1208,16 @@ fn hdr_particles_keep_quad_radiance_and_split_mesh_emission() {
     assert_eq!(material.opacity, 0.25);
     for color in [[64.01, 0., 0., 1.], [1., 1., 1., 1.01]] {
         input[0].color = color;
-        assert!(particles::frame(&input, &camera, 1., &Default::default()).is_err());
+        assert!(
+            particles::frame(
+                &input,
+                &camera,
+                1.,
+                &Default::default(),
+                &Default::default()
+            )
+            .is_err()
+        );
     }
 }
 
@@ -1209,7 +1225,14 @@ fn hdr_particles_keep_quad_radiance_and_split_mesh_emission() {
 fn billboard_quads_face_camera_preserve_center_size_color_and_atlas() {
     let camera = camera::Camera::default();
     let input = [particle_instance("effect")];
-    let frame = particles::frame(&input, &camera, 1.5, &Default::default()).unwrap();
+    let frame = particles::frame(
+        &input,
+        &camera,
+        1.5,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
     assert!(frame.xy.is_empty());
     assert_eq!(frame.billboards.len(), 1);
     let quad = &frame.billboards[0].quad;
@@ -1238,9 +1261,15 @@ fn xy_particles_share_sprite_painter_order_and_do_not_group_across_layers() {
     inputs[1].layer = 3;
     let mut quads = sprites::quads(&entities).unwrap();
     quads.extend(
-        particles::frame(&inputs, &camera::Camera::default(), 1., &Default::default())
-            .unwrap()
-            .xy,
+        particles::frame(
+            &inputs,
+            &camera::Camera::default(),
+            1.,
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap()
+        .xy,
     );
     sprites::sort_quads(&mut quads);
     assert_eq!(
@@ -1404,7 +1433,14 @@ fn particle_culling_retains_partial_quads_and_never_changes_runtime_input() {
     input[1].position = [5.5, 0., 0.];
     input[2].position = [0., 0., 40.];
     let before = input.clone();
-    let frame = particles::frame(&input, &camera, 1., &Default::default()).unwrap();
+    let frame = particles::frame(
+        &input,
+        &camera,
+        1.,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(frame.culled, 2);
     assert_eq!(frame.billboards.len(), 1);
     assert_eq!(frame.billboards[0].quad.entity, "partial");
@@ -1416,7 +1452,14 @@ fn hidden_emitters_suppress_output_without_culling_or_mutating_particle_values()
     let input = [particle_instance("hidden"), particle_instance("shown")];
     let before = input.clone();
     let hidden = std::collections::BTreeSet::from(["hidden"]);
-    let frame = particles::frame(&input, &camera::Camera::default(), 1., &hidden).unwrap();
+    let frame = particles::frame(
+        &input,
+        &camera::Camera::default(),
+        1.,
+        &hidden,
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(frame.hidden, 1);
     assert_eq!(frame.culled, 0);
     assert_eq!(frame.billboards.len(), 1);
@@ -2034,7 +2077,14 @@ fn particle_billboard_geometry_aligns_caps_and_falls_back_without_mutating_input
     let camera = camera::Camera::default();
     let model = |p: &engine_features::ParticleRenderInstance| {
         let input = [p.clone()];
-        let frame = particles::frame(&input, &camera, 1., &Default::default()).unwrap();
+        let frame = particles::frame(
+            &input,
+            &camera,
+            1.,
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
         glam::Mat4::from_cols_array_2d(&frame.xy[0].instance.model)
     };
     let before = particle.clone();
@@ -2053,5 +2103,14 @@ fn particle_billboard_geometry_aligns_caps_and_falls_back_without_mutating_input
     let rotated = model(&particle);
     assert!((rotated.y_axis.truncate() - Vec3::new(0., 3., 0.)).length() < 1e-5);
     particle.billboard.as_mut().unwrap().max_length = 0.1;
-    assert!(particles::frame(&[particle], &camera, 1., &Default::default()).is_err());
+    assert!(
+        particles::frame(
+            &[particle],
+            &camera,
+            1.,
+            &Default::default(),
+            &Default::default()
+        )
+        .is_err()
+    );
 }

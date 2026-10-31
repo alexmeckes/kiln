@@ -6,8 +6,7 @@ extrudes immutable sampled strips into textured ribbons. There is no particle
 entity, GPU history or gameplay RNG involved.
 
 Use this for projectile wakes, moving weapon tips and motion streaks. This slice
-does not include trail collision, lighting, arbitrary material
-programs or atlas animation. [CPU particle-attached trails](particle-trails.md) reuse
+does not include trail collision, lighting, vertex programs or atlas animation. [CPU particle-attached trails](particle-trails.md) reuse
 this renderer with separate birth identities and the shared point budget.
 
 Optional [soft intersections](soft-trails.md) fade billboard ribbons into opaque
@@ -223,3 +222,5 @@ browser fixture and ordinary sequence-driven live scene. Browser/GPU checks must
 run separately; native snapshots alone do not establish rendered correctness.
 
 [Weighted transparency](area-transparency.md) optionally replaces center sorting for nonadditive 3D meshes, billboard particles and billboard trails. Additive effects follow resolve; XY painter ordering is unchanged. Shared triangle, radiance, device and target-memory limits apply.
+
+[Fragment material effects](effect-materials.md) use the emitter’s `engine.surface@1`; geometry and histories retain this contract.

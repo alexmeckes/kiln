@@ -1,4 +1,6 @@
 //! Small GPU contract fixture, no window or game. Writes shared browser inputs.
+#[path = "support/effect_materials.rs"]
+mod effect_materials;
 #[path = "../../engine_features/examples/support/gpu_controls.rs"]
 #[allow(dead_code)]
 mod gpu_controls;
@@ -465,7 +467,13 @@ fn main() -> Result<(), String> {
     cases.extend(particle_billboards::cases(gpu_scene(0), &camera));
     cases.extend(particle_trails::cases(gpu_scene(0), &camera, &texture_id));
     cases.extend(soft_trails::cases(gpu_scene(0), &camera));
-    let fixture = json!({"texture_id":texture_id,"texture_bytes":texture_bytes,"program":program,"program_id":id,"post_programs":post_programs,"camera":camera,"cases":cases});
+    let effect_program = effect_materials::program(&texture_id);
+    cases.extend(effect_materials::cases(
+        gpu_scene(0),
+        &camera,
+        effect_program["id"].as_str().unwrap(),
+    ));
+    let fixture = json!({"texture_id":texture_id,"texture_bytes":texture_bytes,"program":program,"program_id":id,"post_programs":post_programs,"effect_program":effect_program,"camera":camera,"cases":cases});
     std::fs::write(
         output.join("fixture.json"),
         serde_json::to_vec_pretty(&fixture).unwrap(),
@@ -514,6 +522,11 @@ fn main() -> Result<(), String> {
         return Err("GPU texture discovery/admission/ownership failed".into());
     }
     renderer.import_texture(&texture_id, &texture_bytes)?;
+    pollster::block_on(renderer.import_material_program(
+        effect_program["id"].as_str().unwrap(),
+        effect_program["source"].as_str().unwrap().as_bytes(),
+    )?)?;
+
     let mut wrong_grid = textured.clone();
     let owner = wrong_grid
         .iter_mut()
@@ -557,7 +570,13 @@ fn main() -> Result<(), String> {
         let checkpoint = engine.checkpoint()?;
         let entities = engine.presentation();
         pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
-        renderer.set_presentation_time(case["time"].as_f64().unwrap() as f32)?;
+        renderer.set_presentation_time(
+            if case["name"].as_str().unwrap().starts_with("effectmat_") {
+                engine.tick() as f32 / 60.
+            } else {
+                case["time"].as_f64().unwrap() as f32
+            },
+        )?;
         let layout = engine_features::resolve_world_ui_layout(
             engine.world(),
             &engine_features::UiLayoutRequest {
@@ -585,6 +604,34 @@ fn main() -> Result<(), String> {
             post_allocations = Some(allocations);
         }
         let name = case["name"].as_str().unwrap();
+        if name == "effectmat_quad_tinted" {
+            for vertex in [false, true] {
+                let mut invalid = entities.clone();
+                let owner = invalid.iter_mut().find(|e| e.surface.is_some()).unwrap();
+                if vertex {
+                    owner.surface.as_mut().unwrap().program = id.clone();
+                    owner.surface.as_mut().unwrap().parameters.clear();
+                } else {
+                    owner
+                        .surface
+                        .as_mut()
+                        .unwrap()
+                        .parameters
+                        .insert("not_declared".into(), json!(1));
+                }
+                if renderer.prepare_scene_render_pipeline(&invalid).is_ok() {
+                    return Err("Invalid effect surface admitted".into());
+                }
+                renderer.draw_entities_with_trails(
+                    &entities,
+                    &engine_features::extract_particles(engine.world())?,
+                    &engine_features::extract_trails(engine.world())?,
+                )?;
+                if renderer.capture_rgba()?.pixel_sha256() != capture.pixel_sha256() {
+                    return Err("Rejected effect surface replaced live pixels".into());
+                }
+            }
+        }
         if name.starts_with("softtrail_") {
             let key = name
                 .strip_suffix("_hard")
@@ -626,6 +673,9 @@ fn main() -> Result<(), String> {
             let mut evolving = engine.restored_candidate(checkpoint.clone())?;
             for _ in 0..12 {
                 evolving.advance(1, engine_core::InputState::default())?;
+                if name.starts_with("effectmat_") {
+                    renderer.set_presentation_time(evolving.tick() as f32 / 60.)?;
+                }
                 renderer.draw_entities_with_trails(
                     &evolving.presentation(),
                     &engine_features::extract_particles(evolving.world())?,
@@ -633,6 +683,9 @@ fn main() -> Result<(), String> {
                 )?;
             }
             renderer.set_camera(&case.get("camera").unwrap_or(&camera).to_string())?;
+            if name.starts_with("effectmat_") {
+                renderer.set_presentation_time(evolving.tick() as f32 / 60.)?;
+            }
             renderer.draw_entities_with_trails(
                 &evolving.presentation(),
                 &engine_features::extract_particles(evolving.world())?,
@@ -656,6 +709,9 @@ fn main() -> Result<(), String> {
             if evolving.checkpoint()? != continued {
                 return Err("Offscreen continuation changed state".into());
             }
+            if name.starts_with("effectmat_") {
+                renderer.set_presentation_time(evolving.tick() as f32 / 60.)?;
+            }
             renderer.draw_entities_with_trails(
                 &evolving.presentation(),
                 &engine_features::extract_particles(evolving.world())?,
@@ -665,8 +721,23 @@ fn main() -> Result<(), String> {
                 return Err("Camera return changed restored pixels".into());
             }
             let after: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+            if name.starts_with("effectmat_") {
+                for pointer in [
+                    "/particles/billboard_instance_capacity",
+                    "/particles/shared_xy_instance_capacity",
+                    "/trails/vertex_capacity",
+                    "/render_targets",
+                ] {
+                    if capabilities.pointer(pointer) != after.pointer(pointer) {
+                        return Err(format!("Effect material reallocated {pointer}"));
+                    }
+                }
+            }
             if resources != after["gpu_particles"]["resources"] {
                 return Err("Visibility reallocated GPU buffers".into());
+            }
+            if name.starts_with("effectmat_") {
+                renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
             }
             renderer.draw_entities_with_trails(
                 &entities,
@@ -696,6 +767,9 @@ fn main() -> Result<(), String> {
                     }
                 }
                 renderer.draw_entities(&moving, &[])?;
+            }
+            if name.starts_with("effectmat_") {
+                renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
             }
             renderer.draw_entities_with_trails(
                 &entities,
@@ -727,6 +801,9 @@ fn main() -> Result<(), String> {
                 return Err("Oversized weighted draw changed pixels".into());
             }
             pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
+            if name.starts_with("effectmat_") {
+                renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
+            }
             renderer.draw_entities_with_trails(
                 &entities,
                 &engine_features::extract_particles(engine.world())?,
@@ -751,6 +828,9 @@ fn main() -> Result<(), String> {
             let mut evolving = engine.restored_candidate(checkpoint.clone())?;
             for _ in 0..20 {
                 evolving.advance(1, engine_core::InputState::default())?;
+                if name.starts_with("effectmat_") {
+                    renderer.set_presentation_time(evolving.tick() as f32 / 60.)?;
+                }
                 renderer.draw_entities_with_trails(
                     &evolving.presentation(),
                     &engine_features::extract_particles(evolving.world())?,
@@ -761,6 +841,9 @@ fn main() -> Result<(), String> {
                 drain_gpu_particles(w, "e5000000-0000-4000-8000-000000000001")
             })?;
             evolving.advance(12, engine_core::InputState::default())?;
+            if name.starts_with("effectmat_") {
+                renderer.set_presentation_time(evolving.tick() as f32 / 60.)?;
+            }
             renderer.draw_entities_with_trails(
                 &evolving.presentation(),
                 &engine_features::extract_particles(evolving.world())?,
@@ -772,6 +855,9 @@ fn main() -> Result<(), String> {
             let after: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
             if after["gpu_particles"]["resources"] != before {
                 return Err("Finite births/retirement allocated buffers".into());
+            }
+            if name.starts_with("effectmat_") {
+                renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
             }
             renderer.draw_entities_with_trails(
                 &entities,
@@ -788,6 +874,9 @@ fn main() -> Result<(), String> {
             return Err("Rendering mutated state".into());
         }
         let restored = engine.restored_candidate(checkpoint.clone())?;
+        if name.starts_with("effectmat_") {
+            renderer.set_presentation_time(restored.tick() as f32 / 60.)?;
+        }
         renderer.draw_entities_with_trails(
             &restored.presentation(),
             &engine_features::extract_particles(restored.world())?,
@@ -812,6 +901,9 @@ fn main() -> Result<(), String> {
             renderer.resize(640, 480)?;
             pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
             renderer.set_ui_views(layout.view_surfaces(2.)?)?;
+            if name.starts_with("effectmat_") {
+                renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
+            }
             renderer.draw_entities_with_trails(
                 &entities,
                 &engine_features::extract_particles(engine.world())?,
@@ -829,6 +921,9 @@ fn main() -> Result<(), String> {
             renderer.resize(320, 240)?;
             pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
             renderer.set_ui_views(layout.view_surfaces(1.)?)?;
+            if name.starts_with("effectmat_") {
+                renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
+            }
             renderer.draw_entities_with_trails(
                 &entities,
                 &engine_features::extract_particles(engine.world())?,
@@ -852,7 +947,7 @@ fn main() -> Result<(), String> {
         if name == "post_depth" && pixel(160, 120)[1] <= pixel(160, 120)[0].saturating_add(40) {
             return Err("Depth effect did not identify opaque center".into());
         }
-        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_") || name.starts_with("shape_") || name.starts_with("alignment_") || name.starts_with("tail_") || name.starts_with("softtrail_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued}));
+        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_") || name.starts_with("shape_") || name.starts_with("alignment_") || name.starts_with("tail_") || name.starts_with("softtrail_") || name.starts_with("effectmat_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued}));
     }
     for kind in ["standalone", "particle"] {
         let case = |name: &str| {
@@ -882,6 +977,32 @@ fn main() -> Result<(), String> {
             <= case("soft")["samples"]["center"][0].as_u64().unwrap() + 20
         {
             return Err("Soft trail did not recover away from wall".into());
+        }
+    }
+    for kind in ["quad", "standalone", "attached"] {
+        let item = |mode: &str| {
+            observations
+                .iter()
+                .find(|v| v["name"] == format!("effectmat_{kind}_{mode}"))
+                .unwrap()
+        };
+        for (a, b) in [
+            ("default", "tinted"),
+            ("tinted", "cut"),
+            ("soft_hard", "soft_soft"),
+            ("clockoff", "clockon"),
+        ] {
+            if item(a)["pixel_sha256"] == item(b)["pixel_sha256"] {
+                return Err(format!("{kind}: material counterfactual {a}/{b} unchanged"));
+            }
+        }
+        if item("tinted")["pixel_sha256"] != item("resurrect")["pixel_sha256"] {
+            return Err(format!("{kind}: shader did not restore zero source alpha"));
+        }
+        if item("soft_hard")["samples"]["center"][2].as_u64().unwrap()
+            <= item("soft_soft")["samples"]["center"][2].as_u64().unwrap() + 20
+        {
+            return Err("Material bypassed soft fade".into());
         }
     }
     let tail_pixels = |name: &str| {

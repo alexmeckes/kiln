@@ -30,6 +30,7 @@ pub(super) struct Vertex {
 
 pub(super) struct Chunk<'a> {
     pub entity: &'a str,
+    pub surface: Option<&'a engine_model::SurfaceDefinition>,
     pub texture: Option<&'a str>,
     pub additive: bool,
     pub layer: i32,
@@ -44,6 +45,7 @@ pub(super) struct Chunk<'a> {
 /// Only increasing contiguous ranges can merge without reordering transparency.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Batch<'a> {
+    pub surface: Option<&'a engine_model::SurfaceDefinition>,
     pub texture: Option<&'a str>,
     pub additive: bool,
     pub dimension: TrailDimension,
@@ -53,6 +55,7 @@ pub(super) struct Batch<'a> {
 impl<'a> Batch<'a> {
     pub fn new(chunk: &Chunk<'a>) -> Self {
         Self {
+            surface: chunk.surface,
             texture: chunk.texture,
             additive: chunk.additive,
             dimension: chunk.dimension,
@@ -62,6 +65,7 @@ impl<'a> Batch<'a> {
     }
     pub fn append(&mut self, chunk: &Chunk<'a>) -> bool {
         if self.end != chunk.start
+            || self.surface != chunk.surface
             || self.texture != chunk.texture
             || self.additive != chunk.additive
             || self.dimension != chunk.dimension
@@ -321,6 +325,7 @@ pub(super) fn frame<'a>(
     camera: &Camera,
     aspect: f32,
     hidden_emitters: &BTreeSet<&str>,
+    surfaces: &BTreeMap<&str, &'a engine_model::SurfaceDefinition>,
 ) -> Result<Frame<'a>, String> {
     validate(strips)?;
     let eye = camera.eye();
@@ -383,7 +388,11 @@ pub(super) fn frame<'a>(
                 result.statistics.degenerate_segments += 1;
                 continue;
             };
-            if (a.color[3] == 0. && b.color[3] == 0.) || !visible(&vertices, view_projection) {
+            if (a.color[3] == 0.
+                && b.color[3] == 0.
+                && !surfaces.contains_key(strip.emitter.as_str()))
+                || !visible(&vertices, view_projection)
+            {
                 result.statistics.culled_segments += 1;
                 continue;
             }
@@ -395,6 +404,7 @@ pub(super) fn frame<'a>(
             result.vertices.extend(vertices);
             let center = (Vec3::from_array(a.position) + Vec3::from_array(b.position)) * 0.5;
             result.chunks.push(Chunk {
+                surface: surfaces.get(strip.emitter.as_str()).copied(),
                 entity: &strip.emitter,
                 texture: strip.texture.as_deref(),
                 additive: strip.blend == ParticleBlend::Additive,

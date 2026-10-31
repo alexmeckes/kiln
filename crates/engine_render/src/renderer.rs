@@ -27,6 +27,8 @@ mod bursts;
 mod compose;
 #[path = "renderer_debug.rs"]
 mod debug;
+#[path = "renderer_effect_programs.rs"]
+mod effect_programs;
 #[path = "renderer_effects.rs"]
 mod effects;
 #[path = "renderer_gltf.rs"]
@@ -1383,7 +1385,7 @@ impl SceneRenderer {
             "shared_xy_instance_capacity":self.sprite_capacity,
             "shared_xy_instance_buffer_bytes":self.sprite_capacity * std::mem::size_of::<sprites::Instance>(),
             "clock":"fixed simulation tick; drawing, culling and asset loading never advance it",
-            "material":"unlit linear RGBA; optional sRGB atlas; fixed linear clamp, mip zero",
+            "material":"unlit linear RGBA; optional emitter surface fragment program and sRGB atlas; fixed linear clamp, mip zero",
             "blend":"straight alpha or source-alpha additive with destination alpha preserved",
             "xy_order":"shared sprite layer, world Z, emitter UUID, particle serial",
             "billboard_order":"shared blended-mesh camera depth far-to-near, entity UUID, primitive/particle serial",
@@ -2917,6 +2919,12 @@ impl SceneRenderer {
         environment::frame(entities).map_err(error)?;
         outline::requires_targets(entities).map_err(error)?;
         for e in entities {
+            if e.surface.is_some() && e.gpu_particle_emitter.is_some() {
+                return Err(error("Compute particle surface programs are unsupported"));
+            }
+            if e.surface.is_some() {
+                self.sprite_material(e.surface.as_ref(), None)?;
+            }
             if e.material_features.as_ref().is_some_and(|f| {
                 f.shading == engine_model::MaterialShading::Toon && f.toon.is_none()
             }) {
@@ -3748,6 +3756,34 @@ impl SceneRenderer {
             return Err(error(message));
         }
         self.validate_environment(entities)?;
+        if entities.iter().any(|e| e.surface.is_some()) {
+            let effect_owners: BTreeSet<_> = particles
+                .iter()
+                .map(|p| p.emitter.as_str())
+                .chain(trails.iter().map(|t| t.emitter.as_str()))
+                .collect();
+            let mesh_owners: BTreeSet<_> = particles
+                .iter()
+                .filter(|p| p.mesh.is_some())
+                .map(|p| p.emitter.as_str())
+                .collect();
+            for entity in entities
+                .iter()
+                .filter(|e| effect_owners.contains(e.id.as_str()))
+            {
+                if let Some(surface) = &entity.surface
+                    && (self.programs.borrow().programs[&surface.program]
+                        .source
+                        .vertex
+                        .is_some()
+                        || mesh_owners.contains(entity.id.as_str()))
+                {
+                    return Err(error(
+                        "Effect surface programs require CPU quads/trails and fragment-only programs",
+                    ));
+                }
+            }
+        }
         for e in entities {
             if let Some(lod) = &e.mesh_lod {
                 lod.validate().map_err(error)?;
@@ -4310,6 +4346,26 @@ impl SceneRenderer {
         } else {
             pipeline
         });
+        if let Some(id) = &material.program {
+            let programs = self.programs.borrow();
+            let program = programs.programs[id].surface();
+            let color = if self.active_hdr {
+                program.hdr.as_ref().unwrap_or(&program.ldr)
+            } else {
+                &program.ldr
+            };
+            let effects = &color.effects;
+            pass.set_pipeline(if let Some(phase) = weighted {
+                program.effects_oit.as_ref().unwrap().trails.get(phase)
+            } else {
+                match (chunk.dimension, chunk.additive) {
+                    (engine_features::TrailDimension::Xy, false) => &effects.trails_xy,
+                    (engine_features::TrailDimension::Xy, true) => &effects.additive_trails_xy,
+                    (engine_features::TrailDimension::Billboard, false) => &effects.trails,
+                    (engine_features::TrailDimension::Billboard, true) => &effects.additive_trails,
+                }
+            });
+        }
         pass.set_bind_group(0, &self.camera_group, &[]);
         pass.set_bind_group(1, texture, &[]);
         pass.set_bind_group(2, &self.materials[material], &[]);
@@ -4343,6 +4399,22 @@ impl SceneRenderer {
                 } else {
                     &self.scene_pipelines().particles
                 });
+                if let Some(id) = &material.program {
+                    let programs = self.programs.borrow();
+                    let program = programs.programs[id].surface();
+                    let color = if self.active_hdr {
+                        program.hdr.as_ref().unwrap_or(&program.ldr)
+                    } else {
+                        &program.ldr
+                    };
+                    pass.set_pipeline(if let Some(phase) = weighted {
+                        program.effects_oit.as_ref().unwrap().particles.get(phase)
+                    } else if batch.additive {
+                        &color.effects.additive_particles
+                    } else {
+                        &color.effects.particles
+                    });
+                }
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_bind_group(1, self.quad_texture(batch), &[]);
                 pass.set_bind_group(2, &self.materials[material], &[]);
@@ -4453,6 +4525,10 @@ impl SceneRenderer {
                 }
             }
         }
+        let effect_surfaces: BTreeMap<_, _> = entities
+            .iter()
+            .filter_map(|e| e.surface.as_ref().map(|surface| (e.id.as_str(), surface)))
+            .collect();
         let hidden_emitters = entities
             .iter()
             .filter(|entity| !entity.active)
@@ -4463,6 +4539,7 @@ impl SceneRenderer {
             &self.effective_camera(),
             self.aspect(),
             &hidden_emitters,
+            &effect_surfaces,
         )
         .map_err(error)?;
         let mut decal_input = 0usize;
@@ -4545,6 +4622,7 @@ impl SceneRenderer {
             &self.effective_camera(),
             self.aspect(),
             &hidden_emitters,
+            &effect_surfaces,
         )
         .map_err(error)?;
         for chunk in &trail_frame.chunks {
@@ -4927,12 +5005,13 @@ impl SceneRenderer {
                     billboard_instances.push(quad.instance);
                     if let Some(TransparentDraw::Particles(last)) = transparent_draws.last_mut()
                         && last.texture == quad.texture
+                        && last.surface == quad.surface
                         && last.additive == quad.additive
                     {
                         last.end = start + 1;
                     } else {
                         transparent_draws.push(TransparentDraw::Particles(sprites::QuadBatch {
-                            surface: None,
+                            surface: quad.surface,
                             normal_texture: None,
                             texture: quad.texture,
                             linear: true,
@@ -5002,15 +5081,27 @@ impl SceneRenderer {
                 bytemuck::cast_slice(&billboard_instances),
             );
         }
-        let sprite_materials: Vec<_> = sprite_batches
+        let xy_materials: Vec<_> = xy_draws
             .iter()
-            .map(|batch| self.sprite_material(batch.surface, batch.normal_texture))
+            .map(|draw| match draw {
+                trails::XyDraw::Quads(batch) => {
+                    self.sprite_material(batch.surface, batch.normal_texture)
+                }
+                trails::XyDraw::Trail(batch) => self.sprite_material(batch.surface, None),
+            })
             .collect::<Result<_, _>>()?;
-        let particle_material = self.sprite_material(None, None)?;
+        let transparent_materials: Vec<_> = transparent_draws
+            .iter()
+            .map(|draw| match draw {
+                TransparentDraw::Mesh(index) => Ok(batches[*index].material.clone()),
+                TransparentDraw::Particles(batch) => self.sprite_material(batch.surface, None),
+                TransparentDraw::Trail(batch) => self.sprite_material(batch.surface, None),
+            })
+            .collect::<Result<_, _>>()?;
         let mut material_keys: BTreeSet<_> =
             batches.iter().map(|batch| batch.material.clone()).collect();
-        material_keys.extend(sprite_materials.iter().cloned());
-        material_keys.insert(particle_material.clone());
+        material_keys.extend(xy_materials.iter().cloned());
+        material_keys.extend(transparent_materials.iter().cloned());
         let post_materials = self.post_materials(settings)?;
         material_keys.extend(post_materials.iter().cloned());
         self.admit_materials(material_keys)?;
@@ -5382,14 +5473,14 @@ impl SceneRenderer {
                 });
                 self.set_world_viewport(&mut pass, target.size);
                 pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-                for draw in &transparent_draws {
+                for (draw, material) in transparent_draws.iter().zip(&transparent_materials) {
                     if !draw.additive() {
                         self.draw_transparent(
                             &mut pass,
                             draw,
                             &batches,
                             &skin_bindings,
-                            &particle_material,
+                            material,
                             &soft_group,
                             Some(phase),
                         );
@@ -5433,35 +5524,26 @@ impl SceneRenderer {
             });
             self.set_world_viewport(&mut pass, target.size);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-            for draw in &transparent_draws {
+            for (draw, material) in transparent_draws.iter().zip(&transparent_materials) {
                 if !weighted || draw.additive() {
                     self.draw_transparent(
                         &mut pass,
                         draw,
                         &batches,
                         &skin_bindings,
-                        &particle_material,
+                        material,
                         &soft_group,
                         None,
                     );
                 }
             }
-            let mut sprite_material_index = 0;
-            for draw in xy_draws {
+            for (draw, material) in xy_draws.into_iter().zip(&xy_materials) {
                 let trails::XyDraw::Quads(batch) = draw else {
                     if let trails::XyDraw::Trail(batch) = draw {
-                        self.draw_trail_batch(
-                            &mut pass,
-                            &batch,
-                            &particle_material,
-                            &soft_group,
-                            None,
-                        );
+                        self.draw_trail_batch(&mut pass, &batch, material, &soft_group, None);
                     }
                     continue;
                 };
-                let material = &sprite_materials[sprite_material_index];
-                sprite_material_index += 1;
                 pass.set_pipeline(if batch.additive {
                     &self.scene_pipelines().additive_sprites
                 } else {

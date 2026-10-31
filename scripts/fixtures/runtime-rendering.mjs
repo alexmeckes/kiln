@@ -81,6 +81,10 @@ try {
     check((await hash(bytes)) === program.id, 'Post program content hash differs');
     await renderer.import_material_program(program.id, bytes);
   }
+  await renderer.import_material_program(
+    fixture.effect_program.id,
+    new TextEncoder().encode(fixture.effect_program.source),
+  );
   const readback = document.createElement('canvas');
   readback.width = 320;
   readback.height = 240;
@@ -132,7 +136,8 @@ try {
         item.name.startsWith('shape_') ||
         item.name.startsWith('alignment_') ||
         item.name.startsWith('tail_') ||
-        item.name.startsWith('softtrail_')
+        item.name.startsWith('softtrail_') ||
+        item.name.startsWith('effectmat_')
       ) {
         checkSame(
           JSON.parse(checkpoint).scene,
@@ -162,6 +167,35 @@ try {
       renderer.set_ui_views(simulation, JSON.stringify(layout), 1, 0, 0);
       const pixels = await capture(simulation);
       const visibility = JSON.parse(renderer.capabilities_json());
+      if (item.name === 'effectmat_quad_tinted') {
+        for (const vertex of [false, true]) {
+          const candidate = structuredClone(item.scene);
+          const owner = Object.values(candidate.entities).find(
+            (e) => e.components['engine.surface@1'],
+          );
+          const surface = owner.components['engine.surface@1'];
+          if (vertex) {
+            surface.program = fixture.program_id;
+            surface.parameters = {};
+          } else surface.parameters.not_declared = 1;
+          const bad = WasmSimulation.editor(JSON.stringify(candidate), 17);
+          try {
+            let rejected = false;
+            try {
+              await renderer.prepare_scene_render_pipeline(bad);
+            } catch {
+              rejected = true;
+            }
+            check(rejected, 'Invalid effect material admitted');
+          } finally {
+            bad.free();
+          }
+          check(
+            (await hash(await capture(simulation))) === (await hash(pixels)),
+            'Rejected effect replaced pixels',
+          );
+        }
+      }
       if (item.name.startsWith('softtrail_')) {
         const key = item.name.replace(/_(hard|soft)$/, '');
         if (key !== item.name) {
@@ -235,6 +269,22 @@ try {
           resources === stable(JSON.parse(renderer.capabilities_json()).gpu_particles.resources),
           'Culling allocated GPU buffers',
         );
+        if (item.name.startsWith('effectmat_')) {
+          const after = JSON.parse(renderer.capabilities_json());
+          for (const [group, key] of [
+            ['particles', 'billboard_instance_capacity'],
+            ['particles', 'shared_xy_instance_capacity'],
+            ['trails', 'vertex_capacity'],
+          ])
+            check(
+              visibility[group][key] === after[group][key],
+              `Effect material reallocated ${key}`,
+            );
+          check(
+            stable(visibility.render_targets) === stable(after.render_targets),
+            'Effect material reallocated targets',
+          );
+        }
         simulation.restore_checkpoint(checkpoint);
       }
 
@@ -458,6 +508,27 @@ try {
     check(
       item('far').samples.center[0] > item('soft').samples.center[0] + 20,
       'Ribbon did not recover away from wall',
+    );
+  }
+  for (const kind of ['quad', 'standalone', 'attached']) {
+    const item = (mode) => observations.find((v) => v.name === `effectmat_${kind}_${mode}`);
+    for (const [a, b] of [
+      ['default', 'tinted'],
+      ['tinted', 'cut'],
+      ['soft_hard', 'soft_soft'],
+      ['clockoff', 'clockon'],
+    ])
+      check(
+        item(a).pixel_sha256 !== item(b).pixel_sha256,
+        `${kind}: material counterfactual ${a}/${b} unchanged`,
+      );
+    check(
+      item('tinted').pixel_sha256 === item('resurrect').pixel_sha256,
+      `${kind}: shader did not restore zero source alpha`,
+    );
+    check(
+      item('soft_hard').samples.center[2] > item('soft_soft').samples.center[2] + 20,
+      'Material bypassed soft fade',
     );
   }
   const tailPixels = (name) => observations.find((v) => v.name === `tail_${name}`).pixel_sha256;

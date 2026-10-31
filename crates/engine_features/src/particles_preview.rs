@@ -36,6 +36,9 @@ pub fn preview_particles(
         .entities
         .get(emitter)
         .ok_or("Particle preview emitter does not exist")?;
+    if entity.components.contains_key("engine.surface@1") {
+        return Err("Detached particle preview cannot render an owner surface program; use complete-scene effects preview".into());
+    }
     let mut source: ParticleEmitter = serde_json::from_value(
         entity
             .components

@@ -209,6 +209,18 @@ pub(crate) fn validate_bindings_with(
                     json!({"entity_id":entity_id,"component":component,"asset_id":surface.program,"expected":domain,"actual":program.domain}),
                 ));
             }
+            if component == SURFACE
+                && program.vertex.is_some()
+                && ["engine.particle_emitter@1", "engine.trail_emitter@1"]
+                    .iter()
+                    .any(|key| entity.components.contains_key(*key))
+            {
+                return Err(CliError::new(
+                    "material_effect_vertex_unsupported",
+                    "CPU particles and trails accept fragment programs only",
+                    json!({"entity_id":entity_id,"component":component,"asset_id":surface.program}),
+                ));
+            }
             validate_parameters(program, &surface.parameters).map_err(|mut error| {
                 error.details =
                     json!({"entity_id":entity_id,"component":component,"cause":error.details});

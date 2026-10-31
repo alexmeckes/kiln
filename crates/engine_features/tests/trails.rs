@@ -596,3 +596,58 @@ fn soft_depth_is_billboard_only_and_zero_preserves_source_serialization() {
     );
     assert_eq!(run.checkpoint().unwrap(), saved);
 }
+
+#[test]
+fn effect_surface_owners_keep_history_and_reject_misleading_detached_previews() {
+    let mut scene = demo::scene(active());
+    let owner = scene.entities.get_mut(demo::EMITTER).unwrap();
+    owner.components.insert(
+        "engine.surface@1".into(),
+        json!({"program":"a".repeat(64),"parameters":{"amount":0.5}}),
+    );
+    let mut run = demo::builder().unwrap().build(scene.clone(), 17).unwrap();
+    run.advance(3, InputState::default()).unwrap();
+    let before = state(&run).clone();
+    run = run
+        .edited_candidate(|world| {
+            let mut surface = world
+                .get::<engine_core::Surface>(demo::EMITTER)
+                .unwrap()
+                .clone();
+            surface.0.parameters.insert("amount".into(), json!(0.8));
+            world.insert(demo::EMITTER, surface)
+        })
+        .unwrap();
+    let saved = run.checkpoint().unwrap();
+    run.restore(saved.clone()).unwrap();
+    assert_eq!(run.checkpoint().unwrap(), saved);
+    assert_eq!(state(&run), &before, "Surface edits cannot restart a trail");
+    assert!(
+        build_trail_preview(&scene, demo::EMITTER, &Default::default())
+            .err()
+            .unwrap()
+            .contains("complete-scene")
+    );
+    scene
+        .entities
+        .get_mut(demo::EMITTER)
+        .unwrap()
+        .components
+        .insert(PARTICLE_EMITTER.into(), json!({}));
+    assert!(
+        preview_particles(&scene, demo::EMITTER, None, 1, None)
+            .unwrap_err()
+            .contains("complete-scene")
+    );
+    scene
+        .entities
+        .get_mut(demo::EMITTER)
+        .unwrap()
+        .components
+        .get_mut(PARTICLE_EMITTER)
+        .unwrap()["mesh"] = json!("b".repeat(64));
+    assert!(
+        demo::builder().unwrap().build(scene, 17).is_err(),
+        "Mesh particles must reject effect surfaces"
+    );
+}

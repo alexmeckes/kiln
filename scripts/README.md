@@ -1,5 +1,7 @@
 # Build, authoring and verification scripts
 
+The existing runtime-rendering proof also covers [CPU effect materials](../docs/effect-materials.md): native/Wasm initial and continued scene equality, same-backend saved pixels, rejection recovery and stable geometry-buffer/target capacity. It reuses the SDK cache and adds no game project.
+
 Run commands from the repository root. Start with the relevant row in the
 [code map](../docs/code-map.md); it identifies the smallest useful check for a
 change. The [agent quickstart](../docs/agent-quickstart.md) describes public

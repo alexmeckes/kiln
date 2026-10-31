@@ -14,8 +14,8 @@ struct _engine_TrailInput {
     // Negative W selects the shared sprite/particle opaque-depth fade.
     output.lighting = vec4(0., 0., 0., -input.soft_distance);
     output.world = input.position;
-    // The default unlit fragment hook does not use the normal. No authored
-    // material program or light receiver is admitted on this ribbon path.
+    // Ribbons expose a conventional +Z fragment normal, not a reconstructed
+    // surface normal. They remain unlit even with an authored fragment program.
     output.normal = vec3(0., 0., 1.);
     return output;
 }

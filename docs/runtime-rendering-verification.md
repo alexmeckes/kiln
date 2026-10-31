@@ -1,5 +1,7 @@
 # Runtime and rendering primitive verification
 
+The effect-material cases add CPU quads, standalone and attached trails with typed tint/mask overrides, zero-alpha recovery, soft-depth ordering, XY/additive/weighted variants, animated parameters and fixed-tick shader time. Both browser backends compare complete native/Wasm initial and continued states, reject incompatible candidates without replacing pixels, and check retained buffer/target capacity.
+
 These fixtures exercise small contracts, not a new game. Use the existing SDK
 `target`; never copy compiler caches into evidence.
 

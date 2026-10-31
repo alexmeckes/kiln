@@ -160,6 +160,9 @@ pub fn build_trail_preview(
         .entities
         .get(emitter)
         .ok_or("Trail preview emitter does not exist")?;
+    if entity.components.contains_key("engine.surface@1") {
+        return Err("Detached trail preview cannot render an owner surface program; use complete-scene effects preview".into());
+    }
     let mut source: TrailEmitter = serde_json::from_value(
         entity
             .components

@@ -11,6 +11,7 @@ pub(super) struct ColorPipelines {
     pub blend: wgpu::RenderPipeline,
     pub sprite: wgpu::RenderPipeline,
     pub sprite_additive: wgpu::RenderPipeline,
+    pub effects: super::effect_programs::Color,
 }
 #[derive(Clone)]
 pub(super) struct Program {
@@ -26,6 +27,7 @@ pub(super) struct SurfacePipelines {
     pub ldr: ColorPipelines,
     pub hdr: Option<ColorPipelines>,
     pub oit: Option<super::oit::Pair>,
+    pub effects_oit: Option<super::effect_programs::Weighted>,
     pub shadow: wgpu::RenderPipeline,
     pub soft_depth: wgpu::RenderPipeline,
     pub outline_depth: wgpu::RenderPipeline,
@@ -75,7 +77,7 @@ pub(super) fn prepare(
         "texture_bindings": compiled.texture_bindings,
         "stats": compiled.stats,
         "domain": source.domain,
-        "shader_stages": if source.domain == engine_assets::ProgramDomain::Post { vec!["post"] } else { vec!["mesh", "shadow", "sprite"] },
+        "shader_stages": if source.domain == engine_assets::ProgramDomain::Post { vec!["post"] } else { vec!["mesh", "shadow", "sprite", "particle", "trail"] },
         "vertex_deformation": source.vertex.is_some(),
     }).to_string();
     if source.domain == engine_assets::ProgramDomain::Post {
@@ -136,6 +138,7 @@ pub(super) fn prepare(
         immediate_size: 0,
     });
     let color = |format| ColorPipelines {
+        effects: super::effect_programs::color(device, &layouts, &compiled.wgsl, format),
         opaque: geometry_pipeline(device, &shader, &layout, format, false, false),
         blend: geometry_pipeline(device, &shader, &layout, format, false, true),
         sprite: sprites_gpu::pipeline(
@@ -172,6 +175,8 @@ pub(super) fn prepare(
         ),
     };
     let surface = SurfacePipelines {
+        effects_oit: hdr
+            .then(|| super::effect_programs::weighted(device, &layouts, &compiled.wgsl)),
         outline_depth: super::geometry_pipeline_mode(
             device,
             &shader,

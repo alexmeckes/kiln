@@ -22,7 +22,7 @@ A visible entity selects its program using `engine.surface@1`:
 }
 ```
 
-The entity must also contain a supported mesh, primitive, sprite or tilemap.
+The entity must also contain supported geometry or a [CPU particle/trail emitter](effect-materials.md). Effect owners accept fragment programs only; their surface also shades attached tails.
 Optional [vertex programs](vertex-programs.md) share the same source, typed
 parameters and publication workflow, with enforced conservative displacement bounds.
 
