@@ -26,6 +26,10 @@ pub use schema::{trail_emitter_schema, trail_preview_request_schema};
 pub(crate) use validation::validate_world;
 pub use validation::{trail_source_hash, validate_trail_emitter, validate_trail_state};
 
+pub(crate) fn zero_soft_distance(value: &f32) -> bool {
+    *value == 0.
+}
+
 pub const TRAIL_EMITTER: &str = "engine.trail_emitter@1";
 pub const TRAIL_STATE: &str = "engine.trail_state@1";
 pub const MAX_TRAIL_EMITTERS: usize = 32;
@@ -75,6 +79,8 @@ pub struct TrailEmitter {
     pub width: Vec<TrailWidthKey>,
     pub color: Vec<TrailColorKey>,
     pub texture: Option<String>,
+    #[serde(default, skip_serializing_if = "zero_soft_distance")]
+    pub soft_distance: f32,
     pub blend: ParticleBlend,
     pub layer: i32,
 }
@@ -112,6 +118,7 @@ impl Default for TrailEmitter {
                 },
             ],
             texture: None,
+            soft_distance: 0.,
             blend: ParticleBlend::Alpha,
             layer: 0,
         }
@@ -168,6 +175,8 @@ pub struct TrailRenderStrip {
     pub particle_serial: Option<u32>,
     pub dimension: TrailDimension,
     pub texture: Option<String>,
+    #[serde(default, skip_serializing_if = "zero_soft_distance")]
+    pub soft_distance: f32,
     pub blend: ParticleBlend,
     pub layer: i32,
     pub points: Vec<TrailRenderPoint>,

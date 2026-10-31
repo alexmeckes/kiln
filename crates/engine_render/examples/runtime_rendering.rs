@@ -10,6 +10,8 @@ mod gpu_visibility;
 mod particle_billboards;
 #[path = "support/particle_trails.rs"]
 mod particle_trails;
+#[path = "support/soft_trails.rs"]
+mod soft_trails;
 #[path = "../../engine_features/examples/support/presentation_surfaces.rs"]
 mod surfaces;
 use engine_core::EngineBuilder;
@@ -462,6 +464,7 @@ fn main() -> Result<(), String> {
     cases.extend(gpu_shapes::cases(gpu_scene(0))?);
     cases.extend(particle_billboards::cases(gpu_scene(0), &camera));
     cases.extend(particle_trails::cases(gpu_scene(0), &camera, &texture_id));
+    cases.extend(soft_trails::cases(gpu_scene(0), &camera));
     let fixture = json!({"texture_id":texture_id,"texture_bytes":texture_bytes,"program":program,"program_id":id,"post_programs":post_programs,"camera":camera,"cases":cases});
     std::fs::write(
         output.join("fixture.json"),
@@ -530,6 +533,7 @@ fn main() -> Result<(), String> {
     let mut post_allocations = None;
     let mut gpu_allocations = None;
     let mut observations = Vec::new();
+    let mut soft_trail_allocations = std::collections::BTreeMap::new();
     for case in &cases {
         renderer.set_camera(&case.get("camera").unwrap_or(&camera).to_string())?;
         let source: Scene =
@@ -581,6 +585,22 @@ fn main() -> Result<(), String> {
             post_allocations = Some(allocations);
         }
         let name = case["name"].as_str().unwrap();
+        if name.starts_with("softtrail_") {
+            let key = name
+                .strip_suffix("_hard")
+                .or_else(|| name.strip_suffix("_soft"));
+            if let Some(key) = key {
+                let allocations = json!({"targets":capabilities["render_targets"],"trail_capacity":capabilities["trails"]["vertex_capacity"]});
+                if let Some(before) =
+                    soft_trail_allocations.insert(key.to_owned(), allocations.clone())
+                    && before != allocations
+                {
+                    return Err(format!(
+                        "{name}: fade style reallocated targets or ribbon vertices"
+                    ));
+                }
+            }
+        }
         if let Some(expected) = case["expected_workgroups"].as_u64()
             && gpu_visibility::workgroups(&capabilities) != expected
         {
@@ -618,7 +638,17 @@ fn main() -> Result<(), String> {
                 &engine_features::extract_particles(evolving.world())?,
                 &engine_features::extract_trails(evolving.world())?,
             )?;
-            let returned = renderer.capture_rgba()?.pixel_sha256();
+            let returned_frame = renderer.capture_rgba()?;
+            if matches!(
+                name,
+                "softtrail_standalone_soft" | "softtrail_particle_soft"
+            ) {
+                let center = (120 * 320 + 160) * 4;
+                if returned_frame.rgba[center] <= capture.rgba[center].saturating_add(20) {
+                    return Err("Moving opaque intersection did not change ribbon fade".into());
+                }
+            }
+            let returned = returned_frame.pixel_sha256();
             let continued = evolving.checkpoint()?;
             visibility_continued = serde_json::to_value(&continued.scene).unwrap();
             evolving.restore(checkpoint.clone())?;
@@ -822,7 +852,37 @@ fn main() -> Result<(), String> {
         if name == "post_depth" && pixel(160, 120)[1] <= pixel(160, 120)[0].saturating_add(40) {
             return Err("Depth effect did not identify opaque center".into());
         }
-        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_") || name.starts_with("shape_") || name.starts_with("alignment_") || name.starts_with("tail_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued}));
+        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_") || name.starts_with("shape_") || name.starts_with("alignment_") || name.starts_with("tail_") || name.starts_with("softtrail_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued}));
+    }
+    for kind in ["standalone", "particle"] {
+        let case = |name: &str| {
+            observations
+                .iter()
+                .find(|v| v["name"] == format!("softtrail_{kind}_{name}"))
+                .unwrap()
+        };
+        for (hard, soft) in [
+            ("hard", "soft"),
+            ("perspective_hard", "perspective_soft"),
+            ("weighted_hard", "weighted_soft"),
+            ("additive_hard", "additive_soft"),
+            ("secondary_hard", "secondary_soft"),
+            ("padded_hard", "padded_soft"),
+        ] {
+            if case(hard)["samples"]["center"][0].as_u64().unwrap()
+                <= case(soft)["samples"]["center"][0].as_u64().unwrap() + 20
+            {
+                return Err(format!("{kind}: soft trail failed to fade {soft}"));
+            }
+        }
+        if case("empty_hard")["pixel_sha256"] != case("empty_soft")["pixel_sha256"] {
+            return Err("Soft trail faded without opaque depth".into());
+        }
+        if case("far")["samples"]["center"][0].as_u64().unwrap()
+            <= case("soft")["samples"]["center"][0].as_u64().unwrap() + 20
+        {
+            return Err("Soft trail did not recover away from wall".into());
+        }
     }
     let tail_pixels = |name: &str| {
         observations

@@ -104,7 +104,9 @@ and straight paths, disabled/broken trails, detached/cut/expired tails, local/wo
 frames, XY and perspective views. It compares full native/Wasm scene state and
 exact same-runtime saved redraws on Metal, WebGPU and WebGL. No new game or
 independent Cargo cache is required. These trails share the existing unlit ribbon
-limitations: no trail collision, soft depth, lighting or arbitrary material programs.
+limitations: no trail collision, lighting or arbitrary material programs. Optional
+[soft intersections](soft-trails.md) use the trail's own `soft_distance`, independent
+of the particle quad.
 
 The [recorded acceptance](particle-trails-acceptance.json) pins the tested source
 and local evidence. It does not certify later changes or other devices.

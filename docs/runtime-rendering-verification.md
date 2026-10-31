@@ -146,3 +146,8 @@ disabled/broken ribbons, detached/cut/expired tails, local/world frames, XY and
 perspective views. All are portable to WebGL. Initial and camera-away continued
 scene states match native/Wasm, and checkpoint redraw is exact within each runtime.
 See [particle trails](particle-trails.md) for lifetime and memory bounds.
+
+[Soft-trail cases](soft-trails.md) cover standalone/attached ribbons against moving
+opaque geometry, empty/far counterfactuals, perspective and named cameras, weighted
+and additive transparency, padded rendering and exact saved continuation. Paired
+styles retain vertex-buffer capacity and render-target allocation receipts.

@@ -106,6 +106,7 @@ try {
   let postAllocations;
   const observations = [];
   const blendPixels = new Map();
+  const softTrailAllocations = new Map();
   for (const item of fixture.cases) {
     window.fixtureCase = item.name;
     renderer.set_camera(JSON.stringify(item.camera || fixture.camera));
@@ -130,7 +131,8 @@ try {
         item.name.startsWith('visibility_') ||
         item.name.startsWith('shape_') ||
         item.name.startsWith('alignment_') ||
-        item.name.startsWith('tail_')
+        item.name.startsWith('tail_') ||
+        item.name.startsWith('softtrail_')
       ) {
         checkSame(
           JSON.parse(checkpoint).scene,
@@ -160,6 +162,20 @@ try {
       renderer.set_ui_views(simulation, JSON.stringify(layout), 1, 0, 0);
       const pixels = await capture(simulation);
       const visibility = JSON.parse(renderer.capabilities_json());
+      if (item.name.startsWith('softtrail_')) {
+        const key = item.name.replace(/_(hard|soft)$/, '');
+        if (key !== item.name) {
+          const allocations = stable({
+            targets: visibility.render_targets,
+            trail_capacity: visibility.trails.vertex_capacity,
+          });
+          check(
+            !softTrailAllocations.has(key) || softTrailAllocations.get(key) === allocations,
+            'Fade style reallocated targets or ribbon vertices',
+          );
+          softTrailAllocations.set(key, allocations);
+        }
+      }
       if (item.expected_workgroups !== undefined) {
         const groups = visibility.gpu_particles.draws.reduce((sum, v) => sum + v.workgroups, 0);
         check(
@@ -192,7 +208,13 @@ try {
           await capture(simulation);
         }
         renderer.set_camera(JSON.stringify(item.camera || fixture.camera));
-        const returned = await hash(await capture(simulation));
+        const returnedPixels = await capture(simulation);
+        if (['softtrail_standalone_soft', 'softtrail_particle_soft'].includes(item.name))
+          check(
+            returnedPixels[(120 * 320 + 160) * 4] > pixels[(120 * 320 + 160) * 4] + 20,
+            'Moving opaque intersection did not change ribbon fade',
+          );
+        const returned = await hash(returnedPixels);
         const continued = simulation.checkpoint_json();
         check(
           stable(JSON.parse(continued).scene) ===
@@ -415,6 +437,29 @@ try {
     stable(observations[11].samples.corner) === stable(observations[13].samples.corner),
     'Depth effect tinted background',
   );
+  for (const kind of ['standalone', 'particle']) {
+    const item = (name) => observations.find((v) => v.name === `softtrail_${kind}_${name}`);
+    for (const [hard, soft] of [
+      ['hard', 'soft'],
+      ['perspective_hard', 'perspective_soft'],
+      ['weighted_hard', 'weighted_soft'],
+      ['additive_hard', 'additive_soft'],
+      ['secondary_hard', 'secondary_soft'],
+      ['padded_hard', 'padded_soft'],
+    ])
+      check(
+        item(hard).samples.center[0] > item(soft).samples.center[0] + 20,
+        `${kind}: ribbon did not fade in ${soft}`,
+      );
+    check(
+      item('empty_hard').pixel_sha256 === item('empty_soft').pixel_sha256,
+      'Ribbon faded without opaque geometry',
+    );
+    check(
+      item('far').samples.center[0] > item('soft').samples.center[0] + 20,
+      'Ribbon did not recover away from wall',
+    );
+  }
   const tailPixels = (name) => observations.find((v) => v.name === `tail_${name}`).pixel_sha256;
   for (const [a, b] of [
     ['none', 'curve'],

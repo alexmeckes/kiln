@@ -333,7 +333,9 @@ same Rust implementation. History samples after animation and physical movement;
 rendering receives immutable points and extrudes shared-edge ribbons per camera.
 Sharp/short turns narrow the join, and near reversals or camera-parallel segments
 split deterministically. These trails are unlit and have no collision, arbitrary
-material programs, soft depth fading or GPU simulation. See [trails](trails.md).
+material programs or GPU simulation. Standalone and particle-attached billboards
+support [soft intersections](soft-trails.md) through the existing opaque depth,
+including weighted/additive blending and named/padded views. See [trails](trails.md).
 
 [Browser playtest recording](playtest-recording.md) connects opt-in Studio/player
 input capture to ordinary scenario replay and verification. Bounded recordings

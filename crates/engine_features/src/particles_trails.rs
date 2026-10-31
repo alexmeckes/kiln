@@ -19,6 +19,8 @@ pub struct ParticleTrail {
     pub width: Vec<TrailWidthKey>,
     pub color: Vec<TrailColorKey>,
     pub texture: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::trails::zero_soft_distance")]
+    pub soft_distance: f32,
 }
 impl Default for ParticleTrail {
     fn default() -> Self {
@@ -32,6 +34,7 @@ impl Default for ParticleTrail {
             width: style.width,
             color: style.color,
             texture: None,
+            soft_distance: 0.,
         }
     }
 }
@@ -72,6 +75,7 @@ pub(super) fn validate_source(source: &ParticleTrail) -> Result<(), String> {
         width: source.width.clone(),
         color: source.color.clone(),
         texture: source.texture.clone(),
+        soft_distance: source.soft_distance,
         ..Default::default()
     })
 }
@@ -365,6 +369,7 @@ pub(crate) fn extract(world: &EngineWorld) -> Result<Vec<TrailRenderStrip>, Stri
                         ParticleDimension::Billboard => TrailDimension::Billboard,
                     },
                     texture: style.texture.clone(),
+                    soft_distance: style.soft_distance,
                     blend: source.blend,
                     layer: source.layer,
                     points,

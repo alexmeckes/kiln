@@ -1399,6 +1399,7 @@ impl SceneRenderer {
             "vertex_buffer_bytes": self.trail_capacity * std::mem::size_of::<trails::Vertex>(),
             "maximum_emitters": trails::MAX_EMITTERS, "maximum_points_per_emitter": trails::MAX_POINTS_PER_EMITTER,
             "maximum_points": trails::MAX_POINTS, "maximum_vertices": trails::MAX_VERTICES,
+            "soft_distance_max":100, "soft_depth":"billboard-only; shared opaque depth",
             "maximum_particle_emitters":64, "maximum_histories_per_particle_emitter":256, "maximum_points_per_particle_history":64,
             "geometry": "shared-edge clamped miter, at most twice local half-width; short corners narrow; butt caps",
             "clock": "immutable completed fixed-tick projection; extrusion never samples history",
@@ -5242,6 +5243,7 @@ impl SceneRenderer {
             }
             self.outline_pass_count += 1;
         } else if target.effects.is_some()
+            || trail_frame.needs_soft_depth
             || particle_instances.iter().any(|p| p.soft_distance > 0.)
             || entities.iter().any(|e| {
                 gpu_visible.contains(e.id.as_str())

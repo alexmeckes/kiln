@@ -144,6 +144,7 @@ pub fn extract_trails(world: &EngineWorld) -> Result<Vec<TrailRenderStrip>, Stri
                 particle_serial: None,
                 dimension: source.dimension,
                 texture: source.texture.clone(),
+                soft_distance: source.soft_distance,
                 blend: source.blend,
                 layer: source.layer,
                 points,

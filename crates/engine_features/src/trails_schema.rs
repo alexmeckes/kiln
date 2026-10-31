@@ -32,6 +32,7 @@ pub fn trail_emitter_schema() -> Value {
         "min_distance":with_default(number(0.,1000.),defaults.min_distance),"break_distance":{"type":"number","exclusiveMinimum":0,"maximum":100000,"default":defaults.break_distance},
         "lifetime_ticks":with_default(integer(2,3600),defaults.lifetime_ticks),"width":with_default(curve(number(0.,100.)),defaults.width),"color":with_default(curve(vector(4,0.,1.)),defaults.color),
         "texture":{"anyOf":[{"type":"null"},{"type":"string","pattern":"^[0-9a-f]{64}$"}],"default":defaults.texture},
+        "soft_distance":{"type":"number","minimum":0,"maximum":100,"default":0,"description":"Billboard-only opaque intersection fade in view-space metres; zero preserves ordinary depth testing."},
         "blend":{"enum":["alpha","additive"],"default":defaults.blend},
         "layer":{"type":"integer","minimum":-10000,"maximum":10000,"default":defaults.layer}
     }})

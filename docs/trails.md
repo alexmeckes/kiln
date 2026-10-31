@@ -6,9 +6,12 @@ extrudes immutable sampled strips into textured ribbons. There is no particle
 entity, GPU history or gameplay RNG involved.
 
 Use this for projectile wakes, moving weapon tips and motion streaks. This slice
-does not include trail collision, soft-depth fading, lighting, arbitrary material
+does not include trail collision, lighting, arbitrary material
 programs or atlas animation. [CPU particle-attached trails](particle-trails.md) reuse
 this renderer with separate birth identities and the shared point budget.
+
+Optional [soft intersections](soft-trails.md) fade billboard ribbons into opaque
+geometry using the existing view depth. XY ribbons retain painter ordering.
 
 ## Authored source
 

@@ -19,6 +19,7 @@ fn camera() -> Camera {
 fn strip(points: &[[f32; 3]]) -> TrailRenderStrip {
     TrailRenderStrip {
         particle_serial: None,
+        soft_distance: 0.,
         emitter: OWNER.into(),
         strip_serial: 0,
         dimension: TrailDimension::Xy,
@@ -321,4 +322,42 @@ fn particle_births_and_standalone_ribbons_use_separate_identity_namespaces() {
     let mut oversized = strip(&positions);
     oversized.particle_serial = Some(2);
     assert!(trails::frame(&[oversized], &camera(), 1., &BTreeSet::new()).is_err());
+}
+
+#[test]
+fn soft_ribbon_vertices_request_depth_only_for_visible_valid_geometry() {
+    let mut source = strip(&[[-1., 0., 0.], [1., 0., 0.]]);
+    source.dimension = TrailDimension::Billboard;
+    source.soft_distance = 0.7;
+    let sources = [source.clone()];
+    let frame = trails::frame(&sources, &camera(), 1., &BTreeSet::new()).unwrap();
+    assert!(frame.needs_soft_depth);
+    assert!(frame.vertices.iter().all(|v| v.soft_distance == 0.7));
+    assert!(
+        !trails::frame(&sources, &camera(), 1., &BTreeSet::from([OWNER]))
+            .unwrap()
+            .needs_soft_depth
+    );
+    let mut transparent = source.clone();
+    for p in &mut transparent.points {
+        p.color[3] = 0.;
+    }
+    assert!(
+        !trails::frame(&[transparent], &camera(), 1., &BTreeSet::new())
+            .unwrap()
+            .needs_soft_depth
+    );
+    for distance in [0., -1., f32::NAN, 100.1] {
+        let mut changed = source.clone();
+        changed.soft_distance = distance;
+        let sources = [changed];
+        let result = trails::frame(&sources, &camera(), 1., &BTreeSet::new());
+        if distance == 0. {
+            assert!(!result.unwrap().needs_soft_depth)
+        } else {
+            assert!(result.is_err())
+        }
+    }
+    source.dimension = TrailDimension::Xy;
+    assert!(trails::frame(&[source], &camera(), 1., &BTreeSet::from([OWNER])).is_err());
 }

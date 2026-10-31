@@ -204,3 +204,39 @@ fn detached_preview_includes_ribbons_without_mutating_source() {
     assert!(!preview.trails.is_empty());
     assert_eq!(scene, before);
 }
+
+#[test]
+fn attached_soft_depth_is_independent_from_particle_quad_fade_and_rejects_xy() {
+    let source = fixture::source();
+    assert_eq!(source.soft_distance, 0.);
+    assert_eq!(source.trail.as_ref().unwrap().soft_distance, 0.8);
+    let mut run = fixture::engine(source.clone()).unwrap();
+    run.advance(4, InputState::default()).unwrap();
+    assert!(
+        extract_trails(run.world())
+            .unwrap()
+            .iter()
+            .all(|s| s.soft_distance == 0.8)
+    );
+    assert!(
+        extract_particles(run.world())
+            .unwrap()
+            .iter()
+            .all(|p| p.soft_distance == 0.)
+    );
+    let mut xy = source.clone();
+    xy.dimension = ParticleDimension::Xy;
+    assert!(validate_particle_emitter(&xy).is_err());
+    for invalid in [-1., f32::NAN, 100.1] {
+        let mut bad = source.clone();
+        bad.trail.as_mut().unwrap().soft_distance = invalid;
+        assert!(validate_particle_emitter(&bad).is_err());
+    }
+    let default = ParticleTrail::default();
+    assert!(
+        serde_json::to_value(default)
+            .unwrap()
+            .get("soft_distance")
+            .is_none()
+    );
+}

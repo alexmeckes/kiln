@@ -14,6 +14,7 @@ pub fn source() -> ParticleEmitter {
         velocity_max: [3., 1., 0.],
         acceleration: [0., -12., 0.],
         trail: Some(ParticleTrail {
+            soft_distance: 0.8,
             capacity: 4,
             points_per_trail: 8,
             lifetime_ticks: 12,

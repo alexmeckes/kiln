@@ -21,6 +21,12 @@ fn curve_times(times: impl Iterator<Item = f32>) -> bool {
             .all(|pair| pair[0].is_finite() && pair[0] < pair[1])
 }
 pub fn validate_trail_emitter(source: &TrailEmitter) -> Result<(), String> {
+    if !source.soft_distance.is_finite()
+        || !(0. ..=100.).contains(&source.soft_distance)
+        || (source.soft_distance > 0. && source.dimension != TrailDimension::Billboard)
+    {
+        return Err("Soft trails require billboards and a finite fade distance 0..100".into());
+    }
     if !(2..=MAX_TRAIL_POINTS_PER_EMITTER).contains(&source.capacity)
         || !(2..=3600).contains(&source.lifetime_ticks)
         || !(1..=60).contains(&source.sample_interval_ticks)

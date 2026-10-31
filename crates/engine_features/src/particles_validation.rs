@@ -31,6 +31,9 @@ pub fn validate_particle_emitter(source: &ParticleEmitter) -> Result<(), String>
     }
     if let Some(trail) = &source.trail {
         attached_trails::validate_source(trail)?;
+        if trail.soft_distance > 0. && source.dimension != ParticleDimension::Billboard {
+            return Err("Soft particle trails require billboard dimension".into());
+        }
     }
     if let Some(billboard) = &source.billboard {
         if source.mesh.is_some() {

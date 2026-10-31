@@ -86,7 +86,7 @@ used. Atlas textures, additive mode and soft fading cannot accompany a mesh.
 Dormant mesh assets participate in typed validation, browser admission/retention
 and export. Derived render instances are never ECS entities or picking targets.
 
-CPU and [compute GPU billboards](gpu-particles.md#depth-and-transparency) share
+Billboard [trails](soft-trails.md), CPU particles and [compute GPU billboards](gpu-particles.md#depth-and-transparency) share
 the same view-local packed-depth reconstruction. For billboards, `soft_distance` defaults to zero (ordinary depth testing). A
 positive value up to 100 fades alpha with the view-depth gap to the nearest opaque
 surface, measured in world metres. The renderer first draws the exact opaque
@@ -95,7 +95,7 @@ that depth during the
 normal sorted transparent pass. Masked materials retain their normal discard
 behavior. Transparent meshes, sprites and decals do not contribute to soft depth.
 The extra target participates in per-view allocation budgets; the extra opaque
-pass runs only when a soft particle is present. Rendering never steps the effect.
+pass runs only when a soft effect or another depth consumer needs it. Rendering never steps the effect.
 
 ## Surface decals
 

@@ -25,6 +25,7 @@ pub(super) struct Vertex {
     pub position: [f32; 3],
     pub uv: [f32; 2],
     pub color: [f32; 4],
+    pub soft_distance: f32,
 }
 
 pub(super) struct Chunk<'a> {
@@ -87,6 +88,7 @@ pub(super) struct Frame<'a> {
     pub vertices: Vec<Vertex>,
     pub chunks: Vec<Chunk<'a>>,
     pub statistics: Statistics,
+    pub needs_soft_depth: bool,
 }
 
 fn canonical_uuid(value: &str) -> bool {
@@ -118,6 +120,14 @@ fn validate(strips: &[TrailRenderStrip]) -> Result<(), String> {
     let mut keys = BTreeSet::new();
     let mut total = 0usize;
     for strip in strips {
+        if !strip.soft_distance.is_finite()
+            || !(0. ..=100.).contains(&strip.soft_distance)
+            || (strip.soft_distance > 0. && strip.dimension != TrailDimension::Billboard)
+        {
+            return Err(
+                "Soft trail presentation requires billboards and finite distance 0..100".into(),
+            );
+        }
         if !canonical_uuid(&strip.emitter)
             || !(-10000..=10000).contains(&strip.layer)
             || strip.texture.as_ref().is_some_and(|id| {
@@ -255,13 +265,14 @@ fn joined_offset(before: Segment, after: Segment, width: f32) -> Option<DVec3> {
     Some(miter * length)
 }
 
-fn vertex(point: &TrailRenderPoint, offset: DVec3, side: f32) -> Vertex {
+fn vertex(point: &TrailRenderPoint, offset: DVec3, side: f32, soft_distance: f32) -> Vertex {
     Vertex {
         position: (DVec3::from_array(point.position.map(f64::from)) + offset)
             .as_vec3()
             .to_array(),
         uv: [point.u, side],
         color: point.color,
+        soft_distance,
     }
 }
 
@@ -317,6 +328,7 @@ pub(super) fn frame<'a>(
     let view_projection = camera.matrix(aspect);
     let mut result = Frame {
         vertices: Vec::new(),
+        needs_soft_depth: false,
         chunks: Vec::new(),
         statistics: Statistics {
             strips: strips.len(),
@@ -363,10 +375,10 @@ pub(super) fn frame<'a>(
             let b = &strip.points[index + 1];
             let offset_a = joins[index].unwrap_or(segment.side * f64::from(a.width) * 0.5);
             let offset_b = joins[index + 1].unwrap_or(segment.side * f64::from(b.width) * 0.5);
-            let left_a = vertex(a, offset_a, 0.);
-            let right_a = vertex(a, -offset_a, 1.);
-            let left_b = vertex(b, offset_b, 0.);
-            let right_b = vertex(b, -offset_b, 1.);
+            let left_a = vertex(a, offset_a, 0., strip.soft_distance);
+            let right_a = vertex(a, -offset_a, 1., strip.soft_distance);
+            let left_b = vertex(b, offset_b, 0., strip.soft_distance);
+            let right_b = vertex(b, -offset_b, 1., strip.soft_distance);
             let Some(vertices) = triangulate([left_a, right_a, right_b, left_b], normal) else {
                 result.statistics.degenerate_segments += 1;
                 continue;
@@ -379,6 +391,7 @@ pub(super) fn frame<'a>(
             if start.checked_add(6).is_none_or(|end| end > MAX_VERTICES) {
                 return Err("Trail geometry exceeds bounded vertex capacity".into());
             }
+            result.needs_soft_depth |= strip.soft_distance > 0.;
             result.vertices.extend(vertices);
             let center = (Vec3::from_array(a.position) + Vec3::from_array(b.position)) * 0.5;
             result.chunks.push(Chunk {

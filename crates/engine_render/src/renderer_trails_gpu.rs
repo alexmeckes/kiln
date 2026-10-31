@@ -40,7 +40,8 @@ pub(super) fn pipeline(
         ],
         immediate_size: 0,
     });
-    let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4];
+    let attributes =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32];
     let regular_targets = [Some(wgpu::ColorTargetState {
         format,
         blend: Some(if additive {

@@ -474,6 +474,8 @@ assets remain dependencies. Renderer projections never alter receiver geometry.
 
 `docs/particle-trails.md` defines CPU per-birth histories in particle state. Sample completed motion, retain birth identities through slot reuse, share the 4,096-point reservation with standalone trails, and drop only new trails on saturation. Pause freezes age, stop drains, restart/destruction clear histories. Keep saved clocks, parent/death consistency and drop/retirement accounting valid without resampling.
 
+`docs/soft-trails.md` adds billboard-only opaque intersection fading to standalone and particle-attached ribbons. Preserve zero defaults/source pins, reuse view-local depth and shared alpha/weighted/additive fragments, and request depth only for surviving soft geometry. Never change histories or physics during rendering.
+
 `docs/trails.md` defines bounded fixed-tick point histories and read-only ribbon
 presentation. Sample after solved rig and physical movement; controls run before
 `features.trails`. World points retain birth positions; local points follow the

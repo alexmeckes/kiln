@@ -1153,3 +1153,7 @@ see [particle quad geometry](../docs/particle-billboards.md).
 The shared runtime-rendering fixture also checks CPU particle-attached ribbons,
 death/expiration counterfactuals and exact saved redraw on Metal/WebGPU/WebGL.
 See [particle trails](../docs/particle-trails.md) and its native/Wasm continuation helper.
+
+The runtime-rendering fixture also verifies [soft billboard trails](../docs/soft-trails.md):
+moving opaque intersections, named/padded views, weighted/additive blending,
+unchanged hard defaults and exact restored pixels on Metal/WebGPU/WebGL.

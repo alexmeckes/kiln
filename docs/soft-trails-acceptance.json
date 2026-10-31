@@ -1,0 +1,197 @@
+{
+  "date": "2026-10-31",
+  "passed": true,
+  "base_commit": "fbcd4c79ce4ea193af61aac1c9fc84657b7b2e97",
+  "scope": "Shared opaque-depth fading for standalone and CPU particle-attached billboard trails. Existing moving-wall fixtures; no new game.",
+  "source_sha256": {
+    "README.md": "61f16a24c783f5a6c78f29da6c44563fe7a028fe63eb9abb9f1aece488414e8a",
+    "crates/engine_features/examples/support/particle_trails.rs": "47338083b4c7f63644801618513ab0de173b24e06651e0b34ebac5a63d4f9fc1",
+    "crates/engine_features/examples/trails_demo.rs": "ff34fdd93a01a9ce7beff879902901dfcdf831f8d859321bec87677d24e74a02",
+    "crates/engine_features/src/particles.rs": "29fdc2a1597930d587b05e57156313d5d06cde7140ab89ae74d34b5595618028",
+    "crates/engine_features/src/particles_trails.rs": "9e4cedd02026389a99e64e4f8ff8c5bc8660ea079b11f04ad8042ee0452bb4bd",
+    "crates/engine_features/src/particles_validation.rs": "e194da55e67d0d9dd0bd01fb91ceb9c5899c2ca976d12993a20aabcc8e21ee0a",
+    "crates/engine_features/src/trails.rs": "225f5914ce12f40e14e1eceb39fbc7236d52e4092b82de36d63b5bee33412a94",
+    "crates/engine_features/src/trails_presentation.rs": "0f675a7ab6ec7e57d20040f5be1af019bb18417d5104acd1b358d4f697853a35",
+    "crates/engine_features/src/trails_schema.rs": "34121bc64840887d4a4d730fe71f141e5365da93e6bf080b6503258d81c262c5",
+    "crates/engine_features/src/trails_validation.rs": "b6d0cf0b220038e89c90dd01ccfdeed8f41e12764ee9941061f587cb816f548c",
+    "crates/engine_features/tests/particle_trails.rs": "45b8014bdc68480e8630fb15ce3c4d9b1b2260f56e654ef4402bc3a0f93c64dd",
+    "crates/engine_features/tests/trails.rs": "e256b3ca4ac970c000647e7d7219ad7163041ad9593be82182348d895c256bd1",
+    "crates/engine_render/examples/runtime_rendering.rs": "840db8e8106d4f3f9a13255a22bfce382622b01d7a13f3b31efec25060f1b5b4",
+    "crates/engine_render/examples/support/soft_trails.rs": "75d9f9643cd33f31b153c88a47d8bc853627a87a29fd134a44199e369548b7be",
+    "crates/engine_render/src/renderer.rs": "37806e8ecc532d042a9afbcf4c349d0a6a4ce19cf01acb58a3d5f9fcdd1544c0",
+    "crates/engine_render/src/renderer_trails.rs": "1e481ae01d74f2669fef9c20e0b8d1bad30599936fa93db23d2e9d9b5c741cfd",
+    "crates/engine_render/src/renderer_trails_gpu.rs": "7ed3aa807f6703cdf36c2dfc203b2b2500f2584cd4835d4f9ee71acbc04368f2",
+    "crates/engine_render/src/renderer_trails_tests.rs": "d2db8e594b2b0d22c2409dcd3cac43772bf942b0456d48875a428c43470c804c",
+    "crates/engine_render/src/trails.wgsl": "8bb1674a3eeb02a40c5e3ec3a4d311cfd60d514a3c1f09eb88d0ffdaa45da728",
+    "docs/code-map.md": "4537c2ed153fb059db05a5db38007a933c773adbff1fb09b8b0efe9d26629768",
+    "docs/effects-expansion.md": "567bef6adf94d6b5a61ff6e7480d499c015e0b166d55e0c57d3e604a41ec6c56",
+    "docs/engine-contracts.md": "b6a347ca249b6e8bf5c7b27aa143dd107bfe0cf595499205caa20dcc1f68fa49",
+    "docs/implementation-status.md": "c33e777902ad10499dd840d3e15bf97d2a057c69eb9a60827b5eaab2315d15dc",
+    "docs/particle-trails.md": "d2ae50049517821bece70da5cad011c5a0e6fe91156156175bcd585e6d7710b4",
+    "docs/runtime-rendering-verification.md": "954d6aada5937999745c6576633201736e7fe3a294e27db21d9a802bfbfe2308",
+    "docs/soft-trails.md": "a65b9c042bf90c6aba5b3fba0692eb292c935c5dc16256600721524c813214bc",
+    "docs/trails.md": "894435738084f5f859c4e1c04bbce482f43c6ae6f4f3eb9c0d3bc71a299707fb",
+    "scripts/README.md": "30cdad4d4a1eab05a788c5f3e37806924bfbcc3817cade4ce295eab4ba131b89",
+    "scripts/fixtures/runtime-rendering.mjs": "930621eb0b9056597420ea486f9a6dbcc3aa38c76021e6330f02bd66ec3a78cb"
+  },
+  "checks": {
+    "focused_feature_tests": 25,
+    "renderer_library_tests_including_real_metal": 118,
+    "native_padded_camera_test": 1,
+    "host_checks": 51,
+    "rendering": {
+      "metal": {
+        "rendered": 132,
+        "explicit_compute_rejections": 0
+      },
+      "webgpu": {
+        "rendered": 132,
+        "explicit_compute_rejections": 0
+      },
+      "webgl": {
+        "rendered": 70,
+        "explicit_compute_rejections": 62
+      }
+    },
+    "new_portable_rendering_cases": 30,
+    "complete_native_wasm_standalone_trails": {
+      "ok": true,
+      "comparison": "Entire native/Wasm snapshots, checkpoints, world/local history, clock accounting, controls, trims, projection, isolated motion preview, typed sequence trail cues and saved continuation",
+      "preview_points": 60,
+      "preview_strips": 2,
+      "sequence_frames": 77
+    },
+    "complete_native_wasm_particles": {
+      "ok": true,
+      "comparison": "entire native/Wasm result including catalog, complete snapshots and checkpoints, private sampling, disk/sphere/cone shapes, timed bursts, pooled births, hierarchy motion, pause/stop/play, atlas/curve rendering, saturation and isolated preview",
+      "checkpoint_roundtrip": true,
+      "observation_read_only": true,
+      "live": 48,
+      "preview_peak_live": 48,
+      "preview_dropped": 133,
+      "collision_trail_cases": 2,
+      "attached_trail_cases": 4,
+      "shaped_schedule_cases": 4
+    },
+    "matching_native_browser_catalog_and_initial_continued_scenes": true,
+    "same_runtime_exact_checkpoint_redraw_pixels": true,
+    "format": "Rust and repository Prettier passed",
+    "clippy": "Native features/render all-targets; direct renderer/web release Wasm WebGL; corrected fixture; warnings denied"
+  },
+  "legacy_comparison": {
+    "metal": {
+      "prior_cases": 102,
+      "changed_pixels_or_support": [],
+      "changed_initial_scenes": []
+    },
+    "webgpu": {
+      "prior_cases": 102,
+      "changed_pixels_or_support": []
+    },
+    "webgl": {
+      "prior_cases": 102,
+      "changed_pixels_or_support": []
+    }
+  },
+  "verified_boundaries": [
+    "Hard/soft, distant/absent opaque geometry, authored wall and ribbon motion",
+    "Perspective, named views, padded/compensated orthographic, alpha, weighted and additive transparency",
+    "Independent particle quad and ribbon fades; invalid ranges and XY fade rejection",
+    "Save continuation, exact restored pixels, source drift validation and zero-omitted compatibility",
+    "Stable paired render-target receipts and trail vertex capacity"
+  ],
+  "resource_cost": {
+    "vertex_stride_bytes": 40,
+    "additional_bytes_per_vertex": 4,
+    "maximum_generated_vertices": 24384,
+    "maximum_allocated_vertex_capacity": 32768,
+    "maximum_vertex_buffer_bytes": 1310720,
+    "additional_depth_target": false,
+    "additional_history": false,
+    "additional_shader_variant": false,
+    "prepass": "Requested only for surviving soft geometry, or existing depth consumers; no zero-per-frame-allocation claim"
+  },
+  "limitations": [
+    "CPU billboard trails only; XY soft fade and GPU particle trails unsupported",
+    "Only opaque surfaces supply soft depth; this is visual blending, not collision",
+    "This run does not establish FPS gains, mobile/device acceptance or universal cross-GPU pixel equivalence"
+  ],
+  "verification_corrections": [
+    "Fixed a fixture lint before final checks",
+    "Browser comparison caught a missing explicit presentation default on the fixture motion entity; added it and reran Metal and both browser backends"
+  ],
+  "storage": {
+    "cleanup_removed_files": 10,
+    "removed_allocated_bytes": 696483840,
+    "allocation_note": "Hard-linked aliases counted once, only when all links were removed. APFS shared extents may reduce physical reclamation.",
+    "retained_cli_verified": true,
+    "evidence_budget": {
+      "allocated_bytes": 8541093888,
+      "limit_bytes": 8589934592,
+      "within_budget": true
+    },
+    "after": {
+      "free_bytes": 122673397760,
+      "allocated_kib": [
+        "27664980\ttarget",
+        "8340916\ttest-results"
+      ]
+    }
+  },
+  "evidence_sha256": {
+    "test-results/soft-trails-20261031/browser/webgl-components.json": "d3bf55e3fe664b4ceb42afd91b5fceb4dec1b473119f13e656468f56198bc53a",
+    "test-results/soft-trails-20261031/browser/webgl-cpu-soft-depth.json": "4b29ea02348e29ea4f1f55f5465b75f13d2ffcb76945feae3734415882782c31",
+    "test-results/soft-trails-20261031/browser/webgl.json": "94c3a2cb6d500db938f842554c913d4dada252a49a4fd139cce780b34599a8d9",
+    "test-results/soft-trails-20261031/browser/webgpu-components.json": "d3bf55e3fe664b4ceb42afd91b5fceb4dec1b473119f13e656468f56198bc53a",
+    "test-results/soft-trails-20261031/browser/webgpu-cpu-soft-depth.json": "cfd609b3e3c4690ab88fad18a0fc2fc78d174a6ab00ea46330b167149b4caf4f",
+    "test-results/soft-trails-20261031/browser/webgpu.json": "79a0498cc5233dfef93699a6f4f98422fff7de2cb9f38d30d2d35efb21eced5f",
+    "test-results/soft-trails-20261031/browser-initial/webgpu-failure.json": "044dc366fadec91866176808f48110f9196d0e17ec4f918ae204db0079ee08af",
+    "test-results/soft-trails-20261031/browser-initial/webgpu.json": "442152dd1020304ca94269cc28d93e46e07410d2883d8387f7d3f01f76367886",
+    "test-results/soft-trails-20261031/browser-initial.log": "81421c778025f48500bf5a13eaf775f5a34cc56e4aecd1d09566b32c1a4f8461",
+    "test-results/soft-trails-20261031/browser-run.log": "99d8906358e2a8f982ada594aee0ff413771c08690bd35ecae8bc2afb4cb755b",
+    "test-results/soft-trails-20261031/browser-server.log": "1576a9cb9d8565c3da32685592fd946a385c79ef529b2b8867eb8a5c0a218aa2",
+    "test-results/soft-trails-20261031/check.log": "c862dba85a447fcf4c77db7fca26e7f0df33dcfd637f09f99355b501f224b239",
+    "test-results/soft-trails-20261031/cli.log": "fef407cda2a315064b01d1c0641d6fadd94e975fdc921da68c90091e24f4285f",
+    "test-results/soft-trails-20261031/clippy-fixture.log": "520a2dfdec7786fd380c2ba4d4a0c5f0b1cb1b39a1783b8a6bbf09dd0c7a25da",
+    "test-results/soft-trails-20261031/clippy-initial.log": "4760f6745c7bb1e5efee5a65c39a26440a179cea28dcbde553d665675c7669f1",
+    "test-results/soft-trails-20261031/clippy.log": "2336d3ad265bf8403875a69fd8d0b6ee120d67289a0ed2d75764afe3d704a822",
+    "test-results/soft-trails-20261031/discovery.json": "52a2d4fe5d05a8b4f1d04fa2c5915a7d7694852738027e2744335844792d8c9e",
+    "test-results/soft-trails-20261031/evidence-budget-after.json": "2ac33b626fc409847a426e0533e4fabc0a53667dd382aea1ac88d1da1133f3d4",
+    "test-results/soft-trails-20261031/evidence-budget-before.json": "1e9394d58ca54ebc945a73627bc18782024f9462f604f95357a3389808f264dd",
+    "test-results/soft-trails-20261031/features.log": "83fd7dbef15e7c6380bc85e93d4e51e8db263bcec79e5ae4557f08f8b0aa65fe",
+    "test-results/soft-trails-20261031/format.log": "f6f523fd6869aecb7fee709100df2ce7d06c56ca90d5d8481458d4e755aa1bbb",
+    "test-results/soft-trails-20261031/host.log": "350998b2bbe68f9c9823a6ca613e1e0d53b48c102ba1fbc05d07fd83b6dc96ae",
+    "test-results/soft-trails-20261031/legacy-comparison.json": "2a8ce43f25b095705b143b6634e8bd14eede8171b470e12b398a7a670410769a",
+    "test-results/soft-trails-20261031/native/fixture.json": "a598bf4ff46d420f2d0476be4393df9170ccc75b5cf343e6abbbc0f7bb765e3b",
+    "test-results/soft-trails-20261031/native/frame-cost.json": "cfcc988df305c420b069f5c87acaf9f2b84fe3f087c0a9feb0ac7ecf63f46596",
+    "test-results/soft-trails-20261031/native/native.json": "8cabbc36ab6f1a41390277ceaa7feeb9cdd23792c45623ca9f74f96e43d364fb",
+    "test-results/soft-trails-20261031/native/program.json": "880823c60aa250834bf7dc584b23c5b635bfd2e6d108a018325b4617cb2a6867",
+    "test-results/soft-trails-20261031/native/ui-layouts.json": "834d3b99573dbaa31e3b7266bfcdd244f58b6e343c830714f6f056a828a62145",
+    "test-results/soft-trails-20261031/native/visibility-cost.json": "9ec6769a76d01c7cfd5aea0247092727257f1af13dcf0019e14455fdbd567bc9",
+    "test-results/soft-trails-20261031/native-initial/fixture.json": "f9d447141e9ad764100a724a6c2c17d0b7282edd0d401bf80af806113e13e54d",
+    "test-results/soft-trails-20261031/native-initial/frame-cost.json": "f1fb5cb46e631fba9c75b900097bed10afeb282bb63ab370589ab36b970ed741",
+    "test-results/soft-trails-20261031/native-initial/native.json": "974c912d96cd6327e697ab5e9099d12a7a5fc6754997387159a23863ee6f5ba8",
+    "test-results/soft-trails-20261031/native-initial/program.json": "880823c60aa250834bf7dc584b23c5b635bfd2e6d108a018325b4617cb2a6867",
+    "test-results/soft-trails-20261031/native-initial/ui-layouts.json": "eeda8ebc0d055313a0fd054e9cfff2d3146adf0be3b19056a1c9c668efb5c7fc",
+    "test-results/soft-trails-20261031/native-initial/visibility-cost.json": "2f0dbf73e3386c25ec9e017254a0b4bbc5998026364ad2a8123db3cdeb88eeeb",
+    "test-results/soft-trails-20261031/native.log": "c8c3f41027c7b434871c3da6bc61f8c06bcee3f5cff029609f208d5fc262b41d",
+    "test-results/soft-trails-20261031/particle-parity.log": "1ea801694c77ac936b0ed7df86dd607db9f25f2f437e6f83470224f1d0658cf5",
+    "test-results/soft-trails-20261031/particles-conformance.json": "1f589fb45d3a43871e7e3e7c3956ab8727ab307a7320206e112856f4d12003c2",
+    "test-results/soft-trails-20261031/particles-native.json": "883ded1a6d613a041b9b2de94bd437367f5cc47410d5fd8339117fbed6ffc629",
+    "test-results/soft-trails-20261031/particles-wasm.json": "883ded1a6d613a041b9b2de94bd437367f5cc47410d5fd8339117fbed6ffc629",
+    "test-results/soft-trails-20261031/renderer.log": "8d9fe353b6a39f7d0497facc009a7c941a83cb480630e88d6dcd27b59b3dbba7",
+    "test-results/soft-trails-20261031/storage-after.json": "8ed1924d395727356f74fe6e16d2df188504a03eb63b573c4736cd2bad7011a2",
+    "test-results/soft-trails-20261031/storage-cleanup.json": "2cabd8e78db80ff7cbf97c6423f4accefa03a2a1c86afa28a71e7684655bad59",
+    "test-results/soft-trails-20261031/trail-parity.log": "a0b77903f11483691828846db22cfc219e09023635132f39135197a923fbdb25",
+    "test-results/soft-trails-20261031/trails-conformance.json": "f74003420e3600edade4761ed45634a7febc42ab6c23bb24e57abb11d6794b8f",
+    "test-results/soft-trails-20261031/trails-native.json": "6617f4388485156875ac32f76f82429a0a05f47d262e6ea716570fd72ab410c7",
+    "test-results/soft-trails-20261031/trails-wasm.json": "6617f4388485156875ac32f76f82429a0a05f47d262e6ea716570fd72ab410c7",
+    "test-results/soft-trails-20261031/wasm-clippy.log": "a5b887474b70bb32ed3ab0651b91f032de0d76cd3bb74edd905313523f4e9487",
+    "test-results/soft-trails-20261031/wasm.log": "adb124516c9cdd9221913a9b66da3ba386c38313ee9e014d01b8a13243797278"
+  },
+  "build_artifacts_sha256": {
+    "target/debug/engine": "4b2dcf54c200fbe64a6b41a8e8e0f12418f2152498dc649a3769b1462f5f0922",
+    "web/pkg/engine_web.js": "4ad72c9996385b13fed92c0a52d424c93ced02a3b00007bf592d1da8031cf85a",
+    "web/pkg/engine_web_bg.wasm": "8eea3d91961d05a6c1c8881b0e49b9f4791e4bda610e8627c5301e37a0a5ed9b"
+  }
+}
