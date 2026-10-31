@@ -137,7 +137,8 @@ try {
         item.name.startsWith('alignment_') ||
         item.name.startsWith('tail_') ||
         item.name.startsWith('softtrail_') ||
-        item.name.startsWith('effectmat_')
+        item.name.startsWith('effectmat_') ||
+        item.name.startsWith('decal_work_')
       ) {
         checkSame(
           JSON.parse(checkpoint).scene,
@@ -167,6 +168,14 @@ try {
       renderer.set_ui_views(simulation, JSON.stringify(layout), 1, 0, 0);
       const pixels = await capture(simulation);
       const visibility = JSON.parse(renderer.capabilities_json());
+      if (item.name.startsWith('decal_work_')) {
+        const expected = nativeLayouts.find((v) => v.name === item.name).decal_work.effects;
+        checkSame(visibility.effects_expansion, expected, 'Native/Wasm decal work differs');
+        check(
+          visibility.effects_expansion.receiver_lookup_entity_visits === 576,
+          'Decal receiver lookup repeated the entity scan',
+        );
+      }
       if (item.name === 'effectmat_quad_tinted') {
         for (const vertex of [false, true]) {
           const candidate = structuredClone(item.scene);
@@ -480,11 +489,24 @@ try {
         pixel_sha256: await hash(pixels),
         exact_restore_pixels: true,
         material_reuse: materialReuse,
+        decal_work: item.name.startsWith('decal_work_') ? visibility.effects_expansion : null,
       });
     } finally {
       simulation.free();
     }
   }
+  const decalPixels = (mode) =>
+    observations.find((v) => v.name === `decal_work_${mode}`).pixel_sha256;
+  for (const mode of ['clipped', 'shifted', 'rotated'])
+    check(decalPixels(mode) !== decalPixels('hidden'), 'Decal proof rendered no marks');
+  check(
+    decalPixels('clipped') !== decalPixels('shifted'),
+    'Moving projector did not change pixels',
+  );
+  check(
+    decalPixels('clipped') !== decalPixels('rotated'),
+    'Rotating projector did not change pixels',
+  );
   for (const [a, b] of [
     [0, 1],
     [2, 3],

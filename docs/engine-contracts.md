@@ -469,7 +469,9 @@ lanes. Preview burst overrides affect startup births, not authored schedules.
 `docs/effects-expansion.md` defines point-swept visual collisions, delayed acyclic
 sub-emitter delivery, mesh particles, opaque-depth fading and clipped decals.
 Save historical particle motion and pending deliveries; never apply particle
-impulses or recurse into child updates in the same tick. Typed dormant mesh/decal
+impulses or recurse into child updates in the same tick. [Decal scratch](decal-work.md)
+must preserve clipping arithmetic/order, first-match receiver selection and validation
+errors; retain only requested receiver IDs and keep scratch local to the view. Typed dormant mesh/decal
 assets remain dependencies. Renderer projections never alter receiver geometry.
 
 `docs/particle-trails.md` defines CPU per-birth histories in particle state. Sample completed motion, retain birth identities through slot reuse, share the 4,096-point reservation with standalone trails, and drop only new trails on saturation. Pause freezes age, stop drains, restart/destruction clear histories. Keep saved clocks, parent/death consistency and drop/retirement accounting valid without resampling.

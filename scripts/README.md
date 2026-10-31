@@ -8,6 +8,11 @@ reductions, and records timings as diagnostics under external load. It owns no
 Cargo cache and retains bounded reports/logs. See the
 [protocol and limits](../docs/render-hotpaths.md).
 
+For decal scratch/receiver work, `check-decal-work.py BASELINE/native.json
+CANDIDATE/native.json NEW_REPORT.json --self-test` checks exact pixels/state and
+work reductions without timing gates. It reads existing reports and creates no
+build cache. See [the fixture and limits](../docs/decal-work.md).
+
 Run commands from the repository root. Start with the relevant row in the
 [code map](../docs/code-map.md); it identifies the smallest useful check for a
 change. The [agent quickstart](../docs/agent-quickstart.md) describes public

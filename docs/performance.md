@@ -1,5 +1,15 @@
 # Web packaging and performance evidence
 
+## Decal scratch and receiver scans — 2026-10-31
+
+A [structural follow-up](decal-work.md) removes per-triangle clipping allocations
+and repeated per-decal entity scans. A bit-exact 10,006-case oracle reduces 54,795
+temporary allocations to zero. In the complete 64-decal fixture, receiver visits
+fall from 34,848 to 576 and visible-frame Rust allocation calls fall 15–18%, with
+identical native images. Hidden decals pay 13 extra bounded index allocations.
+Acceptance uses geometry, state, pixels and work counts; no timing profile or FPS
+claim is involved. See the [acceptance record](decal-work-acceptance.json).
+
 ## Renderer material reuse and borrowed views — 2026-10-31
 
 A [small offscreen fixture](render-hotpaths.md) compares frozen baseline/candidate

@@ -1,4 +1,8 @@
 //! Small GPU contract fixture, no window or game. Writes shared browser inputs.
+#[path = "support/thread_allocations.rs"]
+mod allocations;
+#[path = "support/decal_work.rs"]
+mod decal_work;
 #[path = "support/effect_materials.rs"]
 mod effect_materials;
 #[path = "../../engine_features/examples/support/gpu_controls.rs"]
@@ -16,6 +20,8 @@ mod particle_trails;
 mod soft_trails;
 #[path = "../../engine_features/examples/support/presentation_surfaces.rs"]
 mod surfaces;
+#[global_allocator]
+static ALLOCATOR: allocations::Allocator = allocations::Allocator;
 use engine_core::EngineBuilder;
 use engine_model::Scene;
 use engine_render::SceneRenderer;
@@ -473,6 +479,7 @@ fn main() -> Result<(), String> {
         &camera,
         effect_program["id"].as_str().unwrap(),
     ));
+    cases.extend(decal_work::cases(&texture_id));
     let fixture = json!({"texture_id":texture_id,"texture_bytes":texture_bytes,"program":program,"program_id":id,"post_programs":post_programs,"effect_program":effect_program,"camera":camera,"cases":cases});
     std::fs::write(
         output.join("fixture.json"),
@@ -591,6 +598,17 @@ fn main() -> Result<(), String> {
             &engine_features::extract_particles(engine.world())?,
             &engine_features::extract_trails(engine.world())?,
         )?;
+        let mut decal_work = Value::Null;
+        if case["name"].as_str().unwrap().starts_with("decal_work_") {
+            let particles = engine_features::extract_particles(engine.world())?;
+            let trails = engine_features::extract_trails(engine.world())?;
+            let (draw, calls, bytes) = allocations::measure(|| {
+                renderer.draw_entities_with_trails(&entities, &particles, &trails)
+            });
+            draw?;
+            let capabilities: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+            decal_work = json!({"rust_allocation_calls":calls,"rust_requested_bytes":bytes,"effects":capabilities["effects_expansion"]});
+        }
         let capture = renderer.capture_rgba()?;
         let capabilities: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
         if case["name"].as_str().unwrap().starts_with("post_") && case["name"] != "post_secondary" {
@@ -604,6 +622,40 @@ fn main() -> Result<(), String> {
             post_allocations = Some(allocations);
         }
         let name = case["name"].as_str().unwrap();
+        if name == "decal_work_clipped" {
+            for excess in [false, true] {
+                let mut invalid = entities.clone();
+                if excess {
+                    let mut extra = invalid.iter().find(|e| e.decal.is_some()).unwrap().clone();
+                    extra.id = "e7700000-0000-4000-8000-999999999999".into();
+                    extra.render_pipeline = None;
+                    invalid.push(extra);
+                } else {
+                    invalid
+                        .iter_mut()
+                        .find(|e| e.decal.is_some())
+                        .unwrap()
+                        .decal
+                        .as_mut()
+                        .unwrap()
+                        .receiver = "e7700000-0000-4000-8000-999999999999".into();
+                }
+                let message = renderer
+                    .draw_entities(&invalid, &[])
+                    .expect_err("Invalid decal draw admitted");
+                if !message.contains(if excess {
+                    "64 decals"
+                } else {
+                    "receiver is missing"
+                }) {
+                    return Err(format!("Unexpected decal admission error: {message}"));
+                }
+                renderer.draw_entities(&entities, &[])?;
+                if renderer.capture_rgba()?.pixel_sha256() != capture.pixel_sha256() {
+                    return Err("Rejected decal draw retained stale scratch geometry".into());
+                }
+            }
+        }
         if name == "effectmat_quad_tinted" {
             for vertex in [false, true] {
                 let mut invalid = entities.clone();
@@ -987,7 +1039,7 @@ fn main() -> Result<(), String> {
         if name == "post_depth" && pixel(160, 120)[1] <= pixel(160, 120)[0].saturating_add(40) {
             return Err("Depth effect did not identify opaque center".into());
         }
-        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_") || name.starts_with("shape_") || name.starts_with("alignment_") || name.starts_with("tail_") || name.starts_with("softtrail_") || name.starts_with("effectmat_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued,"material_reuse":material_reuse}));
+        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_") || name.starts_with("shape_") || name.starts_with("alignment_") || name.starts_with("tail_") || name.starts_with("softtrail_") || name.starts_with("effectmat_") || name.starts_with("decal_work_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued,"material_reuse":material_reuse,"decal_work":decal_work}));
     }
     for kind in ["standalone", "particle"] {
         let case = |name: &str| {
@@ -1018,6 +1070,23 @@ fn main() -> Result<(), String> {
         {
             return Err("Soft trail did not recover away from wall".into());
         }
+    }
+    let decal_pixels = |mode: &str| {
+        observations
+            .iter()
+            .find(|v| v["name"] == format!("decal_work_{mode}"))
+            .unwrap()["pixel_sha256"]
+            .clone()
+    };
+    for mode in ["clipped", "shifted", "rotated"] {
+        if decal_pixels(mode) == decal_pixels("hidden") {
+            return Err("Decal fixture rendered no visible marks".into());
+        }
+    }
+    if decal_pixels("clipped") == decal_pixels("shifted")
+        || decal_pixels("clipped") == decal_pixels("rotated")
+    {
+        return Err("Moving or rotating the decal did not change pixels".into());
     }
     for kind in ["quad", "standalone", "attached"] {
         let item = |mode: &str| {

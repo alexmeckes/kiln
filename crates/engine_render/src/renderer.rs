@@ -17,6 +17,8 @@ mod camera_snap;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "renderer_capture.rs"]
 mod capture;
+#[path = "renderer_decal_receivers.rs"]
+mod decal_receivers;
 #[path = "renderer_decals.rs"]
 mod decals;
 #[cfg(not(target_arch = "wasm32"))]
@@ -403,6 +405,7 @@ pub struct SceneRenderer {
     particle_capacity: usize,
     particle_count: usize,
     effects_receipts: [usize; 3],
+    decal_receiver_visits: usize,
     particle_culled: usize,
     particle_hidden: usize,
     particle_batch_count: usize,
@@ -1158,6 +1161,7 @@ impl SceneRenderer {
             particle_capacity,
             particle_count: 0,
             effects_receipts: [0; 3],
+            decal_receiver_visits: 0,
             particle_culled: 0,
             particle_hidden: 0,
             particle_batch_count: 0,
@@ -1355,7 +1359,7 @@ impl SceneRenderer {
         value["shadow_enabled"] = self.shadows.into();
         value["local_shadows"] = serde_json::json!({"supported":true,"max_faces":local_shadows::MAX_FACES,"active_faces":self.local_shadow_faces,"point_faces":6,"spot_faces":1,"rect_faces":4,"rect_samples":4,"atlas_size":self.shadow_size,"face_size":self.shadow_size / local_shadows::ATLAS_COLUMNS,"filter":"four-tap comparison PCF; clamped per-face","caster_alpha":"opaque and mask only"});
         value["environment_lighting"] = serde_json::json!({"draws":self.environment_receipts,"max_probes":8,"diffuse":"nine image-derived SH coefficients","reflection":"16 GGX importance samples with mip filtering","probes":"static sphere selected at owner origin by priority/distance/UUID","lightmaps":"explicit sRGB irradiance replaces diffuse ambient"});
-        value["effects_expansion"] = serde_json::json!({"decal_input_triangles":self.effects_receipts[0],"decal_output_triangles":self.effects_receipts[1],"mesh_particle_triangles":self.effects_receipts[2],"soft_depth":"opaque prepass, view-space metres","decals":"explicit receiver clipping, read-only"});
+        value["effects_expansion"] = serde_json::json!({"decal_input_triangles":self.effects_receipts[0],"receiver_lookup_entity_visits":self.decal_receiver_visits,"decal_output_triangles":self.effects_receipts[1],"mesh_particle_triangles":self.effects_receipts[2],"soft_depth":"opaque prepass, view-space metres","decals":"explicit receiver clipping, read-only"});
         value["gpu_particles"] = serde_json::json!({"supported":self.gpu_particles_supported,"compute":true,"max_emitters":32,"max_particles":65536,"instance_stride":48,"max_output_bytes":3145728,"draws":self.gpu_particle_receipts,"soft_distance_max":100,"transparency":"legacy owner/slot alpha or shared weighted accumulation; additive after resolve","weighted_triangle_limit":4096,"fallback":"none; WebGL2 explicitly unsupported"});
         value["gpu_particles"]["resources"] = self.gpu_particle_resource_receipts();
         value["procedural_geometry"] = serde_json::json!({
@@ -4584,20 +4588,23 @@ impl SceneRenderer {
             &effect_surfaces,
         )
         .map_err(error)?;
+        self.decal_receiver_visits = 0;
         let mut decal_input = 0usize;
         let mut decal_output = 0usize;
-        if entities.iter().filter(|e| e.decal.is_some()).count() > engine_model::MAX_DECALS {
-            return Err(error("At most 64 decals per frame"));
-        }
-        for owner in entities.iter().filter(|e| e.decal.is_some()) {
+        let receivers = decal_receivers::Receivers::collect(entities).map_err(error)?;
+        self.decal_receiver_visits = receivers.visited;
+        // Scratch is view-local: rejected draws cannot retain stale geometry.
+        // Lazily initialize clipping buffers only when a visible decal needs them.
+        let mut clip_scratch = None;
+        let mut source = Vec::new();
+        for owner in &receivers.owners {
             let decal = owner.decal.as_ref().unwrap();
             decal.validate().map_err(error)?;
             if !self.textures.contains_key(&decal.texture) {
                 return Err(error("Decal texture is not loaded"));
             }
-            let receiver = entities
-                .iter()
-                .find(|e| e.id == decal.receiver)
+            let receiver = receivers
+                .get(&decal.receiver)
                 .ok_or_else(|| error("Decal receiver is missing"))?;
             if receiver.skin.is_some()
                 || receiver.morph_weights.is_some()
@@ -4608,7 +4615,7 @@ impl SceneRenderer {
             if !owner.active || !receiver.active || !self.geometry_visible(receiver) {
                 continue;
             }
-            let mut source = Vec::new();
+            source.clear();
             let mut append = |mesh: &Mesh, model: Mat4| -> Result<(), RenderError> {
                 decal_input += mesh.triangles.len() / 3;
                 if decal_input > decals::MAX_INPUT {
@@ -4651,7 +4658,13 @@ impl SceneRenderer {
                 };
                 append(self.geometry(&geometry), entity_matrix(receiver))?;
             }
-            let quads = decals::project(owner, &source, &self.effective_camera()).map_err(error)?;
+            let quads = decals::project(
+                owner,
+                &source,
+                &self.effective_camera(),
+                clip_scratch.get_or_insert_with(decals::Scratch::default),
+            )
+            .map_err(error)?;
             decal_output += quads.len();
             if decal_output > decals::MAX_OUTPUT {
                 return Err(error("Decal view exceeds 8192 output triangles"));

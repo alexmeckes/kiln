@@ -130,13 +130,16 @@ supported. Terrain uses its currently selected render LOD. Parenting the project
 to the receiver makes the mark follow it; an unparented projector stays in world
 space. Texture dependencies remain present while the decal is hidden.
 
+Read [decal scratch and lookup](decal-work.md) for the allocation-free clipping
+scratch, shared receiver lookup and exact work-count regression checks.
+
 ## Verification
 
 ```sh
 cargo test -p engine_features --test particles_expansion --test particles --test particles_shapes --locked
 cargo test -p engine_physics -p engine_physics2d --test particle_collisions --locked
 cargo test -p engine_model --test decals --locked
-cargo test -p engine_render --lib --locked
+cargo test -p engine_render --features native --lib --test decal_work --locked -j2
 cargo test -p engine_cli --test project_service decals_and_dormant_mesh_particles --locked
 node scripts/check-particle-collisions.mjs NEW_DIRECTORY engine_physics
 node scripts/check-particle-collisions.mjs ANOTHER_NEW_DIRECTORY engine_physics2d
