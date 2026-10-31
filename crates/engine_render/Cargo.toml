@@ -43,3 +43,7 @@ required-features = ["native"]
 [[test]]
 name = "render_status"
 required-features = ["native"]
+
+[[example]]
+name = "render_hotpath_bench"
+required-features = ["native"]

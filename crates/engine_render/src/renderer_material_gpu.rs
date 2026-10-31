@@ -131,6 +131,42 @@ pub(super) struct ToonBinding<'a> {
     pub palette: &'a wgpu::TextureView,
     pub parameters: [f32; super::toon::PARAMETER_COUNT],
 }
+/// Own buffers alongside their group so parameter-only edits can reuse GPU objects.
+pub(super) struct Binding {
+    pub group: wgpu::BindGroup,
+    buffers: [wgpu::Buffer; 4],
+}
+impl Binding {
+    pub fn update(
+        &self,
+        queue: &wgpu::Queue,
+        old: &super::MaterialKey,
+        new: &super::MaterialKey,
+    ) -> u64 {
+        let old_blocks: [&[u32]; 4] = [
+            &old.parameters,
+            &old.program_parameters,
+            &old.environment_parameters,
+            &old.toon_parameters,
+        ];
+        let new_blocks: [&[u32]; 4] = [
+            &new.parameters,
+            &new.program_parameters,
+            &new.environment_parameters,
+            &new.toon_parameters,
+        ];
+        let mut bytes = 0;
+        for ((buffer, old), new) in self.buffers.iter().zip(old_blocks).zip(new_blocks) {
+            if old != new {
+                // Keys contain the exact IEEE bits uploaded by initial admission.
+                let data: &[u8] = bytemuck::cast_slice(new);
+                queue.write_buffer(buffer, 0, data);
+                bytes += data.len() as u64;
+            }
+        }
+        bytes
+    }
+}
 #[allow(clippy::too_many_arguments)]
 pub(super) fn bind(
     device: &wgpu::Device,
@@ -141,11 +177,11 @@ pub(super) fn bind(
     program_parameters: [[f32; 4]; 16],
     toon: ToonBinding<'_>,
     environment: EnvironmentBinding<'_>,
-) -> wgpu::BindGroup {
+) -> Binding {
     let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Immutable material factors"),
+        label: Some("Reusable material factors"),
         contents: bytemuck::bytes_of(&parameters),
-        usage: wgpu::BufferUsages::UNIFORM,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     });
     let mut entries = Vec::new();
     for (index, (view, sampler)) in maps.iter().enumerate() {
@@ -163,9 +199,9 @@ pub(super) fn bind(
         resource: buffer.as_entire_binding(),
     });
     let program_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Immutable typed material parameters"),
+        label: Some("Reusable typed material parameters"),
         contents: bytemuck::cast_slice(&program_parameters),
-        usage: wgpu::BufferUsages::UNIFORM,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     });
     entries.push(wgpu::BindGroupEntry {
         binding: 11,
@@ -192,9 +228,9 @@ pub(super) fn bind(
         });
     }
     let environment_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Immutable image lighting"),
+        label: Some("Reusable image lighting"),
         contents: bytemuck::cast_slice(&environment.parameters),
-        usage: wgpu::BufferUsages::UNIFORM,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     });
     entries.push(wgpu::BindGroupEntry {
         binding: 24,
@@ -205,19 +241,23 @@ pub(super) fn bind(
         resource: wgpu::BindingResource::TextureView(toon.palette),
     });
     let toon_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Immutable toon bands and row selection"),
+        label: Some("Reusable toon bands and row selection"),
         contents: bytemuck::cast_slice(&toon.parameters),
-        usage: wgpu::BufferUsages::UNIFORM,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     });
     entries.push(wgpu::BindGroupEntry {
         binding: 26,
         resource: toon_buffer.as_entire_binding(),
     });
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Immutable material textures and factors"),
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Reusable material textures and factors"),
         layout,
         entries: &entries,
-    })
+    });
+    Binding {
+        group,
+        buffers: [buffer, program_buffer, environment_buffer, toon_buffer],
+    }
 }
 
 #[cfg(test)]

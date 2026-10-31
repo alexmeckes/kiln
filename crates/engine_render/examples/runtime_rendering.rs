@@ -664,6 +664,46 @@ fn main() -> Result<(), String> {
                 return Err("Secondary view reused primary visibility".into());
             }
         }
+        let mut material_reuse = Value::Null;
+        if name.starts_with("effectmat_") && name.ends_with("_animated") {
+            let mut evolving = engine.restored_candidate(checkpoint.clone())?;
+            for _ in 0..8 {
+                evolving.advance(1, engine_core::InputState::default())?;
+                renderer.set_presentation_time(evolving.tick() as f32 / 60.)?;
+                renderer.draw_entities_with_trails(
+                    &evolving.presentation(),
+                    &engine_features::extract_particles(evolving.world())?,
+                    &engine_features::extract_trails(evolving.world())?,
+                )?;
+                renderer.capture_rgba()?;
+            }
+            let after: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+            for key in ["material_binding_creations", "material_buffer_creations"] {
+                if capabilities["render_work"][key] != after["render_work"][key] {
+                    return Err(format!("{name}: animated parameters allocated {key}"));
+                }
+            }
+            let reused = after["render_work"]["material_binding_reuses"]
+                .as_u64()
+                .unwrap()
+                - capabilities["render_work"]["material_binding_reuses"]
+                    .as_u64()
+                    .unwrap();
+            if reused == 0 || capabilities["render_targets"] != after["render_targets"] {
+                return Err(format!("{name}: missing warmed material reuse"));
+            }
+            material_reuse =
+                json!({"ticks":8,"reused":reused,"continued_scene":evolving.checkpoint()?.scene});
+            renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
+            renderer.draw_entities_with_trails(
+                &entities,
+                &engine_features::extract_particles(engine.world())?,
+                &engine_features::extract_trails(engine.world())?,
+            )?;
+            if renderer.capture_rgba()?.pixel_sha256() != capture.pixel_sha256() {
+                return Err(format!("{name}: recycled uniforms changed restored pixels"));
+            }
+        }
         let mut visibility_continued = Value::Null;
         if case["visibility_probe"] == true {
             let resources = capabilities["gpu_particles"]["resources"].clone();
@@ -947,7 +987,7 @@ fn main() -> Result<(), String> {
         if name == "post_depth" && pixel(160, 120)[1] <= pixel(160, 120)[0].saturating_add(40) {
             return Err("Depth effect did not identify opaque center".into());
         }
-        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_") || name.starts_with("shape_") || name.starts_with("alignment_") || name.starts_with("tail_") || name.starts_with("softtrail_") || name.starts_with("effectmat_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued}));
+        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_") || name.starts_with("shape_") || name.starts_with("alignment_") || name.starts_with("tail_") || name.starts_with("softtrail_") || name.starts_with("effectmat_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued,"material_reuse":material_reuse}));
     }
     for kind in ["standalone", "particle"] {
         let case = |name: &str| {

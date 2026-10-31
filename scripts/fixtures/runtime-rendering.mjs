@@ -232,6 +232,38 @@ try {
           'Secondary view reused primary culling',
         );
       }
+      let materialReuse = null;
+      if (item.name.startsWith('effectmat_') && item.name.endsWith('_animated')) {
+        for (let i = 0; i < 8; i++) {
+          simulation.step(1, '{}');
+          await capture(simulation);
+        }
+        const after = JSON.parse(renderer.capabilities_json());
+        for (const key of ['material_binding_creations', 'material_buffer_creations'])
+          check(
+            visibility.render_work[key] === after.render_work[key],
+            `${item.name}: animated parameters allocated ${key}`,
+          );
+        const reused =
+          after.render_work.material_binding_reuses -
+          visibility.render_work.material_binding_reuses;
+        check(reused > 0, 'Missing warmed material reuse');
+        check(
+          stable(visibility.render_targets) === stable(after.render_targets),
+          'Animated parameters reallocated targets',
+        );
+        checkSame(
+          JSON.parse(simulation.checkpoint_json()).scene,
+          nativeLayouts.find((v) => v.name === item.name).material_reuse.continued_scene,
+          'Native/Wasm visible animation continuation differs',
+        );
+        materialReuse = { ticks: 8, reused };
+        simulation.restore_checkpoint(checkpoint);
+        check(
+          (await hash(await capture(simulation))) === (await hash(pixels)),
+          'Recycled uniforms changed restored pixels',
+        );
+      }
       if (item.visibility_probe) {
         const resources = stable(visibility.gpu_particles.resources);
         const away = structuredClone(item.camera || fixture.camera);
@@ -447,6 +479,7 @@ try {
         name: item.name,
         pixel_sha256: await hash(pixels),
         exact_restore_pixels: true,
+        material_reuse: materialReuse,
       });
     } finally {
       simulation.free();

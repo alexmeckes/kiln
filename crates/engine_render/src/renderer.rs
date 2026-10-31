@@ -47,6 +47,8 @@ mod lighting2d;
 mod local_shadows;
 #[path = "renderer_material.rs"]
 mod material;
+#[path = "renderer_material_cache.rs"]
+mod material_cache;
 #[path = "renderer_material_gpu.rs"]
 mod material_gpu;
 #[path = "renderer_morph.rs"]
@@ -452,7 +454,11 @@ pub struct SceneRenderer {
     material_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
     programs: Rc<RefCell<program_gpu::Cache>>,
-    materials: BTreeMap<MaterialKey, wgpu::BindGroup>,
+    materials: BTreeMap<MaterialKey, material_gpu::Binding>,
+    material_binding_creations: u64,
+    material_binding_reuses: u64,
+    material_uniform_upload_bytes: u64,
+    copied_view_entities: u64,
     textures: BTreeMap<String, TextureAsset>,
     view_textures: BTreeMap<String, GpuTexture>,
     instance_buffer: wgpu::Buffer,
@@ -1204,6 +1210,10 @@ impl SceneRenderer {
             shadow_layout,
             programs: Rc::new(RefCell::new(program_gpu::Cache::default())),
             materials: BTreeMap::new(),
+            material_binding_creations: 0,
+            material_binding_reuses: 0,
+            material_uniform_upload_bytes: 0,
+            copied_view_entities: 0,
             textures: BTreeMap::new(),
             view_textures: BTreeMap::new(),
             instance_buffer,
@@ -1377,6 +1387,7 @@ impl SceneRenderer {
         value["instance_bursts"] = serde_json::json!(self.burst_receipts);
         value["mesh_batches"] = serde_json::json!({"instances":self.mesh_instance_count,"draw_batches":self.mesh_batch_count,"lod_culled_entities":self.lod_culled,"sharing":"opaque/masked geometry + material + skin palette; transforms and colors instanced","transparent":"stable depth-sorted primitive draws","picking":"stable entity UUID, same selected LOD"});
         value["materials"] = serde_json::json!({"shading":["pbr","unlit","toon"],"unlit":"linear base-color factors and decoded color textures plus emission, followed by fog and shared post; ignores 3D lighting","maps":["base_color_srgb","normal_linear","metallic_roughness_linear_gb","emissive_srgb","occlusion_linear_r"],"uv_sets":[0,1],"uv_transforms":"per-map offset + rotation * (UV * scale)","alpha":["opaque","mask","blend"],"transparent_order":"sorted center depth by default; opt-in weighted OIT with additive effects after resolve","normal_basis":"authored tangent or world/UV derivatives","active_bindings":self.materials.len(),"max_bindings":2048,"active_punctual_lights":self.light_count,"max_punctual_lights":lighting::MAX_LIGHTS});
+        value["render_work"] = serde_json::json!({"material_binding_creations":self.material_binding_creations,"material_buffer_creations":self.material_binding_creations.saturating_mul(4),"material_binding_reuses":self.material_binding_reuses,"material_uniform_upload_bytes":self.material_uniform_upload_bytes,"copied_view_entities":self.copied_view_entities,"scope":"cumulative renderer-local work; excludes driver allocations and simulation"});
         value["particles"] = serde_json::json!({
             "active_count":self.particle_count, "culled_count":self.particle_culled, "hidden_count":self.particle_hidden,
             "billboard_batch_count":self.particle_batch_count, "maximum_particles":engine_features::MAX_WORLD_PARTICLES,
@@ -2784,7 +2795,7 @@ impl SceneRenderer {
                 pass.set_pipeline(&self.shadow_pipeline);
             }
         }
-        pass.set_bind_group(2, &self.materials[&batch.material], &[]);
+        pass.set_bind_group(2, &self.materials[&batch.material].group, &[]);
         pass.set_bind_group(
             3,
             &batch
@@ -2851,9 +2862,28 @@ impl SceneRenderer {
         if used.len() > 2048 {
             return Err(error("Draw exceeds 2,048 distinct material bindings"));
         }
-        self.materials.retain(|key, _| used.contains(key));
+        // Warm static views (including repeated secondary views) need neither a
+        // retirement scan nor a tree lookup for every already-admitted key.
+        if self.materials.len() == used.len() && self.materials.keys().eq(used.iter()) {
+            return Ok(());
+        }
+        // All views submit before the next view updates buffers. Only absent keys
+        // can donate a slot: live materials must never alias mutable uniforms.
+        // The temporary pool drops leftovers rather than retaining historical keys.
+        let mut retired = material_cache::retire_unused(&mut self.materials, &used);
         for key in used {
             if self.materials.contains_key(&key) {
+                continue;
+            }
+            if let Some((old, binding)) = retired
+                .get_mut(&material_cache::Resources::from(&key))
+                .and_then(Vec::pop)
+            {
+                let uploaded = binding.update(&self.queue, &old, &key);
+                self.material_binding_reuses = self.material_binding_reuses.saturating_add(1);
+                self.material_uniform_upload_bytes =
+                    self.material_uniform_upload_bytes.saturating_add(uploaded);
+                self.materials.insert(key, binding);
                 continue;
             }
             let maps = std::array::from_fn(|index| {
@@ -2911,6 +2941,9 @@ impl SceneRenderer {
                     parameters: key.environment_parameters.map(f32::from_bits),
                 },
             );
+            self.material_binding_creations = self.material_binding_creations.saturating_add(1);
+            self.material_uniform_upload_bytes =
+                self.material_uniform_upload_bytes.saturating_add(864);
             self.materials.insert(key, binding);
         }
         Ok(())
@@ -4368,7 +4401,7 @@ impl SceneRenderer {
         }
         pass.set_bind_group(0, &self.camera_group, &[]);
         pass.set_bind_group(1, texture, &[]);
-        pass.set_bind_group(2, &self.materials[material], &[]);
+        pass.set_bind_group(2, &self.materials[material].group, &[]);
         pass.set_bind_group(3, soft, &[]);
         pass.set_vertex_buffer(0, self.trail_buffer.slice(..));
         pass.draw(chunk.start..chunk.end, 0..1);
@@ -4417,7 +4450,7 @@ impl SceneRenderer {
                 }
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_bind_group(1, self.quad_texture(batch), &[]);
-                pass.set_bind_group(2, &self.materials[material], &[]);
+                pass.set_bind_group(2, &self.materials[material].group, &[]);
                 pass.set_bind_group(3, soft, &[]);
                 pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
                 pass.draw(0..6, batch.start..batch.end);
@@ -4476,12 +4509,21 @@ impl SceneRenderer {
         if particle_triangles > 131072 {
             return Err(error("Mesh particle frame exceeds 131072 triangles"));
         }
-        let combined = entities
-            .iter()
-            .cloned()
-            .chain(mesh_particles)
-            .collect::<Vec<_>>();
-        let entities = combined.as_slice();
+        let combined = if mesh_particles.is_empty() {
+            std::borrow::Cow::Borrowed(entities)
+        } else {
+            self.copied_view_entities = self
+                .copied_view_entities
+                .saturating_add(entities.len() as u64);
+            std::borrow::Cow::Owned(
+                entities
+                    .iter()
+                    .cloned()
+                    .chain(mesh_particles)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let entities = combined.as_ref();
 
         if let Some(message) = self.gpu_failure() {
             return Err(error(message));
@@ -5551,7 +5593,7 @@ impl SceneRenderer {
                 });
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_bind_group(1, self.quad_texture(&batch), &[]);
-                pass.set_bind_group(2, &self.materials[material], &[]);
+                pass.set_bind_group(2, &self.materials[material].group, &[]);
                 if let Some(id) = &material.program {
                     let programs = self.programs.borrow();
                     let program = programs.programs[id].surface();
@@ -5599,7 +5641,7 @@ impl SceneRenderer {
                 effects.encode(
                     &mut encoder,
                     pipeline,
-                    &self.materials[material],
+                    &self.materials[material].group,
                     index,
                     post_materials.len(),
                 );

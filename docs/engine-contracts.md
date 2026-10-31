@@ -476,6 +476,14 @@ assets remain dependencies. Renderer projections never alter receiver geometry.
 
 `docs/effect-materials.md` binds existing owner surfaces to CPU quads and standalone/attached trails. Preserve dormant asset closure, typed overrides and fixed-tick shader time. Never regroup transparent draws by material; retain zero-alpha geometry for custom fragments, apply soft fade afterward and keep geometry/history unchanged. Effect bindings reject vertex hooks, mesh/compute particles and misleading detached previews.
 
+`docs/render-hotpaths.md` defines material-slot reuse. Admit the complete view set
+before updates; exact live keys keep distinct uniforms and only retired keys with
+identical program/texture/encoding identities can donate bindings. Submit each
+view before rewriting reused buffers, retain asset/view-texture invalidation and
+drop unused retired slots. Borrow entity projections only when no mesh particles
+need appending. Work counters describe renderer-local traffic, not FPS or memory.
+
+
 `docs/soft-trails.md` adds billboard-only opaque intersection fading to standalone and particle-attached ribbons. Preserve zero defaults/source pins, reuse view-local depth and shared alpha/weighted/additive fragments, and request depth only for surviving soft geometry. Never change histories or physics during rendering.
 
 `docs/trails.md` defines bounded fixed-tick point histories and read-only ribbon

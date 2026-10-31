@@ -60,10 +60,12 @@ effect-specific asset registry. GPU program admission compiles effect variants
 alongside the existing mesh/sprite variants under the same bounded ticket and
 failure handling. The existing 32-program/512 KiB source cache and 2,048 active
 material-binding limit still apply. This adds pipeline variants per admitted
-surface program, not per particle. Parameter changes can refresh material bind
-groups; they do not rebuild programs, grow geometry buffers solely because the
-parameters changed, or allocate new render targets. No zero-allocation or frame-time
-improvement is claimed.
+surface program, not per particle. Parameter-only changes reuse compatible retired
+material bindings and upload changed uniform blocks; they do not rebuild programs,
+grow geometry buffers solely because the parameters changed, or allocate new render
+targets. New texture resources and changing visible working sets can still allocate.
+See [render submission work](render-hotpaths.md) for reuse, invalidation and measured
+scope; this is not a zero-allocation renderer.
 
 Use [complete-scene effects preview](effects-preview.md) for these effects. Detached
 single-emitter previews reject a surface-bearing owner because their projection-only

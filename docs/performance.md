@@ -1,5 +1,35 @@
 # Web packaging and performance evidence
 
+## Renderer material reuse and borrowed views — 2026-10-31
+
+A [small offscreen fixture](render-hotpaths.md) compares frozen baseline/candidate
+release executables while unrelated applications remain active. The renderer now
+recycles compatible retired material bindings, uploads only changed uniform blocks,
+short-circuits unchanged material sets and borrows entity projections when no mesh
+particles need appending. It preserves transparent order and bounded cache lifetime.
+
+Four alternating pairs matched every captured frame and complete checkpoint hash.
+For each 24-frame animated workload, material bindings created fell from 764 to 0,
+uniform buffers created from 3,056 to 0, and logical uniform upload traffic from
+660,096 to 195,584 bytes (70.4% less). All unnecessary view entity copies disappeared.
+
+| Workload | Requested Rust allocation bytes | Paired CPU-submit median change | Faster timing pairs |
+| --- | ---: | ---: | ---: |
+| 512 mostly culled shapes | −22.5% | +15.8% | 2/4 |
+| 1,024 static particles / 32 materials | −7.6% | −7.0% | 3/4 |
+| Animated parameters | −25.7% | −51.4% | 4/4 |
+| Animated parameters / three views | −15.4% | −36.2% | 4/4 |
+
+These are 96×96 CPU submission measurements, not game FPS or GPU execution times.
+The mostly culled workload has a reliable allocation reduction but no established
+latency improvement. Its timing changed direction between rounds under external
+load. The initial round's static-effect slowdown prompted the unchanged-set fast
+path; both rounds are retained. Allocation/work reductions and exact pixels/state
+are acceptance gates; timings are diagnostics. See the
+[acceptance record](render-hotpaths-acceptance.json) and
+[protocol and limits](render-hotpaths.md).
+
+
 ## Composed runtime primitives — 2026-10-26
 
 The [composition scaling fixture](composition-scaling.md) combines runtime spawn,

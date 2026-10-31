@@ -2,6 +2,12 @@
 
 The existing runtime-rendering proof also covers [CPU effect materials](../docs/effect-materials.md): native/Wasm initial and continued scene equality, same-backend saved pixels, rejection recovery and stable geometry-buffer/target capacity. It reuses the SDK cache and adds no game project.
 
+For renderer allocation work, `check-render-hotpaths.py` alternates two prebuilt
+release benchmark executables, checks every captured frame/state and allocation
+reductions, and records timings as diagnostics under external load. It owns no
+Cargo cache and retains bounded reports/logs. See the
+[protocol and limits](../docs/render-hotpaths.md).
+
 Run commands from the repository root. Start with the relevant row in the
 [code map](../docs/code-map.md); it identifies the smallest useful check for a
 change. The [agent quickstart](../docs/agent-quickstart.md) describes public
