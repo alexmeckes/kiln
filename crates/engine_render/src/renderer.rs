@@ -80,6 +80,8 @@ mod status;
 #[path = "renderer_toon.rs"]
 mod toon;
 pub use status::RenderStatus;
+#[path = "renderer_selection.rs"]
+mod selection;
 #[path = "renderer_sprites.rs"]
 mod sprites;
 #[path = "renderer_sprites_gpu.rs"]
@@ -4497,6 +4499,8 @@ impl SceneRenderer {
         settings: &engine_model::PostProcessSettings,
         staging: &mut staging::Buffers<Instance, sprites::Instance>,
     ) -> Result<(), RenderError> {
+        #[cfg(feature = "allocation-tracing")]
+        let mut work = crate::allocation_probe::Scope::new();
         // Use the exact padded/snapped projection used by this view's shaders.
         // Recompute for every secondary and primary view; this is not simulation state.
         let gpu_visible: BTreeSet<&str> = entities
@@ -4783,12 +4787,17 @@ impl SceneRenderer {
         self.terrain_receipts.clear();
         self.environment_receipts.clear();
         let environment = environment::frame(entities).map_err(error)?;
-        let selected_meshes: Vec<_> = entities
-            .iter()
-            .filter(|e| e.active)
-            .flat_map(|e| self.mesh_level_selection(e))
-            .collect();
-        for (e, fade) in &selected_meshes {
+        #[cfg(feature = "allocation-tracing")]
+        work.stage(1);
+        // Ordinary entities are already complete projections. Only mesh LOD
+        // needs owned per-view substitutions; keep those alive through encoding
+        // so borrowed material/entity identities cannot outlive their source.
+        let selected_meshes = selection::Selection::new(entities, |e| {
+            (e.active && e.mesh_lod.is_some()).then(|| self.mesh_level_selection(e))
+        });
+        #[cfg(feature = "allocation-tracing")]
+        work.stage(2);
+        for (e, fade) in selected_meshes.iter().filter(|(e, _)| e.active) {
             if e.mesh_lod.is_some() {
                 self.mesh_lod_receipts
                     .push(serde_json::json!({"entity":e.id,"asset":e.mesh_id,"fade":fade}));
@@ -4915,7 +4924,7 @@ impl SceneRenderer {
                         }
                     }
                     let mut instance = Instance::with_model(model, color, roughness, metallic);
-                    instance.normal[0][3] = *fade;
+                    instance.normal[0][3] = fade;
                     instance.color[3] = features.opacity;
                     instance.material[2] = if palette.is_some() { 1. } else { 0. };
                     instance.material[3] += if features.double_sided { 1. } else { 0. };
@@ -5009,6 +5018,8 @@ impl SceneRenderer {
                 }
             }
         }
+        #[cfg(feature = "allocation-tracing")]
+        work.stage(3);
         self.morph_buffers = morph_buffers;
         let instances = &mut staging.meshes;
         let mut batches = Vec::new();
@@ -5028,6 +5039,8 @@ impl SceneRenderer {
         }
         let static_count = self.append_instance_sets(entities, &mut batches)?;
         self.append_bursts(entities, instances, &mut batches)?;
+        #[cfg(feature = "allocation-tracing")]
+        work.stage(4);
         let mut transparent_order = Vec::new();
         for (depth, (geometry, material, skin, instance, entity, index)) in transparent {
             transparent_order.push(particles::TransparentEntry {
@@ -5170,6 +5183,8 @@ impl SceneRenderer {
                 bytemuck::cast_slice(billboard_instances),
             );
         }
+        #[cfg(feature = "allocation-tracing")]
+        work.stage(5);
         let xy_materials: Vec<_> = xy_draws
             .iter()
             .map(|draw| match draw {

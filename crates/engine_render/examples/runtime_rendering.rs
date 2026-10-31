@@ -623,10 +623,18 @@ fn main() -> Result<(), String> {
             let mut samples = Vec::new();
             let mut pixels = Vec::new();
             for _ in 0..8 {
+                #[cfg(feature = "allocation-tracing")]
+                engine_render::allocation_probe::reset();
                 let (draw, calls, bytes) =
                     allocations::measure(|| renderer.draw_entities(&entities, &particles));
                 draw?;
-                samples.push(json!({"calls":calls,"requested_bytes":bytes}));
+                let mut sample = json!({"calls":calls,"requested_bytes":bytes});
+                #[cfg(feature = "allocation-tracing")]
+                {
+                    sample["stages"] = json!(engine_render::allocation_probe::counts());
+                }
+                sample["measurement"] = json!("caller_thread_rust_allocations");
+                samples.push(sample);
                 pixels.push(renderer.capture_rgba()?.pixel_sha256());
             }
             let after: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();

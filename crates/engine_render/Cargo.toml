@@ -6,6 +6,8 @@ publish.workspace = true
 
 [features]
 default = ["webgpu"]
+# Fixture-only allocation attribution; no allocator is installed by the library.
+allocation-tracing = []
 webgpu = ["wgpu/webgpu"]
 webgl = ["wgpu/webgl"]
 native = ["wgpu/metal", "wgpu/dx12", "wgpu/vulkan"]

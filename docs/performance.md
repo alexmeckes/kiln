@@ -1,5 +1,21 @@
 # Web packaging and performance evidence
 
+## Borrowed draw-list selection — 2026-10-31
+
+[Stage attribution](draw-selection-work.md) found mesh selection was the largest
+allocation contributor in the existing mixed fixture: 2,351 calls and 3,836,703
+requested bytes per draw. Borrowing unchanged entities removes that entire stage's
+allocation traffic in ordinary scenes, while owning only mesh-LOD replacements.
+No retained cache or shader change was needed.
+
+Across eight warm native samples, mixed draws fall from 3,962 to 1,611 calls and
+4,872,613 to 1,035,910 requested bytes (59.3% fewer calls, 78.7% fewer bytes).
+Three-view draws fall from 11,822 to 4,760 calls and 14,604,825 to 3,094,062 bytes.
+Small and empty cases also improve. These figures include remaining renderer and
+wgpu caller-thread allocations; they are neither live memory nor FPS measurements.
+See the [source-pinned acceptance](draw-selection-work-acceptance.json) for exact
+pixels, state/save comparisons, stage breakdowns and LOD checks.
+
 ## Bounded CPU upload reuse — 2026-10-31
 
 [Mesh, sprite and particle staging](staging-work.md) now retains at most 2 MiB per

@@ -1,5 +1,10 @@
 # Implementation status
 
+Renderer [draw-list selection](draw-selection-work.md) borrows ordinary entities
+and owns only active mesh-LOD replacements. Opt-in fixture attribution records
+per-stage allocations; production builds omit the probes. Existing fallback,
+fade ordering and save/pixel contracts remain unchanged.
+
 Renderer [CPU upload staging](staging-work.md) reuses bounded mesh, sprite and
 particle buffers across views, clears them on success/rejection and caps retained
 capacity at 6 MiB per renderer. Native/browser fixtures cover warm work, smaller

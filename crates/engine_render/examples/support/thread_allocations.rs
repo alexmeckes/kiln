@@ -4,6 +4,8 @@ use std::cell::Cell;
 pub struct Allocator;
 thread_local! { static COUNTS: Cell<(bool, usize, usize)> = const { Cell::new((false, 0, 0)) }; }
 fn record(bytes: usize) {
+    #[cfg(feature = "allocation-tracing")]
+    engine_render::allocation_probe::record(bytes);
     let _ = COUNTS.try_with(|state| {
         let (active, calls, total) = state.get();
         if active {

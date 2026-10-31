@@ -8,6 +8,12 @@ reductions, and records timings as diagnostics under external load. It owns no
 Cargo cache and retains bounded reports/logs. See the
 [protocol and limits](../docs/render-hotpaths.md).
 
+For draw-list selection, build `runtime_rendering` with `native,allocation-tracing`
+and use `check-draw-work.py BASELINE/native.json CANDIDATE/native.json NEW_REPORT.json
+--self-test`. It checks stage allocations, exact pixels/state and existing staging
+receipts; [protocol and limits](../docs/draw-selection-work.md). Production players
+do not enable allocation tracing.
+
 For bounded CPU upload staging, `check-staging-work.py BASELINE/native.json
 CANDIDATE/native.json NEW_REPORT.json --self-test` compares warmed allocations,
 exact frames/state and retention receipts without timing gates. It uses the existing
