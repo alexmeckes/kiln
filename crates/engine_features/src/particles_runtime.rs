@@ -25,6 +25,7 @@ pub(super) fn initial_state(
         sub_dropped: 0,
         particles: Vec::new(),
         pending: Vec::new(),
+        trails: source.trail.as_ref().map(|_| ParticleTrails::default()),
     })
 }
 fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
@@ -199,6 +200,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         } else {
             Mat4::IDENTITY
         };
+        attached_trails::expire(&source, &mut state);
         for particle in &mut state.particles {
             particle.age_ticks += 1;
             let collision = dynamics::advance(world, &id, &source, particle)?;
@@ -215,6 +217,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 }
             }
         }
+        attached_trails::sample_existing(&source, &mut state)?;
         let before = state.particles.len();
         state.particles.retain(|p| p.age_ticks < p.lifetime_ticks);
         state.expired += (before - state.particles.len()) as u64;
@@ -321,6 +324,7 @@ fn spawn(
             motion: dynamics::birth_motion(source, serial, burst.birth_frame)?,
         });
     }
+    attached_trails::admit(source, state, admitted as usize)?;
     state.next_serial = next;
     state.emitted += u64::from(admitted);
     state.dropped += u64::from(burst.count - admitted);

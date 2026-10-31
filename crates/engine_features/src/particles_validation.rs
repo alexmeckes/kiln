@@ -29,6 +29,9 @@ pub fn validate_particle_emitter(source: &ParticleEmitter) -> Result<(), String>
     {
         return Err("Particle capacity must be 1..2048, rate 0..12000/s, burst 0..8192".into());
     }
+    if let Some(trail) = &source.trail {
+        attached_trails::validate_source(trail)?;
+    }
     if let Some(billboard) = &source.billboard {
         if source.mesh.is_some() {
             return Err(
@@ -208,6 +211,7 @@ pub(super) fn validate_frame(frame: &[[f32; 4]; 4]) -> Result<(), String> {
     Ok(())
 }
 pub fn validate_particle_state(state: &ParticleState) -> Result<(), String> {
+    attached_trails::validate_state(state)?;
     if !crate::asset_id(&state.source_hash)
         || state.elapsed_ticks > engine_core::MAX_TICK
         || state.emission_ticks > state.elapsed_ticks
@@ -304,6 +308,18 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
                 .map(|s| (id.clone(), s))
         })
         .collect();
+    for (id, source) in &sources {
+        if let Some(value) = scene.entities[id].components.get(PARTICLE_STATE)
+            && let Ok(state) = serde_json::from_value::<ParticleState>(value.clone())
+            && let Err(error) = attached_trails::validate_source_state(source, &state)
+        {
+            errors.push(Diagnostic::new(
+                "particle_trails",
+                format!("/entities/{id}/components/{PARTICLE_STATE}"),
+                error,
+            ));
+        }
+    }
     if let Err(error) = validate_graph(&sources) {
         errors.push(Diagnostic::new("particle_links", "/entities", error));
     }
@@ -457,11 +473,23 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             return Err("Particle source, reserved capacity or clock disagrees with world".into());
         }
         validate_emission_accounting(source, state)?;
+        attached_trails::validate_source_state(source, state)?;
         let local_frame = if source.space == ParticleSpace::Local {
             world.world_matrix(&id)?
         } else {
             Mat4::IDENTITY
         };
+        if let Some(tails) = &state.trails {
+            for history in &tails.histories {
+                for point in &history.points {
+                    let position =
+                        local_frame.transform_point3(glam::Vec3::from_array(point.position));
+                    if !position.is_finite() || position.abs().max_element() > 10_000_000. {
+                        return Err("Particle trail exceeds presentation bounds".into());
+                    }
+                }
+            }
+        }
         for particle in &state.particles {
             match (&source.collision, &particle.motion) {
                 (None, None) => {}

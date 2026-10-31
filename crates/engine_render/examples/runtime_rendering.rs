@@ -8,6 +8,8 @@ mod gpu_shapes;
 mod gpu_visibility;
 #[path = "support/particle_billboards.rs"]
 mod particle_billboards;
+#[path = "support/particle_trails.rs"]
+mod particle_trails;
 #[path = "../../engine_features/examples/support/presentation_surfaces.rs"]
 mod surfaces;
 use engine_core::EngineBuilder;
@@ -459,6 +461,7 @@ fn main() -> Result<(), String> {
     cases.extend(gpu_visibility::cases(&cases, &camera)?);
     cases.extend(gpu_shapes::cases(gpu_scene(0))?);
     cases.extend(particle_billboards::cases(gpu_scene(0), &camera));
+    cases.extend(particle_trails::cases(gpu_scene(0), &camera, &texture_id));
     let fixture = json!({"texture_id":texture_id,"texture_bytes":texture_bytes,"program":program,"program_id":id,"post_programs":post_programs,"camera":camera,"cases":cases});
     std::fs::write(
         output.join("fixture.json"),
@@ -560,9 +563,10 @@ fn main() -> Result<(), String> {
             },
         )?;
         renderer.set_ui_views(layout.view_surfaces(1.)?)?;
-        renderer.draw_entities(
+        renderer.draw_entities_with_trails(
             &entities,
             &engine_features::extract_particles(engine.world())?,
+            &engine_features::extract_trails(engine.world())?,
         )?;
         let capture = renderer.capture_rgba()?;
         let capabilities: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
@@ -602,15 +606,17 @@ fn main() -> Result<(), String> {
             let mut evolving = engine.restored_candidate(checkpoint.clone())?;
             for _ in 0..12 {
                 evolving.advance(1, engine_core::InputState::default())?;
-                renderer.draw_entities(
+                renderer.draw_entities_with_trails(
                     &evolving.presentation(),
                     &engine_features::extract_particles(evolving.world())?,
+                    &engine_features::extract_trails(evolving.world())?,
                 )?;
             }
             renderer.set_camera(&case.get("camera").unwrap_or(&camera).to_string())?;
-            renderer.draw_entities(
+            renderer.draw_entities_with_trails(
                 &evolving.presentation(),
                 &engine_features::extract_particles(evolving.world())?,
+                &engine_features::extract_trails(evolving.world())?,
             )?;
             let returned = renderer.capture_rgba()?.pixel_sha256();
             let continued = evolving.checkpoint()?;
@@ -620,9 +626,10 @@ fn main() -> Result<(), String> {
             if evolving.checkpoint()? != continued {
                 return Err("Offscreen continuation changed state".into());
             }
-            renderer.draw_entities(
+            renderer.draw_entities_with_trails(
                 &evolving.presentation(),
                 &engine_features::extract_particles(evolving.world())?,
+                &engine_features::extract_trails(evolving.world())?,
             )?;
             if renderer.capture_rgba()?.pixel_sha256() != returned {
                 return Err("Camera return changed restored pixels".into());
@@ -631,9 +638,10 @@ fn main() -> Result<(), String> {
             if resources != after["gpu_particles"]["resources"] {
                 return Err("Visibility reallocated GPU buffers".into());
             }
-            renderer.draw_entities(
+            renderer.draw_entities_with_trails(
                 &entities,
                 &engine_features::extract_particles(engine.world())?,
+                &engine_features::extract_trails(engine.world())?,
             )?;
         }
 
@@ -659,9 +667,10 @@ fn main() -> Result<(), String> {
                 }
                 renderer.draw_entities(&moving, &[])?;
             }
-            renderer.draw_entities(
+            renderer.draw_entities_with_trails(
                 &entities,
                 &engine_features::extract_particles(engine.world())?,
+                &engine_features::extract_trails(engine.world())?,
             )?;
             let after: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
             if after["gpu_particles"]["resources"] != before {
@@ -688,9 +697,10 @@ fn main() -> Result<(), String> {
                 return Err("Oversized weighted draw changed pixels".into());
             }
             pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
-            renderer.draw_entities(
+            renderer.draw_entities_with_trails(
                 &entities,
                 &engine_features::extract_particles(engine.world())?,
+                &engine_features::extract_trails(engine.world())?,
             )?;
         }
         if name == "finite_world_before" {
@@ -711,18 +721,20 @@ fn main() -> Result<(), String> {
             let mut evolving = engine.restored_candidate(checkpoint.clone())?;
             for _ in 0..20 {
                 evolving.advance(1, engine_core::InputState::default())?;
-                renderer.draw_entities(
+                renderer.draw_entities_with_trails(
                     &evolving.presentation(),
                     &engine_features::extract_particles(evolving.world())?,
+                    &engine_features::extract_trails(evolving.world())?,
                 )?;
             }
             evolving = evolving.edited_candidate(|w| {
                 drain_gpu_particles(w, "e5000000-0000-4000-8000-000000000001")
             })?;
             evolving.advance(12, engine_core::InputState::default())?;
-            renderer.draw_entities(
+            renderer.draw_entities_with_trails(
                 &evolving.presentation(),
                 &engine_features::extract_particles(evolving.world())?,
+                &engine_features::extract_trails(evolving.world())?,
             )?;
             if !gpu_particles_finished(evolving.world(), "e5000000-0000-4000-8000-000000000001")? {
                 return Err("Finite fixture failed to drain".into());
@@ -731,9 +743,10 @@ fn main() -> Result<(), String> {
             if after["gpu_particles"]["resources"] != before {
                 return Err("Finite births/retirement allocated buffers".into());
             }
-            renderer.draw_entities(
+            renderer.draw_entities_with_trails(
                 &entities,
                 &engine_features::extract_particles(engine.world())?,
+                &engine_features::extract_trails(engine.world())?,
             )?;
             if renderer.capture_rgba()?.rgba != capture.rgba {
                 return Err("Finite saved inputs did not reconstruct original pixels".into());
@@ -745,9 +758,10 @@ fn main() -> Result<(), String> {
             return Err("Rendering mutated state".into());
         }
         let restored = engine.restored_candidate(checkpoint.clone())?;
-        renderer.draw_entities(
+        renderer.draw_entities_with_trails(
             &restored.presentation(),
             &engine_features::extract_particles(restored.world())?,
+            &engine_features::extract_trails(restored.world())?,
         )?;
         if renderer.capture_rgba()?.rgba != capture.rgba {
             return Err(format!("{name}: restore redraw differs"));
@@ -768,9 +782,10 @@ fn main() -> Result<(), String> {
             renderer.resize(640, 480)?;
             pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
             renderer.set_ui_views(layout.view_surfaces(2.)?)?;
-            renderer.draw_entities(
+            renderer.draw_entities_with_trails(
                 &entities,
                 &engine_features::extract_particles(engine.world())?,
+                &engine_features::extract_trails(engine.world())?,
             )?;
             let resized: Value = serde_json::from_str(&renderer.pick_ui_view(
                 &entities,
@@ -784,9 +799,10 @@ fn main() -> Result<(), String> {
             renderer.resize(320, 240)?;
             pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
             renderer.set_ui_views(layout.view_surfaces(1.)?)?;
-            renderer.draw_entities(
+            renderer.draw_entities_with_trails(
                 &entities,
                 &engine_features::extract_particles(engine.world())?,
+                &engine_features::extract_trails(engine.world())?,
             )?;
             if renderer.capture_rgba()?.rgba != capture.rgba {
                 return Err("Resize restoration changed pixels".into());
@@ -806,7 +822,31 @@ fn main() -> Result<(), String> {
         if name == "post_depth" && pixel(160, 120)[1] <= pixel(160, 120)[0].saturating_add(40) {
             return Err("Depth effect did not identify opaque center".into());
         }
-        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_") || name.starts_with("shape_") || name.starts_with("alignment_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued}));
+        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_") || name.starts_with("shape_") || name.starts_with("alignment_") || name.starts_with("tail_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued}));
+    }
+    let tail_pixels = |name: &str| {
+        observations
+            .iter()
+            .find(|v| v["name"] == format!("tail_{name}"))
+            .unwrap()["pixel_sha256"]
+            .clone()
+    };
+    for (a, b) in [
+        ("none", "curve"),
+        ("curve", "textured"),
+        ("curve", "straight"),
+        ("curve", "camera"),
+        ("detached", "cut"),
+        ("detached", "expired"),
+    ] {
+        if tail_pixels(a) == tail_pixels(b) {
+            return Err(format!("Missing particle trail visual difference {a}/{b}"));
+        }
+    }
+    for (a, b) in [("none", "break"), ("cut", "expired")] {
+        if tail_pixels(a) != tail_pixels(b) {
+            return Err(format!("Particle trail leaked geometry {a}/{b}"));
+        }
     }
     for (a, b) in [
         (0, 1),

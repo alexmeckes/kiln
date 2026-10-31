@@ -14,6 +14,8 @@ pub struct ParticlePreview {
     pub state: ParticleState,
     pub instances: Vec<ParticleRenderInstance>,
     pub peak_live: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trails: Vec<crate::TrailRenderStrip>,
 }
 /// Preview one emitter with its original transform ancestry and isolated seed.
 /// The selected emitter always starts; `burst:Some(0)` suppresses its startup burst.
@@ -112,5 +114,6 @@ pub fn preview_particles(
         state: run.world().get::<ParticleState>(emitter).unwrap().clone(),
         instances: extract_particles(run.world())?,
         peak_live,
+        trails: crate::extract_trails(run.world())?,
     })
 }

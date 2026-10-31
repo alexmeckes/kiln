@@ -140,3 +140,9 @@ continuation, native/Wasm scene equality and exact save redraw. WebGL runs the
 CPU cases and explicitly rejects GPU cases. The CPU/GPU conformance helpers also
 compare complete shaped/stretched saves and derived velocity. See
 [quad geometry](particle-billboards.md) for units and fallback semantics.
+
+Particle-tail cases exercise real fixed-tick CPU histories: curved/straight paths,
+disabled/broken ribbons, detached/cut/expired tails, local/world frames, XY and
+perspective views. All are portable to WebGL. Initial and camera-away continued
+scene states match native/Wasm, and checkpoint redraw is exact within each runtime.
+See [particle trails](particle-trails.md) for lifetime and memory bounds.

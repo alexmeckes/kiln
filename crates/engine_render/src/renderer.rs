@@ -1399,6 +1399,7 @@ impl SceneRenderer {
             "vertex_buffer_bytes": self.trail_capacity * std::mem::size_of::<trails::Vertex>(),
             "maximum_emitters": trails::MAX_EMITTERS, "maximum_points_per_emitter": trails::MAX_POINTS_PER_EMITTER,
             "maximum_points": trails::MAX_POINTS, "maximum_vertices": trails::MAX_VERTICES,
+            "maximum_particle_emitters":64, "maximum_histories_per_particle_emitter":256, "maximum_points_per_particle_history":64,
             "geometry": "shared-edge clamped miter, at most twice local half-width; short corners narrow; butt caps",
             "clock": "immutable completed fixed-tick projection; extrusion never samples history",
             "material": "unlit linear RGBA, whole sRGB texture, linear clamp mip zero; alpha or additive",

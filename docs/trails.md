@@ -7,7 +7,8 @@ entity, GPU history or gameplay RNG involved.
 
 Use this for projectile wakes, moving weapon tips and motion streaks. This slice
 does not include trail collision, soft-depth fading, lighting, arbitrary material
-programs, atlas animation or particles that spawn trails.
+programs or atlas animation. [CPU particle-attached trails](particle-trails.md) reuse
+this renderer with separate birth identities and the shared point budget.
 
 ## Authored source
 

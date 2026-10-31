@@ -129,7 +129,8 @@ try {
         item.preview_owner ||
         item.name.startsWith('visibility_') ||
         item.name.startsWith('shape_') ||
-        item.name.startsWith('alignment_')
+        item.name.startsWith('alignment_') ||
+        item.name.startsWith('tail_')
       ) {
         checkSame(
           JSON.parse(checkpoint).scene,
@@ -414,6 +415,21 @@ try {
     stable(observations[11].samples.corner) === stable(observations[13].samples.corner),
     'Depth effect tinted background',
   );
+  const tailPixels = (name) => observations.find((v) => v.name === `tail_${name}`).pixel_sha256;
+  for (const [a, b] of [
+    ['none', 'curve'],
+    ['curve', 'textured'],
+    ['curve', 'straight'],
+    ['curve', 'camera'],
+    ['detached', 'cut'],
+    ['detached', 'expired'],
+  ])
+    check(tailPixels(a) !== tailPixels(b), `Missing particle trail visual difference ${a}/${b}`);
+  for (const [a, b] of [
+    ['none', 'break'],
+    ['cut', 'expired'],
+  ])
+    check(tailPixels(a) === tailPixels(b), `Particle trail leaked geometry ${a}/${b}`);
   for (const kind of backend === 'webgpu' ? ['cpu', 'gpu'] : ['cpu']) {
     const pixels = (name) =>
       observations.find((v) => v.name === `alignment_${kind}_${name}`).pixel_sha256;

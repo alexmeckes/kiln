@@ -100,13 +100,21 @@ fn canonical_uuid(value: &str) -> bool {
         })
 }
 
+#[derive(Default)]
+struct HistoryBudget {
+    points: usize,
+    last_serial: Option<u32>,
+}
+
 /// Detached previews receive the same complete bounds as live presentation. Check
 /// hidden sources too: hiding an invalid owner must not bypass raw admission.
 fn validate(strips: &[TrailRenderStrip]) -> Result<(), String> {
     if strips.len() > MAX_POINTS {
         return Err("Trail presentation exceeds 4096 strip records".into());
     }
-    let mut owners: BTreeMap<&str, (usize, Option<u32>)> = BTreeMap::new();
+    let mut owners: BTreeMap<(&str, Option<u32>), HistoryBudget> = BTreeMap::new();
+    let mut standalone = BTreeSet::new();
+    let mut particle_owners: BTreeMap<&str, BTreeSet<u32>> = BTreeMap::new();
     let mut keys = BTreeSet::new();
     let mut total = 0usize;
     for strip in strips {
@@ -118,27 +126,48 @@ fn validate(strips: &[TrailRenderStrip]) -> Result<(), String> {
                         .bytes()
                         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
             })
-            || !keys.insert((strip.emitter.as_str(), strip.strip_serial))
+            || !keys.insert((
+                strip.emitter.as_str(),
+                strip.particle_serial,
+                strip.strip_serial,
+            ))
         {
             return Err(
                 "Trail presentation has invalid identity, texture, layer or duplicate strip".into(),
             );
         }
-        let owner = owners.entry(&strip.emitter).or_default();
-        owner.0 = owner
-            .0
+        if let Some(serial) = strip.particle_serial {
+            particle_owners
+                .entry(&strip.emitter)
+                .or_default()
+                .insert(serial);
+        } else {
+            standalone.insert(strip.emitter.as_str());
+        }
+        let owner = owners
+            .entry((&strip.emitter, strip.particle_serial))
+            .or_default();
+        owner.points = owner
+            .points
             .checked_add(strip.points.len())
             .ok_or("Trail point count overflow")?;
         total = total
             .checked_add(strip.points.len())
             .ok_or("Trail point count overflow")?;
-        if owner.0 > MAX_POINTS_PER_EMITTER || total > MAX_POINTS {
-            return Err("Trail presentation exceeds 128 points per emitter or 4096 total".into());
+        let owner_limit = if strip.particle_serial.is_some() {
+            64
+        } else {
+            MAX_POINTS_PER_EMITTER
+        };
+        if owner.points > owner_limit || total > MAX_POINTS {
+            return Err("Trail presentation exceeds per-history point bounds or 4096 total".into());
         }
         let mut prior_u = 0.;
         for point in &strip.points {
             if point.serial < strip.strip_serial
-                || owner.1.is_some_and(|serial| point.serial <= serial)
+                || owner
+                    .last_serial
+                    .is_some_and(|serial| point.serial <= serial)
                 || !point
                     .position
                     .iter()
@@ -156,12 +185,19 @@ fn validate(strips: &[TrailRenderStrip]) -> Result<(), String> {
                     "Trail presentation has invalid point serial, geometry, color or UV".into(),
                 );
             }
-            owner.1 = Some(point.serial);
+            owner.last_serial = Some(point.serial);
             prior_u = point.u;
         }
     }
-    if owners.len() > MAX_EMITTERS {
-        return Err("Trail presentation exceeds 32 emitters".into());
+    if standalone.len() > MAX_EMITTERS
+        || particle_owners.len() > 64
+        || particle_owners
+            .values()
+            .any(|histories| histories.len() > 256)
+    {
+        return Err(
+            "Trail presentation exceeds standalone or particle owner/history bounds".into(),
+        );
     }
     Ok(())
 }

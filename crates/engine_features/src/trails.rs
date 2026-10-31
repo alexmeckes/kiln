@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 #[path = "trails_presentation.rs"]
-mod presentation;
+pub(crate) mod presentation;
 #[path = "trails_preview.rs"]
 mod preview;
 #[path = "trails_runtime.rs"]
@@ -163,6 +163,9 @@ pub struct TrailRenderPoint {
 pub struct TrailRenderStrip {
     pub emitter: String,
     pub strip_serial: u32,
+    /// Separate identity namespace for a pooled particle; None is a standalone trail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub particle_serial: Option<u32>,
     pub dimension: TrailDimension,
     pub texture: Option<String>,
     pub blend: ParticleBlend,

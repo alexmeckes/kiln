@@ -45,14 +45,21 @@ fn feature_declarations_resolve_authored_audio_tiles_and_optional_particle_textu
             json!({"texture":{"asset":asset},"autoplay":false}),
             "/texture/asset",
             AssetKind::Texture,
-            2,
+            3,
         ),
         (
             PARTICLE_EMITTER,
             json!({"mesh":asset,"autoplay":false}),
             "/mesh",
             AssetKind::Mesh,
-            2,
+            3,
+        ),
+        (
+            PARTICLE_EMITTER,
+            json!({"trail":{"texture":asset},"autoplay":false}),
+            "/trail/texture",
+            AssetKind::Texture,
+            3,
         ),
     ] {
         let references = registry

@@ -18,6 +18,7 @@ fn camera() -> Camera {
 }
 fn strip(points: &[[f32; 3]]) -> TrailRenderStrip {
     TrailRenderStrip {
+        particle_serial: None,
         emitter: OWNER.into(),
         strip_serial: 0,
         dimension: TrailDimension::Xy,
@@ -302,4 +303,22 @@ fn adjacent_increasing_ranges_batch_without_merging_across_another_draw() {
     );
     let mut descending = trails::Batch::new(&frame.chunks[1]);
     assert!(!descending.append(&frame.chunks[0]));
+}
+
+#[test]
+fn particle_births_and_standalone_ribbons_use_separate_identity_namespaces() {
+    let standalone = strip(&[[0., 0., 0.], [1., 0., 0.]]);
+    let mut first = standalone.clone();
+    first.particle_serial = Some(0);
+    let mut second = standalone.clone();
+    second.particle_serial = Some(1);
+    let sources = [standalone.clone(), first.clone(), second];
+    let frame = trails::frame(&sources, &camera(), 1., &BTreeSet::new()).unwrap();
+    assert_eq!(frame.statistics.strips, 3);
+    assert_eq!(frame.statistics.points, 6);
+    assert!(trails::frame(&[first.clone(), first], &camera(), 1., &BTreeSet::new()).is_err());
+    let positions: Vec<_> = (0..65).map(|i| [i as f32 * 0.01, 0., 0.]).collect();
+    let mut oversized = strip(&positions);
+    oversized.particle_serial = Some(2);
+    assert!(trails::frame(&[oversized], &camera(), 1., &BTreeSet::new()).is_err());
 }

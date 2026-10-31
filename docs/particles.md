@@ -6,6 +6,9 @@ pool per emitter. They do not create ECS entities, run game rules or consume the
 engine's gameplay seed. A preset is an ordinary emitter component: reuse it in a
 prefab or on multiple entities. Game plugins select when and where it fires.
 
+Optional [attached trails](particle-trails.md) retain bounded per-birth histories,
+including detached tails after death, through the shared ribbon renderer.
+
 Optional [quad alignment and stretching](particle-billboards.md) adds aspect ratio,
 velocity alignment and capped speed-based height through a shared `billboard` object.
 
@@ -226,14 +229,15 @@ Checksums detect corruption, not hostile forged game history.
 Capacity is reserved per emitter: one pool cannot steal another pool's slots.
 Admission processes pending commands in their original order, then the scheduled
 burst, then continuous emission. Scene validation rejects overcommitted reservations. Authored positions
-are bounded to ±1,000, velocity/acceleration to ±100, sizes to 0–100 and RGBA to
+are bounded to ±1,000, velocity/acceleration to ±100, sizes to 0–100, linear RGB to 0–64 and alpha to
 0–1. Frames must be finite invertible affine matrices bounded to ±100,000;
 presentation positions are bounded to ±10,000,000.
 
 Collisions, sub-emitters, mesh particles, soft depth fading and surface decals
 are described in [expanded effects](effects-expansion.md). Ribbons have their
-separate [trail contract](trails.md). GPU simulation and cross-build exact-save
-migration are not provided.
+separate [trail contract](trails.md), with [particle-attached histories](particle-trails.md)
+sharing its renderer. Compute-driven visual effects use the separate [GPU particle
+contract](gpu-particles.md). Cross-build exact-save migration is not provided.
 
 ## Verification
 

@@ -321,8 +321,10 @@ triggers. [Particle interactions and decals](effects-expansion.md) add bounded 2
 collisions, delayed collision/death sub-emitters, static mesh particles, opaque-depth
 soft fading and receiver-clipped decals. Exact native/Wasm collision saves and
 actual WebGPU/WebGL rendering are verified separately. Remaining limits include
-particle-attached trails, general-purpose GPU particle programs, volumetrics and exact per-pixel fragment-list compositing; bounded weighted transparency is available. See the
+GPU particle trails, general-purpose GPU particle programs, volumetrics and exact per-pixel fragment-list compositing; bounded weighted transparency is available. See the
 [particle contracts](particles.md) and [acceptance evidence](particles-acceptance.json).
+
+[CPU particle-attached trails](particle-trails.md) now share ribbon rendering and the 4,096-point world budget with standalone trails. Birth serials isolate histories, completed motion includes collisions, detached tails drain after death, saturation drops only new trails with saved receipts, and exact saves retain histories.
 
 Separate fixed-tick trails retain bounded local/world point histories, explicit
 breaks, width/color curves and whole-image ribbon UVs. Typed behavior controls,

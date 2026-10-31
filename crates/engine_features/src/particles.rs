@@ -5,6 +5,12 @@ use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+#[path = "particles_trails.rs"]
+pub(crate) mod attached_trails;
+pub use attached_trails::{
+    ParticleTrail, ParticleTrailHistory, ParticleTrailPoint, ParticleTrails,
+};
+
 #[path = "particles_dynamics.rs"]
 mod dynamics;
 #[path = "particles_presentation.rs"]
@@ -163,6 +169,8 @@ pub struct ParticleEmitter {
     pub size: Vec<ParticleSizeKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billboard: Option<ParticleBillboard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trail: Option<ParticleTrail>,
     pub color: Vec<ParticleColorKey>,
     pub rotation: [f32; 2],
     pub angular_velocity: [f32; 2],
@@ -195,6 +203,7 @@ impl Default for ParticleEmitter {
             collision: None,
             sub_emitters: Vec::new(),
             billboard: None,
+            trail: None,
             size: vec![
                 ParticleSizeKey {
                     time: 0.,
@@ -266,6 +275,8 @@ pub struct ParticleState {
     pub sub_dropped: u64,
     pub particles: Vec<Particle>,
     pub pending: Vec<ParticleBurst>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trails: Option<ParticleTrails>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -320,6 +331,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "collision":{"type":"object_or_null","description":"World-space point sweeps: dimension xy/xyz, response bounce/kill, restitution/friction 0..1, max_hits 1..16, memberships/filter u32. At most 512 reserved colliding particles/world. At most one sweep/hit per particle/tick; bounce discards unused tick displacement."},
             "sub_emitters":{"type":"array","max_length":2,"items":{"trigger":"collision/death","target":"emitter UUID","count":"1..16"},"description":"Acyclic references, delivered after the complete particle update for next-tick admission. Full target queues drop requests with source receipts."},
             "billboard":{"type":"object_or_null","description":"Quad-only {aspect_ratio:0.0625..16 (width/base height), velocity_aligned:bool, stretch_seconds:0..10, max_length:0.0001..100 >= every size key}. Defaults 1,false,0,100. Align local +Y with projected instantaneous world velocity, then apply authored rotation. Zero/projected-parallel velocity retains authored rotation. Full world speed stretches height; emitter transform motion is excluded."},
+            "trail":{"type":"object_or_null","description":"CPU particle trails: capacity 1..256 histories, points_per_trail 2..64, lifetime_ticks 2..3600, retain_after_death boolean, break_distance (0,100000], width/color curves and optional whole-image texture. Shares 4096 reserved world points with standalone trails. Saturation skips new trails with a saved dropped receipt; particles still spawn. History follows particle space and samples completed motion once per tick."},
             "size":{"type":"array","min_length":2,"max_length":16,"items":{"time":"strictly increasing 0..1, endpoints required","value":"0..100 world metres"}},
             "color":{"type":"array","min_length":2,"max_length":16,"items":{"time":"strictly increasing 0..1, endpoints required","value":"linear HDR RGB 0..64, alpha 0..1; mesh RGB above1 becomes emissive excess"}},
             "rotation":{"type":"number_array","length":2},"angular_velocity":{"type":"number_array","length":2},
@@ -333,6 +345,13 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component_asset_references(
         PARTICLE_EMITTER,
         vec![
+            AssetReferenceDeclaration::new(
+                AssetKind::Texture,
+                vec![
+                    AssetPathSegment::optional_field("trail"),
+                    AssetPathSegment::optional_field("texture"),
+                ],
+            ),
             AssetReferenceDeclaration::new(
                 AssetKind::Mesh,
                 vec![AssetPathSegment::optional_field("mesh")],

@@ -1149,3 +1149,7 @@ cases require WebGPU/native. `verify_particles.mjs` and `verify_gpu_particles.mj
 cover complete saved-input and derived-velocity continuation. Native library tests
 also check geometry fallbacks, culling bounds and actual GPU geometry readback;
 see [particle quad geometry](../docs/particle-billboards.md).
+
+The shared runtime-rendering fixture also checks CPU particle-attached ribbons,
+death/expiration counterfactuals and exact saved redraw on Metal/WebGPU/WebGL.
+See [particle trails](../docs/particle-trails.md) and its native/Wasm continuation helper.

@@ -13,19 +13,21 @@ pub fn particle_mesh_ids(world: &EngineWorld) -> Vec<String> {
         .collect()
 }
 pub fn particle_texture_ids(world: &EngineWorld) -> Vec<String> {
-    world
-        .query::<ParticleEmitter>()
-        .into_iter()
-        .filter_map(|id| {
-            world
-                .get::<ParticleEmitter>(&id)?
-                .texture
-                .as_ref()
-                .map(|t| t.asset.clone())
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+    let mut ids = BTreeSet::new();
+    for id in world.query::<ParticleEmitter>() {
+        let source = world.get::<ParticleEmitter>(&id).unwrap();
+        if let Some(texture) = &source.texture {
+            ids.insert(texture.asset.clone());
+        }
+        if let Some(texture) = source
+            .trail
+            .as_ref()
+            .and_then(|trail| trail.texture.as_ref())
+        {
+            ids.insert(texture.clone());
+        }
+    }
+    ids.into_iter().collect()
 }
 /// A read-only projection. It neither samples mutable RNG nor advances animation.
 /// Callers may sort the returned stable UUID/serial order for their render backend.

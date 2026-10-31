@@ -65,13 +65,21 @@ pub fn inspect_trails(world: &EngineWorld) -> Result<Vec<TrailInspection>, Strin
 }
 /// Include dormant dependencies; visibility and current point count do not own assets.
 pub fn trail_texture_ids(world: &EngineWorld) -> Vec<String> {
-    world
+    let mut ids: BTreeSet<_> = world
         .query::<TrailEmitter>()
         .iter()
         .filter_map(|id| world.get::<TrailEmitter>(id)?.texture.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+        .collect();
+    for id in world.query::<crate::ParticleEmitter>() {
+        if let Some(texture) = world
+            .get::<crate::ParticleEmitter>(&id)
+            .and_then(|s| s.trail.as_ref())
+            .and_then(|s| s.texture.as_ref())
+        {
+            ids.insert(texture.clone());
+        }
+    }
+    ids.into_iter().collect()
 }
 pub(super) fn position(
     source: &TrailEmitter,
@@ -133,6 +141,7 @@ pub fn extract_trails(world: &EngineWorld) -> Result<Vec<TrailRenderStrip>, Stri
             output.push(TrailRenderStrip {
                 emitter: id.clone(),
                 strip_serial,
+                particle_serial: None,
                 dimension: source.dimension,
                 texture: source.texture.clone(),
                 blend: source.blend,
@@ -141,9 +150,10 @@ pub fn extract_trails(world: &EngineWorld) -> Result<Vec<TrailRenderStrip>, Stri
             });
         }
     }
+    output.extend(crate::particles::attached_trails::extract(world)?);
     Ok(output)
 }
-fn width_at(keys: &[TrailWidthKey], phase: f32) -> f32 {
+pub(crate) fn width_at(keys: &[TrailWidthKey], phase: f32) -> f32 {
     let next = keys
         .iter()
         .position(|key| key.time >= phase)
@@ -153,7 +163,7 @@ fn width_at(keys: &[TrailWidthKey], phase: f32) -> f32 {
     let blend = ((phase - a.time) / (b.time - a.time)).clamp(0., 1.);
     a.value + (b.value - a.value) * blend
 }
-fn color_at(keys: &[TrailColorKey], phase: f32) -> [f32; 4] {
+pub(crate) fn color_at(keys: &[TrailColorKey], phase: f32) -> [f32; 4] {
     let next = keys
         .iter()
         .position(|key| key.time >= phase)
