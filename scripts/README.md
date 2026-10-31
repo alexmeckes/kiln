@@ -920,7 +920,7 @@ See [scenario input tapes](../docs/scenario-inputs.md).
 `verify_gpu_particles.mjs` reuse the SDK target for exact native/Wasm state and
 save continuation checks. They create no game project or copied Cargo cache.
 
-The shared fixture also covers ordered screen-color/depth effects, stable target reuse, resize and rejected shader/domain candidates.
+The shared fixture also covers ordered screen-color/depth effects, stable target reuse, resize and rejected shader/domain candidates. GPU particle cases check texture atlas wrapping/clamping, size/color/rotation lifetime curves, restored pixels, missing/incompatible images and cumulative buffer allocation stability.
 
 `cargo run -p engine_render --features native --example runtime_rendering --locked -- NEW_DIRECTORY`
 executes a small offscreen GPU fixture and emits source inputs, exact material

@@ -2,7 +2,7 @@
 use engine_core::{EngineBuilder, EngineWorld, TickContext};
 pub use engine_core::{GpuParticleEmitter, GpuParticleState};
 pub use engine_model::gpu_particles::*;
-use engine_model::{Diagnostic, Scene};
+use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration, Diagnostic, Scene};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -62,7 +62,17 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     out
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.register_component::<GpuParticleEmitter>(GPU_PARTICLE_EMITTER,json!({"requires":["engine.transform3d@1"],"description":"Compute-only local-space looping ballistic particles. Explicit compute/storage support required; no WebGL fallback.","fields":{"count":{"type":"integer","minimum":1,"maximum":8192},"lifetime_ticks":{"type":"integer","minimum":1,"maximum":3600},"seed":{"type":"integer"},"position_extent":{"type":"vec3"},"velocity_min":{"type":"vec3"},"velocity_max":{"type":"vec3"},"acceleration":{"type":"vec3"},"size":{"type":"number"},"color":{"type":"vec4"},"playing":{"type":"boolean"},"additive":{"type":"boolean"}}}),|v|v.0.validate())?;
+    builder.register_component::<GpuParticleEmitter>(GPU_PARTICLE_EMITTER,json!({"requires":["engine.transform3d@1"],"description":"Compute-only local-space looping ballistic particles. Explicit compute/storage support required; no WebGL fallback.","fields":{"count":{"type":"integer","minimum":1,"maximum":8192},"lifetime_ticks":{"type":"integer","minimum":1,"maximum":3600},"seed":{"type":"integer"},"position_extent":{"type":"vec3"},"velocity_min":{"type":"vec3"},"velocity_max":{"type":"vec3"},"acceleration":{"type":"vec3"},"size":{"type":"number"},"color":{"type":"vec4"},"playing":{"type":"boolean"},"additive":{"type":"boolean"},"texture":{"type":"object_or_null","fields":{"asset":"lowercase SHA256 PNG/JPEG","columns":"1..64","rows":"1..64","frame_ticks":"1..3600","looped":"boolean"}},"size_curve":{"type":"array","max_length":8,"description":"Empty or 2..8 keys {time,value}; strictly increasing times with endpoints 0,1. Absolute world metres 0..100."},"color_curve":{"type":"array","max_length":8,"description":"Empty or 2..8 keys {time,value}; strictly increasing times with endpoints 0,1. Absolute linear RGBA 0..1; replaces legacy fade."},"rotation_curve":{"type":"array","max_length":8,"description":"Empty or 2..8 keys {time,value}; strictly increasing times with endpoints 0,1. Absolute billboard radians -1000..1000."}}}),|v|v.0.validate())?;
+    builder.register_component_asset_references(
+        GPU_PARTICLE_EMITTER,
+        vec![AssetReferenceDeclaration::new(
+            AssetKind::Texture,
+            vec![
+                AssetPathSegment::optional_field("texture"),
+                AssetPathSegment::field("asset"),
+            ],
+        )],
+    )?;
     builder.register_component::<GpuParticleState>(GPU_PARTICLE_STATE,json!({"requires":[GPU_PARTICLE_EMITTER],"description":"Saved source pin and bounded fixed-tick phase for compute-only visual particles","fields":{"source_hash":{"type":"string"},"phase_tick":{"type":"integer","minimum":0,"maximum":3599}}}),validate_state)?;
     builder
         .model_registry_mut()

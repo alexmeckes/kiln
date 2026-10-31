@@ -14,6 +14,11 @@ struct Input {
     velocity_max: [f32; 4],
     acceleration: [f32; 4],
     color: [f32; 4],
+    curves: [u32; 4],
+    atlas: [u32; 4],
+    size_keys: [[f32; 4]; MAX_GPU_PARTICLE_CURVE_KEYS],
+    rotation_keys: [[f32; 4]; MAX_GPU_PARTICLE_CURVE_KEYS],
+    color_keys: [[[f32; 4]; 2]; MAX_GPU_PARTICLE_CURVE_KEYS],
 }
 #[derive(Clone)]
 struct Owner {
@@ -44,6 +49,7 @@ pub(super) struct State {
     generation: u64,
     pending_bytes: u64,
     pending_admissions: usize,
+    allocated_owner_buffers: u64,
 }
 fn population(entities: &[RenderEntity]) -> BTreeMap<String, u32> {
     entities
@@ -73,7 +79,9 @@ async fn admitted(value: Admission) -> Result<(), RenderError> {
 fn uniform_entry() -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding: 0,
-        visibility: wgpu::ShaderStages::COMPUTE | wgpu::ShaderStages::VERTEX,
+        visibility: wgpu::ShaderStages::COMPUTE
+            | wgpu::ShaderStages::VERTEX
+            | wgpu::ShaderStages::FRAGMENT,
         ty: wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
@@ -146,7 +154,7 @@ fn render_pipeline(
     })
 }
 impl Cache {
-    fn new(device: &wgpu::Device, hdr: bool) -> Self {
+    fn new(device: &wgpu::Device, texture_layout: &wgpu::BindGroupLayout, hdr: bool) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("GPU particle compute and billboard shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("gpu_particles.wgsl").into()),
@@ -187,7 +195,7 @@ impl Cache {
         });
         let render_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("GPU particles render"),
-            bind_group_layouts: &[Some(&uniform_layout)],
+            bind_group_layouts: &[Some(&uniform_layout), Some(texture_layout)],
             immediate_size: 0,
         });
         let make = |format| {
@@ -290,10 +298,37 @@ pub(super) fn validate(entities: &[RenderEntity], supported: bool) -> Result<(),
     Ok(())
 }
 impl SceneRenderer {
+    pub(super) fn validate_gpu_particle_textures(
+        &self,
+        entities: &[RenderEntity],
+    ) -> Result<(), RenderError> {
+        for texture in entities
+            .iter()
+            .filter_map(|e| e.gpu_particle_emitter.as_ref())
+            .filter_map(|s| s.texture.as_ref())
+        {
+            let image = self.textures.get(&texture.asset).ok_or_else(|| {
+                error(format!(
+                    "GPU particle texture {} is not loaded",
+                    texture.asset
+                ))
+            })?;
+            if !image.size[0].is_multiple_of(texture.columns)
+                || !image.size[1].is_multiple_of(texture.rows)
+            {
+                return Err(error(
+                    "GPU particle atlas dimensions must divide the imported image exactly",
+                ));
+            }
+        }
+        Ok(())
+    }
     pub(super) fn gpu_particle_resource_receipts(&self) -> serde_json::Value {
         let state = self.gpu_particles.borrow();
         serde_json::json!({
             "prepared_populations":state.prepared.len(),
+            "allocated_owner_buffers":state.allocated_owner_buffers,
+            "input_bytes_per_emitter":std::mem::size_of::<Input>(),
             "retained_input_output_bytes":state.prepared.values().map(|entry|entry.bytes).sum::<u64>(),
             "pending_input_output_bytes":state.pending_bytes,
             "pending_admissions":state.pending_admissions,
@@ -303,7 +338,9 @@ impl SceneRenderer {
         })
     }
     pub(super) fn gpu_particles_ready(&self, entities: &[RenderEntity]) -> bool {
-        if validate(entities, self.gpu_particles_supported).is_err() {
+        if validate(entities, self.gpu_particles_supported).is_err()
+            || self.validate_gpu_particle_textures(entities).is_err()
+        {
             return false;
         }
         let sources = population(entities);
@@ -348,6 +385,7 @@ impl SceneRenderer {
         state.pending_admissions += 1;
         let allocation = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut allocated_owner_buffers = 0;
         let candidate = if let Some(reused) = reused {
             reused
         } else {
@@ -359,7 +397,9 @@ impl SceneRenderer {
                         .prepared
                         .get(&active_key)
                         .and_then(|entry| entry.cache.clone())
-                        .unwrap_or_else(|| Cache::new(&self.device, self.scene_hdr.is_some())),
+                        .unwrap_or_else(|| {
+                            Cache::new(&self.device, &self.texture_layout, self.scene_hdr.is_some())
+                        }),
                 )
             };
             if let Some(cache) = &mut cache {
@@ -373,11 +413,13 @@ impl SceneRenderer {
                     })
                     .map(|(id, count)| (id.clone(), cache.owner(&self.device, *count)))
                     .collect();
+                allocated_owner_buffers = pending.len() as u64 * 2;
                 cache.owners.retain(|id, _| sources.contains_key(id));
                 cache.owners.extend(pending);
             }
             Prepared { cache, bytes }
         };
+        state.allocated_owner_buffers += allocated_owner_buffers;
         let checked = scope.pop();
         let allocated = allocation.pop();
         drop(state);
@@ -483,6 +525,33 @@ impl SceneRenderer {
                 velocity_max: Vec3::from_array(source.velocity_max).extend(0.).to_array(),
                 acceleration: Vec3::from_array(source.acceleration).extend(0.).to_array(),
                 color: source.color,
+                curves: [
+                    source.size_curve.len() as u32,
+                    source.color_curve.len() as u32,
+                    source.rotation_curve.len() as u32,
+                    u32::from(source.texture.is_some()),
+                ],
+                atlas: source.texture.as_ref().map_or([1, 1, 1, 0], |t| {
+                    [t.columns, t.rows, t.frame_ticks, u32::from(t.looped)]
+                }),
+                size_keys: std::array::from_fn(|i| {
+                    source
+                        .size_curve
+                        .get(i)
+                        .map_or([0.; 4], |k| [k.time, k.value, 0., 0.])
+                }),
+                rotation_keys: std::array::from_fn(|i| {
+                    source
+                        .rotation_curve
+                        .get(i)
+                        .map_or([0.; 4], |k| [k.time, k.value, 0., 0.])
+                }),
+                color_keys: std::array::from_fn(|i| {
+                    source
+                        .color_curve
+                        .get(i)
+                        .map_or([[0.; 4]; 2], |k| [[k.time, 0., 0., 0.], k.value])
+                }),
             };
             self.queue
                 .write_buffer(&owner.input, 0, bytemuck::bytes_of(&input));
@@ -533,6 +602,11 @@ impl SceneRenderer {
                 };
                 pass.set_pipeline(&pipelines[usize::from(source.additive)]);
                 pass.set_bind_group(0, &owner.render_group, &[]);
+                // Reuse the immutable texture import's binding; animated frames allocate nothing.
+                let texture = source.texture.as_ref().map_or(&self.white_sprite, |t| {
+                    &self.textures[&t.asset].sprite_nearest
+                });
+                pass.set_bind_group(1, texture, &[]);
                 pass.set_vertex_buffer(0, owner.output.slice(..));
                 pass.draw(0..6, 0..source.count);
             }

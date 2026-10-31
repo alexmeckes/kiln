@@ -173,7 +173,7 @@ unsafe interpolation; unresolved overlap or placement conflicts stay explicit.
 
 [Procedural geometry](procedural-geometry.md) supplies bounded component-owned indexed triangle meshes, atomic replacement, source-hashed transient GPU caches and shared material/shadow/picking paths. [Vertex programs](vertex-programs.md) add bounded presentation deformation; [render textures](render-textures.md) expose secondary camera outputs as material base color through a one-way graph.
 
-[GPU particles](gpu-particles.md) are an explicit compute-only visual path, separate from authoritative CPU particles: saved source pins, seeds and fixed-tick phases reconstruct looping local-space ballistic billboards. Native/WebGPU support is capability-gated; WebGL2 rejects it. This is not arbitrary compute scheduling or collision-driven gameplay. See [verification procedure and limits](runtime-rendering-verification.md).
+[GPU particles](gpu-particles.md) are an explicit compute-only visual path, separate from authoritative CPU particles: saved source pins, seeds and fixed-tick phases reconstruct looping local-space ballistic billboards, optional PNG/JPEG atlas flipbooks and bounded size/color/rotation lifetime curves. Textures use declared asset ownership; style/phase changes reuse particle buffers. Native/WebGPU support is capability-gated; WebGL2 rejects it. This is not arbitrary compute scheduling or collision-driven gameplay. See [verification procedure and limits](runtime-rendering-verification.md).
 
 [Damped motion](damping.md) supplies bounded serializable scalar/vector critically
 damped state with response time and magnitude speed limits. Wrapped angles and

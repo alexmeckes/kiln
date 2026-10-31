@@ -62,6 +62,10 @@ fn gpu_scene(phase: u32) -> Value {
         color: [1., 0.5, 0.1, 0.7],
         additive: true,
         playing: true,
+        texture: None,
+        size_curve: Vec::new(),
+        color_curve: Vec::new(),
+        rotation_curve: Vec::new(),
     };
     let hash = engine_features::gpu_particles::gpu_particle_source_hash(&source).unwrap();
     components.insert(
@@ -73,6 +77,35 @@ fn gpu_scene(phase: u32) -> Value {
         json!({"source_hash":hash,"phase_tick":phase}),
     );
     value
+}
+fn gpu_effect_scene(texture: &str, phase: u32, style: &str) -> Value {
+    let mut scene = gpu_scene(phase);
+    let components = &mut scene["entities"]["e5000000-0000-4000-8000-000000000001"]["components"];
+    let source = &mut components["engine.gpu_particle_emitter@1"];
+    source["count"] = json!(1);
+    source["position_extent"] = json!([0, 0, 0]);
+    source["velocity_min"] = json!([0, 0, 0]);
+    source["velocity_max"] = json!([0, 0, 0]);
+    source["acceleration"] = json!([0, 0, 0]);
+    source["size"] = json!(1.5);
+    source["color"] = json!([1, 1, 1, 1]);
+    source["additive"] = json!(false);
+    source["texture"] =
+        json!({"asset":texture,"columns":2,"rows":2,"frame_ticks":20,"looped":style != "clamp"});
+    if style == "size" || style == "all" {
+        source["size_curve"] = json!([{"time":0,"value":0.3},{"time":1,"value":0.8}]);
+    }
+    if style == "color" || style == "all" {
+        source["color_curve"] =
+            json!([{"time":0,"value":[0.2,0.3,0.1,0.9]},{"time":1,"value":[0.1,0.2,0.3,0.4]}]);
+    }
+    if style == "rotation" || style == "all" {
+        source["rotation_curve"] = json!([{"time":0,"value":0.7},{"time":1,"value":1.5}]);
+    }
+    let parsed = serde_json::from_value(source.clone()).unwrap();
+    components["engine.gpu_particle_state@1"]["source_hash"] =
+        json!(engine_features::gpu_particles::gpu_particle_source_hash(&parsed).unwrap());
+    scene
 }
 fn post_scene(effects: Value, view: bool) -> Value {
     let mut value = scene([0.9, 0.1, 0.05], false, view, None);
@@ -95,6 +128,26 @@ fn main() -> Result<(), String> {
     let bytes = serde_json::to_vec(&program).unwrap();
     std::fs::write(output.join("program.json"), &bytes).map_err(|e| e.to_string())?;
     let id = format!("{:x}", Sha256::digest(&bytes));
+    // Four asymmetric colored cells make frame selection and rotation observable.
+    let atlas = image::RgbaImage::from_fn(64, 64, |x, y| {
+        let colors = [
+            [255, 20, 20, 255],
+            [20, 255, 20, 255],
+            [20, 20, 255, 255],
+            [255, 220, 20, 255],
+        ];
+        let mut color = colors[(x / 32 + (y / 32) * 2) as usize];
+        if y % 32 > 20 || x % 32 < 6 {
+            color[3] = 0;
+        }
+        image::Rgba(color)
+    });
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    atlas
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    let texture_bytes = encoded.into_inner();
+    let texture_id = format!("{:x}", Sha256::digest(&texture_bytes));
     let camera = json!({"projection":"orthographic","target":[0,0,0],"yaw":0,"pitch":0,"distance":8,"ortho_height":4,"fov_y":0.8,"near":0.05,"far":100});
     let mut edited_mesh = scene([1., 0., 0.], true, false, None);
     edited_mesh["entities"]["e5000000-0000-4000-8000-000000000001"]["components"]["engine.procedural_mesh@1"]
@@ -131,7 +184,18 @@ fn main() -> Result<(), String> {
         json!({"name":"post_four","scene":post_scene(json!([distortion,depth,distortion,depth]),false),"time":0}),
         json!({"name":"post_secondary","scene":post_scene(json!([depth]),true),"time":0}),
     ]);
-    let fixture = json!({"program":program,"program_id":id,"post_programs":post_programs,"camera":camera,"cases":cases});
+    for (name, phase, style) in [
+        ("gpu_texture", 0, "none"),
+        ("gpu_flipbook", 30, "none"),
+        ("gpu_size_curve", 0, "size"),
+        ("gpu_color_curve", 0, "color"),
+        ("gpu_rotation_curve", 0, "rotation"),
+        ("gpu_all_curves", 30, "all"),
+        ("gpu_frame_clamp", 30, "clamp"),
+    ] {
+        cases.push(json!({"name":name,"scene":gpu_effect_scene(&texture_id,phase,style),"time":0,"requires_compute":true}));
+    }
+    let fixture = json!({"texture_id":texture_id,"texture_bytes":texture_bytes,"program":program,"program_id":id,"post_programs":post_programs,"camera":camera,"cases":cases});
     std::fs::write(
         output.join("fixture.json"),
         serde_json::to_vec_pretty(&fixture).unwrap(),
@@ -160,7 +224,43 @@ fn main() -> Result<(), String> {
             program["source"].as_str().unwrap().as_bytes(),
         )?)?;
     }
+    // Textures participate in discovery, retention and pre-publication admission.
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(engine_features::FeaturesPlugin)?;
+    let textured = builder
+        .build(
+            serde_json::from_value(cases[18]["scene"].clone()).unwrap(),
+            17,
+        )?
+        .presentation();
+    let missing: Value =
+        serde_json::from_str(&renderer.missing_textures(&textured, Vec::new())).unwrap();
+    let assets: Value =
+        serde_json::from_str(&renderer.render_asset_ids(&textured, Vec::new())).unwrap();
+    if missing != json!([texture_id])
+        || assets["textures"] != json!([texture_id])
+        || renderer.prepare_scene_render_pipeline(&textured).is_ok()
+    {
+        return Err("GPU texture discovery/admission/ownership failed".into());
+    }
+    renderer.import_texture(&texture_id, &texture_bytes)?;
+    let mut wrong_grid = textured.clone();
+    let owner = wrong_grid
+        .iter_mut()
+        .find(|e| e.gpu_particle_emitter.is_some())
+        .unwrap();
+    let source = owner.gpu_particle_emitter.as_mut().unwrap();
+    source.texture.as_mut().unwrap().columns = 3;
+    owner.gpu_particle_state.as_mut().unwrap().source_hash =
+        engine_features::gpu_particles::gpu_particle_source_hash(source)?;
+    // Inactive owners are also admitted before publication, never on first visible frame.
+    owner.active = false;
+    if renderer.prepare_scene_render_pipeline(&wrong_grid).is_ok() {
+        return Err("Incompatible dormant GPU atlas admitted".into());
+    }
+
     let mut post_allocations = None;
+    let mut gpu_allocations = None;
     let mut observations = Vec::new();
     for case in &cases {
         let source: Scene =
@@ -195,6 +295,34 @@ fn main() -> Result<(), String> {
             post_allocations = Some(allocations);
         }
         let name = case["name"].as_str().unwrap();
+        if cases[18..].iter().any(|v| v["name"] == name) {
+            let count =
+                capabilities["gpu_particles"]["resources"]["allocated_owner_buffers"].clone();
+            if gpu_allocations
+                .as_ref()
+                .is_some_and(|prior| prior != &count)
+            {
+                return Err("GPU texture/curve/phase edits allocated owner buffers".into());
+            }
+            gpu_allocations = Some(count);
+            let before = capabilities["gpu_particles"]["resources"].clone();
+            let mut moving = entities.clone();
+            for _ in 0..60 {
+                for entity in &mut moving {
+                    if let (Some(source), Some(state)) =
+                        (&entity.gpu_particle_emitter, &mut entity.gpu_particle_state)
+                    {
+                        state.phase_tick = (state.phase_tick + 1) % source.lifetime_ticks;
+                    }
+                }
+                renderer.draw_entities(&moving, &[])?;
+            }
+            renderer.draw_entities(&entities, &[])?;
+            let after: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+            if after["gpu_particles"]["resources"] != before {
+                return Err("Steady-state GPU particles allocated buffers".into());
+            }
+        }
         std::fs::write(output.join(format!("{name}.png")), capture.png_bytes()?)
             .map_err(|e| e.to_string())?;
         if engine.checkpoint()? != checkpoint {
@@ -241,6 +369,15 @@ fn main() -> Result<(), String> {
         }
         let pixel =
             |x: usize, y: usize| capture.rgba[(y * 320 + x) * 4..(y * 320 + x) * 4 + 4].to_vec();
+        if (name == "gpu_texture" || name == "gpu_frame_clamp")
+            && (pixel(160, 120)[0] <= pixel(160, 120)[2]
+                || pixel(160, 120)[1] <= pixel(160, 120)[2])
+        {
+            return Err("GPU atlas did not select yellow cell".into());
+        }
+        if name == "gpu_flipbook" && pixel(160, 120)[1] <= pixel(160, 120)[0] {
+            return Err("GPU atlas did not wrap to green cell".into());
+        }
         if name == "post_depth" && pixel(160, 120)[1] <= pixel(160, 120)[0].saturating_add(40) {
             return Err("Depth effect did not identify opaque center".into());
         }
@@ -257,6 +394,12 @@ fn main() -> Result<(), String> {
         (11, 13),
         (14, 15),
         (15, 16),
+        (18, 19),
+        (18, 20),
+        (18, 21),
+        (18, 22),
+        (18, 23),
+        (19, 24),
     ] {
         if observations[a]["pixel_sha256"] == observations[b]["pixel_sha256"] {
             return Err("Expected visual difference absent".into());
@@ -382,7 +525,7 @@ fn main() -> Result<(), String> {
     if renderer.capture_rgba()?.pixel_sha256() != baseline {
         return Err("Candidate admission evicted live GPU population".into());
     }
-    let report = json!({"passed":true,"post_live_edits_reuse_targets":true,"post_resize_roundtrip":true,"post_rejected_candidates_preserved_pixels":true,"gpu_candidate_cancellation_and_supersession":true,"rejected_candidates_preserved_pixels":2,"cases":observations,"capabilities":serde_json::from_str::<Value>(&renderer.capabilities_json()).unwrap()});
+    let report = json!({"passed":true,"gpu_texture_curves_reuse_buffers":true,"post_live_edits_reuse_targets":true,"post_resize_roundtrip":true,"post_rejected_candidates_preserved_pixels":true,"gpu_candidate_cancellation_and_supersession":true,"rejected_candidates_preserved_pixels":2,"cases":observations,"capabilities":serde_json::from_str::<Value>(&renderer.capabilities_json()).unwrap()});
     std::fs::write(
         output.join("native.json"),
         serde_json::to_vec_pretty(&report).unwrap(),

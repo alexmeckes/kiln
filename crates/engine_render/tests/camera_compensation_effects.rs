@@ -23,6 +23,10 @@ fn sources(opaque: bool) -> Vec<RenderEntity> {
         color: [0., 1., 0., 1.],
         additive: false,
         playing: true,
+        texture: None,
+        size_curve: Vec::new(),
+        color_curve: Vec::new(),
+        rotation_curve: Vec::new(),
     };
     let hash = engine_features::gpu_particles::gpu_particle_source_hash(&source).unwrap();
     let mut gpu = entity("gpu", "none", [0.7, 0.7, -0.3], [1.; 3]);

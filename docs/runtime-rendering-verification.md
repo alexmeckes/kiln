@@ -32,7 +32,10 @@ The server and each test must use task-owned ports/fresh output directories.
 
 The fixture checks changed procedural materials, vertex displacement over time,
 a named camera texture whose source is outside the primary view, and saved-phase
-GPU particles. Rendering must not mutate checkpoints. Redrawing a restored save
+GPU particles. Textured GPU cases independently check atlas frames, size/color/rotation
+curves, exact restored pixels and cumulative buffer allocation stability during
+phase/style changes. Texture discovery, retention and missing-image admission are
+also checked. Rendering must not mutate checkpoints. Redrawing a restored save
 must produce identical pixels on the same device/backend. WebGL2 runs the portable
 cases and must reject compute particles during admission. It does not silently
 skip them or pretend to produce equivalent CPU effects.
@@ -62,3 +65,5 @@ records the extended UI/live-fade fixtures, real browser input, native package
 save/relaunch, and Android/iOS Simulator lifecycle and exact Wasm replay checks.
 
 Recorded screen-effect results: [2026-10-30 acceptance](screen-effects-acceptance.json).
+
+Recorded GPU atlas/curve results: [2026-10-30 acceptance](gpu-particle-style-acceptance.json).

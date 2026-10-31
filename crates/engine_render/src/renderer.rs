@@ -2093,6 +2093,10 @@ impl SceneRenderer {
                         .and_then(|r| r.normal_texture.as_ref()),
                     e.sprite.as_ref().map(|s| &s.texture),
                     e.tilemap.as_ref().map(|m| &m.texture),
+                    e.gpu_particle_emitter
+                        .as_ref()
+                        .and_then(|s| s.texture.as_ref())
+                        .map(|t| &t.asset),
                 ]
             })
             .flatten()
@@ -2239,6 +2243,10 @@ impl SceneRenderer {
                         .and_then(|r| r.normal_texture.as_ref()),
                     e.sprite.as_ref().map(|s| &s.texture),
                     e.tilemap.as_ref().map(|m| &m.texture),
+                    e.gpu_particle_emitter
+                        .as_ref()
+                        .and_then(|s| s.texture.as_ref())
+                        .map(|t| &t.asset),
                 ]
                 .into_iter()
                 .flatten()
@@ -3583,6 +3591,7 @@ impl SceneRenderer {
     ) -> Result<Admission, RenderError> {
         // Reject malformed raw presentation before touching the prepared target cache.
         gpu_particles::validate(entities, self.gpu_particles_supported).map_err(error)?;
+        self.validate_gpu_particle_textures(entities)?;
         procedural::sources(entities).map_err(error)?;
         debug::extract(entities).map_err(error)?;
         lighting2d::extract(entities).map_err(error)?;

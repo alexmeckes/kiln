@@ -84,6 +84,10 @@ try {
       }),
     );
   }
+  const texture = new Uint8Array(fixture.texture_bytes);
+  check((await hash(texture)) === fixture.texture_id, 'GPU atlas hash differs');
+  renderer.import_texture(fixture.texture_id, texture);
+  let gpuAllocations;
   let postAllocations;
   const observations = [];
   for (const item of fixture.cases) {
@@ -113,6 +117,28 @@ try {
       );
       renderer.set_ui_views(simulation, JSON.stringify(layout), 1, 0, 0);
       const pixels = await capture(simulation);
+      if (item.name.startsWith('gpu_') && !['gpu_start', 'gpu_shift'].includes(item.name)) {
+        const receipt = JSON.parse(renderer.capabilities_json()).gpu_particles.resources;
+        check(
+          gpuAllocations === undefined || receipt.allocated_owner_buffers === gpuAllocations,
+          'GPU style edits allocated owner buffers',
+        );
+        gpuAllocations = receipt.allocated_owner_buffers;
+        for (let i = 0; i < 12; i++) {
+          simulation.step(1, '{}');
+          await capture(simulation);
+        }
+        simulation.restore_checkpoint(checkpoint);
+        check(
+          (await hash(await capture(simulation))) === (await hash(pixels)),
+          'GPU phase restore changed pixels',
+        );
+        check(
+          stable(JSON.parse(renderer.capabilities_json()).gpu_particles.resources) ===
+            stable(receipt),
+          'GPU steady-state buffers changed',
+        );
+      }
       if (item.name.startsWith('post_') && item.name !== 'post_secondary') {
         const allocations = stable(JSON.parse(renderer.capabilities_json()).render_targets);
         check(
@@ -166,6 +192,13 @@ try {
         `${item.name}: restored pixels differ`,
       );
       const pixel = (x, y) => [...pixels.slice((y * 320 + x) * 4, (y * 320 + x) * 4 + 4)];
+      if (['gpu_texture', 'gpu_frame_clamp'].includes(item.name))
+        check(
+          pixel(160, 120)[0] > pixel(160, 120)[2] && pixel(160, 120)[1] > pixel(160, 120)[2],
+          'GPU atlas missed yellow cell',
+        );
+      if (item.name === 'gpu_flipbook')
+        check(pixel(160, 120)[1] > pixel(160, 120)[0], 'GPU atlas did not wrap to green cell');
       if (item.name === 'post_depth')
         check(pixel(160, 120)[1] > pixel(160, 120)[0] + 40, 'Depth effect missed opaque center');
       observations.push({
@@ -198,6 +231,17 @@ try {
       observations[6].pixel_sha256 !== observations[7].pixel_sha256,
       'GPU particle phase did not change pixels',
     );
+  if (backend !== 'webgl') {
+    check(
+      observations[19].pixel_sha256 !== observations[24].pixel_sha256,
+      'GPU clamped and looping frames were identical',
+    );
+    for (let i = 19; i < 24; i++)
+      check(
+        observations[18].pixel_sha256 !== observations[i].pixel_sha256,
+        `GPU atlas/curve ${i} had no visual effect`,
+      );
+  }
   check(
     stable(observations[11].samples.corner) === stable(observations[13].samples.corner),
     'Depth effect tinted background',

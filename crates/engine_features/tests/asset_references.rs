@@ -20,6 +20,13 @@ fn feature_declarations_resolve_authored_audio_tiles_and_optional_particle_textu
     let asset = "a".repeat(64);
     for (component, value, field, kind, declarations) in [
         (
+            engine_model::gpu_particles::GPU_PARTICLE_EMITTER,
+            json!({"texture":{"asset":asset},"playing":false}),
+            "/texture/asset",
+            AssetKind::Texture,
+            1,
+        ),
+        (
             AUDIO_SOURCE,
             json!({"asset":asset,"autoplay":false}),
             "/asset",

@@ -16,6 +16,10 @@ fn source() -> engine_model::gpu_particles::GpuParticleEmitter {
         color: [1., 0.5, 0.1, 0.7],
         additive: true,
         playing: true,
+        texture: None,
+        size_curve: Vec::new(),
+        color_curve: Vec::new(),
+        rotation_curve: Vec::new(),
     }
 }
 fn builder() -> EngineBuilder {
@@ -183,4 +187,122 @@ fn inherited_activation_and_zero_time_edits_freeze_phase() {
     assert_eq!(phase(&resumed), 5);
     resumed.advance(1, InputState::default()).unwrap();
     assert_eq!(phase(&resumed), 6);
+}
+
+#[test]
+fn omitted_options_preserve_source_bytes_and_curves_are_guarded() {
+    let source = source();
+    let legacy = r#"{"count":128,"lifetime_ticks":60,"seed":42,"position_extent":[1.0,1.0,1.0],"velocity_min":[-1.0,1.0,-1.0],"velocity_max":[1.0,2.0,1.0],"acceleration":[0.0,-1.0,0.0],"size":0.1,"color":[1.0,0.5,0.1,0.7],"additive":true,"playing":true}"#;
+    assert_eq!(serde_json::to_string(&source).unwrap(), legacy);
+    let mut valid = source.clone();
+    valid.size_curve = vec![
+        GpuParticleScalarKey {
+            time: 0.,
+            value: 0.,
+        },
+        GpuParticleScalarKey {
+            time: 1.,
+            value: 1.,
+        },
+    ];
+    valid.color_curve = vec![
+        GpuParticleColorKey {
+            time: 0.,
+            value: [1.; 4],
+        },
+        GpuParticleColorKey {
+            time: 1.,
+            value: [0.; 4],
+        },
+    ];
+    valid.rotation_curve = vec![
+        GpuParticleScalarKey {
+            time: 0.,
+            value: -10.,
+        },
+        GpuParticleScalarKey {
+            time: 1.,
+            value: 10.,
+        },
+    ];
+    valid.texture = Some(GpuParticleTexture {
+        asset: "a".repeat(64),
+        columns: 4,
+        rows: 2,
+        frame_ticks: 7,
+        looped: true,
+    });
+    valid.validate().unwrap();
+    assert_ne!(
+        gpu_particle_source_hash(&source).unwrap(),
+        gpu_particle_source_hash(&valid).unwrap()
+    );
+    for value in [
+        json!([{ "time":0, "value":1}]),
+        json!([{"time":0,"value":0},{"time":0,"value":1}]),
+        json!([{"time":0,"value":101},{"time":1,"value":1}]),
+        json!([{"time":0,"value":1},{"time":0.9,"value":1}]),
+    ] {
+        let mut malformed = serde_json::to_value(&valid).unwrap();
+        malformed["size_curve"] = value;
+        assert!(
+            serde_json::from_value::<engine_model::gpu_particles::GpuParticleEmitter>(malformed)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+    }
+    let mut too_many = valid.clone();
+    too_many.size_curve = (0..9)
+        .map(|i| GpuParticleScalarKey {
+            time: i as f32 / 8.,
+            value: 1.,
+        })
+        .collect();
+    assert!(too_many.validate().is_err());
+    let mut invalid = valid.clone();
+    invalid.rotation_curve[0].value = f32::INFINITY;
+    assert!(invalid.validate().is_err());
+    let mut invalid = valid.clone();
+    invalid.color_curve[0].value[3] = -0.1;
+    assert!(invalid.validate().is_err());
+    for (field, value) in [
+        ("asset", json!("A".repeat(64))),
+        ("rows", json!(0)),
+        ("columns", json!(65)),
+        ("frame_ticks", json!(0)),
+    ] {
+        let mut malformed = serde_json::to_value(&valid).unwrap();
+        malformed["texture"][field] = value;
+        assert!(
+            serde_json::from_value::<engine_model::gpu_particles::GpuParticleEmitter>(malformed)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+    }
+    let run = builder().build(scene(), 0).unwrap();
+    assert!(
+        run.edited_candidate(|world| {
+            world.get_mut::<GpuParticleEmitter>(ID).unwrap().0 = valid.clone();
+            Ok(())
+        })
+        .is_err()
+    );
+    let mut changed = run
+        .edited_candidate(|world| {
+            world.get_mut::<GpuParticleEmitter>(ID).unwrap().0 = valid.clone();
+            restart_gpu_particles(world, ID)
+        })
+        .unwrap();
+    changed.advance(17, InputState::default()).unwrap();
+    let mut restored = changed
+        .restored_candidate(changed.checkpoint().unwrap())
+        .unwrap();
+    changed.advance(77, InputState::default()).unwrap();
+    restored.advance(77, InputState::default()).unwrap();
+    assert_eq!(
+        changed.checkpoint().unwrap(),
+        restored.checkpoint().unwrap()
+    );
 }
