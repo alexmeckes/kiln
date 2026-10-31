@@ -83,6 +83,45 @@ rate remainder and dropped/retired counters. Restore validates bounds, ordering,
 source pins and accounting without reissuing births. GPU reconstruction mixes both
 halves of the serial, including ranges crossing 32 bits.
 
+## Shaped births
+
+Both CPU and GPU emitters use `ParticleShape` and `ParticleVelocityShape` from
+`engine_model` (also reexported through the existing CPU particle API). GPU
+`shape` and `velocity_shape` default to `{"kind":"box"}`; omitted and explicit
+box modes serialize identically to the original source, preserve its source pin,
+and use the original random lanes.
+
+```json
+{
+  "shape": {"kind":"disk", "inner_radius":0.3, "outer_radius":0.8},
+  "velocity_shape": {
+    "kind":"cone", "axis":[0,1,0], "half_angle_radians":0.6, "speed":[0.4,1.2]
+  }
+}
+```
+
+This fragment augments a complete GPU emitter. `disk` samples uniform area in
+local XY; `sphere` samples uniform volume. Radii are finite, ordered and within
+0..1000. Equal radii give a ring or spherical surface; zero radii give a point.
+Cone direction is uniform in solid angle and independent of birth position;
+`sphere` does not imply radial velocity. Cone axes have components -1..1 and
+length at least 0.001, half angles span 0..pi, and speed is uniform in the ordered
+range 0..100. Zero angle gives one direction; pi gives a full sphere.
+
+Shaped positions require zero `position_extent`; cone velocity requires zero
+`velocity_min` and `velocity_max`. These GPU fields default to zero when omitted.
+CPU emitters retain their existing defaults and inactive-range rules. Reject
+conflicting fields instead of choosing an implicit precedence. Changing a shape
+changes the source pin and requires the same explicit restart as other source edits.
+
+Positions, velocities and acceleration use the existing local/current or saved
+world-birth frame, including its rotation and scale. Distribution guarantees
+apply before that transform. Per-view bounds include outer radius and a
+conservative maximum-speed cube for cones. They may retain an offscreen narrow
+cone, but cannot discard a visible particle merely because the box fields are zero.
+Only saved inputs are exactly portable across native/Wasm; GPU transcendental
+rounding and rendered pixels need not match across devices.
+
 ## Behavior and sequence controls
 
 The same finite transport is available without custom Rust gameplay code. Bind an
@@ -185,7 +224,7 @@ pixels are presentation observations, not deterministic gameplay state.
 
 A scene admits 32 emitters and 65,536 particles, with 1–8,192 particles per emitter
 and lifetimes of 1–3,600 ticks. Inactive sources reserve capacity too. Instance
-output is 48 bytes per particle: at most 3 MiB, plus at most 32 input buffers of 6,960 bytes.
+output is 48 bytes per particle: at most 3 MiB, plus at most 32 input buffers of 7,008 bytes.
 The storage binding requirement is 393,216 bytes; each owner still uses two buffers.
 Buffers are cached by the complete sorted owner/count population and reused across
 frames. The renderer retains the active population and the latest prepared

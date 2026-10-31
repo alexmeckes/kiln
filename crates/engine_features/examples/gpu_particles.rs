@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 #[path = "support/gpu_controls.rs"]
 mod controls;
 const ID: &str = "dd100000-0000-4000-8000-000000000001";
-fn finite_report(space: GpuParticleSpace) -> Result<Value, String> {
+fn finite_report(space: GpuParticleSpace, shape: Option<Value>) -> Result<Value, String> {
     let mut scene: Scene = serde_json::from_str(include_str!(
         "../../../scripts/fixtures/gpu-particles.scene.json"
     ))
@@ -19,6 +19,14 @@ fn finite_report(space: GpuParticleSpace) -> Result<Value, String> {
         .components
         .get_mut(GPU_PARTICLE_EMITTER)
         .unwrap();
+    if let Some(shape) = shape {
+        value["shape"] = shape;
+        value["position_extent"] = json!([0, 0, 0]);
+        value["velocity_min"] = json!([0, 0, 0]);
+        value["velocity_max"] = json!([0, 0, 0]);
+        value["velocity_shape"] =
+            json!({"kind":"cone","axis":[0.3,1,0.2],"half_angle_radians":0.7,"speed":[0.1,2]});
+    }
     value["soft_distance"] = json!(0.75);
     value["count"] = json!(12);
     value["lifetime_ticks"] = json!(20);
@@ -133,9 +141,29 @@ fn report() -> Result<Value, String> {
     {
         return Err("GPU input continuation diverged".into());
     }
-    Ok(
-        json!({"controls":controls::report()?,"finite":[finite_report(GpuParticleSpace::Local)?,finite_report(GpuParticleSpace::World)?],"checkpoint_roundtrip":true,"pause_freezes_phase":true,"presentation":presentation,"saved":saved,"continued":engine.snapshot()?,"continued_checkpoint":engine.checkpoint()?,"continued_presentation":engine.presentation()}),
-    )
+    let shaped_local = finite_report(
+        GpuParticleSpace::Local,
+        Some(json!({"kind":"disk","inner_radius":0.2,"outer_radius":1})),
+    )?;
+    let shaped_world = finite_report(
+        GpuParticleSpace::World,
+        Some(json!({"kind":"sphere","inner_radius":0.5,"outer_radius":1})),
+    )?;
+    Ok(json!({
+        "shapes": [shaped_local, shaped_world],
+        "controls": controls::report()?,
+        "finite": [
+            finite_report(GpuParticleSpace::Local, None)?,
+            finite_report(GpuParticleSpace::World, None)?
+        ],
+        "checkpoint_roundtrip": true,
+        "pause_freezes_phase": true,
+        "presentation": presentation,
+        "saved": saved,
+        "continued": engine.snapshot()?,
+        "continued_checkpoint": engine.checkpoint()?,
+        "continued_presentation": engine.presentation()
+    }))
 }
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn run_gpu_particles() -> String {

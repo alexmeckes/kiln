@@ -94,7 +94,7 @@ world/local births, a secondary camera, an offscreen weighted population above t
 visible budget, and a rotated peak-size billboard at the camera edge. Camera-away
 stepping and return must match restored continuation without buffer allocations;
 complete initial/continued components and visibility receipts match native/Wasm.
-Existing cases must retain their pixels. `visibility-cost.json` records 5 warmups
+The recorded visibility-only change retained existing case pixels. `visibility-cost.json` records 5 warmups
 and 21 draw-plus-readback samples for eight 4,096-particle owners, with eight, one
 and zero owners visible. Workgroups must be 512, 64 and 0 respectively; timing
 has no latency threshold. Compare the same fixture against a pre-culling build
@@ -108,3 +108,25 @@ the isolated sequence preview. Static `WasmSimulation.editor` instances have no
 ticking feature systems and cannot establish particle aging. The browser now
 asserts that GPU state actually changes before restoration; explicit authored
 presentation roles keep native and bundled browser scene components identical.
+
+Shaped emission adds ten cases: disk/ring, sphere/shell, zero/full cone and
+transformed local/world births before and after owner movement. All ten run
+camera-away continuation, exact native/Wasm component comparison, save redraw and
+buffer-reuse checks. World births must retain pixels after owner movement; local
+births must move. WebGL explicitly rejects each compute source.
+
+`cargo test -p engine_render --features native --lib production_gpu_shape_distributions --locked -j2`
+requires a real native compute adapter. It reads the production shader output for
+8,192 samples per distribution, checking radial moments (uniform area/volume),
+radius bounds, cone angle/speed, zero-radius/equal-radius/zero-angle/pi boundaries,
+serial carry, independent position/velocity lanes and transformed ballistic motion.
+GPU readback is test-only and never enters simulation. The feature conformance
+helper additionally compares complete local/world shaped checkpoints, pending
+bursts, pause, cancellation and continuation across native/Wasm.
+
+[Shaped-emission acceptance](gpu-shapes-acceptance.json) records the current
+shader revision and compatibility comparison. On Metal and WebGPU, 57 of 58 earlier captures
+are bit-identical; the initial legacy loop differs at seven pixels by at most two
+8-bit color levels. Its authored source and source pin are unchanged. This is
+separate from the required exact save/redraw check within a build, which passes.
+Do not interpret saved-input parity as a cross-revision GPU pixel guarantee.

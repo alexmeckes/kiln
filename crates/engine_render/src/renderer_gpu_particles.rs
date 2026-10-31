@@ -1,6 +1,7 @@
 //! GPU-generated instance data. All buffers are transient, bounded and reusable.
 use super::*;
 use engine_model::gpu_particles::*;
+use engine_model::{ParticleShape, ParticleVelocityShape};
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct BirthBatch {
@@ -17,6 +18,9 @@ struct Input {
     up: [f32; 4],
     parameters: [u32; 4],
     extent_size: [f32; 4],
+    shape: [f32; 4], // kind (box/disk/sphere), inner radius, outer radius
+    cone: [f32; 4],  // axis, half angle
+    speed: [f32; 4], // kind (box/cone), min/max speed
     velocity_min: [f32; 4],
     velocity_max: [f32; 4],
     acceleration: [f32; 4],
@@ -28,6 +32,36 @@ struct Input {
     color_keys: [[[f32; 4]; 2]; MAX_GPU_PARTICLE_CURVE_KEYS],
     emission: [u32; 4],
     batches: [BirthBatch; MAX_GPU_PARTICLE_BATCHES],
+}
+// Values are validated before upload. Keep uniform encoding shared with GPU tests.
+fn shape_input(shape: &ParticleShape) -> [f32; 4] {
+    match *shape {
+        ParticleShape::Box => [0.; 4],
+        ParticleShape::Disk {
+            inner_radius,
+            outer_radius,
+        } => [1., inner_radius, outer_radius, 0.],
+        ParticleShape::Sphere {
+            inner_radius,
+            outer_radius,
+        } => [2., inner_radius, outer_radius, 0.],
+    }
+}
+fn cone_input(shape: &ParticleVelocityShape) -> [f32; 4] {
+    match *shape {
+        ParticleVelocityShape::Box => [0.; 4],
+        ParticleVelocityShape::Cone {
+            axis,
+            half_angle_radians,
+            ..
+        } => [axis[0], axis[1], axis[2], half_angle_radians],
+    }
+}
+fn speed_input(shape: &ParticleVelocityShape) -> [f32; 4] {
+    match *shape {
+        ParticleVelocityShape::Box => [0.; 4],
+        ParticleVelocityShape::Cone { speed, .. } => [1., speed[0], speed[1], 0.],
+    }
 }
 #[derive(Clone)]
 struct Owner {
@@ -620,6 +654,9 @@ impl SceneRenderer {
                     source.position_extent[2],
                     source.size,
                 ],
+                shape: shape_input(&source.shape),
+                cone: cone_input(&source.velocity_shape),
+                speed: speed_input(&source.velocity_shape),
                 velocity_min: Vec3::from_array(source.velocity_min).extend(0.).to_array(),
                 velocity_max: Vec3::from_array(source.velocity_max).extend(0.).to_array(),
                 acceleration: Vec3::from_array(source.acceleration).extend(0.).to_array(),
@@ -735,3 +772,7 @@ impl SceneRenderer {
         }
     }
 }
+
+#[cfg(all(test, feature = "native", not(target_arch = "wasm32")))]
+#[path = "renderer_gpu_shapes_tests.rs"]
+mod shape_tests;

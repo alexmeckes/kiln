@@ -124,7 +124,11 @@ try {
       // Static editor previews intentionally have no ticking systems. Effects
       // under continuation tests need the live feature runtime (or sequence preview).
       const checkpoint = simulation.checkpoint_json();
-      if (item.preview_owner || item.name.startsWith('visibility_')) {
+      if (
+        item.preview_owner ||
+        item.name.startsWith('visibility_') ||
+        item.name.startsWith('shape_')
+      ) {
         checkSame(
           JSON.parse(checkpoint).scene,
           nativeLayouts.find((v) => v.name === item.name).preview_scene,
@@ -429,6 +433,18 @@ try {
     check(
       pixels('finite_world_before') === pixels('visibility_world_detached'),
       'Offscreen owner hid world-space births',
+    );
+    for (const [a, b] of [
+      ['shape_disk', 'shape_ring'],
+      ['shape_sphere', 'shape_shell'],
+      ['shape_line', 'shape_full_cone'],
+      ['shape_local_before', 'shape_local_moved'],
+    ]) {
+      check(pixels(a) !== pixels(b), `Shaped pixels unchanged: ${a}/${b}`);
+    }
+    check(
+      pixels('shape_world_before') === pixels('shape_world_moved'),
+      'Shaped world births followed owner',
     );
     const red = (name) => observations.find((v) => v.name === name).samples.center[0];
     check(red('depth_soft_near') + 10 < red('depth_hard_near'), 'Soft intersection failed');

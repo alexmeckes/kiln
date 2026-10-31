@@ -40,38 +40,7 @@ pub const MAX_PARTICLE_LIFETIME: u32 = 3600;
 pub const MAX_PARTICLE_TIMED_BURSTS: usize = 32;
 pub const MAX_PARTICLE_BURST_PERIOD: u32 = 3600;
 
-/// Emitter-local birth positions. Shaped distributions require the legacy
-/// position ranges to retain their defaults so there is only one authority.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ParticleShape {
-    #[default]
-    Box,
-    /// Uniform area in the local XY plane; equal radii produce a ring.
-    Disk {
-        inner_radius: f32,
-        outer_radius: f32,
-    },
-    /// Uniform volume; equal radii produce a spherical surface.
-    Sphere {
-        inner_radius: f32,
-        outer_radius: f32,
-    },
-}
-
-/// Emitter-local birth velocities. Cone sampling is uniform in solid angle and
-/// independent of the position shape; speed is uniform within the given range.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ParticleVelocityShape {
-    #[default]
-    Box,
-    Cone {
-        axis: [f32; 3],
-        half_angle_radians: f32,
-        speed: [f32; 2],
-    },
-}
+pub use engine_model::{ParticleShape, ParticleVelocityShape};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

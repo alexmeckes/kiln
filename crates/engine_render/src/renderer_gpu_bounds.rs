@@ -1,5 +1,6 @@
 //! Conservative per-view rejection only. No particle simulation or saved state lives here.
 use engine_model::gpu_particles::{GpuParticleEmitter, GpuParticleState};
+use engine_model::{ParticleShape, ParticleVelocityShape};
 use glam::{DMat4, DVec3, DVec4, Mat4};
 
 #[derive(Clone, Copy)]
@@ -9,9 +10,24 @@ struct Bounds {
 }
 
 fn bounds(source: &GpuParticleEmitter, model: Mat4, age: Option<u32>) -> Bounds {
-    let extent = DVec3::from_array(source.position_extent.map(f64::from));
-    let lo = DVec3::from_array(source.velocity_min.map(f64::from));
-    let hi = DVec3::from_array(source.velocity_max.map(f64::from));
+    let extent = match source.shape {
+        ParticleShape::Box => DVec3::from_array(source.position_extent.map(f64::from)),
+        ParticleShape::Disk { outer_radius, .. } => {
+            DVec3::new(f64::from(outer_radius), f64::from(outer_radius), 0.)
+        }
+        ParticleShape::Sphere { outer_radius, .. } => DVec3::splat(f64::from(outer_radius)),
+    };
+    let (lo, hi) = match source.velocity_shape {
+        ParticleVelocityShape::Box => (
+            DVec3::from_array(source.velocity_min.map(f64::from)),
+            DVec3::from_array(source.velocity_max.map(f64::from)),
+        ),
+        // A speed cube encloses every cone orientation, including a full sphere.
+        ParticleVelocityShape::Cone { speed, .. } => (
+            -DVec3::splat(f64::from(speed[1])),
+            DVec3::splat(f64::from(speed[1])),
+        ),
+    };
     let acceleration = DVec3::from_array(source.acceleration.map(f64::from));
     let (center, half) = if let Some(ticks) = age {
         let t = f64::from(ticks) / 60.;
@@ -128,6 +144,30 @@ mod tests {
     }
     fn pose(x: f32, y: f32, z: f32) -> Mat4 {
         Mat4::from_translation(glam::Vec3::new(x, y, z))
+    }
+    #[test]
+    fn shaped_radius_and_cone_motion_keep_visible_edges() {
+        let mut s = source();
+        let state = state();
+        assert!(!visible(&s, &state, pose(2., 0., 0.5), Mat4::IDENTITY));
+        s.shape = ParticleShape::Disk {
+            inner_radius: 1.,
+            outer_radius: 1.,
+        };
+        assert!(visible(&s, &state, pose(2., 0., 0.5), Mat4::IDENTITY));
+        s.shape = ParticleShape::Sphere {
+            inner_radius: 0.,
+            outer_radius: 1.,
+        };
+        assert!(visible(&s, &state, pose(0., 0., 2.), Mat4::IDENTITY));
+        s.shape = ParticleShape::Box;
+        s.velocity_shape = ParticleVelocityShape::Cone {
+            axis: [-1., 0., 0.],
+            half_angle_radians: 0.,
+            speed: [1., 1.],
+        };
+        assert!(visible(&s, &state, pose(2., 0., 0.5), Mat4::IDENTITY));
+        assert!(!visible(&s, &state, pose(5., 0., 0.5), Mat4::IDENTITY));
     }
     #[test]
     fn all_six_planes_and_grazing_squares() {

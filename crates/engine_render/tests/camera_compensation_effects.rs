@@ -12,6 +12,8 @@ fn entity(id: &str, kind: &str, position: [f32; 3], scale: [f32; 3]) -> RenderEn
 }
 fn sources(opaque: bool) -> Vec<RenderEntity> {
     let source = GpuParticleEmitter {
+        shape: Default::default(),
+        velocity_shape: Default::default(),
         count: 1,
         lifetime_ticks: 120,
         seed: 73,

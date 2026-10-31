@@ -2,6 +2,8 @@
 #[path = "../../engine_features/examples/support/gpu_controls.rs"]
 #[allow(dead_code)]
 mod gpu_controls;
+#[path = "support/gpu_shapes.rs"]
+mod gpu_shapes;
 #[path = "support/gpu_visibility.rs"]
 mod gpu_visibility;
 #[path = "../../engine_features/examples/support/presentation_surfaces.rs"]
@@ -56,6 +58,8 @@ fn gpu_scene(phase: u32) -> Value {
         .unwrap();
     components.remove("engine.shape@1");
     let source = engine_model::gpu_particles::GpuParticleEmitter {
+        shape: Default::default(),
+        velocity_shape: Default::default(),
         count: 2048,
         lifetime_ticks: 120,
         seed: 73,
@@ -450,6 +454,7 @@ fn main() -> Result<(), String> {
         cases.push(json!({"name":name,"scene":gpu_controls::scene(),"time":0,"requires_compute":true,"preview_owner":gpu_controls::OWNER,"preview_ticks":ticks}));
     }
     cases.extend(gpu_visibility::cases(&cases, &camera)?);
+    cases.extend(gpu_shapes::cases(gpu_scene(0))?);
     let fixture = json!({"texture_id":texture_id,"texture_bytes":texture_bytes,"program":program,"program_id":id,"post_programs":post_programs,"camera":camera,"cases":cases});
     std::fs::write(
         output.join("fixture.json"),
@@ -755,7 +760,7 @@ fn main() -> Result<(), String> {
         if name == "post_depth" && pixel(160, 120)[1] <= pixel(160, 120)[0].saturating_add(40) {
             return Err("Depth effect did not identify opaque center".into());
         }
-        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued}));
+        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_") || name.starts_with("shape_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued}));
     }
     for (a, b) in [
         (0, 1),
@@ -788,6 +793,19 @@ fn main() -> Result<(), String> {
         || pixels("finite_world_moved") == pixels("finite_restarted")
     {
         return Err("Finite world/local birth or lifetime control pixels failed".into());
+    }
+    for (a, b) in [
+        ("shape_disk", "shape_ring"),
+        ("shape_sphere", "shape_shell"),
+        ("shape_line", "shape_full_cone"),
+        ("shape_local_before", "shape_local_moved"),
+    ] {
+        if pixels(a) == pixels(b) {
+            return Err(format!("Shaped pixels unchanged: {a}/{b}"));
+        }
+    }
+    if pixels("shape_world_before") != pixels("shape_world_moved") {
+        return Err("Shaped world births followed the owner".into());
     }
     let center = |name: &str| {
         observations.iter().find(|v| v["name"] == name).unwrap()["samples"]["center"][0]

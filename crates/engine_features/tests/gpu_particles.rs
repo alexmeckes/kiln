@@ -5,6 +5,8 @@ use serde_json::json;
 const ID: &str = "dd100000-0000-4000-8000-000000000001";
 fn source() -> engine_model::gpu_particles::GpuParticleEmitter {
     engine_model::gpu_particles::GpuParticleEmitter {
+        shape: Default::default(),
+        velocity_shape: Default::default(),
         count: 128,
         lifetime_ticks: 60,
         seed: 42,
@@ -494,5 +496,74 @@ fn soft_distance_is_bounded_source_pinned_and_legacy_omitted() {
     for value in [-0.1, 100.1, f32::INFINITY, f32::NAN] {
         source.soft_distance = value;
         assert!(source.validate().is_err());
+    }
+}
+
+#[test]
+fn box_defaults_preserve_the_recorded_legacy_source_pin() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../scripts/fixtures/gpu-particles.scene.json"
+    ))
+    .unwrap();
+    let mut value = fixture["entities"][ID]["components"][GPU_PARTICLE_EMITTER].clone();
+    let source: engine_model::gpu_particles::GpuParticleEmitter =
+        serde_json::from_value(value.clone()).unwrap();
+    // Recorded before shaped emission was introduced; catches default serialization drift.
+    assert_eq!(
+        gpu_particle_source_hash(&source).unwrap(),
+        "4671b47eb9cb97bcf242e4231d36bd0fae000555e17ff51871573e19e9b5677e"
+    );
+    let bytes = serde_json::to_vec(&source).unwrap();
+    value["shape"] = json!({"kind":"box"});
+    value["velocity_shape"] = json!({"kind":"box"});
+    let explicit: engine_model::gpu_particles::GpuParticleEmitter =
+        serde_json::from_value(value).unwrap();
+    assert_eq!(serde_json::to_vec(&explicit).unwrap(), bytes);
+}
+
+#[test]
+fn shaped_sources_reject_ambiguous_ranges_and_invalid_distributions() {
+    use engine_model::{ParticleShape, ParticleVelocityShape};
+    let mut s = source();
+    s.shape = ParticleShape::Disk {
+        inner_radius: 0.5,
+        outer_radius: 1.,
+    };
+    assert!(s.validate().is_err());
+    s.position_extent = [0.; 3];
+    assert!(s.validate().is_ok());
+    for (inner_radius, outer_radius) in [(-1., 1.), (2., 1.), (0., 1001.), (0., f32::NAN)] {
+        s.shape = ParticleShape::Sphere {
+            inner_radius,
+            outer_radius,
+        };
+        assert!(s.validate().is_err());
+    }
+    s.shape = ParticleShape::Sphere {
+        inner_radius: 1.,
+        outer_radius: 1.,
+    };
+    s.velocity_shape = ParticleVelocityShape::Cone {
+        axis: [0., 1., 0.],
+        half_angle_radians: 0.5,
+        speed: [1., 2.],
+    };
+    assert!(s.validate().is_err());
+    s.velocity_min = [0.; 3];
+    s.velocity_max = [0.; 3];
+    assert!(s.validate().is_ok());
+    for (axis, angle, speed) in [
+        ([0.; 3], 0.5, [1., 2.]),
+        ([2., 0., 0.], 0.5, [1., 2.]),
+        ([0., 1., 0.], 4., [1., 2.]),
+        ([0., 1., 0.], 0.5, [2., 1.]),
+        ([0., 1., 0.], 0.5, [0., 101.]),
+    ] {
+        s.velocity_shape = ParticleVelocityShape::Cone {
+            axis,
+            half_angle_radians: angle,
+            speed,
+        };
+        assert!(s.validate().is_err());
     }
 }

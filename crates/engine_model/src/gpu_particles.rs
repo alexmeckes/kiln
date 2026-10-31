@@ -1,4 +1,5 @@
 //! Explicit compute-only visual particles. No per-particle simulation authority.
+use crate::{ParticleShape, ParticleVelocityShape};
 use serde::{Deserialize, Serialize};
 pub const GPU_PARTICLE_EMITTER: &str = "engine.gpu_particle_emitter@1";
 pub const GPU_PARTICLE_STATE: &str = "engine.gpu_particle_state@1";
@@ -79,8 +80,16 @@ pub struct GpuParticleEmitter {
     pub count: u32,
     pub lifetime_ticks: u32,
     pub seed: u32,
+    /// Omitted box retains the original serialized source and random lanes.
+    #[serde(default, skip_serializing_if = "ParticleShape::is_box")]
+    pub shape: ParticleShape,
+    #[serde(default, skip_serializing_if = "ParticleVelocityShape::is_box")]
+    pub velocity_shape: ParticleVelocityShape,
+    #[serde(default)]
     pub position_extent: [f32; 3],
+    #[serde(default)]
     pub velocity_min: [f32; 3],
+    #[serde(default)]
     pub velocity_max: [f32; 3],
     pub acceleration: [f32; 3],
     pub size: f32,
@@ -115,6 +124,18 @@ fn playing() -> bool {
 }
 impl GpuParticleEmitter {
     pub fn validate(&self) -> Result<(), String> {
+        self.shape.validate()?;
+        self.velocity_shape.validate()?;
+        if !self.shape.is_box() && self.position_extent != [0.; 3] {
+            return Err("GPU disk/sphere shapes require zero position_extent; offset the emitter transform instead".into());
+        }
+        if !self.velocity_shape.is_box()
+            && (self.velocity_min != [0.; 3] || self.velocity_max != [0.; 3])
+        {
+            return Err(
+                "GPU cone velocity requires zero velocity_min/max; use cone speed and axis".into(),
+            );
+        }
         if !(1..=MAX_GPU_PARTICLES_PER_EMITTER).contains(&self.count)
             || !(1..=3600).contains(&self.lifetime_ticks)
         {

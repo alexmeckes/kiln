@@ -120,52 +120,19 @@ pub fn validate_particle_emitter(source: &ParticleEmitter) -> Result<(), String>
 
 fn validate_shapes(source: &ParticleEmitter) -> Result<(), String> {
     let defaults = ParticleEmitter::default();
-    match source.shape {
-        ParticleShape::Box => {}
-        ParticleShape::Disk {
-            inner_radius,
-            outer_radius,
-        }
-        | ParticleShape::Sphere {
-            inner_radius,
-            outer_radius,
-        } => {
-            if !inner_radius.is_finite()
-                || !outer_radius.is_finite()
-                || !(0.0..=1000.).contains(&inner_radius)
-                || !(inner_radius..=1000.).contains(&outer_radius)
-            {
-                return Err(
-                    "Particle shape radii must be finite and ordered within 0..1000".into(),
-                );
-            }
-            if source.position_min != defaults.position_min
-                || source.position_max != defaults.position_max
-            {
-                return Err("Disk/sphere particle shapes require default position_min/max; move the emitter transform to offset the shape".into());
-            }
-        }
-    }
-    if let ParticleVelocityShape::Cone {
-        axis,
-        half_angle_radians,
-        speed,
-    } = source.velocity_shape
+    source.shape.validate()?;
+    source.velocity_shape.validate()?;
+    if !source.shape.is_box()
+        && (source.position_min != defaults.position_min
+            || source.position_max != defaults.position_max)
     {
-        if !vector_bounded(&axis, 1.)
-            || glam::Vec3::from_array(axis).length_squared() < 0.000001
-            || !half_angle_radians.is_finite()
-            || !(0.0..=std::f32::consts::PI).contains(&half_angle_radians)
-            || !range(&speed[..1], &speed[1..], 100.)
-            || speed[0] < 0.
-        {
-            return Err("Particle cone requires a nonzero axis (components -1..1, length at least 0.001), half angle 0..pi and ordered speed 0..100".into());
-        }
-        if source.velocity_min != defaults.velocity_min
-            || source.velocity_max != defaults.velocity_max
-        {
-            return Err("Cone particle velocity requires default velocity_min/max; use cone speed and axis for velocity".into());
-        }
+        return Err("Disk/sphere particle shapes require default position_min/max; move the emitter transform to offset the shape".into());
+    }
+    if !source.velocity_shape.is_box()
+        && (source.velocity_min != defaults.velocity_min
+            || source.velocity_max != defaults.velocity_max)
+    {
+        return Err("Cone particle velocity requires default velocity_min/max; use cone speed and axis for velocity".into());
     }
     Ok(())
 }

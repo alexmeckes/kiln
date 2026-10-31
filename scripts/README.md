@@ -1134,3 +1134,11 @@ eight 4,096-particle GPU emitters with eight/one/zero owners visible, measured w
 blocking readback. Dispatch counts are asserted; noisy timing is diagnostic.
 `check-runtime-rendering.mjs` checks camera re-entry, independent secondary views,
 finite world/local births and saved continuation. See [visibility verification](../docs/runtime-rendering-verification.md).
+
+The GPU particle fixture also covers disk/ring, sphere/shell and cone emission,
+with shared native/browser scenes and exact native/Wasm saved-input continuation.
+For distribution statistics, run the native renderer library test
+`production_gpu_shape_distributions_and_transformed_motion` with `--features native`;
+it requires a real compute adapter and reads transient GPU output only in the test.
+See [the verification guide](../docs/runtime-rendering-verification.md) for commands
+and backend limits. Reuse the SDK cache and retain only reports/captures after the proof.

@@ -7,6 +7,9 @@ struct Input {
     up: vec4<f32>,
     parameters: vec4<u32>, // count, phase ticks, lifetime ticks, seed
     extent_size: vec4<f32>,
+    shape: vec4<f32>, // kind, inner radius, outer radius
+    cone: vec4<f32>, // axis, half angle
+    speed: vec4<f32>, // kind, min speed, max speed
     velocity_min: vec4<f32>,
     velocity_max: vec4<f32>,
     acceleration: vec4<f32>,
@@ -57,6 +60,33 @@ fn color_curve(age: f32) -> vec4<f32> {
     }
     return source.color_keys[source.curves.y-1u].value;
 }
+// Independent lanes preserve the original box path and avoid coupling position
+// and velocity. Area/volume and solid-angle measures match CPU shape semantics.
+fn shaped_position(key: u32) -> vec3<f32> {
+    let inner=source.shape.y; let outer=source.shape.z;
+    let angle=6.283185307179586*random(key ^ 16u);
+    let circle=vec2<f32>(cos(angle),sin(angle));
+    let u=random(key ^ 18u);
+    if source.shape.x == 1.0 {
+        let radius=sqrt(inner*inner+(outer*outer-inner*inner)*u);
+        return vec3<f32>(circle*radius,0.0);
+    }
+    let radius=pow(inner*inner*inner+(outer*outer*outer-inner*inner*inner)*u,1.0/3.0);
+    let z=1.0-2.0*random(key ^ 17u);
+    let ring=circle*sqrt(max(0.0,1.0-z*z));
+    return vec3<f32>(ring,z)*radius;
+}
+fn cone_velocity(key: u32) -> vec3<f32> {
+    let axis=normalize(source.cone.xyz);
+    let reference=select(vec3<f32>(0.0,1.0,0.0),vec3<f32>(1.0,0.0,0.0),abs(axis.x)<0.9);
+    let tangent=normalize(cross(axis,reference));
+    let bitangent=cross(axis,tangent);
+    let cosine=1.0-random(key ^ 24u)*(1.0-cos(source.cone.w));
+    let angle=6.283185307179586*random(key ^ 23u);
+    let ring=vec2<f32>(cos(angle),sin(angle))*sqrt(max(0.0,1.0-cosine*cosine));
+    let direction=axis*cosine+tangent*ring.x+bitangent*ring.y;
+    return direction*mix(source.speed.y,source.speed.z,random(key ^ 25u));
+}
 @compute @workgroup_size(64)
 fn simulate(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
@@ -82,8 +112,20 @@ fn simulate(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let age = f32(phase) / 60.0;
     let fraction = f32(phase) / f32(source.parameters.z);
-    let position = (vec3<f32>(random(key),random(key ^ 1u),random(key ^ 2u))*2.0-1.0)*source.extent_size.xyz;
-    let velocity = mix(source.velocity_min.xyz,source.velocity_max.xyz,vec3<f32>(random(key ^ 3u),random(key ^ 4u),random(key ^ 5u)));
+    // The box branches retain their original random lanes and arithmetic.
+    // Uniform modes avoid evaluating an unused distribution for every particle.
+    var position: vec3<f32>;
+    if source.shape.x == 0.0 {
+        position = (vec3<f32>(random(key),random(key ^ 1u),random(key ^ 2u))*2.0-1.0)*source.extent_size.xyz;
+    } else {
+        position = shaped_position(key);
+    }
+    var velocity: vec3<f32>;
+    if source.speed.x == 0.0 {
+        velocity = mix(source.velocity_min.xyz,source.velocity_max.xyz,vec3<f32>(random(key ^ 3u),random(key ^ 4u),random(key ^ 5u)));
+    } else {
+        velocity = cone_velocity(key);
+    }
     let world = model * vec4<f32>(position + velocity*age + source.acceleration.xyz*(0.5*age*age),1.0);
     particles[i].position_size = vec4<f32>(world.xyz,scalar_curve(source.size_keys,source.curves.x,fraction,source.extent_size.w));
     particles[i].color = color_curve(fraction);

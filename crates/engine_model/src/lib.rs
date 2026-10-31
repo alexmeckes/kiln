@@ -52,6 +52,8 @@ mod render_extension_validation;
 pub use render_detail::{LodDefinition, MeshLevel, MeshLodDefinition};
 mod debug_draw;
 pub mod gpu_particles;
+mod particle_shapes;
+pub use particle_shapes::{ParticleShape, ParticleVelocityShape};
 pub mod instances;
 mod render_pipeline;
 mod render_resolution;
