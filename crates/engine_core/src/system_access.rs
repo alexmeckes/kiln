@@ -405,6 +405,18 @@ impl SystemWorld<'_> {
         Ok(())
     }
 
+    pub fn guard_atomic_reservation(
+        &self,
+        batch: &mut crate::atomic_commands::AtomicCommandBatch,
+        id: &reservations::ReservationId,
+    ) -> Result<(), String> {
+        self.permit(RESERVATIONS, false)?;
+        self.permit(SCOPES, false)?;
+        self.permit(ENTITIES, false)?;
+        batch.guard_reservation(self.world, id)?;
+        Ok(())
+    }
+
     /// Observe one component or its absence on an exact live incarnation.
     pub fn observe_atomic_component<T: Component>(
         &self,

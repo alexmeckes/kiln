@@ -1,4 +1,6 @@
 //! Complete-state contention proof, independent of any game's interaction rules.
+#[path = "reservation_guards.rs"]
+pub mod atomic;
 use engine_core::{
     Engine, EngineBuilder, EngineWorld, EntityBatch, InputState,
     deferred_commands::DeferredCommandsPlugin,
@@ -302,6 +304,6 @@ pub fn run() -> Result<Value, String> {
         );
     }
     Ok(
-        json!({"passed":true,"assertions":["fifo_two_slots_four_actors","weighted_head_blocks_bypass","immediate_release_boundary_grants","recursive_scope_cancel","claimant_and_pool_incarnation_reuse","paused_boundary_without_tick","withdraw_waiter","deferred_destruction_before_grants","no_restore_cleanup","terminal_receipts_do_not_pin_scopes","complete_json_restored_continuation"],"metrics":{"cases":8,"continued_boundaries_each":8},"trials":trials}),
+        json!({"passed":true,"assertions":["fifo_two_slots_four_actors","weighted_head_blocks_bypass","immediate_release_boundary_grants","recursive_scope_cancel","claimant_and_pool_incarnation_reuse","paused_boundary_without_tick","withdraw_waiter","deferred_destruction_before_grants","no_restore_cleanup","terminal_receipts_do_not_pin_scopes","complete_json_restored_continuation"],"metrics":{"cases":8,"continued_boundaries_each":8},"trials":trials,"atomic_guards":atomic::run()?}),
     )
 }

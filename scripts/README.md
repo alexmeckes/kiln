@@ -6,6 +6,10 @@ contention cases. It reuses the SDK target (`-j2`), requires 12 GiB free and the
 evidence budget, retains compressed traces/bindings and creates no new game.
 See the [reservation contract](../docs/reservations.md).
 
+The reservation proof also verifies atomic grant guards: twelve cases of mixed
+commit, invalidation, paused execution and complete native/Wasm save continuation.
+It retains the original eight contention cases and uses the same SDK cache.
+
 The existing runtime-rendering proof also covers [CPU effect materials](../docs/effect-materials.md): native/Wasm initial and continued scene equality, same-backend saved pixels, rejection recovery and stable geometry-buffer/target capacity. It reuses the SDK cache and adds no game project.
 
 For renderer allocation work, `check-render-hotpaths.py` alternates two prebuilt

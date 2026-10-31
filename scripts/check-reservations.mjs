@@ -14,7 +14,7 @@ mkdirSync(output, { recursive: false });
 const report = {
   passed: false,
   scope:
-    'Exact every-boundary native dev/Node-Wasm release FIFO capacity, scoped cancellation, claimant/pool incarnation expiry and complete JSON-restored continuation. Shared SDK targets; no game, device or performance claim.',
+    'Exact every-boundary native dev/Node-Wasm release FIFO capacity, scoped cancellation, claimant/pool incarnation expiry and complete JSON-restored continuation; atomic grant preconditions reject mixed effects after invalidation. Shared SDK targets; no game, device or performance claim.',
 };
 const run = (program, args, capture = false) =>
   execFileSync(program, args, {
@@ -43,6 +43,9 @@ try {
   assert.equal(native.result.passed, true);
   assert.equal(native.result.trials.length, 8);
   for (const trial of native.result.trials) assert.equal(trial.samples.length, 8);
+  assert.equal(native.result.atomic_guards.passed, true);
+  assert.equal(native.result.atomic_guards.trials.length, 12);
+  for (const trial of native.result.atomic_guards.trials) assert.equal(trial.samples.length, 4);
   run('cargo', ['build', ...common, '--release', '--target', 'wasm32-unknown-unknown']);
   const wasm = resolve(root, `target/wasm32-unknown-unknown/release/examples/${name}.wasm`);
   run(process.env.WASM_BINDGEN || resolve(root, '.tools/bin/wasm-bindgen'), [
@@ -63,8 +66,18 @@ try {
   );
   report.native_trace = 'native.json.gz';
   report.wasm_trace = 'wasm.json.gz';
-  report.assertions = native.result.assertions;
-  report.metrics = native.result.metrics;
+  report.assertions = [
+    ...native.result.assertions,
+    'atomic_grant_preconditions_before_mixed_effects',
+    'paused_and_saved_stale_guards_do_not_renew',
+    'guard_does_not_consume_grant',
+    'competing_batches_preserve_existing_cas',
+  ];
+  report.metrics = {
+    ...native.result.metrics,
+    atomic_guard_cases: 12,
+    atomic_guard_boundaries_each: 4,
+  };
   report.native_sha256 = createHash('sha256')
     .update(readFileSync(resolve(root, `target/debug/examples/${name}`)))
     .digest('hex');

@@ -71,6 +71,9 @@ stale owners before cleanup. Paused boundaries settle requests, while restore
 preserves historical state without grants. Bounded terminal receipts require
 acknowledgement. This is logical coordination, not automatic navigation or
 multi-resource deadlock prevention.
+Opt-in [atomic reservation guards](atomic-commands.md#live-reservation-preconditions)
+recheck exact live grants before mixed batch effects. Saves retain stale handles
+without renewing them; successful guards do not consume grants.
 
 [Material outlines](material-outlines.md) add opt-in, depth-aware outer silhouettes
 for opaque and cutout 3D objects, with linear RGB and 1..4 internal-pixel widths.

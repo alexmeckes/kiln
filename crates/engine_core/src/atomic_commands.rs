@@ -7,10 +7,12 @@ use crate::messages::Message;
 use crate::scopes::ScopeId;
 use std::marker::PhantomData;
 mod components;
+mod reservation_guards;
 pub use components::{
     AtomicComponentObservation, MAX_ATOMIC_COMPONENT_BYTES, MAX_ATOMIC_COMPONENT_WRITES,
     MAX_ATOMIC_COMPONENTS,
 };
+pub use reservation_guards::MAX_ATOMIC_RESERVATION_GUARDS;
 
 pub const MAX_ATOMIC_RESOURCES: usize = 32;
 pub const MAX_ATOMIC_RESOURCE_WRITES: usize = 32;
@@ -93,6 +95,7 @@ pub(crate) struct AtomicRegistry {
     components: BTreeSet<String>,
     // Derived only at explicit component opt-in; absent from catalog and saves.
     component_scratch: BTreeSet<String>,
+    reservation_guards: bool,
 }
 pub(crate) fn installed(registry: &Registry) -> bool {
     registry.atomic_commands.is_some()
@@ -168,6 +171,8 @@ pub struct AtomicCommandBatch {
     resource_guards: Vec<ResourceGuard>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     component_guards: Vec<components::ComponentGuard>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reservation_guards: Vec<crate::reservations::ReservationId>,
 }
 impl AtomicCommandBatch {
     pub fn new(entities: EntityBatch) -> Self {
@@ -190,6 +195,7 @@ impl AtomicCommandBatch {
             .iter()
             .map(|guard| guard.resource.as_str())
             .chain(components::read_names(&self.component_guards))
+            .chain(reservation_guards::read_names(&self.reservation_guards))
     }
     /// Require the observed resource prestate at admission and execution without
     /// writing it. A resource may appear only once across guards and writes.
@@ -283,6 +289,7 @@ impl AtomicCommandBatch {
                 components: self.components,
                 resource_guards: self.resource_guards,
                 component_guards: self.component_guards,
+                reservation_guards: self.reservation_guards,
             },
         )
     }
@@ -434,6 +441,8 @@ pub(crate) struct AtomicPayload {
     resource_guards: Vec<ResourceGuard>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     component_guards: Vec<components::ComponentGuard>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reservation_guards: Vec<crate::reservations::ReservationId>,
 }
 fn source_ids(batch: &EntityBatch, removed: &BTreeSet<String>) -> BTreeSet<String> {
     batch
@@ -522,6 +531,7 @@ pub(crate) fn validate_shape(
 ) -> Result<(), String> {
     components::validate_shape(&payload.components, batch, removed)?;
     components::validate_read_shape(&payload.component_guards, &payload.components)?;
+    reservation_guards::validate_shape(&payload.reservation_guards)?;
     if payload.sources.keys().cloned().collect::<BTreeSet<_>>() != source_ids(batch, removed)
         || payload.resources.len() + payload.resource_guards.len() > MAX_ATOMIC_RESOURCE_WRITES
         || payload.messages.len() > MAX_ATOMIC_PUBLICATIONS
@@ -569,6 +579,7 @@ pub(crate) fn validate_payload(
     validate_shape(payload, batch, removed)?;
     components::validate_payload(world, &payload.components)?;
     components::validate_read_payload(world, &payload.component_guards)?;
+    reservation_guards::validate_saved(world, &payload.reservation_guards)?;
     for guard in &payload.resource_guards {
         canonical_resource(&world.registry, &guard.resource, &guard.expected)?;
     }
@@ -723,6 +734,7 @@ fn stage(
     Ok(staged)
 }
 fn check_read_guards(world: &EngineWorld, payload: &AtomicPayload) -> Result<(), String> {
+    reservation_guards::check_live(world, &payload.reservation_guards)?;
     components::check_reads(world, &payload.component_guards)?;
     for guard in &payload.resource_guards {
         if !json_equivalent(&world.resource_json(&guard.resource)?, &guard.expected) {
@@ -777,6 +789,12 @@ fn contract(registry: &AtomicRegistry) -> Value {
         value["components"] = json!({"kinds":registry.components,"conflict":"touched_component_exact_value_only",
             "absence":"tagged_absent_or_present_including_null","merge":"current_untouched_entity_fields",
             "max_kinds":MAX_ATOMIC_COMPONENTS,"max_writes":MAX_ATOMIC_COMPONENT_WRITES,"value_bytes":MAX_ATOMIC_COMPONENT_BYTES});
+    }
+    if registry.reservation_guards {
+        value["reservation_guards"] = json!({"max_guards":MAX_ATOMIC_RESERVATION_GUARDS,
+            "comparison":"exact_request_still_live_and_granted_at_admission_and_precommit",
+            "restore":"validate_history_without_live_check", "consumption":"none",
+            "permissions":["$reservations","$scopes","$entities"]});
     }
     value
 }
@@ -968,6 +986,7 @@ mod tests {
             components: vec![],
             resource_guards: vec![],
             component_guards: vec![],
+            reservation_guards: vec![],
         };
         validate_payload(w, &payload, &batch, &removed).unwrap();
         payload.sources.get_mut(OWNER).unwrap().label = "Historical source differs".into();
@@ -1014,6 +1033,7 @@ mod tests {
             components: vec![],
             resource_guards: vec![],
             component_guards: vec![],
+            reservation_guards: vec![],
         };
         validate_payload(w, &payload, &batch, &removed).unwrap();
         assert!(stage(w, &payload).is_err());
@@ -1097,6 +1117,7 @@ mod tests {
             messages: vec![],
             components: vec![],
             component_guards: vec![],
+            reservation_guards: vec![],
             resource_guards: (0..MAX_ATOMIC_RESOURCE_WRITES - 1)
                 .map(|index| ResourceGuard {
                     resource: format!("fixture.read{index}@1"),

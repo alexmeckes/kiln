@@ -168,6 +168,10 @@ Validate the complete candidate and reject overlapping whole-entity/component ed
 Read-only guards compare prebatch values without publishing writes or dirty entries;
 static restore must preserve stale observations. Recheck named read permissions at
 submission, distinguish absence from null, and share guard/write capacity bounds.
+Opt-in reservation guards recheck exact live grants at capture, admission and
+precommit; never consume or renew them. Restore validates serial history without
+requiring retained receipts or live grants. Earlier deferred destruction invalidates
+a grant before reservation cleanup; all guarded effects publish together or none do.
 
 `docs/value-modifiers.md` defines typed scalar bases and scoped additive,
 multiplicative and priority-override contributions. Consumers explicitly read

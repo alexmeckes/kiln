@@ -209,3 +209,9 @@ Pool creation additionally reads `$entities`; request and live-grant checking
 read `$entities` and `$scopes`. Historical observations need only ledger read.
 `$scopes` write retains broad cancellation authority without ledger permission.
 See [reservations](reservations.md) for FIFO, expiry, retirement and save semantics.
+
+Atomic reservation guards require `$reservations`, `$scopes` and `$entities` reads
+at capture and both checked submission methods, including prebuilt batches.
+`guard_atomic_reservation` grants no write authority; the atomic contract must opt
+in through `enable_atomic_reservation_guards`. See
+[reservation preconditions](atomic-commands.md#live-reservation-preconditions).

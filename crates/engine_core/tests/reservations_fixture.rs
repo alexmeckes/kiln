@@ -526,3 +526,297 @@ fn independent_pools_and_sibling_actions_on_one_actor_do_not_block_or_cancel_eac
     assert!(e.world().reservation_is_held(&h.claims[2]).unwrap());
     assert!(e.world().reservation_is_held(&independent).unwrap());
 }
+
+#[test]
+fn reservation_guard_admission_is_atomic_and_requires_a_live_grant() {
+    use engine_core::atomic_commands::AtomicCommandBatch;
+    use engine_core::deferred_commands::DEFERRED_COMMANDS;
+    let (mut e, h) = fixture::atomic::setup().unwrap();
+    let mut batch = AtomicCommandBatch::default();
+    let empty = json!(batch);
+    assert!(batch.guard_reservation(e.world(), &h.waiter).is_err());
+    assert_eq!(json!(batch), empty);
+    batch.guard_reservation(e.world(), &h.claim).unwrap();
+    let captured = json!(batch);
+    assert!(batch.guard_reservation(e.world(), &h.claim).is_err());
+    assert_eq!(json!(batch), captured);
+    fixture::edit(&mut e, |w| {
+        w.release_reservation(&h.claim)?;
+        let before = w.resource_json(DEFERRED_COMMANDS)?;
+        let owner = w.entity_lifetime(fixture::ACTORS[2]).unwrap();
+        assert!(w.defer_atomic_batch(&owner, batch.clone()).is_err());
+        assert!(
+            w.defer_scoped_atomic_batch(&h.scope, batch.clone())
+                .is_err()
+        );
+        assert_eq!(w.resource_json(DEFERRED_COMMANDS)?, before);
+        assert!(
+            AtomicCommandBatch::default()
+                .guard_reservation(w, &h.claim)
+                .is_err()
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn reservation_guards_bound_distinct_requests_and_preserve_failed_capture() {
+    use engine_core::atomic_commands::{AtomicCommandBatch, MAX_ATOMIC_RESERVATION_GUARDS};
+    let (mut e, h) = fixture::atomic::setup().unwrap();
+    let mut claims = vec![];
+    fixture::edit(&mut e, |w| {
+        let pool = w.create_reservation_pool(&w.entity_lifetime(fixture::TARGET).unwrap(), 64)?;
+        for _ in 0..=MAX_ATOMIC_RESERVATION_GUARDS {
+            claims.push(w.request_reservation(&pool, &h.scope, 1)?);
+        }
+        Ok(())
+    })
+    .unwrap();
+    e.step(Default::default()).unwrap();
+    let mut batch = AtomicCommandBatch::default();
+    for claim in &claims[..MAX_ATOMIC_RESERVATION_GUARDS] {
+        batch.guard_reservation(e.world(), claim).unwrap();
+    }
+    let before = json!(batch);
+    assert!(
+        batch
+            .guard_reservation(e.world(), claims.last().unwrap())
+            .is_err()
+    );
+    assert_eq!(json!(batch), before);
+    fixture::edit(&mut e, |w| {
+        w.defer_atomic_batch(
+            &w.entity_lifetime(fixture::ACTORS[2]).unwrap(),
+            batch.clone(),
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    e.step(Default::default()).unwrap();
+}
+
+#[test]
+fn corrupt_saved_reservation_guards_reject_but_taken_history_restores() {
+    use engine_core::deferred_commands::DEFERRED_COMMANDS;
+    let (mut e, mut h) = fixture::atomic::setup().unwrap();
+    fixture::atomic::enqueue(&mut e, &mut h, "success").unwrap();
+    let saved = e.checkpoint().unwrap();
+    let original = json!(h.claim);
+    let mut invalid = vec![];
+    invalid.push(json!([original.clone(), original.clone()]));
+    invalid.push(json!(vec![original.clone(); 33]));
+    for (field, value) in [
+        ("serial", json!(0)),
+        ("serial", json!(999)),
+        ("scene_id", json!("bad")),
+        ("scene_id", json!("8e5e0000-0000-4000-8000-000000000099")),
+    ] {
+        let mut id = original.clone();
+        id[field] = value;
+        invalid.push(json!([id]));
+    }
+    for value in invalid {
+        let mut bad = saved.clone();
+        bad.resources.get_mut(DEFERRED_COMMANDS).unwrap()["pending"]["1"]["atomic"]["reservation_guards"] =
+            value;
+        rehash(&mut bad);
+        assert!(e.restored_candidate(bad).is_err());
+        assert_eq!(e.checkpoint().unwrap(), saved);
+    }
+    fixture::edit(&mut e, |w| {
+        w.release_reservation(&h.claim)?;
+        w.take_reservation_receipt(&h.claim)?;
+        Ok(())
+    })
+    .unwrap();
+    let stale = e.checkpoint().unwrap();
+    assert_eq!(
+        e.restored_candidate(stale.clone())
+            .unwrap()
+            .checkpoint()
+            .unwrap(),
+        stale
+    );
+}
+
+#[test]
+fn reservation_guard_opt_in_is_explicit_and_wire_cannot_bypass_it() {
+    use engine_core::atomic_commands::{AtomicCommandBatch, AtomicCommandsPlugin};
+    assert!(
+        EngineBuilder::new()
+            .enable_atomic_reservation_guards()
+            .is_err()
+    );
+    let mut b = EngineBuilder::new();
+    b.add_plugin(engine_core::deferred_commands::DeferredCommandsPlugin)
+        .unwrap();
+    b.add_plugin(AtomicCommandsPlugin).unwrap();
+    assert!(b.enable_atomic_reservation_guards().is_err());
+    b.add_plugin(OwnershipScopesPlugin).unwrap();
+    b.add_plugin(ReservationsPlugin).unwrap();
+    let original = b.catalog();
+    assert!(
+        original["atomic_commands"]
+            .get("reservation_guards")
+            .is_none()
+    );
+    b.enable_atomic_reservation_guards().unwrap();
+    assert_eq!(
+        b.catalog()["atomic_commands"]["reservation_guards"]["max_guards"],
+        32
+    );
+    assert!(b.enable_atomic_reservation_guards().is_err());
+    let (e, h) = fixture::atomic::setup().unwrap();
+    let mut batch = AtomicCommandBatch::default();
+    batch.guard_reservation(e.world(), &h.claim).unwrap();
+    let without = fixture::atomic::builder_with_guards(false).unwrap();
+    let (mut other, _) = fixture::atomic::setup_with(without).unwrap();
+    fixture::edit(&mut other, |w| {
+        assert!(batch.guard_reservation(w, &h.waiter).is_err());
+        let wire: AtomicCommandBatch = serde_json::from_value(json!(batch)).unwrap();
+        assert!(
+            w.defer_atomic_batch(&w.entity_lifetime(fixture::ACTORS[2]).unwrap(), wire)
+                .is_err()
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct GuardInput {
+    mode: String,
+    owner: engine_core::deferred_commands::EntityLifetime,
+    claim: ReservationId,
+    batch: engine_core::atomic_commands::AtomicCommandBatch,
+    scope: engine_core::scopes::ScopeId,
+}
+#[test]
+fn checked_reservation_guards_recheck_prebuilt_batches_and_latch_denials() {
+    use engine_core::system_access::{COMMANDS, ENTITIES, RESERVATIONS as ACCESS, SCOPES};
+    const INPUT: &str = "test.reservation_guard_input@1";
+    for mode in ["capture", "submit", "scoped"] {
+        for missing in [ACCESS, SCOPES, ENTITIES, "none"] {
+            let mut b = fixture::atomic::builder().unwrap();
+            b.register_resource(INPUT, None::<GuardInput>, |_| Ok(()))
+                .unwrap();
+            let mut descriptor = SystemDescriptor::new("test.guard_access")
+                .reads(INPUT)
+                .writes(COMMANDS);
+            for name in [ACCESS, SCOPES, ENTITIES] {
+                if name != missing {
+                    descriptor = descriptor.reads(name);
+                }
+            }
+            b.add_checked_system(descriptor, |w, _| {
+                let Some(input) = w.resource::<Option<GuardInput>>()?.unwrap().clone() else {
+                    return Ok(());
+                };
+                match input.mode.as_str() {
+                    "capture" => {
+                        let mut batch = Default::default();
+                        let _ = w.guard_atomic_reservation(&mut batch, &input.claim);
+                    }
+                    "submit" => {
+                        // Prebuilt batches must not evade read checks.
+                        let _ = w.defer_atomic_batch(&input.owner, input.batch);
+                    }
+                    _ => {
+                        let _ = w.defer_scoped_atomic_batch(&input.scope, input.batch);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+            let (mut e, h) = fixture::atomic::setup_with(b).unwrap();
+            fixture::edit(&mut e, |w| {
+                let mut batch = engine_core::atomic_commands::AtomicCommandBatch::default();
+                batch.guard_reservation(w, &h.claim)?;
+                *w.resource_mut::<Option<GuardInput>>().unwrap() = Some(GuardInput {
+                    mode: mode.into(),
+                    owner: w.entity_lifetime(fixture::ACTORS[2]).unwrap(),
+                    claim: h.claim.clone(),
+                    batch,
+                    scope: h.scope.clone(),
+                });
+                Ok(())
+            })
+            .unwrap();
+            let queue = e
+                .world()
+                .resource_json(engine_core::deferred_commands::DEFERRED_COMMANDS)
+                .unwrap();
+            let result = e.step(Default::default());
+            if missing == "none" {
+                result.unwrap();
+                if mode != "capture" {
+                    assert_eq!(e.world().pending_deferred_commands().len(), 1);
+                }
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .contains(&format!("undeclared read of {missing}"))
+                );
+                assert_eq!(
+                    e.world()
+                        .resource_json(engine_core::deferred_commands::DEFERRED_COMMANDS)
+                        .unwrap(),
+                    queue
+                );
+                assert!(e.checkpoint().is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn every_guard_must_hold_and_same_batch_destruction_uses_prestate() {
+    use engine_core::{
+        EntityBatch, atomic_commands::AtomicCommandBatch, deferred_commands::DeferredOutcome,
+    };
+    for release_second in [false, true] {
+        let (mut e, h) = fixture::atomic::setup().unwrap();
+        let mut second = None;
+        fixture::edit(&mut e, |w| {
+            let pool =
+                w.create_reservation_pool(&w.entity_lifetime(fixture::TARGET).unwrap(), 1)?;
+            second = Some(w.request_reservation(&pool, &h.scope, 1)?);
+            Ok(())
+        })
+        .unwrap();
+        e.step(Default::default()).unwrap();
+        let second = second.unwrap();
+        let mut ticket = None;
+        fixture::edit(&mut e, |w| {
+            let mut batch = AtomicCommandBatch::new(EntityBatch {
+                despawn: [fixture::TARGET.into()].into(),
+                ..Default::default()
+            });
+            batch.guard_reservation(w, &h.claim)?;
+            batch.guard_reservation(w, &second)?;
+            ticket =
+                Some(w.defer_atomic_batch(&w.entity_lifetime(fixture::ACTORS[2]).unwrap(), batch)?);
+            if release_second {
+                w.release_reservation(&second)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        e.step(Default::default()).unwrap();
+        let receipt = e.world().deferred_receipt(ticket.unwrap()).unwrap();
+        assert_eq!(
+            matches!(receipt.outcome, DeferredOutcome::Applied),
+            !release_second
+        );
+        assert_eq!(
+            matches!(receipt.outcome, DeferredOutcome::Rejected { .. }),
+            release_second
+        );
+        assert_eq!(
+            e.world().entity_lifetime(fixture::TARGET).is_some(),
+            release_second
+        );
+    }
+}

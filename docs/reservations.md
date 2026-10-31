@@ -82,10 +82,11 @@ before pool expiry, and a terminal status keeps its first reason. Already releas
 or cancelled receipts are not rewritten by later cancellation.
 
 Pool removal cancels requests, not their entire action scopes or other attached
-work. A grant observation is not a transaction guard for effects queued for a
-later boundary. Game code must recheck authorization when consuming a grant and
-own cancellation/compensation for its other work; already applied effects are
-never undone by this ledger.
+work. A plain grant observation does not guard effects queued for a later boundary.
+Use [atomic reservation guards](atomic-commands.md#live-reservation-preconditions)
+to recheck the exact live grant immediately before a batch commits. These guards
+do not consume capacity. Game code owns cancellation/compensation for other work;
+already applied effects are never undone by this ledger.
 
 Pool and request serials never recycle, including after explicit retirement. Handles
 belong to one scene's checkpoint lineage, not independently started runs that happen
@@ -141,9 +142,12 @@ The shared small fixture checks four actors/two slots, weighted FIFO head blocki
 release, recursive cancellation, owner and pool reuse, waiting withdrawal, paused
 admission and deferred destruction. Eight cases each compare eight complete saved
 continuation boundaries in native and Node-Wasm, with explicit grant/waiting oracles.
-Focused tests also exercise rejected admission, bounded retirement, rehashed corrupt
+Twelve additional atomic cases each compare four saved continuation boundaries,
+including released/taken grants, mixed effects, queued destruction and paused
+cancellation. Focused tests also exercise rejected admission, bounded retirement, rehashed corrupt
 saves and denied checked access. This is simulation evidence, not physical movement,
 GPU or device-input evidence. The helper reuses the SDK cache with two Cargo jobs,
 requires 12 GiB free and the evidence budget, pins wasm-bindgen, retains compressed
 traces, and creates no game or private Cargo target. See the
-[source-pinned acceptance](reservations-acceptance.json).
+[initial reservation acceptance](reservations-acceptance.json) and
+[atomic guard acceptance](reservation-guards-acceptance.json).

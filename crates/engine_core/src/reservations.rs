@@ -223,6 +223,17 @@ fn check_handle(world: &EngineWorld, scene: &str, serial: u64) -> Result<(), Str
     }
     Ok(())
 }
+/// Validate saved references without requiring a retained receipt or live grant.
+pub(crate) fn validate_request_history(
+    world: &EngineWorld,
+    id: &ReservationId,
+) -> Result<(), String> {
+    check_handle(world, &id.scene_id, id.serial)?;
+    if id.serial > ledger(world)?.request_serial {
+        return Err("Reservation request is from the future".into());
+    }
+    Ok(())
+}
 fn terminate(request: &mut ReservationObservation, status: ReservationStatus) {
     request.status = status;
     request.scope = None;
