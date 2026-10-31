@@ -1,6 +1,8 @@
 #[allow(dead_code)]
 #[path = "support/behavior_hierarchy.rs"]
 mod hierarchy;
+#[path = "support/behavior_regions.rs"]
+mod regions;
 #[allow(dead_code)]
 #[path = "support/behavior_tree.rs"]
 mod tree;
@@ -64,7 +66,7 @@ fn run() -> Result<Value, String> {
         }
         cases.push(json!({"kind":kind,"initial_save":checkpoint,"frames":frames,"final":e.checkpoint()?,"dormant":resumed.checkpoint()?}));
     }
-    Ok(json!({"cases":cases}))
+    Ok(json!({"cases":cases,"regions":regions::run()?}))
 }
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn run_behavior_composition() -> String {

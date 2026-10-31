@@ -342,7 +342,7 @@ inspecting authored data never executes registered commands.
 | Transitions per owner per tick           | 1       |
 
 Flat and hierarchical state machines and bounded behavior trees are implemented;
-see the composition contracts below. Parallel statechart regions, scripts, planners,
+see the composition contracts below. Nested orthogonal statechart regions, scripts, planners,
 async capability callbacks and automatic checkpoint migration remain unsupported.
 
 ## Verification
@@ -401,13 +401,101 @@ exits leaf-to-ancestor, retains the common prefix outside the transition's sourc
 and enters toward the destination, following initial children to a leaf. Ancestor
 and self transitions are external: their source exits/reenters even when the target
 is inside it. Retained ancestor clocks advance; new states start at zero. Entry
-and exit commands retain trusted callback/error quarantine semantics. There are no
-parallel regions, history pseudo-states or implicit same-tick transition loops.
+and exit commands retain trusted callback/error quarantine semantics. Each graph has one active path. Use the independent region group below for several
+paths on one entity; history pseudo-states and same-tick transition loops remain unsupported.
 
 Restore validates active paths, retained clock ordering, transition ownership,
 destination descent and decision order. Dormant worlds rebase each entry timestamp
 without advancing elapsed timers. `prepare` accepts these fields through the same
 original-guard authoring operation.
+
+## Independent state-machine regions
+
+Use `engine.behavior_regions@1` for **1..4 named FSM graphs on the same entity**.
+It is exclusive with `engine.behavior@1` and `engine.behavior_tree@1`. Every region
+uses the existing flat/hierarchical FSM executor, capability registry and validation;
+there is no second scripting language or concurrent callback execution.
+
+```json
+{"regions":[
+  {"name":"movement","behavior":{"initial":"grounded","states":[
+    {"name":"grounded","transitions":[{"to":"airborne","trigger":{"kind":"input","action":"jump"}}]},
+    {"name":"airborne"}
+  ]}},
+  {"name":"action","behavior":{"initial":"idle","states":[
+    {"name":"idle","transitions":[{"to":"attacking","trigger":{"kind":"input","action":"attack"}}]},
+    {"name":"attacking","transitions":[{"to":"idle","trigger":{"kind":"signal","name":"interrupt"}}]}
+  ]}}
+]}
+```
+
+Register the input actions in the selected factory. Each `behavior` is a complete
+ordinary graph, with its own parameters, bindings, initial state and transitions.
+State names may repeat across regions. Transitions and parent/default-child links
+stay inside their region. Across the group, limits remain **32 states, 128
+transitions, 32 parameters and 32 bindings**; the region count does not multiply
+these limits. Single FSMs and groups share the 128-owner bound.
+
+Each region has its own active path, elapsed clocks, previous input, parameter
+values, decisions and entry/exit history in `engine.behavior_regions_state@1`.
+`inspect_behavior_regions` returns these states in authored region order. One
+transition per region may run per unpaused tick. Owners run in stable UUID order;
+region groups run after single FSM owners and before behavior trees. Within a
+group, region callbacks execute in authored order. Later regions can observe
+ordinary resource/control writes from earlier callbacks. This is deterministic
+serial composition, not simultaneous evaluation or conflict arbitration.
+
+For explicit cross-region interruption, use the registered
+`behavior.region_signal` command with text arguments `region` and `name`, or
+`emit_behavior_region_signal(world, source_id, target_id, region, name)` from Rust.
+Its target must have that region at admission. Delivery uses the existing bounded
+signal queue and always occurs next tick, even when the receiving region appears
+later in the authored array. An ordinary broadcast or owner-targeted signal goes
+to every region on that owner; a region-targeted signal reaches only that named
+region. Signals delivered while locally paused/inactive are not retained for resume.
+Pending signals retain the existing UUID-not-incarnation semantics; regions do
+not turn them into lifetime-safe subscriptions.
+
+`pause_behavior_region` freezes only one region; `pause_behavior_regions` freezes
+the group while preserving individual pause flags. `behavior.region_pause`
+exposes named-region pause to authored commands (`region` text, `paused` bool).
+Local pause and inherited inactivity still sample input edges, preventing a held
+button from becoming a fresh press on resume. Global engine pause freezes the
+scheduler under its existing input policy. A pause issued during a callback does
+not abort that region's current transition; later regions observe the new flags.
+
+Use `set_behavior_region_parameter` or the registered `behavior.region_set_bool`,
+`region_set_integer`, `region_set_number`, and `region_set_text` commands. Each
+command takes `region`, `name` and the typed `value`; updates validate the target
+graph before publication. Ordinary `behavior.set_*` commands still target single
+FSM owners. Generic sequence/audio/movement capabilities work from regions using
+their own binding tables. Game code owns conflicting writes to shared targets and
+any cancellation/compensation for work started by entry commands.
+
+Restore validates ordered region coverage, source hashes, paths, clocks, input
+histories and decisions without executing callbacks or replaying entry/exit effects.
+Dormant world clocks rebase every region and parent entry timestamp while local
+elapsed clocks remain frozen. Graph changes still require a fresh runtime;
+checkpoints do not migrate between incompatible sources or simulation builds.
+
+Agent authoring uses `engine behavior` with `action: "prepare_regions"`, the same
+scene/entity/original revision/catalog fields as `prepare`, and a complete group
+as `candidate`. Inspection includes `behavior_regions` and registered region
+controls. Preparation rejects missing actions, unknown regions and invalid bindings
+without startup; publication uses the returned guarded operations. Installing a
+group does not silently remove an existing FSM/tree.
+
+The existing composition proof now includes a three-region fixture: concurrent
+movement/action/status, targeted interruption, exact entry/exit order, independent
+and global pause, pending-signal save continuation and dormant restoration.
+
+```sh
+cargo test -p engine_features --locked -j2 --test behavior_regions
+node scripts/check-behavior-composition.mjs test-results/NEW-REGION-PROOF
+```
+
+See [source-pinned acceptance](behavior-regions-acceptance.json). This is simulation
+proof, not GPU or device-input acceptance.
 
 ## Behavior trees
 

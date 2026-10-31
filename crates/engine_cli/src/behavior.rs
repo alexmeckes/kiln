@@ -2,7 +2,10 @@
 //! admit candidates; these operations never execute commands or game startup.
 
 use crate::{CliError, authoring::component_change_operations, project::Project, wire_value};
-use engine_features::behavior::{BEHAVIOR, BEHAVIOR_TREE, Behavior, BehaviorTree};
+use engine_features::behavior::{
+    BEHAVIOR, BEHAVIOR_REGIONS, BEHAVIOR_REGIONS_STATE, BEHAVIOR_TREE, Behavior, BehaviorRegions,
+    BehaviorTree,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -28,6 +31,13 @@ pub enum BehaviorRequest {
         #[serde(default)]
         validation_catalog: Option<String>,
     },
+    PrepareRegions {
+        scene: String,
+        entity_id: String,
+        document_revision: String,
+        validation_catalog: String,
+        candidate: Box<BehaviorRegions>,
+    },
     PrepareTree {
         scene: String,
         entity_id: String,
@@ -49,6 +59,7 @@ impl BehaviorRequest {
         match self {
             Self::Inspect { scene, .. }
             | Self::Prepare { scene, .. }
+            | Self::PrepareRegions { scene, .. }
             | Self::PrepareTree { scene, .. } => scene,
         }
     }
@@ -60,7 +71,12 @@ impl BehaviorRequest {
                 validation_catalog,
                 ..
             } => (document_revision.as_deref(), validation_catalog.as_deref()),
-            Self::PrepareTree {
+            Self::PrepareRegions {
+                document_revision,
+                validation_catalog,
+                ..
+            }
+            | Self::PrepareTree {
                 document_revision,
                 validation_catalog,
                 ..
@@ -131,6 +147,7 @@ impl Project {
                             || {
                                 entity.components.contains_key(BEHAVIOR)
                                     || entity.components.contains_key(BEHAVIOR_TREE)
+                                    || entity.components.contains_key(BEHAVIOR_REGIONS)
                             },
                             |selected| selected == *id,
                         ) && after_entity_id.as_ref().is_none_or(|after| *id > after)
@@ -144,6 +161,7 @@ impl Project {
                             "entity_id":id, "label":entity.label,
                             "behavior":entity.components.get(BEHAVIOR),
                             "behavior_tree":entity.components.get(BEHAVIOR_TREE),
+                            "behavior_regions":entity.components.get(BEHAVIOR_REGIONS),
                         })
                     })
                     .collect::<Vec<_>>();
@@ -161,17 +179,25 @@ impl Project {
                 )?;
                 result["runtime_observation"] = json!({
                     "component":"engine.behavior_state@1",
+                    "regions_component":BEHAVIOR_REGIONS_STATE,
                     "access":"Inspect an isolated debugger snapshot for current state, timers and transition decisions",
                     "executed":false,
                 });
             }
-            request @ (BehaviorRequest::Prepare { .. } | BehaviorRequest::PrepareTree { .. }) => {
+            request @ (BehaviorRequest::Prepare { .. }
+            | BehaviorRequest::PrepareTree { .. }
+            | BehaviorRequest::PrepareRegions { .. }) => {
                 let (entity_id, key, component) = match request {
                     BehaviorRequest::Prepare {
                         entity_id,
                         candidate,
                         ..
                     } => (entity_id, BEHAVIOR, wire_value(&candidate)?),
+                    BehaviorRequest::PrepareRegions {
+                        entity_id,
+                        candidate,
+                        ..
+                    } => (entity_id, BEHAVIOR_REGIONS, wire_value(&candidate)?),
                     BehaviorRequest::PrepareTree {
                         entity_id,
                         candidate,
@@ -246,6 +272,10 @@ pub fn request_schema() -> Value {
         {"type":"object","additionalProperties":false,"required":["action","scene","entity_id","document_revision","validation_catalog","candidate"],"properties":{
             "action":{"const":"prepare_tree"},"scene":scene,"entity_id":entity,"document_revision":guard,"validation_catalog":guard,
             "candidate":{"type":"object","description":"Complete engine.behavior_tree@1 replacement. Uses the same typed capability/binding registry; exclusive with FSM on this owner."}
+        }},
+        {"type":"object","additionalProperties":false,"required":["action","scene","entity_id","document_revision","validation_catalog","candidate"],"properties":{
+            "action":{"const":"prepare_regions"},"scene":scene,"entity_id":entity,"document_revision":guard,"validation_catalog":guard,
+            "candidate":{"type":"object","description":"Complete engine.behavior_regions@1 replacement: 1..4 named FSM graphs, exclusive with FSM/tree."}
         }}
     ]})
 }

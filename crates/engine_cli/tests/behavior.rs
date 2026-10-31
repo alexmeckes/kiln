@@ -495,3 +495,65 @@ fn hierarchy_and_tree_prepare_are_guarded_source_only_and_shared_across_transpor
         );
     }
 }
+
+#[test]
+fn regions_prepare_inspect_and_stale_publication_share_existing_guards() {
+    let (_dir, project) = fixture();
+    let observed = behavior(
+        &project,
+        json!({"action":"inspect","scene":SCENE,"entity_id":OWNER}),
+    );
+    let request = json!({"action":"prepare_regions","scene":SCENE,"entity_id":OWNER,
+        "document_revision":observed["document_revision"],"validation_catalog":observed["validation_catalog"],
+        "candidate":{"regions":[{"name":"movement","behavior":candidate()},{"name":"action","behavior":candidate()}]}});
+    let prepared = behavior(&project, request.clone());
+    assert_eq!(
+        project.inspect(SCENE).unwrap()["document_revision"],
+        observed["document_revision"]
+    );
+    let invalid = {
+        let mut v = request.clone();
+        v["candidate"]["regions"][1]["name"] = json!("movement");
+        v
+    };
+    assert!(
+        project
+            .behavior(serde_json::from_value(invalid).unwrap())
+            .is_err()
+    );
+    publish(
+        &project,
+        &observed,
+        prepared["operations"].clone(),
+        "install-regions",
+    );
+    let current = behavior(&project, json!({"action":"inspect","scene":SCENE}));
+    assert_eq!(
+        current["entities"][0]["behavior_regions"]["regions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        current["contracts"]["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "behavior.region_signal")
+    );
+    let error = project
+        .behavior(serde_json::from_value(request).unwrap())
+        .unwrap_err();
+    assert_eq!(error.code, "behavior_conflict");
+    let mut bad = json!({"action":"prepare_regions","scene":SCENE,"entity_id":OWNER,
+        "document_revision":current["document_revision"],"validation_catalog":current["validation_catalog"],
+        "candidate":{"regions":[{"name":"movement","behavior":candidate()}]}});
+    bad["candidate"]["regions"][0]["behavior"]["states"][0]["transitions"][0]["trigger"] =
+        json!({"kind":"input","action":"unknown.region.action"});
+    assert!(
+        project
+            .behavior(serde_json::from_value(bad).unwrap())
+            .is_err()
+    );
+}

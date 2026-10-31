@@ -587,7 +587,13 @@ and submit the prepared request through `engine transact`.
 
 ### Behavior composition
 
-`node scripts/check-behavior-composition.mjs NEW_OUTPUT_DIRECTORY` requires the pinned Rust/Wasm tools and 12 GiB free. It reuses SDK native-dev/release-Wasm caches and writes exact raw snapshots/checkpoints, Node bindings and `report.json`. It creates no game workspace. Covers parent timers, inherited transitions, memory-tree tasks, completion/cancel/timeout, pause, signals and dormant save continuation. See [behaviors](../docs/behaviors.md).
+`node scripts/check-behavior-composition.mjs NEW_OUTPUT_DIRECTORY` requires the pinned Rust/Wasm tools and 12 GiB free. It reuses SDK native-dev/release-Wasm caches and writes compressed exact snapshots/checkpoints, Node bindings and `report.json`. It creates no game workspace. Covers parent timers, inherited transitions, memory-tree tasks, completion/cancel/timeout, pause, signals and dormant save continuation. See [behaviors](../docs/behaviors.md).
+
+The behavior composition proof includes independent FSM regions on one actor,
+next-tick targeted interruption, entry/exit receipts, local/global pause and exact
+JSON-restored native/Wasm continuation. It reuses the shared SDK cache with two
+Cargo jobs, checks free space/evidence bounds, pins wasm-bindgen and retains
+compressed traces. See [region semantics](../docs/behaviors.md#independent-state-machine-regions).
 
 - `node scripts/check-layer-archives.mjs NEW_DIRECTORY`: engine-only native/release-Wasm
   conformance for base-scoped ordinary layer retention, deleted/spawned entities,

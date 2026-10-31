@@ -127,22 +127,31 @@ fn authoring_builder() -> Result<EngineBuilder, String> {
             move |scene| {
                 let mut diagnostics = Vec::new();
                 for (id, entity) in &scene.entities {
-                    let Some(value) = entity.components.get(engine_features::behavior::BEHAVIOR)
-                    else {
-                        continue;
+                    use engine_features::behavior::{
+                        BEHAVIOR, BEHAVIOR_REGIONS, Behavior, BehaviorRegions,
+                        behavior_input_actions,
                     };
-                    // Component validation reports malformed graphs separately.
-                    let Ok(source) = serde_json::from_value::<engine_features::behavior::Behavior>(value.clone())
-                    else {
-                        continue;
-                    };
-                    for action in engine_features::behavior::behavior_input_actions(&source) {
-                        if !actions.contains(&action) {
-                            diagnostics.push(Diagnostic::new(
-                                "behavior_input_action",
-                                format!("/entities/{id}/components/engine.behavior@1"),
-                                format!("Behavior input action {action} is not registered by the selected application"),
-                            ));
+                    // Component validators report malformed graphs separately.
+                    let mut graphs = Vec::new();
+                    if let Some(value) = entity.components.get(BEHAVIOR)
+                        && let Ok(source) = serde_json::from_value::<Behavior>(value.clone())
+                    {
+                        graphs.push((BEHAVIOR, source));
+                    }
+                    if let Some(value) = entity.components.get(BEHAVIOR_REGIONS)
+                        && let Ok(source) = serde_json::from_value::<BehaviorRegions>(value.clone())
+                    {
+                        graphs.extend(source.regions.into_iter().map(|r| (BEHAVIOR_REGIONS, r.behavior)));
+                    }
+                    for (component, source) in graphs {
+                        for action in behavior_input_actions(&source) {
+                            if !actions.contains(&action) {
+                                diagnostics.push(Diagnostic::new(
+                                    "behavior_input_action",
+                                    format!("/entities/{id}/components/{component}"),
+                                    format!("Behavior input action {action} is not registered by the selected application"),
+                                ));
+                            }
                         }
                     }
                 }

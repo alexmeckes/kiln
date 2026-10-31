@@ -73,6 +73,10 @@ commands. Entity capability arguments resolve binding names, never UUID text.
 Keep movement and animation writes behind their subsystem adapters. Interaction
 and animation conditions read producer-owned prior-tick observations, never the
 lossy diagnostic event ring; preserve pending requests and deliveries on restore.
+Independent region groups reuse the same FSM executor and validators. Preserve
+authored serial order, per-region clocks/parameters/input histories, aggregate
+bounds and next-tick targeted signals. Pause/control writes must preserve other
+regions; restore never repeats callbacks, and dormancy rebases every entry clock.
 
 `docs/perception.md` defines bounded sight/hearing, completed-physics visibility and
 producer-owned awareness memory. Install PerceptionPlugin after features and physics.
