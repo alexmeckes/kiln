@@ -26,9 +26,10 @@ and historical strings are not references. Across all pools, slot UUIDs must be
 unique. Creation rejects currently live slot UUIDs and publishes nothing on error.
 
 There are at most **32 pools, 256 slots, 1024 reset members and 1 MiB of serialized
-pool authority** per scene. These are aggregate bounds. Prewarming validates each closed fragment as a standalone scene under the selected
-registry (the same constraint as prefab expansion), and decodes their typed components into private transient reset storage;
-it never runs startup or game effect callbacks. Cached resets use the registered
+pool authority** per scene. These are aggregate bounds. Prewarming validates each
+closed fragment as a standalone scene under the selected registry, as prefab
+expansion does. It decodes typed components into private reset storage without
+running startup or game effect callbacks. Cached resets use the registered
 component's `Clone` implementation. Like codecs, it must be pure and preserve the
 serialized value; mutable gameplay state must not alias the reset source.
 The byte bound covers serialized authority, not arbitrary heap memory allocated
@@ -117,5 +118,8 @@ to 16,256 (7.8%) and requested bytes from 2,515,360 to 2,130,848 (15.3%). The na
 helper checks that both remain below its paired ordinary-spawn baseline. These
 counts do not include prewarming, retained cache memory or complete game frames.
 
-[Source-pinned acceptance](entity-pools-acceptance.json) records the exact checks,
-work counts and storage cleanup for this implementation.
+[Feature acceptance](entity-pools-acceptance.json) records the original checks,
+work counts and storage cleanup. The [readability regression](entity-pools-readability-acceptance.json)
+records unchanged complete native/Wasm traces and allocation counts after source
+reorganization. Public APIs and saved fields are unchanged; project builds still
+apply their normal source-identity compatibility checks.

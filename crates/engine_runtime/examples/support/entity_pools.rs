@@ -3,7 +3,8 @@
 #[path = "entity_lifecycle.rs"]
 pub mod lifecycle;
 use engine_core::{
-    Engine, EngineBuilder, EntityBatch, InputState, SystemDescriptor, Transform,
+    Engine, EngineBuilder, EngineWorld, EntityBatch, InputState, SystemDescriptor, TickContext,
+    Transform,
     deferred_commands::{DeferredCommandId, DeferredCommandsPlugin, DeferredOutcome},
     entity_pools::*,
     scopes::OwnershipScopesPlugin,
@@ -22,108 +23,124 @@ pub struct Handles {
     pub timer: Option<TimerId>,
 }
 pub fn builder() -> Result<EngineBuilder, String> {
-    let mut b = lifecycle::builder()?;
-    b.add_plugin(EntityPoolsPlugin)?;
-    b.add_plugin(OwnershipScopesPlugin)?;
-    b.add_plugin(DeferredCommandsPlugin)?;
-    b.add_plugin(TimePlugin {
+    let mut builder = lifecycle::builder()?;
+    builder.add_plugin(EntityPoolsPlugin)?;
+    builder.add_plugin(OwnershipScopesPlugin)?;
+    builder.add_plugin(DeferredCommandsPlugin)?;
+    builder.add_plugin(TimePlugin {
         domains: vec![TimeDomain {
             name: "game".into(),
             pause_policy: PausePolicy::FollowPlayer,
             scale: 1024,
         }],
     })?;
-    b.register_resource("fixture.pool_handles@1", Handles::default(), |_| Ok(()))?;
-    for a in [
+    builder.register_resource("fixture.pool_handles@1", Handles::default(), |_| Ok(()))?;
+    for action in [
         "pool_prewarm",
         "pool_acquire",
         "pool_recycle",
         "pool_return",
     ] {
-        b.register_action(a, a, 0., 1.)?;
+        builder.register_action(action, action, 0., 1.)?;
     }
-    b.add_system(
+    builder.add_system(
         SystemDescriptor::new("fixture.entity_pools")
             .before("physics.step")
             .before("physics2d.step"),
-        |w, c| {
-            let mut h = w.resource::<Handles>().unwrap().clone();
-            if c.input.action("pool_prewarm") > 0. {
-                let p = w.resource::<PrefabExpansion>().unwrap().clone();
-                h.pool = Some(w.create_entity_pool(vec![p.entities])?);
-            }
-            if c.input.action("pool_acquire") > 0. {
-                h.lease = w.acquire_entity_pool(h.pool.as_ref().unwrap())?;
-                assert!(w.acquire_entity_pool(h.pool.as_ref().unwrap())?.is_none());
-            }
-            if c.input.action("pool_recycle") > 0. {
-                let old = h.lease.take().unwrap();
-                let owner = old
-                    .members
-                    .iter()
-                    .find(|m| m.entity_id == lifecycle::ROOT)
-                    .unwrap();
-                let scope = w.create_scope(owner, None)?;
-                h.timer = Some(w.start_scoped_timer("game", 100, None, &scope)?);
-                h.command = Some(w.defer_scoped_entity_batch(
-                    &scope,
-                    EntityBatch {
-                        despawn: BTreeSet::from([lifecycle::ROOT.into()]),
-                        ..Default::default()
-                    },
-                )?);
-                let p = w.resource::<PrefabExpansion>().unwrap();
-                assert_ne!(
-                    w.get::<engine_physics2d::RigidBody2d>(&p.entity_map[lifecycle::TWO])
-                        .unwrap()
-                        .velocity,
-                    [0.; 2]
-                );
-                assert_ne!(
-                    w.get::<engine_physics::RigidBody>(&p.entity_map[lifecycle::THREE])
-                        .unwrap()
-                        .velocity,
-                    [0.; 3]
-                );
-                w.return_entity_pool(&old)?;
-                h.lease = w.acquire_entity_pool(h.pool.as_ref().unwrap())?;
-                assert!(
-                    h.lease.as_ref().unwrap().members[0].generation > old.members[0].generation
-                );
-                assert!(w.return_entity_pool(&old).is_err());
-                // Exact authored reset before solver consumption, including both velocities.
-                let p = w.resource::<PrefabExpansion>().unwrap();
-                for local in [lifecycle::TWO, lifecycle::THREE] {
-                    assert_eq!(
-                        w.get::<Transform>(&p.entity_map[local])
-                            .unwrap()
-                            .translation,
-                        [0.; 3]
-                    );
-                }
-                assert_eq!(
-                    w.get::<engine_physics2d::RigidBody2d>(&p.entity_map[lifecycle::TWO])
-                        .unwrap()
-                        .velocity,
-                    [0.; 2]
-                );
-                assert_eq!(
-                    w.get::<engine_physics::RigidBody>(&p.entity_map[lifecycle::THREE])
-                        .unwrap()
-                        .velocity,
-                    [0.; 3]
-                );
-                h.old = Some(old);
-            }
-            if c.input.action("pool_return") > 0. {
-                w.return_entity_pool(&h.lease.take().unwrap())?;
-            }
-            *w.resource_mut::<Handles>().unwrap() = h;
-            Ok(())
-        },
+        step_fixture,
     )?;
-    Ok(b)
+    Ok(builder)
 }
+/// Preserve action order before both physics backends consume changes.
+fn step_fixture(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    let mut handles = world.resource::<Handles>().unwrap().clone();
+    if context.input.action("pool_prewarm") > 0. {
+        let prefab = world.resource::<PrefabExpansion>().unwrap().clone();
+        handles.pool = Some(world.create_entity_pool(vec![prefab.entities])?);
+    }
+    if context.input.action("pool_acquire") > 0. {
+        handles.lease = world.acquire_entity_pool(handles.pool.as_ref().unwrap())?;
+        assert!(
+            world
+                .acquire_entity_pool(handles.pool.as_ref().unwrap())?
+                .is_none()
+        );
+    }
+    if context.input.action("pool_recycle") > 0. {
+        recycle_lease(world, &mut handles)?;
+    }
+    if context.input.action("pool_return") > 0. {
+        world.return_entity_pool(&handles.lease.take().unwrap())?;
+    }
+    *world.resource_mut::<Handles>().unwrap() = handles;
+    Ok(())
+}
+
+/// Arm old-incarnation work, then reuse the slot before the next delivery boundary.
+fn recycle_lease(world: &mut EngineWorld, handles: &mut Handles) -> Result<(), String> {
+    let old = handles.lease.take().unwrap();
+    let owner = old
+        .members
+        .iter()
+        .find(|m| m.entity_id == lifecycle::ROOT)
+        .unwrap();
+    let scope = world.create_scope(owner, None)?;
+    handles.timer = Some(world.start_scoped_timer("game", 100, None, &scope)?);
+    handles.command = Some(world.defer_scoped_entity_batch(
+        &scope,
+        EntityBatch {
+            despawn: BTreeSet::from([lifecycle::ROOT.into()]),
+            ..Default::default()
+        },
+    )?);
+    let prefab = world.resource::<PrefabExpansion>().unwrap();
+    assert_ne!(
+        world
+            .get::<engine_physics2d::RigidBody2d>(&prefab.entity_map[lifecycle::TWO])
+            .unwrap()
+            .velocity,
+        [0.; 2]
+    );
+    assert_ne!(
+        world
+            .get::<engine_physics::RigidBody>(&prefab.entity_map[lifecycle::THREE])
+            .unwrap()
+            .velocity,
+        [0.; 3]
+    );
+    world.return_entity_pool(&old)?;
+    handles.lease = world.acquire_entity_pool(handles.pool.as_ref().unwrap())?;
+    assert!(handles.lease.as_ref().unwrap().members[0].generation > old.members[0].generation);
+    assert!(world.return_entity_pool(&old).is_err());
+    // Exact authored reset before solver consumption, including both velocities.
+    let prefab = world.resource::<PrefabExpansion>().unwrap();
+    for local in [lifecycle::TWO, lifecycle::THREE] {
+        assert_eq!(
+            world
+                .get::<Transform>(&prefab.entity_map[local])
+                .unwrap()
+                .translation,
+            [0.; 3]
+        );
+    }
+    assert_eq!(
+        world
+            .get::<engine_physics2d::RigidBody2d>(&prefab.entity_map[lifecycle::TWO])
+            .unwrap()
+            .velocity,
+        [0.; 2]
+    );
+    assert_eq!(
+        world
+            .get::<engine_physics::RigidBody>(&prefab.entity_map[lifecycle::THREE])
+            .unwrap()
+            .velocity,
+        [0.; 3]
+    );
+    handles.old = Some(old);
+    Ok(())
+}
+
 pub fn input(action: &str) -> InputState {
     InputState {
         actions: if action.is_empty() {
@@ -134,24 +151,28 @@ pub fn input(action: &str) -> InputState {
         ..Default::default()
     }
 }
-fn observe(e: &Engine) -> Result<Value, String> {
+fn observe(engine: &Engine) -> Result<Value, String> {
     Ok(
-        json!({"snapshot": e.snapshot()?, "checkpoint": e.checkpoint()?, "presentation": e.presentation()}),
+        json!({"snapshot": engine.snapshot()?, "checkpoint": engine.checkpoint()?, "presentation": engine.presentation()}),
     )
 }
-fn body_handles(e: &Engine) -> Result<Value, String> {
-    let p = e.world().resource::<PrefabExpansion>().unwrap();
+fn body_handles(engine: &Engine) -> Result<Value, String> {
+    let prefab = engine.world().resource::<PrefabExpansion>().unwrap();
     Ok(json!([
-        e.world().resource_json(engine_physics2d::PHYSICS2D_STATE)?["links"]
-            [&p.entity_map[lifecycle::TWO]]["body"],
-        e.world().resource_json(engine_physics::PHYSICS_STATE)?["links"]
-            [&p.entity_map[lifecycle::THREE]]["body"]
+        engine
+            .world()
+            .resource_json(engine_physics2d::PHYSICS2D_STATE)?["links"]
+            [&prefab.entity_map[lifecycle::TWO]]["body"],
+        engine
+            .world()
+            .resource_json(engine_physics::PHYSICS_STATE)?["links"]
+            [&prefab.entity_map[lifecycle::THREE]]["body"]
     ]))
 }
 pub fn run() -> Result<Value, String> {
-    let mut e = builder()?.build(lifecycle::scene(), 71)?;
+    let mut engine = builder()?.build(lifecycle::scene(), 71)?;
     let mut tape = Vec::new();
-    let mut restored = builder()?.restore_checkpoint(lifecycle::scene(), e.checkpoint()?)?;
+    let mut restored = builder()?.restore_checkpoint(lifecycle::scene(), engine.checkpoint()?)?;
     for action in [
         "pool_prewarm",
         "pool_acquire",
@@ -166,69 +187,89 @@ pub fn run() -> Result<Value, String> {
         "",
     ] {
         let old_bodies = if action == "pool_recycle" {
-            Some(body_handles(&e)?)
+            Some(body_handles(&engine)?)
         } else {
             None
         };
-        e.step(input(action))?;
+        engine.step(input(action))?;
         if let Some(old) = old_bodies {
-            let new = body_handles(&e)?;
+            let new = body_handles(&engine)?;
             for i in 0..2 {
                 assert_ne!(old[i], new[i]);
             }
         }
         restored.step(input(action))?;
-        let observation = observe(&e)?;
+        let observation = observe(&engine)?;
         assert_eq!(
             observe(&restored)?,
             observation,
             "saved continuation at {action}"
         );
-        let h = e.world().resource::<Handles>().unwrap();
-        if h.lease.is_none() {
-            assert_eq!(e.world().ids().len(), 1);
-            assert_eq!(e.presentation().len(), 1);
+        let handles = engine.world().resource::<Handles>().unwrap();
+        if handles.lease.is_none() {
+            assert_eq!(engine.world().ids().len(), 1);
+            assert_eq!(engine.presentation().len(), 1);
             for name in [
                 engine_physics::PHYSICS_STATE,
                 engine_physics2d::PHYSICS2D_STATE,
             ] {
                 assert!(
-                    e.world().resource_json(name)?["links"]
+                    engine.world().resource_json(name)?["links"]
                         .as_object()
                         .unwrap()
                         .is_empty()
                 );
             }
         } else {
-            assert_eq!(e.world().ids().len(), 4);
+            assert_eq!(engine.world().ids().len(), 4);
         }
-        if action.is_empty() && h.old.is_some() {
+        if action.is_empty() && handles.old.is_some() {
             assert!(matches!(
-                e.world()
-                    .deferred_receipt(h.command.unwrap())
+                engine
+                    .world()
+                    .deferred_receipt(handles.command.unwrap())
                     .unwrap()
                     .outcome,
                 DeferredOutcome::Cancelled { .. }
             ));
             assert!(matches!(
-                e.world().timer(h.timer.unwrap()).unwrap().outcome,
+                engine
+                    .world()
+                    .timer(handles.timer.unwrap())
+                    .unwrap()
+                    .outcome,
                 TimerOutcome::Cancelled { .. }
             ));
             assert_eq!(
-                e.world().timer(h.timer.unwrap()).unwrap().pending_firings,
+                engine
+                    .world()
+                    .timer(handles.timer.unwrap())
+                    .unwrap()
+                    .pending_firings,
                 0
             );
         }
         tape.push(json!({"action":action,"observation":observation}));
         // Round-trip every boundary, including idle, active and stale pending work.
-        let cp = serde_json::from_str(
-            &serde_json::to_string(&e.checkpoint()?).map_err(|e| e.to_string())?,
+        let checkpoint = serde_json::from_str(
+            &serde_json::to_string(&engine.checkpoint()?).map_err(|error| error.to_string())?,
         )
-        .map_err(|e| e.to_string())?;
-        restored = builder()?.restore_checkpoint(lifecycle::scene(), cp)?;
+        .map_err(|error| error.to_string())?;
+        restored = builder()?.restore_checkpoint(lifecycle::scene(), checkpoint)?;
         assert_eq!(observe(&restored)?, observation);
     }
-    Ok(
-        json!({"passed":true,"tape":tape,"assertions":["closed_prefab_prewarm","idle_absent_from_queries_physics_and_presentation","explicit_exhaustion","fresh_generations","full_component_and_velocity_reset","stale_return_rejected","old_scoped_command_and_timer_cancelled","complete_save_restore_at_every_boundary"]}),
-    )
+    Ok(json!({
+        "passed": true,
+        "tape": tape,
+        "assertions": [
+            "closed_prefab_prewarm",
+            "idle_absent_from_queries_physics_and_presentation",
+            "explicit_exhaustion",
+            "fresh_generations",
+            "full_component_and_velocity_reset",
+            "stale_return_rejected",
+            "old_scoped_command_and_timer_cancelled",
+            "complete_save_restore_at_every_boundary"
+        ]
+    }))
 }

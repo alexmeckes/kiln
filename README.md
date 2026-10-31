@@ -1,22 +1,16 @@
 # Rust Game Engine
 
-A Rust game engine built around a complete game-development loop: a coding agent
-can understand a project, implement gameplay, inspect the running game, reproduce
-failures, and ship a playable build. A human supplies creative direction, edits
-the same project in a browser Studio, and judges how the game feels.
+A Rust engine for independent 2D and 3D games, with fixed-tick simulation,
+typed gameplay plugins and shared GPU rendering. Coding agents use structured
+CLI, MCP and HTTP operations; humans edit the same projects in browser Studio.
+Both use the same guarded authoring operations. Game rules live in game crates.
 
-Build independent 2D and 3D games with a fixed-tick simulation, typed gameplay
-plugins and shared GPU rendering. Export to the web, a Windows/macOS WebView
-player, the [native Rust desktop player](docs/native-player.md), an
-[Android development APK](docs/mobile-exports.md), or an
-[iOS native app](docs/ios-exports.md).
-
-Agents author through structured CLI, MCP and HTTP operations: discover a
-contract, prepare an edit, test it, and publish with the original revision guards.
-Studio uses those same operations. Game rules live in game crates, separate from
-the engine. Exported games run without Studio, an engine service, an agent or
-model credentials. The [architecture guide](docs/agent-first-architecture.md)
-explains shared project operations and guarded edits.
+Play and export to the web, Windows/macOS WebView players, the
+[native Rust desktop player](docs/native-player.md), bounded
+[Android development APKs](docs/mobile-exports.md) and [iOS apps](docs/ios-exports.md).
+Exported games run without Studio, an engine service, an agent or model credentials.
+See [runtime support](#choose-a-runtime) for host-specific limits and
+[architecture](docs/agent-first-architecture.md) for the shared project model.
 
 | Task | Start here |
 | --- | --- |
@@ -26,16 +20,16 @@ explains shared project operations and guarded edits.
 | Work in an existing game | [Select the application](docs/agent-quickstart.md#find-the-right-application) → [discover its contracts](docs/discovery.md) |
 | Change engine code | [AGENTS.md](AGENTS.md) → [task-based code map](docs/code-map.md#where-to-make-a-change) |
 | Find a feature or its limits | [Capabilities](#capabilities) → [implementation status](docs/implementation-status.md) |
+| Choose a gameplay primitive | [Runtime primitive guide](#choose-a-runtime-primitive) |
 | Iterate on gameplay | [Fast feedback](#fast-feedback) → [native feedback and batches](docs/native-feedback.md) |
 | Test, debug or ship | [Verify and export](#verify-and-export) → [script prerequisites](scripts/README.md) |
 | Investigate performance | [Profiling API](docs/performance-api.md) → [measured evidence](docs/performance.md) |
 
-The [agent quickstart](docs/agent-quickstart.md) is the short entry path; the
-[workflow reference](docs/agent-workflows.md) holds complete examples and recovery
-rules. Use the selected application's discovered contracts for exact request shapes.
+Use the [agent quickstart](docs/agent-quickstart.md) for the short entry path and
+[workflow reference](docs/agent-workflows.md) for full requests and recovery rules.
 The [design](docs/design.md) describes direction; [implementation status](docs/implementation-status.md)
-describes implemented features and limits. Acceptance records identify the source,
-workload and host they tested; they do not certify later builds or every game.
+records executable features and limits. Acceptance records describe their tested
+source, workload and host, rather than certifying later builds or every game.
 
 ## Start an agent task
 
@@ -68,14 +62,12 @@ repository. Other exports have specific device and distribution limits described
 below. Select a target and check its supported features before committing to a
 game's scope.
 
-Production readiness still needs to be established for each game. Subsystem
-fixtures and reference-game checks do not establish long-session stability,
-performance at the game's intended content scale, usability or visual polish.
-Full public-preview gates and broader agent-productivity evaluation remain open.
-
-Use an existing [reference game](#play-and-debug-the-reference-games) or your own
-small fixture to reproduce a blocker before adding engine behavior. Verify the
-intended target with representative content and explicit gameplay assertions.
+Validate each game's intended target with representative content and explicit
+gameplay assertions. Subsystem fixtures do not establish long-session stability,
+content-scale performance, usability or visual polish. Reproduce blockers in an
+existing [reference game](#play-and-debug-the-reference-games) or a small fixture
+before adding engine behavior. Broader public-preview and agent-productivity
+evaluation remain open.
 
 ## Implemented features and approved designs
 
@@ -189,11 +181,20 @@ Create the game in a fresh directory outside this checkout:
 target/debug/engine new ../my-game --template game
 target/debug/engine build --project ../my-game --profile dev
 target/debug/engine test --project ../my-game
+```
+
+Then choose how to run it:
+
+```sh
+# Standalone native window on macOS:
+target/debug/engine play --project ../my-game
+# Browser Studio with code watching:
 target/debug/engine dev --project ../my-game --port 4180
 ```
 
-`dev` stays running; use another terminal for authoring commands. `engine.toml`
-selects the entry scene, SDK and game crate. Edit `game/src/lib.rs` to register
+`dev` stays running; use another terminal for authoring commands. See
+[standalone play](#play-without-the-editor) for the browser player and first-launch
+build costs. `engine.toml` selects the entry scene, SDK and game crate. Edit `game/src/lib.rs` to register
 components, resources, actions and systems. The build compiles the same game
 factory for native and Wasm; scenarios, Studio, discovery and export use that
 game's registry.
@@ -370,36 +371,38 @@ are excluded from source scans; game source belongs in tracked directories.
 
 ## Capabilities
 
-The table lists implemented shared engine systems. Host adapters expose different
-subsets: use [Choose a runtime](#choose-a-runtime) and its device contracts before
-choosing an export. Domain guides describe operations, bounds and verification;
-[implementation status](docs/implementation-status.md) contains the detailed inventory.
+These are SDK capabilities. A game's registered plugins determine which APIs
+are available: discover its selected application before using a contract.
+Host support varies; check [runtime support](#choose-a-runtime) before selecting
+an export. The [implementation inventory](docs/implementation-status.md) lists
+individual features, limits and recorded acceptance.
 
-| Area | Systems | Entry guides |
+| Area | What it provides | Start here |
 | --- | --- | --- |
-| Runtime state | Entity incarnations, bounded reusable spawn pools, atomic entity/component/resource/message batches, read-only preconditions, hierarchy, activation and reparenting | [Lifecycle](docs/entity-lifecycle.md) · [Entity pools](docs/entity-pools.md) · [Atomic batches](docs/atomic-commands.md) · [Core](docs/core-primitives.md) |
-| Large-number arithmetic | Opt-in non-negative `BigNum`, canonical save encoding, deterministic native/Wasm arithmetic, UI formatting, scenario assertions and focused discovery | [Big numbers](docs/big-numbers.md) |
-| Runtime queries | Change journals, typed relationships, stable component queries and retained spatial point/volume queries with enter/exit membership and swept trigger intervals | [Data primitives](docs/core-primitives.md#data-sharing-primitives) · [Typed queries](docs/typed-queries.md) · [Volumes](docs/spatial-volumes.md) · [Overlaps](docs/spatial-overlaps.md) · [Swept triggers](docs/swept-triggers.md) |
-| Work and lifetimes | Time domains, owned timers, nested cancellation scopes, FIFO capacity reservations with atomic grant guards, scalar modifiers, budgeted resumable jobs with opt-in native parallel steps and checked serial systems | [Time](docs/time-domains.md) · [Scopes](docs/ownership-scopes.md) · [Reservations](docs/reservations.md) · [Values](docs/value-modifiers.md) · [Jobs](docs/runtime-jobs.md) · [Checked access](docs/system-access.md) |
-| Gameplay | Typed Rust plugins, hierarchical state machines with independent regions, behavior trees, sight/hearing memory with opt-in sight budgets and explicit freshness, and reusable character/interaction/objective recipes | [Behaviors](docs/behaviors.md) · [Perception](docs/perception.md) · [Sight budgets](docs/perception-budgeted.md) · [Recipes](#build-games-through-the-agent-interface) |
-| 2D | Sprites/clips, skeletal sprite meshes, animated tilemaps, swept motors, joints, moving platforms, weighted navigation with opt-in saved/budgeted searches and shared destination fields, platformer routes and lighting | [Skeletal sprites](docs/skeletal2d.md) · [Tilesets](docs/tilesets.md) · [Physics](docs/physics2d.md) · [Navigation](docs/navigation-expansion.md) · [Budgeted paths](docs/navigation2d-budgeted.md) · [Shared destinations](docs/navigation2d-shared.md) · [Lighting](docs/lighting2d.md) |
-| 3D | Rigid bodies, hull/compound colliders, capsule movement, joints/ropes, navigation/carriers, terrain, ragdolls and suspension vehicles | [Geometry](docs/physics3d-geometry.md) · [Joints](docs/physics-joints.md) · [Navigation](docs/navigation.md) · [Terrain](docs/terrain3d.md) · [Physical characters](docs/physical-characters.md) |
-| Collision queries | Bounded read-only overlap recovery, hypothetical body motion, sweep-and-slide, relative motion and rotation-aware compound sweeps | [Recovery](docs/recovery-tests.md) · [Motion](docs/motion-tests.md) · [Slide](docs/slide-tests.md) · [Relative motion](docs/relative-motion.md) · [Rotation sweeps](docs/rotation-sweeps.md) |
-| Kinematic movement | Queued one-step movement, teleport, contact-aware sliding/turning, collision-aware platform carry/push and coordinated batches with saved receipts | [Commands](docs/kinematic-commands.md) · [Contacts](docs/contact-motion.md) · [Turns](docs/rotation-moves.md) · [Platforms](docs/platform-moves.md) · [Batches](docs/kinematic-batches.md) |
-| Body control and collision policy | Owned forces/gravity, impulses, velocity/wake controls, materials, mass/inertia, axis locks, CCD, lifetime-safe pair exceptions and typed contact/impulse notices | [Forces](docs/body-controls.md) · [Influences](docs/body-influences.md) · [Materials](docs/physics-materials.md) · [Mass](docs/body-mass-properties.md) · [Motion settings](docs/body-motion-settings.md) · [Pair policy](docs/collision-exceptions.md) · [Contact reports](docs/physics-contacts.md) |
-| Transform constraints | Ordinary-entity aim and weighted world-space position/rotation copying, optional damped position/rotation following, dependency ordering and lifetime-safe saved samples | [Constraints and authority](docs/transform-constraints.md) · [Linear/angular damping](docs/damping.md) |
-| Spatial paths | World-space XY/XYZ Bézier curves, cached distance sampling, saved follower intent and opt-in nonphysical translation | [Paths and movement ownership](docs/spatial-paths.md) |
-| Runtime animation | Owned property tweens with runtime endpoints, explicit replacement, domain clocks and saved continuation | [Tweens](docs/runtime-tweens.md) |
-| Procedural geometry | Bounded runtime triangle meshes with shared materials, bounds, picking and shadows | [Procedural meshes](docs/procedural-geometry.md) |
-| Animation | Rigs/clips, controllers with bounded live crossfades, blend spaces/layers, root motion, retargeting, IK, motion warping, foot planting, morphs and sequences | [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Advanced animation](docs/advanced-animation.md) · [Sequences](docs/sequences.md) |
-| Rendering | PBR/unlit/toon materials with per-instance palette rows, depth-aware per-object silhouettes, selectable ACES/bypass tone mapping, image lighting, probes/lightmaps, local/area shadows, weighted transparency, mesh LOD, perspective/orthographic follow cameras, owned camera overrides/blends/shake with opt-in final obstruction, camera targets, independent world resolution with sharp UI and opt-in orthographic camera snapping/compensated scrolling, HDR/post-processing with ordered read-only screen-color/depth effects, portable fragment/vertex programs and camera-output material/UI textures with view-local picking | [Capabilities](docs/render-capabilities.md) · [Cameras](docs/cameras.md) · [Composition](docs/camera-composition.md) · [Obstruction](docs/camera-obstruction.md) · [Environment](docs/environment-lighting.md) · [Area lights/transparency](docs/area-transparency.md) · [Extensions](docs/renderer-extensibility.md) · [Screen effects](docs/screen-effects.md) · [Unlit/color semantics](docs/unlit-materials.md) · [Toon palettes](docs/toon-materials.md) · [Outlines](docs/material-outlines.md) · [World resolution](docs/render-resolution.md) · [Vertex programs](docs/vertex-programs.md) · [Render textures](docs/render-textures.md) |
-| UI and input | Controller player claims, guarded rebinding, bounded feedback, context stacks, shared action edges/buffering, 3D cursor-plane bindings, responsive layout with intrinsic containers, reusable UI-subtree prefabs, [modal focus scopes](docs/ui-focus.md), [typed drag and drop](docs/ui-drag.md), [anchored popups and delayed tooltips](docs/ui-popups.md) and [virtualized lists/grids with live-price buttons, images, badges, touch scrolling and item drag/drop](docs/ui-collections.md), world-anchored roots, progress fills, images/nine-slice panels, inherited geometric masks, themes, measured text, focus, virtual controls, form widgets, font shaping and localization | [Controllers](docs/controller-input.md) · [Input contexts](docs/input-contexts.md) · [Pointer planes](docs/pointer-input.md) · [UI](docs/ui.md) · [World roots](docs/ui.md#world-space-roots) · [Progress fills](docs/ui.md#progress-fills) · [Visual styling](docs/ui-visuals.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
-| Effects | Pooled HDR particles, shaped/timed emission, visual collision responses, sub-emitters, mesh particles, standalone and per-particle trails with soft billboard intersections and shared CPU fragment material effects, clipped decals and opt-in textured compute-driven particles with lifetime curves, finite bursts/rates, world-space births, behavior/sequence controls, soft intersections, shared weighted transparency, disk/sphere/cone GPU births, velocity-aligned stretched quads and per-view GPU-effect culling | [Particles](docs/particles.md) · [Expanded effects](docs/effects-expansion.md) · [Trails](docs/trails.md) · [Particle tails](docs/particle-trails.md) · [Soft trails](docs/soft-trails.md) · [Effect materials](docs/effect-materials.md) · [GPU particles](docs/gpu-particles.md) |
-| Audio | Clip/stream playback, mixing/buses, fades/ducking, synchronized music, spatial audio, room/reverb and occlusion contracts | [Audio and device bounds](docs/audio.md) |
-| Assets and prefabs | Guarded import/reimport, declared asset dependencies, atlas packing, rig mapping, nested prefabs, variants and typed instance parameters | [Assets](docs/asset-pipeline.md) · [Dependencies](docs/asset-dependencies.md) · [Atlases](docs/atlas-packing.md) · [Prefabs](docs/prefab-composition.md) |
-| Worlds and resources | Additive scenes, persistent groups, region/page streaming, reduced offscreen models, background loading, shared ownership, byte budgets and cancellation | [Worlds](docs/worlds.md) · [Offscreen models](docs/background-regions.md) · [Resource lifetime](docs/resource-loading.md) |
-| Saves and progress | Exact checkpoints/solver continuation, campaign saves, explicit durable-progress migrations and authenticated cloud progress with reviewed upload/download | [Save compatibility](docs/build-identities.md) · [Durable progress](docs/progress-saves.md) · [Cloud progress](docs/cloud-progress.md) |
-| Multiplayer | Authoritative sessions for up to eight peers, ownership, delta replication, prediction/reconciliation, private views and world travel | [Multiplayer](docs/multiplayer.md) |
+| Entities and state | Stable lifetimes, pooled spawning, hierarchy, activation, atomic edits and typed queries | [Lifecycle](docs/entity-lifecycle.md) · [Pools](docs/entity-pools.md) · [Atomic batches](docs/atomic-commands.md) · [Queries](docs/typed-queries.md) |
+| Work and ownership | Time domains, timers, cancellation scopes, capacity reservations and budgeted jobs | [Time](docs/time-domains.md) · [Scopes](docs/ownership-scopes.md) · [Reservations](docs/reservations.md) · [Jobs](docs/runtime-jobs.md) |
+| Behavior and perception | Hierarchical state machines, independent regions, behavior trees, sight/hearing and gameplay recipes | [Behaviors](docs/behaviors.md) · [Perception](docs/perception.md) · [Recipes](#build-games-through-the-agent-interface) |
+| Physics and movement | Separate 2D/3D solvers, swept collision queries, characters, platforms, joints, paths and transform constraints | [2D](docs/physics2d.md) · [3D](docs/physics3d-geometry.md) · [Motion](docs/motion-tests.md) · [Constraints](docs/transform-constraints.md) |
+| Navigation and spatial data | Navigation paths/fields, tracked overlaps, fast-crossing triggers and entity relationships | [Navigation](docs/navigation-expansion.md) · [Overlaps](docs/spatial-overlaps.md) · [Swept triggers](docs/swept-triggers.md) · [Relationships](docs/entity-relationships.md) |
+| 2D content and animation | Sprites, tilemaps, skeletal sprites, rigs/clips, blending, root motion, IK, sequences and runtime tweens | [Sprites](docs/sprites.md) · [Tiles](docs/tilesets.md) · [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Tweens](docs/runtime-tweens.md) |
+| Rendering and cameras | PBR/unlit/toon materials, lighting/shadows, silhouettes, LOD, post effects, render textures and world resolution | [Renderer](docs/render-capabilities.md) · [Cameras](docs/camera-composition.md) · [Materials](docs/toon-materials.md) · [Resolution](docs/render-resolution.md) |
+| UI and input | Responsive layout, styled widgets, text/fonts, lists/grids, focus, drag/drop, controllers and shared action contexts | [UI](docs/ui.md) · [Styling](docs/ui-stylized.md) · [Collections](docs/ui-collections.md) · [Input](docs/input-contexts.md) · [Controllers](docs/controller-input.md) |
+| Effects and audio | CPU/GPU particles, trails, decals, clip/stream playback, mixing and spatial audio | [Effects](docs/effects-expansion.md) · [GPU particles](docs/gpu-particles.md) · [Audio and device bounds](docs/audio.md) |
+| Assets and worlds | Guarded imports, prefab composition, additive scenes, background loading, resource ownership and budgets | [Assets](docs/asset-pipeline.md) · [Prefabs](docs/prefab-composition.md) · [Worlds](docs/worlds.md) · [Resources](docs/resource-loading.md) |
+| Saves and multiplayer | Exact checkpoints, campaign saves, durable progress migrations, cloud progress and authoritative networking | [Checkpoints](docs/build-identities.md) · [Progress](docs/progress-saves.md) · [Cloud](docs/cloud-progress.md) · [Multiplayer](docs/multiplayer.md) |
+| Game data | Deterministic large-number arithmetic, scalar modifiers and typed resource bindings | [Big numbers](docs/big-numbers.md) · [Modifiers](docs/value-modifiers.md) · [UI bindings](docs/ui.md) |
+| Authoring and feedback | Guarded project edits, scenarios, runtime inspection, replay, screenshots and target-aware verification | [Quickstart](docs/agent-quickstart.md) · [Feedback](#fast-feedback) · [Verification](docs/game-verification.md) |
+
+### Choose a runtime primitive
+
+Choose the contract that matches the gameplay need:
+
+| Need | Primitive | Key rule |
+| --- | --- | --- |
+| Reuse a bounded set of projectiles, pickups or enemies | [Entity pools](docs/entity-pools.md) | Acquire a fresh lifetime; return the exact lease. Idle slots are absent from gameplay. |
+| Coordinate limited seats, stations or action capacity | [Reservations](docs/reservations.md) | Grants are scoped and FIFO; holding a grant does not execute an effect. |
+| Apply several effects only while a grant remains valid | [Atomic reservation guards](docs/atomic-commands.md#live-reservation-preconditions) | Recheck the grant at publication; reject the whole batch if stale. |
+| Keep movement, action and status state paths independent | [Behavior regions](docs/behaviors.md#independent-state-machine-regions) | Regions run serially in authored order and communicate through next-tick signals. |
 
 Current boundaries include no dynamic binary plugin loading, arbitrary checkpoint
 migration, multithreaded behavior execution or automatic anatomical inference.
