@@ -8,6 +8,11 @@ reductions, and records timings as diagnostics under external load. It owns no
 Cargo cache and retains bounded reports/logs. See the
 [protocol and limits](../docs/render-hotpaths.md).
 
+For bounded CPU upload staging, `check-staging-work.py BASELINE/native.json
+CANDIDATE/native.json NEW_REPORT.json --self-test` compares warmed allocations,
+exact frames/state and retention receipts without timing gates. It uses the existing
+runtime-rendering fixture and SDK cache; see [the protocol](../docs/staging-work.md).
+
 For decal scratch/receiver work, `check-decal-work.py BASELINE/native.json
 CANDIDATE/native.json NEW_REPORT.json --self-test` checks exact pixels/state and
 work reductions without timing gates. It reads existing reports and creates no

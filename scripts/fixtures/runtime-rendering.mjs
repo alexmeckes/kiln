@@ -138,7 +138,8 @@ try {
         item.name.startsWith('tail_') ||
         item.name.startsWith('softtrail_') ||
         item.name.startsWith('effectmat_') ||
-        item.name.startsWith('decal_work_')
+        item.name.startsWith('decal_work_') ||
+        item.name.startsWith('staging_')
       ) {
         checkSame(
           JSON.parse(checkpoint).scene,
@@ -168,6 +169,73 @@ try {
       renderer.set_ui_views(simulation, JSON.stringify(layout), 1, 0, 0);
       const pixels = await capture(simulation);
       const visibility = JSON.parse(renderer.capabilities_json());
+      let stagingWork = null;
+      if (item.name.startsWith('staging_')) {
+        const receipt = () => JSON.parse(renderer.capabilities_json()).cpu_staging;
+        const cleared = (value) => {
+          checkSame(value.lengths, [0, 0, 0], 'Staging contents survived a draw');
+          check(
+            value.retained_bytes.every((n) => n <= 2097152),
+            'Staging retention exceeded cap',
+          );
+        };
+        for (let i = 0; i < 2; i++) await capture(simulation);
+        const before = receipt();
+        for (let i = 0; i < 8; i++) {
+          checkSame(
+            await hash(await capture(simulation)),
+            await hash(pixels),
+            'Warm staging pixels changed',
+          );
+          cleared(receipt());
+        }
+        const after = receipt();
+        checkSame(after.growth_views, before.growth_views, 'Warm staging grew');
+        checkSame(after.trims, before.trims, 'Warm staging trimmed');
+        checkSame(
+          after.last_view_lengths,
+          nativeLayouts.find((v) => v.name === item.name).staging_work.after.last_view_lengths,
+          'Native/Wasm staging populations differ',
+        );
+        stagingWork = { before, after, rejected_draw_recovered: false };
+        if (item.name === 'staging_mixed') {
+          // Reject after all three upload arrays have been filled, then recover.
+          const scene = structuredClone(item.scene);
+          for (const entity of Object.values(scene.entities)) {
+            const c = entity.components;
+            if (c['engine.render_pipeline@1'])
+              c['engine.render_pipeline@1'].transparency = 'weighted';
+            if (c['engine.particle_emitter@1']) {
+              c['engine.particle_emitter@1'].capacity = 128;
+              c['engine.particle_emitter@1'].burst = 128;
+            }
+          }
+          const invalid = new WasmSimulation(JSON.stringify(scene), 17);
+          try {
+            invalid.step(1, '{}');
+            await renderer.prepare_scene_render_pipeline(invalid);
+            let rejected = false;
+            try {
+              await capture(invalid);
+            } catch (error) {
+              rejected = String(error).includes('4096 transparent triangles');
+            }
+            check(rejected, 'Oversized weighted draw admitted');
+            cleared(receipt());
+            check(receipt().last_view_success === false, 'Rejected draw was not recorded');
+          } finally {
+            invalid.free();
+          }
+          await renderer.prepare_scene_render_pipeline(simulation);
+          checkSame(
+            await hash(await capture(simulation)),
+            await hash(pixels),
+            'Rejected staging draw changed subsequent pixels',
+          );
+          cleared(receipt());
+          stagingWork.rejected_draw_recovered = true;
+        }
+      }
       if (item.name.startsWith('decal_work_')) {
         const expected = nativeLayouts.find((v) => v.name === item.name).decal_work.effects;
         checkSame(visibility.effects_expansion, expected, 'Native/Wasm decal work differs');
@@ -489,6 +557,7 @@ try {
         pixel_sha256: await hash(pixels),
         exact_restore_pixels: true,
         material_reuse: materialReuse,
+        staging_work: stagingWork,
         decal_work: item.name.startsWith('decal_work_') ? visibility.effects_expansion : null,
       });
     } finally {

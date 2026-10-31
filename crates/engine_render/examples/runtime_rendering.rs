@@ -18,6 +18,8 @@ mod particle_billboards;
 mod particle_trails;
 #[path = "support/soft_trails.rs"]
 mod soft_trails;
+#[path = "support/staging_work.rs"]
+mod staging_work;
 #[path = "../../engine_features/examples/support/presentation_surfaces.rs"]
 mod surfaces;
 #[global_allocator]
@@ -480,6 +482,7 @@ fn main() -> Result<(), String> {
         effect_program["id"].as_str().unwrap(),
     ));
     cases.extend(decal_work::cases(&texture_id));
+    cases.extend(staging_work::cases(&texture_id));
     let fixture = json!({"texture_id":texture_id,"texture_bytes":texture_bytes,"program":program,"program_id":id,"post_programs":post_programs,"effect_program":effect_program,"camera":camera,"cases":cases});
     std::fs::write(
         output.join("fixture.json"),
@@ -608,6 +611,26 @@ fn main() -> Result<(), String> {
             draw?;
             let capabilities: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
             decal_work = json!({"rust_allocation_calls":calls,"rust_requested_bytes":bytes,"effects":capabilities["effects_expansion"]});
+        }
+        let mut staging_work = Value::Null;
+        if case["name"].as_str().unwrap().starts_with("staging_") {
+            let particles = engine_features::extract_particles(engine.world())?;
+            for _ in 0..2 {
+                renderer.draw_entities(&entities, &particles)?;
+                renderer.capture_rgba()?;
+            }
+            let before: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+            let mut samples = Vec::new();
+            let mut pixels = Vec::new();
+            for _ in 0..8 {
+                let (draw, calls, bytes) =
+                    allocations::measure(|| renderer.draw_entities(&entities, &particles));
+                draw?;
+                samples.push(json!({"calls":calls,"requested_bytes":bytes}));
+                pixels.push(renderer.capture_rgba()?.pixel_sha256());
+            }
+            let after: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+            staging_work = json!({"samples":samples,"pixels":pixels,"before":before.get("cpu_staging"),"after":after.get("cpu_staging")});
         }
         let capture = renderer.capture_rgba()?;
         let capabilities: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
@@ -892,6 +915,12 @@ fn main() -> Result<(), String> {
             if renderer.capture_rgba()?.rgba != capture.rgba {
                 return Err("Oversized weighted draw changed pixels".into());
             }
+            let rejected: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+            if rejected["cpu_staging"]["lengths"] != json!([0, 0, 0])
+                || rejected["cpu_staging"]["last_view_success"] != false
+            {
+                return Err("Rejected weighted draw retained staging contents".into());
+            }
             pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
             if name.starts_with("effectmat_") {
                 renderer.set_presentation_time(engine.tick() as f32 / 60.)?;
@@ -1039,7 +1068,7 @@ fn main() -> Result<(), String> {
         if name == "post_depth" && pixel(160, 120)[1] <= pixel(160, 120)[0].saturating_add(40) {
             return Err("Depth effect did not identify opaque center".into());
         }
-        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_") || name.starts_with("shape_") || name.starts_with("alignment_") || name.starts_with("tail_") || name.starts_with("softtrail_") || name.starts_with("effectmat_") || name.starts_with("decal_work_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued,"material_reuse":material_reuse,"decal_work":decal_work}));
+        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_") || name.starts_with("shape_") || name.starts_with("alignment_") || name.starts_with("tail_") || name.starts_with("softtrail_") || name.starts_with("effectmat_") || name.starts_with("decal_work_") || name.starts_with("staging_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued,"material_reuse":material_reuse,"decal_work":decal_work,"staging_work":staging_work}));
     }
     for kind in ["standalone", "particle"] {
         let case = |name: &str| {

@@ -478,6 +478,11 @@ assets remain dependencies. Renderer projections never alter receiver geometry.
 
 `docs/effect-materials.md` binds existing owner surfaces to CPU quads and standalone/attached trails. Preserve dormant asset closure, typed overrides and fixed-tick shader time. Never regroup transparent draws by material; retain zero-alpha geometry for custom fragments, apply soft fade afterward and keep geometry/history unchanged. Effect bindings reject vertex hooks, mesh/compute particles and misleading detached previews.
 
+[CPU upload staging](staging-work.md) retains only owned upload values, shared
+across sequential views. Clear all logical lengths on every normal success/error;
+drop capacity above 2 MiB per lane after each view. Larger valid draws remain
+allowed. Never retain scene references or use these diagnostics as save state.
+
 `docs/render-hotpaths.md` defines material-slot reuse. Admit the complete view set
 before updates; exact live keys keep distinct uniforms and only retired keys with
 identical program/texture/encoding identities can donate bindings. Submit each

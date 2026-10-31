@@ -68,3 +68,6 @@ animation for eight visible ticks on native Metal, WebGPU and WebGL, requiring
 binding reuse without creation, exact native/Wasm continued scene equality and
 same-backend restored pixels. Offscreen continuation may retire unused bindings
 and is deliberately not held to a zero-creation requirement.
+
+The subsequent [CPU staging pass](staging-work.md) reuses bounded mesh, sprite and
+particle upload arrays across views, with explicit clearing on draw rejection.

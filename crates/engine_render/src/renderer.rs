@@ -84,6 +84,8 @@ pub use status::RenderStatus;
 mod sprites;
 #[path = "renderer_sprites_gpu.rs"]
 mod sprites_gpu;
+#[path = "renderer_staging.rs"]
+mod staging;
 #[path = "renderer_texture.rs"]
 mod texture;
 #[path = "renderer_texture_gpu.rs"]
@@ -458,6 +460,7 @@ pub struct SceneRenderer {
     shadow_layout: wgpu::BindGroupLayout,
     programs: Rc<RefCell<program_gpu::Cache>>,
     materials: BTreeMap<MaterialKey, material_gpu::Binding>,
+    cpu_staging: staging::Pool<Instance, sprites::Instance>,
     material_binding_creations: u64,
     material_binding_reuses: u64,
     material_uniform_upload_bytes: u64,
@@ -1214,6 +1217,7 @@ impl SceneRenderer {
             shadow_layout,
             programs: Rc::new(RefCell::new(program_gpu::Cache::default())),
             materials: BTreeMap::new(),
+            cpu_staging: staging::Pool::default(),
             material_binding_creations: 0,
             material_binding_reuses: 0,
             material_uniform_upload_bytes: 0,
@@ -1391,6 +1395,7 @@ impl SceneRenderer {
         value["instance_bursts"] = serde_json::json!(self.burst_receipts);
         value["mesh_batches"] = serde_json::json!({"instances":self.mesh_instance_count,"draw_batches":self.mesh_batch_count,"lod_culled_entities":self.lod_culled,"sharing":"opaque/masked geometry + material + skin palette; transforms and colors instanced","transparent":"stable depth-sorted primitive draws","picking":"stable entity UUID, same selected LOD"});
         value["materials"] = serde_json::json!({"shading":["pbr","unlit","toon"],"unlit":"linear base-color factors and decoded color textures plus emission, followed by fog and shared post; ignores 3D lighting","maps":["base_color_srgb","normal_linear","metallic_roughness_linear_gb","emissive_srgb","occlusion_linear_r"],"uv_sets":[0,1],"uv_transforms":"per-map offset + rotation * (UV * scale)","alpha":["opaque","mask","blend"],"transparent_order":"sorted center depth by default; opt-in weighted OIT with additive effects after resolve","normal_basis":"authored tangent or world/UV derivatives","active_bindings":self.materials.len(),"max_bindings":2048,"active_punctual_lights":self.light_count,"max_punctual_lights":lighting::MAX_LIGHTS});
+        value["cpu_staging"] = self.cpu_staging.receipt();
         value["render_work"] = serde_json::json!({"material_binding_creations":self.material_binding_creations,"material_buffer_creations":self.material_binding_creations.saturating_mul(4),"material_binding_reuses":self.material_binding_reuses,"material_uniform_upload_bytes":self.material_uniform_upload_bytes,"copied_view_entities":self.copied_view_entities,"scope":"cumulative renderer-local work; excludes driver allocations and simulation"});
         value["particles"] = serde_json::json!({
             "active_count":self.particle_count, "culled_count":self.particle_culled, "hidden_count":self.particle_hidden,
@@ -4469,6 +4474,29 @@ impl SceneRenderer {
         target: &post::Target,
         settings: &engine_model::PostProcessSettings,
     ) -> Result<(), RenderError> {
+        // Every Result exit returns cleared, bounded storage to the renderer.
+        // GPU writes copy these owned values; no borrowed scene data survives.
+        let mut buffers = self.cpu_staging.take();
+        let result = self.draw_view_staged(
+            entities,
+            particle_instances,
+            trail_strips,
+            target,
+            settings,
+            &mut buffers,
+        );
+        self.cpu_staging.finish(buffers, result.is_ok());
+        result
+    }
+    fn draw_view_staged(
+        &mut self,
+        entities: &[RenderEntity],
+        particle_instances: &[engine_features::ParticleRenderInstance],
+        trail_strips: &[engine_features::TrailRenderStrip],
+        target: &post::Target,
+        settings: &engine_model::PostProcessSettings,
+        staging: &mut staging::Buffers<Instance, sprites::Instance>,
+    ) -> Result<(), RenderError> {
         // Use the exact padded/snapped projection used by this view's shaders.
         // Recompute for every secondary and primary view; this is not simulation state.
         let gpu_visible: BTreeSet<&str> = entities
@@ -4730,9 +4758,14 @@ impl SceneRenderer {
             self.sprite_buffer = sprites_gpu::instance_buffer(&self.device, self.sprite_capacity);
         }
         if !sprite_quads.is_empty() {
-            let instances: Vec<_> = sprite_quads.iter().map(|q| q.instance).collect();
-            self.queue
-                .write_buffer(&self.sprite_buffer, 0, bytemuck::cast_slice(&instances));
+            staging
+                .sprites
+                .extend(sprite_quads.iter().map(|q| q.instance));
+            self.queue.write_buffer(
+                &self.sprite_buffer,
+                0,
+                bytemuck::cast_slice(&staging.sprites),
+            );
         }
         let mut groups: BTreeMap<(Geometry, MaterialKey, Option<usize>), Vec<Instance>> =
             BTreeMap::new();
@@ -4977,7 +5010,7 @@ impl SceneRenderer {
             }
         }
         self.morph_buffers = morph_buffers;
-        let mut instances = Vec::new();
+        let instances = &mut staging.meshes;
         let mut batches = Vec::new();
         for ((geometry, material, skin), group) in groups {
             let start = instances.len() as u32;
@@ -4994,7 +5027,7 @@ impl SceneRenderer {
             });
         }
         let static_count = self.append_instance_sets(entities, &mut batches)?;
-        self.append_bursts(entities, &mut instances, &mut batches)?;
+        self.append_bursts(entities, instances, &mut batches)?;
         let mut transparent_order = Vec::new();
         for (depth, (geometry, material, skin, instance, entity, index)) in transparent {
             transparent_order.push(particles::TransparentEntry {
@@ -5039,7 +5072,8 @@ impl SceneRenderer {
         }
         particles::sort_transparent(&mut transparent_order);
         let mut transparent_draws: Vec<TransparentDraw<'_>> = Vec::new();
-        let mut billboard_instances = Vec::with_capacity(particle_frame.billboards.len());
+        let billboard_instances = &mut staging.billboards;
+        billboard_instances.reserve(particle_frame.billboards.len());
         for entry in transparent_order {
             match entry.item {
                 particles::TransparentItem::Trail(index) => {
@@ -5133,7 +5167,7 @@ impl SceneRenderer {
             self.queue.write_buffer(
                 &self.particle_buffer,
                 0,
-                bytemuck::cast_slice(&billboard_instances),
+                bytemuck::cast_slice(billboard_instances),
             );
         }
         let xy_materials: Vec<_> = xy_draws
@@ -5173,7 +5207,7 @@ impl SceneRenderer {
         }
         if !instances.is_empty() {
             self.queue
-                .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&instances));
+                .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
         }
         let (min, max) = self.scene_bounds(entities);
         let center = (min + max) * 0.5;

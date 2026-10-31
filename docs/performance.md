@@ -1,5 +1,21 @@
 # Web packaging and performance evidence
 
+## Bounded CPU upload reuse — 2026-10-31
+
+[Mesh, sprite and particle staging](staging-work.md) now retains at most 2 MiB per
+array (6 MiB per renderer), shared across views and cleared after success or error.
+The warmed mixed fixture requests 202,728 fewer Rust allocation bytes per draw
+(5,075,365 → 4,872,637); three views save 608,208 bytes. Calls fall by three per
+view. The smaller fixture saves 984 bytes; the empty control keeps 269 calls but
+requests 24 extra bytes. These are caller-thread allocation totals, not live memory
+or FPS measurements. The fixture retains 239,616 bytes across its three arrays.
+
+All 176 native baseline images and full projected states match. WebGPU passes 176
+cases; WebGL passes 114 with 62 expected compute rejections. Previous browser
+outcomes remain unchanged; warm reuse, rejection recovery and saved pixels pass.
+See the [recorded acceptance](staging-work-acceptance.json) for build identity,
+tradeoffs and repeatable checks.
+
 ## Decal scratch and receiver scans — 2026-10-31
 
 A [structural follow-up](decal-work.md) removes per-triangle clipping allocations

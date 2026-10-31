@@ -1,5 +1,10 @@
 # Implementation status
 
+Renderer [CPU upload staging](staging-work.md) reuses bounded mesh, sprite and
+particle buffers across views, clears them on success/rejection and caps retained
+capacity at 6 MiB per renderer. Native/browser fixtures cover warm work, smaller
+scenes and save recovery; allocation reductions do not establish FPS gains.
+
 CPU quad and trail [material effects](effect-materials.md) now reuse owner surfaces and typed sequence parameters, preserving saved histories and fixed shader time. Fragment-only support includes dormant dependency admission, soft fades, alpha/additive/weighted rendering and native/browser fixtures; mesh/compute particles and vertex hooks remain unsupported.
 
 Use this inventory to distinguish implemented contracts from planned work. Start
