@@ -2,6 +2,8 @@
 #[path = "../../engine_features/examples/support/gpu_controls.rs"]
 #[allow(dead_code)]
 mod gpu_controls;
+#[path = "support/gpu_visibility.rs"]
+mod gpu_visibility;
 #[path = "../../engine_features/examples/support/presentation_surfaces.rs"]
 mod surfaces;
 use engine_core::EngineBuilder;
@@ -447,6 +449,7 @@ fn main() -> Result<(), String> {
     ] {
         cases.push(json!({"name":name,"scene":gpu_controls::scene(),"time":0,"requires_compute":true,"preview_owner":gpu_controls::OWNER,"preview_ticks":ticks}));
     }
+    cases.extend(gpu_visibility::cases(&cases, &camera)?);
     let fixture = json!({"texture_id":texture_id,"texture_bytes":texture_bytes,"program":program,"program_id":id,"post_programs":post_programs,"camera":camera,"cases":cases});
     std::fs::write(
         output.join("fixture.json"),
@@ -505,10 +508,11 @@ fn main() -> Result<(), String> {
     source.texture.as_mut().unwrap().columns = 3;
     owner.gpu_particle_state.as_mut().unwrap().source_hash =
         engine_features::gpu_particles::gpu_particle_source_hash(source)?;
-    // Inactive owners are also admitted before publication, never on first visible frame.
-    owner.active = false;
+    // Offscreen active owners still require complete asset admission.
+    owner.translation[0] = 1000.;
+    owner.world_matrix = None;
     if renderer.prepare_scene_render_pipeline(&wrong_grid).is_ok() {
-        return Err("Incompatible dormant GPU atlas admitted".into());
+        return Err("Incompatible offscreen GPU atlas admitted".into());
     }
 
     let mut post_allocations = None;
@@ -558,6 +562,54 @@ fn main() -> Result<(), String> {
             post_allocations = Some(allocations);
         }
         let name = case["name"].as_str().unwrap();
+        if let Some(expected) = case["expected_workgroups"].as_u64()
+            && gpu_visibility::workgroups(&capabilities) != expected
+        {
+            return Err(format!("{name}: unexpected GPU workgroups"));
+        }
+        if let Some(expected) = case["expected_secondary_workgroups"].as_u64() {
+            let groups: u64 = capabilities["render_pipeline"]["views"][0]["gpu_particles"]
+                .as_array()
+                .ok_or("Missing secondary GPU receipts")?
+                .iter()
+                .map(|v| v["workgroups"].as_u64().unwrap())
+                .sum();
+            if groups != expected {
+                return Err("Secondary view reused primary visibility".into());
+            }
+        }
+        let mut visibility_continued = Value::Null;
+        if case["visibility_probe"] == true {
+            let resources = capabilities["gpu_particles"]["resources"].clone();
+            let mut away = case.get("camera").unwrap_or(&camera).clone();
+            away["target"] = json!([1000, 0, 0]);
+            renderer.set_camera(&away.to_string())?;
+            let mut evolving = engine.restored_candidate(checkpoint.clone())?;
+            for _ in 0..12 {
+                evolving.advance(1, engine_core::InputState::default())?;
+                renderer.draw_entities(&evolving.presentation(), &[])?;
+            }
+            renderer.set_camera(&case.get("camera").unwrap_or(&camera).to_string())?;
+            renderer.draw_entities(&evolving.presentation(), &[])?;
+            let returned = renderer.capture_rgba()?.pixel_sha256();
+            let continued = evolving.checkpoint()?;
+            visibility_continued = serde_json::to_value(&continued.scene).unwrap();
+            evolving.restore(checkpoint.clone())?;
+            evolving.advance(12, engine_core::InputState::default())?;
+            if evolving.checkpoint()? != continued {
+                return Err("Offscreen continuation changed state".into());
+            }
+            renderer.draw_entities(&evolving.presentation(), &[])?;
+            if renderer.capture_rgba()?.pixel_sha256() != returned {
+                return Err("Camera return changed restored pixels".into());
+            }
+            let after: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+            if resources != after["gpu_particles"]["resources"] {
+                return Err("Visibility reallocated GPU buffers".into());
+            }
+            renderer.draw_entities(&entities, &[])?;
+        }
+
         if cases[18..25].iter().any(|v| v["name"] == name) {
             let count =
                 capabilities["gpu_particles"]["resources"]["allocated_owner_buffers"].clone();
@@ -703,7 +755,7 @@ fn main() -> Result<(), String> {
         if name == "post_depth" && pixel(160, 120)[1] <= pixel(160, 120)[0].saturating_add(40) {
             return Err("Depth effect did not identify opaque center".into());
         }
-        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":case.get("preview_owner").map(|_| &checkpoint.scene)}));
+        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":(case.get("preview_owner").is_some() || name.starts_with("visibility_")).then_some(&checkpoint.scene),"gpu_visibility":capabilities["gpu_particles"]["draws"],"visibility_continued":visibility_continued}));
     }
     for (a, b) in [
         (0, 1),
@@ -890,9 +942,21 @@ fn main() -> Result<(), String> {
     if renderer.capture_rgba()?.pixel_sha256() != baseline {
         return Err("Candidate admission evicted live GPU population".into());
     }
+    let visibility_cost = gpu_visibility::benchmark(&mut renderer)?;
+    std::fs::write(
+        output.join("visibility-cost.json"),
+        serde_json::to_vec_pretty(&visibility_cost).unwrap(),
+    )
+    .map_err(|e| e.to_string())?;
     let frame_cost = particle_frame_cost(&mut renderer, &output)?;
     let pixels =
         |name| observations.iter().find(|v| v["name"] == name).unwrap()["pixel_sha256"].clone();
+    if pixels("visibility_none") == pixels("visibility_secondary")
+        || pixels("visibility_none") == pixels("visibility_curve_edge")
+        || pixels("finite_world_before") != pixels("visibility_world_detached")
+    {
+        return Err("Visibility counterfactual pixels failed".into());
+    }
     if pixels("sequence_gpu_empty") == pixels("sequence_gpu_burst")
         || pixels("sequence_gpu_empty") != pixels("sequence_gpu_drained")
     {

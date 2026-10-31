@@ -16,6 +16,21 @@ const stable = (value) =>
       ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)))
       : v;
   });
+// Keep exact comparisons and expose the first differing field for repair.
+const checkSame = (actual, expected, message) => {
+  const difference = (a, b, path) => {
+    if (stable(a) === stable(b)) return null;
+    if (a && b && typeof a === 'object' && typeof b === 'object') {
+      for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+        const result = difference(a[key], b[key], `${path}/${key}`);
+        if (result) return result;
+      }
+    }
+    return { path, actual: a, expected: b };
+  };
+  const result = difference(actual, expected, '');
+  check(!result, `${message}: ${JSON.stringify(result)}`);
+};
 const hash = async (bytes) =>
   [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))]
     .map((b) => b.toString(16).padStart(2, '0'))
@@ -101,15 +116,19 @@ try {
           item.preview_ticks,
           17,
         )
-      : WasmSimulation.editor(JSON.stringify(item.scene), 17);
+      : item.requires_compute
+        ? new WasmSimulation(JSON.stringify(item.scene), 17)
+        : WasmSimulation.editor(JSON.stringify(item.scene), 17);
     try {
       if (item.time) simulation.step(Math.round(item.time * 60), '{}');
+      // Static editor previews intentionally have no ticking systems. Effects
+      // under continuation tests need the live feature runtime (or sequence preview).
       const checkpoint = simulation.checkpoint_json();
-      if (item.preview_owner) {
-        check(
-          stable(JSON.parse(checkpoint).scene) ===
-            stable(nativeLayouts.find((v) => v.name === item.name).preview_scene),
-          `${item.name}: native/Wasm preview components differ`,
+      if (item.preview_owner || item.name.startsWith('visibility_')) {
+        checkSame(
+          JSON.parse(checkpoint).scene,
+          nativeLayouts.find((v) => v.name === item.name).preview_scene,
+          `${item.name}: native/Wasm initial components differ`,
         );
       }
       if (item.requires_compute && backend === 'webgl') {
@@ -133,6 +152,63 @@ try {
       );
       renderer.set_ui_views(simulation, JSON.stringify(layout), 1, 0, 0);
       const pixels = await capture(simulation);
+      const visibility = JSON.parse(renderer.capabilities_json());
+      if (item.expected_workgroups !== undefined) {
+        const groups = visibility.gpu_particles.draws.reduce((sum, v) => sum + v.workgroups, 0);
+        check(
+          groups === item.expected_workgroups,
+          `${item.name}: unexpected GPU workgroups ${groups}`,
+        );
+        check(
+          stable(visibility.gpu_particles.draws) ===
+            stable(nativeLayouts.find((v) => v.name === item.name).gpu_visibility),
+          `${item.name}: native/browser visibility differs`,
+        );
+      }
+      if (item.expected_secondary_workgroups !== undefined) {
+        const groups = visibility.render_pipeline.views[0].gpu_particles.reduce(
+          (sum, v) => sum + v.workgroups,
+          0,
+        );
+        check(
+          groups === item.expected_secondary_workgroups,
+          'Secondary view reused primary culling',
+        );
+      }
+      if (item.visibility_probe) {
+        const resources = stable(visibility.gpu_particles.resources);
+        const away = structuredClone(item.camera || fixture.camera);
+        away.target = [1000, 0, 0];
+        renderer.set_camera(JSON.stringify(away));
+        for (let i = 0; i < 12; i++) {
+          simulation.step(1, '{}');
+          await capture(simulation);
+        }
+        renderer.set_camera(JSON.stringify(item.camera || fixture.camera));
+        const returned = await hash(await capture(simulation));
+        const continued = simulation.checkpoint_json();
+        check(
+          stable(JSON.parse(continued).scene) ===
+            stable(nativeLayouts.find((v) => v.name === item.name).visibility_continued),
+          'Native/Wasm offscreen continuation components differ',
+        );
+        simulation.restore_checkpoint(checkpoint);
+        simulation.step(12, '{}');
+        check(
+          simulation.checkpoint_json() === continued,
+          'Offscreen stepping changed continuation',
+        );
+        check(
+          (await hash(await capture(simulation))) === returned,
+          'Camera re-entry changed restored pixels',
+        );
+        check(
+          resources === stable(JSON.parse(renderer.capabilities_json()).gpu_particles.resources),
+          'Culling allocated GPU buffers',
+        );
+        simulation.restore_checkpoint(checkpoint);
+      }
+
       if (item.name.startsWith('blend_')) blendPixels.set(item.name, pixels.slice());
       if (item.name.startsWith('gpu_') && !['gpu_start', 'gpu_shift'].includes(item.name)) {
         const receipt = JSON.parse(renderer.capabilities_json()).gpu_particles.resources;
@@ -145,6 +221,16 @@ try {
           simulation.step(1, '{}');
           await capture(simulation);
         }
+        const beforePhases = Object.values(JSON.parse(checkpoint).scene.entities).map(
+          (e) => e.components['engine.gpu_particle_state@1'],
+        );
+        const afterPhases = Object.values(
+          JSON.parse(simulation.checkpoint_json()).scene.entities,
+        ).map((e) => e.components['engine.gpu_particle_state@1']);
+        check(
+          stable(beforePhases) !== stable(afterPhases),
+          'GPU phase check did not execute particle systems',
+        );
         simulation.restore_checkpoint(checkpoint);
         check(
           (await hash(await capture(simulation))) === (await hash(pixels)),
@@ -331,6 +417,18 @@ try {
     check(
       pixels('sequence_gpu_empty') === pixels('sequence_gpu_drained'),
       'Sequence GPU stop retained pixels',
+    );
+    check(
+      pixels('visibility_none') !== pixels('visibility_secondary'),
+      'Secondary view did not render its visible effects',
+    );
+    check(
+      pixels('visibility_none') !== pixels('visibility_curve_edge'),
+      'Peak-size edge effect was culled',
+    );
+    check(
+      pixels('finite_world_before') === pixels('visibility_world_detached'),
+      'Offscreen owner hid world-space births',
     );
     const red = (name) => observations.find((v) => v.name === name).samples.center[0];
     check(red('depth_soft_near') + 10 < red('depth_hard_near'), 'Soft intersection failed');

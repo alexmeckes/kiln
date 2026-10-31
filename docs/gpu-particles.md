@@ -229,17 +229,55 @@ still follow. This is bounded approximate blending, not exact sorting/refraction
 The shared **4,096 transparent-triangle limit per view** includes two triangles
 per live GPU particle, including additive particles. Thus a GPU-only weighted
 view can draw at most 2,048 live particles; meshes and other effects reduce that
-allowance. Inactive owners and unoccupied finite slots do not consume triangle
+allowance. Inactive/offscreen owners and unoccupied finite slots do not consume triangle
 budget, but still reserve particle buffers. Over-budget draws reject before the
 view is encoded. Weighted targets require float blending and use the existing
 per-view memory budget; unsupported devices reject rather than silently falling
 back. WebGL still rejects all compute particle sources.
 
+## Per-view visibility
+
+The renderer conservatively culls whole GPU emitters outside each camera's clip
+volume. Culled and empty emitters skip uniform uploads, compute dispatch and draws.
+The primary camera uses its actual padded/snapped projection; named secondary
+views compute their own visibility before the primary view runs.
+
+Legacy loops use an envelope over the complete lifetime, including velocity and
+acceleration between endpoints. Finite cohorts use their current saved age and
+birth frame (world space) or the current composed emitter matrix (local space).
+Any potentially visible cohort retains the whole emitter. Bounds include the
+maximum size-curve key and every billboard rotation, with world-unit size independent
+of emitter scale. Conservative roundoff margins retain uncertain edge cases.
+There is no per-particle culling or occlusion query; loose bounds can retain work.
+
+This changes presentation work only. Offscreen clocks, pending bursts, emission,
+retirement and saves continue normally. On camera re-entry, the renderer uploads
+current saved inputs and reconstructs particles without replaying births. Culling
+does not release or allocate buffers and cannot hide invalid sources, unsupported
+compute, missing textures or incompatible atlases during complete admission.
+
+Only potentially visible GPU quads count toward the per-view weighted triangle
+limit; offscreen and empty owners still reserve their full particle capacity and
+buffer memory. The normal visible limit remains enforced.
+
+`capabilities_json().gpu_particles.draws` retains an observation for each active
+owner, including `culled`, `reason` (`visible`, `outside_view`, or `empty`) and zero
+`workgroups` for culled owners. `particles` remains live population and
+`output_bytes` remains reserved output capacity, not bytes written this frame.
+The top-level list describes the last (normally primary) view; secondary lists
+are retained in `render_pipeline.views[].gpu_particles`.
+
+The [visibility fixture](runtime-rendering-verification.md) measures 32,768 particles
+across eight owners and checks workgroups, camera return, unchanged buffers, saved
+continuation, detached world-space births, peak-size edge particles and independent
+secondary views. Timing includes blocking readback and is diagnostic; workgroup
+counts are hard assertions. [Recorded results](gpu-visibility-acceptance.json).
+
 This primitive provides no per-particle picking, collisions, trails, subemitters,
 shadows, lighting, GPU readback or gameplay callbacks. Use the
 separate CPU particle contract when authoritative per-particle history is needed.
 `capabilities_json().gpu_particles` reports support, bounds and the last view's
-compute workgroups, saved phase and instance output bytes. These receipts never
+compute workgroups, saved phase and reserved instance output bytes. These receipts never
 enter checkpoints. Its `resources` record exposes retained and pending input/output
 bytes, prepared population count, pending admission count and their bounds. It also
 reports cumulative owner-buffer creation attempts (including canceled admissions)

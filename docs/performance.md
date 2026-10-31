@@ -1908,3 +1908,38 @@ must match its own single-case state hash and pass JSON save continuation.
 See [the source reuse contract](native-feedback.md) and
 [recorded acceptance](scene-preparation-acceptance.json) for source invalidation,
 matching native/Wasm checks and storage cleanup.
+
+## GPU-effect per-view culling — 2026-10-31
+
+The existing native `runtime_rendering` fixture measures 32,768 particles across
+eight owners at 320×240 on Apple M5 Pro/Metal in the native development profile.
+Each case has five warmups and 21
+samples of draw plus blocking RGBA readback. Baseline was measured before adding
+culling; all benchmark pixel hashes match afterward.
+
+| Visible owners | Workgroups before → after | Median ms before → final | p95 ms before → final |
+| --- | --- | --- | --- |
+| 8 / 8 | 512 → 512 | 3.150 → 2.451 | 4.340 → 4.495 |
+| 1 / 8 | 512 → 64 | 2.430 → 2.973 | 4.573 → 3.638 |
+| 0 / 8 | 512 → 0 | 2.501 → 2.161 | 4.884 → 4.516 |
+
+The measured improvement is **87.5% fewer dispatched workgroups** with seven
+owners offscreen and **100% fewer** with all offscreen. These counts are asserted
+in the repeatable fixture. Uniform uploads and draws for those owners are skipped;
+reserved buffers remain unchanged. Whole-owner bounds can conservatively retain
+partially visible effects, and legacy bounds span the entire particle lifetime.
+
+Wall-clock timings are mixed and vary across retained runs. The one-visible-owner
+median increased despite reduced GPU work; these samples do not establish an FPS
+or general frame-time improvement. Readback, submission and uncontrolled machine
+load are included. The acceptance record retains the baseline, intermediate and
+final measurements rather than selecting the fastest run.
+
+All 51 preceding native/WebGPU fixture cases retain their pixels. Seven additional
+cases cover secondary cameras, world-space birth frames after owner movement,
+peak-size edge particles, offscreen weighted populations, camera re-entry and saved
+continuation. The browser proof now uses live runtimes for GPU continuation:
+static editor previews intentionally do not run particle systems. It asserts actual
+particle-state advancement and exact initial/continued native/Wasm components.
+See [verification](runtime-rendering-verification.md) and
+[recorded acceptance](gpu-visibility-acceptance.json).

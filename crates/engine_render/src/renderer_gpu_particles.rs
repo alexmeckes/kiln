@@ -534,6 +534,7 @@ impl SceneRenderer {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         entities: &[RenderEntity],
+        visible: &BTreeSet<&str>,
     ) -> Result<(), RenderError> {
         self.gpu_particle_receipts.clear();
         let cache_state = self.gpu_particles.borrow();
@@ -566,6 +567,16 @@ impl SceneRenderer {
                 .stream
                 .as_ref()
                 .map_or(source.count, |s| s.live_count());
+            let shown = visible.contains(e.id.as_str());
+            self.gpu_particle_receipts.push(serde_json::json!({
+                "entity":e.id,"capacity":source.count,"particles":live_count,
+                "phase_tick":state.phase_tick,"workgroups":if shown {live_count.div_ceil(64)} else {0},
+                "output_bytes":u64::from(source.count)*48,"finite":source.emission.is_some(),
+                "culled":!shown,"reason":if live_count==0 {"empty"} else if shown {"visible"} else {"outside_view"}
+            }));
+            if !shown {
+                continue;
+            }
             let mut batches = [BirthBatch::zeroed(); MAX_GPU_PARTICLE_BATCHES];
             if let Some(stream) = &state.stream {
                 let mut start = 0;
@@ -661,17 +672,6 @@ impl SceneRenderer {
                 }
             }
         }
-        self.gpu_particle_receipts = draws
-            .iter()
-            .map(|(e, source, _, live)| {
-                serde_json::json!({
-                    "entity":e.id,"capacity":source.count,"particles":live,
-                    "phase_tick":e.gpu_particle_state.as_ref().unwrap().phase_tick,
-                    "workgroups":live.div_ceil(64),"output_bytes":u64::from(source.count)*48,
-                    "finite":source.emission.is_some()
-                })
-            })
-            .collect();
         Ok(())
     }
     // Compute output is shared by accumulation/revealage; no second dispatch or
@@ -680,6 +680,7 @@ impl SceneRenderer {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         entities: &[RenderEntity],
+        visible: &BTreeSet<&str>,
         soft: &wgpu::BindGroup,
         weighted: Option<oit::Phase>,
         additive_only: bool,
@@ -692,7 +693,7 @@ impl SceneRenderer {
         else {
             return;
         };
-        for e in entities.iter().filter(|e| e.active) {
+        for e in entities.iter().filter(|e| visible.contains(e.id.as_str())) {
             let Some(source) = &e.gpu_particle_emitter else {
                 continue;
             };

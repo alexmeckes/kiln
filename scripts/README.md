@@ -1128,3 +1128,9 @@ complete native/Wasm checkpoints, pending seek requests, pause and deletion
 continuation. `check-runtime-rendering.mjs` exercises the selected sequence preview
 on actual WebGPU and rejects compute admission on WebGL; see
 [verification](../docs/runtime-rendering-verification.md).
+
+The existing native `runtime_rendering` fixture also writes `visibility-cost.json`:
+eight 4,096-particle GPU emitters with eight/one/zero owners visible, measured with
+blocking readback. Dispatch counts are asserted; noisy timing is diagnostic.
+`check-runtime-rendering.mjs` checks camera re-entry, independent secondary views,
+finite world/local births and saved continuation. See [visibility verification](../docs/runtime-rendering-verification.md).

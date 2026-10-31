@@ -88,3 +88,23 @@ components match native/Wasm; browser continuation checks saved state and restor
 pixels without replaying cues. Unselected ambient GPU state stays frozen. WebGL
 rejects these compute cases. The audio assertion covers mixer intent and receipts,
 not speaker output. [Recorded acceptance](gpu-controls-acceptance.json).
+
+Visibility adds seven cases covering mixed/fully offscreen populations, detached
+world/local births, a secondary camera, an offscreen weighted population above the
+visible budget, and a rotated peak-size billboard at the camera edge. Camera-away
+stepping and return must match restored continuation without buffer allocations;
+complete initial/continued components and visibility receipts match native/Wasm.
+Existing cases must retain their pixels. `visibility-cost.json` records 5 warmups
+and 21 draw-plus-readback samples for eight 4,096-particle owners, with eight, one
+and zero owners visible. Workgroups must be 512, 64 and 0 respectively; timing
+has no latency threshold. Compare the same fixture against a pre-culling build
+for timing context, and retain failed/noisy runs. The recorded baseline used the
+same stress sources and timing loop before culling assertions were added. These
+default native development-profile measurements do not establish an FPS
+improvement. [Recorded visibility results](gpu-visibility-acceptance.json).
+
+GPU continuation cases use the live runtime, while selected sequence cases keep
+the isolated sequence preview. Static `WasmSimulation.editor` instances have no
+ticking feature systems and cannot establish particle aging. The browser now
+asserts that GPU state actually changes before restoration; explicit authored
+presentation roles keep native and bundled browser scene components identical.

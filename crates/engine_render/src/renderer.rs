@@ -31,6 +31,8 @@ mod debug;
 mod effects;
 #[path = "renderer_gltf.rs"]
 mod glb;
+#[path = "renderer_gpu_bounds.rs"]
+mod gpu_bounds;
 #[path = "renderer_gpu_particles.rs"]
 mod gpu_particles;
 #[path = "renderer_instance_sets.rs"]
@@ -3859,6 +3861,7 @@ impl SceneRenderer {
                     "mesh_batches": self.mesh_batch_count,
                     "lod_culled": self.lod_culled,
                     "sprite_visibility": self.sprite_visibility,
+                    "gpu_particles": self.gpu_particle_receipts,
                     "sprite_batches": self.sprite_batch_count,
                     "post_passes": self.post_pass_count - before,
                 }));
@@ -4355,6 +4358,18 @@ impl SceneRenderer {
         target: &post::Target,
         settings: &engine_model::PostProcessSettings,
     ) -> Result<(), RenderError> {
+        // Use the exact padded/snapped projection used by this view's shaders.
+        // Recompute for every secondary and primary view; this is not simulation state.
+        let gpu_visible: BTreeSet<&str> = entities
+            .iter()
+            .filter(|e| e.active)
+            .filter_map(|e| {
+                let source = e.gpu_particle_emitter.as_ref()?;
+                let state = e.gpu_particle_state.as_ref()?;
+                gpu_bounds::visible(source, state, entity_matrix(e), self.view_projection)
+                    .then_some(e.id.as_str())
+            })
+            .collect();
         let hidden: BTreeSet<_> = entities
             .iter()
             .filter(|e| !e.active)
@@ -4943,7 +4958,7 @@ impl SceneRenderer {
                 .sum::<u64>()
                 + entities
                     .iter()
-                    .filter(|e| e.active)
+                    .filter(|e| gpu_visible.contains(e.id.as_str()))
                     .filter_map(|e| {
                         e.gpu_particle_emitter.as_ref().map(|source| {
                             u64::from(
@@ -5228,7 +5243,7 @@ impl SceneRenderer {
         } else if target.effects.is_some()
             || particle_instances.iter().any(|p| p.soft_distance > 0.)
             || entities.iter().any(|e| {
-                e.active
+                gpu_visible.contains(e.id.as_str())
                     && e.gpu_particle_emitter.as_ref().is_some_and(|source| {
                         source.soft_distance > 0.
                             && e.gpu_particle_state
@@ -5325,7 +5340,7 @@ impl SceneRenderer {
             );
             self.outline_pass_count += 1;
         }
-        self.compute_gpu_particles(&mut encoder, entities)?;
+        self.compute_gpu_particles(&mut encoder, entities, &gpu_visible)?;
         if let Some(targets) = &target.oit {
             // WebGL lacks independent MRT blending. Separate passes implement
             // exactly the same equations without requiring that downlevel flag.
@@ -5377,7 +5392,14 @@ impl SceneRenderer {
                         );
                     }
                 }
-                self.draw_gpu_particles(&mut pass, entities, &soft_group, Some(phase), false);
+                self.draw_gpu_particles(
+                    &mut pass,
+                    entities,
+                    &gpu_visible,
+                    &soft_group,
+                    Some(phase),
+                    false,
+                );
             }
             self.oit
                 .as_ref()
@@ -5463,7 +5485,14 @@ impl SceneRenderer {
                 pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
                 pass.draw(0..6, batch.start..batch.end);
             }
-            self.draw_gpu_particles(&mut pass, entities, &soft_group, None, weighted);
+            self.draw_gpu_particles(
+                &mut pass,
+                entities,
+                &gpu_visible,
+                &soft_group,
+                None,
+                weighted,
+            );
         }
         if let Some(effects) = &target.effects {
             self.queue.write_buffer(
