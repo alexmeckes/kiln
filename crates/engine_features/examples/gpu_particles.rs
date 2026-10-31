@@ -4,6 +4,8 @@ use engine_features::FeaturesPlugin;
 use engine_features::gpu_particles::*;
 use engine_model::Scene;
 use serde_json::{Value, json};
+#[path = "support/gpu_controls.rs"]
+mod controls;
 const ID: &str = "dd100000-0000-4000-8000-000000000001";
 fn finite_report(space: GpuParticleSpace) -> Result<Value, String> {
     let mut scene: Scene = serde_json::from_str(include_str!(
@@ -132,7 +134,7 @@ fn report() -> Result<Value, String> {
         return Err("GPU input continuation diverged".into());
     }
     Ok(
-        json!({"finite":[finite_report(GpuParticleSpace::Local)?,finite_report(GpuParticleSpace::World)?],"checkpoint_roundtrip":true,"pause_freezes_phase":true,"presentation":presentation,"saved":saved,"continued":engine.snapshot()?,"continued_checkpoint":engine.checkpoint()?,"continued_presentation":engine.presentation()}),
+        json!({"controls":controls::report()?,"finite":[finite_report(GpuParticleSpace::Local)?,finite_report(GpuParticleSpace::World)?],"checkpoint_roundtrip":true,"pause_freezes_phase":true,"presentation":presentation,"saved":saved,"continued":engine.snapshot()?,"continued_checkpoint":engine.checkpoint()?,"continued_presentation":engine.presentation()}),
     )
 }
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]

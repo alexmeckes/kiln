@@ -1121,3 +1121,10 @@ stops its browser and loopback server in `finally`; it does not compile.
 --features native --test instances --locked -j2` additionally retains native
 Metal PNGs and receipts (the test process starts in the crate directory, so use an
 absolute report path). See [instance rendering](../docs/instance-rendering.md).
+
+The GPU particle conformance helper also runs the shared behavior/sequence control
+fixture (`crates/engine_features/examples/support/gpu_controls.rs`), comparing
+complete native/Wasm checkpoints, pending seek requests, pause and deletion
+continuation. `check-runtime-rendering.mjs` exercises the selected sequence preview
+on actual WebGPU and rejects compute admission on WebGL; see
+[verification](../docs/runtime-rendering-verification.md).

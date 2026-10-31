@@ -356,7 +356,10 @@ movement receipts.
 and ordered cues. Sequence owners remain exclusive while paused or finished.
 Register custom adapters before FeaturesPlugin; descriptors and declared write paths
 participate in identity. Controls belong before `features.sequence`; cues run before
-audio/particle/trail consumers. Trail cues control flags/history but never sample
+audio/CPU-particle/GPU-particle/trail consumers. GPU controls share the behavior/Rust
+transport; preflight ordered queue mutations across all owners before track writes.
+Only the real GPU consumer captures the final birth pose; seek never fabricates
+intermediate births. Preview advances selected GPU targets only. Trail cues control flags/history but never sample
 points; forward seeks sample only on the next real trail update. Preflight restart
 capacity across the complete cue batch before property writes. Preview replaces
 game callbacks with an isolated schedule and binds its selected owner on restore;

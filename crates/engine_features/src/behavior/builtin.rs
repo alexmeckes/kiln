@@ -93,6 +93,9 @@ fn descriptor(
     let mut reads: Vec<String> = component.into_iter().map(str::to_owned).collect();
     match name {
         "sequence.playing" => reads.push(crate::SEQUENCE_STATE.into()),
+        _ if name.starts_with("gpu_particles.") => {
+            reads.push(engine_model::gpu_particles::GPU_PARTICLE_STATE.into())
+        }
         "ui.toggle_equals" | "ui.number_greater" | "ui.text_equals" => {
             reads.push(crate::UI_WIDGET_STATE.into())
         }
@@ -155,6 +158,7 @@ pub(super) fn registry() -> BehaviorRegistry {
     register_sequence_commands(&mut registry);
     register_particle_commands(&mut registry);
     register_trail_commands(&mut registry);
+    register_gpu_commands(&mut registry);
     register_audio_commands(&mut registry);
     register_animation_commands(&mut registry);
     crate::register_animation_behaviors(&mut registry)
@@ -265,6 +269,54 @@ fn register_particle_commands(registry: &mut BehaviorRegistry) {
             )
             .unwrap();
     }
+}
+
+fn validate_gpu_target(scene: &Scene, id: &str) -> Result<(), String> {
+    let source: engine_model::gpu_particles::GpuParticleEmitter =
+        component(scene, id, engine_model::gpu_particles::GPU_PARTICLE_EMITTER)?;
+    source.validate()?;
+    if source.emission.is_none() {
+        return Err("GPU capabilities require finite emission".into());
+    }
+    Ok(())
+}
+fn register_gpu_commands(registry: &mut BehaviorRegistry) {
+    use crate::gpu_particles::{GpuParticleControl, control_gpu_particles};
+    use engine_model::gpu_particles::{GPU_PARTICLE_EMITTER, GPU_PARTICLE_STATE};
+    registry
+        .register_command(
+            descriptor(
+                "gpu_particles.burst",
+                "Queue a finite burst; the GPU consumer samples its final pose after movement.",
+                Some(GPU_PARTICLE_EMITTER),
+                &[("count", Integer)],
+                &[GPU_PARTICLE_STATE],
+            ),
+            |args: &Burst| GpuParticleControl::Burst { count: args.count }.validate(),
+            |scene, id, _: &Burst| validate_gpu_target(scene, id),
+            |world, id, args, _| {
+                control_gpu_particles(world, id, GpuParticleControl::Burst { count: args.count })
+            },
+        )
+        .expect("Builtin GPU burst descriptor");
+    for control in [
+        GpuParticleControl::Drain,
+        GpuParticleControl::Stop,
+        GpuParticleControl::Restart,
+    ] {
+        registry.register_command(
+            descriptor(&format!("gpu_particles.{}",control.name()), "Control finite GPU intent. Drain clears pending requests and lets live batches expire; stop clears both; restart repins and reapplies autoplay. No immediate births or callbacks.", Some(GPU_PARTICLE_EMITTER), &[], &[GPU_PARTICLE_STATE]),
+            |_: &Empty| Ok(()),
+            |scene,id,_: &Empty| validate_gpu_target(scene,id),
+            move |world,id,_: &Empty,_| control_gpu_particles(world,id,control),
+        ).expect("Builtin GPU control descriptor");
+    }
+    registry.register_condition(
+        descriptor("gpu_particles.finished", "Read completed prior-tick finite state: no live/pending particles or future automatic births.", Some(GPU_PARTICLE_EMITTER), &[], &[]),
+        |_: &Empty| Ok(()),
+        |scene,id,_: &Empty| validate_gpu_target(scene,id),
+        |world,id,_: &Empty,_| crate::gpu_particles::gpu_particles_finished(world,id),
+    ).expect("Builtin GPU finished descriptor");
 }
 
 fn register_trail_commands(registry: &mut BehaviorRegistry) {

@@ -1095,3 +1095,10 @@ view graph, alpha-texture masks, animation inertialization or automatic gameplay
 input policy is implied. See the guides for commands and fixture scope.
 The [recorded acceptance](presentation-surfaces-acceptance.json) pins source and
 artifact hashes, device scope and cleanup; it does not certify later changes.
+
+Finite GPU emitters also expose shared burst/drain/stop/restart behavior capabilities,
+a finished condition and typed sequence cues. Ordered preflight accounts for pending
+requests and intervening clears across owners. Isolated sequence preview advances
+selected GPU targets only; saved continuation never reissues effects. See
+[GPU controls](gpu-particles.md#behavior-and-sequence-controls) and the
+[recorded acceptance](gpu-controls-acceptance.json).

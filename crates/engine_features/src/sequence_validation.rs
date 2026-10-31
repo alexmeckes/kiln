@@ -121,6 +121,12 @@ fn validate_cue_action(action: &SequenceCueKind) -> Result<(), String> {
         {
             return Err("Sequence particle cues require entity UUID, count 1..8192 and optional bounded world position".into());
         }
+        SequenceCueKind::GpuParticles { entity_id, control } => {
+            if !uuid(entity_id) {
+                return Err("Sequence GPU cues require a canonical entity UUID".into());
+            }
+            control.validate()?;
+        }
         SequenceCueKind::Trail { entity_id, .. } if !uuid(entity_id) => {
             return Err("Sequence trail cues require a canonical entity UUID".into());
         }
@@ -236,6 +242,23 @@ fn validate_cue_scene(scene: &Scene, cue: &SequenceCue) -> Result<(), String> {
                 .and_then(|entity| entity.components.get(PARTICLE_EMITTER))
                 .ok_or("Sequence particle cue requires an emitter on its target entity")?;
             serde_json::from_value::<ParticleEmitter>(source.clone()).map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        SequenceCueKind::GpuParticles { entity_id, .. } => {
+            let value = scene
+                .entities
+                .get(entity_id)
+                .and_then(|e| {
+                    e.components
+                        .get(engine_model::gpu_particles::GPU_PARTICLE_EMITTER)
+                })
+                .ok_or("Sequence GPU cue requires an emitter on its target entity")?;
+            let source: engine_model::gpu_particles::GpuParticleEmitter =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            source.validate()?;
+            if source.emission.is_none() {
+                return Err("Sequence GPU cues require finite emission".into());
+            }
             Ok(())
         }
         SequenceCueKind::Trail { entity_id, .. } => {

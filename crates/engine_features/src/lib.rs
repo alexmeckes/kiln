@@ -782,13 +782,15 @@ impl Plugin for FeaturesPlugin {
             .before("features.audio_mixer")
             .before("features.particles")
             .before("features.trails")
+            .before("features.gpu_particles")
             .before("features.ui")
             .reads(sequence::SEQUENCE)
             .writes(sequence::SEQUENCE_STATE)
             .writes(AUDIO_MIXER_STATE)
             .writes(sequence::SEQUENCE_CUES)
             .writes(PARTICLE_STATE)
-            .writes(TRAIL_STATE);
+            .writes(TRAIL_STATE)
+            .writes(engine_model::gpu_particles::GPU_PARTICLE_STATE);
         let target_components = builder
             .extension::<sequence_targets::SequenceTargetRegistry>()
             .ok_or("Missing sequence target registry")?

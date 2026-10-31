@@ -1,4 +1,7 @@
 //! Small GPU contract fixture, no window or game. Writes shared browser inputs.
+#[path = "../../engine_features/examples/support/gpu_controls.rs"]
+#[allow(dead_code)]
+mod gpu_controls;
 #[path = "../../engine_features/examples/support/presentation_surfaces.rs"]
 mod surfaces;
 use engine_core::EngineBuilder;
@@ -437,6 +440,13 @@ fn main() -> Result<(), String> {
     }
     cases.extend(finite_cases(&texture_id)?);
     cases.extend(depth_blend_cases());
+    for (name, ticks) in [
+        ("sequence_gpu_empty", 0),
+        ("sequence_gpu_burst", 3),
+        ("sequence_gpu_drained", 14),
+    ] {
+        cases.push(json!({"name":name,"scene":gpu_controls::scene(),"time":0,"requires_compute":true,"preview_owner":gpu_controls::OWNER,"preview_ticks":ticks}));
+    }
     let fixture = json!({"texture_id":texture_id,"texture_bytes":texture_bytes,"program":program,"program_id":id,"post_programs":post_programs,"camera":camera,"cases":cases});
     std::fs::write(
         output.join("fixture.json"),
@@ -510,7 +520,17 @@ fn main() -> Result<(), String> {
             serde_json::from_value(case["scene"].clone()).map_err(|e| e.to_string())?;
         let mut builder = EngineBuilder::new();
         builder.add_plugin(engine_features::FeaturesPlugin)?;
-        let engine = builder.build(source, 17)?;
+        let engine = if let Some(owner) = case["preview_owner"].as_str() {
+            engine_features::sequence_preview::preview_sequence(
+                builder,
+                source,
+                owner,
+                case["preview_ticks"].as_u64().unwrap() as u32,
+                17,
+            )?
+        } else {
+            builder.build(source, 17)?
+        };
         let checkpoint = engine.checkpoint()?;
         let entities = engine.presentation();
         pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
@@ -630,7 +650,7 @@ fn main() -> Result<(), String> {
         if engine.checkpoint()? != checkpoint {
             return Err("Rendering mutated state".into());
         }
-        let restored = engine.restored_candidate(checkpoint)?;
+        let restored = engine.restored_candidate(checkpoint.clone())?;
         renderer.draw_entities(&restored.presentation(), &[])?;
         if renderer.capture_rgba()?.rgba != capture.rgba {
             return Err(format!("{name}: restore redraw differs"));
@@ -683,7 +703,7 @@ fn main() -> Result<(), String> {
         if name == "post_depth" && pixel(160, 120)[1] <= pixel(160, 120)[0].saturating_add(40) {
             return Err("Depth effect did not identify opaque center".into());
         }
-        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout}));
+        observations.push(json!({"samples":{"center":pixel(160,120),"corner":pixel(5,5)},"name":name,"pixel_sha256":capture.pixel_sha256(),"exact_restore_pixels":true,"layout":layout,"preview_scene":case.get("preview_owner").map(|_| &checkpoint.scene)}));
     }
     for (a, b) in [
         (0, 1),
@@ -871,6 +891,13 @@ fn main() -> Result<(), String> {
         return Err("Candidate admission evicted live GPU population".into());
     }
     let frame_cost = particle_frame_cost(&mut renderer, &output)?;
+    let pixels =
+        |name| observations.iter().find(|v| v["name"] == name).unwrap()["pixel_sha256"].clone();
+    if pixels("sequence_gpu_empty") == pixels("sequence_gpu_burst")
+        || pixels("sequence_gpu_empty") != pixels("sequence_gpu_drained")
+    {
+        return Err("Sequence GPU burst/stop pixels did not follow transport".into());
+    }
     let report = json!({"frame_cost":frame_cost,"passed":true,"gpu_texture_curves_reuse_buffers":true,"post_live_edits_reuse_targets":true,"post_resize_roundtrip":true,"post_rejected_candidates_preserved_pixels":true,"gpu_candidate_cancellation_and_supersession":true,"rejected_candidates_preserved_pixels":2,"cases":observations,"capabilities":serde_json::from_str::<Value>(&renderer.capabilities_json()).unwrap()});
     std::fs::write(
         output.join("native.json"),

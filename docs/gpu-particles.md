@@ -83,6 +83,58 @@ rate remainder and dropped/retired counters. Restore validates bounds, ordering,
 source pins and accounting without reissuing births. GPU reconstruction mixes both
 halves of the serial, including ranges crossing 32 bits.
 
+## Behavior and sequence controls
+
+The same finite transport is available without custom Rust gameplay code. Bind an
+effect UUID in `engine.behavior@1`, then discover these builtin capabilities through
+`engine behavior` inspection or `engine discover`:
+
+| Capability | Arguments | Result |
+| --- | --- | --- |
+| `gpu_particles.burst` | Integer `count`, 1–8,192 | Queue births without resuming the rate. |
+| `gpu_particles.drain` | None | Cancel future/pending births; retain live batches. |
+| `gpu_particles.stop` | None | Cancel pending and live particles. |
+| `gpu_particles.restart` | None | Repin current source and reapply autoplay. |
+| `gpu_particles.finished` | None; condition | Read completed state: no pending/live particles or future automatic births. |
+
+Commands and conditions require a finite `emission` source; legacy loops are rejected
+at authoring admission. Commands lazily initialize a newly spawned emitter's state.
+The finished condition requires initialized state. It sees already-applied controls
+and the prior completed aging update, so a behavior normally observes natural
+particle expiration on the next tick.
+The standalone Rust restart helper still supports legacy loops.
+
+A sequence uses an explicit typed control:
+
+```json
+{"tick":12,"action":{"kind":"gpu_particles","entity_id":"<effect UUID>","control":{"kind":"burst","count":24}}}
+```
+
+Other controls are `{"kind":"drain"}`, `{"kind":"stop"}` and
+`{"kind":"restart"}`. Unknown fields, invalid counts and incompatible targets
+reject before playback. Bindings and cue targets use registered entity references,
+so prefabs remap them and deleting a referenced target requires retiring its authored
+references too. Historical cue receipts do not keep destroyed targets alive.
+
+Behavior commands precede sequences, which precede the GPU consumer. Controls in a
+sequence preserve authored order, including loop end before new entry. Preflight
+simulates the complete ordered cue batch across all playing owners against the
+existing 16-request queue, including autoplay requests. Stop/drain/restart can clear
+earlier requests; overflow rejects before property sampling or cue delivery.
+This is bounded intent validation, not rollback of arbitrary plugin callbacks.
+
+A forward seek queues controls but never invents skipped births or ages. The next
+real GPU update captures the final completed pose, not each intermediate cue pose.
+Suppressed seeks leave GPU transport unchanged. Pausing or completing a sequence
+does not implicitly pause or drain its effect; author that control explicitly.
+Global player pause still freezes both. Save restoration preserves pending requests,
+live batches and sequence receipts without reissuing commands or audio requests.
+
+[Isolated sequence preview](sequences.md) advances GPU emitters named
+by the selected sequence's cues only. Unselected GPU phases, batches and requests
+remain frozen; game/behavior callbacks do not run. This preserves visual context
+without starting ambient effects.
+
 ## Appearance
 
 Optional styling uses particle age: seeded phase offsets for legacy loops and

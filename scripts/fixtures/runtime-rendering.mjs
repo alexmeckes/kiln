@@ -94,10 +94,24 @@ try {
   for (const item of fixture.cases) {
     window.fixtureCase = item.name;
     renderer.set_camera(JSON.stringify(item.camera || fixture.camera));
-    const simulation = WasmSimulation.editor(JSON.stringify(item.scene), 17);
+    const simulation = item.preview_owner
+      ? WasmSimulation.sequence_preview(
+          JSON.stringify(item.scene),
+          item.preview_owner,
+          item.preview_ticks,
+          17,
+        )
+      : WasmSimulation.editor(JSON.stringify(item.scene), 17);
     try {
       if (item.time) simulation.step(Math.round(item.time * 60), '{}');
       const checkpoint = simulation.checkpoint_json();
+      if (item.preview_owner) {
+        check(
+          stable(JSON.parse(checkpoint).scene) ===
+            stable(nativeLayouts.find((v) => v.name === item.name).preview_scene),
+          `${item.name}: native/Wasm preview components differ`,
+        );
+      }
       if (item.requires_compute && backend === 'webgl') {
         let rejected = false;
         try {
@@ -154,6 +168,36 @@ try {
           stable(caps.render_targets) === stable(after.render_targets),
           'Depth/blend draws allocated view targets',
         );
+      }
+      if (item.name === 'sequence_gpu_burst') {
+        const effect = 'f8100000-0000-4000-8000-000000000002';
+        const ambient = 'f8100000-0000-4000-8000-000000000005';
+        const mixer = 'f8100000-0000-4000-8000-000000000003';
+        simulation.step(11, '{}');
+        const continued = simulation.checkpoint_json();
+        const finishedPixels = await hash(await capture(simulation));
+        const scene = JSON.parse(continued).scene;
+        check(
+          scene.entities[effect].components['engine.gpu_particle_state@1'].stream.batches.length ===
+            0,
+          'Sequence stop retained GPU particles',
+        );
+        check(
+          scene.entities[ambient].components['engine.gpu_particle_state@1'].phase_tick === 0,
+          'Preview advanced ambient GPU phase',
+        );
+        check(
+          scene.entities[mixer].components['engine.audio_mixer_state@1'].request_counter === 1,
+          'Cue audio intent duplicated',
+        );
+        simulation.restore_checkpoint(checkpoint);
+        simulation.step(11, '{}');
+        check(simulation.checkpoint_json() === continued, 'Sequence GPU continuation differs');
+        check(
+          (await hash(await capture(simulation))) === finishedPixels,
+          'Sequence GPU continuation pixels differ',
+        );
+        simulation.restore_checkpoint(checkpoint);
       }
       if (item.name === 'finite_world_before') {
         const before = stable(JSON.parse(renderer.capabilities_json()).gpu_particles.resources);
@@ -280,6 +324,14 @@ try {
   );
   if (backend !== 'webgl') {
     const pixels = (name) => observations.find((v) => v.name === name).pixel_sha256;
+    check(
+      pixels('sequence_gpu_empty') !== pixels('sequence_gpu_burst'),
+      'Sequence GPU burst invisible',
+    );
+    check(
+      pixels('sequence_gpu_empty') === pixels('sequence_gpu_drained'),
+      'Sequence GPU stop retained pixels',
+    );
     const red = (name) => observations.find((v) => v.name === name).samples.center[0];
     check(red('depth_soft_near') + 10 < red('depth_hard_near'), 'Soft intersection failed');
     check(red('depth_soft_far') > red('depth_soft_near') + 10, 'Moving wall did not release fade');

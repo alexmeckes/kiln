@@ -7,7 +7,7 @@ CPU and exact native/Wasm continuation:
 
 ```sh
 cargo test -p engine_core --test procedural_geometry --test render_extensions --locked
-cargo test -p engine_features --test runtime_tweens --test gpu_particles --locked
+cargo test -p engine_features --test runtime_tweens --test gpu_particles --test gpu_controls --locked
 cargo test -p engine_assets --test material_program --locked
 node crates/engine_core/examples/verify_procedural_geometry.mjs
 node crates/engine_features/examples/verify_runtime_tweens.mjs
@@ -81,3 +81,10 @@ Recorded GPU atlas/curve results: [2026-10-30 acceptance](gpu-particle-style-acc
 Recorded finite-emission results: [2026-10-31 acceptance](gpu-emission-acceptance.json).
 
 Recorded GPU depth/transparency results: [2026-10-31 acceptance](gpu-depth-acceptance.json).
+
+GPU control composition adds three native Metal/WebGPU cases: empty preview,
+animated burst with an audio cue request, and stopped output. Complete preview
+components match native/Wasm; browser continuation checks saved state and restored
+pixels without replaying cues. Unselected ambient GPU state stays frozen. WebGL
+rejects these compute cases. The audio assertion covers mixer intent and receipts,
+not speaker output. [Recorded acceptance](gpu-controls-acceptance.json).

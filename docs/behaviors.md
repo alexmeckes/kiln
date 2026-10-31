@@ -160,6 +160,7 @@ factories opt in explicitly; discovery always reports the selected factory.
 | Animated tiles | `tiles.play`, `pause`, `restart`; `tiles.seek` with integer `position_ticks` | None |
 | Rig playback | `rig.set_clip` with `clip`, `restart`, integer `fade_ticks`; `rig.play`, `pause`, `restart` | `rig.clip`, `playing`, `finished`, `marker`, `looped`, `finished_event` |
 | Animation controllers | Existing `animation.bool`, `animation.number`, plus `animation.text` | `animation.controller_state` |
+| Finite GPU effects | `gpu_particles.burst` with integer `count`; `drain`, `stop`, `restart` | `gpu_particles.finished`; see [transport semantics](gpu-particles.md#behavior-and-sequence-controls) |
 | Trails | `trails.play`, `pause`, `stop`, `restart`, `break` | None |
 
 All table abbreviations retain their row's namespace. Discover exact argument
@@ -275,7 +276,7 @@ after feature and physics types to validate subscriptions without running a solv
 
 `BehaviorRegistry::builtin().descriptors()` returns discoverable command and
 condition contracts. Builtin commands control sequences, particle playback/bursts,
-trail playback/history, nonspatial audio cues, sprite/rig playback, animated tiles, typed animation
+finite GPU bursts/drain/stop/restart, trail playback/history, nonspatial audio cues, sprite/rig playback, animated tiles, typed animation
 and behavior parameters, named broadcasts and UI locales. Builtin conditions compare
 typed scalars, inspect animation/sequence playback and inspect toggle/numeric/text
 UI values.
