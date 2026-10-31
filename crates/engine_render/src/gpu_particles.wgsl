@@ -94,6 +94,7 @@ struct VertexOut {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) @interpolate(flat) frame: u32,
+    @location(3) world: vec3<f32>,
 }
 @vertex
 fn vertex(@builtin(vertex_index) index: u32, @location(0) position_size:vec4<f32>, @location(1) color:vec4<f32>, @location(2) age:vec4<f32>) -> VertexOut {
@@ -106,6 +107,7 @@ fn vertex(@builtin(vertex_index) index: u32, @location(0) position_size:vec4<f32
     let world=position_size.xyz + (source.right.xyz*rotated.x+source.up.xyz*rotated.y)*position_size.w;
     var output:VertexOut;
     output.clip=source.view_projection*vec4<f32>(world,1.0);
+    output.world=world;
     output.uv=corner*2.0;
     output.color=color;
     let frames=source.atlas.x*source.atlas.y;
@@ -115,17 +117,22 @@ fn vertex(@builtin(vertex_index) index: u32, @location(0) position_size:vec4<f32
 }
 @group(1) @binding(0) var atlas_texture: texture_2d<f32>;
 @group(1) @binding(1) var atlas_sampler: sampler;
-@fragment
-fn fragment(input:VertexOut)->@location(0) vec4<f32> {
+fn shade(input:VertexOut)->vec4<f32> {
+    let fade=_engine_soft_fade(input.clip.xy,input.world,source.right.w);
     if source.curves.w != 0u {
         let grid = vec2<f32>(source.atlas.xy);
         let cell = vec2<f32>(f32(input.frame % source.atlas.x),f32(input.frame / source.atlas.x));
         let half_texel = 0.5 / vec2<f32>(textureDimensions(atlas_texture));
         let local = vec2<f32>(input.uv.x,-input.uv.y)*0.5+0.5;
         let uv = clamp((cell+local)/grid,cell/grid+half_texel,(cell+1.0)/grid-half_texel);
-        return textureSample(atlas_texture,atlas_sampler,uv)*input.color;
+        let color=textureSample(atlas_texture,atlas_sampler,uv)*input.color;
+        return vec4<f32>(color.rgb,color.a*fade);
     }
     let radius=length(input.uv);
     if radius>1.0 {discard;}
-    return vec4<f32>(input.color.rgb,input.color.a*(1.0-smoothstep(0.5,1.0,radius)));
+    return vec4<f32>(input.color.rgb,input.color.a*(1.0-smoothstep(0.5,1.0,radius))*fade);
 }
+
+@fragment fn fragment(input:VertexOut)->@location(0) vec4<f32> { return shade(input); }
+@fragment fn accumulation(input:VertexOut)->@location(0) vec4<f32> { return _engine_oit(shade(input),input.clip.z).accumulation; }
+@fragment fn revealage(input:VertexOut)->@location(0) vec4<f32> { return _engine_oit(shade(input),input.clip.z).revealage; }

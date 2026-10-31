@@ -90,8 +90,10 @@ try {
   let gpuAllocations;
   let postAllocations;
   const observations = [];
+  const blendPixels = new Map();
   for (const item of fixture.cases) {
     window.fixtureCase = item.name;
+    renderer.set_camera(JSON.stringify(item.camera || fixture.camera));
     const simulation = WasmSimulation.editor(JSON.stringify(item.scene), 17);
     try {
       if (item.time) simulation.step(Math.round(item.time * 60), '{}');
@@ -117,6 +119,7 @@ try {
       );
       renderer.set_ui_views(simulation, JSON.stringify(layout), 1, 0, 0);
       const pixels = await capture(simulation);
+      if (item.name.startsWith('blend_')) blendPixels.set(item.name, pixels.slice());
       if (item.name.startsWith('gpu_') && !['gpu_start', 'gpu_shift'].includes(item.name)) {
         const receipt = JSON.parse(renderer.capabilities_json()).gpu_particles.resources;
         check(
@@ -137,6 +140,19 @@ try {
           stable(JSON.parse(renderer.capabilities_json()).gpu_particles.resources) ===
             stable(receipt),
           'GPU steady-state buffers changed',
+        );
+      }
+      if (item.name.startsWith('depth_') || item.name.startsWith('blend_')) {
+        const caps = JSON.parse(renderer.capabilities_json());
+        for (let i = 0; i < 6; i++) await capture(simulation);
+        const after = JSON.parse(renderer.capabilities_json());
+        check(
+          stable(caps.gpu_particles.resources) === stable(after.gpu_particles.resources),
+          'Depth/blend draws allocated particle buffers',
+        );
+        check(
+          stable(caps.render_targets) === stable(after.render_targets),
+          'Depth/blend draws allocated view targets',
         );
       }
       if (item.name === 'finite_world_before') {
@@ -264,6 +280,26 @@ try {
   );
   if (backend !== 'webgl') {
     const pixels = (name) => observations.find((v) => v.name === name).pixel_sha256;
+    const red = (name) => observations.find((v) => v.name === name).samples.center[0];
+    check(red('depth_soft_near') + 10 < red('depth_hard_near'), 'Soft intersection failed');
+    check(red('depth_soft_far') > red('depth_soft_near') + 10, 'Moving wall did not release fade');
+    check(
+      red('depth_perspective_soft') + 10 < red('depth_perspective_hard'),
+      'Perspective depth failed',
+    );
+    check(
+      pixels('depth_secondary_hard') !== pixels('depth_secondary_soft'),
+      'Secondary depth failed',
+    );
+    check(
+      pixels('blend_sorted_ab') !== pixels('blend_sorted_ba'),
+      'Sorted negative control failed',
+    );
+    const close = (a, b) =>
+      blendPixels.get(a).every((v, i) => Math.abs(v - blendPixels.get(b)[i]) <= 2);
+    check(close('blend_weighted_ab', 'blend_weighted_ba'), 'Weighted order differs');
+    check(close('blend_additive_ab', 'blend_additive_ba'), 'Additive order differs');
+    check(pixels('blend_weighted_ab') !== pixels('blend_additive_ab'), 'Additive was accumulated');
     check(
       pixels('finite_world_before') === pixels('finite_world_moved'),
       'World births followed their owner',
@@ -320,6 +356,7 @@ try {
     });
     renderer.draw(simulation);
   }
+  renderer.set_camera(JSON.stringify(fixture.camera));
   const owner = 'e5100000-0000-4000-8000-000000000003',
     button = 'e5100000-0000-4000-8000-000000000004';
   let saved;

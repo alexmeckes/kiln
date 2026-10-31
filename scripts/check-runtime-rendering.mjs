@@ -119,6 +119,7 @@ try {
       console.log(
         `${backend}: ${report.cases.filter((item) => item.pixel_sha256).length} rendered, ${report.cases.filter((item) => item.unsupported_rejected).length} unsupported admissions rejected`,
       );
+      await checkSharedSoftDepth(backend);
     } catch (error) {
       await writeFile(
         resolve(output, `${backend}-failure.json`),
@@ -134,4 +135,53 @@ try {
   }
 } finally {
   await browser.close();
+}
+
+// CPU billboard shaders share depth reconstruction with compute particles.
+// Preserve a real WebGL/WebGPU regression instead of relying only on compilation.
+async function checkSharedSoftDepth(backend) {
+  const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const address = new URL('/effects-expansion.html', url);
+  address.searchParams.set('backend', backend);
+  try {
+    await page.goto(address.toString());
+    const results = [];
+    const images = [];
+    for (const name of ['Effects', 'Hard intersection']) {
+      if (name !== 'Effects') await page.getByRole('button', { name, exact: true }).click();
+      await page.waitForFunction(
+        (name) => {
+          try {
+            const r = JSON.parse(document.querySelector('#result').textContent);
+            return r.passed && r.name === name;
+          } catch {
+            return false;
+          }
+        },
+        name,
+        { timeout: 120000 },
+      );
+      results.push(JSON.parse(await page.locator('#result').textContent()));
+      images.push(
+        await page.locator('#canvas').screenshot({
+          path: resolve(output, `${backend}-cpu-${name === 'Effects' ? 'soft' : 'hard'}.png`),
+        }),
+      );
+    }
+    assert.equal(
+      images[0].equals(images[1]),
+      false,
+      'CPU soft/hard counterfactual rendered identical images',
+    );
+    assert.deepEqual(errors, []);
+    await writeFile(
+      resolve(output, `${backend}-cpu-soft-depth.json`),
+      JSON.stringify({ passed: true, results }, null, 2),
+    );
+    console.log(`${backend}: shared CPU soft-depth counterfactual and saves passed`);
+  } finally {
+    await page.close();
+  }
 }

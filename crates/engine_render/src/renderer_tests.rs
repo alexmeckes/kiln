@@ -1982,7 +1982,7 @@ fn vertex_program_assembles_identical_color_and_shadow_deformation() {
 
 #[test]
 fn gpu_particle_shader_has_valid_compute_and_billboard_entrypoints() {
-    let module = naga::front::wgsl::parse_str(include_str!("gpu_particles.wgsl")).unwrap();
+    let module = naga::front::wgsl::parse_str(&super::gpu_particles::shader()).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),
@@ -1994,7 +1994,16 @@ fn gpu_particle_shader_has_valid_compute_and_billboard_entrypoints() {
         .iter()
         .map(|entry| entry.name.as_str())
         .collect();
-    assert_eq!(entrypoints, ["simulate", "vertex", "fragment"]);
+    assert_eq!(
+        entrypoints,
+        [
+            "simulate",
+            "vertex",
+            "fragment",
+            "accumulation",
+            "revealage"
+        ]
+    );
     assert_eq!(module.entry_points[0].workgroup_size, [64, 1, 1]);
 }
 

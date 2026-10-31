@@ -1342,7 +1342,7 @@ impl SceneRenderer {
         value["local_shadows"] = serde_json::json!({"supported":true,"max_faces":local_shadows::MAX_FACES,"active_faces":self.local_shadow_faces,"point_faces":6,"spot_faces":1,"rect_faces":4,"rect_samples":4,"atlas_size":self.shadow_size,"face_size":self.shadow_size / local_shadows::ATLAS_COLUMNS,"filter":"four-tap comparison PCF; clamped per-face","caster_alpha":"opaque and mask only"});
         value["environment_lighting"] = serde_json::json!({"draws":self.environment_receipts,"max_probes":8,"diffuse":"nine image-derived SH coefficients","reflection":"16 GGX importance samples with mip filtering","probes":"static sphere selected at owner origin by priority/distance/UUID","lightmaps":"explicit sRGB irradiance replaces diffuse ambient"});
         value["effects_expansion"] = serde_json::json!({"decal_input_triangles":self.effects_receipts[0],"decal_output_triangles":self.effects_receipts[1],"mesh_particle_triangles":self.effects_receipts[2],"soft_depth":"opaque prepass, view-space metres","decals":"explicit receiver clipping, read-only"});
-        value["gpu_particles"] = serde_json::json!({"supported":self.gpu_particles_supported,"compute":true,"max_emitters":32,"max_particles":65536,"instance_stride":48,"max_output_bytes":3145728,"draws":self.gpu_particle_receipts,"fallback":"none; WebGL2 explicitly unsupported"});
+        value["gpu_particles"] = serde_json::json!({"supported":self.gpu_particles_supported,"compute":true,"max_emitters":32,"max_particles":65536,"instance_stride":48,"max_output_bytes":3145728,"draws":self.gpu_particle_receipts,"soft_distance_max":100,"transparency":"legacy owner/slot alpha or shared weighted accumulation; additive after resolve","weighted_triangle_limit":4096,"fallback":"none; WebGL2 explicitly unsupported"});
         value["gpu_particles"]["resources"] = self.gpu_particle_resource_receipts();
         value["procedural_geometry"] = serde_json::json!({
             "max_meshes":engine_core::procedural_geometry::MAX_PROCEDURAL_MESHES,
@@ -4940,7 +4940,21 @@ impl SceneRenderer {
                     TransparentDraw::Particles(batch) => u64::from(batch.end - batch.start) * 2,
                     TransparentDraw::Trail(batch) => u64::from(batch.end - batch.start) / 3,
                 })
-                .sum();
+                .sum::<u64>()
+                + entities
+                    .iter()
+                    .filter(|e| e.active)
+                    .filter_map(|e| {
+                        e.gpu_particle_emitter.as_ref().map(|source| {
+                            u64::from(
+                                e.gpu_particle_state
+                                    .as_ref()
+                                    .and_then(|s| s.stream.as_ref())
+                                    .map_or(source.count, |s| s.live_count()),
+                            ) * 2
+                        })
+                    })
+                    .sum::<u64>();
             if triangles > 4096 {
                 return Err(error(
                     "Weighted transparency exceeds 4096 transparent triangles per view",
@@ -5213,6 +5227,17 @@ impl SceneRenderer {
             self.outline_pass_count += 1;
         } else if target.effects.is_some()
             || particle_instances.iter().any(|p| p.soft_distance > 0.)
+            || entities.iter().any(|e| {
+                e.active
+                    && e.gpu_particle_emitter.as_ref().is_some_and(|source| {
+                        source.soft_distance > 0.
+                            && e.gpu_particle_state
+                                .as_ref()
+                                .and_then(|s| s.stream.as_ref())
+                                .map_or(source.count, |s| s.live_count())
+                                > 0
+                    })
+            })
         {
             // Reuse opaque geometry, mask/program discard, skin and LOD with packed depth output.
             // A color texture avoids unsupported noncomparison depth sampling on WebGL.
@@ -5300,6 +5325,7 @@ impl SceneRenderer {
             );
             self.outline_pass_count += 1;
         }
+        self.compute_gpu_particles(&mut encoder, entities)?;
         if let Some(targets) = &target.oit {
             // WebGL lacks independent MRT blending. Separate passes implement
             // exactly the same equations without requiring that downlevel flag.
@@ -5351,6 +5377,7 @@ impl SceneRenderer {
                         );
                     }
                 }
+                self.draw_gpu_particles(&mut pass, entities, &soft_group, Some(phase), false);
             }
             self.oit
                 .as_ref()
@@ -5436,8 +5463,8 @@ impl SceneRenderer {
                 pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
                 pass.draw(0..6, batch.start..batch.end);
             }
+            self.draw_gpu_particles(&mut pass, entities, &soft_group, None, weighted);
         }
-        self.encode_gpu_particles(&mut encoder, entities, target)?;
         if let Some(effects) = &target.effects {
             self.queue.write_buffer(
                 &effects.settings,

@@ -21,6 +21,7 @@ fn source() -> engine_model::gpu_particles::GpuParticleEmitter {
         color_curve: Vec::new(),
         rotation_curve: Vec::new(),
         emission: None,
+        soft_distance: 0.,
     }
 }
 fn builder() -> EngineBuilder {
@@ -475,5 +476,23 @@ fn finite_restore_rejects_forged_batches_receipts_frames_and_modes() {
         checksum(&mut forged);
         assert!(run.restore(forged).is_err(), "{path}");
         assert_eq!(run.checkpoint().unwrap(), original);
+    }
+}
+
+#[test]
+fn soft_distance_is_bounded_source_pinned_and_legacy_omitted() {
+    let mut source = source();
+    let before = gpu_particle_source_hash(&source).unwrap();
+    assert!(
+        serde_json::to_value(&source)
+            .unwrap()
+            .get("soft_distance")
+            .is_none()
+    );
+    source.soft_distance = 0.75;
+    assert_ne!(before, gpu_particle_source_hash(&source).unwrap());
+    for value in [-0.1, 100.1, f32::INFINITY, f32::NAN] {
+        source.soft_distance = value;
+        assert!(source.validate().is_err());
     }
 }

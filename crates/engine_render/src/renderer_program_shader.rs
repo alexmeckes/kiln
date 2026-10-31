@@ -57,7 +57,7 @@ pub(super) fn mesh(program: &str) -> String {
 pub(super) fn sprite(program: &str) -> String {
     include_str!("sprites.wgsl").replace(
         "// ENGINE_MATERIAL_PROGRAM",
-        &format!("{program}\n{SANITIZE}\n{OIT}"),
+        &format!("{program}\n{SANITIZE}\n{OIT}\n{SOFT_DEPTH}"),
     )
 }
 /// Ribbons share the unlit sprite fragment path while supplying their own
@@ -96,6 +96,7 @@ fn _engine_material(input:MaterialInput)->MaterialOutput {
 }
 "#;
 
+const SOFT_DEPTH: &str = include_str!("soft-depth.wgsl");
 const OIT: &str = include_str!("oit-output.wgsl");
 
 pub(super) const UI_VIEWS: &str = concat!(

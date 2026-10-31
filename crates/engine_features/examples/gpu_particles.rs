@@ -17,6 +17,7 @@ fn finite_report(space: GpuParticleSpace) -> Result<Value, String> {
         .components
         .get_mut(GPU_PARTICLE_EMITTER)
         .unwrap();
+    value["soft_distance"] = json!(0.75);
     value["count"] = json!(12);
     value["lifetime_ticks"] = json!(20);
     value["emission"] = json!({"space":space,"burst":4,"rate_per_second":60,"autoplay":true});

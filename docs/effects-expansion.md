@@ -86,7 +86,8 @@ used. Atlas textures, additive mode and soft fading cannot accompany a mesh.
 Dormant mesh assets participate in typed validation, browser admission/retention
 and export. Derived render instances are never ECS entities or picking targets.
 
-For billboards, `soft_distance` defaults to zero (ordinary depth testing). A
+CPU and [compute GPU billboards](gpu-particles.md#depth-and-transparency) share
+the same view-local packed-depth reconstruction. For billboards, `soft_distance` defaults to zero (ordinary depth testing). A
 positive value up to 100 fades alpha with the view-depth gap to the nearest opaque
 surface, measured in world metres. The renderer first draws the exact opaque
 geometry into a separate 24-bit depth value packed in an RGBA8 target, then uses

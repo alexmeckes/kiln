@@ -37,7 +37,15 @@ curves, exact restored pixels and cumulative buffer allocation stability during
 phase/style changes. Texture discovery, retention and missing-image admission are
 also checked. Finite cases check fixed world births versus moving local particles,
 drain/stop/destruction/restart, serials crossing 32 bits, rejected birth matrices,
-restored pixels and buffer reuse through live births and expiration. Rendering must not mutate checkpoints. Redrawing a restored save
+restored pixels and buffer reuse through live births and expiration. Depth/blend
+cases compare moving opaque intersections, orthographic/perspective/named cameras,
+reversed GPU identity order mixed with transparent meshes, additive routing and
+shared triangle-limit rejection. `frame-cost.json` records warm native draw plus
+blocking readback at 320×240 for 1,024 particles in four depth/blend modes; it is
+not isolated GPU timing or an FPS guarantee. Timings are diagnostic, with no
+latency pass/fail threshold; repeat on an otherwise idle target before attributing
+a difference to a feature. The browser runner also verifies
+the existing CPU soft-depth fixture on both backends. Rendering must not mutate checkpoints. Redrawing a restored save
 must produce identical pixels on the same device/backend. WebGL2 runs the portable
 cases and must reject compute particles during admission. It does not silently
 skip them or pretend to produce equivalent CPU effects.
@@ -71,3 +79,5 @@ Recorded screen-effect results: [2026-10-30 acceptance](screen-effects-acceptanc
 Recorded GPU atlas/curve results: [2026-10-30 acceptance](gpu-particle-style-acceptance.json).
 
 Recorded finite-emission results: [2026-10-31 acceptance](gpu-emission-acceptance.json).
+
+Recorded GPU depth/transparency results: [2026-10-31 acceptance](gpu-depth-acceptance.json).

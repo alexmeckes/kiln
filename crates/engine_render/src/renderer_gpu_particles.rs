@@ -44,6 +44,7 @@ pub(super) struct Cache {
     uniform_layout: wgpu::BindGroupLayout,
     ldr: [wgpu::RenderPipeline; 2],
     hdr: Option<[wgpu::RenderPipeline; 2]>,
+    weighted: Option<oit::Pair>,
     owners: BTreeMap<String, Owner>,
 }
 #[derive(Clone)]
@@ -105,6 +106,7 @@ fn render_pipeline(
     shader: &wgpu::ShaderModule,
     format: wgpu::TextureFormat,
     additive: bool,
+    weighted: Option<oit::Phase>,
 ) -> wgpu::RenderPipeline {
     let attributes = wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4];
     let blend = if additive {
@@ -138,13 +140,20 @@ fn render_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fragment"),
+            entry_point: Some(match weighted {
+                Some(oit::Phase::Accumulation) => "accumulation",
+                Some(oit::Phase::Revealage) => "revealage",
+                None => "fragment",
+            }),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(blend),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &weighted.map_or(
+                [Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                oit::color_targets,
+            ),
         }),
         primitive: wgpu::PrimitiveState {
             cull_mode: None,
@@ -162,11 +171,24 @@ fn render_pipeline(
         cache: None,
     })
 }
+pub(super) fn shader() -> String {
+    format!(
+        "{}\n{}\n{}",
+        include_str!("soft-depth.wgsl").replace("@group(3)", "@group(2)"),
+        include_str!("oit-output.wgsl"),
+        include_str!("gpu_particles.wgsl")
+    )
+}
 impl Cache {
-    fn new(device: &wgpu::Device, texture_layout: &wgpu::BindGroupLayout, hdr: bool) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        texture_layout: &wgpu::BindGroupLayout,
+        soft_layout: &wgpu::BindGroupLayout,
+        hdr: bool,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("GPU particle compute and billboard shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("gpu_particles.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(shader().into()),
         });
         let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("GPU particle render input"),
@@ -204,13 +226,17 @@ impl Cache {
         });
         let render_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("GPU particles render"),
-            bind_group_layouts: &[Some(&uniform_layout), Some(texture_layout)],
+            bind_group_layouts: &[
+                Some(&uniform_layout),
+                Some(texture_layout),
+                Some(soft_layout),
+            ],
             immediate_size: 0,
         });
         let make = |format| {
             [
-                render_pipeline(device, &render_layout, &shader, format, false),
-                render_pipeline(device, &render_layout, &shader, format, true),
+                render_pipeline(device, &render_layout, &shader, format, false, None),
+                render_pipeline(device, &render_layout, &shader, format, true, None),
             ]
         };
         Self {
@@ -219,6 +245,24 @@ impl Cache {
             uniform_layout,
             ldr: make(wgpu::TextureFormat::Rgba8Unorm),
             hdr: hdr.then(|| make(wgpu::TextureFormat::Rgba16Float)),
+            weighted: hdr.then(|| oit::Pair {
+                accumulation: render_pipeline(
+                    device,
+                    &render_layout,
+                    &shader,
+                    wgpu::TextureFormat::Rgba16Float,
+                    false,
+                    Some(oit::Phase::Accumulation),
+                ),
+                revealage: render_pipeline(
+                    device,
+                    &render_layout,
+                    &shader,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                    false,
+                    Some(oit::Phase::Revealage),
+                ),
+            }),
             owners: BTreeMap::new(),
         }
     }
@@ -408,7 +452,12 @@ impl SceneRenderer {
                         .get(&active_key)
                         .and_then(|entry| entry.cache.clone())
                         .unwrap_or_else(|| {
-                            Cache::new(&self.device, &self.texture_layout, self.scene_hdr.is_some())
+                            Cache::new(
+                                &self.device,
+                                &self.texture_layout,
+                                &self.soft_layout,
+                                self.scene_hdr.is_some(),
+                            )
                         }),
                 )
             };
@@ -481,11 +530,10 @@ impl SceneRenderer {
     pub(super) fn finish_gpu_particles(&mut self) {
         self.gpu_particles.borrow_mut().active_key = self.gpu_particles_population.clone();
     }
-    pub(super) fn encode_gpu_particles(
+    pub(super) fn compute_gpu_particles(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         entities: &[RenderEntity],
-        target: &post::Target,
     ) -> Result<(), RenderError> {
         self.gpu_particle_receipts.clear();
         let cache_state = self.gpu_particles.borrow();
@@ -547,7 +595,7 @@ impl SceneRenderer {
                 ],
                 batches,
                 view_projection: self.view_projection.to_cols_array_2d(),
-                right: right.extend(0.).to_array(),
+                right: right.extend(source.soft_distance).to_array(),
                 up: up.extend(0.).to_array(),
                 parameters: [
                     live_count,
@@ -613,46 +661,6 @@ impl SceneRenderer {
                 }
             }
         }
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Compute-driven GPU particle billboards"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.scene,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &target.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            self.set_world_viewport(&mut pass, target.size);
-            for (_, source, owner, live_count) in &draws {
-                let pipelines = if self.active_hdr {
-                    cache.hdr.as_ref().unwrap_or(&cache.ldr)
-                } else {
-                    &cache.ldr
-                };
-                pass.set_pipeline(&pipelines[usize::from(source.additive)]);
-                pass.set_bind_group(0, &owner.render_group, &[]);
-                // Reuse the immutable texture import's binding; animated frames allocate nothing.
-                let texture = source.texture.as_ref().map_or(&self.white_sprite, |t| {
-                    &self.textures[&t.asset].sprite_nearest
-                });
-                pass.set_bind_group(1, texture, &[]);
-                pass.set_vertex_buffer(0, owner.output.slice(..));
-                pass.draw(0..6, 0..*live_count);
-            }
-        }
         self.gpu_particle_receipts = draws
             .iter()
             .map(|(e, source, _, live)| {
@@ -665,5 +673,64 @@ impl SceneRenderer {
             })
             .collect();
         Ok(())
+    }
+    // Compute output is shared by accumulation/revealage; no second dispatch or
+    // per-pass upload. Each view finishes its draws before another view updates inputs.
+    pub(super) fn draw_gpu_particles(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        entities: &[RenderEntity],
+        soft: &wgpu::BindGroup,
+        weighted: Option<oit::Phase>,
+        additive_only: bool,
+    ) {
+        let state = self.gpu_particles.borrow();
+        let Some(cache) = state
+            .prepared
+            .get(&self.gpu_particles_population)
+            .and_then(|p| p.cache.as_ref())
+        else {
+            return;
+        };
+        for e in entities.iter().filter(|e| e.active) {
+            let Some(source) = &e.gpu_particle_emitter else {
+                continue;
+            };
+            if weighted.is_some() && source.additive || additive_only && !source.additive {
+                continue;
+            }
+            let owner = &cache.owners[&e.id];
+            let live = e
+                .gpu_particle_state
+                .as_ref()
+                .unwrap()
+                .stream
+                .as_ref()
+                .map_or(source.count, |s| s.live_count());
+            if live == 0 {
+                continue;
+            }
+            let pipelines = if self.active_hdr {
+                cache.hdr.as_ref().unwrap_or(&cache.ldr)
+            } else {
+                &cache.ldr
+            };
+            pass.set_pipeline(match weighted {
+                Some(phase) => cache
+                    .weighted
+                    .as_ref()
+                    .expect("admitted weighted particle pipeline")
+                    .get(phase),
+                None => &pipelines[usize::from(source.additive)],
+            });
+            pass.set_bind_group(0, &owner.render_group, &[]);
+            let texture = source.texture.as_ref().map_or(&self.white_sprite, |t| {
+                &self.textures[&t.asset].sprite_nearest
+            });
+            pass.set_bind_group(1, texture, &[]);
+            pass.set_bind_group(2, soft, &[]);
+            pass.set_vertex_buffer(0, owner.output.slice(..));
+            pass.draw(0..6, 0..live);
+        }
     }
 }

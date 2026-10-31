@@ -151,10 +151,38 @@ Position extents are 0–10,000 metres; velocities and acceleration are finite w
 long-running loops free of an accumulating float clock. Owner transforms are
 finite and bounded before GPU admission.
 
-The dedicated billboard pass runs after ordinary scene transparency and before
-post-processing, depth-tests against scene geometry, and never writes depth.
-Blend is alpha or additive. Particle order is stable owner/slot order; alpha
-particles are not sorted individually and are not part of weighted transparency.
+## Depth and transparency
+
+`soft_distance` defaults to zero and is omitted from legacy source serialization.
+Set it to a positive distance up to 100 view-space metres to fade billboard alpha
+near opaque geometry. It multiplies both the circular mask and textured/curved
+alpha. Changing it changes the source pin and requires explicit restart.
+
+Compute particles share the CPU billboard depth reconstruction and each view's
+packed opaque-depth target. Opaque and alpha-masked geometry contribute; transparent
+meshes, sprites and other particles do not. Moving geometry is sampled at its
+current rendered pose. Orthographic, perspective and named cameras use their own
+depth/projection. The prepass is requested only for active live soft particles
+(or another feature requiring opaque depth). Zero distance retains ordinary depth
+testing. Particle rendering never writes depth or changes collision/gameplay.
+
+The default pipeline mode retains GPU owner/slot alpha order after ordinary
+transparency and XY overlays. For overlapping smoke, set
+`engine.render_pipeline@1.transparency` to `"weighted"`: nonadditive GPU billboards
+join the existing mesh/CPU-particle/trail accumulation and revealage passes.
+Compute runs once per view; both passes reuse its output. Additive GPU effects
+stay outside accumulation and render afterward. Tone mapping and post effects
+still follow. This is bounded approximate blending, not exact sorting/refraction.
+
+The shared **4,096 transparent-triangle limit per view** includes two triangles
+per live GPU particle, including additive particles. Thus a GPU-only weighted
+view can draw at most 2,048 live particles; meshes and other effects reduce that
+allowance. Inactive owners and unoccupied finite slots do not consume triangle
+budget, but still reserve particle buffers. Over-budget draws reject before the
+view is encoded. Weighted targets require float blending and use the existing
+per-view memory budget; unsupported devices reject rather than silently falling
+back. WebGL still rejects all compute particle sources.
+
 This primitive provides no per-particle picking, collisions, trails, subemitters,
 shadows, lighting, GPU readback or gameplay callbacks. Use the
 separate CPU particle contract when authoritative per-particle history is needed.

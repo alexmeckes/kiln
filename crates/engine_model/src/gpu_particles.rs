@@ -103,6 +103,12 @@ pub struct GpuParticleEmitter {
     /// None retains the legacy repeating population. Some enables finite births.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emission: Option<GpuParticleEmission>,
+    /// Opaque intersection fade distance in view-space metres; zero disables it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub soft_distance: f32,
+}
+fn is_zero(value: &f32) -> bool {
+    *value == 0.
 }
 fn playing() -> bool {
     true
@@ -114,7 +120,9 @@ impl GpuParticleEmitter {
         {
             return Err("GPU particles require count 1..8192 and lifetime_ticks 1..3600".into());
         }
-        if !self.size.is_finite()
+        if !self.soft_distance.is_finite()
+            || !(0. ..=100.).contains(&self.soft_distance)
+            || !self.size.is_finite()
             || !(0.0001..=100.).contains(&self.size)
             || self
                 .position_extent
@@ -132,7 +140,7 @@ impl GpuParticleEmitter {
                 .iter()
                 .any(|v| !v.is_finite() || !(0. ..=1.).contains(v))
         {
-            return Err("GPU particles require finite bounded extents, ordered velocity, acceleration, size and RGBA".into());
+            return Err("GPU particles require finite bounded extents, ordered velocity, acceleration, size, RGBA and soft_distance 0..100".into());
         }
         if self.texture.as_ref().is_some_and(|texture| {
             texture.asset.len() != 64

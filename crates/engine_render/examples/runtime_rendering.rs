@@ -67,6 +67,7 @@ fn gpu_scene(phase: u32) -> Value {
         color_curve: Vec::new(),
         rotation_curve: Vec::new(),
         emission: None,
+        soft_distance: 0.,
     };
     let hash = engine_features::gpu_particles::gpu_particle_source_hash(&source).unwrap();
     components.insert(
@@ -179,6 +180,173 @@ fn finite_cases(texture: &str) -> Result<Vec<Value>, String> {
     }
     Ok(cases)
 }
+// Shared scenes for native/browser counterfactuals. No game startup or new project.
+fn depth_blend_cases() -> Vec<Value> {
+    const OWNER: &str = "e5000000-0000-4000-8000-000000000001";
+    const WALL: &str = "e5000000-0000-4000-8000-000000000002";
+    const OTHER: &str = "e5000000-0000-4000-8000-000000000003";
+    let base = |soft: f32, wall: Option<f32>| {
+        let mut value = gpu_scene(0);
+        let c = &mut value["entities"][OWNER]["components"];
+        let source = &mut c["engine.gpu_particle_emitter@1"];
+        source["count"] = json!(1);
+        source["size"] = json!(2.);
+        source["color"] = json!([1., 0.1, 0.05, 0.8]);
+        source["position_extent"] = json!([0, 0, 0]);
+        source["velocity_min"] = json!([0, 0, 0]);
+        source["velocity_max"] = json!([0, 0, 0]);
+        source["acceleration"] = json!([0, 0, 0]);
+        source["additive"] = json!(false);
+        source["soft_distance"] = json!(soft);
+        if let Some(z) = wall {
+            let w = &mut value["entities"][WALL]["components"];
+            w["engine.transform3d@1"]["translation"] = json!([0, 0, z]);
+            w["engine.transform3d@1"]["scale"] = json!([3, 3, 1]);
+            w["engine.material@1"] =
+                json!({"shading":"unlit","color":[0.02,0.02,0.02],"roughness":1,"metallic":0});
+        } else {
+            value["entities"].as_object_mut().unwrap().remove(WALL);
+        }
+        value
+    };
+    let mut cases = Vec::new();
+    for (name, soft, wall) in [
+        ("depth_hard_near", 0., Some(-0.75)),
+        ("depth_soft_near", 1., Some(-0.75)),
+        ("depth_soft_far", 1., Some(-2.)),
+        ("depth_soft_empty", 1., None),
+        ("depth_perspective_hard", 0., Some(-0.75)),
+        ("depth_perspective_soft", 1., Some(-0.75)),
+        ("depth_secondary_hard", 0., Some(-0.75)),
+        ("depth_secondary_soft", 1., Some(-0.75)),
+    ] {
+        let mut value = base(soft, wall);
+        if name.contains("secondary") {
+            value["entities"][OWNER]["components"]["engine.render_pipeline@1"]["views"] = json!([{"id":"smoke","size":[128,128],"camera":{"projection":"perspective","target":[0,0,0],"yaw":0.5,"pitch":0.2,"distance":4,"near":0.05,"far":100},"rect":[0,0,0.5,0.5],"opacity":1}]);
+        }
+        let mut case = json!({"name":name,"scene":value,"time":0,"requires_compute":true});
+        if name.contains("perspective") {
+            case["camera"] = json!({"projection":"perspective","target":[0,0,0],"yaw":0,"pitch":0,"distance":8,"ortho_height":4,"fov_y":0.8,"near":0.05,"far":100});
+        }
+        cases.push(case);
+    }
+    for (name, weighted, reverse, additive) in [
+        ("blend_sorted_ab", false, false, false),
+        ("blend_sorted_ba", false, true, false),
+        ("blend_weighted_ab", true, false, false),
+        ("blend_weighted_ba", true, true, false),
+        ("blend_additive_ab", true, false, true),
+        ("blend_additive_ba", true, true, true),
+    ] {
+        let mut value = base(0., None);
+        let mut other = value["entities"][OWNER].clone();
+        other["components"]
+            .as_object_mut()
+            .unwrap()
+            .remove("engine.render_pipeline@1");
+        other["components"]["engine.gpu_particle_emitter@1"]["color"] = json!([0.05, 0.1, 1., 0.8]);
+        other["components"]["engine.gpu_particle_emitter@1"]["additive"] = json!(additive);
+        value["entities"][OTHER] = other;
+        value["entities"][WALL] = json!({"label":"Shared transparent mesh","parent":null,"components":{
+            "engine.transform3d@1":{"translation":[0,0,0.2],"rotation":[0,0,0,1],"scale":[0.6,0.6,0.1]},
+            "engine.shape@1":{"kind":"box","color":[1,1,1]},
+            "engine.material@1":{"shading":"unlit","color":[0.1,1,0.1],"roughness":1,"metallic":0,"alpha_mode":"blend","opacity":0.35}
+        }});
+        if reverse {
+            let a = value["entities"][OWNER]["components"]["engine.gpu_particle_emitter@1"].clone();
+            value["entities"][OWNER]["components"]["engine.gpu_particle_emitter@1"] =
+                value["entities"][OTHER]["components"]["engine.gpu_particle_emitter@1"].clone();
+            value["entities"][OTHER]["components"]["engine.gpu_particle_emitter@1"] = a;
+        }
+        if weighted {
+            value["entities"][OWNER]["components"]["engine.render_pipeline@1"]["transparency"] =
+                json!("weighted");
+        }
+        cases.push(json!({"name":name,"scene":value,"time":0,"requires_compute":true}));
+    }
+    for case in &mut cases {
+        for e in case["scene"]["entities"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            let c = &mut e["components"];
+            if let Some(source) = c.get("engine.gpu_particle_emitter@1") {
+                let source = serde_json::from_value(source.clone()).unwrap();
+                c["engine.gpu_particle_state@1"]["source_hash"] = json!(
+                    engine_features::gpu_particles::gpu_particle_source_hash(&source).unwrap()
+                );
+            }
+        }
+    }
+    cases
+}
+fn particle_frame_cost(
+    renderer: &mut SceneRenderer,
+    output: &std::path::Path,
+) -> Result<Value, String> {
+    let cases = depth_blend_cases();
+    let template = &cases
+        .iter()
+        .find(|c| c["name"] == "blend_weighted_ab")
+        .unwrap()["scene"];
+    let mut results = Vec::new();
+    for (mode, soft) in [
+        ("sorted", 0.),
+        ("sorted", 1.),
+        ("weighted", 0.),
+        ("weighted", 1.),
+    ] {
+        let mut scene = template.clone();
+        for e in scene["entities"].as_object_mut().unwrap().values_mut() {
+            let c = &mut e["components"];
+            if let Some(source) = c.get_mut("engine.gpu_particle_emitter@1") {
+                source["count"] = json!(512);
+                source["size"] = json!(0.15);
+                source["position_extent"] = json!([1, 1, 0.5]);
+                source["soft_distance"] = json!(soft);
+                c.as_object_mut()
+                    .unwrap()
+                    .remove("engine.gpu_particle_state@1");
+            }
+            if let Some(pipeline) = c.get_mut("engine.render_pipeline@1") {
+                pipeline["transparency"] = json!(mode);
+            }
+        }
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(engine_features::FeaturesPlugin)?;
+        let engine = builder.build(serde_json::from_value(scene).unwrap(), 17)?;
+        let entities = engine.presentation();
+        pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
+        for _ in 0..3 {
+            renderer.draw_entities(&entities, &[])?;
+            renderer.capture_rgba()?;
+        }
+        let before: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+        let mut elapsed = Vec::new();
+        for _ in 0..15 {
+            let start = std::time::Instant::now();
+            renderer.draw_entities(&entities, &[])?;
+            renderer.capture_rgba()?;
+            elapsed.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        let after: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+        for key in ["render_targets", "gpu_particles"] {
+            if before[key] != after[key] {
+                return Err("Repeated GPU smoke draws changed resource receipts".into());
+            }
+        }
+        elapsed.sort_by(f64::total_cmp);
+        results.push(json!({"mode":mode,"soft_distance":soft,"particles":1024,"samples":elapsed.len(),"median_ms":elapsed[7],"p95_ms":elapsed[14],"stable_buffers_and_targets":true}));
+    }
+    let result = json!({"method":"Warm 320x240 native draw plus blocking RGBA readback; includes CPU submission, GPU completion and readback, not isolated GPU time or an FPS guarantee.","cases":results});
+    std::fs::write(
+        output.join("frame-cost.json"),
+        serde_json::to_vec_pretty(&result).unwrap(),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(result)
+}
 fn post_scene(effects: Value, view: bool) -> Value {
     let mut value = scene([0.9, 0.1, 0.05], false, view, None);
     let pipeline = &mut value["entities"]["e5000000-0000-4000-8000-000000000001"]["components"]["engine.render_pipeline@1"];
@@ -268,6 +436,7 @@ fn main() -> Result<(), String> {
         cases.push(json!({"name":name,"scene":gpu_effect_scene(&texture_id,phase,style),"time":0,"requires_compute":true}));
     }
     cases.extend(finite_cases(&texture_id)?);
+    cases.extend(depth_blend_cases());
     let fixture = json!({"texture_id":texture_id,"texture_bytes":texture_bytes,"program":program,"program_id":id,"post_programs":post_programs,"camera":camera,"cases":cases});
     std::fs::write(
         output.join("fixture.json"),
@@ -336,6 +505,7 @@ fn main() -> Result<(), String> {
     let mut gpu_allocations = None;
     let mut observations = Vec::new();
     for case in &cases {
+        renderer.set_camera(&case.get("camera").unwrap_or(&camera).to_string())?;
         let source: Scene =
             serde_json::from_value(case["scene"].clone()).map_err(|e| e.to_string())?;
         let mut builder = EngineBuilder::new();
@@ -395,6 +565,28 @@ fn main() -> Result<(), String> {
             if after["gpu_particles"]["resources"] != before {
                 return Err("Steady-state GPU particles allocated buffers".into());
             }
+        }
+        if name == "blend_weighted_ab" {
+            let mut oversized = entities.clone();
+            for e in &mut oversized {
+                if let Some(source) = &mut e.gpu_particle_emitter {
+                    source.count = 2049;
+                    e.gpu_particle_state.as_mut().unwrap().source_hash =
+                        engine_features::gpu_particles::gpu_particle_source_hash(source)?;
+                }
+            }
+            pollster::block_on(renderer.prepare_scene_render_pipeline(&oversized)?)?;
+            let failure = renderer
+                .draw_entities(&oversized, &[])
+                .expect_err("GPU quads bypassed shared weighted limit");
+            if !failure.to_string().contains("4096 transparent triangles") {
+                return Err(failure.to_string());
+            }
+            if renderer.capture_rgba()?.rgba != capture.rgba {
+                return Err("Oversized weighted draw changed pixels".into());
+            }
+            pollster::block_on(renderer.prepare_scene_render_pipeline(&entities)?)?;
+            renderer.draw_entities(&entities, &[])?;
         }
         if name == "finite_world_before" {
             use engine_features::gpu_particles::*;
@@ -525,9 +717,42 @@ fn main() -> Result<(), String> {
     {
         return Err("Finite world/local birth or lifetime control pixels failed".into());
     }
+    let center = |name: &str| {
+        observations.iter().find(|v| v["name"] == name).unwrap()["samples"]["center"][0]
+            .as_u64()
+            .unwrap()
+    };
+    if center("depth_soft_near") + 10 >= center("depth_hard_near")
+        || center("depth_soft_far") <= center("depth_soft_near") + 10
+        || center("depth_perspective_soft") + 10 >= center("depth_perspective_hard")
+        || pixels("depth_secondary_hard") == pixels("depth_secondary_soft")
+        || pixels("blend_sorted_ab") == pixels("blend_sorted_ba")
+        || pixels("blend_weighted_ab") == pixels("blend_additive_ab")
+    {
+        return Err("GPU soft depth or weighted/additive counterfactual failed".into());
+    }
+    for (a, b) in [
+        ("blend_weighted_ab", "blend_weighted_ba"),
+        ("blend_additive_ab", "blend_additive_ba"),
+    ] {
+        let a = image::open(output.join(format!("{a}.png")))
+            .map_err(|e| e.to_string())?
+            .into_rgba8();
+        let b = image::open(output.join(format!("{b}.png")))
+            .map_err(|e| e.to_string())?
+            .into_rgba8();
+        if a.as_raw()
+            .iter()
+            .zip(b.as_raw())
+            .any(|(a, b)| a.abs_diff(*b) > 2)
+        {
+            return Err("Weighted order exceeds bounded rounding tolerance".into());
+        }
+    }
     if observations[11]["samples"]["corner"] != observations[13]["samples"]["corner"] {
         return Err("Depth effect tinted the background sentinel".into());
     }
+    renderer.set_camera(&camera.to_string())?;
     renderer.set_ui_views(Vec::new())?;
     std::fs::write(
         output.join("ui-layouts.json"),
@@ -645,7 +870,8 @@ fn main() -> Result<(), String> {
     if renderer.capture_rgba()?.pixel_sha256() != baseline {
         return Err("Candidate admission evicted live GPU population".into());
     }
-    let report = json!({"passed":true,"gpu_texture_curves_reuse_buffers":true,"post_live_edits_reuse_targets":true,"post_resize_roundtrip":true,"post_rejected_candidates_preserved_pixels":true,"gpu_candidate_cancellation_and_supersession":true,"rejected_candidates_preserved_pixels":2,"cases":observations,"capabilities":serde_json::from_str::<Value>(&renderer.capabilities_json()).unwrap()});
+    let frame_cost = particle_frame_cost(&mut renderer, &output)?;
+    let report = json!({"frame_cost":frame_cost,"passed":true,"gpu_texture_curves_reuse_buffers":true,"post_live_edits_reuse_targets":true,"post_resize_roundtrip":true,"post_rejected_candidates_preserved_pixels":true,"gpu_candidate_cancellation_and_supersession":true,"rejected_candidates_preserved_pixels":2,"cases":observations,"capabilities":serde_json::from_str::<Value>(&renderer.capabilities_json()).unwrap()});
     std::fs::write(
         output.join("native.json"),
         serde_json::to_vec_pretty(&report).unwrap(),
