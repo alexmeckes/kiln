@@ -632,6 +632,8 @@ fn main() -> Result<(), String> {
                 #[cfg(feature = "allocation-tracing")]
                 {
                     sample["stages"] = json!(engine_render::allocation_probe::counts());
+                    sample["preparation"] =
+                        json!(engine_render::allocation_probe::preparation_counts());
                     sample["environment_diagnostics"] =
                         json!(engine_render::allocation_probe::environment_counts());
                 }
@@ -640,7 +642,7 @@ fn main() -> Result<(), String> {
                 pixels.push(renderer.capture_rgba()?.pixel_sha256());
             }
             let after: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
-            staging_work = json!({"samples":samples,"pixels":pixels,"before":before.get("cpu_staging"),"after":after.get("cpu_staging")});
+            staging_work = json!({"samples":samples,"pixels":pixels,"before":before.get("cpu_staging"),"after":after.get("cpu_staging"),"particle_before":before.get("cpu_particle_scratch"),"particle_after":after.get("cpu_particle_scratch")});
         }
         let capture = renderer.capture_rgba()?;
         let capabilities: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
@@ -926,6 +928,9 @@ fn main() -> Result<(), String> {
                 return Err("Oversized weighted draw changed pixels".into());
             }
             let rejected: Value = serde_json::from_str(&renderer.capabilities_json()).unwrap();
+            if rejected["cpu_particle_scratch"]["length"] != 0 {
+                return Err("Rejected draw retained borrowed particle records".into());
+            }
             if rejected["environment_lighting"] != capabilities["environment_lighting"] {
                 return Err("Rejected weighted draw changed environment diagnostics".into());
             }

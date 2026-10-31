@@ -177,6 +177,14 @@ try {
       let stagingWork = null;
       if (item.name.startsWith('staging_')) {
         const receipt = () => JSON.parse(renderer.capabilities_json()).cpu_staging;
+        const particleReceipt = () => JSON.parse(renderer.capabilities_json()).cpu_particle_scratch;
+        const particleCleared = () => {
+          const value = particleReceipt();
+          check(
+            value.length === 0 && value.retained_bytes <= 2097152,
+            'Borrowed particle scratch escaped its view or retention cap',
+          );
+        };
         const cleared = (value) => {
           checkSame(value.lengths, [0, 0, 0], 'Staging contents survived a draw');
           check(
@@ -186,6 +194,7 @@ try {
         };
         for (let i = 0; i < 2; i++) await capture(simulation);
         const before = receipt();
+        const particleBefore = particleReceipt();
         for (let i = 0; i < 8; i++) {
           checkSame(
             await hash(await capture(simulation)),
@@ -193,8 +202,22 @@ try {
             'Warm staging pixels changed',
           );
           cleared(receipt());
+          particleCleared();
         }
         const after = receipt();
+        const particleAfter = particleReceipt();
+        checkSame(
+          particleAfter.growth_views,
+          particleBefore.growth_views,
+          'Warm particle scratch grew',
+        );
+        checkSame(particleAfter.trims, particleBefore.trims, 'Warm particle scratch trimmed');
+        checkSame(
+          particleAfter.last_billboards,
+          nativeLayouts.find((v) => v.name === item.name).staging_work.particle_after
+            .last_billboards,
+          'Native/Wasm expanded billboard counts differ',
+        );
         checkSame(after.growth_views, before.growth_views, 'Warm staging grew');
         checkSame(after.trims, before.trims, 'Warm staging trimmed');
         checkSame(
@@ -202,7 +225,13 @@ try {
           nativeLayouts.find((v) => v.name === item.name).staging_work.after.last_view_lengths,
           'Native/Wasm staging populations differ',
         );
-        stagingWork = { before, after, rejected_draw_recovered: false };
+        stagingWork = {
+          before,
+          after,
+          particle_before: particleBefore,
+          particle_after: particleAfter,
+          rejected_draw_recovered: false,
+        };
         if (item.name === 'staging_mixed') {
           // Reject after all three upload arrays have been filled, then recover.
           const scene = structuredClone(item.scene);
@@ -227,6 +256,7 @@ try {
             }
             check(rejected, 'Oversized weighted draw admitted');
             cleared(receipt());
+            particleCleared();
             check(receipt().last_view_success === false, 'Rejected draw was not recorded');
           } finally {
             invalid.free();
@@ -238,6 +268,7 @@ try {
             'Rejected staging draw changed subsequent pixels',
           );
           cleared(receipt());
+          particleCleared();
           stagingWork.rejected_draw_recovered = true;
         }
       }

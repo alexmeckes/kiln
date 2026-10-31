@@ -10,15 +10,33 @@ pub const STAGES: [&str; 6] = [
     "transparent_order",
     "materials_and_submission",
 ];
+pub const PREPARATION_STAGES: [&str; 4] = [
+    "sprite_extraction",
+    "particle_expansion",
+    "sprite_sorting",
+    "transparent_sorting",
+];
 thread_local! {
     static STAGE: Cell<Option<usize>> = const { Cell::new(None) };
     static COUNTS: Cell<[[u64; 2]; 6]> = const { Cell::new([[0; 2]; 6]) };
+    static PREPARATION_ACTIVE: Cell<Option<usize>> = const { Cell::new(None) };
+    static PREPARATION_COUNTS: Cell<[[u64; 2]; 4]> = const { Cell::new([[0; 2]; 4]) };
     static ENVIRONMENT_ACTIVE: Cell<bool> = const { Cell::new(false) };
     static ENVIRONMENT_COUNTS: Cell<[u64; 2]> = const { Cell::new([0; 2]) };
 }
 /// Caller-thread allocation calls and requested bytes, grouped by active stage.
 /// Safe for allocator callbacks: only constant-initialized TLS and integer math.
 pub fn record(bytes: usize) {
+    let _ = PREPARATION_ACTIVE.try_with(|active| {
+        if let Some(index) = active.get() {
+            let _ = PREPARATION_COUNTS.try_with(|counts| {
+                let mut value = counts.get();
+                value[index][0] += 1;
+                value[index][1] += bytes as u64;
+                counts.set(value);
+            });
+        }
+    });
     let _ = ENVIRONMENT_ACTIVE.try_with(|active| {
         if active.get() {
             let _ = ENVIRONMENT_COUNTS.try_with(|counts| {
@@ -41,6 +59,7 @@ pub fn record(bytes: usize) {
 pub fn reset() {
     COUNTS.with(|c| c.set([[0; 2]; 6]));
     ENVIRONMENT_COUNTS.with(|c| c.set([0; 2]));
+    PREPARATION_COUNTS.with(|c| c.set([[0; 2]; 4]));
 }
 pub fn counts() -> [[u64; 2]; 6] {
     COUNTS.with(Cell::get)
@@ -73,5 +92,21 @@ impl EnvironmentScope {
 impl Drop for EnvironmentScope {
     fn drop(&mut self) {
         ENVIRONMENT_ACTIVE.with(|active| active.set(self.0));
+    }
+}
+
+/// Exclusive preparation subsets; already included in the six draw-stage totals.
+pub fn preparation_counts() -> [[u64; 2]; 4] {
+    PREPARATION_COUNTS.with(Cell::get)
+}
+pub(crate) struct PreparationScope(Option<usize>);
+impl PreparationScope {
+    pub(crate) fn new(index: usize) -> Self {
+        Self(PREPARATION_ACTIVE.with(|active| active.replace(Some(index))))
+    }
+}
+impl Drop for PreparationScope {
+    fn drop(&mut self) {
+        PREPARATION_ACTIVE.with(|active| active.set(self.0));
     }
 }

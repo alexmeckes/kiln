@@ -8,6 +8,11 @@ reductions, and records timings as diagnostics under external load. It owns no
 Cargo cache and retains bounded reports/logs. See the
 [protocol and limits](../docs/render-hotpaths.md).
 
+For particle expansion scratch, `check-particle-work.py BASELINE/native.json
+CANDIDATE/native.json NEW_REPORT.json --self-test` verifies preparation counters,
+bounded warm reuse and exact pixels/state using the existing instrumented fixture.
+See the [scoped lifetime contract](../docs/particle-scratch-work.md).
+
 For deferred environment diagnostics, `check-diagnostic-work.py BASELINE/native.json
 CANDIDATE/native.json NEW_REPORT.json --self-test` compares nested capture work,
 complete report values, pixels and state. Use the same `native,allocation-tracing`

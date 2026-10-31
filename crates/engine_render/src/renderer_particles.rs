@@ -67,6 +67,7 @@ fn billboard_geometry(
     Ok((basis, particle.size * style.aspect_ratio, height))
 }
 
+#[cfg(test)]
 pub(super) fn frame<'a>(
     particles: &'a [ParticleRenderInstance],
     camera: &Camera,
@@ -74,6 +75,33 @@ pub(super) fn frame<'a>(
     hidden_emitters: &BTreeSet<&str>,
     surfaces: &BTreeMap<&str, &'a engine_model::SurfaceDefinition>,
 ) -> Result<Frame<'a>, String> {
+    let mut result = Frame {
+        xy: Vec::new(),
+        billboards: Vec::new(),
+        culled: 0,
+        hidden: 0,
+    };
+    fill_frame(
+        particles,
+        camera,
+        aspect,
+        hidden_emitters,
+        surfaces,
+        &mut result,
+    )?;
+    Ok(result)
+}
+
+pub(super) fn fill_frame<'a>(
+    particles: &'a [ParticleRenderInstance],
+    camera: &Camera,
+    aspect: f32,
+    hidden_emitters: &BTreeSet<&str>,
+    surfaces: &BTreeMap<&str, &'a engine_model::SurfaceDefinition>,
+    result: &mut Frame<'a>,
+) -> Result<(), String> {
+    #[cfg(feature = "allocation-tracing")]
+    let _preparation = crate::allocation_probe::PreparationScope::new(1);
     if particles.len() > engine_features::MAX_WORLD_PARTICLES as usize {
         return Err("Particle presentation exceeds 8192 live particles".into());
     }
@@ -88,12 +116,7 @@ pub(super) fn frame<'a>(
         (-forward).extend(0.),
         Vec3::ZERO.extend(1.),
     );
-    let mut result = Frame {
-        xy: Vec::new(),
-        billboards: Vec::new(),
-        culled: 0,
-        hidden: 0,
-    };
+    debug_assert!(result.xy.is_empty() && result.billboards.is_empty());
     for particle in particles {
         // Match the emitter's own Presentation.active flag, exactly like sprite
         // and mesh rendering. This hides output without pausing its simulation.
@@ -196,7 +219,7 @@ pub(super) fn frame<'a>(
             }),
         }
     }
-    Ok(result)
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +240,8 @@ pub(super) struct TransparentEntry<'a> {
 }
 
 pub(super) fn sort_transparent(entries: &mut [TransparentEntry<'_>]) {
+    #[cfg(feature = "allocation-tracing")]
+    let _preparation = crate::allocation_probe::PreparationScope::new(3);
     entries.sort_by(|a, b| {
         b.depth
             .total_cmp(&a.depth)

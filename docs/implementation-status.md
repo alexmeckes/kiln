@@ -1,5 +1,9 @@
 # Implementation status
 
+Renderer [particle expansion scratch](particle-scratch-work.md) reuses an empty
+billboard array across views with scoped borrowed lifetimes, error cleanup and a
+2 MiB retention cap, separate from the 6 MiB upload-staging cap.
+
 Renderer [environment diagnostics](diagnostic-work.md) capture owned typed records
 and defer JSON objects until a reader asks. Exact report values, per-view reset
 and rejection behavior are preserved; empty retained capacity has a 2 MiB bound.

@@ -82,6 +82,10 @@ mod toon;
 pub use status::RenderStatus;
 #[path = "renderer_diagnostics.rs"]
 mod diagnostics;
+#[path = "renderer_empty_vec.rs"]
+mod empty_vec;
+#[path = "renderer_particle_scratch.rs"]
+mod particle_scratch;
 #[path = "renderer_selection.rs"]
 mod selection;
 #[path = "renderer_sprites.rs"]
@@ -383,6 +387,11 @@ struct ScenePipelines {
 #[path = "renderer_ui_views.rs"]
 mod ui_views;
 
+struct ViewScratch {
+    uploads: staging::Buffers<Instance, sprites::Instance>,
+    particles: particle_scratch::Pool,
+}
+
 pub struct SceneRenderer {
     ui_views: ui_views::Views,
     ui_view_surfaces: Vec<engine_features::UiViewSurface>,
@@ -465,6 +474,7 @@ pub struct SceneRenderer {
     programs: Rc<RefCell<program_gpu::Cache>>,
     materials: BTreeMap<MaterialKey, material_gpu::Binding>,
     cpu_staging: staging::Pool<Instance, sprites::Instance>,
+    particle_scratch: particle_scratch::Pool,
     material_binding_creations: u64,
     material_binding_reuses: u64,
     material_uniform_upload_bytes: u64,
@@ -1222,6 +1232,7 @@ impl SceneRenderer {
             programs: Rc::new(RefCell::new(program_gpu::Cache::default())),
             materials: BTreeMap::new(),
             cpu_staging: staging::Pool::default(),
+            particle_scratch: particle_scratch::Pool::default(),
             material_binding_creations: 0,
             material_binding_reuses: 0,
             material_uniform_upload_bytes: 0,
@@ -1400,6 +1411,7 @@ impl SceneRenderer {
         value["mesh_batches"] = serde_json::json!({"instances":self.mesh_instance_count,"draw_batches":self.mesh_batch_count,"lod_culled_entities":self.lod_culled,"sharing":"opaque/masked geometry + material + skin palette; transforms and colors instanced","transparent":"stable depth-sorted primitive draws","picking":"stable entity UUID, same selected LOD"});
         value["materials"] = serde_json::json!({"shading":["pbr","unlit","toon"],"unlit":"linear base-color factors and decoded color textures plus emission, followed by fog and shared post; ignores 3D lighting","maps":["base_color_srgb","normal_linear","metallic_roughness_linear_gb","emissive_srgb","occlusion_linear_r"],"uv_sets":[0,1],"uv_transforms":"per-map offset + rotation * (UV * scale)","alpha":["opaque","mask","blend"],"transparent_order":"sorted center depth by default; opt-in weighted OIT with additive effects after resolve","normal_basis":"authored tangent or world/UV derivatives","active_bindings":self.materials.len(),"max_bindings":2048,"active_punctual_lights":self.light_count,"max_punctual_lights":lighting::MAX_LIGHTS});
         value["cpu_staging"] = self.cpu_staging.receipt();
+        value["cpu_particle_scratch"] = self.particle_scratch.receipt();
         value["render_work"] = serde_json::json!({"material_binding_creations":self.material_binding_creations,"material_buffer_creations":self.material_binding_creations.saturating_mul(4),"material_binding_reuses":self.material_binding_reuses,"material_uniform_upload_bytes":self.material_uniform_upload_bytes,"copied_view_entities":self.copied_view_entities,"scope":"cumulative renderer-local work; excludes driver allocations and simulation"});
         value["particles"] = serde_json::json!({
             "active_count":self.particle_count, "culled_count":self.particle_culled, "hidden_count":self.particle_hidden,
@@ -4480,7 +4492,10 @@ impl SceneRenderer {
     ) -> Result<(), RenderError> {
         // Every Result exit returns cleared, bounded storage to the renderer.
         // GPU writes copy these owned values; no borrowed scene data survives.
-        let mut buffers = self.cpu_staging.take();
+        let mut buffers = ViewScratch {
+            uploads: self.cpu_staging.take(),
+            particles: std::mem::take(&mut self.particle_scratch),
+        };
         let result = self.draw_view_staged(
             entities,
             particle_instances,
@@ -4489,7 +4504,8 @@ impl SceneRenderer {
             settings,
             &mut buffers,
         );
-        self.cpu_staging.finish(buffers, result.is_ok());
+        self.cpu_staging.finish(buffers.uploads, result.is_ok());
+        self.particle_scratch = buffers.particles;
         result
     }
     fn draw_view_staged(
@@ -4499,7 +4515,7 @@ impl SceneRenderer {
         trail_strips: &[engine_features::TrailRenderStrip],
         target: &post::Target,
         settings: &engine_model::PostProcessSettings,
-        staging: &mut staging::Buffers<Instance, sprites::Instance>,
+        staging: &mut ViewScratch,
     ) -> Result<(), RenderError> {
         #[cfg(feature = "allocation-tracing")]
         let mut work = crate::allocation_probe::Scope::new();
@@ -4568,9 +4584,12 @@ impl SceneRenderer {
         }
         // Validate the complete lighting candidate before writing any frame buffers.
         let lighting2d = lighting2d::extract(entities).map_err(error)?;
-        let sprite_frame =
+        let sprite_frame = {
+            #[cfg(feature = "allocation-tracing")]
+            let _preparation = crate::allocation_probe::PreparationScope::new(0);
             sprites::visible_quads(entities, self.effective_camera().matrix(self.aspect()))
-                .map_err(error)?;
+                .map_err(error)?
+        };
         self.sprite_visibility = sprite_frame.statistics;
         let mut sprite_quads = sprite_frame.quads;
         // Camera visibility must not hide missing assets or invalid authored
@@ -4614,12 +4633,14 @@ impl SceneRenderer {
             .filter(|entity| !entity.active)
             .map(|entity| entity.id.as_str())
             .collect();
-        let mut particle_frame = particles::frame(
+        let mut particle_frame = staging.particles.lease();
+        particles::fill_frame(
             particle_instances,
             &self.effective_camera(),
             self.aspect(),
             &hidden_emitters,
             &effect_surfaces,
+            &mut particle_frame,
         )
         .map_err(error)?;
         self.decal_receiver_visits = 0;
@@ -4737,7 +4758,7 @@ impl SceneRenderer {
         self.particle_count = particle_instances.len();
         self.particle_culled = particle_frame.culled;
         self.particle_hidden = particle_frame.hidden;
-        sprite_quads.extend(particle_frame.xy);
+        sprite_quads.extend(std::mem::take(&mut particle_frame.xy));
         sprites::sort_quads(&mut sprite_quads);
         for quad in sprite_quads
             .iter()
@@ -4765,12 +4786,13 @@ impl SceneRenderer {
         }
         if !sprite_quads.is_empty() {
             staging
+                .uploads
                 .sprites
                 .extend(sprite_quads.iter().map(|q| q.instance));
             self.queue.write_buffer(
                 &self.sprite_buffer,
                 0,
-                bytemuck::cast_slice(&staging.sprites),
+                bytemuck::cast_slice(&staging.uploads.sprites),
             );
         }
         let mut groups: BTreeMap<(Geometry, MaterialKey, Option<usize>), Vec<Instance>> =
@@ -5029,7 +5051,7 @@ impl SceneRenderer {
         #[cfg(feature = "allocation-tracing")]
         work.stage(3);
         self.morph_buffers = morph_buffers;
-        let instances = &mut staging.meshes;
+        let instances = &mut staging.uploads.meshes;
         let mut batches = Vec::new();
         for ((geometry, material, skin), group) in groups {
             let start = instances.len() as u32;
@@ -5093,7 +5115,7 @@ impl SceneRenderer {
         }
         particles::sort_transparent(&mut transparent_order);
         let mut transparent_draws: Vec<TransparentDraw<'_>> = Vec::new();
-        let billboard_instances = &mut staging.billboards;
+        let billboard_instances = &mut staging.uploads.billboards;
         billboard_instances.reserve(particle_frame.billboards.len());
         for entry in transparent_order {
             match entry.item {

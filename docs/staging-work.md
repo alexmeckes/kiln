@@ -57,3 +57,7 @@ Run the browser proof with fresh `web/pkg` using the runtime-rendering server an
 Stop the owned server/browser after the proof. Review the [acceptance record](staging-work-acceptance.json)
 for the measured build. No frame-time or FPS claim follows from allocation counts;
 a busy machine is suitable for these structural checks.
+
+[Particle expansion](particle-scratch-work.md) uses a separate scoped 2 MiB cache.
+Together with these upload arrays, the two pools retain at most 8 MiB; neither
+bound describes total renderer or GPU memory.

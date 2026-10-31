@@ -470,6 +470,8 @@ fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<
 
 /// Sprites and XY particles share one painter order; batching never changes it.
 pub(super) fn sort_quads(result: &mut [Quad<'_>]) {
+    #[cfg(feature = "allocation-tracing")]
+    let _preparation = crate::allocation_probe::PreparationScope::new(2);
     result.sort_by(|a, b| {
         a.layer
             .cmp(&b.layer)

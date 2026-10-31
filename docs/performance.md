@@ -1,5 +1,23 @@
 # Web packaging and performance evidence
 
+## Scoped particle expansion reuse — 2026-10-31
+
+[Preparation attribution](particle-scratch-work.md) identified billboard-array
+growth as the largest remaining preparation allocation source: nine calls and
+474,208 requested bytes per mixed view. A scoped lease now reuses its empty storage,
+clearing all borrowed records on return and dropping capacity above 2 MiB.
+
+Across eight warm native samples, mixed draws fall from 867,718 to 393,510 requested
+bytes (54.7%) and 587 to 578 calls. Three-view draws fall from 2,589,486 to 1,166,862
+bytes and 1,688 to 1,661 calls. Small draws save 928 bytes / one call; empty draws
+are unchanged. Warm billboard expansion allocates nothing. The fixture retains
+232 KiB of empty scratch; no live scene references survive between leases.
+
+All 176 native images, environment reports, projected scenes and saved pixels
+match the baseline. See the [acceptance record](particle-scratch-work-acceptance.json)
+for browser checks, lifetime/error tests and source identity. These are caller-thread
+Rust allocation totals, not live memory, GPU costs or FPS measurements.
+
 ## Deferred environment report JSON — 2026-10-31
 
 [Environment receipt capture](diagnostic-work.md) accounted for 1,280 of 1,288

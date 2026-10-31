@@ -1,0 +1,418 @@
+{
+  "passed": true,
+  "date": "2026-10-31",
+  "base_commit": "db584528253f43be2e5aef0f31e61c7e05ff969e",
+  "scope": "Reuse empty billboard expansion storage with a scoped lease that clears all borrowed records before returning capacity. No shader, simulation, save-format or game changes.",
+  "source_sha256": {
+    "crates/engine_render/src/renderer.rs": "0bf0d796e283b4ce7da7805778c83bc35c540a2f1476235e10ad31c9f14cf21d",
+    "crates/engine_render/src/renderer_particles.rs": "ac1f66fe45729e595e04f99b0347ef62a8194b647429828751d6d8df0f000690",
+    "crates/engine_render/src/renderer_sprites.rs": "145c0578f2b34ed88b1965844c26a43cfc1e209ece6fbe83a0d47d063b8a028a",
+    "crates/engine_render/src/renderer_empty_vec.rs": "01d3be475867cfe47474d725e0da0a2eac7597ccf0883cd3b284d2dada365cf9",
+    "crates/engine_render/src/renderer_particle_scratch.rs": "4f4dd9b7089f78e869b2a226d8de318fafd97a437b88abfb2783bffe4296930e",
+    "crates/engine_render/src/allocation_probe.rs": "0c0f6bce912d7ffdf18a73e9c1ec049c0f4cbe29235c45d83233a0de1bdec183",
+    "crates/engine_render/tests/particle_work.rs": "e1c8d40f28d6f278f3228490ff36c693b3751f5736d0ad6eaf8b59cce8960182",
+    "crates/engine_render/examples/runtime_rendering.rs": "479801087be4cdf53888822e2f2725800d51d62dcaa28509406cd77e98b98bde",
+    "scripts/fixtures/runtime-rendering.mjs": "077eef78fe253e90e93b212c86d3874e6abed8459807e3a8d58af4f20f13fd84",
+    "scripts/check-particle-work.py": "aae3d7029e25d860862a08e68ce9187b7c1765832c662b03e5abe129cdb22a1b"
+  },
+  "baseline_source": {
+    "base_commit": "db584528253f43be2e5aef0f31e61c7e05ff969e",
+    "source_sha256": {
+      "crates/engine_render/src/renderer.rs": "1af9ab286e1e03fcdc998a83e10460489d226fb3a822b6e1a5f504721a86f64e",
+      "crates/engine_render/src/allocation_probe.rs": "0c0f6bce912d7ffdf18a73e9c1ec049c0f4cbe29235c45d83233a0de1bdec183",
+      "crates/engine_render/src/renderer_particles.rs": "18a5f58ed01bf51d2caf9ff8ad55c6c8f8d6f144b73074f1992577c8999b45cb",
+      "crates/engine_render/src/renderer_sprites.rs": "145c0578f2b34ed88b1965844c26a43cfc1e209ece6fbe83a0d47d063b8a028a",
+      "crates/engine_render/examples/runtime_rendering.rs": "4ead1c84146a2329ecee5eac61c93d170f573f591298b9f59b39ed7eb6c02a9f"
+    },
+    "instrumentation_patch_sha256": "aeb823925a06eb07b989da4db45a04ad3015eadfc220ce92b21163a9030e3fb7",
+    "executable_sha256": "2a30477d91173cdc43cd84f34fadb0cee392e0a36ed81e4c5a7f50c0cb98ef00"
+  },
+  "toolchain": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "measurement_profile": "Dev native with opt-in allocation-tracing, matching baseline instrumentation/profile and warm SDK cache, -j2. Release Wasm omits tracing. Busy host: allocation/work gates only, no timing gate.",
+  "native_work_comparison": {
+    "passed": true,
+    "exact_native_pixel_cases": 176,
+    "timing_gate": false,
+    "counter_units": [
+      "allocation_calls",
+      "requested_bytes"
+    ],
+    "scope": "Exclusive preparation counters are subsets of draw stages. Empty-frame requested bytes are diagnostic.",
+    "cases": [
+      {
+        "name": "staging_mixed",
+        "particle_scratch": {
+          "growth_views": 3,
+          "last_billboards": 1024,
+          "length": 0,
+          "limit_bytes": 2097152,
+          "retained_bytes": 237568,
+          "trims": 0
+        },
+        "calls": {
+          "baseline": 587.0,
+          "candidate": 578.0
+        },
+        "requested_bytes": {
+          "baseline": 867718.0,
+          "candidate": 393510.0
+        },
+        "preparation": {
+          "sprite_extraction": {
+            "baseline": [
+              1.0,
+              28672.0
+            ],
+            "candidate": [
+              1.0,
+              28672.0
+            ]
+          },
+          "particle_expansion": {
+            "baseline": [
+              9.0,
+              474208.0
+            ],
+            "candidate": [
+              0.0,
+              0.0
+            ]
+          },
+          "sprite_sorting": {
+            "baseline": [
+              2.0,
+              57344.0
+            ],
+            "candidate": [
+              2.0,
+              57344.0
+            ]
+          },
+          "transparent_sorting": {
+            "baseline": [
+              1.0,
+              49152.0
+            ],
+            "candidate": [
+              1.0,
+              49152.0
+            ]
+          }
+        }
+      },
+      {
+        "name": "staging_multiview",
+        "particle_scratch": {
+          "growth_views": 3,
+          "last_billboards": 1024,
+          "length": 0,
+          "limit_bytes": 2097152,
+          "retained_bytes": 237568,
+          "trims": 0
+        },
+        "calls": {
+          "baseline": 1688.0,
+          "candidate": 1661.0
+        },
+        "requested_bytes": {
+          "baseline": 2589486.0,
+          "candidate": 1166862.0
+        },
+        "preparation": {
+          "sprite_extraction": {
+            "baseline": [
+              3.0,
+              86016.0
+            ],
+            "candidate": [
+              3.0,
+              86016.0
+            ]
+          },
+          "particle_expansion": {
+            "baseline": [
+              27.0,
+              1422624.0
+            ],
+            "candidate": [
+              0.0,
+              0.0
+            ]
+          },
+          "sprite_sorting": {
+            "baseline": [
+              6.0,
+              172032.0
+            ],
+            "candidate": [
+              6.0,
+              172032.0
+            ]
+          },
+          "transparent_sorting": {
+            "baseline": [
+              3.0,
+              147456.0
+            ],
+            "candidate": [
+              3.0,
+              147456.0
+            ]
+          }
+        }
+      },
+      {
+        "name": "staging_small",
+        "particle_scratch": {
+          "growth_views": 3,
+          "last_billboards": 2,
+          "length": 0,
+          "limit_bytes": 2097152,
+          "retained_bytes": 237568,
+          "trims": 0
+        },
+        "calls": {
+          "baseline": 307.0,
+          "candidate": 306.0
+        },
+        "requested_bytes": {
+          "baseline": 79818.0,
+          "candidate": 78890.0
+        },
+        "preparation": {
+          "sprite_extraction": {
+            "baseline": [
+              1.0,
+              224.0
+            ],
+            "candidate": [
+              1.0,
+              224.0
+            ]
+          },
+          "particle_expansion": {
+            "baseline": [
+              1.0,
+              928.0
+            ],
+            "candidate": [
+              0.0,
+              0.0
+            ]
+          },
+          "sprite_sorting": {
+            "baseline": [
+              0.0,
+              0.0
+            ],
+            "candidate": [
+              0.0,
+              0.0
+            ]
+          },
+          "transparent_sorting": {
+            "baseline": [
+              0.0,
+              0.0
+            ],
+            "candidate": [
+              0.0,
+              0.0
+            ]
+          }
+        }
+      },
+      {
+        "name": "staging_empty",
+        "particle_scratch": {
+          "growth_views": 3,
+          "last_billboards": 0,
+          "length": 0,
+          "limit_bytes": 2097152,
+          "retained_bytes": 237568,
+          "trims": 0
+        },
+        "calls": {
+          "baseline": 263.0,
+          "candidate": 263.0
+        },
+        "requested_bytes": {
+          "baseline": 37342.0,
+          "candidate": 37342.0
+        },
+        "preparation": {
+          "sprite_extraction": {
+            "baseline": [
+              0.0,
+              0.0
+            ],
+            "candidate": [
+              0.0,
+              0.0
+            ]
+          },
+          "particle_expansion": {
+            "baseline": [
+              0.0,
+              0.0
+            ],
+            "candidate": [
+              0.0,
+              0.0
+            ]
+          },
+          "sprite_sorting": {
+            "baseline": [
+              0.0,
+              0.0
+            ],
+            "candidate": [
+              0.0,
+              0.0
+            ]
+          },
+          "transparent_sorting": {
+            "baseline": [
+              0.0,
+              0.0
+            ],
+            "candidate": [
+              0.0,
+              0.0
+            ]
+          }
+        }
+      }
+    ],
+    "negative_controls": 7
+  },
+  "browser_comparison": {
+    "webgpu": {
+      "passed": true,
+      "rendered": 176,
+      "expected_rejections": 0,
+      "previous_outcomes_unchanged": 176,
+      "mixed_rejected_draw_recovered": true,
+      "matching_native_wasm_catalog": true,
+      "warm_particle_scratch": {
+        "mixed": {
+          "growth_views": 3,
+          "last_billboards": 1024,
+          "length": 0,
+          "limit_bytes": 2097152,
+          "retained_bytes": 196608,
+          "trims": 0
+        },
+        "multiview": {
+          "growth_views": 4,
+          "last_billboards": 1024,
+          "length": 0,
+          "limit_bytes": 2097152,
+          "retained_bytes": 786432,
+          "trims": 0
+        },
+        "small": {
+          "growth_views": 4,
+          "last_billboards": 2,
+          "length": 0,
+          "limit_bytes": 2097152,
+          "retained_bytes": 786432,
+          "trims": 0
+        },
+        "empty": {
+          "growth_views": 4,
+          "last_billboards": 0,
+          "length": 0,
+          "limit_bytes": 2097152,
+          "retained_bytes": 786432,
+          "trims": 0
+        }
+      }
+    },
+    "webgl": {
+      "passed": true,
+      "rendered": 114,
+      "expected_rejections": 62,
+      "previous_outcomes_unchanged": 176,
+      "mixed_rejected_draw_recovered": true,
+      "matching_native_wasm_catalog": true,
+      "warm_particle_scratch": {
+        "mixed": {
+          "growth_views": 3,
+          "last_billboards": 1024,
+          "length": 0,
+          "limit_bytes": 2097152,
+          "retained_bytes": 196608,
+          "trims": 0
+        },
+        "multiview": {
+          "growth_views": 4,
+          "last_billboards": 1024,
+          "length": 0,
+          "limit_bytes": 2097152,
+          "retained_bytes": 786432,
+          "trims": 0
+        },
+        "small": {
+          "growth_views": 4,
+          "last_billboards": 2,
+          "length": 0,
+          "limit_bytes": 2097152,
+          "retained_bytes": 786432,
+          "trims": 0
+        },
+        "empty": {
+          "growth_views": 4,
+          "last_billboards": 0,
+          "length": 0,
+          "limit_bytes": 2097152,
+          "retained_bytes": 786432,
+          "trims": 0
+        }
+      }
+    }
+  },
+  "checks": {
+    "renderer_library_tests": 122,
+    "new_particle_scratch_library_tests": 2,
+    "new_particle_rebind_allocation_tests": 1,
+    "selection_tests": 3,
+    "diagnostic_tests": 3,
+    "staging_lifecycle_tests": 2,
+    "particle_tests_with_and_without_tracing": true,
+    "native_clippy_with_and_without_tracing": true,
+    "wasm_clippy": true,
+    "fresh_production_wasm": true,
+    "actual_native_weighted_rejection_cleanup": true,
+    "host_checks": 51,
+    "format": true,
+    "whitespace": true
+  },
+  "retention": {
+    "empty_billboard_capacity_limit_bytes": 2097152,
+    "native_fixture_retained_bytes": 237568,
+    "combined_upload_and_billboard_caps_bytes": 8388608,
+    "scope": "Additional to the existing 6 MiB upload pool. Clears on success and Result rejection; oversized capacity is released. Sequential views share capacity. No live references remain between leases; decals share the array."
+  },
+  "lifetime_boundary": "Safe Rust clears all values before collecting an empty iterator into the destination lifetime. Standard-library in-place reuse is checked on the pinned toolchain; a future allocation fallback affects performance, not safety. No unsafe code or lifetime extension.",
+  "limits": [
+    "Allocation calls and requested bytes do not establish FPS, frame time, RSS or GPU/driver heaps.",
+    "XY expansion and sprite/transparent sorting are unchanged.",
+    "Same-backend baseline/restored pixels match; cross-backend pixel equality is not asserted.",
+    "Browser rejection probe grows capacity beyond the native fixture; compare bounded lifecycle and counts, not identical host capacities.",
+    "No new mobile, desktop window/audio or package certification."
+  ],
+  "storage": {
+    "removed_files": 9,
+    "removed_allocated_bytes": 295170048,
+    "retained_cli_verified": true,
+    "allocation_note": "Hard-linked aliases counted once only when all links were removed; APFS shared extents may reduce physical reclamation.",
+    "evidence_budget": {
+      "allocated_bytes": 7642771456,
+      "limit_bytes": 8589934592,
+      "within_budget": true
+    },
+    "new_game_or_disposable_cache": false
+  },
+  "local_evidence": "test-results/particle-work-20261031"
+}
