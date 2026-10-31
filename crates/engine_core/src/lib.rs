@@ -47,6 +47,7 @@ pub mod rotation_move;
 pub mod rotation_sweep;
 pub mod slide_test;
 pub use hierarchy::HierarchyStats;
+pub mod entity_pools;
 pub mod host_channels;
 pub mod input_contexts;
 pub mod jobs;
@@ -444,6 +445,7 @@ struct ComponentBinding {
     ty: TypeId,
     normalize: fn(Value) -> Result<Value, String>,
     insert: fn(&mut EcsWorld, Entity, Value) -> Result<(), String>,
+    copy: fn(&EcsWorld, Entity, &mut EcsWorld, Entity),
     encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
     read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world dyn Any>,
     runtime_eligible: Option<RuntimeComponentBinding>,
@@ -640,6 +642,11 @@ impl EngineBuilder {
                 ty: TypeId::of::<T>(),
                 read: |world, entity| world.get::<T>(entity).map(|value| value as &dyn Any),
                 runtime_eligible: None,
+                copy: |source, from, destination, to| {
+                    destination
+                        .entity_mut(to)
+                        .insert(source.get::<T>(from).expect("Prepared component").clone());
+                },
                 normalize: |value| {
                     let value: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
                     serde_json::to_value(value).map_err(|e| e.to_string())

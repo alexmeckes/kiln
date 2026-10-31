@@ -64,6 +64,13 @@ separate [durable progress](progress-saves.md) contract for game-owned migration
 
 ## Runtime primitives
 
+[Entity pools](entity-pools.md) provide scene-local bounded spawn slots, predecoded
+reset fragments, deterministic lowest-slot acquisition, fresh incarnations and
+checked returns with explicit reference repairs. Idle slots are absent from the
+live world; complete saves preserve occupied and expired leases. Prewarming does
+not retain solver/GPU allocations or make spawning allocation-free. Native/Wasm
+physics/save coverage and a separate allocation comparison use the lifecycle prefab.
+
 [Ownership-scoped reservations](reservations.md) add fixed-capacity pools, strict
 FIFO all-or-nothing grants, immediate release/cancellation and next-boundary
 promotion. Pool and claimant incarnations remain distinct; live checks reject

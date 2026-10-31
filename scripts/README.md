@@ -1212,3 +1212,14 @@ See [particle trails](../docs/particle-trails.md) and its native/Wasm continuati
 The runtime-rendering fixture also verifies [soft billboard trails](../docs/soft-trails.md):
 moving opaque intersections, named/padded views, weighted/additive blending,
 unchanged hard defaults and exact restored pixels on Metal/WebGPU/WebGL.
+
+### Entity pool lifecycle proof
+
+`node scripts/check-entity-pools.mjs test-results/NEW-DIRECTORY` reuses the SDK target
+and the existing lifecycle prefab. Requires the pinned Rust/Wasm toolchain,
+`.tools/bin/wasm-bindgen`, Node, Python and at least 12 GiB free. It builds the
+native/Node-Wasm fixture, compares complete state and saved continuation through
+pool reuse and 2D/3D resets, and records native structural allocation counts against
+ordinary prepared spawning. Writes compressed traces, bindings, `work.json` and
+`report.json`; calls `finish_proof` in `finally`. No game project, device execution,
+private Cargo cache, frame-time claim or automatic deletion of retained evidence.

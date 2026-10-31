@@ -152,6 +152,14 @@ validates bindings without executing cleanup. Release closed subtrees only after
 retained timer/job references are acknowledged; IDs never recycle. Scope metadata
 must participate in adapter byte admission and checked access remains explicit.
 
+`docs/entity-pools.md` defines bounded scene-local reset fragments and exact leases.
+Keep idle slots outside the live ECS; acquire validates the current complete scene
+and publishes fresh generations. Cached decoded resets are transient and immutable;
+restore rebuilds them without gameplay callbacks. Return only original incarnations,
+reject foreign descendants and require explicit incoming-reference repairs. Expired
+leases remain saved history until explicit return. Preserve normal lifetime/physics
+boundaries; pool slots are not device allocations or session-transfer authority.
+
 `docs/reservations.md` defines fixed-capacity incarnation-owned pools and scoped
 FIFO requests. Grant all-or-nothing in request order only after deferred work and
 scope expiry at accepted boundaries, including paused calls. Release/cancel frees
