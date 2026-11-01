@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
 
+#[path = "sprite_animation_live_validation.rs"]
+mod live_validation;
 #[path = "sprite_animation_preview.rs"]
 mod preview;
 #[path = "sprite_animation_runtime.rs"]
@@ -117,6 +119,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     registry.register_context_scene_validator(
         "engine.sprite_animation.scene@1",
         validation::validate_scene,
+    )?;
+    builder.enable_runtime_component_validation::<SpriteAnimation>(
+        SPRITE_ANIMATION,
+        live_validation::eligible,
     )?;
     builder
         .add_presentation_modifier("engine.sprite_animation.presentation@1", runtime::project)?;

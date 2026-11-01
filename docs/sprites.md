@@ -138,6 +138,12 @@ No persistent cache is mutated by drawing or retained across ticks. Scene
 validation also shares typed decoding only within its existing immutable
 validation context; semantic validators still run.
 
+Eligible built-in definitions also use the trusted typed adapter during
+discard-only validation, avoiding JSON that no scene consumer reads. This is a
+wire/roundtrip check, not a semantic-validation shortcut. Unsafe numeric values
+retain the original codec path; public scenes, snapshots and saves remain complete.
+See [runtime validation work](runtime-validation-work.md) for the contract and checks.
+
 ## Agent and Studio preview
 
 `Project::sprites`, `engine sprites`, MCP `engine_sprites` and HTTP `/api/sprites`
