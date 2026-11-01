@@ -4,7 +4,7 @@
 mod base;
 #[path = "../../../engine_features/examples/support/navigation_job_fixture.rs"]
 #[allow(dead_code)]
-mod grid;
+pub mod grid;
 use engine_core::{
     Engine, EngineBuilder, InputState, Transform,
     jobs::{JobLimits, RUNTIME_JOBS, RuntimeJobsPlugin},

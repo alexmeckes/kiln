@@ -97,6 +97,9 @@ contains projected start, portal midpoints and projected goal in `waypoints`.
 crossing and `traversals` identifies explicit jump/drop segments. Failed routes
 contain no waypoints.
 
+Opt-in [corridor smoothing](navigation-smoothing.md) derives shorter physical
+crossing points without changing this search report, cost or chosen corridor.
+
 ## Agent operations
 
 The same read-only operation is available as:

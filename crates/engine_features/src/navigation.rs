@@ -24,6 +24,12 @@ pub use query::{
     route_navigation,
 };
 
+#[path = "navigation_smoothing.rs"]
+mod smoothing;
+pub use smoothing::{
+    MAX_NAVIGATION_SMOOTHING_TESTS, NavigationCorridorPath, NavigationPathSmoothing,
+};
+
 pub const NAVIGATION_MESH: &str = "engine.navigation_mesh@1";
 pub const MAX_NAVIGATION_REGIONS: usize = 512;
 pub const MAX_NAVIGATION_PORTALS: usize = 1024;
@@ -260,6 +266,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "regions": "Canonical UUID to {vertices:[[x,y,z]],clearance:{radius,height}}. Upward convex coplanar floor points, already inset for the declared capsule dimensions.",
             "portals": "Canonical UUID to {from,to,endpoints:[[x,y,z],[x,y,z]],bidirectional:true}. IDs refer to regions in this mesh. Both endpoints must share a boundary edge of both incident regions; no gaps, jumps or teleports."
         },
+        "smoothing": "PreparedNavigation::smooth_route: opt-in bounded corridor shortcuts, preserving per-region crossing gates and traversal anchors. 2..64 lookahead; 1..16384 portal tests. Search cost and corridor remain unchanged.",
         "query": "Explicit radius/height/slope/projection-distance/visited budget. Deterministic shortest route within the portal-midpoint graph; not a continuous geodesic. Reports rejected projections, disconnected regions and exhausted budget. Physics remains collision authority.",
         "geometry_tolerance_metres": NAVIGATION_GEOMETRY_EPSILON
     }), validate_navigation_mesh).map(|_| ())

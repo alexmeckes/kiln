@@ -261,6 +261,7 @@ pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
             world.resource_mut::<Planning>().unwrap().routes.remove(&id);
             if replaced && let Some(s) = world.get_mut::<NavigationAgentState>(&id) {
                 s.route = None;
+                s.path = None;
                 s.waypoint = 0;
                 s.traversal = None;
                 s.status = NavigationStatus::Pending;
@@ -403,6 +404,7 @@ pub(super) fn plan(
     }
     world.resource_mut::<Planning>().unwrap().routes.remove(id);
     state.route = None;
+    state.path = None;
     state.waypoint = 0;
     state.traversal = None;
     state.blocked_ticks = 0;

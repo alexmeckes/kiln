@@ -1269,3 +1269,13 @@ SDK caches (`-j2`), checks disk/evidence budgets and retains compressed observat
 `cargo run --release --locked -j2 -p engine_physics --example navigation_shared_bench`
 compares common and unrelated goals, reporting peak/total CPU work, latency and
 cold saves separately; wall-clock results on a busy host are not thresholds.
+
+For [bounded 3D corridor smoothing](../docs/navigation-smoothing.md),
+`node scripts/check-navigation-smoothing.mjs NEW_DIRECTORY` compares full
+native/Wasm pure geometry reports and physical saves across all three planners,
+moving blockers, pause/cancel and saved continuation. It builds one SDK example
+per target with `-j2`, requires the pinned wasm-bindgen and 12 GiB free, and
+retains compressed reports and bindings in the fresh output directory. It invokes
+proof cleanup from `finally`; no game/private target, browser or device is created.
+`cargo run --release --locked -j2 -p engine_physics --example navigation_smoothing_bench`
+prints bounded path-quality assertions and busy-host CPU/save observations.

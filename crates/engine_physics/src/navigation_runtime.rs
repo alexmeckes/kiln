@@ -85,6 +85,7 @@ fn mesh_bakes(
         .ok_or("Missing navigation cache")?;
     cache.meshes.retain(|id, _| meshes.contains_key(id));
     cache.carved.retain(|id, _| ids.contains(id));
+    cache.paths.retain(|id, _| ids.contains(id));
     if cache.routes.len() > MAX_NAVIGATION_AGENTS {
         cache.routes.clear();
     }
@@ -170,6 +171,7 @@ pub(super) fn accept_route(state: &mut NavigationAgentState, route: NavigationRo
         0
     };
     state.traversal = None;
+    state.path = None;
     state.route = Some(route);
     state.planned_tick = tick;
     state.blocked_ticks = 0;
@@ -319,7 +321,8 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                             != capabilities(&agent, world.get::<CharacterController>(&id).unwrap())
                 })
                 || state.settings.as_ref().is_none_or(|previous| {
-                    previous.mesh != agent.mesh
+                    previous.smoothing != agent.smoothing
+                        || previous.mesh != agent.mesh
                         || !previous.enabled
                         || previous.arrival_radius != agent.arrival_radius
                         || previous.blocked_ticks != agent.blocked_ticks
@@ -395,8 +398,13 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     state.reason="Physics made no progress; blockage retry budget exhausted. Change destination or region closures to request a new route.".into();
                 }
             }
+            smoothing::refresh(world, &id, &mut state, &derived, &agent)?;
             if state.status == NavigationStatus::Following {
                 let route = state.route.as_ref().ok_or("Following without route")?;
+                let points = state
+                    .path
+                    .as_ref()
+                    .map_or(route.waypoints.as_slice(), |p| p.waypoints.as_slice());
                 let config = world.get::<CharacterController>(&id).unwrap();
                 let motor = world.get::<CharacterMotor>(&id).unwrap();
                 let vertical = vertical_tolerance(config);
@@ -404,7 +412,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     && traversal.carrier_phase.is_none()
                 {
                     traversal.airborne |= !motor.grounded;
-                    let exit = route.waypoints[state.waypoint];
+                    let exit = points[state.waypoint];
                     if traversal.airborne
                         && motor.grounded
                         && at_point(foot, exit, agent.arrival_radius, vertical)
@@ -426,8 +434,8 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 }
                 if state.status == NavigationStatus::Following {
                     while state.traversal.is_none()
-                        && state.waypoint + 1 < route.waypoints.len()
-                        && at_point(foot, route.waypoints[state.waypoint], 0.001, vertical)
+                        && state.waypoint + 1 < points.len()
+                        && at_point(foot, points[state.waypoint], 0.001, vertical)
                     {
                         if let Some(link_id) = route.traversals.get(&state.waypoint) {
                             let link = &bake.links[link_id];
@@ -491,9 +499,9 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                         }
                         carrier_sample = Some(sampled);
                     }
-                    let waypoint = route.waypoints[state.waypoint];
+                    let waypoint = points[state.waypoint];
                     if state.traversal.is_none()
-                        && state.waypoint + 1 == route.waypoints.len()
+                        && state.waypoint + 1 == points.len()
                         && at_point(foot, waypoint, agent.arrival_radius, vertical)
                     {
                         state.status = NavigationStatus::Arrived;
@@ -804,6 +812,8 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                 return Err("Navigation steering sample differs from its corridor or owner".into());
             }
         }
+        smoothing::validate(world, &id, state, &derived, settings)?;
+        let points = smoothing::points(state);
         match &state.route {
             Some(route) => {
                 if !settings.enabled || settings.destination.is_none() {
@@ -832,7 +842,7 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                                 .traversal
                                 .as_ref()
                                 .is_none_or(|t| t.carrier_phase.is_none())
-                                && sample.target != route.waypoints.get(state.waypoint).copied())
+                                && sample.target != points.get(state.waypoint).copied())
                         {
                             return Err(
                                 "Navigation cursor or following intent is inconsistent".into()
@@ -845,7 +855,7 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                             || sample.target.is_some()
                             || !at_point(
                                 sample.start,
-                                route.waypoints[state.waypoint],
+                                points[state.waypoint],
                                 settings.arrival_radius,
                                 world.get::<CharacterController>(&id).unwrap().ground_snap
                                     + world.get::<CharacterController>(&id).unwrap().skin_width
