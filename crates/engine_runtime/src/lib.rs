@@ -1,5 +1,6 @@
 //! Default engine composition and backwards-compatible tool/browser facade.
-//! Reusable scheduling/state lives in engine_core; game rules live in game_arena.
+//! Reusable scheduling/state lives in engine_core; legacy arena glue is isolated
+//! in compatibility. New games install their own application factory.
 pub use engine_core::{
     AlphaMode, Checkpoint, GameEvent, LightKind, MAX_ADVANCE_TICKS, RenderEntity, RenderLight,
     RenderMaterialFeatures, TICK_HZ,
@@ -11,7 +12,8 @@ use engine_core::{Engine, EngineBuilder, Plugin};
 use engine_model::{ComponentRegistry, Diagnostic, Scene};
 pub use engine_physics::{NavigationAgent, NavigationAgentState, navigation_agent_foot};
 pub use engine_physics2d::{NavigationAgent2d, NavigationAgentState2d};
-pub use game_arena::{InputFrame, Snapshot};
+pub mod compatibility;
+pub use compatibility::{InputFrame, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 pub mod network;
@@ -94,7 +96,7 @@ fn builtin_type_builder() -> Result<EngineBuilder, String> {
     engine_physics::PhysicsRagdollTypesPlugin.build(&mut builder)?;
     engine_physics::PhysicsBehaviorTypesPlugin.build(&mut builder)?;
     engine_physics2d::Physics2dBehaviorTypesPlugin.build(&mut builder)?;
-    game_arena::ArenaTypesPlugin.build(&mut builder)?;
+    compatibility::install_types(&mut builder)?;
     Ok(builder)
 }
 /// The authored data contract plus the selected application's authoring identity.
@@ -182,7 +184,7 @@ pub fn application_catalog() -> Result<serde_json::Value, String> {
     engine_physics::PhysicsNavigationPlugin.build(&mut builder)?;
     engine_physics2d::PhysicsNavigation2dPlugin.build(&mut builder)?;
     engine_physics2d::PhysicsPlatformerNavigation2dPlugin.build(&mut builder)?;
-    game_arena::ArenaTypesPlugin.build(&mut builder)?;
+    compatibility::install_types(&mut builder)?;
     Ok(builder.catalog())
 }
 pub fn parse_scene(text: &str) -> Result<Scene, Vec<Diagnostic>> {
@@ -296,15 +298,7 @@ impl Simulation {
         {
             engine_physics2d::Physics2dPlugin.build(&mut builder)?;
         }
-        if scene
-            .entities
-            .values()
-            .any(|entity| entity.components.contains_key("game.player@1"))
-        {
-            game_arena::ArenaPlugin.build(&mut builder)?;
-        } else {
-            game_arena::ArenaTypesPlugin.build(&mut builder)?;
-        }
+        compatibility::install_for_scene(&mut builder, scene)?;
         gameplay_behavior_registry()?.install(&mut builder)?;
         engine_features::FeaturesPlugin.build(&mut builder)?;
         engine_features::CameraCompositionPlugin.build(&mut builder)?;
@@ -409,61 +403,6 @@ impl Simulation {
     }
     pub fn presentation(&self) -> Vec<RenderEntity> {
         self.engine.presentation()
-    }
-    pub fn step(&mut self, input: InputFrame) -> Result<(), String> {
-        self.engine.step(self.compatibility_input(input)?)
-    }
-    /// Legacy input mapping followed by the same profiled logical-action step.
-    pub fn step_profiled(
-        &mut self,
-        input: InputFrame,
-        now_ms: &mut dyn FnMut() -> f64,
-    ) -> (Result<(), String>, engine_core::TickProfile) {
-        let mut clock = engine_core::profiling::ProfileClock::new(now_ms);
-        let start = clock.now_ms();
-        let mapped = self.compatibility_input(input);
-        let mapping_ms = clock.elapsed_ms(start);
-        let (result, mut report) = match mapped {
-            Ok(input) => self.engine.step_profiled(input, &mut || clock.now_ms()),
-            Err(error) => (
-                Err(error.clone()),
-                engine_core::TickProfile {
-                    tick_before: self.engine.tick(),
-                    tick_after: self.engine.tick(),
-                    fault: Some(error),
-                    failed_phase: Some("compatibility_input".into()),
-                    clock_valid: true,
-                    ..Default::default()
-                },
-            ),
-        };
-        report.phases.insert(
-            0,
-            engine_core::ProfileSample {
-                name: "compatibility_input".into(),
-                duration_ms: mapping_ms,
-            },
-        );
-        report.total_ms = clock.elapsed_ms(start);
-        report.clock_valid &= clock.is_valid();
-        (result, report)
-    }
-    pub fn advance(&mut self, ticks: u32, input: InputFrame) -> Result<(), String> {
-        self.engine.advance(ticks, self.compatibility_input(input)?)
-    }
-    fn compatibility_input(&self, input: InputFrame) -> Result<engine_core::InputState, String> {
-        let mut mapped = input.into_input_state()?;
-        mapped
-            .actions
-            .retain(|name, value| *value != 0. || self.engine.world().has_action(name));
-        Ok(mapped)
-    }
-    pub fn try_snapshot(&self) -> Result<Snapshot, String> {
-        game_arena::compatibility_snapshot(&self.engine)
-    }
-    pub fn snapshot(&self) -> Snapshot {
-        self.try_snapshot()
-            .expect("Registered state must remain serializable")
     }
     pub fn try_checkpoint(&self) -> Result<Checkpoint, String> {
         self.engine.checkpoint()

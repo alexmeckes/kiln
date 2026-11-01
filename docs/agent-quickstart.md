@@ -12,6 +12,9 @@ their recorded source and host, not every later build.
 | Edit or repair a game | [Select the application](#find-the-right-application), discover contracts, then make a guarded edit |
 | Change the engine | [AGENTS.md](../AGENTS.md) → one [code-map row](code-map.md#where-to-make-a-change) → its domain contract and checks |
 
+For new engine code, distinguish [primitives, composition and game policy](architecture.md)
+before choosing a module. Existing domain contracts remain the source of behavior.
+
 Set `ENGINE` and `PROJECT` using [the application-selection steps](#find-the-right-application)
 before running these command examples.
 

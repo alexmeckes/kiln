@@ -14,6 +14,14 @@ short-lived branch for new engine work and read only the relevant contracts belo
 
 ## Architecture
 
+Use [primitives and composition](docs/architecture.md) to choose a layer. Keep
+domain mechanisms separate from default plugin assembly in
+`engine_features/src/composition/` and game rules separate from recipes. The
+legacy arena facade in `engine_runtime/src/compatibility/` is an explicit
+dependency exception. Run `python3 scripts/check-architecture.py` and its
+`--self-test` when changing crate boundaries or dependencies; review policy
+changes rather than widening the allowlist just to make the check pass.
+
 - `engine_assets`: bounded shared GLB decoding, skeleton/clip/material inspection, deterministic animation resampling and portable material-program validation. No gameplay dependencies or source-asset-specific branches.
 - `engine_model`: authored scenes, UUIDs, schemas, validation and source revisions.
 - `engine_core`: generic typed components/resources, plugins, logical actions, serial systems, hierarchy, snapshots and checkpoints. No `game.*` dependencies.
