@@ -1,4 +1,4 @@
-use engine_model::{HdrMode, RenderPipeline, SurfaceDefinition, builtin_registry};
+use engine_model::{HdrMode, RenderPipeline, SurfaceDefinition, ToneMapping, builtin_registry};
 use serde_json::{Value, json};
 
 #[test]
@@ -393,4 +393,219 @@ fn post_effects_are_bounded_declared_assets_and_preserve_legacy_serialization() 
     assert_eq!(pipeline.post.effects.len(), 1);
     value["post"]["effects"] = serde_json::json!(vec![serde_json::json!({"program":id}); 5]);
     assert!(engine_model::RenderPipeline::parse_value(value).is_err());
+}
+
+fn pixel_block() -> Value {
+    json!({"pixel_world_size":0.0260417,"min_internal":[240,480],"max_internal":[420,760]})
+}
+fn pixel_view(id: &str) -> Value {
+    json!({"id":id,"size":[96,96],"pixel_rect":[8,8,96,96],"camera":{"projection":"orthographic"}})
+}
+
+#[test]
+fn pixel_block_roundtrips_and_pipelines_without_it_serialize_unchanged() {
+    let plain = RenderPipeline::parse_value(json!({"views":[view("minimap")]})).unwrap();
+    let encoded = serde_json::to_value(&plain).unwrap();
+    assert!(encoded.get("pixel").is_none());
+    assert_eq!(
+        encoded["views"][0]["rect"],
+        json!([0.7f32, 0.0f32, 0.3f32, 0.3f32])
+    );
+    assert!(encoded["views"][0].get("pixel_rect").is_none());
+
+    let source =
+        json!({"hdr":"off","pixel":pixel_block(),"views":[pixel_view("mirror"),view("minimap")]});
+    assert!(valid(&source));
+    let pipeline = RenderPipeline::parse_value(source).unwrap();
+    assert!(pipeline.pixel.is_some());
+    assert_eq!(pipeline.views[0].pixel_rect, Some([8, 8, 96, 96]));
+    assert!(pipeline.views[0].rect.is_none());
+    assert_eq!(
+        RenderPipeline::parse_value(serde_json::to_value(&pipeline).unwrap()).unwrap(),
+        pipeline
+    );
+}
+
+#[test]
+fn pixel_mode_rejects_fxaa_and_unknown_or_out_of_range_blocks() {
+    assert!(valid(&json!({"pixel":pixel_block(),"post":{"fxaa":false}})));
+    assert!(!valid(&json!({"pixel":pixel_block(),"post":{"fxaa":true}})));
+    assert!(
+        valid(&json!({"post":{"fxaa":true}})),
+        "fxaa without pixel is unchanged"
+    );
+    for edit in [
+        json!({"extra":1}),
+        json!({"pixel_world_size":0}),
+        json!({"pixel_world_size":101}),
+        json!({"min_internal":[63,480]}),
+        json!({"max_internal":[420,1025]}),
+        json!({"max_internal":[239,760]}),
+        json!({"backdrop":[0,0,1.5]}),
+        json!({"overscan":5}),
+        json!({"overscan":0}),
+        json!({"snap_camera":false}),
+        json!({"fallback":"stretch"}),
+        json!({"outlines":{"depth_threshold":100.5}}),
+        json!({"outlines":{"normal_threshold":2.5}}),
+        json!({"outlines":{"kernel":"diamond"}}),
+    ] {
+        let mut block = pixel_block();
+        for (key, value) in edit.as_object().unwrap() {
+            block[key] = value.clone();
+        }
+        assert!(!valid(&json!({"pixel":block})), "{edit}");
+        assert!(
+            RenderPipeline::parse_value(json!({"pixel":block})).is_err(),
+            "{edit}"
+        );
+    }
+    assert!(valid(
+        &json!({"pixel":{"pixel_world_size":0.0001,"min_internal":[64,64],"max_internal":[1024,1024],"overscan":0,"subpixel_compensation":false}})
+    ));
+}
+
+#[test]
+fn pixel_rect_views_are_bounded_exclusive_and_need_the_pixel_block() {
+    let with = |view: Value| json!({"pixel":pixel_block(),"views":[view]});
+    assert!(valid(&with(pixel_view("mirror"))));
+    assert!(
+        !valid(&json!({"views":[pixel_view("mirror")]})),
+        "pixel_rect without pixel"
+    );
+    // Exactly one of rect and pixel_rect.
+    let mut both = pixel_view("mirror");
+    both["rect"] = json!([0, 0, 0.5, 0.5]);
+    assert!(!valid(&with(both)));
+    let mut neither = pixel_view("mirror");
+    neither.as_object_mut().unwrap().remove("pixel_rect");
+    assert!(!valid(&with(neither)));
+    // A rect view still draws over the surface in pixel mode.
+    assert!(valid(&with(view("minimap"))));
+    for rect in [
+        json!([8, 8, 96, 95]),
+        json!([8, 8, 95, 96]),
+        json!([145, 8, 96, 96]),
+        json!([8, 385, 96, 96]),
+        json!([8, 8, 96]),
+        json!([8, 8, 96, -1]),
+        json!([8.5, 8, 96, 96]),
+    ] {
+        let mut candidate = pixel_view("mirror");
+        candidate["pixel_rect"] = rect.clone();
+        assert!(!valid(&with(candidate)), "{rect}");
+    }
+    let mut at_limit = pixel_view("mirror");
+    at_limit["pixel_rect"] = json!([144, 384, 96, 96]);
+    assert!(valid(&with(at_limit)));
+}
+
+fn lut_block() -> Value {
+    json!({"texture":"a".repeat(64),"size":16,"filter":"nearest","blend_to":"b".repeat(64),"blend":0.5,"blend_mode":"dither"})
+}
+
+#[test]
+fn lut_tone_mapping_defaults_to_aces_and_documents_without_it_serialize_unchanged() {
+    let plain = RenderPipeline::parse_value(json!({})).unwrap();
+    assert_eq!(plain.post.tone_mapping, ToneMapping::Aces);
+    assert!(plain.post.lut.is_none());
+    let encoded = serde_json::to_value(&plain).unwrap();
+    assert!(encoded["post"].get("tone_mapping").is_none());
+    assert!(encoded["post"].get("lut").is_none());
+
+    let source = json!({"hdr":"off","post":{"tone_mapping":"none","lut":lut_block()}});
+    assert!(valid(&source));
+    let pipeline = RenderPipeline::parse_value(source).unwrap();
+    assert_eq!(pipeline.post.tone_mapping, ToneMapping::None);
+    assert_eq!(pipeline.post.lut.as_ref().unwrap().blend, 0.5);
+    assert_eq!(
+        RenderPipeline::parse_value(serde_json::to_value(&pipeline).unwrap()).unwrap(),
+        pipeline
+    );
+    assert!(!valid(&json!({"post":{"tone_mapping":"reinhard"}})));
+}
+
+#[test]
+fn lut_bounds_are_rejected_at_authoring() {
+    for edit in [
+        json!({"size":24}),
+        json!({"size":null}),
+        json!({"texture":"not-a-hash"}),
+        json!({"blend":1.5}),
+        json!({"blend":-0.5}),
+        json!({"blend_mode":"add"}),
+        json!({"filter":"cubic"}),
+        json!({"extra":1}),
+    ] {
+        let mut lut = lut_block();
+        lut.as_object_mut()
+            .unwrap()
+            .extend(edit.as_object().unwrap().clone());
+        assert!(!valid(&json!({"post":{"lut":lut}})), "{edit}");
+    }
+    let mut missing = lut_block();
+    missing.as_object_mut().unwrap().remove("texture");
+    assert!(!valid(&json!({"post":{"lut":missing}})));
+    // A blend toward nothing is an authoring error; a dormant blend_to at 0 is not.
+    let mut alone = lut_block();
+    alone.as_object_mut().unwrap().remove("blend_to");
+    assert!(!valid(&json!({"post":{"lut":alone}})));
+    alone["blend"] = json!(0);
+    assert!(valid(&json!({"post":{"lut":alone}})));
+}
+
+#[test]
+fn lut_textures_are_declared_references_even_while_dormant() {
+    let registry = builtin_registry();
+    let references = |value: Value| {
+        registry
+            .component_asset_references("engine.render_pipeline@1", &value)
+            .unwrap()
+            .into_iter()
+            .map(|reference| (reference.field, reference.asset_id, reference.kind.as_str()))
+            .collect::<Vec<_>>()
+    };
+    // Blend 0 and the night strip is still a dependency, so export includes it.
+    let mut dormant = lut_block();
+    dormant["blend"] = json!(0);
+    assert_eq!(
+        references(json!({"post":{"lut":dormant}})),
+        [
+            ("/post/lut/blend_to".to_string(), "b".repeat(64), "texture"),
+            ("/post/lut/texture".to_string(), "a".repeat(64), "texture"),
+        ]
+    );
+    let mut single = lut_block();
+    single.as_object_mut().unwrap().remove("blend_to");
+    single["blend"] = json!(0);
+    assert_eq!(
+        references(json!({"post":{"lut":single}})),
+        [("/post/lut/texture".to_string(), "a".repeat(64), "texture")]
+    );
+    assert!(references(json!({})).is_empty());
+    assert!(references(json!({"post":{"exposure":2}})).is_empty());
+}
+
+#[test]
+fn pixel_and_resolution_are_alternative_size_authorities() {
+    assert!(!valid(
+        &json!({"pixel":pixel_block(),"resolution":{"size":[320,180]}})
+    ));
+}
+
+#[test]
+fn lut_and_post_program_dependencies_coexist() {
+    let value = json!({"post":{"lut":lut_block(),"effects":[{"program":"c".repeat(64)}]}});
+    let refs = builtin_registry()
+        .component_asset_references("engine.render_pipeline@1", &value)
+        .unwrap();
+    assert_eq!(refs.len(), 3);
+    assert!(
+        refs.iter()
+            .any(|r| r.asset_id == "c".repeat(64) && r.kind.as_str() == "material_program")
+    );
+    assert_eq!(
+        refs.iter().filter(|r| r.kind.as_str() == "texture").count(),
+        2
+    );
 }

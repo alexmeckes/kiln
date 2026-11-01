@@ -17,10 +17,12 @@ use std::{
 mod android;
 #[cfg(target_os = "ios")]
 mod ios;
+pub(crate) mod lab;
 #[cfg(target_os = "android")]
 use android::Platform;
 #[cfg(target_os = "ios")]
 use ios::Platform;
+use lab::{Lab, LabEvent, Phase};
 #[cfg(target_os = "android")]
 pub use winit::platform::android::activity::AndroidApp;
 use winit::{
@@ -48,6 +50,7 @@ struct Devices {
 }
 struct MobilePlayer {
     platform: Platform,
+    lab: Lab,
     retained_window: Option<Arc<Window>>,
     package: VerifiedPackage,
     runtime: PlayerRuntime,
@@ -88,6 +91,10 @@ fn entry(platform: Platform, factory: Option<engine_runtime::ApplicationFactory>
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
         let package = platform.package(&root)?;
+        let mut lab = Lab::open(&platform, &package);
+        if let Some(done) = lab.run_headless() {
+            return done;
+        }
         let runtime = PlayerRuntime::from_package(&package)?;
         if !matches!(runtime, PlayerRuntime::Scene(_)) {
             return Err("Initial mobile player supports single scenes, not world sessions".into());
@@ -105,6 +112,7 @@ fn entry(platform: Platform, factory: Option<engine_runtime::ApplicationFactory>
         let initial_checkpoint = runtime.engine().checkpoint()?;
         let mut player = MobilePlayer {
             platform,
+            lab,
             retained_window: None,
             package,
             runtime,
@@ -176,6 +184,7 @@ impl MobilePlayer {
         self.accumulator = 0.;
     }
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: String) {
+        self.lab.lifecycle(LabEvent::Fault(&error));
         self.failure = Some(error);
         self.report();
         self.devices = None;
@@ -197,7 +206,7 @@ impl MobilePlayer {
         if let Ok(root) = self.platform.root() {
             match serde_json::to_vec(&report) {
                 Ok(bytes) if bytes.len() <= 32 * 1024 * 1024 => {
-                    if let Err(error) = fs::write(root.join("mobile-report.json"), bytes) {
+                    if let Err(error) = fs::write(self.lab.full_report_path(&root), bytes) {
                         eprintln!("engine-mobile report: {error}");
                     }
                 }
@@ -235,7 +244,7 @@ impl MobilePlayer {
         let mut renderer = pollster::block_on(SceneRenderer::create_native(
             instance,
             surface,
-            [pixels.width, pixels.height],
+            self.lab.surface_size([pixels.width, pixels.height]),
         ))?;
         renderer.set_grid(false);
         renderer.set_gizmos(false);
@@ -271,6 +280,7 @@ impl MobilePlayer {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last).as_secs_f64();
         self.last = now;
+        self.lab.frame_begin(now, elapsed, self.accumulator);
         let Some(devices) = self.devices.as_mut() else {
             return Ok(());
         };
@@ -325,6 +335,7 @@ impl MobilePlayer {
             if !self.trace_truncated
                 && self.input_frames.len() < 4096
                 && self.trace_bytes + bytes <= 2 * 1024 * 1024
+                && self.lab.trace_inputs()
             {
                 self.trace_bytes += bytes;
                 self.input_frames.push(input.clone());
@@ -332,7 +343,7 @@ impl MobilePlayer {
                 self.trace_truncated = true;
             }
             let paused = self.runtime.paused();
-            self.runtime.step(input)?;
+            self.lab.step(&mut self.runtime, input)?;
             if self.runtime.paused() != paused {
                 devices.ui.cancel_input();
                 devices.input.reset();
@@ -359,12 +370,15 @@ impl MobilePlayer {
             pixel_k: None,
             align: [0; 2],
         }));
+        let t = self.lab.stamp();
         let frame = devices.ui.render_with_images(
             engine.world(),
             viewport.size[0],
             viewport.size[1],
             &devices.resources.ui_images,
         )?;
+        self.lab.time(Phase::Ui, t);
+        let t = self.lab.stamp();
         let mut surfaces = frame.layout.view_surfaces(devices.scale as f32)?;
         let origin = viewport.origin.map(|v| v as f32 * devices.scale as f32);
         for surface in &mut surfaces {
@@ -415,6 +429,8 @@ impl MobilePlayer {
                 .renderer
                 .set_ui_overlay(devices.size[0], devices.size[1], &devices.overlay)?;
         }
+        self.lab.time(Phase::Upload, t);
+        let t = self.lab.stamp();
         devices.renderer.set_scene_camera(
             engine.presentation_ref(),
             engine_features::follow_camera_view(engine.world())?,
@@ -441,9 +457,12 @@ impl MobilePlayer {
             &engine_features::extract_particles(engine.world())?,
             &engine_features::extract_trails(engine.world())?,
         )?;
+        self.lab.time(Phase::Render, t);
         devices.admitted = true;
         self.frames += 1;
-        if self.frames == 1 || self.frames.is_multiple_of(30) {
+        self.lab
+            .frame_end(self.accumulator, || devices.renderer.capabilities_json());
+        if self.lab.full_report_due(self.frames) {
             self.report();
         }
         Ok(())
@@ -454,6 +473,7 @@ impl ApplicationHandler for MobilePlayer {
         if let Err(error) = self.open(event_loop) {
             self.fail(event_loop, error);
         }
+        self.lab.lifecycle(LabEvent::Resumed);
         #[cfg(target_os = "ios")]
         {
             self.focused = self.devices.is_some();
@@ -464,6 +484,7 @@ impl ApplicationHandler for MobilePlayer {
         // background-time catch-up; native workers join before their owner dies.
         // UIKit keeps its key window across resign-active notifications. Release
         // GPU/audio/workers now, but reuse that window when becoming active again.
+        self.lab.lifecycle(LabEvent::Suspended);
         if Platform::RETAIN_WINDOW {
             self.retained_window = self.devices.as_ref().map(|d| d.window.clone());
         }
@@ -488,6 +509,7 @@ impl ApplicationHandler for MobilePlayer {
                 }
                 WindowEvent::Focused(focus) => {
                     self.focused = focus;
+                    self.lab.lifecycle(LabEvent::Focused(focus));
                     self.reset_clock();
                     if let Some(devices) = &mut self.devices {
                         devices.ui.cancel_input();
@@ -505,6 +527,7 @@ impl ApplicationHandler for MobilePlayer {
                         let pixels = Platform::pixels(&devices.window);
                         if pixels.width == 0 || pixels.height == 0 {
                             devices.admitted = false;
+                            self.lab.lifecycle(LabEvent::SurfaceLost);
                             devices.ui.cancel_input();
                             devices.input.reset();
                             devices
@@ -521,7 +544,10 @@ impl ApplicationHandler for MobilePlayer {
                                 devices.input.reset();
                             }
                             devices.size = size;
-                            devices.renderer.resize(pixels.width, pixels.height)?;
+                            let [width, height] =
+                                self.lab.surface_size([pixels.width, pixels.height]);
+                            devices.renderer.resize(width, height)?;
+                            self.lab.lifecycle(LabEvent::SurfaceRestored);
                             devices
                                 .renderer
                                 .set_logical_size([size[0] as f32, size[1] as f32])?;
@@ -538,6 +564,7 @@ impl ApplicationHandler for MobilePlayer {
                             DeviceTouch::Ended => TouchPhase::Ended,
                             DeviceTouch::Cancelled => TouchPhase::Cancelled,
                         };
+                        self.lab.touch(phase);
                         devices.ui.touch(
                             touch.id,
                             phase,

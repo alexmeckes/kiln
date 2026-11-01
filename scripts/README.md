@@ -236,6 +236,10 @@ Scene-only visual feedback: `node scripts/capture-scene.mjs --project ROOT --req
 | Generate source artwork | `content2d_assets.py`, `terrain_assets.py`, `mechanics_assets.py`, `audio_assets.py` | Imported helper modules produce original atlas/audio bytes. Authoring scripts import assets and publish references through public operations. |
 | Check host/editor behavior | `npm run test:host` | Runs the ordered Node harnesses listed in `check-host.mjs`, with a fresh process for each and a stop on the first failure; mock-device checks do not establish real browser rendering or audio output. |
 | Run an iOS export on the iOS 27 SDK (CONT-6, temporary) | `python3 scripts/build-ios-scene-seed.py --export EXPORT_DIR --platform simulator\|device --out NEW_DIR [--project PROJECT]` | The winit host cannot launch under UIKit's required scene life cycle. Needs the matching `engine export --target ios --backend native` output, Xcode and the iOS Rust targets. Builds `engine_ios_scene` for the target, links it with the Swift UIScene shell in `hosts/ios-scene-seed`, swaps the export's executable and Info.plist, re-signs a Simulator app ad hoc (a device app stays unsigned), rewrites the manifest payload hashes and writes `scene-seed.json` (Xcode version, staticlib hash). Run `check-ios-player.py --output` on the parent of the new `export` directory and `check-mobile-replay.mjs` as for the winit host. MH-03a replaces it. |
+| Start a lab run on a phone, emulator or Simulator | `python3 scripts/device-lab/lab_request.py build --mode play --duration-s 45 --run-id ID --out request.json`, then `lab_request.py launch --platform android\|ios-device\|ios-sim --device ID --app APP --request request.json [--push TAPE]` | `build` validates an `engine.lab-request@1` ([schema](device-lab/schemas/lab-request-1.json)), writes it and prints its unpadded base64url. `launch` pushes tapes by sha256, stops the allowlisted app (`com.engine.mobilefixture`, `com.engine.w64spike`), clears the previous run's `report.json`, `frames.bin` and `full-report.json` (pushed tapes stay; on an iPhone, where devicectl cannot delete, `report.json` becomes a placeholder that is never pulled) and launches it with the request (intent extra `engine.lab`, `ENGINE_LAB`, `SIMCTL_CHILD_ENGINE_LAB`); `--dry-run` only prints the commands. A launch without a request behaves exactly as before. Needs a mobile build with the lab hooks in `native/mobile/lab.rs`, which the winit host (`mobile.rs`) and the iOS scene shell (`mobile_scene.rs`, see `build-ios-scene-seed.py`) both call; on the iOS 27 SDK only the scene shell launches. No installs, no other app is touched. |
+| Pull a lab run's directory | `python3 scripts/device-lab/pull_report.py --platform android\|ios-device\|ios-sim --device ID --app APP --out NEW_DIRECTORY [--wait-complete SECONDS]` | Copies the app's `engine-lab/` (`report.json`, `frames.bin`, `full-report.json`, tapes) into a new directory (`adb pull` without `run-as`, `devicectl device copy from`, or the Simulator container), optionally polling until `"complete": true` (on an iPhone each poll copies `report.json`), and validates `report.json` against [`lab-report-1.json`](device-lab/schemas/lab-report-1.json). Emulator and Simulator pulls are functional evidence only. |
+| Check a pulled lab report | `python3 scripts/check-lab-report.py REPORT_DIR [--expect-complete] [--expect-mode M] [--replay-pkg web/pkg --export EXPORT_DIR]` | Schema plus the cross-field rules (histogram counts, ordered percentiles, `ticks.expected` from `active_s`, phase statistics and validation share, process start present on native Android and iOS hosts, series alignment, background ticks 0, `frames.bin` start-to-start intervals and percentiles against the report; a refused request has no `frames.bin`), one summary line per section; exits 1 on a problem. With `--replay-pkg` it runs `replay_report.mjs` on `full-report.json`. Python unit tests: `python3 -m unittest discover -s scripts/device-lab/tests -p 'test_lab_request.py'`. |
+| Replay a lab run's input trace through Wasm | `node scripts/device-lab/replay_report.mjs EXPORT_DIR web/pkg REPORT_DIR/full-report.json [MORE.json]` | The `check-mobile-replay.mjs` algorithm for named full reports: restore `initial_checkpoint`, replay `input_frames`, deep-equal the final checkpoint and snapshot. Needs a `web/pkg` built from the same engine and the export of the app that ran. Writes `parity.json` next to the first report and exits 1 on any difference. |
 
 The `check-*` prefix means verification, not universally read-only behavior:
 some checks create temporary projects, export packages or exercise mutations in
@@ -997,6 +1001,38 @@ across native/Wasm checkpoint continuation using the shared SDK cache.
 `prepare-mobile-fixture.py --project NEW_PROJECT --presentation-surfaces` adds
 masked touch controls and a camera viewport to the existing mobile fixture;
 use the Android/iOS player and exact replay checks above for host regressions.
+
+### Pixel presentation
+
+`python3 scripts/check-pixel-presentation.py --output NEW_DIRECTORY [--baseline-ref REF]
+[--case PREFIX] [--palette FILE] [--skip-build]` runs the `pixel_presentation`
+example (a primitives-only fixture, `test-assets/pixel-art/`, on the native
+offscreen renderer) and `runtime_rendering`. With `--baseline-ref` it adds a
+detached worktree at REF (sibling `<worktree>-base`, or `--base-worktree PATH`; the script removes only a worktree it added, and fails without touching an existing path), runs the
+same examples there against this worktree's `target`, and requires an identical
+`pixel_sha256` for every case present at both. One `PASS`/`FAIL` line per case,
+assertion and comparison; exit 1 on any failure; goldens are never re-baselined.
+The example alone is `cargo run -p engine_render --features native --example
+pixel_presentation --locked -- NEW_DIRECTORY [--case PREFIX] [--palette FILE.json]
+[--bench]`; it writes `native.json`, one PNG per capture and `fixture.json`.
+`node scripts/check-pixel-presentation-browser.mjs --output NEW_DIRECTORY --fixture
+NATIVE_DIRECTORY [--backend all|webgpu|webgl] [--web web] [--port N] [--case PREFIX]`
+replays that fixture on WebGPU and WebGL2 (needs `scripts/build-web.sh` and
+`npm ci`), reads frames back by screenshotting the canvas element, runs the same
+assertions and reports any byte difference from native with its maximum channel
+delta. Each later pixel package adds one module and one registry line on each
+side (`cases/mod.rs`, `scripts/pixel-presentation/cases/index.mjs`). Output
+directories must be fresh.
+
+The `palette/` cases (`test-assets/pixel-art/palette/`, regenerate or verify with
+`python3 test-assets/pixel-art/palette/make_palette.py [--check]`) render 48 unlit
+sRGB colours with `post.tone_mapping: none` and require every 96×96 cell byte-exact on
+Metal, WebGPU and WebGL2, plus a counterfactual on the 8-bit linear target, identity and
+snap LUTs, and the dither crossfade. `--palette FILE.json` (a list of 48 `#rrggbb`
+strings) replaces the fixture palette in `palette/unlit48` and the counterfactual; for
+example `scripts/check-pixel-presentation.py --case palette/unlit48 --palette FILE.json`.
+LUT strips are texture assets: the example admits them with `Ctx::import_texture`
+(sha256 ids) and `fixture.json` carries their bytes for the browser check.
 
 ### Native desktop audio DSP
 

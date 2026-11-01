@@ -57,6 +57,8 @@ mod particle_shapes;
 pub use particle_billboards::ParticleBillboard;
 pub use particle_shapes::{ParticleShape, ParticleVelocityShape};
 pub mod instances;
+mod pixel_mode;
+mod render_lut;
 mod render_pipeline;
 mod render_resolution;
 pub use render_resolution::{
@@ -66,10 +68,17 @@ mod view_texture;
 pub use debug_draw::{
     DEBUG_CIRCLE_SEGMENTS, DEBUG_DRAW, DebugCircle, DebugDraw, DebugLine, MAX_DEBUG_SEGMENTS,
 };
+pub use pixel_mode::{
+    MAX_INTERNAL_SIDE, MAX_OVERSCAN, MIN_INTERNAL_SIDE, OutlineKernel, PIXEL_WORLD_SIZE_RANGE,
+    PixelFallback, PixelOutlineSettings, PixelSettings, validate_pixel_rect,
+};
+pub use render_lut::{
+    LUT_DITHER_STEPS, LUT_SIZES, LutBlendMode, LutFilter, LutSettings, ToneMapping,
+};
 pub use render_pipeline::{
     BloomSettings, EnvironmentSettings, HdrMode, MAX_RENDER_VIEW_PIXELS, MAX_RENDER_VIEWS,
     MAX_SURFACE_PARAMETERS, PostProcessSettings, RenderPipeline, RenderView, RenderViewCamera,
-    SurfaceDefinition, ToneMapping, TransparencyMode, ViewProjection,
+    SurfaceDefinition, TransparencyMode, ViewProjection,
 };
 pub use view_texture::{VIEW_TEXTURE, ViewTexture};
 mod physics_authoring;
@@ -1329,20 +1338,6 @@ pub fn builtin_registry() -> ComponentRegistry {
     render_extension_validation::register(&mut registry);
     presentation2d::register(&mut registry);
     lighting2d::register(&mut registry);
-    registry
-        .register_component_asset_references(
-            "engine.render_pipeline@1",
-            vec![AssetReferenceDeclaration::new(
-                AssetKind::MaterialProgram,
-                [
-                    AssetPathSegment::optional_field("post"),
-                    AssetPathSegment::optional_field("effects"),
-                    AssetPathSegment::array_items(render_pipeline::MAX_POST_EFFECTS as u32),
-                    AssetPathSegment::field("program"),
-                ],
-            )],
-        )
-        .expect("builtin post effect assets");
     for (component, kind, field) in [
         ("engine.mesh@1", AssetKind::Mesh, "asset"),
         ("engine.surface@1", AssetKind::MaterialProgram, "program"),

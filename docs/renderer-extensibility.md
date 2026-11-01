@@ -58,6 +58,29 @@ are `perspective`, `orthographic` or flat XY `2d`. View textures may supply mesh
 secondary views, so there is no feedback cycle.
 Picking defaults to the primary camera. Named-view queries and UI viewport picking are explicit; see [view textures](render-textures.md).
 
+With the optional `pixel` block ([pixel presentation](pixel-presentation.md); status in
+[implementation status](implementation-status.md)) a view carries exactly one of
+`rect` and `pixel_rect: [x, y, w, h]`. `pixel_rect` (integer internal pixels, `w` and
+`h` equal to the view's `size`, inside `min_internal`) blends the view into the
+internal image before the integer upscale; `rect` views draw over the composed
+surface as above, blending in linear light at any opacity (a surface that is not sRGB
+is configured with its sRGB view format for it). `pixel_rect` without `pixel` is rejected, and pixel mode requires
+`post.fxaa: false`. Pixel mode composes straight to the surface and allocates no
+full-surface composition target. `pixel` and `resolution` are alternative primary
+size policies; authoring rejects a pipeline that specifies both.
+
+`post.tone_mapping` is `aces` (default) or `none`, which is `clamp(color · exposure ·
+tint)` with saturation and contrast in their usual order. `post.lut` grades the display
+image after tone mapping with an `N² × N` texture strip (`size` 16 or 32, `nearest` or
+`linear`, optionally crossfaded to `blend_to` by a 4×4 Bayer `dither` or a `mix`);
+both strips are declared `texture` references and the renderer rejects a strip that is
+not loaded or not exactly `size² × size` pixels. With `hdr: off` in pixel mode and
+`tone_mapping: none` the scene accumulates in `Rgba8UnormSrgb`, so an unlit sRGB colour
+round-trips byte for byte; `capabilities_json().tone` reports `accumulation` and
+`palette_exact`. That scene format has no pipelines for authored material programs,
+GPU particles, custom post effects or weighted transparency, which are refused at
+admission with the reason. Use HDR auto or ACES when those paths are required.
+
 There are at most four additional views, each 16–2,048 pixels per dimension,
 with at most 4,194,304 additional pixels in total. Device allocation limits and
 the 256 MiB active target budget apply as well. Retained targets, pending candidates

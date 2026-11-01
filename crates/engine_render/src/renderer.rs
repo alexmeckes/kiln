@@ -47,6 +47,8 @@ mod lighting;
 mod lighting2d;
 #[path = "renderer_local_shadows.rs"]
 mod local_shadows;
+#[path = "renderer_lut.rs"]
+mod lut;
 #[path = "renderer_material.rs"]
 mod material;
 #[path = "renderer_material_cache.rs"]
@@ -61,6 +63,8 @@ mod oit;
 mod outline;
 #[path = "renderer_particles.rs"]
 mod particles;
+#[path = "renderer_pixel.rs"]
+mod pixel;
 #[path = "renderer_post.rs"]
 mod post;
 #[path = "renderer_presentation_clock.rs"]
@@ -394,6 +398,154 @@ struct ViewScratch {
     particles: particle_scratch::Pool,
 }
 
+/// Everything needed to compile a [`ScenePipelines`] for one scene format. The sRGB set
+/// is built on first use (pixel mode with `tone_mapping: none`), so the inputs are kept.
+struct SceneBuilder {
+    device: wgpu::Device,
+    shader: wgpu::ShaderModule,
+    material_pipeline_layout: wgpu::PipelineLayout,
+    simple_layout: wgpu::PipelineLayout,
+    camera_layout: wgpu::BindGroupLayout,
+    texture_layout: wgpu::BindGroupLayout,
+    material_layout: wgpu::BindGroupLayout,
+    soft_layout: wgpu::BindGroupLayout,
+    default_program: String,
+}
+impl SceneBuilder {
+    /// The render pipelines in one [`ScenePipelines`].
+    const PIPELINES: u32 = 13;
+
+    fn build(&self, format: wgpu::TextureFormat) -> ScenePipelines {
+        let (device, shader) = (&self.device, &self.shader);
+        let (material_pipeline_layout, simple_layout) =
+            (&self.material_pipeline_layout, &self.simple_layout);
+        let (camera_layout, texture_layout) = (&self.camera_layout, &self.texture_layout);
+        let (material_layout, soft_layout) = (&self.material_layout, &self.soft_layout);
+        let default_program = &self.default_program;
+        let make_trails = |format, depth_test, additive| {
+            trails_gpu::pipeline(
+                device,
+                trails_gpu::Layouts {
+                    camera: camera_layout,
+                    texture: texture_layout,
+                    material: material_layout,
+                    soft: soft_layout,
+                },
+                trails_gpu::Configuration {
+                    oit: None,
+                    depth_test,
+                    additive,
+                    format,
+                    program: default_program,
+                },
+            )
+        };
+        ScenePipelines {
+            outline_depth: geometry_pipeline_mode(
+                device,
+                shader,
+                material_pipeline_layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+                GeometryPass::Outline,
+            ),
+            soft_depth: geometry_pipeline_kind(
+                device,
+                shader,
+                material_pipeline_layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+                false,
+                false,
+                true,
+            ),
+            trails: make_trails(format, true, false),
+            additive_trails: make_trails(format, true, true),
+            trails_xy: make_trails(format, false, false),
+            additive_trails_xy: make_trails(format, false, true),
+            sprites: sprites_gpu::pipeline(
+                device,
+                sprites_gpu::Layouts {
+                    camera: camera_layout,
+                    texture: texture_layout,
+                    material: material_layout,
+                    soft: soft_layout,
+                },
+                sprites_gpu::Configuration {
+                    oit: None,
+                    depth_test: false,
+                    additive: false,
+                    format,
+                    program: default_program,
+                },
+            ),
+            additive_sprites: sprites_gpu::pipeline(
+                device,
+                sprites_gpu::Layouts {
+                    camera: camera_layout,
+                    texture: texture_layout,
+                    material: material_layout,
+                    soft: soft_layout,
+                },
+                sprites_gpu::Configuration {
+                    oit: None,
+                    depth_test: false,
+                    additive: true,
+                    format,
+                    program: default_program,
+                },
+            ),
+            opaque: geometry_pipeline(
+                device,
+                shader,
+                material_pipeline_layout,
+                format,
+                false,
+                false,
+            ),
+            blend: geometry_pipeline(
+                device,
+                shader,
+                material_pipeline_layout,
+                format,
+                false,
+                true,
+            ),
+            grid: line_pipeline(device, shader, simple_layout, format, false),
+            particles: sprites_gpu::pipeline(
+                device,
+                sprites_gpu::Layouts {
+                    camera: camera_layout,
+                    texture: texture_layout,
+                    material: material_layout,
+                    soft: soft_layout,
+                },
+                sprites_gpu::Configuration {
+                    oit: None,
+                    depth_test: true,
+                    additive: false,
+                    format,
+                    program: default_program,
+                },
+            ),
+            additive_particles: sprites_gpu::pipeline(
+                device,
+                sprites_gpu::Layouts {
+                    camera: camera_layout,
+                    texture: texture_layout,
+                    material: material_layout,
+                    soft: soft_layout,
+                },
+                sprites_gpu::Configuration {
+                    oit: None,
+                    depth_test: true,
+                    additive: true,
+                    format,
+                    program: default_program,
+                },
+            ),
+        }
+    }
+}
+
 pub struct SceneRenderer {
     ui_views: ui_views::Views,
     ui_view_surfaces: Vec<engine_features::UiViewSurface>,
@@ -414,6 +566,10 @@ pub struct SceneRenderer {
     config: wgpu::SurfaceConfiguration,
     scene_ldr: ScenePipelines,
     scene_hdr: Option<ScenePipelines>,
+    /// The `Rgba8UnormSrgb` set, compiled when a configuration first needs it
+    /// (`ensure_srgb_pipelines`) and counted in `pipeline_prepares`.
+    scene_srgb: Option<ScenePipelines>,
+    scene_builder: SceneBuilder,
     oit: Option<oit::Pipelines>,
     shadow_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
@@ -443,11 +599,17 @@ pub struct SceneRenderer {
     render_cache: Rc<RefCell<post::Cache>>,
     hdr_supported: bool,
     active_hdr: bool,
+    active_accumulation: post::Accumulation,
+    /// The LUT grade of the draw in progress, resolved once from its configuration.
+    grade: Option<lut::Grade>,
     active_view_size: [u32; 2],
     drawing_views: bool,
     post_pass_count: usize,
     outline_frame: outline::Frame,
     outline_pass_count: usize,
+    /// Whether the last draw's primary camera was orthographic (the pixel receipt's
+    /// `ortho_height` exists only then).
+    pixel_ortho: bool,
     view_receipts: Vec<serde_json::Value>,
     presentation_time: f32,
     camera_buffer: wgpu::Buffer,
@@ -668,6 +830,9 @@ impl SceneRenderer {
             {
                 config.format = format;
             }
+            // A surface that is not sRGB (a WebGPU canvas) is viewable as sRGB, which
+            // pixel mode's translucent `rect` views blend through.
+            config.view_formats = compose::surface_view_formats(config.format);
             surface.configure(&device, &config);
             config
         } else {
@@ -866,129 +1031,20 @@ impl SceneRenderer {
                 ],
                 immediate_size: 0,
             });
-        let make_trails = |format, depth_test, additive| {
-            trails_gpu::pipeline(
-                &device,
-                trails_gpu::Layouts {
-                    camera: &camera_layout,
-                    texture: &texture_layout,
-                    material: &material_layout,
-                    soft: &soft_layout,
-                },
-                trails_gpu::Configuration {
-                    oit: None,
-                    depth_test,
-                    additive,
-                    format,
-                    program: &default_program,
-                },
-            )
+        let scene_builder = SceneBuilder {
+            device: device.clone(),
+            shader: shader.clone(),
+            material_pipeline_layout: material_pipeline_layout.clone(),
+            simple_layout: simple_layout.clone(),
+            camera_layout: camera_layout.clone(),
+            texture_layout: texture_layout.clone(),
+            material_layout: material_layout.clone(),
+            soft_layout: soft_layout.clone(),
+            default_program: default_program.clone(),
         };
-        let make_scene = |format| ScenePipelines {
-            outline_depth: geometry_pipeline_mode(
-                &device,
-                &shader,
-                &material_pipeline_layout,
-                wgpu::TextureFormat::Rgba8Unorm,
-                GeometryPass::Outline,
-            ),
-            soft_depth: geometry_pipeline_kind(
-                &device,
-                &shader,
-                &material_pipeline_layout,
-                wgpu::TextureFormat::Rgba8Unorm,
-                false,
-                false,
-                true,
-            ),
-            trails: make_trails(format, true, false),
-            additive_trails: make_trails(format, true, true),
-            trails_xy: make_trails(format, false, false),
-            additive_trails_xy: make_trails(format, false, true),
-            sprites: sprites_gpu::pipeline(
-                &device,
-                sprites_gpu::Layouts {
-                    camera: &camera_layout,
-                    texture: &texture_layout,
-                    material: &material_layout,
-                    soft: &soft_layout,
-                },
-                sprites_gpu::Configuration {
-                    oit: None,
-                    depth_test: false,
-                    additive: false,
-                    format,
-                    program: &default_program,
-                },
-            ),
-            additive_sprites: sprites_gpu::pipeline(
-                &device,
-                sprites_gpu::Layouts {
-                    camera: &camera_layout,
-                    texture: &texture_layout,
-                    material: &material_layout,
-                    soft: &soft_layout,
-                },
-                sprites_gpu::Configuration {
-                    oit: None,
-                    depth_test: false,
-                    additive: true,
-                    format,
-                    program: &default_program,
-                },
-            ),
-            opaque: geometry_pipeline(
-                &device,
-                &shader,
-                &material_pipeline_layout,
-                format,
-                false,
-                false,
-            ),
-            blend: geometry_pipeline(
-                &device,
-                &shader,
-                &material_pipeline_layout,
-                format,
-                false,
-                true,
-            ),
-            grid: line_pipeline(&device, &shader, &simple_layout, format, false),
-            particles: sprites_gpu::pipeline(
-                &device,
-                sprites_gpu::Layouts {
-                    camera: &camera_layout,
-                    texture: &texture_layout,
-                    material: &material_layout,
-                    soft: &soft_layout,
-                },
-                sprites_gpu::Configuration {
-                    oit: None,
-                    depth_test: true,
-                    additive: false,
-                    format,
-                    program: &default_program,
-                },
-            ),
-            additive_particles: sprites_gpu::pipeline(
-                &device,
-                sprites_gpu::Layouts {
-                    camera: &camera_layout,
-                    texture: &texture_layout,
-                    material: &material_layout,
-                    soft: &soft_layout,
-                },
-                sprites_gpu::Configuration {
-                    oit: None,
-                    depth_test: true,
-                    additive: true,
-                    format,
-                    program: &default_program,
-                },
-            ),
-        };
-        let scene_ldr = make_scene(wgpu::TextureFormat::Rgba8Unorm);
-        let scene_hdr = hdr_supported.then(|| make_scene(wgpu::TextureFormat::Rgba16Float));
+        let scene_ldr = scene_builder.build(wgpu::TextureFormat::Rgba8Unorm);
+        let scene_hdr =
+            hdr_supported.then(|| scene_builder.build(wgpu::TextureFormat::Rgba16Float));
         let oit = hdr_supported.then(|| {
             oit::Pipelines::new(
                 &device,
@@ -1172,6 +1228,8 @@ impl SceneRenderer {
             config,
             scene_ldr,
             scene_hdr,
+            scene_srgb: None,
+            scene_builder,
             oit,
             shadow_pipeline,
             overlay_pipeline,
@@ -1201,11 +1259,18 @@ impl SceneRenderer {
             render_cache,
             hdr_supported,
             active_hdr: hdr_supported,
+            active_accumulation: if hdr_supported {
+                post::Accumulation::Rgba16Float
+            } else {
+                post::Accumulation::Rgba8Unorm
+            },
+            grade: None,
             active_view_size: [width, height],
             drawing_views: false,
             post_pass_count: 0,
             outline_frame: outline::Frame::default(),
             outline_pass_count: 0,
+            pixel_ortho: false,
             view_receipts: Vec::new(),
             presentation_time: 0.,
             camera_buffer,
@@ -1479,6 +1544,14 @@ impl SceneRenderer {
         {
             let live = &cache.active_config;
             let hdr_fallback = matches!(live.hdr, engine_model::HdrMode::Auto) && !active.key.hdr;
+            // Without pixel mode: blend into the composition target, then encode it.
+            // Pixel mode: pixel views, the compose pass, then `rect` views over it.
+            let composition_passes = if live.pixel.is_some() {
+                1 + usize::from(live.views.iter().any(|view| view.pixel_rect.is_some()))
+                    + usize::from(live.views.iter().any(|view| view.rect.is_some()))
+            } else {
+                2
+            };
             value["render_pipeline"] = serde_json::json!({
                 "resolution": live.resolution,
                 "resolved_resolution": post::resolved(live, active.key.surface),
@@ -1505,9 +1578,9 @@ impl SceneRenderer {
                 "post": live.post,
                 "bloom_active": live.post.bloom.enabled && active.key.hdr,
                 "post_pass_count": self.post_pass_count,
-                "composition_pass_count": 2,
+                "composition_pass_count": composition_passes,
                 "scene_pass_count": (active.views.len() + 1) * 4,
-                "total_pass_count": self.post_pass_count + self.outline_pass_count + (active.views.len() + 1) * 4 + 2,
+                "total_pass_count": self.post_pass_count + self.outline_pass_count + (active.views.len() + 1) * 4 + composition_passes,
                 "scene_passes": [
                     "directional_shadow", "local_shadow_atlas",
                     "linear_scene_3d_and_2d", "editor_overlay"
@@ -1520,6 +1593,19 @@ impl SceneRenderer {
                 * u64::from(active.key.target[1])
                 * if active.key.hdr { 8 } else { 4 })
             .into();
+            value["tone"] = lut::receipt(
+                &live.post,
+                live.environment
+                    .as_ref()
+                    .map_or(self.exposure, |environment| environment.exposure as f32),
+                active.key.accumulation,
+            );
+            value["pixel"] = pixel::receipt(
+                [self.config.width, self.config.height],
+                live.pixel.as_ref(),
+                self.pixel_ortho,
+                active.bytes,
+            );
         }
         // Counters since the renderer was created: a frame that only edits live
         // configuration must leave all three unchanged.
@@ -2147,6 +2233,7 @@ impl SceneRenderer {
             .cloned()
             .collect();
         textures.extend(particle_textures);
+        textures.extend(self.lut_textures(entities));
         let programs = self.program_ids(entities);
         let cache = self.programs.borrow();
         for id in &programs {
@@ -2309,6 +2396,11 @@ impl SceneRenderer {
         );
         missing.extend(
             particle_textures
+                .into_iter()
+                .filter(|id| !self.textures.contains_key(id)),
+        );
+        missing.extend(
+            self.lut_textures(entities)
                 .into_iter()
                 .filter(|id| !self.textures.contains_key(id)),
         );
@@ -3463,7 +3555,15 @@ impl SceneRenderer {
     }
     fn aspect(&self) -> f32 {
         let size = if self.drawing_views {
-            if self.snapping_primary && self.camera.perspective {
+            if self.snapping_primary
+                && self.camera.perspective
+                && self
+                    .render_cache
+                    .borrow()
+                    .presentation_config
+                    .pixel
+                    .is_none()
+            {
                 self.primary_resolution().internal
             } else {
                 self.active_view_size
@@ -3474,7 +3574,15 @@ impl SceneRenderer {
         size[0] as f32 / size[1] as f32
     }
     fn world_viewport(&self, size: [u32; 2]) -> [f32; 4] {
-        if self.snapping_primary && self.camera.perspective {
+        if self.snapping_primary
+            && self.camera.perspective
+            && self
+                .render_cache
+                .borrow()
+                .presentation_config
+                .pixel
+                .is_none()
+        {
             let resolved = self.primary_resolution();
             let guard = resolved.overscan as f32;
             [
@@ -3503,10 +3611,13 @@ impl SceneRenderer {
         }
     }
     fn scene_pipelines(&self) -> &ScenePipelines {
-        if self.active_hdr {
-            self.scene_hdr.as_ref().unwrap_or(&self.scene_ldr)
-        } else {
-            &self.scene_ldr
+        match self.active_accumulation {
+            post::Accumulation::Rgba16Float => self.scene_hdr.as_ref().unwrap_or(&self.scene_ldr),
+            post::Accumulation::Rgba8UnormSrgb => self
+                .scene_srgb
+                .as_ref()
+                .expect("sRGB scene pipelines are compiled when the configuration is admitted"),
+            post::Accumulation::Rgba8Unorm => &self.scene_ldr,
         }
     }
     pub fn set_burst_scale(&mut self, scale: f32) -> Result<(), RenderError> {
@@ -3521,6 +3632,18 @@ impl SceneRenderer {
         self.presentation_tick = tick;
         self.presentation_fraction = fraction;
         Ok(())
+    }
+    /// Compile the `Rgba8UnormSrgb` scene pipelines once; returns how many it compiled.
+    fn ensure_srgb_pipelines(&mut self) -> u32 {
+        if self.scene_srgb.is_some() {
+            return 0;
+        }
+        self.scene_srgb = Some(
+            self.scene_builder
+                .build(wgpu::TextureFormat::Rgba8UnormSrgb),
+        );
+        self.pipeline_prepares += SceneBuilder::PIPELINES;
+        SceneBuilder::PIPELINES
     }
     pub fn set_presentation_time(&mut self, seconds: f32) -> Result<(), RenderError> {
         if !seconds.is_finite() || !(0. ..=1_000_000.).contains(&seconds) {
@@ -3606,12 +3729,70 @@ impl SceneRenderer {
         &self,
         config: &engine_model::RenderPipeline,
     ) -> Result<post::AllocationKey, String> {
-        Ok(post::AllocationKey::new(
+        let key = post::AllocationKey::new(
             config,
             [self.config.width, self.config.height],
             post::hdr_enabled(config, self.hdr_supported)?,
             self.shadow_size,
-        ))
+        );
+        // Custom post targets are linear8/float; do not silently lose palette
+        // precision when combining that path with the explicit sRGB scene.
+        if key.accumulation == post::Accumulation::Rgba8UnormSrgb && key.custom_effects {
+            return Err("Custom post effects are not available with an rgba8unorm_srgb scene; use hdr auto or tone_mapping aces".into());
+        }
+        // The weighted-transparency resolve is compiled for the other scene formats only.
+        if key.accumulation == post::Accumulation::Rgba8UnormSrgb
+            && config.transparency == engine_model::TransparencyMode::Weighted
+        {
+            return Err("Weighted transparency is not available with an rgba8unorm_srgb scene (pixel mode, hdr off, tone_mapping none); use sorted transparency or hdr auto".into());
+        }
+        Ok(key)
+    }
+    /// Entities whose pipelines are compiled for the other scene formats only cannot draw
+    /// into the sRGB accumulation; refuse them at admission with the reason.
+    fn validate_accumulation(
+        &self,
+        entities: &[RenderEntity],
+        config: &engine_model::RenderPipeline,
+    ) -> Result<(), RenderError> {
+        if self.allocation_key(config).map_err(error)?.accumulation
+            != post::Accumulation::Rgba8UnormSrgb
+        {
+            return Ok(());
+        }
+        let unsupported = |name: &str| {
+            error(format!(
+                "{name} are not available with an rgba8unorm_srgb scene (pixel mode, hdr off, tone_mapping none); use hdr auto or tone_mapping aces"
+            ))
+        };
+        for entity in entities.iter().filter(|entity| entity.active) {
+            if entity.surface.is_some() {
+                return Err(unsupported("Authored material programs (engine.surface@1)"));
+            }
+            if entity.gpu_particle_emitter.is_some() {
+                return Err(unsupported("GPU particles"));
+            }
+        }
+        Ok(())
+    }
+    /// Every LUT texture the grade can read is loaded and exactly `size² × size` pixels.
+    fn validate_grade(&self, config: &engine_model::RenderPipeline) -> Result<(), RenderError> {
+        match &config.post.lut {
+            Some(lut) => lut::strips(&self.textures, lut).map(drop).map_err(error),
+            None => Ok(()),
+        }
+    }
+    /// The LUT textures every render pipeline in `entities`, and the host-selected one,
+    /// declares, whether or not its blend uses them yet.
+    fn lut_textures(&self, entities: &[RenderEntity]) -> BTreeSet<String> {
+        let cache = self.render_cache.borrow();
+        entities
+            .iter()
+            .filter_map(|entity| entity.render_pipeline.as_ref())
+            .chain(std::iter::once(&cache.manual))
+            .filter_map(|pipeline| pipeline.post.lut.as_ref())
+            .flat_map(|lut| lut.texture_ids().map(str::to_owned))
+            .collect()
     }
     fn scene_allocation_key(
         &self,
@@ -3670,12 +3851,11 @@ impl SceneRenderer {
         sprites::validate(entities).map_err(error)?;
         terrain::sources(entities).map_err(error)?;
         self.validate_environment(entities)?;
+        let config = self.selected_render_config(entities)?;
+        self.validate_accumulation(entities, &config)?;
+        self.validate_grade(&config)?;
         let outlines = outline::requires_targets(entities).map_err(error)?;
-        let targets = self.stage_render_pipeline_targets(
-            self.selected_render_config(entities)?,
-            false,
-            outlines,
-        )?;
+        let targets = self.stage_render_pipeline_targets(config, false, outlines)?;
         self.stage_gpu_particles(entities, targets)
     }
     pub fn configure_render_pipeline(&mut self, json: &str) -> Result<Admission, RenderError> {
@@ -3685,6 +3865,7 @@ impl SceneRenderer {
         let config =
             engine_model::RenderPipeline::parse_value(serde_json::from_str(json).map_err(error)?)
                 .map_err(error)?;
+        self.validate_grade(&config)?;
         self.stage_render_pipeline(config, true)
     }
     /// Prepare speculative targets without selecting the manual or active view.
@@ -3717,10 +3898,11 @@ impl SceneRenderer {
     /// Compile every lazily created pipeline, so the first frame that needs one
     /// does not stall; hosts call it behind a splash screen. Returns how many
     /// pipelines it compiled (each also counts in `pipeline_prepares`). All post
-    /// pipelines are created in `create`, so this is a no-op until presentation
-    /// features such as toon shading and outlines register theirs here.
+    /// pipelines are created in `create`; the scene pipelines for the sRGB
+    /// accumulation (pixel mode, `hdr: off`, `tone_mapping: none`) are compiled here,
+    /// and toon shading and outlines register theirs here too.
     pub fn prewarm(&mut self) -> Result<usize, RenderError> {
-        Ok(0)
+        Ok(self.ensure_srgb_pipelines() as usize)
     }
     fn stage_render_pipeline(
         &mut self,
@@ -3760,6 +3942,9 @@ impl SceneRenderer {
         drop(cache);
         let allocation = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        if key.accumulation == post::Accumulation::Rgba8UnormSrgb {
+            self.ensure_srgb_pipelines();
+        }
         let candidate = post::prepare(
             &self.device,
             &self.post_passes,
@@ -3869,6 +4054,15 @@ impl SceneRenderer {
             })?;
         self.outline_frame = outline_frame;
         self.outline_pass_count = 0;
+        self.validate_accumulation(entities, &config)?;
+        // Resolved before any draw state changes, so a missing strip fails cleanly.
+        self.grade = match &config.post.lut {
+            Some(lut) => {
+                let strips = lut::strips(&self.textures, lut).map_err(error)?;
+                Some(self.post_passes.tone.lut.grade(&self.device, lut, strips))
+            }
+            None => None,
+        };
         // Bind groups retain TextureViews. Drop prior view bindings before replacing
         // targets, including same-name views resized or prepared for another scene.
         self.materials.retain(|key, _| {
@@ -3934,8 +4128,10 @@ impl SceneRenderer {
         self.render_cache.borrow_mut().presentation_config = config.clone();
         self.drawing_views = true;
         let primary_camera = self.camera;
+        let primary_perspective = primary_camera.perspective;
         let primary_flags = (self.grid, self.gizmos);
         self.active_hdr = prepared.key.hdr;
+        self.active_accumulation = prepared.key.accumulation;
         self.post_pass_count = 0;
         self.view_receipts.clear();
         let result: Result<(), RenderError> = (|| {
@@ -3969,7 +4165,23 @@ impl SceneRenderer {
             self.grid = primary_flags.0;
             self.gizmos = primary_flags.1;
             self.active_view_size = prepared.primary.size;
+            if let Some(pixel) = &config.pixel
+                && !self.camera.perspective
+            {
+                // The projection spans the overscanned target in internal pixels of
+                // `pixel_world_size`; the visible image is its centre.
+                self.camera.ortho_height =
+                    (prepared.primary.size[1] as f64 * pixel.pixel_world_size) as f32;
+            }
             self.update_camera();
+            // Only the primary target carries overscan; the dither pattern is anchored
+            // to the visible internal image, and every other target is its own image.
+            if let Some(grade) = &mut self.grade {
+                grade.overscan = config.pixel.as_ref().map_or_else(
+                    || config.resolution.as_ref().map_or(0, |r| r.overscan),
+                    |pixel| pixel.overscan,
+                );
+            }
             self.draw_view(entities, particles, trails, &prepared.primary, &config.post)?;
             Ok(())
         })();
@@ -3999,6 +4211,7 @@ impl SceneRenderer {
                 .any(|t| matches!(t, TextureKey::View(_)))
         });
         self.view_textures.clear();
+        self.grade = None;
         result?;
         let frame = if let Some(surface) = &self.surface {
             Some(match surface.get_current_texture() {
@@ -4041,15 +4254,36 @@ impl SceneRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Compose named views"),
             });
-        self.post_passes.compose.draw(
-            &self.queue,
-            &mut encoder,
-            &prepared.compose,
-            &config,
-            &view,
-            [self.config.width, self.config.height],
-            self.primary_compensation(),
-        );
+        let surface = [self.config.width, self.config.height];
+        if let Some(pixel) = &config.pixel {
+            let linear_view = frame
+                .as_ref()
+                .and_then(|frame| self.post_passes.compose.linear_view(&frame.texture));
+            self.post_passes.compose.draw_pixel(
+                &self.queue,
+                &mut encoder,
+                &prepared.compose,
+                &config,
+                &compose::PixelDraw {
+                    settings: pixel,
+                    fit: &pixel::fit(surface, pixel),
+                    primary: &prepared.primary.tone,
+                    over: linear_view.as_ref().unwrap_or(&view),
+                },
+                &view,
+                surface,
+            );
+        } else {
+            self.post_passes.compose.draw(
+                &self.queue,
+                &mut encoder,
+                &prepared.compose,
+                &config,
+                &view,
+                surface,
+                self.primary_compensation(),
+            );
+        }
         self.ui_views
             .draw(self, &mut encoder, &view, &prepared, &config)?;
         #[cfg(not(target_arch = "wasm32"))]
@@ -4058,6 +4292,7 @@ impl SceneRenderer {
         if let Some(frame) = frame {
             self.queue.present(frame);
         }
+        self.pixel_ortho = !primary_perspective;
         {
             let mut cache = self.render_cache.borrow_mut();
             cache.active_key = key;
@@ -5749,6 +5984,7 @@ impl SceneRenderer {
             settings,
             self.exposure,
             self.active_hdr,
+            self.grade.as_ref(),
         );
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

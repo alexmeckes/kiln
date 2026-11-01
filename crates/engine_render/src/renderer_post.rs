@@ -8,20 +8,50 @@
 //! `RenderPipeline` (cameras,
 //! rectangles, opacity, order, exposure, tint, bloom, FXAA) is read from the
 //! active configuration every frame, so editing it allocates nothing.
+use super::pixel::FitInputs;
 use super::{compose, outline, tone};
-use engine_model::{HdrMode, RenderPipeline, TransparencyMode};
+use engine_model::{HdrMode, RenderPipeline, ToneMapping, TransparencyMode};
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 
 pub(super) const MAX_TARGET_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
+/// The format scene colour accumulates in. `Rgba8UnormSrgb` stores encoded values and
+/// blends in linear light, so an unlit sRGB palette colour survives the dark end that
+/// the 8-bit linear `Rgba8Unorm` target merges; it is used when `hdr` resolves off in
+/// pixel mode with `tone_mapping: none`. Every other configuration keeps the format it
+/// always had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum Accumulation {
+    Rgba8Unorm,
+    Rgba8UnormSrgb,
+    Rgba16Float,
+}
+impl Accumulation {
+    pub fn format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::Rgba8Unorm => wgpu::TextureFormat::Rgba8Unorm,
+            Self::Rgba8UnormSrgb => wgpu::TextureFormat::Rgba8UnormSrgb,
+            Self::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
+        }
+    }
+    /// The name `capabilities_json().tone.accumulation` reports.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rgba8Unorm => "rgba8unorm",
+            Self::Rgba8UnormSrgb => "rgba8unorm_srgb",
+            Self::Rgba16Float => "rgba16float",
+        }
+    }
+}
+
 /// Every field that decides which textures exist now or after resize. Two
 /// configurations with equal keys share one [`Prepared`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct AllocationKey {
     pub surface: [u32; 2],
-    /// Visible primary world dimensions.
+    /// Independent-resolution visible dimensions; pixel-mode fitted target including overscan.
     pub internal: [u32; 2],
     pub target: [u32; 2],
     overscan: u32,
@@ -29,8 +59,11 @@ pub(super) struct AllocationKey {
     // on the next resize (fixed versus scaled), so they cannot share a descriptor.
     resolution_size: Option<[u32; 2]>,
     resolution_scale_bits: u64,
+    pub pixel: Option<FitInputs>,
     /// The resolved choice (adapter support applied), not the requested mode.
     pub hdr: bool,
+    /// What `hdr`, pixel mode and `tone_mapping` resolve the scene format to.
+    pub accumulation: Accumulation,
     pub transparency: TransparencyMode,
     /// Scene requires silhouette IDs and style tables.
     pub outline_targets: bool,
@@ -46,10 +79,17 @@ impl AllocationKey {
         hdr: bool,
         shadow_map_size: u32,
     ) -> Self {
+        let pixel = config.pixel.as_ref().map(FitInputs::from);
         Self {
             surface,
-            internal: resolved(config, surface).internal,
-            target: resolved(config, surface).target,
+            internal: pixel.map_or_else(
+                || resolved(config, surface).internal,
+                |p| p.target_size(surface),
+            ),
+            target: pixel.map_or_else(
+                || resolved(config, surface).target,
+                |p| p.target_size(surface),
+            ),
             overscan: resolved(config, surface).overscan,
             resolution_size: config.resolution.as_ref().and_then(|r| r.size),
             resolution_scale_bits: config
@@ -57,7 +97,15 @@ impl AllocationKey {
                 .as_ref()
                 .map_or(1f64, |r| r.scale)
                 .to_bits(),
+            pixel,
             hdr,
+            accumulation: if hdr {
+                Accumulation::Rgba16Float
+            } else if config.pixel.is_some() && config.post.tone_mapping == ToneMapping::None {
+                Accumulation::Rgba8UnormSrgb
+            } else {
+                Accumulation::Rgba8Unorm
+            },
             transparency: config.transparency,
             outline_targets: false,
             custom_effects: !config.post.effects.is_empty(),
@@ -80,8 +128,11 @@ impl AllocationKey {
         });
         Self {
             surface,
-            internal,
-            target: internal.map(|v| v.saturating_add(self.overscan.saturating_mul(2))),
+            internal: self.pixel.map_or(internal, |p| p.target_size(surface)),
+            target: self.pixel.map_or_else(
+                || internal.map(|v| v.saturating_add(self.overscan.saturating_mul(2))),
+                |p| p.target_size(surface),
+            ),
             ..self.clone()
         }
     }
@@ -93,11 +144,9 @@ impl AllocationKey {
     ) -> (
         [u32; 2],
         [u32; 2],
-        [u32; 2],
-        u32,
-        Option<[u32; 2]>,
-        u64,
+        ([u32; 2], u32, Option<[u32; 2]>, u64, Option<FitInputs>),
         bool,
+        Accumulation,
         u8,
         bool,
         bool,
@@ -111,11 +160,15 @@ impl AllocationKey {
         (
             self.surface,
             self.internal,
-            self.target,
-            self.overscan,
-            self.resolution_size,
-            self.resolution_scale_bits,
+            (
+                self.target,
+                self.overscan,
+                self.resolution_size,
+                self.resolution_scale_bits,
+                self.pixel,
+            ),
             self.hdr,
+            self.accumulation,
             transparency,
             self.outline_targets,
             self.custom_effects,
@@ -252,12 +305,17 @@ fn target_bytes([width, height]: [u32; 2], hdr: bool) -> u64 {
 }
 /// Byte count and dimension check for an already validated configuration's key.
 pub(super) fn validate_allocation(key: &AllocationKey, max_dimension: u32) -> Result<u64, String> {
-    if key.surface.iter().any(|v| *v == 0 || *v > max_dimension) {
+    if key.pixel.is_none() && key.surface.iter().any(|v| *v == 0 || *v > max_dimension) {
         return Err("Composition surface exceeds the adapter dimension limit".into());
     }
     let dimensions = std::iter::once(key.target).chain(key.views.iter().map(|(_, size)| *size));
-    // Composition blends decoded linear values in an sRGB target before final encoding.
-    let mut bytes = u64::from(key.surface[0]) * u64::from(key.surface[1]) * 4;
+    // Composition blends decoded linear values in an sRGB target before final
+    // encoding. Pixel mode writes the surface directly and allocates no such target.
+    let mut bytes = if key.pixel.is_some() {
+        0
+    } else {
+        u64::from(key.surface[0]) * u64::from(key.surface[1]) * 4
+    };
     for dimensions in dimensions {
         if dimensions.iter().any(|v| *v == 0 || *v > max_dimension) {
             return Err("Render target exceeds the adapter's dimension limit".into());
@@ -309,18 +367,24 @@ fn target(
     device: &wgpu::Device,
     passes: &Passes,
     size: [u32; 2],
-    hdr: bool,
+    accumulation: Accumulation,
     weighted: bool,
     outlines: bool,
     effects: bool,
 ) -> Target {
-    let format = if hdr {
+    // Bloom needs float targets, so only the scene follows the accumulation format.
+    let format = if accumulation == Accumulation::Rgba16Float {
         wgpu::TextureFormat::Rgba16Float
     } else {
         wgpu::TextureFormat::Rgba8Unorm
     };
     let half = size.map(|v| v.div_ceil(2));
-    let scene = texture(device, size, format, "Linear scene accumulation");
+    let scene = texture(
+        device,
+        size,
+        accumulation.format(),
+        "Linear scene accumulation",
+    );
     let tone = texture(device, size, DISPLAY_FORMAT, "Tone mapped view");
     let antialiased = texture(device, size, DISPLAY_FORMAT, "Antialiased view");
     let bloom_a = texture(device, half, format, "Bloom extraction/vertical blur");
@@ -370,7 +434,7 @@ pub(super) fn prepare(
         device,
         passes,
         key.target,
-        key.hdr,
+        key.accumulation,
         weighted,
         key.outline_targets,
         key.custom_effects,
@@ -383,7 +447,7 @@ pub(super) fn prepare(
                 device,
                 passes,
                 *size,
-                key.hdr,
+                key.accumulation,
                 weighted,
                 key.outline_targets,
                 key.custom_effects,
@@ -395,7 +459,9 @@ pub(super) fn prepare(
         .map(|target| (&target.tone, &target.antialiased))
         .collect();
     Ok(Prepared {
-        compose: passes.compose.bind(device, key.surface, &sources),
+        compose: passes
+            .compose
+            .bind(device, key.surface, &sources, key.pixel.is_none()),
         key,
         bytes,
         primary,
@@ -496,6 +562,16 @@ pub(super) fn fullscreen_pass(
     output: &wgpu::TextureView,
     label: &str,
 ) {
+    fullscreen_pass_groups(encoder, pipeline, &[binding], output, label);
+}
+/// A fullscreen pass with bind groups 0, 1, … in order.
+pub(super) fn fullscreen_pass_groups(
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::RenderPipeline,
+    bindings: &[&wgpu::BindGroup],
+    output: &wgpu::TextureView,
+    label: &str,
+) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -510,7 +586,9 @@ pub(super) fn fullscreen_pass(
         ..Default::default()
     });
     pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, binding, &[]);
+    for (index, binding) in bindings.iter().enumerate() {
+        pass.set_bind_group(index as u32, *binding, &[]);
+    }
     pass.draw(0..3, 0..1);
 }
 
@@ -710,6 +788,54 @@ mod tests {
             .insert("offset".into(), json!(0.2));
         assert_eq!(key(&config), one);
         assert!(one.resized([640, 480]).custom_effects);
+    }
+
+    #[test]
+    fn accumulation_is_srgb_only_in_pixel_mode_with_tone_none_and_hdr_off() {
+        let pixel = json!({"pixel_world_size": 0.0260417, "min_internal": [240, 480],
+            "max_internal": [420, 760]});
+        let accumulation = |hdr: bool, with_pixel: bool, tone: &str| {
+            let config = pipeline(|v| {
+                v["post"]["tone_mapping"] = json!(tone);
+                if with_pixel {
+                    v["pixel"] = pixel.clone();
+                    v["views"] = json!([]);
+                }
+            });
+            AllocationKey::new(&config, [1080, 1920], hdr, 2048).accumulation
+        };
+        use Accumulation::*;
+        assert_eq!(accumulation(false, true, "none"), Rgba8UnormSrgb);
+        // Every other configuration keeps the format it always had.
+        assert_eq!(accumulation(false, true, "aces"), Rgba8Unorm);
+        assert_eq!(accumulation(false, false, "none"), Rgba8Unorm);
+        assert_eq!(accumulation(false, false, "aces"), Rgba8Unorm);
+        assert_eq!(accumulation(true, true, "none"), Rgba16Float);
+        assert_eq!(accumulation(true, false, "aces"), Rgba16Float);
+        assert_eq!(Rgba8UnormSrgb.format(), wgpu::TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(Rgba16Float.name(), "rgba16float");
+        // The grade is a live field: neither its strips nor its blend allocate.
+        let graded = |edit: fn(&mut Value)| {
+            let config = pipeline(|v| {
+                v["post"]["tone_mapping"] = json!("none");
+                v["pixel"] = pixel.clone();
+                v["views"] = json!([]);
+                edit(v);
+            });
+            AllocationKey::new(&config, [1080, 1920], false, 2048)
+        };
+        let plain = graded(|_| {});
+        for edit in [
+            (|v: &mut Value| v["post"]["lut"] = json!({"texture": "a".repeat(64), "size": 16}))
+                as fn(&mut Value),
+            |v: &mut Value| {
+                v["post"]["lut"] = json!({"texture": "c".repeat(64), "size": 32,
+                    "blend_to": "d".repeat(64), "blend": 0.75, "blend_mode": "mix",
+                    "filter": "linear"})
+            },
+        ] {
+            assert_eq!(plain, graded(edit));
+        }
     }
 
     #[test]

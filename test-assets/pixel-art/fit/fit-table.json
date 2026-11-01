@@ -1,0 +1,25 @@
+{
+  "contract": "docs/pixel-presentation.md, Integer fit (v1)",
+  "settings": {
+    "pixel_world_size": 0.0260417,
+    "min_internal": [240, 480],
+    "max_internal": [420, 760],
+    "fallback": "letterbox",
+    "backdrop": [0.055, 0.043, 0.086],
+    "overscan": 1
+  },
+  "rows": [
+    { "surface": [1080, 1920], "k": 4, "internal": [270, 480], "fit": "integer", "origin": [0, 0], "note": "reference" },
+    { "surface": [1170, 2532], "k": 4, "internal": [293, 633], "fit": "integer", "origin": [-1, 0] },
+    { "surface": [1179, 2556], "k": 4, "internal": [295, 639], "fit": "integer", "origin": [-1, 0] },
+    { "surface": [1320, 2868], "k": 5, "internal": [264, 574], "fit": "integer", "origin": [0, -1] },
+    { "surface": [750, 1334], "k": 2, "internal": [375, 667], "fit": "integer", "origin": [0, 0] },
+    { "surface": [828, 1792], "k": 3, "internal": [276, 598], "fit": "integer", "origin": [0, -1] },
+    { "surface": [1080, 2400], "k": 4, "internal": [270, 600], "fit": "integer", "origin": [0, 0] },
+    { "surface": [720, 1600], "k": 3, "internal": [240, 534], "fit": "integer", "origin": [0, -1] },
+    { "surface": [1440, 3200], "k": 6, "internal": [240, 534], "fit": "integer", "origin": [0, -2] },
+    { "surface": [1620, 2160], "k": 4, "internal": [405, 540], "fit": "integer", "origin": [0, 0] },
+    { "surface": [2064, 2752], "k": 5, "internal": [413, 551], "fit": "integer", "origin": [-1, -2] },
+    { "surface": [1920, 1080], "k": 2, "internal": [420, 540], "fit": "clamped", "origin": [540, 0], "note": "landscape window, 540-pixel bars left and right" }
+  ]
+}

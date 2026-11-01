@@ -1,0 +1,302 @@
+{
+  "build": {
+    "app_id": "com.engine.mobilefixture",
+    "binary_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "build": null,
+    "lab": true,
+    "simulation_identity": "abababababababababababababababababababababababababababababababab",
+    "version": "0.1.0"
+  },
+  "checkpoints": [
+    {
+      "hash": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+      "tick": 600
+    }
+  ],
+  "clock": {
+    "active_s": 11.95,
+    "elapsed_s": 12.817,
+    "run_started_ms_since_process_start": 412.3
+  },
+  "complete": true,
+  "device": {
+    "gpu": "Synthetic GPU",
+    "model": "Synthetic",
+    "os": "Android 16 (API 36)",
+    "page_size": 4096,
+    "thermal_api": "athermal",
+    "webview": null
+  },
+  "error": null,
+  "format": "engine.lab-report@1",
+  "frames": {
+    "count": 128,
+    "histogram_ms": {
+      "counts": [
+        0,
+        0,
+        0,
+        126,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        1,
+        0
+      ],
+      "edges": [
+        0.0,
+        8.0,
+        12.0,
+        16.0,
+        17.0,
+        20.0,
+        25.0,
+        33.4,
+        50.0,
+        66.7,
+        100.0,
+        250.0
+      ]
+    },
+    "interval_ms": {
+      "max": 120.0,
+      "p50": 16.7,
+      "p95": 16.7,
+      "p99": 40.0
+    },
+    "share_over_2x_target": 0.015625,
+    "stalls_over_100ms": 1,
+    "target_ms": 16.7,
+    "warmup_excluded_s": 10
+  },
+  "headless": null,
+  "host": {
+    "kind": "native",
+    "render_scale": 1.0,
+    "render_scale_applied": true
+  },
+  "lifecycle": [
+    {
+      "event": "launched",
+      "t_ms": 0.0,
+      "tick": 0
+    },
+    {
+      "event": "first_frame",
+      "t_ms": 16.7,
+      "tick": 0
+    },
+    {
+      "event": "interactive",
+      "t_ms": 22.7,
+      "tick": 0
+    },
+    {
+      "event": "focused",
+      "t_ms": 50.1,
+      "tick": 0
+    },
+    {
+      "event": "suspended",
+      "t_ms": 10844.5,
+      "tick": 637
+    },
+    {
+      "event": "resumed",
+      "t_ms": 11344.5,
+      "tick": 637
+    },
+    {
+      "event": "run_complete",
+      "t_ms": 12817.4,
+      "tick": 717
+    }
+  ],
+  "mode": "soak",
+  "overlay": [
+    {
+      "dismissed_t_ms": 10343.5,
+      "frames_after_dismiss": 110,
+      "reward_callbacks": 1,
+      "show": 1,
+      "t_ms": 10176.5
+    }
+  ],
+  "phases_ms": {
+    "host.frame": {
+      "count": 720,
+      "max_ms": 6.0,
+      "median_ms": 6.0,
+      "min_ms": 6.0,
+      "p95_ms": 6.0,
+      "total_ms": 4320.0
+    },
+    "host.render": {
+      "count": 720,
+      "max_ms": 3.8,
+      "median_ms": 2.9,
+      "min_ms": 2.0,
+      "p95_ms": 3.8,
+      "total_ms": 2087.1
+    },
+    "host.ui": {
+      "count": 720,
+      "max_ms": 0.4,
+      "median_ms": 0.4,
+      "min_ms": 0.4,
+      "p95_ms": 0.4,
+      "total_ms": 288.0
+    },
+    "host.upload": {
+      "count": 720,
+      "max_ms": 0.2,
+      "median_ms": 0.2,
+      "min_ms": 0.2,
+      "p95_ms": 0.2,
+      "total_ms": 144.0
+    },
+    "phase.deferred_commands": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "phase.input_admission": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "phase.presentation": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "phase.restore_validation": {
+      "count": 717,
+      "max_ms": 0.6,
+      "median_ms": 0.525,
+      "min_ms": 0.45,
+      "p95_ms": 0.6,
+      "total_ms": 376.681
+    },
+    "phase.runtime_jobs": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "phase.time_domains": {
+      "count": 0,
+      "max_ms": 0.0,
+      "median_ms": 0.0,
+      "min_ms": 0.0,
+      "p95_ms": 0.0,
+      "total_ms": 0.0
+    },
+    "phase.world_validation": {
+      "count": 717,
+      "max_ms": 1.2,
+      "median_ms": 1.05,
+      "min_ms": 0.9,
+      "p95_ms": 1.2,
+      "total_ms": 753.075
+    },
+    "tick.total": {
+      "count": 717,
+      "max_ms": 4.0,
+      "median_ms": 3.5,
+      "min_ms": 3.0,
+      "p95_ms": 4.0,
+      "total_ms": 2510.25
+    }
+  },
+  "platform": [],
+  "run_id": "r-1",
+  "saves": [
+    {
+      "bytes": 48211,
+      "kind": "suspend",
+      "ms": 3.25,
+      "result": "ok",
+      "t_ms": 10844.5
+    }
+  ],
+  "series": {
+    "battery_pct": [],
+    "memory_kind": "pss",
+    "memory_mb": [
+      180.0,
+      180.5,
+      181.0,
+      181.5,
+      182.0,
+      182.5,
+      183.0,
+      183.5,
+      184.0,
+      184.5,
+      185.0,
+      185.5,
+      186.0
+    ],
+    "t_s": [
+      0.0,
+      1.0,
+      2.0,
+      3.0,
+      4.0,
+      5.0,
+      6.0,
+      7.0,
+      8.0,
+      9.0,
+      10.0,
+      11.0,
+      12.0
+    ],
+    "thermal": [
+      "none",
+      "none",
+      "none",
+      "none",
+      "none",
+      "none",
+      "none",
+      "none",
+      "none",
+      "none",
+      "none",
+      "none",
+      "none"
+    ]
+  },
+  "ticks": {
+    "completed": 717,
+    "discarded_ms": 0.0,
+    "expected": 717,
+    "overload_discards": 0
+  },
+  "touch_to_tick_ms": {
+    "count": 1,
+    "max": 3.05,
+    "p50": 3.05,
+    "p95": 3.05,
+    "samples": [
+      3.05
+    ]
+  },
+  "world_validation_share": 0.4500571656209541
+}
