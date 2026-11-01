@@ -3918,8 +3918,8 @@ impl SceneRenderer {
         outlines: bool,
     ) -> Result<Admission, RenderError> {
         config.validate().map_err(error)?;
-        self.post_materials(&config.post)?;
         let mut key = self.allocation_key(&config).map_err(error)?;
+        self.post_materials(&config.post)?;
         key.outline_targets = outlines;
         let mut cache = self.render_cache.borrow_mut();
         cache.generation = cache.generation.wrapping_add(1);
