@@ -20,7 +20,7 @@ pub(super) fn sampled_displacement(sample: &NavigationSample) -> Result<[f32; 3]
         avoidance::steer(preferred, steering)
     })
 }
-fn capabilities(
+pub(super) fn capabilities(
     agent: &NavigationAgent,
     controller: &CharacterController,
 ) -> Option<engine_features::NavigationTraversalCapabilities> {
@@ -131,16 +131,29 @@ pub(super) fn reconcile_layers(
             )?;
         }
     }
+    budgeted::synchronize(world)?;
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan(
+    world: &mut EngineWorld,
+    id: &str,
+    agent: &NavigationAgent,
+    admissions: &mut usize,
     state: &mut NavigationAgentState,
     prepared: &PreparedNavigation,
     request: NavigationRouteRequest,
     tick: u64,
 ) -> Result<(), String> {
+    if budgeted::enabled(world) {
+        return budgeted::plan(world, id, state, agent, prepared, request, tick, admissions);
+    }
     let route = prepared.route(&request).map_err(|e| e.to_string())?;
+    accept_route(state, route, tick);
+    Ok(())
+}
+pub(super) fn accept_route(state: &mut NavigationAgentState, route: NavigationRoute, tick: u64) {
     state.status = if route.status == NavigationRouteStatus::Found {
         NavigationStatus::Following
     } else {
@@ -156,10 +169,12 @@ fn plan(
     state.route = Some(route);
     state.planned_tick = tick;
     state.blocked_ticks = 0;
-    Ok(())
 }
 pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     let bakes = mesh_bakes(world)?;
+    budgeted::synchronize(world)?;
+    budgeted::begin(world)?;
+    let mut admissions = budgeted::MAX_NAVIGATION_ADMISSIONS_PER_TICK;
     let neighbors = world
         .query_active::<NavigationAgent>()
         .into_iter()
@@ -187,7 +202,9 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             ))
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
-    for id in world.query_active::<NavigationAgent>() {
+    let mut followers = world.query_active::<NavigationAgent>();
+    budgeted::order(world, &mut followers);
+    for id in followers {
         let agent = world.get::<NavigationAgent>(&id).unwrap().clone();
         let profile = profile(world, &id, &agent)?;
         let foot = navigation_agent_foot(world, &id)?;
@@ -259,6 +276,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
         let mut carrier_sample = None;
         let mut jump = false;
         if !agent.enabled || agent.destination.is_none() {
+            budgeted::cancel(world, &id)?;
             state = NavigationAgentState {
                 admitted_tick: state.admitted_tick,
                 request: state.request.clone(),
@@ -329,8 +347,19 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 excluded_regions: excluded.clone(),
             };
             if route_invalidated || displaced_arrival || (goal_changed && interval_elapsed) {
-                state.replan_count = 0;
-                plan(&mut state, &derived, request, context.tick)?;
+                if state.status != NavigationStatus::Pending {
+                    state.replan_count = 0;
+                }
+                plan(
+                    world,
+                    &id,
+                    &agent,
+                    &mut admissions,
+                    &mut state,
+                    &derived,
+                    request,
+                    context.tick,
+                )?;
             } else if state.status == NavigationStatus::Following
                 && state.traversal.is_none()
                 && state.blocked_ticks >= agent.blocked_ticks
@@ -338,7 +367,16 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             {
                 if state.replan_count < agent.max_replans {
                     state.replan_count += 1;
-                    plan(&mut state, &derived, request, context.tick)?;
+                    plan(
+                        world,
+                        &id,
+                        &agent,
+                        &mut admissions,
+                        &mut state,
+                        &derived,
+                        request,
+                        context.tick,
+                    )?;
                 } else {
                     state.status = NavigationStatus::Blocked;
                     state.reason="Physics made no progress; blockage retry budget exhausted. Change destination or region closures to request a new route.".into();
@@ -626,7 +664,7 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             );
         }
         if state.sample.is_none() {
-            if state.admitted_tick != world.tick()
+            if state.admitted_tick > world.tick()
                 || *state
                     != (NavigationAgentState {
                         admitted_tick: state.admitted_tick,
@@ -655,7 +693,7 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             receipt.start_translation[2],
         ];
         if state.admitted_tick > sample.tick
-            || sample.tick.checked_add(1) != Some(world.tick())
+            || sample.tick >= world.tick()
             || receipt.tick != sample.tick
             || state.last_motion.as_ref() != Some(receipt)
             || sample.start != expected_start
@@ -824,11 +862,15 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             None => {
                 if !matches!(
                     state.status,
-                    NavigationStatus::Idle | NavigationStatus::Disabled
+                    NavigationStatus::Idle | NavigationStatus::Disabled | NavigationStatus::Pending
                 ) || sample.target.is_some()
                     || (state.status == NavigationStatus::Idle
                         && (!settings.enabled || settings.destination.is_some()))
                     || (state.status == NavigationStatus::Disabled && settings.enabled)
+                    || (state.status == NavigationStatus::Pending
+                        && (!budgeted::enabled(world)
+                            || !settings.enabled
+                            || settings.destination.is_none()))
                 {
                     return Err("Navigation without route has inconsistent policy".into());
                 }
@@ -840,5 +882,6 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             return Err("Orphaned navigation state".into());
         }
     }
+    budgeted::validate(world)?;
     Ok(())
 }

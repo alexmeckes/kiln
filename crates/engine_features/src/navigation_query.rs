@@ -4,6 +4,10 @@ use super::*;
 use geometry::{clearance, closest_edge, error, inside, point, validate_baked_input};
 use glam::Vec3;
 
+#[path = "navigation_job.rs"]
+mod job;
+pub use job::*;
+
 fn validate_query(
     bake: &NavigationBake,
     profile: &NavigationQueryProfile,
@@ -247,7 +251,7 @@ impl RouteGraph {
 }
 
 /// Match f32::total_cmp from the original scan, including signed zero.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Cost(f32);
 impl PartialEq for Cost {
     fn eq(&self, other: &Self) -> bool {
@@ -266,6 +270,8 @@ impl Ord for Cost {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 struct Search {
     costs: Vec<Option<f32>>,
     settled: Vec<bool>,
@@ -370,11 +376,10 @@ pub fn route_navigation(
     route_prepared(bake, &RouteGraph::new(bake), request)
 }
 
-pub(super) fn route_prepared(
+fn initialize_route(
     bake: &NavigationBake,
-    graph: &RouteGraph,
     request: &NavigationRouteRequest,
-) -> Result<NavigationRoute, NavigationError> {
+) -> Result<(BTreeSet<String>, NavigationRoute), NavigationError> {
     validate_query(
         bake,
         &request.profile,
@@ -424,14 +429,26 @@ pub(super) fn route_prepared(
         distance: 0.,
         visited: 0,
     };
-    let Some(start) = result.start.projection.clone() else {
+    if result.start.projection.is_none() {
         result.status = NavigationRouteStatus::StartNotFound;
         result.reason = format!("Start projection rejected: {:?}", result.start.status);
-        return Ok(result);
-    };
-    let Some(goal) = result.goal.projection.clone() else {
+    } else if result.goal.projection.is_none() {
         result.status = NavigationRouteStatus::GoalNotFound;
         result.reason = format!("Goal projection rejected: {:?}", result.goal.status);
+    }
+    Ok((allowed, result))
+}
+
+pub(super) fn route_prepared(
+    bake: &NavigationBake,
+    graph: &RouteGraph,
+    request: &NavigationRouteRequest,
+) -> Result<NavigationRoute, NavigationError> {
+    let (allowed, mut result) = initialize_route(bake, request)?;
+    let (Some(start), Some(goal)) = (
+        result.start.projection.clone(),
+        result.goal.projection.clone(),
+    ) else {
         return Ok(result);
     };
     let start_point = Vec3::from_array(start.point);

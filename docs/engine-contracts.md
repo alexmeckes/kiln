@@ -460,6 +460,12 @@ candidate through guarded scene operations. Route clearance includes physics ski
 Prepared search indexes are derived from admitted immutable geometry, never save
 authority. Preserve UUID/cost tie order, visited counts and budget outcomes when
 changing the frontier or adjacency layout; restoration rebuilds the index.
+`docs/navigation-budgeted.md` defines opt-in captured 3D search jobs. Preserve
+exact synchronous costs/ties and saved partial expansions; share runtime-job
+quotas and separate scene-wide admission/completion caps. Pending followers emit
+zero intent. Certify restored captures against admitted source and sampled obstacles;
+validate a completed report canonically before acceptance. Keep saved fairness
+cursors and pre-physics start provenance; reconciliation never steps work.
 Game policy runs before `navigation.follow`; only `physics.step` moves capsules.
 Inspect `navigation.complete` receipts for actual motion. Navigation and root motion
 cannot share displacement authority; physical blockers do not silently edit a mesh. Explicit carving subtracts sampled AABBs from immutable surfaces per capsule profile; restore uses saved samples, not pending live obstacle edits. Ride links require explicit carrier/station bindings; physics alone owns support carry, while navigation retains replayable dock/board/ride/leave decisions.

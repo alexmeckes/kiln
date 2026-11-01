@@ -1,0 +1,484 @@
+//! Scene-local bridge from captured jobs to the existing physical follower.
+use super::*;
+use engine_core::{
+    deferred_commands::EntityLifetime,
+    jobs::{JobAdmission, JobHandle, JobInputIdentity, JobOptions, JobOutcome, JobStatus},
+};
+use engine_features::{
+    NAVIGATION_ROUTE_JOB, NavigationRouteJob, NavigationRouteRequest,
+    navigation_route_job_descriptor,
+};
+
+pub const MAX_NAVIGATION_ADMISSIONS_PER_TICK: usize = 2;
+pub const MAX_NAVIGATION_COMPLETIONS_PER_TICK: usize = 1;
+const RESOURCE: &str = "engine.navigation_planning3d@1";
+const PLANNING: &str = "planning";
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Capture {
+    owner: EntityLifetime,
+    handle: JobHandle<NavigationRouteJob>,
+    settings: NavigationAgent,
+    controller: CharacterController,
+    request: NavigationRouteRequest,
+    source_hash: String,
+    base_source_hash: String,
+}
+#[derive(Clone)]
+pub(super) struct Certificate {
+    identity: JobInputIdentity,
+    capture: Capture,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationPlanningWork {
+    pub admissions: usize,
+    pub completions: usize,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Planning {
+    requests: BTreeMap<String, Capture>,
+    admission_cursor: Option<String>,
+    completion_cursor: Option<String>,
+    work: NavigationPlanningWork,
+}
+pub struct PhysicsNavigationBudgetedPlugin;
+impl Plugin for PhysicsNavigationBudgetedPlugin {
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        if !builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|s| s["name"] == "navigation.follow"))
+        {
+            return Err(
+                "Install PhysicsNavigationPlugin before PhysicsNavigationBudgetedPlugin".into(),
+            );
+        }
+        let mut descriptor = navigation_route_job_descriptor();
+        descriptor["follower"] = json!({"admissions_per_tick":MAX_NAVIGATION_ADMISSIONS_PER_TICK,
+            "canonical_completions_per_tick":MAX_NAVIGATION_COMPLETIONS_PER_TICK,
+            "capacity_rejection":"stop_admissions_until_next_tick",
+            "fairness":"saved_independent_admission_and_completion_uuid_cursors",
+            "pending_intent":"zero", "result_validation":"one_canonical_query_per_accepted_completion"});
+        builder.register_job::<NavigationRouteJob>(NAVIGATION_ROUTE_JOB, descriptor)?;
+        builder.register_resource(RESOURCE, Planning::default(), |p| {
+            if p.requests.len() > MAX_NAVIGATION_AGENTS
+                || p.work.admissions > MAX_NAVIGATION_ADMISSIONS_PER_TICK
+                || p.work.completions > MAX_NAVIGATION_COMPLETIONS_PER_TICK
+                || [&p.admission_cursor, &p.completion_cursor]
+                    .iter()
+                    .any(|v| v.as_ref().is_some_and(|s| !canonical_id(s)))
+            {
+                return Err("Invalid Navigation3D planner bounds".into());
+            }
+            for (id, c) in &p.requests {
+                if !canonical_id(id) || c.owner.entity_id != *id {
+                    return Err("Invalid Navigation3D planner owner".into());
+                }
+                validate_agent(&c.settings)?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+}
+pub fn navigation_planning_work(world: &EngineWorld) -> Option<NavigationPlanningWork> {
+    world.resource::<Planning>().map(|p| p.work.clone())
+}
+pub(super) fn enabled(world: &EngineWorld) -> bool {
+    world.resource::<Planning>().is_some()
+}
+pub(super) fn begin(world: &mut EngineWorld) -> Result<(), String> {
+    let Some(planning) = world.resource::<Planning>() else {
+        return Ok(());
+    };
+    let mut ready = BTreeSet::new();
+    for (id, capture) in &planning.requests {
+        if world.is_entity_active(id)
+            && world
+                .job_observation(&capture.handle)?
+                .is_some_and(|o| matches!(o.status, JobStatus::Completed { .. }))
+        {
+            ready.insert(id.clone());
+        }
+    }
+    world
+        .resource_mut::<NavigationCache>()
+        .unwrap()
+        .ready_completions = ready;
+    world.resource_mut::<Planning>().unwrap().work = NavigationPlanningWork::default();
+    Ok(())
+}
+pub(super) fn order(world: &EngineWorld, ids: &mut [String]) {
+    if let Some(cursor) = world
+        .resource::<Planning>()
+        .and_then(|p| p.admission_cursor.as_ref())
+    {
+        let next = ids.partition_point(|id| id <= cursor);
+        ids.rotate_left(next);
+    }
+}
+pub(super) fn cancel(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    if let Some(c) = world
+        .resource_mut::<Planning>()
+        .and_then(|p| p.requests.remove(id))
+    {
+        world
+            .resource_mut::<NavigationCache>()
+            .unwrap()
+            .planning_inputs
+            .remove(&c.handle.ticket());
+        world
+            .resource_mut::<NavigationCache>()
+            .unwrap()
+            .ready_completions
+            .remove(id);
+        world.cancel_job(&c.handle)?;
+        world.take_job_receipt(&c.handle)?;
+    }
+    Ok(())
+}
+fn prepared(
+    world: &EngineWorld,
+    c: &Capture,
+    state: &NavigationAgentState,
+) -> Result<PreparedNavigationWithExclusions, String> {
+    let mesh = world
+        .get::<NavigationMesh>(&c.settings.mesh)
+        .ok_or("Navigation3D captured mesh missing")?;
+    let cached = world.resource::<NavigationCache>();
+    let source = if let Some((_, p)) = cached
+        .and_then(|cache| cache.meshes.get(&c.settings.mesh))
+        .filter(|(m, _)| m == mesh)
+    {
+        p.clone()
+    } else {
+        Arc::new(PreparedNavigation::from_mesh(mesh).map_err(|e| e.to_string())?)
+    };
+    if let Some(carved) = cached
+        .and_then(|cache| cache.carved.get(&c.owner.entity_id))
+        .filter(|v| {
+            v.matches(
+                source.bake(),
+                c.request.profile,
+                &state.obstacles,
+                &c.settings,
+            )
+        })
+    {
+        return Ok(carved.result.clone());
+    }
+    obstacles::effective(
+        &source,
+        c.request.profile,
+        &state.obstacles,
+        &c.settings.excluded_regions,
+        &c.settings.excluded_links,
+    )
+}
+fn certify(world: &EngineWorld, c: &Capture) -> Result<JobInputIdentity, String> {
+    let identity = world
+        .job_input_identity(&c.handle)?
+        .ok_or("Navigation3D captured job missing")?;
+    if world
+        .resource::<NavigationCache>()
+        .and_then(|v| v.planning_inputs.get(&c.handle.ticket()))
+        .is_some_and(|v| v.identity == identity && v.capture == *c)
+    {
+        return Ok(identity);
+    }
+    let observed = world
+        .job_observation(&c.handle)?
+        .ok_or("Navigation3D job missing")?;
+    if observed.owner != c.owner || observed.input_revision != c.handle.input_revision() {
+        return Err("Navigation3D job owner/revision mismatch".into());
+    }
+    let state = world
+        .get::<NavigationAgentState>(&c.owner.entity_id)
+        .ok_or("Navigation3D captured state missing")?;
+    let mesh = world
+        .get::<NavigationMesh>(&c.settings.mesh)
+        .ok_or("Navigation3D captured mesh missing")?;
+    let base_hash = world
+        .resource::<NavigationCache>()
+        .and_then(|cache| cache.meshes.get(&c.settings.mesh))
+        .filter(|(source, _)| source == mesh)
+        .map(|(_, prepared)| prepared.bake().source_hash.clone())
+        .map(Ok)
+        .unwrap_or_else(|| {
+            PreparedNavigation::from_mesh(mesh)
+                .map(|p| p.bake().source_hash.clone())
+                .map_err(|e| e.to_string())
+        })?;
+    if base_hash != c.base_source_hash {
+        return Err("Navigation3D captured base geometry differs".into());
+    }
+    let (prepared, excluded, excluded_links) = prepared(world, c, state)?;
+    if c.request.excluded_regions != excluded || c.request.excluded_links != excluded_links {
+        return Err("Navigation3D captured exclusions differ from sampled geometry".into());
+    }
+    let (expected, _) = prepared
+        .capture_route_job(&c.request)
+        .map_err(|e| e.to_string())?;
+    if prepared.bake().source_hash != c.source_hash
+        || world.job_input(&c.handle)?.as_ref() != Some(&expected)
+    {
+        return Err("Navigation3D captured job differs from admitted geometry".into());
+    }
+    Ok(identity)
+}
+/// Reconciliation cancels obsolete jobs but never steps, submits or publishes.
+pub(super) fn synchronize(world: &mut EngineWorld) -> Result<(), String> {
+    let Some(p) = world.resource::<Planning>() else {
+        return Ok(());
+    };
+    for (id, c) in p.requests.clone() {
+        let valid = world.entity_lifetime(&id).as_ref() == Some(&c.owner)
+            && world.get::<NavigationAgent>(&id) == Some(&c.settings)
+            && world.get::<CharacterController>(&id) == Some(&c.controller)
+            && world
+                .resource::<NavigationCache>()
+                .and_then(|cache| cache.meshes.get(&c.settings.mesh))
+                .is_some_and(|(_, p)| p.bake().source_hash == c.base_source_hash)
+            && world
+                .get::<NavigationAgentState>(&id)
+                .is_some_and(|s| s.request.revision == c.handle.input_revision());
+        // Current source/policy edits are resolved at the next follow boundary;
+        // zero-time edits still discard a clearly replaced producer immediately.
+        if !valid {
+            cancel(world, &id)?;
+            if let Some(s) = world.get_mut::<NavigationAgentState>(&id)
+                && s.status == NavigationStatus::Pending
+            {
+                s.reason = "source_changed".into();
+                s.replan_count = 0;
+            }
+        }
+    }
+    for id in world.query::<NavigationAgentState>() {
+        let state = world.get::<NavigationAgentState>(&id).unwrap();
+        if state.status == NavigationStatus::Pending
+            && matches!(state.reason.as_str(), PLANNING | "completion_budget")
+            && !world
+                .resource::<Planning>()
+                .unwrap()
+                .requests
+                .contains_key(&id)
+        {
+            world.get_mut::<NavigationAgentState>(&id).unwrap().reason = "source_changed".into();
+        }
+    }
+    Ok(())
+}
+/// Certify and admit at most one completion across all followers. The separate
+/// saved cursor prevents UUID order from starving an already completed request.
+fn completion_turn(world: &EngineWorld, id: &str) -> bool {
+    let planning = world.resource::<Planning>().unwrap();
+    if planning.work.completions >= MAX_NAVIGATION_COMPLETIONS_PER_TICK {
+        return false;
+    }
+    let ready = &world
+        .resource::<NavigationCache>()
+        .unwrap()
+        .ready_completions;
+    let next = planning
+        .completion_cursor
+        .as_ref()
+        .and_then(|cursor| ready.iter().find(|owner| *owner > cursor))
+        .or_else(|| ready.first());
+    next.is_some_and(|owner| owner == id)
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn plan(
+    world: &mut EngineWorld,
+    id: &str,
+    state: &mut NavigationAgentState,
+    agent: &NavigationAgent,
+    prepared: &PreparedNavigation,
+    request: NavigationRouteRequest,
+    tick: u64,
+    admissions: &mut usize,
+) -> Result<(), String> {
+    if let Some(c) = world
+        .resource::<Planning>()
+        .and_then(|p| p.requests.get(id))
+        .cloned()
+    {
+        if world.entity_lifetime(id).as_ref() == Some(&c.owner)
+            && c.settings == *agent
+            && world.get::<CharacterController>(id) == Some(&c.controller)
+            && state.request.revision == c.handle.input_revision()
+            && c.request == request
+            && c.source_hash == prepared.bake().source_hash
+        {
+            let identity = certify(world, &c)?;
+            world
+                .resource_mut::<NavigationCache>()
+                .unwrap()
+                .planning_inputs
+                .insert(
+                    c.handle.ticket(),
+                    Certificate {
+                        identity,
+                        capture: c.clone(),
+                    },
+                );
+            let observation = world
+                .job_observation(&c.handle)?
+                .ok_or("Navigation3D job missing")?;
+            if matches!(observation.status, JobStatus::Completed { .. }) {
+                if !completion_turn(world, id) {
+                    state.reason = "completion_budget".into();
+                    return Ok(());
+                }
+                let input = world
+                    .job_input(&c.handle)?
+                    .ok_or("Navigation3D job input missing")?;
+                let receipt = world
+                    .take_job_receipt(&c.handle)?
+                    .ok_or("Navigation3D completion missing")?;
+                if let JobOutcome::Completed { output } = receipt.outcome {
+                    let route = input.report(&output)?;
+                    if prepared.route(&request).map_err(|e| e.to_string())? != route {
+                        return Err("Navigation3D completed route is not canonical".into());
+                    }
+                    world.resource_mut::<Planning>().unwrap().work.completions += 1;
+                    world.resource_mut::<Planning>().unwrap().completion_cursor = Some(id.into());
+                    world
+                        .resource_mut::<Planning>()
+                        .unwrap()
+                        .requests
+                        .remove(id);
+                    world
+                        .resource_mut::<NavigationCache>()
+                        .unwrap()
+                        .planning_inputs
+                        .remove(&c.handle.ticket());
+                    runtime::accept_route(state, route, tick);
+                    return Ok(());
+                }
+            } else if !matches!(observation.status, JobStatus::Cancelled { .. }) {
+                state.reason = PLANNING.into();
+                return Ok(());
+            }
+        }
+        cancel(world, id)?;
+        state.replan_count = 0;
+    }
+    state.route = None;
+    state.waypoint = 0;
+    state.traversal = None;
+    state.blocked_ticks = 0;
+    state.status = NavigationStatus::Pending;
+    state.planned_tick = tick;
+    if *admissions == 0 {
+        state.reason = "admission_budget".into();
+        return Ok(());
+    }
+    *admissions -= 1;
+    let p = world.resource_mut::<Planning>().unwrap();
+    p.work.admissions += 1;
+    p.admission_cursor = Some(id.into());
+    let (input, progress) = prepared
+        .capture_route_job(&request)
+        .map_err(|e| e.to_string())?;
+    let owner = world
+        .entity_lifetime(id)
+        .ok_or("Navigation3D owner missing")?;
+    let handle = match world.try_submit_job::<NavigationRouteJob>(
+        &owner,
+        input,
+        progress,
+        JobOptions {
+            input_revision: state.request.revision,
+            expires_tick: None,
+        },
+    )? {
+        JobAdmission::Submitted(handle) => handle,
+        JobAdmission::AtCapacity => {
+            *admissions = 0;
+            state.reason = "queue_capacity".into();
+            return Ok(());
+        }
+    };
+    let c = Capture {
+        owner,
+        handle,
+        settings: agent.clone(),
+        controller: world.get::<CharacterController>(id).unwrap().clone(),
+        request,
+        source_hash: prepared.bake().source_hash.clone(),
+        base_source_hash: world.resource::<NavigationCache>().unwrap().meshes[&agent.mesh]
+            .1
+            .bake()
+            .source_hash
+            .clone(),
+    };
+    let identity = world.job_input_identity(&c.handle)?.unwrap();
+    world
+        .resource_mut::<NavigationCache>()
+        .unwrap()
+        .planning_inputs
+        .insert(
+            c.handle.ticket(),
+            Certificate {
+                identity,
+                capture: c.clone(),
+            },
+        );
+    world
+        .resource_mut::<Planning>()
+        .unwrap()
+        .requests
+        .insert(id.into(), c);
+    state.reason = PLANNING.into();
+    Ok(())
+}
+pub(super) fn validate(world: &EngineWorld) -> Result<(), String> {
+    let Some(p) = world.resource::<Planning>() else {
+        if world.query::<NavigationAgentState>().iter().any(|id| {
+            world.get::<NavigationAgentState>(id).unwrap().status == NavigationStatus::Pending
+        }) {
+            return Err("Pending navigation requires budgeted plugin".into());
+        }
+        return Ok(());
+    };
+    for (id, c) in &p.requests {
+        let state = world
+            .get::<NavigationAgentState>(id)
+            .ok_or("Orphaned Navigation3D job")?;
+        // Sampled starts are pre-physics positions. Gravity or external movement
+        // may displace the pending capsule; the next follow cancels that capture.
+        if world.entity_lifetime(id).as_ref() != Some(&c.owner)
+            || state.status != NavigationStatus::Pending
+            || state.request.revision != c.handle.input_revision()
+            || state.settings.as_ref() != Some(&c.settings)
+            || state
+                .sample
+                .as_ref()
+                .is_none_or(|s| s.start != c.request.start)
+        {
+            return Err("Navigation3D saved producer binding differs".into());
+        }
+        if Some(c.request.goal) != c.settings.destination
+            || c.request.profile != profile(world, id, &c.settings)?
+            || c.request.max_projection_distance != c.settings.projection_distance
+            || c.request.max_visited != engine_features::MAX_NAVIGATION_VISITED
+            || world.get::<CharacterController>(id) != Some(&c.controller)
+            || c.request.traversal != runtime::capabilities(&c.settings, &c.controller)
+        {
+            return Err("Navigation3D captured request differs from producer policy".into());
+        }
+        certify(world, c)?;
+    }
+    for id in world.query::<NavigationAgentState>() {
+        let state = world.get::<NavigationAgentState>(&id).unwrap();
+        if state.status == NavigationStatus::Pending
+            && matches!(state.reason.as_str(), PLANNING | "completion_budget")
+            && !p.requests.contains_key(&id)
+        {
+            return Err("Navigation3D pending job missing".into());
+        }
+    }
+    Ok(())
+}

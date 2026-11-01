@@ -15,7 +15,11 @@ mod geometry;
 #[path = "navigation_query.rs"]
 mod query;
 pub use geometry::{bake_navigation, navigation_source_hash, validate_navigation_bake};
-pub use query::{project_navigation, route_navigation};
+pub use query::{
+    NAVIGATION_ROUTE_JOB, NAVIGATION_ROUTE_JOB_WORK, NavigationRouteJob, NavigationRouteJobInput,
+    NavigationRouteJobOutput, NavigationRouteJobProgress, navigation_route_job_descriptor,
+    project_navigation, route_navigation,
+};
 
 pub const NAVIGATION_MESH: &str = "engine.navigation_mesh@1";
 pub const MAX_NAVIGATION_REGIONS: usize = 512;

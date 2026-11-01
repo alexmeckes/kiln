@@ -91,6 +91,14 @@ motion and depenetration. The `blocked` flag means progress along the requested
 direction fell short by more than `1e-5` world metres. It is not a contact detector
 or proof of a particular obstruction; a signed residual can also be negative.
 
+A receipt names the character's last completed physical step, which can predate the
+latest global tick while its entity is inactive. Both the typed component and
+physics-owned receipt retain that exact history until the body steps again. An
+explicit physics suspension marker distinguishes this from stale active history.
+Restore rejects stale active or future-dated receipts and requires exact physics/endpoint agreement;
+reactivation does not reuse an old request. This is the displacement receipt
+contract, not a guarantee that every animation consumer supports inactivity.
+
 `engine.character_root_motion_state@1` records the rig UUID, admission tick and last animation
 sample, including local delta and the historical pre-turn rig matrix. Restore
 validates the current binding/hierarchy, compares the source output and sample

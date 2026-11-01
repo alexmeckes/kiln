@@ -181,15 +181,15 @@ pub(crate) fn validate_live(world: &EngineWorld) -> Result<(), String> {
             }
             speed_admission(request, config)?;
         }
-        if motion
-            .receipt
-            .as_ref()
-            .is_some_and(|r| r.tick.checked_add(1) != Some(world.tick()))
-        {
-            return Err(
-                "Character motion receipt must identify exactly the last completed runtime tick"
-                    .into(),
-            );
+        if motion.receipt.as_ref().is_some_and(|r| {
+            r.tick >= world.tick()
+                || (r.tick.checked_add(1) != Some(world.tick())
+                    && !world
+                        .resource::<PhysicsState>()
+                        .and_then(|p| p.links.get(&id))
+                        .is_some_and(|link| link.motion_suspended))
+        }) {
+            return Err("Character motion receipt must identify the last completed tick or explicitly suspended physics history".into());
         }
     }
     Ok(())
@@ -250,11 +250,23 @@ pub(crate) struct PendingMotion {
 /// target equals the final body position. Legacy bodies retain no receipt fields.
 pub(crate) fn publish(world: &mut EngineWorld, pending: Vec<PendingMotion>) -> Result<(), String> {
     let mut receipts = Vec::new();
+    // Inactive bodies do not step. Retain their exact receipt in both the
+    // component and physics authority until they next consume fresh intent.
+    let frozen: std::collections::BTreeSet<_> = world
+        .query::<CharacterMotion>()
+        .into_iter()
+        .filter(|id| !world.is_entity_active(id))
+        .collect();
     let physics = world
         .resource_mut::<PhysicsState>()
         .ok_or("Missing physics state")?;
-    for link in physics.links.values_mut() {
-        link.motion_receipt = None;
+    for (id, link) in &mut physics.links {
+        if !frozen.contains(id) {
+            link.motion_receipt = None;
+            link.motion_suspended = false;
+        } else {
+            link.motion_suspended = link.motion_receipt.is_some();
+        }
     }
     for pending in pending {
         let link = physics
