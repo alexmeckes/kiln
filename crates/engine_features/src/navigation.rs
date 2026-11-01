@@ -93,16 +93,18 @@ pub struct NavigationBake {
 #[derive(Clone, Debug)]
 pub struct PreparedNavigation {
     bake: NavigationBake,
+    routes: query::RouteGraph,
 }
 impl PreparedNavigation {
     pub fn from_mesh(mesh: &NavigationMesh) -> Result<Self, NavigationError> {
-        Ok(Self {
-            bake: bake_navigation(mesh)?,
-        })
+        let bake = bake_navigation(mesh)?;
+        let routes = query::RouteGraph::new(&bake);
+        Ok(Self { bake, routes })
     }
     pub fn from_bake(bake: NavigationBake) -> Result<Self, NavigationError> {
         geometry::validate_baked_input(&bake)?;
-        Ok(Self { bake })
+        let routes = query::RouteGraph::new(&bake);
+        Ok(Self { bake, routes })
     }
     pub fn bake(&self) -> &NavigationBake {
         &self.bake
@@ -120,7 +122,7 @@ impl PreparedNavigation {
         &self,
         request: &NavigationRouteRequest,
     ) -> Result<NavigationRoute, NavigationError> {
-        query::route_prepared(&self.bake, request)
+        query::route_prepared(&self.bake, &self.routes, request)
     }
     pub fn project(
         &self,

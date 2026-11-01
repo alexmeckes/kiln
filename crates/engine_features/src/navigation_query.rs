@@ -149,6 +149,155 @@ struct State {
     region: String,
     entry: Option<String>,
 }
+
+#[derive(Clone, Debug, Default)]
+struct RegionExits {
+    portals: Vec<(String, usize)>,
+    links: Vec<(String, usize)>,
+}
+
+/// Only admitted immutable geometry may build this index. State indices follow
+/// the original (region UUID, optional arrival UUID) ordering, including a start
+/// state for each region. Numeric ties therefore retain the old search order.
+/// Unused start states are never enqueued. All storage is bounded by mesh limits.
+#[derive(Clone, Debug)]
+pub(super) struct RouteGraph {
+    states: Vec<State>,
+    starts: BTreeMap<String, usize>,
+    exits: BTreeMap<String, RegionExits>,
+}
+
+impl RouteGraph {
+    pub(super) fn new(bake: &NavigationBake) -> Self {
+        let mut states: BTreeSet<State> = bake
+            .regions
+            .keys()
+            .map(|region| State {
+                region: region.clone(),
+                entry: None,
+            })
+            .collect();
+        let mut exits: BTreeMap<String, RegionExits> = bake
+            .regions
+            .keys()
+            .map(|region| (region.clone(), RegionExits::default()))
+            .collect();
+        for (id, portal) in &bake.portals {
+            states.insert(State {
+                region: portal.to.clone(),
+                entry: Some(id.clone()),
+            });
+            if portal.bidirectional {
+                states.insert(State {
+                    region: portal.from.clone(),
+                    entry: Some(id.clone()),
+                });
+            }
+        }
+        for (id, link) in &bake.links {
+            states.insert(State {
+                region: link.to.clone(),
+                entry: Some(id.clone()),
+            });
+        }
+        let states: Vec<_> = states.into_iter().collect();
+        let index = |region: &str, entry: Option<&str>| {
+            states
+                .binary_search_by(|s| {
+                    s.region
+                        .as_str()
+                        .cmp(region)
+                        .then_with(|| s.entry.as_deref().cmp(&entry))
+                })
+                .expect("Indexed admitted state")
+        };
+        let starts = bake
+            .regions
+            .keys()
+            .map(|region| (region.clone(), index(region, None)))
+            .collect();
+        // Preserve UUID iteration order and portals-before-links relaxation.
+        for (id, portal) in &bake.portals {
+            exits
+                .get_mut(&portal.from)
+                .unwrap()
+                .portals
+                .push((id.clone(), index(&portal.to, Some(id))));
+            if portal.bidirectional {
+                exits
+                    .get_mut(&portal.to)
+                    .unwrap()
+                    .portals
+                    .push((id.clone(), index(&portal.from, Some(id))));
+            }
+        }
+        for (id, link) in &bake.links {
+            exits
+                .get_mut(&link.from)
+                .unwrap()
+                .links
+                .push((id.clone(), index(&link.to, Some(id))));
+        }
+        Self {
+            states,
+            starts,
+            exits,
+        }
+    }
+}
+
+/// Match f32::total_cmp from the original scan, including signed zero.
+#[derive(Clone, Copy, Debug)]
+struct Cost(f32);
+impl PartialEq for Cost {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+impl Eq for Cost {}
+impl PartialOrd for Cost {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Cost {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+struct Search {
+    costs: Vec<Option<f32>>,
+    settled: Vec<bool>,
+    predecessors: Vec<Option<usize>>,
+    frontier: BTreeSet<(Cost, usize)>,
+}
+impl Search {
+    fn new(states: usize, start: usize) -> Self {
+        let mut search = Self {
+            costs: vec![None; states],
+            settled: vec![false; states],
+            predecessors: vec![None; states],
+            frontier: BTreeSet::new(),
+        };
+        search.costs[start] = Some(0.);
+        search.frontier.insert((Cost(0.), start));
+        search
+    }
+    fn relax(&mut self, from: usize, to: usize, candidate: f32) {
+        if self.settled[to] || !self.costs[to].is_none_or(|old| candidate < old) {
+            return;
+        }
+        if let Some(old) = self.costs[to] {
+            // Decrease-key removes the previous entry: no stale heap records,
+            // and frontier storage never exceeds the admitted state count.
+            self.frontier.remove(&(Cost(old), to));
+        }
+        self.costs[to] = Some(candidate);
+        self.predecessors[to] = Some(from);
+        self.frontier.insert((Cost(candidate), to));
+    }
+}
 fn midpoint(portal: &NavigationPortal) -> Vec3 {
     (Vec3::from_array(portal.endpoints[0]) + Vec3::from_array(portal.endpoints[1])) * 0.5
 }
@@ -161,15 +310,17 @@ fn state_point(bake: &NavigationBake, state: &State, start: Vec3) -> Vec3 {
 }
 fn fill_path(
     bake: &NavigationBake,
+    graph: &RouteGraph,
     result: &mut NavigationRoute,
-    end: State,
-    predecessors: &BTreeMap<State, State>,
+    end: usize,
+    predecessors: &[Option<usize>],
 ) {
-    let mut states = vec![end];
-    while let Some(previous) = predecessors.get(states.last().expect("Nonempty path")) {
-        states.push(previous.clone());
+    let mut indices = vec![end];
+    while let Some(previous) = predecessors[*indices.last().expect("Nonempty path")] {
+        indices.push(previous);
     }
-    states.reverse();
+    indices.reverse();
+    let states: Vec<_> = indices.iter().map(|index| &graph.states[*index]).collect();
     result.waypoints.push(
         result
             .start
@@ -216,11 +367,12 @@ pub fn route_navigation(
     request: &NavigationRouteRequest,
 ) -> Result<NavigationRoute, NavigationError> {
     validate_baked_input(bake)?;
-    route_prepared(bake, request)
+    route_prepared(bake, &RouteGraph::new(bake), request)
 }
 
 pub(super) fn route_prepared(
     bake: &NavigationBake,
+    graph: &RouteGraph,
     request: &NavigationRouteRequest,
 ) -> Result<NavigationRoute, NavigationError> {
     validate_query(
@@ -284,23 +436,10 @@ pub(super) fn route_prepared(
     };
     let start_point = Vec3::from_array(start.point);
     let goal_point = Vec3::from_array(goal.point);
-    let start_state = State {
-        region: start.region,
-        entry: None,
-    };
-    let mut distance = BTreeMap::from([(start_state, 0.0f32)]);
-    let mut settled = BTreeSet::new();
-    let mut predecessors = BTreeMap::new();
-    let mut best_goal: Option<(f32, State)> = None;
-    loop {
-        let next = distance
-            .iter()
-            .filter(|(key, _)| !settled.contains(*key))
-            .min_by(|(ak, av), (bk, bv)| av.total_cmp(bv).then_with(|| ak.cmp(bk)))
-            .map(|(key, cost)| (key.clone(), *cost));
-        let Some((current, cost)) = next else {
-            break;
-        };
+    let mut search = Search::new(graph.states.len(), graph.starts[&start.region]);
+    let mut best_goal: Option<(f32, usize)> = None;
+    while let Some((Cost(cost), current_index)) = search.frontier.pop_first() {
+        let current = &graph.states[current_index];
         if best_goal
             .as_ref()
             .is_some_and(|(goal_cost, _)| *goal_cost <= cost)
@@ -314,43 +453,27 @@ pub(super) fn route_prepared(
                     .into();
             return Ok(result);
         }
-        settled.insert(current.clone());
+        search.settled[current_index] = true;
         result.visited += 1;
-        let current_point = state_point(bake, &current, start_point);
+        let current_point = state_point(bake, current, start_point);
         if current.region == goal.region {
             let final_cost = cost + current_point.distance(goal_point);
             if best_goal.as_ref().is_none_or(|(old, _)| final_cost < *old) {
-                best_goal = Some((final_cost, current.clone()));
+                best_goal = Some((final_cost, current_index));
             }
         }
-        for (id, portal) in &bake.portals {
-            let neighbor = if portal.from == current.region {
-                &portal.to
-            } else if portal.bidirectional && portal.to == current.region {
-                &portal.from
-            } else {
-                continue;
-            };
-            if !allowed.contains(neighbor) {
+        let exits = &graph.exits[&current.region];
+        for (id, target) in &exits.portals {
+            if !allowed.contains(&graph.states[*target].region) || search.settled[*target] {
                 continue;
             }
-            let key = State {
-                region: neighbor.clone(),
-                entry: Some(id.clone()),
-            };
-            if settled.contains(&key) {
-                continue;
-            }
-            let candidate = cost + current_point.distance(midpoint(portal));
-            if distance.get(&key).is_none_or(|old| candidate < *old) {
-                predecessors.insert(key.clone(), current.clone());
-                distance.insert(key, candidate);
-            }
+            let candidate = cost + current_point.distance(midpoint(&bake.portals[id]));
+            search.relax(current_index, *target, candidate);
         }
         if let Some(capabilities) = &request.traversal {
-            for (id, link) in &bake.links {
-                if link.from != current.region
-                    || !link.enabled
+            for (id, target) in &exits.links {
+                let link = &bake.links[id];
+                if !link.enabled
                     || request.excluded_links.contains(id)
                     || !allowed.contains(&link.to)
                     || request.profile.radius > link.clearance.radius
@@ -359,11 +482,7 @@ pub(super) fn route_prepared(
                 {
                     continue;
                 }
-                let key = State {
-                    region: link.to.clone(),
-                    entry: Some(id.clone()),
-                };
-                if settled.contains(&key) {
+                if search.settled[*target] {
                     continue;
                 }
                 let entry = Vec3::from_array(link.entry);
@@ -371,10 +490,7 @@ pub(super) fn route_prepared(
                     + current_point.distance(entry)
                     + entry.distance(Vec3::from_array(link.exit))
                     + link.extra_cost;
-                if distance.get(&key).is_none_or(|old| candidate < *old) {
-                    predecessors.insert(key.clone(), current.clone());
-                    distance.insert(key, candidate);
-                }
+                search.relax(current_index, *target, candidate);
             }
         }
     }
@@ -382,7 +498,138 @@ pub(super) fn route_prepared(
         result.status = NavigationRouteStatus::Found;
         result.reason="Minimum portal/link-anchor route; walking segments stay within center-safe regions and explicit traversal segments require physical execution".into();
         result.distance = distance;
-        fill_path(bake, &mut result, end, &predecessors);
+        fill_path(bake, graph, &mut result, end, &search.predecessors);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    #[test]
+    fn adjacency_retains_direction_and_id_order_without_global_edge_scans() {
+        let id = |n: usize| format!("ed100000-0000-4000-8000-{n:012x}");
+        let clearance = NavigationClearance {
+            radius: 0.5,
+            height: 2.,
+        };
+        let mut mesh = NavigationMesh {
+            regions: BTreeMap::new(),
+            portals: BTreeMap::new(),
+            links: BTreeMap::new(),
+        };
+        for i in 0..32 {
+            let x = i as f32;
+            mesh.regions.insert(
+                id(i),
+                NavigationRegion {
+                    vertices: vec![[x, 0., 0.], [x, 0., 1.], [x + 1., 0., 1.], [x + 1., 0., 0.]],
+                    clearance,
+                },
+            );
+            if i > 0 {
+                mesh.portals.insert(
+                    id(100 + i),
+                    NavigationPortal {
+                        from: id(i - 1),
+                        to: id(i),
+                        endpoints: [[x, 0., 0.], [x, 0., 1.]],
+                        bidirectional: i % 2 == 0,
+                    },
+                );
+            }
+        }
+        mesh.links.insert(
+            id(200),
+            NavigationLink {
+                from: id(0),
+                to: id(31),
+                entry: [0.5, 0., 0.5],
+                exit: [31.5, 0., 0.5],
+                kind: crate::NavigationLinkKind::Ride,
+                clearance,
+                enabled: true,
+                extra_cost: 0.,
+            },
+        );
+        let bake = bake_navigation(&mesh).unwrap();
+        let graph = RouteGraph::new(&bake);
+        assert!(graph.states.windows(2).all(|pair| pair[0] < pair[1]));
+        let mut examined = 0;
+        for (region, exits) in &graph.exits {
+            let expected: Vec<_> = bake
+                .portals
+                .iter()
+                .filter_map(|(id, p)| {
+                    let target = if &p.from == region {
+                        &p.to
+                    } else if p.bidirectional && &p.to == region {
+                        &p.from
+                    } else {
+                        return None;
+                    };
+                    Some((id.clone(), target.clone()))
+                })
+                .collect();
+            let actual: Vec<_> = exits
+                .portals
+                .iter()
+                .map(|(id, target)| (id.clone(), graph.states[*target].region.clone()))
+                .collect();
+            assert_eq!(actual, expected);
+            let expected_links: Vec<_> = bake
+                .links
+                .iter()
+                .filter(|(_, l)| &l.from == region)
+                .map(|(id, l)| (id.clone(), l.to.clone()))
+                .collect();
+            let actual_links: Vec<_> = exits
+                .links
+                .iter()
+                .map(|(id, target)| (id.clone(), graph.states[*target].region.clone()))
+                .collect();
+            assert_eq!(actual_links, expected_links);
+            examined += exits.portals.len() + exits.links.len();
+        }
+        // Count edges examined in one expansion per region: incidence, not all
+        // edges times all regions. This check is independent of wall-clock load.
+        assert_eq!(examined, 47);
+        assert_eq!(
+            bake.regions.len() * (bake.portals.len() + bake.links.len()),
+            1024
+        );
+    }
+
+    #[test]
+    fn frontier_decrease_key_ties_and_settlement_are_bounded() {
+        let mut search = Search::new(4, 0);
+        assert_eq!(search.frontier.pop_first(), Some((Cost(0.), 0)));
+        search.settled[0] = true;
+        search.relax(0, 1, 8.);
+        search.relax(0, 2, 4.);
+        search.relax(0, 3, 4.);
+        search.relax(2, 1, 4.);
+        search.relax(3, 1, 4.); // Equal cost must retain the first predecessor.
+        search.relax(1, 0, 0.); // Settled states never reopen.
+        assert_eq!(search.frontier.len(), 3);
+        assert_eq!(search.predecessors[1], Some(2));
+        assert_eq!(search.frontier.pop_first(), Some((Cost(4.), 1)));
+        assert_eq!(search.frontier.pop_first(), Some((Cost(4.), 2)));
+        assert_eq!(search.frontier.pop_first(), Some((Cost(4.), 3)));
+        assert!(search.frontier.is_empty());
+        assert!(Cost(-0.) < Cost(0.));
+    }
+
+    #[test]
+    fn repeated_improvements_replace_instead_of_accumulating_queue_entries() {
+        let mut search = Search::new(2, 0);
+        for cost in (1..1000).rev() {
+            search.relax(0, 1, cost as f32);
+            assert_eq!(search.frontier.len(), 2);
+        }
+        assert_eq!(search.frontier.pop_first(), Some((Cost(0.), 0)));
+        assert_eq!(search.frontier.pop_first(), Some((Cost(1.), 1)));
+        assert!(search.frontier.is_empty());
+    }
 }

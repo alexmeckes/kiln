@@ -457,6 +457,9 @@ complete original document guards for authored source edits.
 `docs/navigation.md` defines static world-space navigation surfaces, bounded planar
 recipe preparation and capsule followers. Preparation is read-only; persist the
 candidate through guarded scene operations. Route clearance includes physics skin.
+Prepared search indexes are derived from admitted immutable geometry, never save
+authority. Preserve UUID/cost tie order, visited counts and budget outcomes when
+changing the frontier or adjacency layout; restoration rebuilds the index.
 Game policy runs before `navigation.follow`; only `physics.step` moves capsules.
 Inspect `navigation.complete` receipts for actual motion. Navigation and root motion
 cannot share displacement authority; physical blockers do not silently edit a mesh. Explicit carving subtracts sampled AABBs from immutable surfaces per capsule profile; restore uses saved samples, not pending live obstacle edits. Ride links require explicit carrier/station bindings; physics alone owns support carry, while navigation retains replayable dock/board/ride/leave decisions.
