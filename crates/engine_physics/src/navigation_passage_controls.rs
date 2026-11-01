@@ -10,6 +10,28 @@ pub fn request_navigation_passage(
     side: usize,
     goal: Option<[f32; 3]>,
 ) -> Result<ReservationId, String> {
+    if routes::tracks(world, actor) {
+        return Err("Logical route travel owns passage admission; use move_navigation_to".into());
+    }
+    request(world, actor, passage, side, goal, false)
+}
+pub(super) fn request_for_route(
+    world: &mut EngineWorld,
+    actor: &str,
+    passage: &str,
+    side: usize,
+    goal: Option<[f32; 3]>,
+) -> Result<ReservationId, String> {
+    request(world, actor, passage, side, goal, true)
+}
+fn request(
+    world: &mut EngineWorld,
+    actor: &str,
+    passage: &str,
+    side: usize,
+    goal: Option<[f32; 3]>,
+    automatic: bool,
+) -> Result<ReservationId, String> {
     let state = world
         .resource::<Passages>()
         .ok_or("Install PhysicsNavigationPassagesPlugin")?;
@@ -115,6 +137,7 @@ pub fn request_navigation_passage(
     // a trusted-system error; ordinary project callers use edited_candidate.
     set_navigation_destination(world, &actor.entity_id, target)?;
     let r = Request {
+        automatic,
         observation: NavigationPassageObservation {
             request: request.clone(),
             actor: actor.clone(),
@@ -242,6 +265,19 @@ pub fn retry_navigation_passage(
     Ok(())
 }
 pub fn take_navigation_passage(
+    world: &mut EngineWorld,
+    request: &ReservationId,
+) -> Result<Option<NavigationPassageObservation>, String> {
+    if world.resource::<Passages>().is_some_and(|s| {
+        s.requests
+            .values()
+            .any(|r| &r.observation.request == request && r.automatic)
+    }) {
+        return Err("Logical route travel owns this receipt acknowledgement".into());
+    }
+    take_for_route(world, request)
+}
+pub(super) fn take_for_route(
     world: &mut EngineWorld,
     request: &ReservationId,
 ) -> Result<Option<NavigationPassageObservation>, String> {

@@ -11,6 +11,10 @@ and bounds through `engine discover`; it is not enabled by the default factory.
 The [existing fixture](../crates/engine_physics/examples/support/navigation_passage_fixture.rs)
 shows the complete builder, authored passage and public calls.
 
+For normal move/cancel controls across several doors, add explicit
+[route portal bindings](navigation-route-passages.md). The manual API below remains
+for unbound meshes; automatic travel owns its own admission and acknowledgement.
+
 ## Author and request
 
 Add `engine.navigation_passage@1` to a stable entity. `mesh` identifies its

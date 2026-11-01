@@ -1,5 +1,14 @@
 //! Opt-in physical passage coordination over the core FIFO reservation ledger.
 use super::*;
+#[path = "navigation_passage_routes.rs"]
+mod routes;
+pub use routes::{
+    NAVIGATION_PASSAGE_ROUTE, NAVIGATION_PASSAGE_ROUTES, NavigationPassageRoute,
+    NavigationPassageRouteObservation, inspect_navigation_passage_route,
+};
+pub(super) use routes::{
+    control as route_control, observation as route_observation, sample as route_sample,
+};
 #[path = "navigation_passage_controls.rs"]
 mod controls;
 #[path = "navigation_passage_runtime.rs"]
@@ -108,6 +117,8 @@ struct Pool {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    #[serde(default)]
+    automatic: bool,
     observation: NavigationPassageObservation,
     pool: ReservationPoolId,
     scope: ScopeId,
@@ -363,6 +374,7 @@ impl Plugin for PhysicsNavigationPassagesPlugin {
             complete,
         )?;
         b.add_restore_validator(validate_world);
+        routes::register(b)?;
         Ok(())
     }
 }
