@@ -49,7 +49,8 @@ of the kernel, renderer and device callbacks. Follow the existing
 
 ## Where assembly lives
 
-UI and input can be selected independently with the [focused plugins](feature-bundles.md).
+UI, input, property targets and tweens can be selected independently with the
+[focused plugins](feature-bundles.md).
 Other domains retain their existing plugin and full-bundle contracts.
 
 The public domain modules in `crates/engine_features/src/` own their mechanisms.
@@ -61,6 +62,8 @@ owns default assembly:
 - `runtime.rs`: system scheduling, startup, world validation and reconciliation.
 - `ui_bundle.rs` and `input_bundle.rs`: shared registrations and lifecycle wiring
   used by both focused plugins and the full bundle.
+- `tween_bundle.rs`: focused composition over shared property adapters and tween
+  execution; it does not install sequence playback or target component owners.
 
 `FeaturesTypesPlugin` and `FeaturesPlugin` remain public crate-root types.
 Moving assembly does not change their Rust identities, registration order,

@@ -6,6 +6,9 @@ use engine_model::{EntityDef, Scene};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+#[path = "support/tween_bundles.rs"]
+mod tween_bundles;
+
 fn id(index: u32) -> String {
     format!("b9000000-0000-4000-8000-{index:012}")
 }
@@ -245,7 +248,19 @@ pub fn run_ui_input_bundles() -> String {
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
-    println!("{}", run_ui_input_bundles());
+    if std::env::args().any(|arg| arg == "--tweens") {
+        println!("{}", run_ui_tween_bundles());
+    } else {
+        println!("{}", run_ui_input_bundles());
+    }
 }
 #[cfg(target_arch = "wasm32")]
 fn main() {}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn run_ui_tween_bundles() -> String {
+    match tween_bundles::run() {
+        Ok(result) => json!({"ok":true,"result":result}).to_string(),
+        Err(error) => json!({"ok":false,"error":error}).to_string(),
+    }
+}

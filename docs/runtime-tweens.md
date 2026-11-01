@@ -1,6 +1,10 @@
 # Runtime property tweens
 
-`FeaturesPlugin` installs bounded, runtime-created property tweens. Game code calls
+`TweenPlugin` installs bounded, runtime-created property tweens after
+`PropertyTargetsPlugin` (or a custom target registry). `FeaturesPlugin` continues
+to install the same mechanism as part of its full bundle. See
+[focused composition](feature-bundles.md#add-property-interpolation) for dependency
+and save-identity rules. Game code calls
 `start_tween` with a registered `SequenceTarget`, immutable end value, positive
 duration and easing. Start captures the target's current typed value. No authored
 sequence entity or game-specific component is required.
@@ -84,7 +88,7 @@ subsystem animation clocks. Zero-time edits and restore do not advance it.
 Named time domains are explicit opt-in:
 
 ```rust,ignore
-// Install TimePlugin and FeaturesPlugin first.
+// Install TimePlugin and TweenPlugin (or FeaturesPlugin) first.
 builder.add_plugin(engine_features::TweenDomainsPlugin {
     domains: vec!["ui".into()],
 })?;

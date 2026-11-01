@@ -269,7 +269,9 @@ does not affect sequence state.
 
 Plugins extend `SequenceTargetRegistry::builtin()` with typed
 `SequenceTargetAdapter::component` adapters, then install that registry **before**
-adding `FeaturesPlugin`. Register the destination component first. The adapter
+adding `FeaturesPlugin` or the focused `TweenPlugin`. `PropertyTargetsPlugin`
+preserves an already installed custom registry and does not install playback.
+Register the destination component first. The adapter
 receives the actual Rust component type, validates a cloned candidate, and only
 then publishes a write. No generic JSON setter is exposed.
 

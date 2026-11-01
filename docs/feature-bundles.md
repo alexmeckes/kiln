@@ -1,9 +1,11 @@
-# Focused UI and input composition
+# Focused feature composition
 
 A game can install UI and physical input maps without installing animation, rigs,
 audio, particles, terrain, navigation or behavior state machines. This is runtime
 composition: the Rust modules still share `engine_features`. It is not a Cargo
 feature gate or a promise of a smaller executable.
+Property targets and runtime tweens are also independently selectable, so UI can
+animate without installing sequence playback, rigs or other feature domains.
 
 ## Select the contracts explicitly
 
@@ -24,12 +26,15 @@ builder.add_plugin(InputPlugin)?;
 | `UiPlugin` | `UiTypesPlugin`, UI startup/reconciliation, four existing UI systems and restore validation | Register button/virtual-control actions and bound resources. Supply host rendering/input adapters. |
 | `InputTypesPlugin` | `engine.input_map@1` and its authored bounds | Authoring only; no runtime action checks. |
 | `InputPlugin` | `InputTypesPlugin` and action checks at startup, entity reconciliation, completed ticks and restoration | Register every mapped logical action; hosts call `map_inputs` on device samples. No scheduled input system is added. |
+| `PropertyTargetsPlugin` | Shared immutable typed property adapters | Install the target's component owner separately. No components, state or systems are added. |
+| `TweenPlugin` | Saved tween ledger, ownership-scope adapter, invariant validator and `features.tweens` | Install property targets first; select UI, clocks and ownership scopes as needed. |
 
 UI includes layout, styles, fonts, masks, viewports, world anchors, focus scopes,
 popups, drag/drop, widgets, collection controls, progress and localization.
 Their existing domain limits and device support remain in force; see
 [UI](ui.md), [controls](ui-controls.md) and [collections](ui-collections.md).
-The focused plugin does not install animation/sequencing to drive UI motion.
+The focused UI plugin does not install animation/sequencing to drive UI motion.
+Select the tween plugin below when interpolation is needed.
 
 UI and input can be selected separately, or together in either installation
 order. An action can be declared after the plugins, but must exist before world
@@ -48,6 +53,54 @@ Logical actions, [contexts/buffering](input-contexts.md), pause and lifetime
 ownership remain core primitives. Controller claims/feedback remain their
 [separate explicit contract](controller-input.md). Selecting `InputPlugin` does
 not invent contexts, actions, controller players or gameplay policy.
+
+## Add property interpolation
+
+```rust
+use engine_features::{PropertyTargetsPlugin, TweenPlugin, UiPlugin};
+
+builder.add_plugin(UiPlugin)?;
+builder.add_plugin(PropertyTargetsPlugin)?;
+builder.add_plugin(TweenPlugin)?;
+```
+
+`PropertyTargetsPlugin` installs the existing `SequenceTargetRegistry` with its
+stable builtin vocabulary. Despite the legacy name, the registry does not require
+sequence playback. Registration is idempotent and preserves a custom registry
+installed first; see [custom adapters](sequences.md#register-plugin-targets).
+This shared provider can also precede the full bundle without changing its
+catalog. Custom adapters must be installed before any tween scheduling, whose
+write declarations are derived from that immutable registry.
+
+Target vocabulary and available components are distinct: a `ui.offset` adapter
+does not install `UiMotion`, and registering `camera.offset` does not install
+a follow-camera owner. Target inspection reports unavailable components, while admission rejects
+missing properties/components, mismatched values, bounds and competing owners.
+Use `UiPlugin` for UI, and add `engine.ui_motion@1` to the animated entity for
+`ui.offset`. Responsive layout still owns authored rectangles; the offset applies
+after layout without taking over that ownership.
+
+`TweenPlugin` requires the property registry first and adds one scheduled system
+and one checkpointed resource. It shares execution, clamping, cancellation and
+restore validation with `FeaturesPlugin`. It adds no sequence, skeletal
+animation, audio or particle component types. Do not mix it with either full
+feature bundle or install it twice; `add_plugin` rejects those combinations
+transactionally. UI and tween plugins can be installed in either order once the
+property registry is available.
+
+Use [runtime tween controls](runtime-tweens.md) from startup, an edited candidate,
+or a system ordered before `features.tweens`. Ordinary gameplay tweens freeze on
+player pause. Install `TimePlugin` and then `TweenDomainsPlugin` after tween
+playback for named clocks; each selected clock adds its own scheduled callback.
+`OwnershipScopesPlugin` is needed only for scoped requests. Neither cancellation
+nor restoration reapplies a property, and destroyed target incarnations cannot
+write a later entity with the same UUID. Arbitrary trusted component writes are
+not automatically mediated: callers must honor target ownership.
+
+The focused tween schedule omits the full bundle's `features.sequence` ordering
+edge because that callback is absent. The full bundle retains its original edge
+and catalog. Catalog changes still invalidate exact checkpoints; a focused tween
+factory cannot load an old UI-only or full-bundle checkpoint by repinning it.
 
 ## Discovery and validation
 
@@ -91,6 +144,7 @@ checkpoint to the new composition.
 ```sh
 cargo test -p engine_features --test feature_bundles --locked -j2
 node scripts/check-feature-bundles.mjs test-results/NEW_DIRECTORY
+node scripts/check-feature-bundles.mjs test-results/NEW_TWEEN_DIRECTORY --tweens
 ```
 
 The proof reuses `scripts/fixtures/ui-controls.scene.json`, adding an input-map
@@ -120,6 +174,27 @@ input-context/pause plugins in both compositions:
 | Initial checkpoint JSON bytes | 10,871 | 10,195 |
 
 These measurements describe that fixture/build, not every game or future version.
+
+The `--tweens` extension uses the same UI fixture with two motion offsets. It
+compares focused and full compositions through gameplay pause, a fractional
+independent clock, exact completion, scoped cancellation, reject/replace/cancel,
+destruction and same-UUID recreation. Every operation also runs on a JSON-restored
+candidate; complete native/Wasm catalogs, snapshots, checkpoints and layouts must
+match at 11 boundaries per composition. The fixture measures UI/input alone,
+focused tweens and the full bundle with the same core time/scope plugins. Its
+independent clock accounts for a second tween callback; it requires one added
+resource and no added component types over UI/input alone. Callback counts exclude
+invariant validation; no wall-clock or device performance is inferred.
+
+Recorded on November 1, 2026 for this tween fixture (including its one independent
+clock and the same core time/scope plugins in all three configurations):
+
+| Measure | UI/input alone | Focused with tweens | Full with tweens |
+| --- | ---: | ---: | ---: |
+| Registered components | 58 | 58 | 142 |
+| Registered resources | 8 | 9 | 19 |
+| Scheduled callbacks per idle tick | 4 | 6 | 27 |
+| Checkpoint JSON bytes after four idle ticks | 10,475 | 10,527 | 11,151 |
 
 Use the shared SDK target with two jobs and at least 12 GiB free. The helper
 checks the evidence budget, retains complete JSON traces/report, and removes its
