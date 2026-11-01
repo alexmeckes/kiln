@@ -14,7 +14,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 KINDS = ("normal", "build", "dev")
 ROLES = {"foundation", "kernel", "domain", "presentation", "composition",
-         "game", "host", "authoring"}
+         "game", "host", "authoring", "compatibility"}
+
+
+def feature_closure(package, start):
+    pending, enabled = list(start), set()
+    while pending:
+        feature = pending.pop()
+        if feature not in enabled:
+            enabled.add(feature)
+            pending.extend(package.get("features", {}).get(feature, []))
+    return enabled
 
 
 def check(metadata, policy):
@@ -39,6 +49,10 @@ def check(metadata, policy):
             for dependency in rule[kind]:
                 if dependency not in packages:
                     reject("stale_dependency", f"{name}: unknown {kind} dependency {dependency}")
+        default = feature_closure(packages.get(name, {}), ["default"])
+        for feature in rule.get("forbidden_default_features", []):
+            if feature in default:
+                reject("compatibility_default", f"{name}: {feature} must remain opt-in")
 
     exceptions = set()
     for exception in policy.get("exceptions", []):
@@ -47,6 +61,20 @@ def check(metadata, policy):
                 or edge[2] not in KINDS or not exception.get("reason", "").strip()):
             reject("invalid_exception", f"Exception needs existing crates, kind and reason: {edge}")
         exceptions.add(edge)
+        feature = exception.get("activation_feature")
+        if feature and edge[0] in packages:
+            package = packages[edge[0]]
+            dependencies = [d for d in package["dependencies"]
+                            if d["name"] == edge[1] and (d.get("kind") or "normal") == edge[2]]
+            for dependency in dependencies:
+                alias = dependency.get("rename") or dependency["name"]
+                activation = "dep:" + alias
+                default = feature_closure(package, ["default"])
+                if (not dependency.get("optional")
+                        or activation not in feature_closure(package, [feature])
+                        or feature in default or activation in default or alias in default
+                        or any(value.startswith(alias + "/") for value in default)):
+                    reject("compatibility_gate", f"{edge[0]} -> {edge[1]} must be optional behind {feature}")
 
     graph = {name: set() for name in packages}
     edges = set()
@@ -156,6 +184,25 @@ def self_test():
     expect(data, rules)
     data["packages"][0]["dependencies"][0]["kind"] = None
     expect(data, rules, "forbidden_dependency")
+    data = copy.deepcopy(metadata)
+    data["packages"][1]["dependencies"][0].update({"optional": True, "rename": "compat"})
+    data["packages"][1]["features"] = {"default": [], "legacy": ["dep:compat"]}
+    rules = copy.deepcopy(policy)
+    rules["exceptions"] = [{"from": "app", "to": "base", "kind": "normal",
+                            "reason": "Explicit compatibility", "activation_feature": "legacy"}]
+    expect(data, rules)
+    data["packages"][1]["dependencies"][0]["optional"] = False
+    expect(data, rules, "compatibility_gate")
+    data["packages"][1]["dependencies"][0]["optional"] = True
+    data["packages"][1]["features"].update({"default": ["indirect"], "indirect": ["dep:compat"]})
+    expect(data, rules, "compatibility_gate")
+    rules["crates"]["app"]["forbidden_default_features"] = ["legacy"]
+    data["packages"][1]["features"]["indirect"] = ["legacy"]
+    expect(data, rules, "compatibility_default")
+    data["packages"][1]["features"]["indirect"] = ["compat/default"]
+    expect(data, rules, "compatibility_gate")
+    data["packages"][1]["features"]["indirect"] = ["compat?/default"]
+    expect(data, rules)
     return {"passed": True, "self_test_cases": cases}
 
 

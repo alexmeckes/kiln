@@ -43,7 +43,7 @@ fn engine(entities: BTreeMap<String, EntityDef>) -> Engine {
     builder.add_plugin(ActivationPlugin).unwrap();
     let scene = Scene {
         entities,
-        ..engine_model::sample_scene()
+        ..engine_legacy::sample_scene()
     };
     builder.build(scene, 1).unwrap()
 }
@@ -359,7 +359,7 @@ fn empty_index_and_missing_plugin_are_explicit() {
         .build(
             Scene {
                 entities: BTreeMap::new(),
-                ..engine_model::sample_scene()
+                ..engine_legacy::sample_scene()
             },
             1,
         )

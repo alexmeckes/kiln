@@ -1727,13 +1727,13 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         sdk_crate("engine_model")
     );
     let native = format!(
-        "{}[[bin]]\nname = \"engine_project\"\npath = \"src/main.rs\"\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {} }}\nengine_cli = {{ path = {} }}\n",
+        "{}[[bin]]\nname = \"engine_project\"\npath = \"src/main.rs\"\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {} }}\nengine_cli = {{ path = {}, default-features = false }}\n",
         package("engine_project_native"),
         sdk_crate("engine_runtime"),
         sdk_crate("engine_cli")
     );
     let web = format!(
-        "{}[lib]\ncrate-type = [\"cdylib\"]\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {} }}\nengine_web = {{ path = {}, features = [\"webgl\"] }}\nwasm-bindgen = \"={BINDGEN_VERSION}\"\n",
+        "{}[lib]\ncrate-type = [\"cdylib\"]\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {} }}\nengine_web = {{ path = {}, default-features = false, features = [\"webgpu\", \"webgl\"] }}\nwasm-bindgen = \"={BINDGEN_VERSION}\"\n",
         package("engine_project_web"),
         sdk_crate("engine_runtime"),
         sdk_crate("engine_web")
@@ -1872,6 +1872,32 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaffold_opts_out_of_bundled_game_in_both_hosts() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path().join("game");
+        scaffold(&project).unwrap();
+        for (host, dependency) in [("app_native", "engine_cli"), ("app_web", "engine_web")] {
+            let source = fs::read_to_string(project.join(host).join("Cargo.toml")).unwrap();
+            let manifest: toml::Value = toml::from_str(&source).unwrap();
+            assert_eq!(
+                manifest["dependencies"][dependency]["default-features"].as_bool(),
+                Some(false)
+            );
+            if host == "app_web" {
+                assert_eq!(
+                    manifest["dependencies"][dependency]["features"]
+                        .as_array()
+                        .unwrap(),
+                    &vec![
+                        toml::Value::String("webgpu".into()),
+                        toml::Value::String("webgl".into())
+                    ]
+                );
+            }
+        }
+    }
 
     /// Profile independent admission costs without compiling a game. A retained
     /// publication may be stale: integrity is checked, but these timings do not

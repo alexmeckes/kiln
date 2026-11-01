@@ -43,7 +43,7 @@ pub fn target(x: f32) -> EntityDef {
     e
 }
 pub fn scene() -> Scene {
-    let mut s = engine_model::sample_scene();
+    let mut s = engine_legacy::sample_scene();
     s.id = "ed000000-0000-4000-8000-000000000000".into();
     s.entities = BTreeMap::from([(OWNER.into(), entity(-10.)), (TARGET.into(), target(0.))]);
     s

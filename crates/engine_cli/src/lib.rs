@@ -48,7 +48,7 @@ pub mod verification;
 pub mod world;
 
 use clap::{Parser, Subcommand};
-use engine_model::sample_scene;
+use engine_legacy::sample_scene;
 use engine_runtime::{InputFrame, Simulation};
 use serde::Serialize;
 use serde_json::{Value, json};

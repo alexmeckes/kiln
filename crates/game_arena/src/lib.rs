@@ -3,6 +3,8 @@
 //! This first slice uses an explicit kinematic XZ collision model. Rendering,
 //! clocks, filesystems, and browser APIs are deliberately absent from this crate.
 
+pub mod composition;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_ecs::prelude::{Component, Entity, World};
@@ -20,44 +22,8 @@ const MAX_EVENTS: usize = 64;
 // Leave room for authored timers while keeping JSON counters exactly representable in JavaScript.
 const MAX_TICK: u64 = 9_007_199_254_704_991;
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct InputFrame {
-    pub move_x: f32,
-    pub move_z: f32,
-    pub dash: bool,
-}
-
-impl InputFrame {
-    fn validate(self) -> Result<(), String> {
-        if !self.move_x.is_finite()
-            || !self.move_z.is_finite()
-            || self.move_x.abs() > 1.0
-            || self.move_z.abs() > 1.0
-        {
-            return Err("input axes must be finite numbers between -1 and 1".into());
-        }
-        Ok(())
-    }
-}
-
 pub use engine_core::{GameEvent, RenderEntity};
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Snapshot {
-    pub tick: u64,
-    pub seed: u64,
-    pub score: u32,
-    pub player_health: u32,
-    pub dash_ready_tick: u64,
-    pub dash_until_tick: u64,
-    pub player_id: String,
-    pub status: String,
-    pub scene_revision: String,
-    pub state_hash: String,
-    pub entities: Vec<RenderEntity>,
-    pub events: Vec<GameEvent>,
-}
+pub use engine_legacy::{InputFrame, Snapshot};
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -202,7 +168,7 @@ fn random(state: &mut u64) -> u64 {
 
 impl ArenaSimulation {
     pub fn new(scene: Scene, seed: u64) -> Result<Self, String> {
-        let diagnostics = scene.validate();
+        let diagnostics = scene.validate_with_registry(&engine_legacy::default_registry());
         if !diagnostics.is_empty() {
             return Err(serde_json::to_string(&diagnostics).unwrap());
         }
@@ -748,7 +714,8 @@ fn move_against_walls(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_model::{EntityDef, sample_scene};
+    use engine_legacy::sample_scene;
+    use engine_model::EntityDef;
     use serde_json::json;
 
     #[test]
@@ -784,7 +751,7 @@ mod tests {
 
     #[test]
     fn future_arena_asset_declarations_cannot_be_silently_discarded() {
-        let mut catalog = engine_model::default_registry().catalog();
+        let mut catalog = engine_legacy::default_registry().catalog();
         catalog["components"]["game.player@1"]["asset_references"] = json!([{
             "kind":"texture","path":[{"kind":"field","name":"portrait","optional":false}],
         }]);
@@ -1145,23 +1112,8 @@ mod tests {
 }
 
 use engine_core::{
-    EngineBuilder, EngineWorld, InputState, Plugin, Presentation, SystemDescriptor, TickContext,
-    Transform,
+    EngineBuilder, EngineWorld, Plugin, Presentation, SystemDescriptor, TickContext, Transform,
 };
-
-impl InputFrame {
-    pub fn into_input_state(self) -> Result<InputState, String> {
-        self.validate()?;
-        Ok(InputState {
-            actions: BTreeMap::from([
-                ("move_x".into(), self.move_x),
-                ("move_z".into(), self.move_z),
-                ("dash".into(), if self.dash { 1. } else { 0. }),
-            ]),
-            messages: Vec::new(),
-        })
-    }
-}
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -1184,7 +1136,7 @@ impl Plugin for ArenaTypesPlugin {
             0.,
             1.,
         )?;
-        let catalog = engine_model::default_registry().catalog();
+        let catalog = engine_legacy::default_registry().catalog();
         builder.register_component::<PlayerConfig>(
             "game.player@1",
             arena_component_descriptor(&catalog, "game.player@1")?,
@@ -1202,7 +1154,7 @@ impl Plugin for ArenaTypesPlugin {
         )?;
         builder
             .model_registry_mut()
-            .register_scene_validator("game.arena.rules@1", engine_model::arena_scene_rules)?;
+            .register_scene_validator("game.arena.rules@1", engine_legacy::arena_scene_rules)?;
         builder.add_startup_system(
             SystemDescriptor::new("arena.presentation").writes("engine.presentation@1"),
             decorate,
@@ -1233,7 +1185,7 @@ fn validate_authored(kind: &str, value: &impl Serialize) -> Result<(), String> {
     static REGISTRY: std::sync::OnceLock<engine_model::ComponentRegistry> =
         std::sync::OnceLock::new();
     let diagnostics = REGISTRY
-        .get_or_init(engine_model::default_registry)
+        .get_or_init(engine_legacy::default_registry)
         .validate_component(kind, &value);
     if diagnostics.is_empty() {
         Ok(())
@@ -1336,7 +1288,7 @@ fn validate_state(state: &State) -> Result<(), String> {
 }
 fn initialize_arena(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     let mut scene = world.scene()?;
-    let legacy = engine_model::default_registry();
+    let legacy = engine_legacy::default_registry();
     for entity in scene.entities.values_mut() {
         entity.components.retain(|name, _| legacy.contains(name));
     }

@@ -41,7 +41,7 @@ fn entity(index: usize) -> EntityDef {
     }
 }
 fn scene() -> Scene {
-    let mut scene = engine_model::sample_scene();
+    let mut scene = engine_legacy::sample_scene();
     scene.entities = (0..64).rev().map(|i| (id(i), entity(i))).collect();
     scene
 }

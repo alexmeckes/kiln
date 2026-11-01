@@ -55,7 +55,7 @@ fn engine(entities: BTreeMap<String, EntityDef>, capacity: usize) -> Engine {
         .build(
             Scene {
                 entities,
-                ..engine_model::sample_scene()
+                ..engine_legacy::sample_scene()
             },
             1,
         )
@@ -329,7 +329,7 @@ fn invalid_authored_shape_and_nonuniform_spheres_fail_admission_or_sample() {
             b.build(
                 Scene {
                     entities: BTreeMap::from([(ROOT.into(), entity([0.; 3], shape))]),
-                    ..engine_model::sample_scene()
+                    ..engine_legacy::sample_scene()
                 },
                 1
             )
@@ -573,7 +573,7 @@ fn retained_reset_and_missing_opt_in_are_explicit() {
         .build(
             Scene {
                 entities: BTreeMap::new(),
-                ..engine_model::sample_scene()
+                ..engine_legacy::sample_scene()
             },
             1,
         )
@@ -592,7 +592,7 @@ fn retained_reset_and_missing_opt_in_are_explicit() {
         .build(
             Scene {
                 entities: BTreeMap::new(),
-                ..engine_model::sample_scene()
+                ..engine_legacy::sample_scene()
             },
             1,
         )

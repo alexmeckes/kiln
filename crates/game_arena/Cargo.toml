@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 [dependencies]
+engine_legacy = { workspace = true, features = ["arena-schema"] }
 engine_core.workspace = true
 engine_model.workspace = true
 bevy_ecs.workspace = true

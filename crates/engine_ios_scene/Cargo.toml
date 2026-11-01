@@ -8,6 +8,8 @@ publish = false
 crate-type = ["staticlib", "rlib"]
 
 [features]
+default = ["bundled-arena"]
+bundled-arena = ["engine_desktop/bundled-arena"]
 # A per-game wrapper sets this and exports `engine_scene_start` itself with
 # `export_scene_entry!`, so its factory reaches the host without another C function.
 bind-factory = []

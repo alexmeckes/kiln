@@ -1,6 +1,6 @@
 use engine_cli::store::{ApplyRequest, SceneStore, atomic_write_new, digest};
 use engine_cli::{Cli, Command, execute};
-use engine_model::sample_scene;
+use engine_legacy::sample_scene;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
@@ -340,7 +340,7 @@ fn native_simulation_is_repeatable_and_bounded() {
 fn simulation_wire_numbers_match_direct_typed_runtime_serialization() {
     let fixture = Fixture::new();
     let scene =
-        engine_model::Scene::from_json(std::str::from_utf8(&fixture.original).unwrap()).unwrap();
+        engine_runtime::parse_scene(std::str::from_utf8(&fixture.original).unwrap()).unwrap();
     let simulation = engine_runtime::Simulation::new(scene, 41).unwrap();
     let expected_snapshot: Value =
         serde_json::from_slice(&serde_json::to_vec(&simulation.snapshot()).unwrap()).unwrap();

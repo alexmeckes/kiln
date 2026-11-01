@@ -16,4 +16,5 @@ libm.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+engine_legacy = { workspace = true, features = ["arena-schema"] }
 wasm-bindgen.workspace = true

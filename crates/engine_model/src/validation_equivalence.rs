@@ -587,12 +587,18 @@ fn label_capacity_and_early_limit_control_flow_match() {
 #[test]
 fn builtin_capsule_shape_contract_is_identical_in_legacy_and_optimized_loops() {
     let registry = default_registry();
-    let mut source = sample_scene();
+    let mut source: Scene =
+        serde_json::from_str(include_str!("../../../examples/arena.scene.json")).unwrap();
+    for entity in source.entities.values_mut() {
+        entity
+            .components
+            .retain(|name, _| !name.starts_with("game."));
+    }
     fn player_shape(source: &mut Scene) -> &mut Value {
         source
             .entities
             .values_mut()
-            .find(|entity| entity.components.contains_key(PLAYER))
+            .find(|entity| entity.components.contains_key(SHAPE))
             .unwrap()
             .components
             .get_mut(SHAPE)

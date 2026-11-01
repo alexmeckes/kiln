@@ -123,13 +123,16 @@ fn session() -> WorldSession {
     WorldSession::from_builder(bundle(), 17, builder()).unwrap()
 }
 
+#[cfg(feature = "bundled-arena")]
 #[test]
 fn bundled_factory_keeps_generic_and_arena_worlds_stable_across_save_restore() {
     for arena in [false, true] {
         let mut source = bundle();
         if arena {
             for scene in source.scenes.values_mut() {
-                scene.entities.extend(engine_model::sample_scene().entities);
+                scene
+                    .entities
+                    .extend(engine_legacy::sample_scene().entities);
             }
         }
         let mut game = WorldSession::new(source.clone(), 17).unwrap();
@@ -151,6 +154,7 @@ fn bundled_factory_keeps_generic_and_arena_worlds_stable_across_save_restore() {
     }
 }
 
+#[cfg(feature = "bundled-arena")]
 #[test]
 fn bundled_factory_rejects_mixed_arena_and_generic_worlds_before_startup() {
     let mut source = bundle();
@@ -159,7 +163,7 @@ fn bundled_factory_rejects_mixed_arena_and_generic_worlds_before_startup() {
         .get_mut(HUB)
         .unwrap()
         .entities
-        .extend(engine_model::sample_scene().entities);
+        .extend(engine_legacy::sample_scene().entities);
     let error = match WorldSession::new(source, 17) {
         Ok(_) => panic!("A mixed world requires an explicit application factory"),
         Err(error) => error,

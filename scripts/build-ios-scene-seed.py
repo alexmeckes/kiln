@@ -124,7 +124,7 @@ def project_wrapper(project, triple, destination):
     if manifest.count(binary) != 1 or 'engine_ios_scene' in manifest:
         raise ValueError('Unexpected iOS wrapper manifest shape')
     manifest = manifest.replace(binary, '[lib]\ncrate-type = ["staticlib"]\nname = "engine_ios_scene_game"\npath = "src/lib.rs"\n')
-    manifest += '\n[dependencies.engine_ios_scene]\nfeatures = ["bind-factory"]\npath = {}\n'.format(
+    manifest += '\n[dependencies.engine_ios_scene]\ndefault-features = false\nfeatures = ["bind-factory"]\npath = {}\n'.format(
         json.dumps(str(ROOT / 'crates/engine_ios_scene')))
     (destination / 'src').mkdir(parents=True)
     (destination / 'Cargo.toml').write_text(manifest)

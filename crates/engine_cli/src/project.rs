@@ -4,7 +4,8 @@ use crate::store::{
     ApplyRequest, SceneStore, atomic_write_new, catalog_revision, digest, read_bounded,
 };
 use crate::{Cli, CliError, Command, execute, wire_value};
-use engine_model::{Scene, sample_scene};
+use engine_legacy::sample_scene;
+use engine_model::Scene;
 use engine_runtime::{InputFrame, Simulation};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -228,7 +229,12 @@ impl Project {
         require_scene_extension(relative)?;
         let path = confined_path(&self.root, relative, true)?;
         let mut scene = match template {
-            "arena" => sample_scene(),
+            "arena" => {
+                if !cfg!(feature = "bundled-arena") {
+                    return Err(CliError::new("template_unavailable", "Arena templates require the bundled-arena feature; use empty or your game content", json!({"template":template})));
+                }
+                sample_scene()
+            },
             "empty" => Scene::from_json(&json!({"schema_version":1,"id":Uuid::new_v4().to_string(),"label":"Untitled scene","entities":{}}).to_string()).map_err(|diagnostics| CliError::new("validation_failed","Empty scene is invalid",json!({"diagnostics":diagnostics})))?,
             _ => return Err(CliError::new("unknown_template","Supported templates are empty and arena",json!({"template":template}))),
         };

@@ -52,7 +52,7 @@ fn engine(capacity: usize) -> Engine {
                     (CHILD.into(), entity(Some(ROOT), [2., 0., 4.])),
                     (OTHER.into(), entity(None, [-10., 0., 0.])),
                 ]),
-                ..engine_model::sample_scene()
+                ..engine_legacy::sample_scene()
             },
             1,
         )
@@ -273,7 +273,7 @@ fn retained_mode_requires_the_journal() {
         .build(
             Scene {
                 entities: BTreeMap::new(),
-                ..engine_model::sample_scene()
+                ..engine_legacy::sample_scene()
             },
             1,
         )

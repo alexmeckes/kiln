@@ -9,10 +9,12 @@ name = "engine"
 path = "src/main.rs"
 
 [features]
-default = []
+bundled-arena = ["engine_runtime/bundled-arena", "engine_legacy/arena-schema"]
+default = ["bundled-arena"]
 native-capture = ["engine_desktop/capture"]
 
 [dependencies]
+engine_legacy.workspace = true
 engine_assets.workspace = true
 engine_physics.workspace = true
 engine_physics2d.workspace = true
@@ -44,4 +46,5 @@ rustix = { version = "=1.1.5", features = ["fs", "process"] }
 sha2 = { workspace = true, features = ["asm"] }
 
 [dev-dependencies]
+engine_legacy = { workspace = true, features = ["arena-schema"] }
 bevy_ecs.workspace = true

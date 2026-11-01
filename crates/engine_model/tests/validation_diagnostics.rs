@@ -13,13 +13,6 @@ fn numeric_diagnostics_retain_order_paths_and_messages() {
             format!("Expected a finite number in [{min}, {max}]."),
         )
     };
-    let integer = |path, min, max| {
-        Diagnostic::new(
-            "integer_out_of_range",
-            path,
-            format!("Expected an integer in [{min}, {max}]."),
-        )
-    };
     assert_eq!(
         registry.validate_component(
             "engine.transform3d@1",
@@ -39,39 +32,6 @@ fn numeric_diagnostics_retain_order_paths_and_messages() {
             ),
         ]
     );
-    assert_eq!(
-        registry.validate_component(
-            "game.player@1",
-            &json!({
-                "speed":101,"dash_speed":0,"dash_ticks":601,"cooldown_ticks":0,"health":10001
-            })
-        ),
-        vec![
-            number("/speed", "0.001", "100"),
-            number("/dash_speed", "0.001", "100"),
-            Diagnostic::new(
-                "invalid_dash_speed",
-                "/dash_speed",
-                "Dash speed must be at least movement speed."
-            ),
-            integer("/dash_ticks", 1, 600),
-            integer("/cooldown_ticks", 1, 36000),
-            integer("/health", 1, 10000),
-            Diagnostic::new(
-                "invalid_cooldown",
-                "/cooldown_ticks",
-                "Cooldown must be at least the dash duration."
-            ),
-        ]
-    );
-    assert_eq!(registry.validate_component("engine.rigid_body@1", &json!({
-        "kind":"wrong","mass":0,"restitution":2,"friction":11,"gravity_scale":-11,"velocity":[-1001,0,1001]
-    })), vec![
-        Diagnostic::new("invalid_component", "/kind", "Expected dynamic, fixed, or kinematic."),
-        number("/mass", "0.001", "100000"), number("/restitution", "0", "1"),
-        number("/friction", "0", "10"), number("/gravity_scale", "-10", "10"),
-        number("/velocity/0", "-1000", "1000"), number("/velocity/2", "-1000", "1000"),
-    ]);
 }
 
 #[test]

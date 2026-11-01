@@ -486,7 +486,7 @@ mod tests {
         std::thread::spawn(|| {
             install_application(factory).unwrap();
             assert!(has_application());
-            let mut scene = engine_model::sample_scene();
+            let mut scene = engine_legacy::sample_scene();
             scene.entities.clear();
             let id = "20000000-0000-4000-8000-000000000001";
             scene.entities.insert(
@@ -534,7 +534,7 @@ mod tests {
     }
     #[test]
     fn empty_and_static_scenes_need_no_player() {
-        let mut scene = engine_model::sample_scene();
+        let mut scene = engine_legacy::sample_scene();
         scene.entities.clear();
         let mut simulation = Simulation::new(scene, 1).unwrap();
         simulation.advance(10, InputFrame::default()).unwrap();
@@ -545,9 +545,10 @@ mod tests {
         simulation.restore(checkpoint).unwrap();
         assert_eq!(simulation.snapshot().tick, 10);
     }
+    #[cfg(feature = "bundled-arena")]
     #[test]
     fn arena_runs_through_registered_kernel_and_restores() {
-        let scene = engine_model::sample_scene();
+        let scene = engine_legacy::sample_scene();
         let mut run = Simulation::new(scene.clone(), 17).unwrap();
         run.advance(
             120,
@@ -573,9 +574,10 @@ mod tests {
                 .any(|s| s["name"] == "arena.gameplay")
         );
     }
+    #[cfg(feature = "bundled-arena")]
     #[test]
     fn preview_accepts_rotated_or_parented_arena_content_without_playing() {
-        let mut scene = engine_model::sample_scene();
+        let mut scene = engine_legacy::sample_scene();
         let parent = scene
             .entities
             .iter()

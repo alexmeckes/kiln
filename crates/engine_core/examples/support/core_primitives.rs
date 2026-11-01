@@ -52,7 +52,7 @@ pub fn entity(parent: Option<&str>, x: f32) -> EntityDef {
     }
 }
 pub fn scene() -> Scene {
-    let mut s = engine_model::sample_scene();
+    let mut s = engine_legacy::sample_scene();
     s.entities = BTreeMap::from([
         (ROOT.into(), entity(None, 4.)),
         (CHILD.into(), entity(Some(ROOT), 1.)),

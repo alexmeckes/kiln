@@ -13,6 +13,7 @@ different consumers. Start with this map to choose an owner, then use the
 | Kernel primitives | `engine_core` | Typed state, entities/lifetimes, time, signals, actions, scheduling, checkpoints and presentation samples. No features, physics, runtime or game dependency. |
 | Domain mechanisms and composed systems | `engine_features`, `engine_physics`, `engine_physics2d` | Reusable animation, navigation, UI, audio and physics behavior. `engine_features` includes both small mechanisms and systems composed from them; it is not a bag of equally low-level primitives. Physics consumes feature contracts; features do not depend on the solver crates. |
 | Presentation | `engine_render` | Read-only GPU rendering from sampled data. Depends on domain data, never runtime sessions, game rules or host adapters. |
+| Compatibility adapters | `engine_legacy` | Explicit old wire formats; arena schemas require `arena-schema`. Registers nothing implicitly. |
 | Application composition | `engine_runtime` | Factories, plugin assembly, recipes, sessions, scene admission and save envelopes. Chooses and wires mechanisms. |
 | Game policy | `game_arena` or an independent game's crate | Health, rewards, win conditions and game-specific ability/AI rules. Game plugins register against lower-level contracts. |
 | Hosts | `engine_web`, `engine_desktop`, `engine_android`, `engine_ios`, `engine_ios_scene` | Translate platform input, UI, audio, rendering and persistence into shared contracts. They do not define simulation rules. |
@@ -66,24 +67,21 @@ applications and generic runtime services. Its
 [recipes](../crates/engine_runtime/src/recipes/mod.rs) compose supported gameplay
 wiring. These are separate from the reusable domain modules they install.
 
-### Explicit legacy exception
+### Explicit optional compatibility
 
-`engine_runtime` still has a production dependency on `game_arena` for the bundled
-default application and legacy `InputFrame`/`Snapshot` API. Direct arena plugin
-installation and that facade live in
-[compatibility](../crates/engine_runtime/src/compatibility/mod.rs). Existing root
-exports and `Simulation` methods remain available.
+The generic runtime has no default features or arena registrations. Stock hosts
+explicitly enable `bundled-arena`; independent wrappers disable host defaults.
+The optional runtime-to-game edge remains a source-compatibility boundary,
+checked by policy and by resolved production dependency graphs.
 
-`engine_model::default_registry` also retains legacy arena schema/validation
-for old scene tools. The generic `EngineBuilder` starts with `builtin_registry`
-and obtains game types through plugins. This compatibility surface is not a
-claim that every function in the foundation crate is game-neutral.
+Arena selection rules live in `game_arena::composition`. Legacy schemas and
+physics authoring adapters live in `engine_legacy` behind `arena-schema`;
+`engine_model::default_registry` is engine-only. Existing runtime input/snapshot
+wire methods remain available without requiring the arena game.
 
-This is an acknowledged dependency exception, not a generic primitive. New game
-rules belong in game crates and new integrations use the selected application
-factory and logical-action runtime. Removing the dependency entirely requires a
-separate compatibility migration; moving its code does not remove it from Cargo
-or from bundled catalogs.
+See [arena isolation and migration](arena-isolation.md) for the feature matrix,
+Rust API changes, old-scene parsing, save limits and repeatable checks. This
+separation does not imply runtime plugin unloading or guaranteed frame-rate gains.
 
 ## Keep the boundary reviewable
 

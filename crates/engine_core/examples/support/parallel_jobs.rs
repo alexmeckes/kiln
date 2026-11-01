@@ -66,7 +66,7 @@ fn digest(seed: u32, index: u32, iterations: u32) -> u32 {
     value
 }
 fn scene() -> Scene {
-    let mut s = engine_model::sample_scene();
+    let mut s = engine_legacy::sample_scene();
     s.id = "aa000000-0000-4000-8000-000000000000".into();
     let entity = EntityDef {
         label: "Captured work owner".into(),

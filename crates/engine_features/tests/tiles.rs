@@ -176,7 +176,7 @@ fn projection_drift_is_rejected_even_without_collision_or_runtime_systems() {
         json!({"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}),
     );
     let id = "b0000000-0000-4000-8000-000000000001";
-    let mut scene = engine_model::sample_scene();
+    let mut scene = engine_legacy::sample_scene();
     scene.entities = BTreeMap::from([(
         id.into(),
         EntityDef {

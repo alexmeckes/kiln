@@ -1,6 +1,7 @@
 //! Compatibility-only physics authoring validation for `default_registry`.
 //! Runtime PhysicsPlugin registers its own richer types through EngineBuilder.
-use crate::{BODY, ComponentRegistry, Diagnostic, Scene, TRANSFORM, check_number, parse_component};
+use engine_model::validation_helpers::{check_number, parse_component};
+use engine_model::{BODY, ComponentRegistry, Diagnostic, Scene, TRANSFORM};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;

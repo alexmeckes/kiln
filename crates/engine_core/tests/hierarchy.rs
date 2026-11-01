@@ -26,7 +26,7 @@ fn entity(parent: Option<&str>, transformed: bool) -> EntityDef {
 fn engine() -> Engine {
     let mut builder = EngineBuilder::new();
     builder.add_plugin(ActivationPlugin).unwrap();
-    let mut scene = engine_model::sample_scene();
+    let mut scene = engine_legacy::sample_scene();
     scene.entities = BTreeMap::from([
         (ROOT.into(), entity(None, true)),
         (BRIDGE.into(), entity(Some(ROOT), false)),
@@ -215,7 +215,7 @@ fn deep_reverse_uuid_chains_preserve_exact_arithmetic_and_restore() {
         .rev()
         .map(|n| format!("ce000000-0000-4000-8000-{n:012x}"))
         .collect();
-    let mut scene: Scene = engine_model::sample_scene();
+    let mut scene: Scene = engine_legacy::sample_scene();
     scene.entities.clear();
     for (i, id) in ids.iter().enumerate() {
         let mut e = entity(i.checked_sub(1).map(|n| ids[n].as_str()), i % 3 != 0);
