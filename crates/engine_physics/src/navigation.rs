@@ -11,6 +11,10 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+#[path = "navigation_targets.rs"]
+mod targets;
+pub use targets::*;
+
 #[path = "navigation_passages.rs"]
 mod passages;
 pub use passages::*;
@@ -111,6 +115,8 @@ pub enum NavigationStatus {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationSample {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_request: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_passage_gates: Option<Vec<NavigationPassageGate>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -545,6 +551,15 @@ pub fn move_navigation_to(
     id: &str,
     destination: [f32; 3],
 ) -> Result<u64, String> {
+    let revision = move_navigation_point(world, id, destination)?;
+    targets::release_control(world, id)?;
+    Ok(revision)
+}
+fn move_navigation_point(
+    world: &mut EngineWorld,
+    id: &str,
+    destination: [f32; 3],
+) -> Result<u64, String> {
     if let Some(revision) = passages::route_control(world, id, Some(destination))? {
         return Ok(revision);
     }
@@ -558,6 +573,11 @@ pub fn move_navigation_to(
 /// teleporting an airborne character. Existing completed receipts stay observable.
 /// An automatic passage finishes physical clearing before applying cancellation.
 pub fn cancel_navigation(world: &mut EngineWorld, id: &str) -> Result<u64, String> {
+    let revision = cancel_navigation_point(world, id)?;
+    targets::release_control(world, id)?;
+    Ok(revision)
+}
+fn cancel_navigation_point(world: &mut EngineWorld, id: &str) -> Result<u64, String> {
     if let Some(revision) = passages::route_control(world, id, None)? {
         return Ok(revision);
     }

@@ -523,6 +523,13 @@ pub(super) fn register(b: &mut EngineBuilder) -> Result<(), String> {
     {
         prepare = prepare.after("features.behavior");
     }
+    if b.catalog()["systems"].as_array().is_some_and(|systems| {
+        systems
+            .iter()
+            .any(|system| system["name"] == "navigation.targets.prepare")
+    }) {
+        prepare = prepare.after("navigation.targets.prepare");
+    }
     b.add_system(prepare, runtime::prepare)?;
     b.add_system(
         SystemDescriptor::new("navigation.passage_routes.complete")

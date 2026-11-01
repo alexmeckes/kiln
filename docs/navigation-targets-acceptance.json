@@ -1,0 +1,431 @@
+{
+  "passed": true,
+  "date": "2026-11-01",
+  "base_commit": "01f8473fc4fd760b80ac7d4f4efc0a36968663b7",
+  "scope": "Lifetime-owned moving targets through two doors and back: bounded updates, holding hysteresis, cancellation, pause, replacement, all three planners, smoothing and cold saves. Exact native/Wasm checkpoint boundaries. Shared SDK caches; no game or device claim.",
+  "source_sha256": {
+    "Cargo.lock": "96c4e1ff94929940ab687c54e568cbce918435214f42873174aef8dfbb1641d8",
+    "crates/engine_physics/src/lib.rs": "c4de832b96fc42ee0d072e4778cc5324b0adaebe385e6dd36089b6a372918b6b",
+    "crates/engine_physics/src/character_motion.rs": "c9578a0102b5fe3380e3481faf69a6f9a9b7544a6e794d12868c329f8beb1273",
+    "crates/engine_physics/src/navigation.rs": "1517f402768526665e917821678bf1846f557b11d08289901e4244d9e3eb6190",
+    "crates/engine_physics/src/navigation_runtime.rs": "8f10ec473dc698a2d683948fe59aecadb4951dd325c28c3a5a8798505420493c",
+    "crates/engine_physics/src/navigation_avoidance.rs": "6a718b32d5fe581d7b281680acfe632e913461eabdb19af8f5c12119e6977f89",
+    "crates/engine_physics/examples/navigation_targets.rs": "4ebbc85f3490d820a3bbf1a4803a593958a28260321c029aed73f9dddb10c199",
+    "crates/engine_physics/examples/support/navigation_passage_fixture.rs": "48497a24b8d52eb0eb9694858999f9f3ed5f16ac68fd697a4ffa6a2b171ca8d2",
+    "crates/engine_physics/examples/support/navigation_route_passage_fixture.rs": "111a1df7d7f516792a7cf8ea651fb369a753e8b4cf8e268375cbcadf57c7f297",
+    "crates/engine_physics/examples/support/navigation_target_fixture.rs": "3c0eb5bea6e9a89f9dd8baea607da937bf103a8c4ff4efc68bb017152ec623d1",
+    "crates/engine_physics/src/navigation_targets.rs": "db0782ce8fe3ff61d2b86877327a3f7832f7d4e72bfea8da43d099d5d2a926e5",
+    "crates/engine_physics/src/navigation_target_runtime.rs": "91105a2580bcce5044ecbb2816dc4e1ab3f7098008022ffb29ec446296f15226",
+    "crates/engine_physics/tests/navigation_targets.rs": "75fd0072d575c9238119aa3df224376401798f8c76184776603462a2a9b842ef",
+    "crates/engine_physics/src/navigation_passages.rs": "d9a91de8c34b2d5aaa6d8547b7df963a5eed0625d9d41e6f55115d13f713ad54",
+    "crates/engine_physics/src/navigation_passage_routes.rs": "9d91dcdc1f6c716e521811b37fe489dfdcb2c5e4a2f85df7f7cfd0a6487b2921",
+    "crates/engine_physics/src/navigation_passage_route_runtime.rs": "dcd2ca0e596767f95a855ffd99dd8815924d08e499354e4f9e27db2a96fe78df",
+    "crates/engine_physics/examples/support/navigation_congestion.rs": "5a344aceddc706bc4c9da594ae24ede472ff419c82c63d6a4c6311d9001be64e",
+    "crates/engine_physics/src/navigation_passage_controls.rs": "743acb79995b9de05e19306bd1d6a7d91ce5d6b4770881c4b4b109c1b6afb287",
+    "crates/engine_physics/src/navigation_passage_runtime.rs": "8ad72c878eab23d23f11e6e8f979567a00cec505a99054935d5e139cb73e675d",
+    "crates/engine_core/src/reservations.rs": "d07fd8c25cc901dda8a3bf8ed200c577dd011f88f699154f26699b5b8d51e4c8",
+    "crates/engine_core/src/scopes.rs": "265c6fa49cf6661b90afb28a394eed0ac1a0248dae0d0f4f212d61e5a4fb77ca",
+    "crates/engine_physics/examples/support/navigation_demo.rs": "67e814d039ad3bb120e27cf3ebaaf362c797b473ab6f226188b4fa277379b306",
+    "scripts/check-navigation-targets.mjs": "94a0eae504f3f6a661c19aa403f57256d36a89a1173318c26107470b18a9a3e9"
+  },
+  "commands": [
+    "cargo test --locked -j2 -p engine_physics --test navigation_targets --test navigation_route_passages --test behavior_navigation --test navigation_conformance",
+    "cargo test --locked -j2 -p engine_physics --test navigation_passages",
+    "cargo clippy --locked -j2 -p engine_physics --all-targets -- -D warnings",
+    "cargo clippy --locked -j2 -p engine_physics --target wasm32-unknown-unknown --lib --example navigation_targets -- -D warnings",
+    "node scripts/check-navigation-targets.mjs test-results/navigation-targets-20261101/parity",
+    "cargo build --locked -j2 -p engine_cli",
+    "CARGO_BUILD_JOBS=2 ./scripts/build-web.sh",
+    "npm run format:check"
+  ],
+  "native_tests": 51,
+  "native_wasm": {
+    "passed": true,
+    "boundaries": 8331,
+    "cases": [
+      {
+        "kind": "moving",
+        "boundaries": 1579,
+        "saves": [
+          2,
+          30,
+          255,
+          708,
+          748,
+          1577,
+          1578
+        ],
+        "plans": 30,
+        "target_updates": 14,
+        "holding_samples": 40,
+        "ticket_samples": 1006,
+        "completed_passages": 4,
+        "observation": {
+          "actor": {
+            "entity_id": "ed000000-0000-4000-8000-000000000000",
+            "generation": 0
+          },
+          "issued_goal": null,
+          "last_update_tick": 1478,
+          "phase": "lost",
+          "request": 1,
+          "sampled_point": [
+            -6,
+            0,
+            0
+          ],
+          "target": {
+            "entity_id": "ed000000-0000-4000-b000-000000000001",
+            "generation": 0
+          },
+          "updates": 14,
+          "waiting_for_passage": false
+        }
+      },
+      {
+        "kind": "budgeted",
+        "boundaries": 1609,
+        "saves": [
+          2,
+          30,
+          258,
+          721,
+          761,
+          1607,
+          1608
+        ],
+        "plans": 63,
+        "target_updates": 14,
+        "holding_samples": 40,
+        "ticket_samples": 1023,
+        "completed_passages": 4,
+        "observation": {
+          "actor": {
+            "entity_id": "ed000000-0000-4000-8000-000000000000",
+            "generation": 0
+          },
+          "issued_goal": null,
+          "last_update_tick": 1506,
+          "phase": "lost",
+          "request": 1,
+          "sampled_point": [
+            -6,
+            0,
+            0
+          ],
+          "target": {
+            "entity_id": "ed000000-0000-4000-b000-000000000001",
+            "generation": 0
+          },
+          "updates": 14,
+          "waiting_for_passage": false
+        }
+      },
+      {
+        "kind": "shared",
+        "boundaries": 1608,
+        "saves": [
+          2,
+          30,
+          260,
+          723,
+          763,
+          1606,
+          1607
+        ],
+        "plans": 82,
+        "target_updates": 14,
+        "holding_samples": 40,
+        "ticket_samples": 1023,
+        "completed_passages": 4,
+        "observation": {
+          "actor": {
+            "entity_id": "ed000000-0000-4000-8000-000000000000",
+            "generation": 0
+          },
+          "issued_goal": null,
+          "last_update_tick": 1505,
+          "phase": "lost",
+          "request": 1,
+          "sampled_point": [
+            -6,
+            0,
+            0
+          ],
+          "target": {
+            "entity_id": "ed000000-0000-4000-b000-000000000001",
+            "generation": 0
+          },
+          "updates": 14,
+          "waiting_for_passage": false
+        }
+      },
+      {
+        "kind": "smoothing",
+        "boundaries": 1583,
+        "saves": [
+          2,
+          30,
+          256,
+          710,
+          750,
+          1581,
+          1582
+        ],
+        "plans": 30,
+        "target_updates": 14,
+        "holding_samples": 40,
+        "ticket_samples": 1010,
+        "completed_passages": 4,
+        "observation": {
+          "actor": {
+            "entity_id": "ed000000-0000-4000-8000-000000000000",
+            "generation": 0
+          },
+          "issued_goal": null,
+          "last_update_tick": 1482,
+          "phase": "lost",
+          "request": 1,
+          "sampled_point": [
+            -6,
+            0,
+            0
+          ],
+          "target": {
+            "entity_id": "ed000000-0000-4000-b000-000000000001",
+            "generation": 0
+          },
+          "updates": 14,
+          "waiting_for_passage": false
+        }
+      },
+      {
+        "kind": "cancel",
+        "boundaries": 373,
+        "saves": [
+          2,
+          30,
+          255,
+          372
+        ],
+        "plans": 8,
+        "target_updates": 3,
+        "holding_samples": 0,
+        "ticket_samples": 249,
+        "completed_passages": 0,
+        "observation": {
+          "actor": {
+            "entity_id": "ed000000-0000-4000-8000-000000000000",
+            "generation": 0
+          },
+          "issued_goal": [
+            1.0249983072280884,
+            0,
+            0
+          ],
+          "last_update_tick": 120,
+          "phase": "cancelled",
+          "request": 1,
+          "sampled_point": [
+            4.375006198883057,
+            0,
+            0
+          ],
+          "target": {
+            "entity_id": "ed000000-0000-4000-b000-000000000001",
+            "generation": 0
+          },
+          "updates": 3,
+          "waiting_for_passage": false
+        }
+      },
+      {
+        "kind": "pause",
+        "boundaries": 1579,
+        "saves": [
+          2,
+          30,
+          255,
+          708,
+          748,
+          1577,
+          1578
+        ],
+        "plans": 30,
+        "target_updates": 14,
+        "holding_samples": 40,
+        "ticket_samples": 1006,
+        "completed_passages": 4,
+        "observation": {
+          "actor": {
+            "entity_id": "ed000000-0000-4000-8000-000000000000",
+            "generation": 0
+          },
+          "issued_goal": null,
+          "last_update_tick": 1478,
+          "phase": "lost",
+          "request": 1,
+          "sampled_point": [
+            -6,
+            0,
+            0
+          ],
+          "target": {
+            "entity_id": "ed000000-0000-4000-b000-000000000001",
+            "generation": 0
+          },
+          "updates": 14,
+          "waiting_for_passage": false
+        }
+      }
+    ],
+    "binaries": [
+      {
+        "name": "navigation_targets",
+        "native_sha256": "3f4540f6471b9b3dd21216a06761e12f6c3ce3511693cb9470ff28aa8816c35b",
+        "wasm_sha256": "126bdb6d625cc54da4fa624464d41e37f09747df2c8b3ff9d7e4bdb74932a392"
+      }
+    ],
+    "report_sha256": "260738188a80b29a7e8f653380912c469523e33474b637820e4ccb8a496a9222",
+    "cleanup": {
+      "skipped": "Project was not created"
+    }
+  },
+  "logs": {
+    "regressions.log": {
+      "sha256": "bac1d4d96b3ae3c256cd053848fe7f1e957de280a5857b418cbad472c4bf299a",
+      "test_results": [
+        "test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.91s",
+        "test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.11s",
+        "test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 115.76s",
+        "test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 31.72s"
+      ]
+    },
+    "manual-passages.log": {
+      "sha256": "f5be9549c3c44ea71cb6f5d95ff4db8f6bd0c422325d84f2762b5141eb03527d",
+      "test_results": [
+        "test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 138.42s"
+      ]
+    },
+    "clippy-native.log": {
+      "sha256": "37c423dcdd97e7a635829147e3c04e16585e0b297ccd0c30777bc1b3696ad37a",
+      "test_results": []
+    },
+    "clippy-wasm.log": {
+      "sha256": "f8757488e63f4aaa78233322696bc9225a14ef1ce389c401c2736b75cb904e6c",
+      "test_results": []
+    },
+    "build-cli.log": {
+      "sha256": "a5f82f35c1734af5f5dbaeed5acf82d82be493ccd0e3aa5428d84bb00c015864",
+      "test_results": []
+    },
+    "build-web.log": {
+      "sha256": "c307d3fa5c3f1aa869edebe22c922d3c9e3ac1293f571cb497ddb987f45fe6ba",
+      "test_results": []
+    },
+    "format.log": {
+      "sha256": "f6f523fd6869aecb7fee709100df2ce7d06c56ca90d5d8481458d4e755aa1bbb",
+      "test_results": []
+    },
+    "parity.log": {
+      "sha256": "73902282f3333c910dd153023f4454945fd933f5b0a0e631f993791ce1a0f3fb",
+      "test_results": []
+    },
+    "cli-help-after-cleanup.log": {
+      "sha256": "60913873a1335f3eb5565eaaafa3ac8760e78d84a5250f1051d1640f9dfc932e",
+      "test_results": []
+    }
+  },
+  "storage": {
+    "scope": "Completed task-owned debug test executables and the two obsolete debug fixture executables. Preserve CLI, SDK dependencies, release proof, parent host fixtures and all reports/saves.",
+    "files": [
+      {
+        "path": "target/debug/deps/behavior_navigation-d9b64684a0627129",
+        "size": 108580312,
+        "allocated_bytes": 108580864,
+        "dev": 16777232,
+        "ino": 289416629,
+        "mtime_ns": 1793515971141049478,
+        "sha256": "9c855467d29be4a85d1f00bf028591c9af77756c705fdcbd05f3a3b0dfed1e65",
+        "status": "removed"
+      },
+      {
+        "path": "target/debug/deps/navigation_conformance-436aaa8279d79543",
+        "size": 108449816,
+        "allocated_bytes": 108453888,
+        "dev": 16777232,
+        "ino": 289416631,
+        "mtime_ns": 1793515971209600100,
+        "sha256": "1c2c54cfc8f600fad870a2626567deaa3dd15f5347725fd0a09e4ff4d803acf3",
+        "status": "removed"
+      },
+      {
+        "path": "target/debug/deps/navigation_passages-dab9ad5ea8b0f957",
+        "size": 111654184,
+        "allocated_bytes": 111656960,
+        "dev": 16777232,
+        "ino": 289417099,
+        "mtime_ns": 1793515996097622250,
+        "sha256": "5f54993f1d52bc9f5bc7c6ae4ead59e944285603e444f62f16b604a9f6955e85",
+        "status": "removed"
+      },
+      {
+        "path": "target/debug/deps/navigation_route_passages-d8357ec040c0c072",
+        "size": 112865048,
+        "allocated_bytes": 112865280,
+        "dev": 16777232,
+        "ino": 289416584,
+        "mtime_ns": 1793515969801976518,
+        "sha256": "19034d1aaab0183b46caa3eacd0cfbcc11d25351051f1783fb93f03b1dce0ada",
+        "status": "removed"
+      },
+      {
+        "path": "target/debug/deps/navigation_targets-22a522d4cb0c029b",
+        "size": 113312848,
+        "allocated_bytes": 113315840,
+        "dev": 16777232,
+        "ino": 289416708,
+        "mtime_ns": 1793515979977939587,
+        "sha256": "7d5ad6e640e1b270c00ecb81bb380cc6e814628f3797166527705c3275662eea",
+        "status": "removed"
+      },
+      {
+        "path": "target/debug/examples/navigation_targets",
+        "size": 112457232,
+        "allocated_bytes": 112459776,
+        "dev": 16777232,
+        "ino": 289412549,
+        "mtime_ns": 1793515693779441221,
+        "sha256": "e5510a5ca76ab79817f22e618e0710f2234bc3c35e664f953c91ba05ab6d7858",
+        "status": "removed"
+      },
+      {
+        "path": "target/debug/examples/navigation_targets-31d70c63e25e7123",
+        "size": 112457232,
+        "allocated_bytes": 112459776,
+        "dev": 16777232,
+        "ino": 289412548,
+        "mtime_ns": 1793515693779441221,
+        "sha256": "e5510a5ca76ab79817f22e618e0710f2234bc3c35e664f953c91ba05ab6d7858",
+        "status": "removed"
+      }
+    ],
+    "cli_sha256_before": "e0d9940342a708161b6f379d238fb914aefe5a80e01c065ce6c6659189426e89",
+    "process_and_open_file_checks": "passed",
+    "removed_bytes": 779792384,
+    "cli_sha256_after": "e0d9940342a708161b6f379d238fb914aefe5a80e01c065ce6c6659189426e89",
+    "cli_help_passed": true
+  },
+  "evidence_budget": {
+    "allocated_bytes": 8376524800,
+    "limit_bytes": 8589934592,
+    "within_budget": true
+  },
+  "limits": [
+    "3D walking targets with world-axis offsets from composed origin; existing planner and passage bounds apply.",
+    "Reserved passage interiors are transit space; target following waits outside until the target exits.",
+    "Eight target point updates per tick does not cap unrelated searches or replace the selected planner work budget.",
+    "Stopping distance and vertical tolerance do not establish line of sight, interaction permission or a combat rule.",
+    "CPU simulation and bounded work only; no GPU, audio, device execution or FPS claim."
+  ]
+}

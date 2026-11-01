@@ -1300,6 +1300,15 @@ private target or device access. The same example's `--benchmark` alternates
 uncoordinated/coordinated four-actor doorway runs and records arrivals and CPU
 times without timing thresholds.
 
+For [entity-targeted navigation](../docs/navigation-targets.md), run
+`node scripts/check-navigation-targets.mjs NEW_DIRECTORY`. It compares complete
+native/Wasm checkpoint boundaries and cold continuation for moving targets through
+two doors and back, holding jitter, target replacement, inside cancellation, pause,
+budgeted/shared planning and smoothing. It records target updates, physical plan
+changes and stable-ticket samples. It uses shared SDK caches, requires 12 GiB free
+and evidence within 8 GiB, and calls `finish_proof` in `finally`. No new game,
+private target cache or device-performance claim.
+
 For [automatic passage routing](../docs/navigation-route-passages.md), run
 `node scripts/check-navigation-route-passages.mjs NEW_DIRECTORY`. It compares
 native/Wasm two-door, queue, planner, smoothing, redirect/cancel, retry and pause

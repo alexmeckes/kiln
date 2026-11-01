@@ -28,6 +28,10 @@ The [two-door fixture](../crates/engine_physics/examples/support/navigation_rout
 shows the complete authored layout and factory. It extends the previous doorway;
 it does not create a new game.
 
+[Entity-targeted navigation](navigation-targets.md) can drive these ordinary
+requests. It retains the current ticket while sampling a moving target and admits
+an updated point after clearance, subject to its update budget.
+
 ## Logical goals and physical staging
 
 ```rust,ignore

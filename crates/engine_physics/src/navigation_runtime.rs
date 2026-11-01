@@ -551,6 +551,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
         let route_passage_gates =
             passages::route_sample(world, &id, &agent, &state, profile.radius, context.tick)?;
         let mut sample = NavigationSample {
+            target_request: targets::sample_request(world, &id),
             route_passage_gates,
             passage_gate: passages::sampled_gate(world, &id, context.tick),
             carrier: carrier_sample,
