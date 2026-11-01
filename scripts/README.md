@@ -1289,3 +1289,13 @@ and runs `finish_proof` in `finally`. Compressed reports and bindings are retain
 The `navigation_congestion` example accepts `--benchmark` for 32/64/128-actor
 arrival/stall/CPU measurements and `--profile` for phase/system timings. These
 checks create no game, browser or devices and do not assert frame-rate thresholds.
+
+For [reserved navigation passages](../docs/navigation-passages.md), run
+`node scripts/check-navigation-passages.mjs NEW_DIRECTORY`. It builds matching
+release native/Wasm fixtures in the shared SDK cache and compares ten doorway
+cases, every checkpoint boundary, selected full state and cold save continuation.
+Requires 12 GiB free, pinned bindgen and evidence within its budget; retains
+compressed reports/bindings and runs `finish_proof` in `finally`. No new game,
+private target or device access. The same example's `--benchmark` alternates
+uncoordinated/coordinated four-actor doorway runs and records arrivals and CPU
+times without timing thresholds.

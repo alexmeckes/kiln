@@ -479,7 +479,13 @@ corners; preserve region indexing, traversal anchors and surface elevations.
 Use the existing capsule-center clearance, bounded candidate work and conservative
 fallback. Restore the exact path from sampled geometry/policy, never current
 obstacle edits or serialized transient certificates. Physics consumes every gate.
-Game policy runs before `navigation.follow`; only `physics.step` moves capsules.
+`docs/navigation-passages.md` defines explicit X/Z walking passage admission.
+Reuse core scope-owned FIFO tickets; never equate a released grant with an empty
+physical passage. Capture owner incarnations and geometry, sample occupancy before
+following, and release after physical exit clearance. Cancellation inside clears
+the exit; blocked exits retain capacity. Preserve gate/waypoint bindings on restore
+without issuing new movement. Game policy runs before `navigation.passages.prepare`
+when using the bridge, otherwise before `navigation.follow`; only `physics.step` moves capsules.
 Inspect `navigation.complete` receipts for actual motion. Navigation and root motion
 cannot share displacement authority; physical blockers do not silently edit a mesh. Explicit carving subtracts sampled AABBs from immutable surfaces per capsule profile; restore uses saved samples, not pending live obstacle edits. Ride links require explicit carrier/station bindings; physics alone owns support carry, while navigation retains replayable dock/board/ride/leave decisions.
 

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-fn actor(i: usize) -> String {
+pub fn actor(i: usize) -> String {
     format!("ed000000-0000-4000-8000-{i:012x}")
 }
 fn region(i: usize) -> String {
@@ -27,7 +27,7 @@ fn rectangle(x0: f32, x1: f32, z0: f32, z1: f32) -> NavigationRegion {
         },
     }
 }
-fn scene(kind: &str, count: usize) -> Result<Scene, String> {
+pub fn scene(kind: &str, count: usize) -> Result<Scene, String> {
     if !["head_on", "crossing", "doorway"].contains(&kind) || ![32, 64, 128].contains(&count) {
         return Err("Expected head_on/crossing/doorway and 32/64/128 actors".into());
     }

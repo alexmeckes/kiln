@@ -475,3 +475,10 @@ establish a frame budget. The dedicated 2D follower limit remains unchanged.
 checkpoints and rejection at 129. `cargo run -p engine_physics --example
 character_scaling_bench --locked` measures complete CPU ticks at 1/64 controllers
 and 128/2,048 total bodies; GPU cost is separate.
+
+## Reserved narrow passages
+
+For explicit one-at-a-time doorway admission, use the opt-in
+[reservation-to-navigation bridge](navigation-passages.md). It adds waiting slots,
+entry/exit control and lifetime-safe clearing to the existing FIFO ledger. Local
+avoidance alone does not provide this coordination.
