@@ -5,6 +5,7 @@ mod runtime;
 mod schema;
 mod types;
 
+mod audio_bundle;
 mod input_bundle;
 mod tween_bundle;
 mod ui_bundle;
@@ -12,13 +13,16 @@ mod ui_bundle;
 fn reject_focused_composition(builder: &engine_core::EngineBuilder) -> Result<(), String> {
     if builder.extension::<ui_bundle::UiSelection>().is_some()
         || builder
+            .extension::<audio_bundle::AudioSelection>()
+            .is_some()
+        || builder
             .extension::<input_bundle::InputSelection>()
             .is_some()
         || builder
             .extension::<tween_bundle::TweenSelection>()
             .is_some()
     {
-        return Err("FeaturesTypesPlugin/FeaturesPlugin already includes UI, input and tweens; choose the full bundle or focused plugins, not both".into());
+        return Err("FeaturesTypesPlugin/FeaturesPlugin already includes UI, input, tweens and audio; choose the full bundle or focused plugins, not both".into());
     }
     Ok(())
 }

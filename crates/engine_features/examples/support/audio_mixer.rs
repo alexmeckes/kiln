@@ -79,8 +79,15 @@ fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), String
     Ok(())
 }
 pub fn builder() -> Result<EngineBuilder, String> {
+    builder_with_audio(false)
+}
+pub fn builder_with_audio(focused: bool) -> Result<EngineBuilder, String> {
     let mut b = EngineBuilder::new();
-    b.add_plugin(FeaturesPlugin)?;
+    if focused {
+        b.add_plugin(AudioPlugin)?;
+    } else {
+        b.add_plugin(FeaturesPlugin)?;
+    }
     for action in [
         "ping", "low", "high", "spatial", "combat", "explore", "fade", "solo", "pause", "resume",
     ] {

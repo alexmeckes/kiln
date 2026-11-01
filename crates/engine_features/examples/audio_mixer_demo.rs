@@ -1,3 +1,5 @@
+#[path = "support/audio_bundles.rs"]
+mod bundles;
 #[path = "support/audio_mixer.rs"]
 mod demo;
 use engine_core::InputState;
@@ -89,6 +91,24 @@ pub fn run_audio_mixer_demo() -> String {
         Err(error) => json!({"ok":false,"error":error}).to_string(),
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
-    println!("{}", run_audio_mixer_demo());
+    println!(
+        "{}",
+        if std::env::args().any(|a| a == "--bundles") {
+            run_audio_bundles()
+        } else {
+            run_audio_mixer_demo()
+        }
+    );
+}
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn run_audio_bundles() -> String {
+    match bundles::run() {
+        Ok(result) => json!({"ok":true,"result":result}).to_string(),
+        Err(error) => json!({"ok":false,"error":error}).to_string(),
+    }
 }

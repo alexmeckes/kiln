@@ -49,7 +49,7 @@ of the kernel, renderer and device callbacks. Follow the existing
 
 ## Where assembly lives
 
-UI, input, property targets and tweens can be selected independently with the
+UI, input, property targets, tweens and audio can be selected independently with the
 [focused plugins](feature-bundles.md).
 Other domains retain their existing plugin and full-bundle contracts.
 
@@ -62,6 +62,8 @@ owns default assembly:
 - `runtime.rs`: system scheduling, startup, world validation and reconciliation.
 - `ui_bundle.rs` and `input_bundle.rs`: shared registrations and lifecycle wiring
   used by both focused plugins and the full bundle.
+- `audio_bundle.rs`: shared source/mixer lifecycle and source registration, with
+  focused audio validation and asset declarations.
 - `tween_bundle.rs`: focused composition over shared property adapters and tween
   execution; it does not install sequence playback or target component owners.
 

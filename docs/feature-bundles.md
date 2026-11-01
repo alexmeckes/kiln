@@ -6,6 +6,7 @@ composition: the Rust modules still share `engine_features`. It is not a Cargo
 feature gate or a promise of a smaller executable.
 Property targets and runtime tweens are also independently selectable, so UI can
 animate without installing sequence playback, rigs or other feature domains.
+Audio sources and cue mixing can be selected independently as well.
 
 ## Select the contracts explicitly
 
@@ -28,6 +29,8 @@ builder.add_plugin(InputPlugin)?;
 | `InputPlugin` | `InputTypesPlugin` and action checks at startup, entity reconciliation, completed ticks and restoration | Register every mapped logical action; hosts call `map_inputs` on device samples. No scheduled input system is added. |
 | `PropertyTargetsPlugin` | Shared immutable typed property adapters | Install the target's component owner separately. No components, state or systems are added. |
 | `TweenPlugin` | Saved tween ledger, ownership-scope adapter, invariant validator and `features.tweens` | Install property targets first; select UI, clocks and ownership scopes as needed. |
+| `AudioTypesPlugin` | Source/mixer/environment types, validators and declared asset dependencies | Authoring only; no transport initialization or ticking. |
+| `AudioPlugin` | `AudioTypesPlugin`, transport/mixer initialization, reconciliation, two systems and restore validation | Supply assets/devices through the host; select physics explicitly for physical occlusion. |
 
 UI includes layout, styles, fonts, masks, viewports, world anchors, focus scopes,
 popups, drag/drop, widgets, collection controls, progress and localization.
@@ -102,17 +105,54 @@ edge because that callback is absent. The full bundle retains its original edge
 and catalog. Catalog changes still invalidate exact checkpoints; a focused tween
 factory cannot load an old UI-only or full-bundle checkpoint by repinning it.
 
+## Add sound without the full bundle
+
+```rust
+use engine_features::AudioPlugin;
+builder.add_plugin(AudioPlugin)?;
+```
+
+Audio can run alone or with the focused UI/input/tween plugins. It installs source
+transport, cue admission, buses, ducking, music, listeners, acoustic boxes and
+rooms. The same public [audio APIs](audio.md) control both compositions. It does
+not install devices, load files, enable physics or register animation/VFX/UI.
+Use `AudioTypesPlugin` instead for authoring-only registration; do not combine it
+with the runtime variant or either full bundle. `add_plugin` rejects overlapping
+ownership transactionally. The `engine.audio.composition@1` catalog extension
+records this selection and its optional dependencies.
+
+`audio.initialize` and `audio.reconcile` initialize missing transport state without
+resetting existing voices, fades or clocks. Game startup can order after
+`audio.initialize`; tick controls belong before `features.audio` or
+`features.audio_mixer` as appropriate. The pure world validator also runs at
+startup, completed ticks, candidate edits and restore. Restoration validates
+retained audio without reissuing cue requests or restarting playback. Normal
+checkpoint composition/source identity rules still apply.
+
+Limits remain one mixer and 128 authored source owners; the host's separate
+64-voice/device budgets are unchanged. Source spatialization requires a transform.
+Physics occlusion additionally requires an explicit listener and the matching
+registered XY/XYZ physics query service; ordinary nonphysical audio needs no
+solver. These checks never enable a missing subsystem automatically.
+
+Every authored cue variant, optional imported reverb impulse and legacy source
+keeps its declared audio asset dependency, including dormant cues. Project/host
+asset validation and decoding remain authoritative: installing the plugin does
+not prove that referenced files exist or are supported on a selected device.
+Device completion and callbacks never advance simulation state.
+
 ## Discovery and validation
 
 Public plugin types live at the `engine_features` crate root. The immutable
-catalog extensions `engine.ui.composition@1` and `engine.input.composition@1`
+catalog extensions `engine.ui.composition@1`, `engine.input.composition@1` and
+`engine.audio.composition@1`
 describe the focused selection and dependencies; they do not store game state.
 The selected factory's component/resource catalog contains its actual contracts.
 Normal project schema/discovery and scene validation therefore report only what
 that application has installed. An authored component from an omitted domain
 fails admission as unregistered; it never silently enables a domain.
 
-Both focused type bundles share registration code with the full bundle. UI keeps
+The focused type bundles share registration code with the full bundle. UI keeps
 its existing four ordered systems (`features.ui_drag`, `features.ui_widgets`,
 `features.ui_locale`, `features.ui`) and source/state validation. Startup and
 entity reconciliation initialize missing UI state without resetting existing
@@ -145,6 +185,7 @@ checkpoint to the new composition.
 cargo test -p engine_features --test feature_bundles --locked -j2
 node scripts/check-feature-bundles.mjs test-results/NEW_DIRECTORY
 node scripts/check-feature-bundles.mjs test-results/NEW_TWEEN_DIRECTORY --tweens
+node scripts/check-feature-bundles.mjs test-results/NEW_AUDIO_DIRECTORY --audio
 ```
 
 The proof reuses `scripts/fixtures/ui-controls.scene.json`, adding an input-map
@@ -195,6 +236,26 @@ clock and the same core time/scope plugins in all three configurations):
 | Registered resources | 8 | 9 | 19 |
 | Scheduled callbacks per idle tick | 4 | 6 | 27 |
 | Checkpoint JSON bytes after four idle ticks | 10,475 | 10,527 | 11,151 |
+
+The `--audio` extension reuses the existing mixer fixture and adds one legacy
+source. It compares complete native/Wasm catalogs, snapshots, checkpoints and
+resolved mixes at 19 boundaries per composition, with 18 JSON-text save
+continuations. Controls cover cue decisions, music/bus fades, mixer/player pause,
+stop/restart, destruction and same-UUID recreation. Read-only mix extraction must
+leave checkpoint state unchanged. The separate browser/native audio checks
+exercise shared device adapters; CPU parity alone does not prove output.
+
+Recorded on November 1, 2026 with the same fixture controls and player pause:
+
+| Measure | Full audio fixture | Focused audio fixture |
+| --- | ---: | ---: |
+| Registered components | 142 | 38 |
+| Registered resources | 16 | 4 |
+| Scheduled callbacks per idle tick, including fixture controls | 27 | 3 |
+| Initial checkpoint JSON bytes | 5,859 | 5,112 |
+
+Audio itself contributes two callbacks; the third is the fixture's control
+system. These counts do not measure device costs, frame rate or executable size.
 
 Use the shared SDK target with two jobs and at least 12 GiB free. The helper
 checks the evidence budget, retains complete JSON traces/report, and removes its

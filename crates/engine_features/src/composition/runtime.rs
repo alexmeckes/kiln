@@ -198,18 +198,7 @@ impl Plugin for FeaturesPlugin {
             }
         }
         builder.add_system(constraints, transform_constraints::update)?;
-        builder.add_system(
-            SystemDescriptor::new("features.audio")
-                .reads(AUDIO_SOURCE)
-                .writes(AUDIO_STATE),
-            audio::update,
-        )?;
-        builder.add_system(
-            SystemDescriptor::new("features.audio_mixer")
-                .reads(AUDIO_MIXER)
-                .writes(AUDIO_MIXER_STATE),
-            audio_mixer::update,
-        )?;
+        super::audio_bundle::install_systems(builder)?;
         super::ui_bundle::install_systems(builder)?;
         let mut particles = SystemDescriptor::new("features.particles")
             .after("features.rig")
@@ -314,8 +303,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     motion_warp::validate_world(world)?;
     ik::validate_world(world)?;
     camera::validate_world(world)?;
-    audio::validate_world(world)?;
-    audio_mixer::validate_world(world)?;
+    super::audio_bundle::validate_world(world)?;
     particles::validate_world(world)?;
     gpu_particles::validate_world(world)?;
     trails::validate_world(world)?;
@@ -347,8 +335,7 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
     sequence::initialize(world, context)?;
     transform_constraints::initialize(world)?;
     camera::initialize(world, context)?;
-    audio::initialize(world, context)?;
-    audio_mixer::initialize(world, context)?;
+    super::audio_bundle::initialize(world, context)?;
     particles::initialize(world, context)?;
     gpu_particles::initialize(world, context)?;
     trails::initialize(world, context)?;

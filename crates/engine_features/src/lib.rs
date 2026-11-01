@@ -195,3 +195,11 @@ pub struct PropertyTargetsPlugin;
 /// domains. Requires `PropertyTargetsPlugin` (or a custom target registry) first.
 /// Target component owners, clocks and ownership scopes are explicit choices.
 pub struct TweenPlugin;
+
+/// Audio source/mixer/environment declarations and validators without playback.
+/// Does not install devices, physics, UI or other feature domains.
+pub struct AudioTypesPlugin;
+
+/// Shared source transport, cue mixing and music runtime with reconciliation and
+/// save validation. Includes AudioTypesPlugin; hosts supply assets and devices.
+pub struct AudioPlugin;

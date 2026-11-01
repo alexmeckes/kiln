@@ -21,7 +21,7 @@ See [runtime support](#choose-a-runtime) for host-specific limits and
 | Change engine code | [AGENTS.md](AGENTS.md) → [task-based code map](docs/code-map.md#where-to-make-a-change) |
 | Find a feature or its limits | [Capabilities](#capabilities) → [implementation status](docs/implementation-status.md) |
 | Keep a game independent of the bundled arena | [Feature selection and API migration](docs/arena-isolation.md) |
-| Select UI, input and tweens without the full feature bundle | [Focused feature composition](docs/feature-bundles.md) |
+| Select UI, input, tweens and audio without the full feature bundle | [Focused feature composition](docs/feature-bundles.md) |
 | Understand engine layers | [Primitives, composition and game policy](docs/architecture.md) |
 | Choose a gameplay primitive | [Runtime primitive guide](#choose-a-runtime-primitive) |
 | Iterate on gameplay | [Fast feedback](#fast-feedback) → [native feedback and batches](docs/native-feedback.md) |

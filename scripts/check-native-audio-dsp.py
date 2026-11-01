@@ -143,7 +143,7 @@ def execute(output, skip_build, report):
     relaunch = proof.run_player(output, common, stream.relaunch_script(),
                                 'relaunch', 'relaunch-script.json')
     report['relaunch'] = check_device(relaunch)
-    report['parity'] = proof.compare_wasm(output)
+    report['parity'] = proof.compare_wasm(output, ('native.json', 'relaunch.json'))
     proof.check(source_hashes() == hashes, 'Sources changed during DSP proof')
     report.update(passed=True, storage_relaunch=True)
 

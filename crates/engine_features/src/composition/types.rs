@@ -2,7 +2,7 @@
 use super::schema::descriptor;
 use crate::*;
 use engine_core::{EngineBuilder, Plugin};
-use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration, Diagnostic, Scene};
+use engine_model::{Diagnostic, Scene};
 use serde_json::{Value, json};
 
 impl Plugin for FeaturesTypesPlugin {
@@ -51,23 +51,7 @@ impl Plugin for FeaturesTypesPlugin {
             validate_animation_state,
         )?;
         super::ui_bundle::register_types(builder)?;
-        builder.register_component::<AudioSource>(
-            AUDIO_SOURCE,
-            descriptor(AUDIO_SOURCE),
-            validate_audio,
-        )?;
-        builder.register_component_asset_references(
-            AUDIO_SOURCE,
-            vec![AssetReferenceDeclaration::new(
-                AssetKind::Audio,
-                vec![AssetPathSegment::field("asset")],
-            )],
-        )?;
-        builder.register_component::<AudioState>(
-            AUDIO_STATE,
-            descriptor(AUDIO_STATE),
-            validate_audio_state,
-        )?;
+        super::audio_bundle::register_sources(builder)?;
         super::input_bundle::register_types(builder)?;
         builder.register_component::<PrefabLink>(PREFAB_INSTANCE,json!({
             "requires": ["engine.transform3d@1"],
@@ -236,19 +220,13 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         }
         if let Some(value) = entity.components.get(AUDIO_SOURCE) {
             audio_count += 1;
-            if value.get("spatial") == Some(&Value::Bool(true))
-                && !entity.components.contains_key("engine.transform3d@1")
-            {
-                errors.push(Diagnostic::new(
-                    "audio_dependency",
-                    &path,
-                    "Spatial audio requires a transform",
-                ));
+            if let Some(diagnostic) = super::audio_bundle::source_dependency(&path, entity, value) {
+                errors.push(diagnostic);
             }
         }
     }
     if ui_count > super::ui_bundle::MAX_ELEMENTS
-        || audio_count > 128
+        || audio_count > super::audio_bundle::MAX_SOURCES
         || maps > super::input_bundle::MAX_MAPS
     {
         errors.push(Diagnostic::new(
