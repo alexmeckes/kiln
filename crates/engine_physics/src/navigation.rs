@@ -30,6 +30,13 @@ pub use budgeted::{
     MAX_NAVIGATION_ADMISSIONS_PER_TICK, MAX_NAVIGATION_COMPLETIONS_PER_TICK,
     NavigationPlanningWork, PhysicsNavigationBudgetedPlugin, navigation_planning_work,
 };
+#[path = "navigation_shared.rs"]
+mod shared;
+pub use shared::{
+    MAX_NAVIGATION_SHARED_EXTRACTIONS_PER_TICK, MAX_NAVIGATION_SHARED_FIELDS,
+    NAVIGATION_SHARED_PLANNING, NavigationSharedObservation, NavigationSharedWork,
+    PhysicsNavigationSharedPlugin, inspect_navigation_shared,
+};
 #[path = "navigation_runtime.rs"]
 mod runtime;
 pub use avoidance::{NavigationAvoidance, NavigationNeighbor, NavigationSteeringSample};
@@ -370,8 +377,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     }),validate_agent)?;
     builder.register_component::<NavigationAgentState>(NAVIGATION_AGENT_STATE,json!({
         "scope":"runtime","requires":[NAV_AGENT],
-        "description":"Inspectable route, cursor, failure reason, sampled policy, blockage retries and exact physics receipt. Restore recomputes route and submitted displacement; it does not authenticate historical counters.",
-        "fields":{"request":"{kind,revision,sampled_revision,submitted_tick}; explicit public controls increment revision and force one new plan, including same-goal retries","status":"idle | disabled | pending (budgeted plugin) | following | arrived | unreachable | blocked","route":"NavigationRoute or null","waypoint":"next waypoint index","planned_tick":"last planning tick","replan_count":"blockage retries only","blocked_ticks":"consecutive no-progress samples","last_motion":"physics CharacterMotionReceipt or null","sample":"pre-sweep intent or null","settings":"last sampled NavigationAgent or null","reason":"bounded diagnostic text"}
+        "description":"Inspectable route, cursor, failure reason, sampled policy, blockage retries and exact physics receipt. Restore certifies the route under the selected planner and recomputes submitted displacement; it does not authenticate historical counters.",
+        "fields":{"request":"{kind,revision,sampled_revision,submitted_tick}; explicit public controls increment revision and force one new plan, including same-goal retries","status":"idle | disabled | pending (budgeted or shared plugin) | following | arrived | unreachable | blocked","route":"NavigationRoute or null","waypoint":"next waypoint index","planned_tick":"last planning tick","replan_count":"blockage retries only","blocked_ticks":"consecutive no-progress samples","last_motion":"physics CharacterMotionReceipt or null","sample":"pre-sweep intent or null","settings":"last sampled NavigationAgent or null","reason":"bounded diagnostic text"}
     }),validate_state)?;
     builder.register_component_clock_fields::<NavigationAgentState>(
         NAVIGATION_AGENT_STATE,

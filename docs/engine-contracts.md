@@ -466,6 +466,13 @@ quotas and separate scene-wide admission/completion caps. Pending followers emit
 zero intent. Certify restored captures against admitted source and sampled obstacles;
 validate a completed report canonically before acceptance. Keep saved fairness
 cursors and pre-physics start provenance; reconciliation never steps work.
+`docs/navigation-shared.md` defines the alternative shared destination planner.
+Bind fields to mesh incarnations and exact profile/goal/effective geometry; bind
+subscribers to their own lifetimes. Preserve reverse-distance/hop/UUID ties and
+separate extraction-budget semantics. Keep eight fields, bounded admissions,
+completion certification and extraction, saved fairness and idle eviction.
+Certify complete Bellman labels once; evicted served routes retain provenance and
+reconstruct compatible fields only during cold restore, never by advancing jobs.
 Game policy runs before `navigation.follow`; only `physics.step` moves capsules.
 Inspect `navigation.complete` receipts for actual motion. Navigation and root motion
 cannot share displacement authority; physical blockers do not silently edit a mesh. Explicit carving subtracts sampled AABBs from immutable surfaces per capsule profile; restore uses saved samples, not pending live obstacle edits. Ride links require explicit carrier/station bindings; physics alone owns support carry, while navigation retains replayable dock/board/ride/leave decisions.

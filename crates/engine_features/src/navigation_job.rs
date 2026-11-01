@@ -3,6 +3,10 @@
 use super::*;
 use engine_core::jobs::{JobStep, RuntimeJob};
 
+#[path = "navigation_destination_field.rs"]
+mod destination_field;
+pub use destination_field::*;
+
 pub const NAVIGATION_ROUTE_JOB: &str = "engine.navigation_route3d@1";
 /// One unit visits at most this many frontier, edge or predecessor operations.
 pub const NAVIGATION_ROUTE_JOB_WORK: usize = 256;

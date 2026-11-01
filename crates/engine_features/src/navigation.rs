@@ -16,9 +16,12 @@ mod geometry;
 mod query;
 pub use geometry::{bake_navigation, navigation_source_hash, validate_navigation_bake};
 pub use query::{
-    NAVIGATION_ROUTE_JOB, NAVIGATION_ROUTE_JOB_WORK, NavigationRouteJob, NavigationRouteJobInput,
-    NavigationRouteJobOutput, NavigationRouteJobProgress, navigation_route_job_descriptor,
-    project_navigation, route_navigation,
+    NAVIGATION_DESTINATION_FIELD_JOB, NAVIGATION_ROUTE_JOB, NAVIGATION_ROUTE_JOB_WORK,
+    NavigationDestinationField, NavigationDestinationFieldInput, NavigationDestinationFieldJob,
+    NavigationDestinationFieldProgress, NavigationRouteJob, NavigationRouteJobInput,
+    NavigationRouteJobOutput, NavigationRouteJobProgress, ValidatedNavigationDestinationField,
+    navigation_destination_field_descriptor, navigation_route_job_descriptor, project_navigation,
+    route_navigation,
 };
 
 pub const NAVIGATION_MESH: &str = "engine.navigation_mesh@1";
