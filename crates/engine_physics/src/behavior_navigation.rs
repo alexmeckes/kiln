@@ -107,7 +107,7 @@ pub fn register_navigation_behaviors(registry: &mut BehaviorRegistry) -> Result<
     registry.register_command(
         descriptor(
             "navigation.cancel",
-            "Cancel future route displacement. Takes effect at navigation.follow; airborne gravity continues, and a pending cancellation cannot report the old arrival.",
+            "Cancel the logical route and release entity-target tracking. An owned passage clears physically before stopping; airborne gravity continues. A pending cancellation cannot report the old arrival.",
             &[],
             true,
         ),

@@ -9,6 +9,14 @@ use engine_physics::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JourneyStage {
+    Outward,
+    Holding,
+    Returning,
+    Replaced,
+}
+
 pub const TARGET: &str = "ed000000-0000-4000-b000-000000000001";
 pub fn target_entity(position: [f32; 3]) -> EntityDef {
     EntityDef {
@@ -88,7 +96,7 @@ pub fn run(kind: &str) -> Result<Value, String> {
     let mut engine = start(kind)?;
     let mut cold = start(kind)?;
     cold.restore(engine.checkpoint()?)?;
-    let mut stage = 0;
+    let mut stage = JourneyStage::Outward;
     let mut held = 0;
     let mut x = -2_f32;
     let mut tape = Vec::new();
@@ -136,14 +144,14 @@ pub fn run(kind: &str) -> Result<Value, String> {
             cold = cold.edited_candidate(cancel)?;
             save = true;
         }
-        if stage == 0 {
+        if stage == JourneyStage::Outward {
             x = (x + 0.025).min(12.);
         }
-        if stage == 2 {
+        if stage == JourneyStage::Returning {
             x = (x - 0.035).max(-6.);
         }
         let point = [
-            x + if stage == 1 {
+            x + if stage == JourneyStage::Holding {
                 if held % 2 == 0 { 0.03 } else { -0.03 }
             } else {
                 0.
@@ -152,7 +160,7 @@ pub fn run(kind: &str) -> Result<Value, String> {
             0.,
         ];
         let mut input = InputState::default();
-        if stage < 3 {
+        if stage != JourneyStage::Replaced {
             input.messages.push(InputMessage {
                 channel: "fixture.target".into(),
                 entity: TARGET.into(),
@@ -207,11 +215,14 @@ pub fn run(kind: &str) -> Result<Value, String> {
             if observation.phase != NavigationTargetPhase::Cancelled {
                 return Err("Cancel did not release target mode".into());
             }
-        } else if stage == 0 && x == 12. && observation.phase == NavigationTargetPhase::Holding {
-            stage = 1;
+        } else if stage == JourneyStage::Outward
+            && x == 12.
+            && observation.phase == NavigationTargetPhase::Holding
+        {
+            stage = JourneyStage::Holding;
             held_updates = observation.updates;
             save = true;
-        } else if stage == 1 {
+        } else if stage == JourneyStage::Holding {
             held += 1;
             hold_samples += 1;
             if observation.phase != NavigationTargetPhase::Holding
@@ -220,11 +231,14 @@ pub fn run(kind: &str) -> Result<Value, String> {
                 return Err("Sub-resume jitter restarted navigation".into());
             }
             if held == 40 {
-                stage = 2;
+                stage = JourneyStage::Returning;
                 save = true;
             }
-        } else if stage == 2 && x == -6. && observation.phase == NavigationTargetPhase::Holding {
-            stage = 3;
+        } else if stage == JourneyStage::Returning
+            && x == -6.
+            && observation.phase == NavigationTargetPhase::Holding
+        {
+            stage = JourneyStage::Replaced;
             let replace = |w: &mut EngineWorld| {
                 w.despawn(TARGET)?;
                 w.spawn(TARGET, target_entity([-6., 0., 0.]))
@@ -232,7 +246,7 @@ pub fn run(kind: &str) -> Result<Value, String> {
             engine = engine.edited_candidate(replace)?;
             cold = cold.edited_candidate(replace)?;
             save = true;
-        } else if stage == 3 {
+        } else if stage == JourneyStage::Replaced {
             done = observation.phase == NavigationTargetPhase::Lost;
         }
         let cp = engine.checkpoint()?;
@@ -268,7 +282,7 @@ pub fn run(kind: &str) -> Result<Value, String> {
         }
     }
     Err(format!(
-        "Target fixture did not finish: stage={stage}, target={:?}, nav={:?}",
+        "Target fixture did not finish: stage={stage:?}, target={:?}, nav={:?}",
         inspect_navigation_target(engine.world(), &actor(0))?,
         inspect_navigation_request(engine.world(), &actor(0))?
     ))

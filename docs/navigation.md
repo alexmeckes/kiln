@@ -10,6 +10,47 @@ and portal IDs are canonical UUIDs scoped to that mesh, distinct from the scene
 entity containing it. Coordinates are **static world coordinates**: transforming
 or reparenting the containing entity does not move its navigation geometry.
 
+## Choose a navigation layer
+
+Start with the lowest layer that answers the task. These are 3D world-foot
+contracts; use [world-XY routing](navigation2d.md) or
+[platformer navigation](platformer-navigation2d.md) for their separate 2D solvers.
+
+| Need | Contract / API | Ownership and limits |
+| --- | --- | --- |
+| Ask whether a route exists | `PreparedNavigation` [route queries](#projection-and-routes) | Read-only geometry query; does not execute movement or prove physical arrival. |
+| Walk to a point | `PhysicsNavigationPlugin`, `move_navigation_to` / `cancel_navigation` | Requires Features and Physics plugins; submits intent to the capsule controller. |
+| Follow an entity | [`PhysicsNavigationTargetsPlugin`](navigation-targets.md), `follow_navigation_target` | Captures lifetimes; bounded point updates, world offsets and stop/resume hysteresis. No automatic target selection. |
+| Bound individual searches | [`PhysicsNavigationBudgetedPlugin`](navigation-budgeted.md) | Requires runtime jobs; preserves pending search state and shared operation quotas. |
+| Share searches for an exact destination | [`PhysicsNavigationSharedPlugin`](navigation-shared.md) | Alternative to individual budgeted planning; compatible exact goals share bounded fields. |
+| Shorten the accepted walking corridor | [`NavigationPathSmoothing`](navigation-smoothing.md) on the agent | Keeps corridor/physical gates and bounded lookahead; does not change route topology. |
+| Reduce local crowd collisions | [`NavigationAvoidance`](navigation-crowds.md) on the agent | Bounded local steering; it does not guarantee that a crowded doorway drains. |
+| Reserve a narrow passage explicitly | [`PhysicsNavigationPassagesPlugin`](navigation-passages.md) and manual request/cancel/retry/take | Requires ownership scopes and reservations; physical clearance controls release. |
+| Include passages in ordinary route following | [`NavigationPassageRoute`](navigation-route-passages.md) on the passage | Stable two-portal X/Z walking interiors; normal move/cancel owns admission and acknowledgement. |
+
+Install only the chosen opt-in layers in the selected game factory. Registering a
+component type does not execute its system. Use [discovery](discovery.md) to check
+that factory, then the [code map](code-map.md#3d-movement-characters-and-animation)
+for implementation owners and focused checks.
+
+### Observe the request you issued
+
+`inspect_navigation_request` reports the logical **point** goal/revision even when
+an automatic passage uses internal staging points. Raw `NavigationAgentState`
+describes the physical follower and may be arrived at a waiting slot while the
+logical trip is still following.
+
+`inspect_navigation_target` reports the separate **entity-target** request and its
+following/holding/lost/cancelled/waiting phase. Point revisions may change while
+that target request stays the same. A holding target follower has cancelled point
+intent; `navigation.arrived` is not a substitute for its target phase.
+
+Game policy normally runs before `navigation.follow`; passage users run before
+`navigation.passage_routes.prepare`, and target users before
+`navigation.targets.prepare`. Existing point move/cancel controls release target
+mode. Cancellation inside an owned passage clears physically before stopping.
+Restore validates the saved decision; it does not reselect targets or reissue work.
+
 ## Surface and clearance contract
 
 A `NavigationRegion` contains `vertices` and `clearance: {radius,height}`. Vertices

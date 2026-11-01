@@ -417,6 +417,99 @@ fn validate_state(r: &Routes) -> Result<(), String> {
     }
     Ok(())
 }
+/// Resolve authored geometry without allocating a live owner or reservation.
+fn authored_binding(
+    scene: &engine_model::Scene,
+    id: &str,
+    value: &serde_json::Value,
+) -> Result<BoundSource, String> {
+    let entity = &scene.entities[id];
+    let binding = serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+    let source: NavigationPassage = serde_json::from_value(
+        entity
+            .components
+            .get(NAVIGATION_PASSAGE)
+            .ok_or("Binding requires passage component")?
+            .clone(),
+    )
+    .map_err(|error| error.to_string())?;
+    let mesh: NavigationMesh = serde_json::from_value(
+        scene
+            .entities
+            .get(&source.mesh)
+            .and_then(|entity| entity.components.get(NAVIGATION_MESH))
+            .ok_or("Binding mesh missing")?
+            .clone(),
+    )
+    .map_err(|error| error.to_string())?;
+    // Only geometry is checked here. The synthetic incarnation is never saved or
+    // published; runtime admission captures the real owner from EngineWorld.
+    resolve(
+        EntityLifetime {
+            entity_id: id.into(),
+            generation: 1,
+        },
+        source,
+        binding,
+        &mesh,
+    )
+}
+
+fn validate_scene(scene: &engine_model::Scene) -> Vec<engine_model::Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let mut portals = BTreeSet::new();
+    for (id, entity) in &scene.entities {
+        let Some(value) = entity.components.get(NAVIGATION_PASSAGE_ROUTE) else {
+            continue;
+        };
+        let error = match authored_binding(scene, id, value) {
+            Err(error) => Some(error),
+            Ok(bound) => {
+                if bound
+                    .binding
+                    .portals
+                    .iter()
+                    .any(|portal| !portals.insert((bound.source.mesh.clone(), portal.clone())))
+                {
+                    Some("A portal cannot belong to two passages".into())
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(error) = error {
+            diagnostics.push(engine_model::Diagnostic::new(
+                "navigation_passage_route",
+                format!("/entities/{id}/components/{NAVIGATION_PASSAGE_ROUTE}"),
+                error,
+            ));
+        }
+    }
+    let meshes: BTreeSet<_> = portals.iter().map(|(mesh, _)| mesh.clone()).collect();
+    for (id, entity) in &scene.entities {
+        let traversal = entity
+            .components
+            .get(NAV_AGENT)
+            .and_then(|value| serde_json::from_value::<NavigationAgent>(value.clone()).ok())
+            .is_some_and(|agent| meshes.contains(&agent.mesh) && agent.traversal);
+        let carving = entity
+            .components
+            .get(NAVIGATION_OBSTACLE)
+            .and_then(|value| serde_json::from_value::<NavigationObstacle>(value.clone()).ok())
+            .is_some_and(|obstacle| {
+                meshes.contains(&obstacle.mesh) && obstacle.enabled && obstacle.carve
+            });
+        if traversal || carving {
+            diagnostics.push(engine_model::Diagnostic::new(
+                "navigation_passage_route_topology",
+                format!("/entities/{id}/components"),
+                "Route bindings require walking and stable portals; use whole-region closure instead of carving",
+            ));
+        }
+    }
+    diagnostics
+}
+
 pub(super) fn register(b: &mut EngineBuilder) -> Result<(), String> {
     b.register_component::<NavigationPassageRoute>(
         NAVIGATION_PASSAGE_ROUTE,
@@ -431,75 +524,8 @@ pub(super) fn register(b: &mut EngineBuilder) -> Result<(), String> {
         }),
         validate_binding,
     )?;
-    b.model_registry_mut().register_scene_validator(
-        "engine.physics.navigation_passage_routes@1",
-        |scene| {
-            let mut diagnostics = Vec::new();
-            let mut portals = BTreeSet::new();
-            for (id, e) in &scene.entities {
-                let Some(value) = e.components.get(NAVIGATION_PASSAGE_ROUTE) else {
-                    continue;
-                };
-                let checked = (|| -> Result<BoundSource, String> {
-                    let binding =
-                        serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-                    let source: NavigationPassage = serde_json::from_value(
-                        e.components
-                            .get(NAVIGATION_PASSAGE)
-                            .ok_or("Binding requires passage component")?
-                            .clone(),
-                    )
-                    .map_err(|e| e.to_string())?;
-                    let mesh: NavigationMesh = serde_json::from_value(
-                        scene
-                            .entities
-                            .get(&source.mesh)
-                            .and_then(|e| e.components.get(NAVIGATION_MESH))
-                            .ok_or("Binding mesh missing")?
-                            .clone(),
-                    )
-                    .map_err(|e| e.to_string())?;
-                    resolve(
-                        EntityLifetime {
-                            entity_id: id.clone(),
-                            generation: 1,
-                        },
-                        source,
-                        binding,
-                        &mesh,
-                    )
-                })();
-                let error = match checked {
-                    Err(e) => Some(e),
-                    Ok(b) => {
-                        if b.binding
-                            .portals
-                            .iter()
-                            .any(|p| !portals.insert((b.source.mesh.clone(), p.clone())))
-                        {
-                            Some("A portal cannot belong to two passages".into())
-                        } else {
-                            None
-                        }
-                    }
-                };
-                if let Some(error) = error {
-                    diagnostics.push(engine_model::Diagnostic::new(
-                        "navigation_passage_route",
-                        format!("/entities/{id}/components/{NAVIGATION_PASSAGE_ROUTE}"),
-                        error,
-                    ));
-                }
-            }
-            let meshes:BTreeSet<_>=portals.iter().map(|(mesh,_)|mesh.clone()).collect();
-            for (id,e) in &scene.entities {
-                let traversal=e.components.get(NAV_AGENT).and_then(|v|serde_json::from_value::<NavigationAgent>(v.clone()).ok()).is_some_and(|a|meshes.contains(&a.mesh)&&a.traversal);
-                let carving=e.components.get(NAVIGATION_OBSTACLE).and_then(|v|serde_json::from_value::<NavigationObstacle>(v.clone()).ok()).is_some_and(|o|meshes.contains(&o.mesh)&&o.enabled&&o.carve);
-                if traversal||carving {diagnostics.push(engine_model::Diagnostic::new("navigation_passage_route_topology",format!("/entities/{id}/components"),"Route bindings require walking and stable portals; use whole-region closure instead of carving"));}
-            }
-            diagnostics
-        },
-    )?;
+    b.model_registry_mut()
+        .register_scene_validator("engine.physics.navigation_passage_routes@1", validate_scene)?;
     b.register_resource(NAVIGATION_PASSAGE_ROUTES, Routes::default(), validate_state)?;
     b.register_resource_clock_fields::<Routes>(
         NAVIGATION_PASSAGE_ROUTES,

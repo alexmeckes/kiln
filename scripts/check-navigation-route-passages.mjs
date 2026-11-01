@@ -34,6 +34,7 @@ const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const sources = [
   'Cargo.lock',
   'crates/engine_physics/src/lib.rs',
+  'crates/engine_physics/src/behavior_navigation.rs',
   'crates/engine_physics/src/character_motion.rs',
   'crates/engine_physics/src/navigation.rs',
   'crates/engine_physics/src/navigation_runtime.rs',
@@ -44,6 +45,9 @@ const sources = [
   'crates/engine_physics/src/navigation_passages.rs',
   'crates/engine_physics/src/navigation_passage_routes.rs',
   'crates/engine_physics/src/navigation_passage_route_runtime.rs',
+  'crates/engine_physics/src/navigation_targets.rs',
+  'crates/engine_physics/src/navigation_target_runtime.rs',
+  'crates/engine_physics/src/navigation_target_validation.rs',
   'crates/engine_physics/examples/support/navigation_congestion.rs',
   'crates/engine_physics/src/navigation_passage_controls.rs',
   'crates/engine_physics/src/navigation_passage_runtime.rs',

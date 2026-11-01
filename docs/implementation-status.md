@@ -1,29 +1,5 @@
 # Implementation status
 
-Renderer [stable draw sorting](sorting-work.md) avoids sorting allocations for
-already ordered lists and removes the redundant sprite-only draw sort. Unordered
-lists retain adaptive stable sorting; there is no additional retained cache.
-
-Renderer [particle expansion scratch](particle-scratch-work.md) reuses an empty
-billboard array across views with scoped borrowed lifetimes, error cleanup and a
-2 MiB retention cap, separate from the 6 MiB upload-staging cap.
-
-Renderer [environment diagnostics](diagnostic-work.md) capture owned typed records
-and defer JSON objects until a reader asks. Exact report values, per-view reset
-and rejection behavior are preserved; empty retained capacity has a 2 MiB bound.
-
-Renderer [draw-list selection](draw-selection-work.md) borrows ordinary entities
-and owns only active mesh-LOD replacements. Opt-in fixture attribution records
-per-stage allocations; production builds omit the probes. Existing fallback,
-fade ordering and save/pixel contracts remain unchanged.
-
-Renderer [CPU upload staging](staging-work.md) reuses bounded mesh, sprite and
-particle buffers across views, clears them on success/rejection and caps retained
-capacity at 6 MiB per renderer. Native/browser fixtures cover warm work, smaller
-scenes and save recovery; allocation reductions do not establish FPS gains.
-
-CPU quad and trail [material effects](effect-materials.md) now reuse owner surfaces and typed sequence parameters, preserving saved histories and fixed shader time. Fragment-only support includes dormant dependency admission, soft fades, alpha/additive/weighted rendering and native/browser fixtures; mesh/compute particles and vertex hooks remain unsupported.
-
 Use this inventory to distinguish implemented contracts from planned work. Start
 with the [README capability table](../README.md#capabilities) for a feature, then
 read its domain guide for exact bounds and target support. This page also retains
@@ -38,6 +14,12 @@ historical verification notes; those describe the named build and fixture.
 | Unfinished product work | [Remaining roadmap](#remaining-roadmap) |
 
 ## Recent integration and design status
+
+The November 1 navigation additions provide [reserved passages](navigation-passages.md),
+[ordinary-route bindings](navigation-route-passages.md) and
+[lifetime-safe entity targets](navigation-targets.md). Their guides describe the
+opt-in plugins, walking/topology limits and recorded native/Wasm CPU checks.
+They do not expand device support or certify complete-game performance.
 
 As of October 29, 2026, these recent additions are implemented:
 
@@ -424,6 +406,32 @@ execution and save-continuation checks; full output remains the default and the
 verifier explicitly retains it. [The UI/VFX iteration proof](scenario-feedback-acceptance.json)
 compares failed-before/passed-after guarded edits and exact browser states on both
 rendering backends without creating a game or copying build caches.
+
+## Rendering implementation notes
+
+Renderer [stable draw sorting](sorting-work.md) avoids sorting allocations for
+already ordered lists and removes the redundant sprite-only draw sort. Unordered
+lists retain adaptive stable sorting; there is no additional retained cache.
+
+Renderer [particle expansion scratch](particle-scratch-work.md) reuses an empty
+billboard array across views with scoped borrowed lifetimes, error cleanup and a
+2 MiB retention cap, separate from the 6 MiB upload-staging cap.
+
+Renderer [environment diagnostics](diagnostic-work.md) capture owned typed records
+and defer JSON objects until a reader asks. Exact report values, per-view reset
+and rejection behavior are preserved; empty retained capacity has a 2 MiB bound.
+
+Renderer [draw-list selection](draw-selection-work.md) borrows ordinary entities
+and owns only active mesh-LOD replacements. Opt-in fixture attribution records
+per-stage allocations; production builds omit the probes. Existing fallback,
+fade ordering and save/pixel contracts remain unchanged.
+
+Renderer [CPU upload staging](staging-work.md) reuses bounded mesh, sprite and
+particle buffers across views, clears them on success/rejection and caps retained
+capacity at 6 MiB per renderer. Native/browser fixtures cover warm work, smaller
+scenes and save recovery; allocation reductions do not establish FPS gains.
+
+CPU quad and trail [material effects](effect-materials.md) now reuse owner surfaces and typed sequence parameters, preserving saved histories and fixed shader time. Fragment-only support includes dormant dependency admission, soft fades, alpha/additive/weighted rendering and native/browser fixtures; mesh/compute particles and vertex hooks remain unsupported.
 
 ## Implemented architecture
 

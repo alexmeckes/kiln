@@ -3,6 +3,8 @@ use super::*;
 use engine_core::{TickContext, deferred_commands::EntityLifetime};
 #[path = "navigation_target_runtime.rs"]
 mod target_runtime;
+#[path = "navigation_target_validation.rs"]
+mod validation;
 
 pub const NAVIGATION_TARGET_SETTINGS: &str = "engine.navigation_target_settings@1";
 pub const NAVIGATION_TARGETS: &str = "engine.navigation_targets@1";
@@ -251,7 +253,7 @@ impl Plugin for PhysicsNavigationTargetsPlugin {
         b.register_resource(
             NAVIGATION_TARGETS,
             Targets::default(),
-            target_runtime::validate_state,
+            validation::validate_state,
         )?;
         b.register_resource_clock_fields::<Targets>(
             NAVIGATION_TARGETS,
@@ -271,7 +273,7 @@ impl Plugin for PhysicsNavigationTargetsPlugin {
             system = system.after("features.behavior");
         }
         b.add_system(system, target_runtime::prepare)?;
-        b.add_restore_validator(target_runtime::validate_world);
+        b.add_restore_validator(validation::validate_world);
         Ok(())
     }
 }
