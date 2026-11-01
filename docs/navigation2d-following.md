@@ -106,6 +106,8 @@ grid or physical clearance invalidates the current route and stops future intent
 while retaining the preceding completed sample as history. It neither consumes a
 pending request nor fabricates a completion. Save restore reconstructs bounded
 derived caches and recomputes retained routes against their exact source/query.
+The [private lookup key](navigation-cache-work.md) avoids JSON construction on
+warm lookups; it never replaces the canonical source/preparation hashes in saves.
 
 Additive world changes retain the ownership ledger. Base-scene travel rebuilds it
 from the destination's active follower components, preserving persistent request

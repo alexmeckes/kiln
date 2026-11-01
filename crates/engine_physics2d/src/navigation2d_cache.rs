@@ -6,6 +6,7 @@ use engine_features::{
     navigation_grid2d_source_hash, prepare_navigation_grid2d,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -29,18 +30,37 @@ pub(super) struct Navigation2dCache {
     #[serde(skip)]
     sources: BTreeMap<String, Source>,
     #[serde(skip)]
-    prepared: BTreeMap<String, Prepared>,
+    prepared: BTreeMap<PreparationKey, Prepared>,
     #[serde(skip)]
     pub routes: BTreeMap<String, NavigationRouteResult2d>,
     #[serde(skip)]
     pub planning_inputs: BTreeMap<u64, super::budgeted::PlanningInputCertificate>,
 }
+// Private lookup identity only: source/preparation hashes in routes and saves
+// still use their original semantic JSON encoding. Fixed-width fields and a
+// length-prefixed grid avoid temporary JSON trees without retaining exclusions
+// again in the key. Signed zero must share an entry, as in canonical_hash.
+type PreparationKey = [u8; 32];
 fn key(
     agent: &NavigationAgent2d,
     profile: &NavigationProfile2d,
     exclusions: &BTreeSet<engine_features::GridCell>,
-) -> Result<String, String> {
-    engine_core::canonical_hash(&(&agent.grid, profile, exclusions))
+) -> Result<PreparationKey, String> {
+    engine_features::validate_navigation_profile2d(profile)?;
+    let NavigationProfile2d { radius, skin_width } = *profile;
+    let mut hash = Sha256::new();
+    hash.update(b"navigation2d-cache-key-v1");
+    hash.update((agent.grid.len() as u64).to_be_bytes());
+    hash.update(agent.grid.as_bytes());
+    for value in [radius, skin_width] {
+        hash.update(if value == 0. { 0 } else { value.to_bits() }.to_be_bytes());
+    }
+    hash.update((exclusions.len() as u64).to_be_bytes());
+    for [x, y] in exclusions {
+        hash.update(x.to_be_bytes());
+        hash.update(y.to_be_bytes());
+    }
+    Ok(hash.finalize().into())
 }
 fn source<'a>(
     world: &'a EngineWorld,
@@ -93,8 +113,9 @@ pub(super) fn refresh(world: &mut EngineWorld) -> Result<(), String> {
         let (_, profile, _) = super::runtime::geometry(world, id, &agent)?;
         grids.insert(agent.grid.clone());
         let exclusions = super::dynamic::exclusions(world, &agent)?;
-        keys.insert(key(&agent, &profile, &exclusions)?);
-        agents.push((agent, profile, exclusions));
+        let key = key(&agent, &profile, &exclusions)?;
+        keys.insert(key);
+        agents.push((key, agent, profile, exclusions));
     }
     if grids.len() > engine_features::MAX_NAVIGATION_GRIDS2D
         || ids.len() > super::MAX_NAVIGATION_AGENTS2D
@@ -141,8 +162,7 @@ pub(super) fn refresh(world: &mut EngineWorld) -> Result<(), String> {
         cache.prepared.retain(|_, entry| entry.grid != grid);
         cache.sources.insert(grid, source);
     }
-    for (agent, profile, exclusions) in agents {
-        let key = key(&agent, &profile, &exclusions)?;
+    for (key, agent, profile, exclusions) in agents {
         if !cache.prepared.contains_key(&key) {
             let source = &cache.sources[&agent.grid];
             let prepared =
@@ -159,3 +179,7 @@ pub(super) fn refresh(world: &mut EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "navigation2d_cache_tests.rs"]
+mod tests;

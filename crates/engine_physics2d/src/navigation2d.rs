@@ -38,6 +38,10 @@ mod live_validation;
 mod ownership;
 #[path = "navigation2d_runtime.rs"]
 mod runtime;
+#[cfg(test)]
+#[path = "../examples/support/navigation2d.rs"]
+#[allow(dead_code)]
+mod test_fixture;
 #[path = "navigation2d_validation.rs"]
 mod validation;
 pub use behavior::register_navigation2d_behaviors;

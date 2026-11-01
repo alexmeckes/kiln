@@ -13,6 +13,7 @@ bevy_ecs.workspace = true
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 rapier2d = { path = "../vendor/rapier2d-0.36.0", version = "=0.36.0", features = ["serde-serialize", "enhanced-determinism"] }
 postcard = { version = "1.1", features = ["alloc"] }
 base64 = "0.22"

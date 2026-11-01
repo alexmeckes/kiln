@@ -2,9 +2,7 @@ use super::*;
 use engine_core::InputState;
 use serde_json::{Value, json};
 
-#[path = "../examples/support/navigation2d.rs"]
-#[allow(dead_code)]
-mod fixture;
+use crate::navigation2d::test_fixture as fixture;
 
 #[path = "../examples/support/composition_scaling.rs"]
 #[allow(dead_code)]
