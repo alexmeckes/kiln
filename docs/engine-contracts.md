@@ -85,6 +85,11 @@ state, never the diagnostic ring or device audio. Remembered UUIDs are provenanc
 not live references. Preserve sampled frames across zero-time edits and replay them
 on restore; physics query results remain immutable observations.
 
+[Focused UI/input composition](feature-bundles.md) shares the full bundle’s
+registration and runtime wiring. Preserve full-bundle catalog/schedule order;
+focused plugins must own their startup, entity reconciliation and restore checks.
+Do not infer action declarations or silently enable omitted domains from a scene.
+
 `docs/ui.md` defines intrinsic child measurement and explicit sizing-cycle
 rejection. Keep measurement caches local to one immutable observation; hidden
 children retain space and resolved sizes never become authored or saved state. Scenario

@@ -325,15 +325,5 @@ pub(crate) fn validate_actions(world: &EngineWorld) -> Result<(), String> {
             ));
         }
     }
-    for id in world.query::<crate::InputMap>() {
-        for binding in &world.get::<crate::InputMap>(&id).unwrap().bindings {
-            if !world.has_action(binding.action()) {
-                return Err(format!(
-                    "Input map {id} references unregistered action {}",
-                    binding.action()
-                ));
-            }
-        }
-    }
     Ok(())
 }

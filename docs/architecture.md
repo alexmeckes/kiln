@@ -49,6 +49,9 @@ of the kernel, renderer and device callbacks. Follow the existing
 
 ## Where assembly lives
 
+UI and input can be selected independently with the [focused plugins](feature-bundles.md).
+Other domains retain their existing plugin and full-bundle contracts.
+
 The public domain modules in `crates/engine_features/src/` own their mechanisms.
 The private [composition directory](../crates/engine_features/src/composition/mod.rs)
 owns default assembly:
@@ -56,6 +59,8 @@ owns default assembly:
 - `schema.rs`: shared descriptor construction.
 - `types.rs`: plugin registration and cross-component scene validation.
 - `runtime.rs`: system scheduling, startup, world validation and reconciliation.
+- `ui_bundle.rs` and `input_bundle.rs`: shared registrations and lifecycle wiring
+  used by both focused plugins and the full bundle.
 
 `FeaturesTypesPlugin` and `FeaturesPlugin` remain public crate-root types.
 Moving assembly does not change their Rust identities, registration order,

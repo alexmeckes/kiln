@@ -1,0 +1,111 @@
+// Existing UI-controls source, exact CPU native/Wasm parity, bounded shared cache.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+assert.equal(process.argv.length, 3, 'Usage: node scripts/check-feature-bundles.mjs NEW_OUTPUT');
+const output = resolve(process.argv[2]);
+mkdirSync(output, { recursive: false });
+const report = {
+  passed: false,
+  scope:
+    'CPU state/save/layout parity and callback counts; no device, binary-size or frame-time claim',
+};
+const invoke = (program, args, capture = false) =>
+  execFileSync(program, args, {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 600_000,
+    maxBuffer: 32 * 1024 * 1024,
+    env: { ...process.env, CARGO_BUILD_JOBS: '2', CARGO_TARGET_DIR: resolve(root, 'target') },
+    stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
+  });
+let scratch;
+try {
+  const disk = statfsSync(root);
+  assert(disk.bavail * disk.bsize >= 12 * 1024 ** 3, 'At least 12 GiB free required');
+  invoke('python3', ['scripts/clean-test-artifacts.py', '--check'], true);
+  const common = [
+    '--locked',
+    '-p',
+    'engine_features',
+    '--example',
+    'ui_input_bundles',
+    '--release',
+  ];
+  const nativeText = invoke('cargo', ['run', '--quiet', ...common], true);
+  const native = JSON.parse(nativeText);
+  assert.equal(native.ok, true, JSON.stringify(native));
+  assert.equal(native.result.passed, true);
+  writeFileSync(resolve(output, 'native.json'), nativeText);
+  invoke('cargo', ['build', ...common, '--target', 'wasm32-unknown-unknown']);
+  scratch = mkdtempSync(resolve(tmpdir(), 'engine-feature-bundles-'));
+  invoke(
+    process.env.WASM_BINDGEN ||
+      resolve(root, `.tools/bin/wasm-bindgen${process.platform === 'win32' ? '.exe' : ''}`),
+    [
+      resolve(root, 'target/wasm32-unknown-unknown/release/examples/ui_input_bundles.wasm'),
+      '--target',
+      'nodejs',
+      '--out-dir',
+      scratch,
+    ],
+  );
+  const wasmText = invoke(
+    process.execPath,
+    [
+      '-e',
+      'process.stdout.write(require(process.argv[1]).run_ui_input_bundles())',
+      resolve(scratch, 'ui_input_bundles.js'),
+    ],
+    true,
+  );
+  assert.deepEqual(JSON.parse(wasmText), native, 'Complete native/Wasm bundle results differ');
+  writeFileSync(resolve(output, 'wasm.json'), wasmText);
+  const { full, focused } = native.result;
+  for (const variant of [full, focused]) {
+    assert.equal(variant.samples.length, 17);
+    assert.equal(variant.metrics.save_continuation_boundaries, 8);
+    assert.equal(variant.metrics.idle_callbacks.length, 8);
+    for (const names of variant.metrics.idle_callbacks) {
+      assert.equal(names.length, variant.metrics.systems);
+      assert.deepEqual(names, variant.metrics.idle_callbacks[0]);
+    }
+  }
+  for (const metric of ['components', 'resources', 'systems', 'initial_checkpoint_bytes']) {
+    assert(focused.metrics[metric] < full.metrics[metric], `Expected smaller focused ${metric}`);
+  }
+  assert.deepEqual([...focused.metrics.idle_callbacks[0]].sort(), [
+    'features.ui',
+    'features.ui_drag',
+    'features.ui_locale',
+    'features.ui_widgets',
+  ]);
+  report.metrics = { full: full.metrics, focused: focused.metrics };
+  report.state_boundaries_per_variant = full.samples.length;
+  invoke('python3', ['scripts/clean-test-artifacts.py', '--check'], true);
+  report.passed = true;
+} catch (error) {
+  report.error = String(error);
+  throw error;
+} finally {
+  let cleanupError;
+  try {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  } catch (error) {
+    cleanupError = error;
+    report.passed = false;
+    report.cleanup_error = String(error);
+  }
+  report.storage = {
+    private_build_caches: 0,
+    temporary_bindings_removed: scratch !== undefined && cleanupError === undefined,
+  };
+  writeFileSync(resolve(output, 'report.json'), JSON.stringify(report, null, 2));
+  if (cleanupError) throw cleanupError;
+}
+console.log(JSON.stringify(report, null, 2));
