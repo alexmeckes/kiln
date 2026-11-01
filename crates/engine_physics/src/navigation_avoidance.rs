@@ -106,33 +106,46 @@ pub(crate) fn steer(
         })
     };
     let velocity = Vec2::new(preferred[0], preferred[2]) * engine_core::TICK_HZ as f32;
-    let mut candidates = Vec::with_capacity(17);
+    let mut candidates = [Vec2::ZERO; 17];
     // Fixed relative-angle order gives head-on agents the same passing convention.
     // Frozen UUID-sorted observations remove agent iteration order as an input.
-    for angle in [0f32, 0.4, -0.4, 0.8, -0.8, 1.3, -1.3, std::f32::consts::PI] {
+    for (index, angle) in [0f32, 0.4, -0.4, 0.8, -0.8, 1.3, -1.3, std::f32::consts::PI]
+        .into_iter()
+        .enumerate()
+    {
         let axis = Vec2::from_angle(angle);
         let (sin, cos) = (axis.y, axis.x);
         let candidate = Vec2::new(
             cos * velocity.x - sin * velocity.y,
             sin * velocity.x + cos * velocity.y,
         );
-        candidates.push(candidate);
-        candidates.push(candidate * 0.5);
+        candidates[index * 2] = candidate;
+        candidates[index * 2 + 1] = candidate * 0.5;
     }
-    candidates.push(Vec2::ZERO);
     let origin = Vec2::new(sample.owner.foot[0], sample.owner.foot[2]);
+    // Eligibility, relative origin and capsule clearance are invariant across
+    // candidates. Prepare them once without changing UUID accumulation order.
+    // Reserve only the validated observation count (at most 127). A compact
+    // buffer avoids a maximum-size stack frame on sparse/empty workloads. This
+    // replaces the old candidate allocation; checkpoints retain the observations.
+    let mut geometry = Vec::with_capacity(sample.neighbors.len());
+    for neighbor in &sample.neighbors {
+        if relevant_neighbor(&sample.owner, neighbor, &sample.settings) {
+            geometry.push((
+                Vec2::new(neighbor.foot[0], neighbor.foot[2]) - origin,
+                Vec2::from_array(neighbor.velocity),
+                sample.owner.radius + neighbor.radius + sample.settings.margin,
+            ));
+        }
+    }
     let mut best = (f32::INFINITY, Vec2::ZERO);
     for candidate in candidates {
         if !inside(origin + candidate / engine_core::TICK_HZ as f32) {
             continue;
         }
         let mut penalty = (candidate - velocity).length_squared();
-        for neighbor in &sample.neighbors {
-            if !relevant_neighbor(&sample.owner, neighbor, &sample.settings) {
-                continue;
-            }
-            let offset = Vec2::new(neighbor.foot[0], neighbor.foot[2]) - origin;
-            let relative = candidate - Vec2::from_array(neighbor.velocity);
+        for &(offset, neighbor_velocity, required) in &geometry {
+            let relative = candidate - neighbor_velocity;
             let time = if relative.length_squared() > 1e-8 {
                 (offset.dot(relative) / relative.length_squared())
                     .clamp(0., sample.settings.horizon_seconds)
@@ -140,7 +153,6 @@ pub(crate) fn steer(
                 0.
             };
             let separation = (offset - relative * time).length();
-            let required = sample.owner.radius + neighbor.radius + sample.settings.margin;
             if separation < required {
                 penalty += 10000. + (required - separation) * 10000.;
             }
@@ -155,6 +167,10 @@ pub(crate) fn steer(
         best.1.y / engine_core::TICK_HZ as f32,
     ])
 }
+
+#[cfg(test)]
+#[path = "../tests/support/navigation_avoidance_reference.rs"]
+mod reference;
 
 #[cfg(test)]
 mod tests {
@@ -220,5 +236,138 @@ mod tests {
                 steer(preferred, &pruned).unwrap().map(f32::to_bits)
             );
         }
+    }
+    fn stress_sample(count: usize, seed: u32) -> NavigationSteeringSample {
+        let mut state = seed + 1;
+        let mut next = || {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 8) as f32 / 16777216.
+        };
+        let owner = NavigationNeighbor {
+            entity: "98000000-0000-4000-8000-000000000000".into(),
+            foot: [if seed.is_multiple_of(2) { 0. } else { 9.99 }, 0., 0.],
+            radius: 0.4,
+            height: 1.8,
+            velocity: [0., 0.],
+        };
+        NavigationSteeringSample {
+            neighbors: (0..count)
+                .map(|i| NavigationNeighbor {
+                    entity: format!("98000000-0000-4000-8000-{:012x}", i + 1),
+                    foot: [
+                        owner.foot[0] + next() * 10. - 5.,
+                        next() * 4. - 2.,
+                        next() * 10. - 5.,
+                    ],
+                    velocity: [next() * 8. - 4., next() * 8. - 4.],
+                    radius: 0.4,
+                    height: 1.8,
+                })
+                .collect(),
+            owner,
+            settings: NavigationAvoidance {
+                neighbor_distance: [0.1, 3., 100.][seed as usize % 3],
+                horizon_seconds: [0.05, 1., 5.][seed as usize % 3],
+                margin: [0., 0.1, 2.][seed as usize % 3],
+            },
+            corridor: engine_features::NavigationBakedRegion {
+                vertices: vec![
+                    [-10., 0., -10.],
+                    [-10., 0., 10.],
+                    [10., 0., 10.],
+                    [10., 0., -10.],
+                ],
+                normal: [0., 1., 0.],
+                slope_degrees: 0.,
+                clearance: engine_features::NavigationClearance {
+                    radius: 0.5,
+                    height: 2.,
+                },
+            },
+        }
+    }
+    #[test]
+    fn candidate_scores_preserve_reference_motion_bits() {
+        for count in [0, 1, 8, 32, 64, 127] {
+            for seed in 0..64 {
+                let sample = stress_sample(count, seed);
+                for preferred in [
+                    [0.; 3],
+                    [0.03, 0., 0.],
+                    [-0.03, 0., 0.],
+                    [0., 0., 0.03],
+                    [0.02, 0., -0.02],
+                    [2., 0., 0.],
+                ] {
+                    assert_eq!(
+                        steer(preferred, &sample).unwrap().map(f32::to_bits),
+                        reference::steer(preferred, &sample)
+                            .unwrap()
+                            .map(f32::to_bits),
+                        "count={count}, seed={seed}, preferred={preferred:?}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn invalid_samples_keep_reference_rejections() {
+        let sample = stress_sample(8, 1);
+        let mut invalid = vec![sample.clone(); 5];
+        invalid[0].neighbors.reverse();
+        invalid[1].neighbors[0].entity = sample.owner.entity.clone();
+        invalid[2].neighbors[0].radius = f32::NAN;
+        invalid[3].settings.horizon_seconds = 0.;
+        invalid[4].corridor.vertices.clear();
+        for sample in invalid {
+            let actual = steer([0.03, 0., 0.], &sample);
+            assert!(actual.is_err());
+            assert_eq!(actual, reference::steer([0.03, 0., 0.], &sample));
+        }
+    }
+    #[test]
+    #[ignore = "manual release CPU comparison; no wall-clock assertion on busy hosts"]
+    fn steering_paired_benchmark() {
+        use std::{hint::black_box, time::Instant};
+        let mut cases = Vec::new();
+        for count in [0, 8, 32, 64, 127] {
+            let samples: Vec<_> = (0..16).map(|seed| stress_sample(count, seed)).collect();
+            let mut reference_times = Vec::new();
+            let mut optimized_times = Vec::new();
+            for trial in 0..13 {
+                for optimized in if trial % 2 == 0 {
+                    [false, true]
+                } else {
+                    [true, false]
+                } {
+                    let start = Instant::now();
+                    for _ in 0..64 {
+                        for sample in &samples {
+                            let result = if optimized {
+                                steer(black_box([0.03, 0., 0.01]), black_box(sample))
+                            } else {
+                                reference::steer(black_box([0.03, 0., 0.01]), black_box(sample))
+                            };
+                            black_box(result.unwrap());
+                        }
+                    }
+                    if trial > 0 {
+                        if optimized {
+                            &mut optimized_times
+                        } else {
+                            &mut reference_times
+                        }
+                        .push(start.elapsed().as_secs_f64() * 1000.);
+                    }
+                }
+            }
+            reference_times.sort_by(f64::total_cmp);
+            optimized_times.sort_by(f64::total_cmp);
+            cases.push(serde_json::json!({"neighbors":count,"calls_per_trial":1024,"trials":12,"reference_median_ms":reference_times[6],"optimized_median_ms":optimized_times[6],"reference_trials_ms":reference_times,"optimized_trials_ms":optimized_times}));
+        }
+        println!(
+            "{}",
+            serde_json::json!({"scope":"isolated release steering, alternating paired trials; includes validation; no full-frame claim","cases":cases})
+        );
     }
 }

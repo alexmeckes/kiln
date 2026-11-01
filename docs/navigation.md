@@ -305,7 +305,8 @@ walking corridor. The choice, neighbor samples and corridor are inspectable and
 checkpointed; exact restoration recomputes submitted motion. Avoidance is disabled
 while traversing. Physics remains final collision authority. This bounded local
 sampler is not ORCA, does not guarantee deadlock-free dense crowds, and supports
-the existing maximum of 128 agents.
+the existing maximum of 128 agents. See [crowd measurements](navigation-crowds.md)
+for the 32–128 actor congestion fixture, exact replay checks and scoring bounds.
 
 Scene-layer reconciliation initializes newly admitted follower state without
 planning, consuming input, rerunning startup or advancing physics. Its admission

@@ -2075,3 +2075,20 @@ static editor previews intentionally do not run particle systems. It asserts act
 particle-state advancement and exact initial/continued native/Wasm components.
 See [verification](runtime-rendering-verification.md) and
 [recorded acceptance](gpu-visibility-acceptance.json).
+
+## Crowd scoring and congestion — 2026-11-01
+
+3D avoidance now prepares each eligible neighbor's relative origin, velocity and
+capsule clearance once, instead of repeating that work for up to 17 candidates.
+Candidate arrays are fixed; the bounded neighbor scratch allocation replaces the
+old candidate allocation. UUID accumulation order, strict score ties, complete
+observations and physical movement remain unchanged.
+
+The [crowd measurements and commands](navigation-crowds.md) cover 32/64/128
+opposing, crossing and physical-doorway actors; the paired isolated evaluator
+benchmark improves, while busy-host complete-tick timings do not establish a
+reliable overall speedup. All 36 workload runs preserve exact original final
+checkpoint hashes and movement outcomes. Native/Wasm replay covers 360 boundaries,
+cancellation, destruction and five cold JSON saves per case. Congestion remains
+a movement-policy limitation; arrival counts are reported rather than hidden
+behind passing replay checks.
