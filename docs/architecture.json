@@ -19,6 +19,17 @@
       "build": [],
       "dev": []
     },
+    "engine_platform": {
+      "role": "domain",
+      "normal": [
+        "engine_core",
+        "engine_numeric"
+      ],
+      "build": [],
+      "dev": [
+        "engine_model"
+      ]
+    },
     "engine_core": {
       "role": "kernel",
       "normal": [
@@ -82,7 +93,9 @@
         "engine_physics2d"
       ],
       "build": [],
-      "dev": [],
+      "dev": [
+        "engine_platform"
+      ],
       "forbidden_default_features": [
         "bundled-arena"
       ]

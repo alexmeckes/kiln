@@ -834,3 +834,174 @@ fn preload_hints_use_registered_assets_without_startup_or_state_changes() {
         "Actual travel still executes the refusing destination startup"
     );
 }
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct PlatformSeen {
+    recorded: bool,
+    states: Vec<String>,
+}
+
+fn platform_builder() -> EngineBuilder {
+    use engine_platform::api;
+    use engine_platform::manifest::{Placement, PlatformManifest};
+    use engine_platform::wire::{AdFormat, PlatformRequest};
+    let mut builder = builder();
+    builder
+        .register_action(
+            "ask",
+            "Make one owned and one unowned platform request",
+            0.,
+            1.,
+        )
+        .unwrap();
+    builder
+        .register_resource("test.platform_seen@1", PlatformSeen::default(), |_| Ok(()))
+        .unwrap();
+    engine_platform::install(
+        &mut builder,
+        PlatformManifest {
+            placements: vec![Placement {
+                key: "feast".into(),
+                format: AdFormat::Rewarded,
+            }],
+            ..PlatformManifest::default()
+        },
+    )
+    .unwrap();
+    builder
+        .add_system(SystemDescriptor::new("test.platform"), |world, tick| {
+            if tick.input.action("ask") > 0. {
+                let owner = world.entity_lifetime(META).ok_or("Missing owner entity")?;
+                let show = PlatformRequest::AdsShow {
+                    format: AdFormat::Rewarded,
+                    placement: "feast".into(),
+                };
+                api::request(world, show, Some(&owner)).map_err(|e| e.to_string())?;
+                api::request(world, PlatformRequest::PurchasesRestore {}, None)
+                    .map_err(|e| e.to_string())?;
+            }
+            // What this world saw of the carried requests at its first system tick.
+            if !world.resource::<PlatformSeen>().unwrap().recorded {
+                let states: Vec<String> = (1..=2)
+                    .map(|id| {
+                        api::request_state(world, engine_platform::state::RequestId(id))
+                            .map(|record| serde_json::to_string(&record.state).unwrap())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                let seen = world.resource_mut::<PlatformSeen>().unwrap();
+                seen.recorded = true;
+                seen.states = states;
+            }
+            Ok(())
+        })
+        .unwrap();
+    builder
+}
+
+#[test]
+fn platform_owned_requests_abandoned_on_travel() {
+    use engine_platform::state::{PlatformOwners, PlatformState};
+    use engine_platform::wire::{HostMessage, ReceiptCode};
+    let mut session = WorldSession::from_builder(bundle(), 17, platform_builder()).unwrap();
+    let host = engine_platform::Uuid::from_u128(0x5e55);
+    let info = {
+        let mut capabilities = BTreeMap::new();
+        for service in engine_platform::wire::Service::ALL {
+            capabilities.insert(
+                *service,
+                engine_platform::wire::CapabilityInfo {
+                    available: true,
+                    reason: None,
+                },
+            );
+        }
+        engine_platform::wire::SessionInfo {
+            instance: engine_platform::Uuid::from_u128(0x1457),
+            platform: engine_platform::wire::Platform::Mock,
+            app_version: "1.0.0".into(),
+            build: 1,
+            os: "test".into(),
+            device_class: engine_platform::wire::DeviceClass::Desktop,
+            locale: "en-US".into(),
+            test_mode: true,
+            capabilities,
+            launch: engine_platform::wire::Launch {
+                cold: true,
+                from_notification: None,
+                previous_exit: engine_platform::wire::PreviousExit::Clean,
+                adopted_cloud: None,
+            },
+        }
+    };
+    session
+        .step(InputState {
+            actions: BTreeMap::new(),
+            messages: vec![HostMessage::Session(info).to_input_message(host, None)],
+        })
+        .unwrap();
+    session
+        .step(InputState {
+            actions: BTreeMap::from([("ask".into(), 1.)]),
+            messages: Vec::new(),
+        })
+        .unwrap();
+    let platform = |session: &WorldSession| {
+        session
+            .active()
+            .engine()
+            .world()
+            .resource::<PlatformState>()
+            .unwrap()
+            .clone()
+    };
+    let before = platform(&session);
+    assert_eq!(before.requests.records.len(), 2);
+    assert!(
+        before
+            .requests
+            .records
+            .values()
+            .all(|record| record.pending())
+    );
+    assert!(before.requests.records[&1].owned && !before.requests.records[&2].owned);
+
+    // Travel: the session resource crosses, the scene-scoped owners do not.
+    travel(&mut session);
+    assert_eq!(session.active_scene(), LEVEL);
+    let world = session.active().engine().world();
+    assert!(
+        !world.resource::<PlatformOwners>().unwrap().synced,
+        "the destination has not run its first boundary yet"
+    );
+    assert_eq!(
+        platform(&session).requests.records.len(),
+        2,
+        "carried by the session resource"
+    );
+    session.step(InputState::default()).unwrap();
+
+    let after = platform(&session);
+    let world = session.active().engine().world();
+    assert!(world.resource::<PlatformOwners>().unwrap().synced);
+    let seen = world.resource::<PlatformSeen>().unwrap();
+    assert!(seen.recorded);
+    assert_eq!(
+        seen.states,
+        [
+            r#"{"state":"done","outcome":{"status":"abandoned"}}"#,
+            r#"{"state":"pending"}"#
+        ],
+        "owned request abandoned and unowned one carried, both before the first system tick"
+    );
+    assert!(
+        after
+            .receipts
+            .ring
+            .iter()
+            .any(|receipt| receipt.code == ReceiptCode::OwnerLeftScene)
+    );
+    // The abandoned record can still be taken by the game; the carried one stays pending.
+    assert!(!after.requests.records[&1].owned);
+    assert!(after.requests.records[&2].pending());
+}

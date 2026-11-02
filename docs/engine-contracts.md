@@ -45,6 +45,14 @@ runs after it and before scope expiry on every step call, paused ones included, 
 handler error quarantines. Never move either point, reorder other messages or let a
 registered-channel message reach `TickContext.input`; the capture reset always passes.
 
+`engine_platform` (the `engine.platform@1` host channel) keeps admission fault-free: a
+malformed, oversize, stale or unknown message becomes a receipt, never an `Err`, and
+only an internal invariant violation quarantines. Admission is integer-only and
+I/O-free, the request table and effect log are bounded and checkpointed, request owners
+live only in the scene-scoped `engine.platform_owners@1`, and the per-tick validators
+stay within their 25 microsecond median. Per-service semantics belong in its stub
+modules, never in the foundation files; see [platform services](platform-services.md).
+
 `docs/core-primitives.md` defines typed next-boundary messages, domain-aware
 processing, inherited activation, world-preserving reparenting and runtime query
 observations. Keep subscriber cursors and incarnation owners in saves; never use
