@@ -1,0 +1,826 @@
+{
+  "date": "2026-11-01",
+  "passed": true,
+  "decision": "Keep allocation reductions with exact semantic/state equality. Timings are mixed; no latency or FPS claim. All four pairs retained without selective replacement.",
+  "scope": "Shared SDK CPU composition fixture and semantic hashing. No new game, renderer/device changes, GPU timings, RSS or arbitrary-game FPS claim.",
+  "baseline_commit": "da788d9077e5e259b0b6fc7cf6c3d5e73b29c727",
+  "source_sha256": {
+    "Cargo.lock": "96c4e1ff94929940ab687c54e568cbce918435214f42873174aef8dfbb1641d8",
+    "crates/engine_core/src/lib.rs": "eaffb804d6dd7566a1c7097d528915746db514f3ebaa1df2f3813b454d98bed5",
+    "crates/engine_features/src/sprite_animation.rs": "5b416a45a443b0ac55036dc136ed91e34fbd6eff4c8057478813ca30f9a16525",
+    "crates/engine_features/src/sprite_animation_live_validation.rs": "82dc471c0309c37f5b01dfb0bd444119fc40eb0d9178af32891d6ed6aec95b97",
+    "crates/engine_physics2d/examples/composition_scaling_bench.rs": "3d04735060eefd8c8d68f74d65496b0a2a17181ded1aba622de568b3a261f75a",
+    "crates/engine_physics2d/examples/composition_validation_bench.rs": "29ba44de02e0f29f4b16ac9c6f00ccc8a2f73116a305a1e8d8e2b4c5ee56edef",
+    "crates/engine_physics2d/examples/support/composition_scaling.rs": "05bda71a0a0a5dfe379e91181040cfd4d13f254aa531c0aea065a758d25f815c",
+    "crates/engine_core/examples/canonical_hash_bench.rs": "03577840d37f9a00a8268912f0a05292c6df88196898e5efa9beb0edf3731197",
+    "crates/engine_core/examples/support/canonical_hash_oracle.rs": "f7121149c30cc453d2bdac6851647bd362d10455b81c4692d026f6eea83cae05",
+    "crates/engine_features/src/runtime_validation.rs": "5d8b7386c6257510bf2c6e40d2dabad37b12a3f3c2721b4b8b88b7e6cf6092eb",
+    "crates/engine_core/tests/canonical_hash.rs": "5f5e9baa6479478fc5f8d5ba1e57a60fd82414c754149095735d385a5e25f772"
+  },
+  "binaries": {
+    "baseline": {
+      "baseline-tick": "5341e6495bf8c8675defc253a37ad87f9d9f4bbda54fc211eaed91dc8fa3c8ae",
+      "baseline-diagnostic": "958b1a321bc6a4cfddc1baa608f874d6ac9a1cef7cfa5a6031b48fa030ca977e"
+    },
+    "candidate": {
+      "candidate_tick": "ef44bd0952d9202b37058a9acd304758655aac8c5408a99280f64a55a386f86e",
+      "candidate_diagnostic": "096dba47eef3e9dd7a543dc4d5097520b5100298f9c58d5637ad08944356cd43",
+      "hash_benchmark": "4298ed72a11d56d060a7a97b2025fb62dafc97b831336b5476b05180a5fb49ef"
+    }
+  },
+  "raw_evidence_root": "test-results/runtime-performance-20261101",
+  "protocol": {
+    "tick_pairs": 4,
+    "attribution_pairs": 4,
+    "attribution_samples_per_process": 30,
+    "hash_pairs": 8,
+    "hash_timing_samples_per_side": 20,
+    "builds_and_owned_proofs_idle_during_final_measurements": true,
+    "early_triage": "Allocation attribution only; initial timing overlapped native test compilation and is excluded from final paired summaries."
+  },
+  "ordinary_ticks": [
+    {
+      "actors": 8,
+      "stage": "all_actors",
+      "before": {
+        "tick_median_ms": 0.6833125,
+        "tick_p95_ms": 0.7694795,
+        "allocation_calls": 9325.0,
+        "requested_allocation_bytes": 1059904.0
+      },
+      "after": {
+        "tick_median_ms": 0.697938,
+        "tick_p95_ms": 0.89475,
+        "allocation_calls": 8694.0,
+        "requested_allocation_bytes": 977161.0
+      },
+      "percent_change": {
+        "tick_median_ms": 2.1404,
+        "tick_p95_ms": 16.2799,
+        "allocation_calls": -6.7668,
+        "requested_allocation_bytes": -7.8067
+      }
+    },
+    {
+      "actors": 32,
+      "stage": "all_actors",
+      "before": {
+        "tick_median_ms": 2.334771,
+        "tick_p95_ms": 2.70025,
+        "allocation_calls": 30861.0,
+        "requested_allocation_bytes": 3479924.0
+      },
+      "after": {
+        "tick_median_ms": 2.2802495,
+        "tick_p95_ms": 2.757562,
+        "allocation_calls": 28526.0,
+        "requested_allocation_bytes": 3173837.0
+      },
+      "percent_change": {
+        "tick_median_ms": -2.3352,
+        "tick_p95_ms": 2.1225,
+        "allocation_calls": -7.5662,
+        "requested_allocation_bytes": -8.7958
+      }
+    },
+    {
+      "actors": 64,
+      "stage": "all_actors",
+      "before": {
+        "tick_median_ms": 4.6195,
+        "tick_p95_ms": 5.6454165,
+        "allocation_calls": 59514.0,
+        "requested_allocation_bytes": 6692636.0
+      },
+      "after": {
+        "tick_median_ms": 4.501166,
+        "tick_p95_ms": 5.715562500000001,
+        "allocation_calls": 54907.5,
+        "requested_allocation_bytes": 6089077.0
+      },
+      "percent_change": {
+        "tick_median_ms": -2.5616,
+        "tick_p95_ms": 1.2425,
+        "allocation_calls": -7.7402,
+        "requested_allocation_bytes": -9.0183
+      }
+    }
+  ],
+  "all_lifecycle_stages": [
+    {
+      "actors": 8,
+      "stage": "spawn",
+      "before": {
+        "tick_median_ms": 1.1912295,
+        "tick_p95_ms": 1.1912295,
+        "allocation_calls": 13410.0,
+        "requested_allocation_bytes": 1760819.0
+      },
+      "after": {
+        "tick_median_ms": 1.1550835,
+        "tick_p95_ms": 1.1550835,
+        "allocation_calls": 12497.0,
+        "requested_allocation_bytes": 1641436.0
+      },
+      "percent_change": {
+        "tick_median_ms": -3.0343,
+        "tick_p95_ms": -3.0343,
+        "allocation_calls": -6.8084,
+        "requested_allocation_bytes": -6.78
+      }
+    },
+    {
+      "actors": 8,
+      "stage": "all_actors",
+      "before": {
+        "tick_median_ms": 0.6833125,
+        "tick_p95_ms": 0.7694795,
+        "allocation_calls": 9325.0,
+        "requested_allocation_bytes": 1059904.0
+      },
+      "after": {
+        "tick_median_ms": 0.697938,
+        "tick_p95_ms": 0.89475,
+        "allocation_calls": 8694.0,
+        "requested_allocation_bytes": 977161.0
+      },
+      "percent_change": {
+        "tick_median_ms": 2.1404,
+        "tick_p95_ms": 16.2799,
+        "allocation_calls": -6.7668,
+        "requested_allocation_bytes": -7.8067
+      }
+    },
+    {
+      "actors": 8,
+      "stage": "queue_destruction",
+      "before": {
+        "tick_median_ms": 0.977021,
+        "tick_p95_ms": 0.977021,
+        "allocation_calls": 12681.0,
+        "requested_allocation_bytes": 1529618.0
+      },
+      "after": {
+        "tick_median_ms": 1.062542,
+        "tick_p95_ms": 1.062542,
+        "allocation_calls": 12034.0,
+        "requested_allocation_bytes": 1444795.0
+      },
+      "percent_change": {
+        "tick_median_ms": 8.7532,
+        "tick_p95_ms": 8.7532,
+        "allocation_calls": -5.1021,
+        "requested_allocation_bytes": -5.5454
+      }
+    },
+    {
+      "actors": 8,
+      "stage": "destruction",
+      "before": {
+        "tick_median_ms": 0.8437085,
+        "tick_p95_ms": 0.8437085,
+        "allocation_calls": 9084.0,
+        "requested_allocation_bytes": 1130018.0
+      },
+      "after": {
+        "tick_median_ms": 0.8077084999999999,
+        "tick_p95_ms": 0.8077084999999999,
+        "allocation_calls": 8721.0,
+        "requested_allocation_bytes": 1082419.0
+      },
+      "percent_change": {
+        "tick_median_ms": -4.2669,
+        "tick_p95_ms": -4.2669,
+        "allocation_calls": -3.996,
+        "requested_allocation_bytes": -4.2122
+      }
+    },
+    {
+      "actors": 8,
+      "stage": "survivors",
+      "before": {
+        "tick_median_ms": 0.4117185,
+        "tick_p95_ms": 0.570229,
+        "allocation_calls": 5730.0,
+        "requested_allocation_bytes": 662380.0
+      },
+      "after": {
+        "tick_median_ms": 0.429729,
+        "tick_p95_ms": 0.6157495,
+        "allocation_calls": 5383.0,
+        "requested_allocation_bytes": 616861.0
+      },
+      "percent_change": {
+        "tick_median_ms": 4.3745,
+        "tick_p95_ms": 7.9828,
+        "allocation_calls": -6.0558,
+        "requested_allocation_bytes": -6.872
+      }
+    },
+    {
+      "actors": 32,
+      "stage": "spawn",
+      "before": {
+        "tick_median_ms": 3.389271,
+        "tick_p95_ms": 3.389271,
+        "allocation_calls": 44697.5,
+        "requested_allocation_bytes": 5785981.0
+      },
+      "after": {
+        "tick_median_ms": 3.8999165,
+        "tick_p95_ms": 3.8999165,
+        "allocation_calls": 41310.0,
+        "requested_allocation_bytes": 5341958.0
+      },
+      "percent_change": {
+        "tick_median_ms": 15.0665,
+        "tick_p95_ms": 15.0665,
+        "allocation_calls": -7.5787,
+        "requested_allocation_bytes": -7.6741
+      }
+    },
+    {
+      "actors": 32,
+      "stage": "all_actors",
+      "before": {
+        "tick_median_ms": 2.334771,
+        "tick_p95_ms": 2.70025,
+        "allocation_calls": 30861.0,
+        "requested_allocation_bytes": 3479924.0
+      },
+      "after": {
+        "tick_median_ms": 2.2802495,
+        "tick_p95_ms": 2.757562,
+        "allocation_calls": 28526.0,
+        "requested_allocation_bytes": 3173837.0
+      },
+      "percent_change": {
+        "tick_median_ms": -2.3352,
+        "tick_p95_ms": 2.1225,
+        "allocation_calls": -7.5662,
+        "requested_allocation_bytes": -8.7958
+      }
+    },
+    {
+      "actors": 32,
+      "stage": "queue_destruction",
+      "before": {
+        "tick_median_ms": 3.0963545,
+        "tick_p95_ms": 3.0963545,
+        "allocation_calls": 41402.5,
+        "requested_allocation_bytes": 4710468.0
+      },
+      "after": {
+        "tick_median_ms": 3.345854,
+        "tick_p95_ms": 3.345854,
+        "allocation_calls": 39052.0,
+        "requested_allocation_bytes": 4402573.0
+      },
+      "percent_change": {
+        "tick_median_ms": 8.0578,
+        "tick_p95_ms": 8.0578,
+        "allocation_calls": -5.6772,
+        "requested_allocation_bytes": -6.5364
+      }
+    },
+    {
+      "actors": 32,
+      "stage": "destruction",
+      "before": {
+        "tick_median_ms": 2.2090414999999997,
+        "tick_p95_ms": 2.2090414999999997,
+        "allocation_calls": 27047.5,
+        "requested_allocation_bytes": 3082150.0
+      },
+      "after": {
+        "tick_median_ms": 2.4033539999999998,
+        "tick_p95_ms": 2.4033539999999998,
+        "allocation_calls": 25832.0,
+        "requested_allocation_bytes": 2922607.0
+      },
+      "percent_change": {
+        "tick_median_ms": 8.7962,
+        "tick_p95_ms": 8.7962,
+        "allocation_calls": -4.4939,
+        "requested_allocation_bytes": -5.1764
+      }
+    },
+    {
+      "actors": 32,
+      "stage": "survivors",
+      "before": {
+        "tick_median_ms": 1.2974375,
+        "tick_p95_ms": 1.6177705,
+        "allocation_calls": 16541.5,
+        "requested_allocation_bytes": 1871854.0
+      },
+      "after": {
+        "tick_median_ms": 1.3270415,
+        "tick_p95_ms": 1.8034585,
+        "allocation_calls": 15342.75,
+        "requested_allocation_bytes": 1714799.0
+      },
+      "percent_change": {
+        "tick_median_ms": 2.2817,
+        "tick_p95_ms": 11.478,
+        "allocation_calls": -7.2469,
+        "requested_allocation_bytes": -8.3903
+      }
+    },
+    {
+      "actors": 64,
+      "stage": "spawn",
+      "before": {
+        "tick_median_ms": 6.4210205,
+        "tick_p95_ms": 6.4210205,
+        "allocation_calls": 86126.5,
+        "requested_allocation_bytes": 11115845.0
+      },
+      "after": {
+        "tick_median_ms": 6.1438749999999995,
+        "tick_p95_ms": 6.1438749999999995,
+        "allocation_calls": 79447.0,
+        "requested_allocation_bytes": 10243182.0
+      },
+      "percent_change": {
+        "tick_median_ms": -4.3162,
+        "tick_p95_ms": -4.3162,
+        "allocation_calls": -7.7555,
+        "requested_allocation_bytes": -7.8506
+      }
+    },
+    {
+      "actors": 64,
+      "stage": "all_actors",
+      "before": {
+        "tick_median_ms": 4.6195,
+        "tick_p95_ms": 5.6454165,
+        "allocation_calls": 59514.0,
+        "requested_allocation_bytes": 6692636.0
+      },
+      "after": {
+        "tick_median_ms": 4.501166,
+        "tick_p95_ms": 5.715562500000001,
+        "allocation_calls": 54907.5,
+        "requested_allocation_bytes": 6089077.0
+      },
+      "percent_change": {
+        "tick_median_ms": -2.5616,
+        "tick_p95_ms": 1.2425,
+        "allocation_calls": -7.7402,
+        "requested_allocation_bytes": -9.0183
+      }
+    },
+    {
+      "actors": 64,
+      "stage": "queue_destruction",
+      "before": {
+        "tick_median_ms": 7.0366455000000006,
+        "tick_p95_ms": 7.0366455000000006,
+        "allocation_calls": 79548.0,
+        "requested_allocation_bytes": 8913308.0
+      },
+      "after": {
+        "tick_median_ms": 6.547604,
+        "tick_p95_ms": 6.547604,
+        "allocation_calls": 74926.0,
+        "requested_allocation_bytes": 8307893.0
+      },
+      "percent_change": {
+        "tick_median_ms": -6.9499,
+        "tick_p95_ms": -6.9499,
+        "allocation_calls": -5.8103,
+        "requested_allocation_bytes": -6.7923
+      }
+    },
+    {
+      "actors": 64,
+      "stage": "destruction",
+      "before": {
+        "tick_median_ms": 4.243375500000001,
+        "tick_p95_ms": 4.243375500000001,
+        "allocation_calls": 50862.0,
+        "requested_allocation_bytes": 5686398.0
+      },
+      "after": {
+        "tick_median_ms": 4.330021,
+        "tick_p95_ms": 4.330021,
+        "allocation_calls": 48511.5,
+        "requested_allocation_bytes": 5378503.0
+      },
+      "percent_change": {
+        "tick_median_ms": 2.0419,
+        "tick_p95_ms": 2.0419,
+        "allocation_calls": -4.6213,
+        "requested_allocation_bytes": -5.4146
+      }
+    },
+    {
+      "actors": 64,
+      "stage": "survivors",
+      "before": {
+        "tick_median_ms": 2.5732085,
+        "tick_p95_ms": 2.9889789999999996,
+        "allocation_calls": 30895.25,
+        "requested_allocation_bytes": 3483158.0
+      },
+      "after": {
+        "tick_median_ms": 2.420302,
+        "tick_p95_ms": 3.1613545,
+        "allocation_calls": 28561.0,
+        "requested_allocation_bytes": 3177559.0
+      },
+      "percent_change": {
+        "tick_median_ms": -5.9423,
+        "tick_p95_ms": 5.767,
+        "allocation_calls": -7.5554,
+        "requested_allocation_bytes": -8.7736
+      }
+    }
+  ],
+  "invariant_attribution": {
+    "baseline": {
+      "scene_encoding": {
+        "median_ms": 0.72588525,
+        "allocation_calls": 18147.0,
+        "requested_allocation_bytes": 1828438.0
+      },
+      "model_validation": {
+        "median_ms": 0.56748975,
+        "allocation_calls": 1463.5,
+        "requested_allocation_bytes": 169043.0
+      },
+      "world_validation_inclusive": {
+        "median_ms": 1.0789062500000002,
+        "allocation_calls": 12620.0,
+        "requested_allocation_bytes": 1413522.0
+      },
+      "invariants": {
+        "median_ms": 0.6525835,
+        "allocation_calls": 13334.0,
+        "requested_allocation_bytes": 1435194.0
+      }
+    },
+    "candidate": {
+      "scene_encoding": {
+        "median_ms": 0.6886249999999999,
+        "allocation_calls": 18147.0,
+        "requested_allocation_bytes": 1828438.0
+      },
+      "model_validation": {
+        "median_ms": 0.5466977499999999,
+        "allocation_calls": 1447.5,
+        "requested_allocation_bytes": 166963.0
+      },
+      "world_validation_inclusive": {
+        "median_ms": 1.03616675,
+        "allocation_calls": 12606.0,
+        "requested_allocation_bytes": 1412011.0
+      },
+      "invariants": {
+        "median_ms": 0.5476460000000001,
+        "allocation_calls": 10438.0,
+        "requested_allocation_bytes": 1052570.0
+      }
+    }
+  },
+  "hash_allocations": [
+    {
+      "case": "empty",
+      "digest": "008cc0a58aba92190a6bfcd3ac68e8182241eea62d0d6bb85b54061bb0762211",
+      "before": {
+        "calls": 1,
+        "bytes": 64
+      },
+      "after": {
+        "calls": 1,
+        "bytes": 64
+      }
+    },
+    {
+      "case": "scalar",
+      "digest": "ee45ed4267602427faa9807acc40cfe4f9426f8e2aa0db86188362f081297329",
+      "before": {
+        "calls": 1,
+        "bytes": 64
+      },
+      "after": {
+        "calls": 1,
+        "bytes": 64
+      }
+    },
+    {
+      "case": "small",
+      "digest": "aaac9bd09fe3627f58d179016e47149303d9ab25c4b33941ee2e494e13e1d031",
+      "before": {
+        "calls": 137,
+        "bytes": 17688
+      },
+      "after": {
+        "calls": 101,
+        "bytes": 12664
+      }
+    },
+    {
+      "case": "nested",
+      "digest": "b0f6bacb7b55ff02c088c48f5f52ab2ff5101825fe7421a0bbdea07a076864ee",
+      "before": {
+        "calls": 8642,
+        "bytes": 1128000
+      },
+      "after": {
+        "calls": 6338,
+        "bytes": 806464
+      }
+    },
+    {
+      "case": "reverse",
+      "digest": "b0f6bacb7b55ff02c088c48f5f52ab2ff5101825fe7421a0bbdea07a076864ee",
+      "before": {
+        "calls": 8642,
+        "bytes": 1128000
+      },
+      "after": {
+        "calls": 6338,
+        "bytes": 806464
+      }
+    }
+  ],
+  "correctness": {
+    "core_unit_tests": 56,
+    "features_unit_tests": 30,
+    "sprite_and_tween_integration_tests": 25,
+    "hash_default_tests": 3,
+    "hash_preserve_order_tests": 3,
+    "existing_ignored_core_benchmark": 1,
+    "native_wasm": {
+      "passed": true,
+      "scope": "Native release/Node-Wasm release exact complete snapshots and checkpoints at every tick of 8/32/64-actor composed workloads, including every continuation tick after five save points. Timing is excluded. CPU-only sprite source; no renderer/device claim.",
+      "storage": {
+        "shared_sdk_target": "target",
+        "disposable_projects": 0
+      },
+      "wasm_worker": {
+        "timeout_ms": 600000,
+        "max_stdout_bytes": 268435456,
+        "status": "completed"
+      },
+      "evidence": [
+        "native.json.gz",
+        "wasm.json.gz"
+      ],
+      "trials": [
+        {
+          "actors": 8,
+          "assertions": {
+            "animation_samples": 412,
+            "arrived_samples": 172,
+            "destroyed": 4,
+            "moved_samples": 272,
+            "pulse_firings": 28,
+            "spawned": 8
+          },
+          "restore_points": [
+            1,
+            12,
+            33,
+            34,
+            60
+          ],
+          "complete_samples": 72,
+          "compared_restored_continuation_ticks": 220
+        },
+        {
+          "actors": 32,
+          "assertions": {
+            "animation_samples": 1648,
+            "arrived_samples": 688,
+            "destroyed": 16,
+            "moved_samples": 1088,
+            "pulse_firings": 112,
+            "spawned": 32
+          },
+          "restore_points": [
+            1,
+            12,
+            33,
+            34,
+            60
+          ],
+          "complete_samples": 72,
+          "compared_restored_continuation_ticks": 220
+        },
+        {
+          "actors": 64,
+          "assertions": {
+            "animation_samples": 3296,
+            "arrived_samples": 1376,
+            "destroyed": 32,
+            "moved_samples": 2176,
+            "pulse_firings": 224,
+            "spawned": 64
+          },
+          "restore_points": [
+            1,
+            12,
+            33,
+            34,
+            60
+          ],
+          "complete_samples": 72,
+          "compared_restored_continuation_ticks": 220
+        }
+      ],
+      "native_sha256": "bd83f5200ce8440ae76d333c24d0338b9b8a77a6103e683d21f7b90fd568349c",
+      "wasm_sha256": "39de151d8a938342337b512ab5cd2e1c14280409c0ca5e6c31086a7610938bed"
+    },
+    "same_fixture_sources": true,
+    "all_complete_tick_states_equal": true,
+    "all_complete_attribution_states_equal": true,
+    "native_all_target_clippy": true,
+    "wasm_library_clippy": true,
+    "cli_and_production_wasm_rebuilt": true,
+    "formatting": true
+  },
+  "read_contract_repair": [
+    "engine.behavior_regions@1",
+    "engine.behavior_regions_state@1",
+    "engine.ui_bitmap_font@1",
+    "engine.ui_grid@1",
+    "engine.ui_motion@1"
+  ],
+  "storage": {
+    "debug_cleanup": {
+      "scope": "Completed debug test executables named in this task logs; prune after builds/proofs and measurements stop",
+      "files": [
+        {
+          "path": "target/debug/deps/canonical_hash-6db44286cf9e1ee3",
+          "size": 1601696,
+          "allocated_bytes": 1605632,
+          "dev": 16777232,
+          "ino": 289444414,
+          "mtime_ns": 1793518225524885701,
+          "sha256": "ca8bc88531732d8b9ee270ab086fe0b7b904a6a93c6f952d45b205d723772dd0",
+          "status": "removed"
+        },
+        {
+          "path": "target/debug/deps/canonical_hash-a05208cea1a9f0de",
+          "size": 1570336,
+          "allocated_bytes": 1572864,
+          "dev": 16777232,
+          "ino": 289443472,
+          "mtime_ns": 1793518182614135805,
+          "sha256": "abbeb70c1c8a898ea12fe0aad860359a04db5eeafd8e269e09fcfec9a8b4c6cf",
+          "status": "removed"
+        },
+        {
+          "path": "target/debug/deps/engine_core-a175995fa8be6988",
+          "size": 22496256,
+          "allocated_bytes": 22499328,
+          "dev": 16777232,
+          "ino": 289443940,
+          "mtime_ns": 1793518198099861241,
+          "sha256": "e83bf84f82d5cf55f94762360ea86b3b9feefbda5d390186ba4257e349afd69b",
+          "status": "removed"
+        },
+        {
+          "path": "target/debug/deps/engine_features-dc1b3848d1d16f59",
+          "size": 71414688,
+          "allocated_bytes": 71417856,
+          "dev": 16777232,
+          "ino": 289450874,
+          "mtime_ns": 1793518516775982740,
+          "sha256": "d1a82f6bb840ccc0e91c5ab3d2622f5dc9912af933b4aed2ac5ef52ea1d4163a",
+          "status": "removed"
+        },
+        {
+          "path": "target/debug/deps/runtime_tweens-9b8a685bfaae7b9f",
+          "size": 78169392,
+          "allocated_bytes": 78172160,
+          "dev": 16777232,
+          "ino": 289446641,
+          "mtime_ns": 1793518313645870220,
+          "sha256": "ef935568d3fd38a42dcc9a0e462a84c15e34a6faa72daa419c0c02a02f5df448",
+          "status": "removed"
+        },
+        {
+          "path": "target/debug/deps/sprite_animation-f3f5136ce26fa88f",
+          "size": 77146736,
+          "allocated_bytes": 77148160,
+          "dev": 16777232,
+          "ino": 289446640,
+          "mtime_ns": 1793518313611663534,
+          "sha256": "23a814f92628f36340b742f475ea8acf764bee5a33db9e2fae500cb3b4867c1c",
+          "status": "removed"
+        }
+      ],
+      "cli_sha256_before": "219237426afaa76fe830e99191f42e1e3fb7af15276bf0009b3900194ef996e6",
+      "process_and_open_file_checks": "passed",
+      "removed_bytes": 252416000,
+      "cli_sha256_after": "219237426afaa76fe830e99191f42e1e3fb7af15276bf0009b3900194ef996e6",
+      "cli_help_passed": true
+    },
+    "superseded_generated_bindings": {
+      "reason": "Generated bindings from completed superseded iteration only; retain all reports and native/Wasm complete-state payloads",
+      "files": [
+        {
+          "path": "test-results/runtime-performance-20261101/parity/pkg/composition_scaling_demo.d.ts",
+          "sha256": "fadec6d168193c9befc7c7828c8917668c169c49d35a3e53da1182550260fc61",
+          "bytes": 99,
+          "allocated_bytes": 4096,
+          "dev": 16777232,
+          "ino": 289451917,
+          "mtime_ns": 1793518617419910782,
+          "status": "removed"
+        },
+        {
+          "path": "test-results/runtime-performance-20261101/parity/pkg/composition_scaling_demo.js",
+          "sha256": "8389e9439a6b181973e4894c9a4fb302c9d974b74792dbf3ec696667b66922a4",
+          "bytes": 1953,
+          "allocated_bytes": 4096,
+          "dev": 16777232,
+          "ino": 289451916,
+          "mtime_ns": 1793518617419830322,
+          "status": "removed"
+        },
+        {
+          "path": "test-results/runtime-performance-20261101/parity/pkg/composition_scaling_demo_bg.wasm",
+          "sha256": "c38738282627a31e0b1fcc89567de65d1b64d6c08aab82018556ee69e02b40db",
+          "bytes": 23773445,
+          "allocated_bytes": 23777280,
+          "dev": 16777232,
+          "ino": 289451915,
+          "mtime_ns": 1793518617419295897,
+          "status": "removed"
+        },
+        {
+          "path": "test-results/runtime-performance-20261101/parity/pkg/composition_scaling_demo_bg.wasm.d.ts",
+          "sha256": "ff6338fef3cf8af4241a4a1529c71b3f1596905827d5889cac1fbab3438c59a9",
+          "bytes": 374,
+          "allocated_bytes": 4096,
+          "dev": 16777232,
+          "ino": 289451918,
+          "mtime_ns": 1793518617420004950,
+          "status": "removed"
+        },
+        {
+          "path": "test-results/runtime-performance-20261101/parity/pkg/package.json",
+          "sha256": "dbf8353f77358bc12169b7bb7301e1978d5b503e002ee927229a8993672818fc",
+          "bytes": 20,
+          "allocated_bytes": 4096,
+          "dev": 16777232,
+          "ino": 289451924,
+          "mtime_ns": 1793518617548576029,
+          "status": "removed"
+        }
+      ]
+    },
+    "compressed_baselines": {
+      "reason": "Completed baseline executables retained losslessly; decompress and restore executable mode for reruns",
+      "files": [
+        {
+          "original": "test-results/runtime-performance-20261101/baseline-tick",
+          "archive": "test-results/runtime-performance-20261101/baseline-tick.gz",
+          "sha256_uncompressed": "5341e6495bf8c8675defc253a37ad87f9d9f4bbda54fc211eaed91dc8fa3c8ae",
+          "mode": "0o755",
+          "original_allocated_bytes": 31309824,
+          "archive_allocated_bytes": 8073216
+        },
+        {
+          "original": "test-results/runtime-performance-20261101/baseline-diagnostic",
+          "archive": "test-results/runtime-performance-20261101/baseline-diagnostic.gz",
+          "sha256_uncompressed": "958b1a321bc6a4cfddc1baa608f874d6ac9a1cef7cfa5a6031b48fa030ca977e",
+          "mode": "0o755",
+          "original_allocated_bytes": 31461376,
+          "archive_allocated_bytes": 8122368
+        }
+      ]
+    }
+  },
+  "remaining_profile_leaders": [
+    [
+      "phases.world_validation",
+      1.2385383548387097
+    ],
+    [
+      "systems.navigation2d.follow",
+      0.9835833548387096
+    ],
+    [
+      "phases.restore_validation",
+      0.6176807741935484
+    ],
+    [
+      "systems.navigation2d.complete",
+      0.46018814516129036
+    ],
+    [
+      "systems.physics2d.step",
+      0.4007527258064516
+    ],
+    [
+      "systems.fixture.composition",
+      0.3929899516129032
+    ]
+  ]
+}

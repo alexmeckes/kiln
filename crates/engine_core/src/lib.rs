@@ -2582,11 +2582,24 @@ pub fn canonical_hash(value: &impl Serialize) -> Result<String, String> {
             Value::Object(values) => {
                 hash.update(b"o");
                 length(hash, values.len());
-                let sorted: BTreeMap<_, _> = values.iter().collect();
-                for (key, value) in sorted {
+                // The usual serde_json map is already ordered. Downstream Cargo
+                // feature unification may enable preserve_order, so verify the
+                // actual keys rather than assuming a particular map backend.
+                let mut entry = |key: &str, value: &Value| -> Result<(), String> {
                     length(hash, key.len());
                     hash.update(key.as_bytes());
-                    encode(hash, value)?;
+                    encode(hash, value)
+                };
+                if values.keys().is_sorted() {
+                    for (key, value) in values {
+                        entry(key, value)?;
+                    }
+                } else {
+                    let mut sorted: Vec<_> = values.iter().collect();
+                    sorted.sort_unstable_by(|left, right| left.0.cmp(right.0));
+                    for (key, value) in sorted {
+                        entry(key, value)?;
+                    }
                 }
             }
         }

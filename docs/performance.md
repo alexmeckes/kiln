@@ -1,5 +1,28 @@
 # Web packaging and performance evidence
 
+
+## Runtime hashing and sprite validation — 2026-11-01
+
+[Ordered hashing and eligible sprite projection](runtime-validation-work.md)
+reduce temporary work without retaining another cache or changing semantic hashes.
+Four alternating pairs of the existing composition fixture preserve complete
+state at every tick. Ordinary-tick requested allocations fall 7.81%, 8.80% and
+9.02% at 8/32/64 actors; survivor stages also improve.
+
+At 64 actors, the complete invariant pass falls from 1,435,194 to 1,052,570
+requested bytes (26.66%) and from 13,334 to 10,438 calls (21.72%). Public scene
+encoding remains unchanged. The isolated nested-object hash control requests
+28.50% fewer bytes; empty/scalar controls are unchanged.
+
+Timings are mixed: the eight-actor median/p95 rise 2.14%/16.28%, while 32/64-actor
+medians improve and their p95 values rise 2.12%/1.24%. Allocation reduction and
+exact state were the gates; this is not an FPS or latency improvement claim.
+The [acceptance record](runtime-validation-work-acceptance.json) retains every
+stage, complete native/Wasm continuation, default/insertion-order hash tests,
+source identities and bounded cleanup. World validation and navigation following
+remain the largest measured phases in this fixture.
+
+
 ## Stable draw sorting — 2026-10-31
 
 [Ordered-stream checks and one combined sprite sort](sorting-work.md) remove

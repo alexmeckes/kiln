@@ -33,6 +33,8 @@ pub(crate) fn scene_reads() -> BTreeSet<String> {
             crate::background::WORLD_BACKGROUND,
             crate::behavior::BEHAVIOR,
             crate::behavior::BEHAVIOR_STATE,
+            crate::behavior::BEHAVIOR_REGIONS,
+            crate::behavior::BEHAVIOR_REGIONS_STATE,
             crate::behavior::tree::BEHAVIOR_TREE,
             crate::behavior::tree::BEHAVIOR_TREE_STATE,
             crate::behavior_animation::observations::ANIMATION_OBSERVATIONS,
@@ -101,6 +103,9 @@ pub(crate) fn scene_reads() -> BTreeSet<String> {
             crate::transform_constraints::TRANSFORM_CONSTRAINT,
             crate::transform_constraints::TRANSFORM_CONSTRAINT_STATE,
             crate::ui_control::UI_CONTROL,
+            crate::UI_BITMAP_FONT,
+            crate::UI_GRID,
+            crate::UI_MOTION,
             crate::ui_drag::UI_DRAG_SOURCE,
             crate::ui_drag::UI_DROP_TARGET,
             crate::ui_drag::UI_DRAG_SOURCE_STATE,
@@ -148,12 +153,16 @@ mod tests {
         let reads = scene_reads();
         let mut builder = EngineBuilder::new();
         builder.add_plugin(crate::FeaturesTypesPlugin).unwrap();
-        for name in builder.model_registry().catalog()["components"]
+        let catalog = builder.model_registry().catalog();
+        let missing: Vec<_> = catalog["components"]
             .as_object()
             .unwrap()
             .keys()
-        {
-            assert!(reads.contains(name), "Missing owned payload read: {name}");
-        }
+            .filter(|name| !reads.contains(*name))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "Missing owned payload reads: {missing:?}"
+        );
     }
 }
