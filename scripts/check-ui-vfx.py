@@ -84,7 +84,17 @@ def prepare(output, artifacts):
     button['engine.ui_text@1'] = {'vertical_align': 'center'}
     write(player / 'scene.json', scene)
     browser_scene = json.loads(json.dumps(scene))
-    browser_scene['entities'] = {key: entity for key, entity in browser_scene['entities'].items() if any(name in entity['components'] for name in ['engine.ui@1', 'engine.ui_theme@1', 'engine.ui_font@1'])}
+    ui_entities = {key: entity for key, entity in browser_scene['entities'].items() if any(name in entity['components'] for name in ['engine.ui@1', 'engine.ui_theme@1', 'engine.ui_font@1'])}
+    # A world UI anchor needs its target in the scene: keep only the target's transform.
+    for entity in list(ui_entities.values()):
+        anchor = entity['components'].get('engine.ui_world_anchor@1')
+        if anchor and anchor['target'] not in ui_entities:
+            target = browser_scene['entities'][anchor['target']]
+            ui_entities[anchor['target']] = {**target, 'components': {'engine.transform3d@1': target['components']['engine.transform3d@1']}}
+    # A UI viewport names a view of the scene's render pipeline.
+    if any('engine.ui_viewport@1' in entity['components'] for entity in ui_entities.values()):
+        ui_entities.update({key: entity for key, entity in browser_scene['entities'].items() if 'engine.render_pipeline@1' in entity['components']})
+    browser_scene['entities'] = ui_entities
     for entity in browser_scene['entities'].values():
         ui = entity['components'].get('engine.ui@1')
         if ui:
