@@ -4,7 +4,10 @@
 //! it would corrupt the supervisor's own envelope. stderr remains a live progress
 //! channel while a bounded tail is retained for the final failure report.
 //! Unix readers stop draining 250ms after direct-child exit even if descendants
-//! retain the pipes. A blocked external stderr consumer can still delay live
+//! retain the pipes. On Apple targets std marks new pipes close-on-exec only
+//! after creating them, so a process another thread spawns at that moment also
+//! keeps them and is reported like a descendant. The CLI starts services while
+//! no other thread spawns processes. A blocked external stderr consumer can still delay live
 //! forwarding. Other platforms retain inherited stderr and exit-status-only
 //! supervision, explicitly reporting structured capture as unsupported.
 
@@ -596,16 +599,75 @@ mod tests {
         }
     }
 
+    /// Set only in the child test process that `isolated` starts.
+    #[cfg(unix)]
+    const ISOLATED: &str = "ENGINE_SERVICE_CHILD_TEST_ISOLATED";
+
+    /// Runs a ServiceChild test's body in a test process of its own with one
+    /// thread, and returns true inside that process. In the shared libtest
+    /// process it starts that process, asserts that exactly this test passed
+    /// there, and returns false.
+    ///
+    /// These tests need the supervisor's pipes to have no other holder. In the
+    /// shared process another test can spawn a process while std is creating
+    /// them. On Apple targets std calls pipe() and marks the ends close-on-exec
+    /// only afterwards, so a process spawned in between (such as the `sleep 2`
+    /// the descendant test starts) keeps both ends for its whole life, and EOF
+    /// or EPIPE never arrives (EI-252).
+    #[cfg(unix)]
+    fn isolated(test: &str) -> bool {
+        if std::env::var_os(ISOLATED).is_some() {
+            return true;
+        }
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("{module}::{test}")])
+            .args(["--test-threads=1", "--color=never"])
+            .env(ISOLATED, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "isolated {test} did not pass alone:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    #[cfg(unix)]
+    fn spawn_isolated<W: Write + Send + 'static>(
+        command: Command,
+        mode: ServiceMode,
+        forward_stderr: W,
+    ) -> ServiceChild {
+        assert!(
+            std::env::var_os(ISOLATED).is_some(),
+            "A ServiceChild test must start with `if !isolated(..) {{ return; }}` (EI-252)"
+        );
+        ServiceChild::spawn_command(command, mode, forward_stderr).unwrap()
+    }
+
     #[cfg(unix)]
     fn shell(script: &str, mode: ServiceMode) -> ServiceChild {
         let mut command = Command::new("sh");
         command.args(["-c", script]);
-        ServiceChild::spawn_command(command, mode, io::sink()).unwrap()
+        spawn_isolated(command, mode, io::sink())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[should_panic(expected = "EI-252")]
+    fn service_child_tests_cannot_spawn_in_the_shared_test_process() {
+        shell("exit 0", ServiceMode::Serve);
     }
 
     #[test]
     #[cfg(unix)]
     fn failed_child_preserves_outer_contract_and_actual_bind_error() {
+        if !isolated("failed_child_preserves_outer_contract_and_actual_bind_error") {
+            return;
+        }
         for mode in [ServiceMode::Serve, ServiceMode::Dev] {
             let mut child = shell(
                 r#"printf '%s' '{"ok":false,"error":{"code":"server_bind","message":"address in use","details":{"port":4180}}}'; exit 1"#,
@@ -633,6 +695,9 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn zero_exit_cannot_hide_an_error_or_malformed_protocol() {
+        if !isolated("zero_exit_cannot_hide_an_error_or_malformed_protocol") {
+            return;
+        }
         for script in [
             "printf 'not-json'",
             r#"printf '%s' '{"ok":false,"error":{"code":"server_bind","message":"conflict","details":{}}}'"#,
@@ -658,6 +723,9 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn malformed_and_large_child_output_still_reaps_with_diagnostics() {
+        if !isolated("malformed_and_large_child_output_still_reaps_with_diagnostics") {
+            return;
+        }
         let mut plain = shell("printf 'not-json'; exit 7", ServiceMode::Serve);
         let error = plain.wait().unwrap().error(ServiceMode::Serve);
         assert_eq!(error.details["exit_code"], 7);
@@ -688,6 +756,9 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn descendant_held_pipes_have_a_drain_deadline_without_killing_descendant() {
+        if !isolated("descendant_held_pipes_have_a_drain_deadline_without_killing_descendant") {
+            return;
+        }
         let mut child = shell(
             r#"sleep 2 & printf '%s\n' "$!" >&2; printf '%s' '{"ok":false,"error":{"code":"server_bind","message":"conflict","details":{}}}'; exit 1"#,
             ServiceMode::Serve,
@@ -752,14 +823,16 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn readiness_is_forwarded_before_exit_and_early_drop_reaps_direct_child() {
+        if !isolated("readiness_is_forwarded_before_exit_and_early_drop_reaps_direct_child") {
+            return;
+        }
         let (sender, receiver) = mpsc::channel();
         let mut command = Command::new("sh");
         // The shell itself waits on stdin; no descendant inherits the capture
         // pipes. Dropping the supervisor must terminate this direct child.
         command.args(["-c", "printf 'server_ready\\n' >&2; read value"]);
         command.stdin(Stdio::piped());
-        let mut child =
-            ServiceChild::spawn_command(command, ServiceMode::Dev, ReadyWriter(sender)).unwrap();
+        let mut child = spawn_isolated(command, ServiceMode::Dev, ReadyWriter(sender));
         let ready = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(ready, b"server_ready\n");
         assert!(child.try_wait().unwrap().is_none());
@@ -775,6 +848,9 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn blocking_wait_retains_the_parent_lifetime_channel() {
+        if !isolated("blocking_wait_retains_the_parent_lifetime_channel") {
+            return;
+        }
         let temporary = tempfile::tempdir().unwrap();
         let release = temporary.path().join("release-service");
         let (ready_sender, ready_receiver) = mpsc::channel();
@@ -788,9 +864,7 @@ mod tests {
             ])
             .env("ENGINE_SERVICE_WAIT_RELEASE", &release)
             .stdin(Stdio::piped());
-        let mut child =
-            ServiceChild::spawn_command(command, ServiceMode::Serve, ReadyWriter(ready_sender))
-                .unwrap();
+        let mut child = spawn_isolated(command, ServiceMode::Serve, ReadyWriter(ready_sender));
         assert_eq!(
             ready_receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
             b"service_wait_ready\n"
