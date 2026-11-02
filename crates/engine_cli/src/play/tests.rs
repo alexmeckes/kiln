@@ -143,7 +143,36 @@ fn player_serves_only_pinned_files_and_rejects_authoring_and_foreign_origins() {
         }
     }
     worker.join().unwrap();
-    assert!(TcpStream::connect(address).is_err());
+    assert_stops_listening(address);
+}
+
+/// Asserts that a dropped player server stops accepting connections within five
+/// seconds. tiny_http's accept loop owns the listener on a detached thread, and
+/// dropping the server only signals that thread and wakes it, so the port keeps
+/// accepting until the thread notices and exits. A connect made right after the
+/// drop succeeded in 142 of 300 tries on an idle machine, and the port took up to
+/// about 50 ms to close.
+fn assert_stops_listening(address: std::net::SocketAddr) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while TcpStream::connect(address).is_ok() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{address} still accepts connections 5 s after the player server was dropped"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn dropped_player_servers_close_their_port_after_the_accept_thread_exits() {
+    // Twenty back-to-back drops: an immediate connect check fails here almost
+    // every run, the bounded wait never does.
+    for _ in 0..20 {
+        let server = PlayerServer::bind(0).unwrap();
+        let address = server.address;
+        drop(server);
+        assert_stops_listening(address);
+    }
 }
 
 #[test]
