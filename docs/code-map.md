@@ -6,6 +6,8 @@ Read the relevant [domain invariants](engine-contracts.md) alongside its guide.
 Use the [agent quickstart](agent-quickstart.md) for CLI/MCP workflows and
 [implementation status](implementation-status.md) for current guarantees. The
 [design document](design.md) describes the larger direction.
+Use [primitives, composition and game policy](architecture.md) when choosing a
+layer or reviewing a new dependency.
 
 Engine-owned physics code lives in `crates/engine_physics/src`. The sibling `crates/vendor/` directory
 contains pinned, licensed upstream Rapier/Parry sources with narrow deterministic
@@ -46,6 +48,7 @@ and fresh output directories; a named scenario needs that project's current buil
 
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |
+| Change layer boundaries or default assembly | `docs/architecture.json`, `crates/engine_features/src/composition/`, `crates/engine_runtime/src/compatibility/`; [layer guide](architecture.md) | `python3 scripts/check-architecture.py` and `--self-test`; feature/runtime tests and exact native/Wasm comparison when moving registration or callbacks. Keep public type identities and registration/schedule order. |
 | Maintain agent documentation | `README.md`, `docs/agent-quickstart.md`, relevant domain guide and `scripts/README.md` | `python3 scripts/check-docs.py --self-test` and `python3 scripts/check-docs.py`; read the actual API/validator before changing a claim. Links passing does not establish runtime behavior. |
 | Launch standalone play | `crates/engine_cli/src/play.rs`, shared `Project::export` and loopback HTTP guards | CLI `play::` and `project_service` tests; native cache ownership/lease tests and actual native window/save/relaunch; actual browser input/save/load on both backends through the launcher. Keep export admission and selected dev preview intact; see [launch contract](../README.md#play-without-the-editor). |
 | Check projects for a selected export target | `crates/engine_cli/src/doctor/`, shared `engine_desktop::capabilities` | CLI `doctor::tests` and `project_doctor` fixture; [contract](project-doctor.md); native player admission tests when shared restrictions change |

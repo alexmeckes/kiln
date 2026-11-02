@@ -1,0 +1,169 @@
+{
+  "version": 1,
+  "crates": {
+    "engine_assets": {
+      "role": "foundation",
+      "normal": [],
+      "build": [],
+      "dev": []
+    },
+    "engine_model": {
+      "role": "foundation",
+      "normal": [],
+      "build": [],
+      "dev": []
+    },
+    "engine_numeric": {
+      "role": "foundation",
+      "normal": [],
+      "build": [],
+      "dev": []
+    },
+    "engine_core": {
+      "role": "kernel",
+      "normal": [
+        "engine_model",
+        "engine_numeric"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_features": {
+      "role": "domain",
+      "normal": [
+        "engine_core",
+        "engine_model"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_physics": {
+      "role": "domain",
+      "normal": [
+        "engine_core",
+        "engine_features",
+        "engine_model"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_physics2d": {
+      "role": "domain",
+      "normal": [
+        "engine_core",
+        "engine_features",
+        "engine_model"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "game_arena": {
+      "role": "game",
+      "normal": [
+        "engine_core",
+        "engine_model"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_runtime": {
+      "role": "composition",
+      "normal": [
+        "engine_core",
+        "engine_features",
+        "engine_model",
+        "engine_physics",
+        "engine_physics2d"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_cli": {
+      "role": "authoring",
+      "normal": [
+        "engine_assets",
+        "engine_core",
+        "engine_desktop",
+        "engine_features",
+        "engine_model",
+        "engine_physics",
+        "engine_physics2d",
+        "engine_runtime"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_desktop": {
+      "role": "host",
+      "normal": [
+        "engine_assets",
+        "engine_core",
+        "engine_features",
+        "engine_model",
+        "engine_render",
+        "engine_runtime"
+      ],
+      "build": [],
+      "dev": [
+        "engine_physics"
+      ]
+    },
+    "engine_render": {
+      "role": "presentation",
+      "normal": [
+        "engine_assets",
+        "engine_core",
+        "engine_features",
+        "engine_model"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_web": {
+      "role": "host",
+      "normal": [
+        "engine_assets",
+        "engine_core",
+        "engine_features",
+        "engine_model",
+        "engine_render",
+        "engine_runtime"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_android": {
+      "role": "host",
+      "normal": [
+        "engine_desktop"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_ios": {
+      "role": "host",
+      "normal": [
+        "engine_desktop"
+      ],
+      "build": [],
+      "dev": []
+    },
+    "engine_ios_scene": {
+      "role": "host",
+      "normal": [
+        "engine_desktop",
+        "engine_runtime"
+      ],
+      "build": [],
+      "dev": []
+    }
+  },
+  "exceptions": [
+    {
+      "from": "engine_runtime",
+      "to": "game_arena",
+      "kind": "normal",
+      "reason": "Legacy arena facade and bundled default application; direct arena integration is isolated in crates/engine_runtime/src/compatibility/mod.rs. New game rules belong in game crates."
+    }
+  ]
+}

@@ -185,6 +185,34 @@ try {
     'Actual Wasm world binding admits offscreen models, flushes entry and restores exact saves',
   );
 
+  const arenaBundle = structuredClone(bundle);
+  for (const scene of Object.values(arenaBundle.scenes)) {
+    Object.assign(scene.entities, structuredClone(base.entities));
+  }
+  const arena = new WasmSimulation(JSON.stringify(arenaBundle), 17);
+  let resumedArena;
+  try {
+    arena.action_step(1, '{"actions":{}}');
+    resumedArena = WasmSimulation.from_session_save(
+      JSON.stringify(arenaBundle),
+      arena.save_game('Arena compatibility'),
+    );
+    assert.deepEqual(state(arena), state(resumedArena));
+    arena.action_step(1, '{"actions":{}}');
+    resumedArena.action_step(1, '{"actions":{}}');
+    assert.deepEqual(state(arena), state(resumedArena));
+  } finally {
+    resumedArena?.free();
+    arena.free();
+  }
+  const mixedBundle = structuredClone(bundle);
+  Object.assign(mixedBundle.scenes[root].entities, structuredClone(base.entities));
+  assert.throws(() => {
+    const unexpected = new WasmSimulation(JSON.stringify(mixedBundle), 17);
+    unexpected.free();
+  }, /Mixed legacy-arena and generic scenes require a custom application/);
+  checks.push('Bundled arena worlds retain saved continuation; mixed worlds require a factory');
+
   console.log(
     JSON.stringify(
       {

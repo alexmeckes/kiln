@@ -122,6 +122,57 @@ fn bundle() -> WorldBundle {
 fn session() -> WorldSession {
     WorldSession::from_builder(bundle(), 17, builder()).unwrap()
 }
+
+#[test]
+fn bundled_factory_keeps_generic_and_arena_worlds_stable_across_save_restore() {
+    for arena in [false, true] {
+        let mut source = bundle();
+        if arena {
+            for scene in source.scenes.values_mut() {
+                scene.entities.extend(engine_model::sample_scene().entities);
+            }
+        }
+        let mut game = WorldSession::new(source.clone(), 17).unwrap();
+        assert_eq!(
+            game.active().catalog()["systems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|system| system["name"] == "arena.gameplay"),
+            arena
+        );
+        game.step(InputState::default()).unwrap();
+        let mut restored =
+            WorldSession::from_save(source, game.save_game("Compatibility").unwrap()).unwrap();
+        assert_eq!(game.snapshot().unwrap(), restored.snapshot().unwrap());
+        game.step(InputState::default()).unwrap();
+        restored.step(InputState::default()).unwrap();
+        assert_eq!(game.snapshot().unwrap(), restored.snapshot().unwrap());
+    }
+}
+
+#[test]
+fn bundled_factory_rejects_mixed_arena_and_generic_worlds_before_startup() {
+    let mut source = bundle();
+    source
+        .scenes
+        .get_mut(HUB)
+        .unwrap()
+        .entities
+        .extend(engine_model::sample_scene().entities);
+    let error = match WorldSession::new(source, 17) {
+        Ok(_) => panic!("A mixed world requires an explicit application factory"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code, "session_factory");
+    assert_eq!(
+        error.message,
+        "Mixed legacy-arena and generic scenes require a custom application \
+         factory; the bundled arena needs exactly one player in every scene"
+    );
+    assert_eq!(error.details, json!({}));
+}
+
 fn travel(session: &mut WorldSession) {
     session
         .step(InputState {

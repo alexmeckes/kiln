@@ -465,33 +465,8 @@ impl WorldSession {
                         .build(&mut builder)
                         .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
                 }
-                if bundle.scenes.values().any(|scene| {
-                    scene
-                        .entities
-                        .values()
-                        .any(|entity| entity.components.contains_key("game.player@1"))
-                }) {
-                    let every_scene_has_one_player = bundle.scenes.values().all(|scene| {
-                        scene
-                            .entities
-                            .values()
-                            .filter(|entity| entity.components.contains_key("game.player@1"))
-                            .count()
-                            == 1
-                    });
-                    if !every_scene_has_one_player {
-                        return Err(SessionError::new(
-                            "session_factory",
-                            "Mixed legacy-arena and generic scenes require a custom application \
-                             factory; the bundled arena needs exactly one player in every scene",
-                            json!({}),
-                        ));
-                    }
-                    game_arena::ArenaPlugin.build(&mut builder)
-                } else {
-                    game_arena::ArenaTypesPlugin.build(&mut builder)
-                }
-                .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                crate::compatibility::install_for_scenes(&mut builder, &bundle.scenes)
+                    .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
                 builder
             }
         };
