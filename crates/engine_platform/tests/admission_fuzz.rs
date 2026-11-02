@@ -9,6 +9,8 @@ use support::*;
 fn untouched(state: &PlatformState) -> PlatformState {
     let mut state = state.clone();
     state.boundary = 0;
+    // Recorded at every boundary, like the boundary count.
+    state.facts.clock.last_tick = 0;
     state.receipts = Default::default();
     state
 }

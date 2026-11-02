@@ -4,7 +4,7 @@
 //! is extrapolated by `(tick - at_tick) * 1000 / 60` in integer math (D6, I1). Only a
 //! `trust: network` sample raises `trusted_high_water_utc_ms`.
 use crate::state::{Ctx, PlatformState};
-use crate::wire::{ClockSample, Trust};
+use crate::wire::{ClockSample, MAX_INT, Trust};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -145,6 +145,20 @@ pub fn elapsed_since(state: &PlatformState, tick: u64, since: &WallStamp) -> Opt
         since,
         &current,
     ))
+}
+
+/// A world's first boundary: the sample runs to the last tick the previous world observed,
+/// then counts from this world's tick. Legacy world travel restarts the destination tick
+/// at 0, so `(tick - at_tick)` would otherwise saturate to 0 and freeze `now` below the
+/// time the previous world reached.
+pub(crate) fn rebase(ctx: &mut Ctx) {
+    let clock = &mut ctx.state.facts.clock;
+    if let Some(sample) = clock.sample.as_mut() {
+        let (utc_ms, monotonic_ms) = advance(sample, clock.at_tick, clock.last_tick);
+        sample.utc_ms = utc_ms.min(MAX_INT);
+        sample.monotonic_ms = monotonic_ms.min(MAX_INT);
+        clock.at_tick = ctx.tick;
+    }
 }
 
 /// A new session or a resume: remember the last time the simulation ran, drop the stale

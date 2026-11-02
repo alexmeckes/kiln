@@ -33,11 +33,15 @@
 //!   availability, plan channels, user properties) and for both remote-config snapshots;
 //!   durable collections (entitlements, inbox, ledger) are not, so a build that drops a
 //!   product still loads saves (PS-3's `seed` reconciles them).
-//! * **`synced` flag.** `PlatformOwners.synced` is false in a fresh world. Admission sets it
-//!   at the world's first boundary; until then an `owned` record may lack an owner entry
-//!   (it came through world travel). At that boundary pending owned records without an
-//!   entry resolve `abandoned` with receipt `owner_left_scene`, and every such record stops
-//!   being `owned` (a finished one stays takeable).
+//! * **`synced_boundary`.** `PlatformOwners.synced_boundary` is the boundary at which step 1
+//!   last ran against the companion; admission sets it to `PlatformState.boundary` at
+//!   every boundary. A companion whose value differs is unsynced: it was created by world
+//!   travel (empty) or restored from an `engine.world_archive@1` archive (stale), while
+//!   the session resource moved on. The world validator tolerates missing and stale
+//!   entries only then. At the world's first boundary step 1 discards entries whose record
+//!   is gone or no longer `owned`, pending owned records without an entry resolve
+//!   `abandoned` with receipt `owner_left_scene`, and every such record stops being
+//!   `owned` (a finished one stays takeable).
 //! * **Owner entries** live as long as their record. `take_result` removes a finished
 //!   record (and its entry), so games must take every result. `abandon` resolves a pending
 //!   record `abandoned` locally; it stays until taken. An owner that expired drops the
@@ -61,7 +65,11 @@
 //!   math. A new session or a resume remembers `last_seen` as the baseline, drops the
 //!   sample and measures `last_away` at the next `clock.sample`. `Elapsed.trust` is the
 //!   lesser trust of the two stamps. Only `trust: network` raises
-//!   `trusted_high_water_utc_ms`. `facts.lifecycle` counts sessions and resumes.
+//!   `trusted_high_water_utc_ms`. `facts.lifecycle` counts sessions and resumes. Legacy
+//!   (non-shared-clock) world travel restarts the destination tick at 0, so at a world's
+//!   first boundary (the unsynced companion above) the sample is extrapolated to the last
+//!   tick observed (`clock.last_tick`) and `at_tick` becomes the new world's tick:
+//!   `now` never steps back across travel.
 //! * **Capabilities.** A service the session does not list is unavailable with reason
 //!   `platform`; an unavailable one without a reason reports `platform`.
 //! * **Session start** also clears the session-scoped facts the next attach delivers again

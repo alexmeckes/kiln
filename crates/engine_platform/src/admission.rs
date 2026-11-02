@@ -68,11 +68,24 @@ pub fn run(ctx: &mut Ctx, messages: &[InputMessage]) {
     resolve_unserved(ctx);
 }
 
-/// Step 1: count the boundary, drop records whose owner expired, resolve owned records
-/// that came through world travel without an owner entry.
+/// Step 1: count the boundary, reconcile the owners companion, drop records whose owner
+/// expired, resolve owned records that came through world travel without an owner entry.
+///
+/// A companion whose `synced_boundary` is not the previous boundary belongs to a world that
+/// has not run a boundary since it was created (travel) or restored (world archive). At
+/// such a world's first boundary the wall clock is rebased to the world's tick and entries
+/// for records that were abandoned, taken or dropped elsewhere are discarded.
 fn begin_boundary(ctx: &mut Ctx) {
+    if !ctx.owners.synced_with(ctx.state.boundary) {
+        clock::rebase(ctx);
+        let records = &ctx.state.requests.records;
+        ctx.owners
+            .owners
+            .retain(|id, _| records.get(id).is_some_and(|record| record.owned));
+    }
     ctx.state.boundary += 1;
     ctx.state.effects.appended = 0;
+    ctx.state.facts.clock.last_tick = ctx.tick;
     let owned: Vec<u64> = ctx
         .state
         .requests
@@ -104,7 +117,7 @@ fn begin_boundary(ctx: &mut Ctx) {
             }
         }
     }
-    ctx.owners.synced = true;
+    ctx.owners.synced_boundary = ctx.state.boundary;
 }
 
 fn dispatch(ctx: &mut Ctx, message: &InputMessage) {

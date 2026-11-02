@@ -15,12 +15,13 @@ use crate::manifest::{PlatformManifest, ProductKind};
 use crate::services;
 use crate::wire::{
     AdFormat, AdsRequestConfiguration, AdsRevenue, ClockSample, CloudStatus, ConsentStatus, Effect,
-    EntState, HostEnvironment, HostUpdate, MAX_INT, NotifAuth, Outcome, Ownership, PlanEntry,
+    EntState, Fire, HostEnvironment, HostUpdate, MAX_INT, NotifAuth, Outcome, Ownership, PlanEntry,
     PlatformRequest, PurchasesCatalog, ReceiptCode, RemoteConfigSnapshot, RequestKind, Revocation,
     SessionInfo, TxState,
 };
 use engine_core::{EngineWorld, deferred_commands::EntityLifetime};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -160,8 +161,13 @@ pub struct Desired {
 #[serde(deny_unknown_fields)]
 pub struct ClockFacts {
     pub sample: Option<ClockSample>,
+    /// The world tick the sample is extrapolated from. Rebased to the new world's tick
+    /// at a world's first boundary (the destination tick of legacy travel restarts at 0).
     pub at_tick: u64,
     pub at_boundary: u64,
+    /// The world tick of the latest boundary: where the sample was last observed to run
+    /// to before a world transition.
+    pub last_tick: u64,
     /// The durable `last_seen` (or the last extrapolated sample before a new session or
     /// resume): where time away is measured from.
     pub baseline: Option<WallStamp>,
@@ -351,11 +357,21 @@ pub struct PlatformState {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlatformOwners {
-    /// False in a fresh world. Admission sets it at the world's first boundary; until
-    /// then an `owned` record may lack an owner entry (it came through world travel).
-    pub synced: bool,
+    /// The platform boundary at which admission last synced this companion with the
+    /// session resource (step 1 sets it at every boundary). A companion whose value
+    /// differs from `PlatformState.boundary` has not run a boundary since it was created
+    /// by world travel or restored from a world archive, so it may lack entries for
+    /// owned records or hold stale entries for records that moved on.
+    pub synced_boundary: u64,
     /// Owner (and `share.image` reference) per request id.
     pub owners: BTreeMap<u64, EntityLifetime>,
+}
+impl PlatformOwners {
+    /// Whether the companion matches the session resource: admission ran its step 1 for
+    /// `boundary` against these entries.
+    pub fn synced_with(&self, boundary: u64) -> bool {
+        self.synced_boundary == boundary
+    }
 }
 
 // ------------------------------------------------------------------- context
@@ -457,6 +473,13 @@ fn bound(what: &str, len: usize, max: usize) -> Result<(), String> {
         Ok(())
     }
 }
+fn range(what: &str, value: i64, min: i64, max: i64) -> Result<(), String> {
+    if (min..=max).contains(&value) {
+        Ok(())
+    } else {
+        Err(format!("{what}: {value} outside {min}..={max}"))
+    }
+}
 fn safe(what: &str, value: u64) -> Result<(), String> {
     if value > MAX_INT {
         Err(format!("{what} exceeds 2^53-1"))
@@ -465,9 +488,158 @@ fn safe(what: &str, value: u64) -> Result<(), String> {
     }
 }
 
+/// The wire-level bounds of a stored request's parameters (checkpoint restore is an input
+/// boundary: a state file can carry anything the wire would refuse).
+fn check_request(request: &PlatformRequest) -> Result<(), String> {
+    match request {
+        PlatformRequest::AdsShow { placement, .. } => {
+            bound("request placement", placement.len(), 48)
+        }
+        PlatformRequest::PurchasesBuy { product, quantity } => {
+            bound("request product", product.len(), 48)?;
+            range("request quantity", i64::from(*quantity), 1, 10)
+        }
+        PlatformRequest::ShareImage {
+            width_px,
+            height_px,
+            text,
+            url,
+            ..
+        } => {
+            range("share width", i64::from(*width_px), 64, 2048)?;
+            range("share height", i64::from(*height_px), 64, 2048)?;
+            bound("share text", text.as_deref().map_or(0, str::len), 280)?;
+            bound("share url key", url.as_deref().map_or(0, str::len), 48)
+        }
+        PlatformRequest::PersistenceFlush { reason } => bound("flush reason", reason.len(), 32),
+        PlatformRequest::CloudUpload {
+            local_slot_revision,
+        } => bound("cloud local revision", local_slot_revision.len(), 64),
+        PlatformRequest::CloudDownload {
+            remote_revision,
+            local_slot_revision,
+        } => {
+            bound("cloud remote revision", remote_revision.len(), 64)?;
+            bound("cloud local revision", local_slot_revision.len(), 64)
+        }
+        PlatformRequest::CloudAdopt { preparation_hash } => {
+            bound("cloud preparation hash", preparation_hash.len(), 64)
+        }
+        _ => Ok(()),
+    }
+}
+fn check_outcome(outcome: &Outcome) -> Result<(), String> {
+    match outcome {
+        Outcome::Purchased { transaction_id } => {
+            bound("outcome transaction id", transaction_id.len(), 128)
+        }
+        Outcome::Completed {
+            preparation_hash, ..
+        } => bound(
+            "outcome preparation hash",
+            preparation_hash.as_deref().map_or(0, str::len),
+            64,
+        ),
+        Outcome::Committed {
+            tick,
+            remote_revision,
+        } => {
+            safe("outcome tick", tick.unwrap_or(0))?;
+            bound(
+                "outcome revision",
+                remote_revision.as_deref().map_or(0, str::len),
+                64,
+            )
+        }
+        _ => Ok(()),
+    }
+}
+fn check_snapshot(snapshot: &RemoteConfigSnapshot) -> Result<(), String> {
+    safe("config fetched_utc_ms", snapshot.fetched_utc_ms)?;
+    for (key, value) in &snapshot.values {
+        bound("config key", key.len(), 48)?;
+        if let Value::String(text) = value {
+            bound("config text value", text.len(), 256)?;
+        }
+    }
+    for (key, variant) in &snapshot.experiments {
+        bound("experiment key", key.len(), 48)?;
+        bound("experiment variant", variant.len(), 48)?;
+    }
+    Ok(())
+}
+fn check_effect(effect: &Effect) -> Result<(), String> {
+    match effect {
+        Effect::AnalyticsEvent { name, params } => {
+            bound("effect analytics name", name.len(), 40)?;
+            bound("effect analytics params", params.len(), 25)?;
+            for (key, value) in params {
+                bound("effect analytics param name", key.len(), 48)?;
+                if let Value::String(text) = value {
+                    // 64 characters of up to four bytes.
+                    bound("effect analytics param text", text.len(), 256)?;
+                }
+            }
+            Ok(())
+        }
+        Effect::SystemOpenUrl { url } => bound("effect url key", url.len(), 48),
+        Effect::PlatformReceipt { kind, .. } => bound("effect receipt kind", kind.len(), 48),
+        Effect::HapticsPlay { .. } => Ok(()),
+    }
+}
+fn check_inbox_item(item: &InboxItem) -> Result<(), String> {
+    match item {
+        InboxItem::Grant(Grant::AdReward { placement, request }) => {
+            bound("inbox placement", placement.len(), 48)?;
+            safe("inbox request", request.unwrap_or(0))
+        }
+        InboxItem::Grant(Grant::Purchase {
+            product,
+            quantity,
+            transaction_id,
+            request,
+            ..
+        }) => {
+            bound("inbox product", product.len(), 48)?;
+            bound("inbox transaction id", transaction_id.len(), 128)?;
+            range("inbox quantity", i64::from(*quantity), 1, 10)?;
+            safe("inbox request", request.unwrap_or(0))
+        }
+        InboxItem::EntitlementChanged { product, .. } => bound("inbox product", product.len(), 48),
+        InboxItem::TransactionRevoked {
+            transaction_id,
+            revoked_percent_milli,
+            ..
+        } => {
+            bound("inbox transaction id", transaction_id.len(), 128)?;
+            range(
+                "inbox revoked percent",
+                i64::from(revoked_percent_milli.unwrap_or(0)),
+                0,
+                100_000,
+            )
+        }
+    }
+}
+fn check_stamp(what: &str, stamp: &WallStamp) -> Result<(), String> {
+    safe(what, stamp.utc_ms)?;
+    safe(what, stamp.monotonic_ms)
+}
+
 impl PlatformState {
-    /// The typed per-tick validator: counts, orderings, serial rules and string lengths.
+    /// The typed per-tick validator: counts, orderings, serial rules, string lengths and
+    /// integer ranges of everything the state holds.
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(host) = &self.session {
+            let info = &host.info;
+            safe("session build", info.build)?;
+            bound("session app_version", info.app_version.len(), 32)?;
+            bound("session os", info.os.len(), 32)?;
+            bound("session locale", info.locale.len(), 35)?;
+            if let Some(key) = &info.launch.from_notification {
+                bound("session launch notification key", key.len(), 48)?;
+            }
+        }
         let requests = &self.requests;
         bound("requests", requests.records.len(), MAX_REQUESTS)?;
         safe("request serial", requests.serial)?;
@@ -477,6 +649,11 @@ impl PlatformState {
             }
             if record.issued_boundary > self.boundary {
                 return Err(format!("request {id}: issued after the current boundary"));
+            }
+            safe("request issued tick", record.issued_tick)?;
+            check_request(&record.request)?;
+            if let RequestState::Done { outcome } = &record.state {
+                check_outcome(outcome)?;
             }
         }
 
@@ -494,10 +671,8 @@ impl PlatformState {
                 return Err("effect serials must increase and not pass the log serial".into());
             }
             previous = entry.serial;
-            if let Effect::AnalyticsEvent { name, params } = &entry.effect {
-                bound("effect analytics name", name.len(), 40)?;
-                bound("effect analytics params", params.len(), 25)?;
-            }
+            safe("effect tick", entry.tick)?;
+            check_effect(&entry.effect)?;
         }
 
         let desired = &self.desired;
@@ -505,6 +680,19 @@ impl PlatformState {
         bound("notification plan", desired.plan.len(), MAX_PLAN)?;
         for entry in &desired.plan {
             bound("plan key", entry.key.len(), 48)?;
+            bound("plan channel", entry.channel.len(), 48)?;
+            match entry.fire {
+                Fire::At { utc_ms } => safe("plan fire time", utc_ms)?,
+                Fire::Local {
+                    local_day,
+                    hour,
+                    minute,
+                } => {
+                    safe("plan fire day", local_day.unsigned_abs())?;
+                    range("plan fire hour", i64::from(hour), 0, 23)?;
+                    range("plan fire minute", i64::from(minute), 0, 59)?;
+                }
+            }
             bound("plan title", entry.title.len(), 128)?;
             bound("plan body", entry.body.len(), 384)?;
             bound("plan window", entry.window_min as usize, 240)?;
@@ -517,7 +705,8 @@ impl PlatformState {
             desired.user_properties.len(),
             MAX_USER_PROPERTIES,
         )?;
-        for value in desired.user_properties.values() {
+        for (name, value) in &desired.user_properties {
+            bound("user property name", name.len(), 24)?;
             bound("user property value", value.len(), 36)?;
         }
         if desired.ad_preload.len() > 3 || desired.ad_preload.windows(2).any(|w| w[0] >= w[1]) {
@@ -526,6 +715,58 @@ impl PlatformState {
 
         let facts = &self.facts;
         safe("trusted high-water mark", facts.trusted_high_water_utc_ms)?;
+        let clock = &facts.clock;
+        if let Some(sample) = &clock.sample {
+            safe("clock sample utc_ms", sample.utc_ms)?;
+            safe("clock sample monotonic_ms", sample.monotonic_ms)?;
+            range(
+                "clock sample utc_offset_min",
+                i64::from(sample.utc_offset_min),
+                -840,
+                840,
+            )?;
+        }
+        safe("clock at_tick", clock.at_tick)?;
+        safe("clock at_boundary", clock.at_boundary)?;
+        safe("clock last_tick", clock.last_tick)?;
+        if let Some(baseline) = &clock.baseline {
+            check_stamp("clock baseline", baseline)?;
+        }
+        if let Some(away) = &facts.last_away {
+            safe("last_away ms", away.ms)?;
+            safe("last_away backwards_ms", away.backwards_ms)?;
+        }
+        safe("lifecycle sessions", facts.lifecycle.sessions)?;
+        safe("lifecycle resumes", facts.lifecycle.resumes)?;
+        if let Some(update) = &facts.update {
+            safe("update min_build", update.min_build)?;
+            safe("update recommended_build", update.recommended_build)?;
+        }
+        if let Some(environment) = &facts.environment {
+            range(
+                "text_scale_percent",
+                i64::from(environment.text_scale_percent),
+                50,
+                400,
+            )?;
+        }
+        if let Some(opened) = &facts.notifications.opened {
+            bound("opened notification key", opened.key.len(), 48)?;
+            safe(
+                "opened notification plan revision",
+                opened.plan_revision.unwrap_or(0),
+            )?;
+            safe("opened notification serial", opened.serial)?;
+        }
+        if let Some(revenue) = &facts.ads_revenue {
+            bound("ads revenue placement", revenue.placement.len(), 48)?;
+            bound("ads revenue currency", revenue.currency.len(), 3)?;
+            safe("ads revenue value", revenue.value_micros)?;
+        }
+        if let Some(remote) = facts.cloud.as_ref().and_then(|cloud| cloud.remote.as_ref()) {
+            bound("cloud revision", remote.revision.len(), 64)?;
+            safe("cloud saved_utc_ms", remote.saved_utc_ms)?;
+        }
         bound(
             "ads availability",
             facts.ads_availability.len(),
@@ -536,9 +777,15 @@ impl PlatformState {
         }) {
             return Err("ads availability must be sorted by (format, placement)".into());
         }
+        for entry in &facts.ads_availability {
+            bound("ads availability placement", entry.placement.len(), 48)?;
+        }
         if let Some(catalog) = &facts.catalog {
             bound("catalog products", catalog.products.len(), MAX_CATALOG)?;
             for product in &catalog.products {
+                bound("catalog product", product.product.len(), 48)?;
+                bound("catalog currency", product.currency.len(), 3)?;
+                safe("catalog price", product.price_micros)?;
                 bound("catalog display price", product.display_price.len(), 32)?;
                 if let Some(title) = &product.title {
                     bound("catalog title", title.len(), 96)?;
@@ -556,6 +803,7 @@ impl PlatformState {
                 MAX_EXPERIMENTS,
             )?;
             bound("config revision", snapshot.revision.len(), 64)?;
+            check_snapshot(snapshot)?;
         }
 
         bound(
@@ -570,6 +818,8 @@ impl PlatformState {
                 item.original_transaction_id.len(),
                 128,
             )?;
+            safe("entitlement as_of_utc_ms", item.as_of_utc_ms)?;
+            safe("entitlement expiry", item.expires_utc_ms.unwrap_or(0))?;
             if item
                 .provisional_serial
                 .is_some_and(|serial| serial > self.ledger.admission_serial)
@@ -587,6 +837,7 @@ impl PlatformState {
                 return Err("inbox serials must increase and not pass the inbox serial".into());
             }
             previous = entry.serial;
+            check_inbox_item(&entry.item)?;
         }
 
         let ledger = &self.ledger;
@@ -602,6 +853,11 @@ impl PlatformState {
         bound("ledger", ledger.transactions.len(), MAX_LEDGER)?;
         for (id, record) in &ledger.transactions {
             bound("ledger transaction id", id.len(), 128)?;
+            bound(
+                "ledger product",
+                record.product.as_deref().map_or(0, str::len),
+                48,
+            )?;
             if record.granted_serial > ledger.admission_serial || record.quantity > 10 {
                 return Err("ledger entry outside the serial and quantity rules".into());
             }
@@ -629,6 +885,7 @@ impl PlatformState {
 
 impl PlatformOwners {
     pub fn validate(&self) -> Result<(), String> {
+        safe("owners synced boundary", self.synced_boundary)?;
         bound("owners", self.owners.len(), MAX_REQUESTS)?;
         for lifetime in self.owners.values() {
             bound("owner entity id", lifetime.entity_id.len(), 36)?;
@@ -658,8 +915,9 @@ fn declared_one(key: &str, declared: &[String]) -> bool {
 
 /// The world validator: what needs more than the state itself.
 ///
-/// * every `owned` record has an owner entry, except while the companion is not `synced`
-///   (world travel), and every owner entry has an owned record;
+/// * every `owned` record has an owner entry and every owner entry has an owned record,
+///   except while the companion is not synced with the session resource (world travel or
+///   a restored world archive: `synced_boundary` differs from the state's boundary);
 /// * transient references name declared manifest keys: request parameters, ads
 ///   availability placements, plan channels, user property names, and the keys and
 ///   experiments of both remote-config snapshots. Durable collections (entitlements,
@@ -677,17 +935,23 @@ pub fn validate_world(world: &EngineWorld) -> Result<(), String> {
         .ok_or("engine.platform_services_contract@1 is not registered")?
         .index;
 
+    // While the companion is unsynced (a fresh destination world, or a restored world
+    // archive whose session resource moved on) entries may be missing or stale; the next
+    // boundary's step 1 reconciles them.
+    let synced = owners.synced_with(state.boundary);
     let mut entries = owners.owners.keys().peekable();
     for (id, record) in &state.requests.records {
-        if entries.next_if(|owner| **owner < *id).is_some() {
-            return Err(format!("owner entry without a request record before {id}"));
-        }
-        let has_entry = entries.next_if(|owner| **owner == *id).is_some();
-        if has_entry && !record.owned {
-            return Err(format!("request {id}: owner entry on an unowned record"));
-        }
-        if record.owned && !has_entry && owners.synced {
-            return Err(format!("request {id}: owned record without an owner entry"));
+        if synced {
+            if entries.next_if(|owner| **owner < *id).is_some() {
+                return Err(format!("owner entry without a request record before {id}"));
+            }
+            let has_entry = entries.next_if(|owner| **owner == *id).is_some();
+            if has_entry && !record.owned {
+                return Err(format!("request {id}: owner entry on an unowned record"));
+            }
+            if record.owned && !has_entry {
+                return Err(format!("request {id}: owned record without an owner entry"));
+            }
         }
         match &record.request {
             PlatformRequest::AdsShow { placement, .. } if record.pending() => {
@@ -708,7 +972,7 @@ pub fn validate_world(world: &EngineWorld) -> Result<(), String> {
             _ => {}
         }
     }
-    if entries.next().is_some() {
+    if synced && entries.next().is_some() {
         return Err("owner entry without a request record".into());
     }
 
