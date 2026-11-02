@@ -1,5 +1,19 @@
 # Web packaging and performance evidence
 
+## 2D navigation cache lookup — 2026-11-01
+
+[Private preparation keys](navigation-cache-work.md) now stream typed inputs into
+a fixed-size digest, removing temporary JSON and duplicate refresh hashing.
+Saved source/route hashes, validation, physics and cache capacity are unchanged.
+
+Four alternating release pairs preserve every recorded state. Ordinary-tick
+requested allocation bytes fall 4.11–5.28% at 8/32/64 actors; allocation calls fall
+3.31–4.20%. The navigation-following profile improves 15–18% and the 64-actor tick
+median improves 6.32% on this busy host. Survivor timings are mixed, including
+small regressions; this is not a general FPS claim. Every paired ordinary and
+survivor allocation comparison improves. See the [acceptance record](navigation-cache-work-acceptance.json)
+for all stages and verification scope.
+
 
 ## Runtime hashing and sprite validation — 2026-11-01
 
