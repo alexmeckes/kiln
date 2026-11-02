@@ -15,21 +15,6 @@ their recorded source and host, not every later build.
 Set `ENGINE` and `PROJECT` using [the application-selection steps](#find-the-right-application)
 before running these command examples.
 
-## Check feature availability
-
-Use [implementation status](implementation-status.md#recent-integration-and-design-status)
-and the selected application's `discover` output before authoring an API. A
-merged design or developer sign-off does not mean its fields are registered.
-BigNum requires `EngineBuilder::enable_big_numbers()` in the game factory.
-For collection prices and labels, use `update_ui_collection_presentation`;
-structural replacement intentionally invalidates input captures. Consume
-`UiCollectionEvents` after `features.ui_widgets` and keep purchase rules in the game.
-See the [numeric](big-numbers.md) and [collection](ui-collections.md) contracts.
-
-For a button with a cooldown, changing labels and an animated modal, start with
-[interactive UI composition](interactive-ui.md). It maps existing primitives to
-the Workshop example, including system ordering, input ownership and saved motion.
-
 ## Find the right application
 
 Read the project's instructions and `git status --short` before editing. Preserve
@@ -72,6 +57,30 @@ again with the current registry, and reconsider the edit against both observatio
 before preparing or publishing. With a current application, source-only inspection
 retains registry validation and reports `registry_validation.status:"passed"`.
 Both forms refuse pending transaction recovery and never run game startup.
+
+## Check feature availability
+
+The SDK inventory and the selected game's registry answer different questions.
+[Implementation status](implementation-status.md) describes available engine
+features; `discover` reports what that game's factory actually installed. Read the
+feature guide for plugin prerequisites, ownership, ordering and limits before wiring
+it. For example, BigNum requires `enable_big_numbers()`, and entity following
+requires `PhysicsNavigationTargetsPlugin` plus an explicit follow command.
+
+Component descriptors are not universally JSON Schema. Descriptive field strings
+explain a contract; use the selected operation's schema and validators for request
+validation. A merged design or historical acceptance record does not establish that
+a field exists in the current selected registry.
+
+| Interface | Use it for | Important distinction |
+| --- | --- | --- |
+| CLI/MCP/HTTP project operations | Persistent scenes, assets, recipes, transactions and guarded publication | `inspect --source-only` observes authored content; it does not inspect a running game's state. |
+| Rust runtime API in the game factory | Register plugins, actions, ordered systems and typed gameplay commands | A Rust function such as `follow_navigation_target` is not automatically a CLI/MCP operation or behavior capability. |
+| Scenarios, feedback and debugger observations | Execute gameplay and inspect state/assertions at declared boundaries | Check `result.passed` and coverage; a returned operation or screenshot is not a gameplay assertion. |
+
+For changing collection prices/labels, use the [presentation update contract](ui-collections.md#collection-buttons-and-live-prices).
+For a cooldown button or animated modal, start with [interactive UI composition](interactive-ui.md).
+These examples show how game-owned policy composes existing systems.
 
 ## Discover, edit, check
 

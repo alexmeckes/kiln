@@ -1,136 +1,20 @@
 # Build, authoring and verification scripts
 
-For ownership-scoped capacity, `node scripts/check-reservations.mjs NEW_DIRECTORY`
-compares complete native/Node-Wasm traces and saved continuation for eight small
-contention cases. It reuses the SDK target (`-j2`), requires 12 GiB free and the
-evidence budget, retains compressed traces/bindings and creates no new game.
-See the [reservation contract](../docs/reservations.md).
+Use the [agent quickstart](../docs/agent-quickstart.md#choose-the-smallest-useful-check)
+for game iteration, or one [code-map row](../docs/code-map.md#where-to-make-a-change)
+for an engine change. This page is a reference for each helper's prerequisites,
+outputs and cleanup responsibilities; it is not a suite to run in full.
 
-The reservation proof also verifies atomic grant guards: twelve cases of mixed
-commit, invalidation, paused execution and complete native/Wasm save continuation.
-It retains the original eight contention cases and uses the same SDK cache.
-
-The existing runtime-rendering proof also covers [CPU effect materials](../docs/effect-materials.md): native/Wasm initial and continued scene equality, same-backend saved pixels, rejection recovery and stable geometry-buffer/target capacity. It reuses the SDK cache and adds no game project.
-
-For renderer allocation work, `check-render-hotpaths.py` alternates two prebuilt
-release benchmark executables, checks every captured frame/state and allocation
-reductions, and records timings as diagnostics under external load. It owns no
-Cargo cache and retains bounded reports/logs. See the
-[protocol and limits](../docs/render-hotpaths.md).
-
-For stable draw sorting, `check-sorting-work.py BASELINE/native.json
-CANDIDATE/native.json NEW_REPORT.json --self-test` checks sort invocation/comparison
-counts, allocation reductions and exact output using the same instrumented fixture.
-See the [ordering contract](../docs/sorting-work.md).
-
-For particle expansion scratch, `check-particle-work.py BASELINE/native.json
-CANDIDATE/native.json NEW_REPORT.json --self-test` verifies preparation counters,
-bounded warm reuse and exact pixels/state using the existing instrumented fixture.
-See the [scoped lifetime contract](../docs/particle-scratch-work.md).
-
-For deferred environment diagnostics, `check-diagnostic-work.py BASELINE/native.json
-CANDIDATE/native.json NEW_REPORT.json --self-test` compares nested capture work,
-complete report values, pixels and state. Use the same `native,allocation-tracing`
-fixture build on both sides; [protocol and retention bounds](../docs/diagnostic-work.md).
-
-For draw-list selection, build `runtime_rendering` with `native,allocation-tracing`
-and use `check-draw-work.py BASELINE/native.json CANDIDATE/native.json NEW_REPORT.json
---self-test`. It checks stage allocations, exact pixels/state and existing staging
-receipts; [protocol and limits](../docs/draw-selection-work.md). Production players
-do not enable allocation tracing.
-
-For bounded CPU upload staging, `check-staging-work.py BASELINE/native.json
-CANDIDATE/native.json NEW_REPORT.json --self-test` compares warmed allocations,
-exact frames/state and retention receipts without timing gates. It uses the existing
-runtime-rendering fixture and SDK cache; see [the protocol](../docs/staging-work.md).
-
-For decal scratch/receiver work, `check-decal-work.py BASELINE/native.json
-CANDIDATE/native.json NEW_REPORT.json --self-test` checks exact pixels/state and
-work reductions without timing gates. It reads existing reports and creates no
-build cache. See [the fixture and limits](../docs/decal-work.md).
-
-Run commands from the repository root. Start with the relevant row in the
-[code map](../docs/code-map.md); it identifies the smallest useful check for a
-change. The [agent quickstart](../docs/agent-quickstart.md) describes public
-operations. Scripts are callers of those operations, not alternate engine APIs.
-
-For manual play without Studio, use `target/debug/engine play --project GAME`.
-It opens a native desktop window using the manifest entry scene; `--target web`
-selects the standalone browser player. See
-[launch options and build cost](../README.md#play-without-the-editor). Verify the
-browser launcher with `node scripts/check-play-launcher.mjs --output NEW_DIRECTORY` after
-building the SDK CLI and Wasm. This reuses the bundled physics scene, checks real
-WebGL/WebGPU controls and exact save restoration, and stops its owned server and
-browser. It retains screenshots/logs only; it creates no game or private cache.
-`python3 scripts/check-native-play-launcher.py --output NEW_DIRECTORY` checks the
-default native window on an unlocked Mac, including exact save/load and relaunch.
-It reuses the bundled scene and SDK cache, retains tapes/reports/saves, and leaves
-one normal play package under `.engine/play/native/package`. It does not establish
-Windows execution or custom-game factory parity.
-
-Browser helpers using `performance-browser.mjs` resolve the pinned Playwright
-version from this checkout by default. For a read-only SDK, install the version
-in the SDK's `package.json` in a separate writable npm package, install Chromium
-there, and set `ENGINE_BROWSER_TOOLS=/absolute/package`. This variable selects
-the package directory containing `node_modules`, not the browser executable.
-
-Native window proofs share `native_desktop.py`: on macOS they reject a known
-locked console before building and recheck before launch. Unlock the Mac and
-retry in a fresh output directory after `native_desktop_locked`; headless and
-package-only modes remain available. `python3 scripts/check-native-desktop.py`
-tests detection without opening devices. The lock probe does not replace actual
-GPU/audio/save acceptance.
-
-Native `--script` playback owns gameplay input for the duration of its tape, so
-ambient desktop typing/clicking cannot change the recorded scenario. Real window
-focus, visibility, resize and close events still apply; scripted device evidence
-does not establish physical keyboard/mouse coverage.
-
-World-resolution checks reuse the existing instance fixture and SDK cache:
-`cargo test -p engine_render --features native --test resolution --locked -j2 -- --nocapture`
-uses the native GPU; `node scripts/check-render-resolution.mjs --output NEW_DIRECTORY`
-uses current `web/pkg` on real WebGPU/WebGL2. The latter closes its server/browser
-in `finally` and retains reports/screenshots without creating a game or build cache.
-See [resolution semantics and measurement limits](../docs/render-resolution.md).
-
-Unlit/tone checks reuse the procedural triangle: native
-`cargo test -p engine_render --features native --test unlit --locked -j2 -- --nocapture`
-and real-browser `node scripts/check-unlit-browser.mjs --output NEW_DIRECTORY`.
-The browser helper supports `--baseline` before a renderer change and
-`--reference BASELINE/report.json` afterward for exact default-image comparison.
-It closes its browser/server in `finally` without creating a game or compiler
-cache. See [color semantics and proof bounds](../docs/unlit-materials.md).
-
-Toon checks reuse the procedural triangle and instance tables:
-`cargo test -p engine_render --features native --test toon --locked -j2 -- --nocapture`
-and `node scripts/check-toon-browser.mjs --output NEW_DIRECTORY`. Build current
-CLI/Wasm first. They check band boundaries, atlas rows, lighting, batching and
-save restoration. The browser helper also checks camera snapping; native snapping
-uses `cargo test -p engine_render --features native --test camera_snap --locked -j2`.
-See [toon semantics](../docs/toon-materials.md). The procedural
-geometry conformance helper compares complete native/Wasm saved continuation.
-
-Material silhouette checks reuse the existing procedural geometry and instances:
-`cargo test -p engine_render --features native --test outlines --locked -j2`
-and `node scripts/check-outlines-browser.mjs --output NEW_DIRECTORY`. Build current
-matching CLI/Wasm first. The browser helper closes its browser/server in `finally`;
-no game or private build cache is created. See [bounds and evidence](../docs/material-outlines.md).
-
-Compensated camera scrolling uses a small shared scene and the SDK cache:
-`cargo test -p engine_render --features native --test camera_compensation --test camera_compensation_effects --locked -j2`
-and `node scripts/check-camera-compensation.mjs --output NEW_DIRECTORY`.
-Build current matching CLI/Wasm first. The fixture checks pans across snap boundaries,
-edge coverage, coordinate mapping, resize, restoration and stable allocation counters.
-The browser helper owns and closes its server/browser in `finally`; it creates no
-private compiler cache. Run the procedural-geometry helper for complete native/Wasm
-save continuation. See [camera compensation](../docs/render-resolution.md#compensated-scrolling-and-overscan).
-
-Scene-only visual feedback: `node scripts/capture-scene.mjs --project ROOT --request GUARDED_PREVIEW.json --output NEW_DIRECTORY`. It uses the existing effects preview request and current CLI/Wasm without building/exporting. One frame/backend, original guards, exact native/Wasm state, shared player UI, frozen runtime/assets and owned browser/server teardown; see [scope and limits](../docs/scene-capture.md). `node scripts/check-capture-scene.mjs` covers admission and exact-state failure checks.
+- [Choose an entrypoint](#choose-the-right-entrypoint) for the question being tested.
+- [Check storage and evidence rules](#keep-evidence-and-authoring-separate) before a proof.
+- Use the feature's contract to distinguish CPU parity from browser/device evidence.
+- For documentation edits, run `python3 scripts/check-docs.py` and its `--self-test`.
 
 ## Choose the right entrypoint
 
 | Task | Entrypoint | Inputs and effects |
 | --- | --- | --- |
+| Check handbook links | `python3 scripts/check-docs.py`; optional `--json` or `--self-test` | Checks local inline/reference links and Markdown fragments in README, root/scoped instructions, docs and this guide; ignores fenced/inline code and external URLs. No build or network access. Optional file arguments narrow the scope. It does not verify documented runtime behavior. |
 | Build, test, export and browser-check a game | `engine verify --project GAME --output NEW_EVIDENCE_DIRECTORY` | SDK `verify-game.py` orchestrates public CLI calls, source/build guards, authored/live UI gates, complete declared-suite discovery (independent of change-plan limits), exact native/Wasm scenario parity and save continuation with per-case progress, fresh release export and real WebGL/WebGPU checks; retains logs and compact results. Optional authored browser hook. See [workflow and limits](../docs/game-verification.md). |
 | Verify modal UI focus | `node scripts/check-ui-focus.mjs NEW_DIRECTORY`; `node scripts/check-ui-focus-browser.mjs --proof FIRST_DIRECTORY --output NEW_DIRECTORY` | Requires matching SDK `ui_focus` example executable and browser Wasm. Compares native/Wasm layout, shared focus and saved widget continuation; browser uses real keyboard/pointer on both backends. No game or private compiler cache. See [contract](../docs/ui-focus.md). |
 | Verify shared UI drag/drop | `node scripts/check-ui-drag.mjs NEW_DIRECTORY`; `node scripts/check-ui-drag-browser.mjs --proof FIRST_DIRECTORY --output NEW_DIRECTORY` | Requires matching SDK `ui_drag` example and browser Wasm. Exact native/Wasm recognition, delivery, saved continuation and duplicate rejection; real browser pointer input on both backends. No game or private compiler cache. See [contract](../docs/ui-drag.md). |
@@ -286,6 +170,135 @@ Draft terrain/mechanisms artwork is staged in a temporary visible project direct
 public asset imports reject hidden paths. The script removes that directory
 before observing query guards; the imported asset and scratch evidence remain.
 Draft mode never replaces the authored source artwork or publishes a scene.
+
+## Additional subsystem checks
+
+For ownership-scoped capacity, `node scripts/check-reservations.mjs NEW_DIRECTORY`
+compares complete native/Node-Wasm traces and saved continuation for eight small
+contention cases. It reuses the SDK target (`-j2`), requires 12 GiB free and the
+evidence budget, retains compressed traces/bindings and creates no new game.
+See the [reservation contract](../docs/reservations.md).
+
+The reservation proof also verifies atomic grant guards: twelve cases of mixed
+commit, invalidation, paused execution and complete native/Wasm save continuation.
+It retains the original eight contention cases and uses the same SDK cache.
+
+The existing runtime-rendering proof also covers [CPU effect materials](../docs/effect-materials.md): native/Wasm initial and continued scene equality, same-backend saved pixels, rejection recovery and stable geometry-buffer/target capacity. It reuses the SDK cache and adds no game project.
+
+For renderer allocation work, `check-render-hotpaths.py` alternates two prebuilt
+release benchmark executables, checks every captured frame/state and allocation
+reductions, and records timings as diagnostics under external load. It owns no
+Cargo cache and retains bounded reports/logs. See the
+[protocol and limits](../docs/render-hotpaths.md).
+
+For stable draw sorting, `check-sorting-work.py BASELINE/native.json
+CANDIDATE/native.json NEW_REPORT.json --self-test` checks sort invocation/comparison
+counts, allocation reductions and exact output using the same instrumented fixture.
+See the [ordering contract](../docs/sorting-work.md).
+
+For particle expansion scratch, `check-particle-work.py BASELINE/native.json
+CANDIDATE/native.json NEW_REPORT.json --self-test` verifies preparation counters,
+bounded warm reuse and exact pixels/state using the existing instrumented fixture.
+See the [scoped lifetime contract](../docs/particle-scratch-work.md).
+
+For deferred environment diagnostics, `check-diagnostic-work.py BASELINE/native.json
+CANDIDATE/native.json NEW_REPORT.json --self-test` compares nested capture work,
+complete report values, pixels and state. Use the same `native,allocation-tracing`
+fixture build on both sides; [protocol and retention bounds](../docs/diagnostic-work.md).
+
+For draw-list selection, build `runtime_rendering` with `native,allocation-tracing`
+and use `check-draw-work.py BASELINE/native.json CANDIDATE/native.json NEW_REPORT.json
+--self-test`. It checks stage allocations, exact pixels/state and existing staging
+receipts; [protocol and limits](../docs/draw-selection-work.md). Production players
+do not enable allocation tracing.
+
+For bounded CPU upload staging, `check-staging-work.py BASELINE/native.json
+CANDIDATE/native.json NEW_REPORT.json --self-test` compares warmed allocations,
+exact frames/state and retention receipts without timing gates. It uses the existing
+runtime-rendering fixture and SDK cache; see [the protocol](../docs/staging-work.md).
+
+For decal scratch/receiver work, `check-decal-work.py BASELINE/native.json
+CANDIDATE/native.json NEW_REPORT.json --self-test` checks exact pixels/state and
+work reductions without timing gates. It reads existing reports and creates no
+build cache. See [the fixture and limits](../docs/decal-work.md).
+
+Run commands from the repository root. Start with the relevant row in the
+[code map](../docs/code-map.md); it identifies the smallest useful check for a
+change. The [agent quickstart](../docs/agent-quickstart.md) describes public
+operations. Scripts are callers of those operations, not alternate engine APIs.
+
+For manual play without Studio, use `target/debug/engine play --project GAME`.
+It opens a native desktop window using the manifest entry scene; `--target web`
+selects the standalone browser player. See
+[launch options and build cost](../README.md#play-without-the-editor). Verify the
+browser launcher with `node scripts/check-play-launcher.mjs --output NEW_DIRECTORY` after
+building the SDK CLI and Wasm. This reuses the bundled physics scene, checks real
+WebGL/WebGPU controls and exact save restoration, and stops its owned server and
+browser. It retains screenshots/logs only; it creates no game or private cache.
+`python3 scripts/check-native-play-launcher.py --output NEW_DIRECTORY` checks the
+default native window on an unlocked Mac, including exact save/load and relaunch.
+It reuses the bundled scene and SDK cache, retains tapes/reports/saves, and leaves
+one normal play package under `.engine/play/native/package`. It does not establish
+Windows execution or custom-game factory parity.
+
+Browser helpers using `performance-browser.mjs` resolve the pinned Playwright
+version from this checkout by default. For a read-only SDK, install the version
+in the SDK's `package.json` in a separate writable npm package, install Chromium
+there, and set `ENGINE_BROWSER_TOOLS=/absolute/package`. This variable selects
+the package directory containing `node_modules`, not the browser executable.
+
+Native window proofs share `native_desktop.py`: on macOS they reject a known
+locked console before building and recheck before launch. Unlock the Mac and
+retry in a fresh output directory after `native_desktop_locked`; headless and
+package-only modes remain available. `python3 scripts/check-native-desktop.py`
+tests detection without opening devices. The lock probe does not replace actual
+GPU/audio/save acceptance.
+
+Native `--script` playback owns gameplay input for the duration of its tape, so
+ambient desktop typing/clicking cannot change the recorded scenario. Real window
+focus, visibility, resize and close events still apply; scripted device evidence
+does not establish physical keyboard/mouse coverage.
+
+World-resolution checks reuse the existing instance fixture and SDK cache:
+`cargo test -p engine_render --features native --test resolution --locked -j2 -- --nocapture`
+uses the native GPU; `node scripts/check-render-resolution.mjs --output NEW_DIRECTORY`
+uses current `web/pkg` on real WebGPU/WebGL2. The latter closes its server/browser
+in `finally` and retains reports/screenshots without creating a game or build cache.
+See [resolution semantics and measurement limits](../docs/render-resolution.md).
+
+Unlit/tone checks reuse the procedural triangle: native
+`cargo test -p engine_render --features native --test unlit --locked -j2 -- --nocapture`
+and real-browser `node scripts/check-unlit-browser.mjs --output NEW_DIRECTORY`.
+The browser helper supports `--baseline` before a renderer change and
+`--reference BASELINE/report.json` afterward for exact default-image comparison.
+It closes its browser/server in `finally` without creating a game or compiler
+cache. See [color semantics and proof bounds](../docs/unlit-materials.md).
+
+Toon checks reuse the procedural triangle and instance tables:
+`cargo test -p engine_render --features native --test toon --locked -j2 -- --nocapture`
+and `node scripts/check-toon-browser.mjs --output NEW_DIRECTORY`. Build current
+CLI/Wasm first. They check band boundaries, atlas rows, lighting, batching and
+save restoration. The browser helper also checks camera snapping; native snapping
+uses `cargo test -p engine_render --features native --test camera_snap --locked -j2`.
+See [toon semantics](../docs/toon-materials.md). The procedural
+geometry conformance helper compares complete native/Wasm saved continuation.
+
+Material silhouette checks reuse the existing procedural geometry and instances:
+`cargo test -p engine_render --features native --test outlines --locked -j2`
+and `node scripts/check-outlines-browser.mjs --output NEW_DIRECTORY`. Build current
+matching CLI/Wasm first. The browser helper closes its browser/server in `finally`;
+no game or private build cache is created. See [bounds and evidence](../docs/material-outlines.md).
+
+Compensated camera scrolling uses a small shared scene and the SDK cache:
+`cargo test -p engine_render --features native --test camera_compensation --test camera_compensation_effects --locked -j2`
+and `node scripts/check-camera-compensation.mjs --output NEW_DIRECTORY`.
+Build current matching CLI/Wasm first. The fixture checks pans across snap boundaries,
+edge coverage, coordinate mapping, resize, restoration and stable allocation counters.
+The browser helper owns and closes its server/browser in `finally`; it creates no
+private compiler cache. Run the procedural-geometry helper for complete native/Wasm
+save continuation. See [camera compensation](../docs/render-resolution.md#compensated-scrolling-and-overscan).
+
+Scene-only visual feedback: `node scripts/capture-scene.mjs --project ROOT --request GUARDED_PREVIEW.json --output NEW_DIRECTORY`. It uses the existing effects preview request and current CLI/Wasm without building/exporting. One frame/backend, original guards, exact native/Wasm state, shared player UI, frozen runtime/assets and owned browser/server teardown; see [scope and limits](../docs/scene-capture.md). `node scripts/check-capture-scene.mjs` covers admission and exact-state failure checks.
 
 ## Isolated renderer capability fixture
 

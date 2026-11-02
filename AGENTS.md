@@ -163,6 +163,10 @@ Shared transform math pins glam's `scalar-math` and `libm` features so native an
 
 ## Readability
 
+Check handbook links with `python3 scripts/check-docs.py` after documentation
+changes; run `--self-test` when changing the checker. Its local-link checks do not
+establish that an API description matches current behavior.
+
 Keep source formatted and organized by responsibility. Use named public types and functions for contracts; put game rules in game crates and transport-independent authoring behavior in `Project`. Explain invariants and surprising ordering/recovery choices near the code. Do not compress browser code into one-line callbacks or duplicate native simulation logic in JavaScript.
 
 `npm ci` installs pinned development formatting tools. Run `npm run format:check` and `npm run test:host` after browser changes. Generated artifacts and unrelated preview media are ignored. See scoped instructions in `web/AGENTS.md` and `crates/engine_cli/AGENTS.md` for their local contracts.

@@ -543,7 +543,9 @@ fn profile(
 }
 
 /// Submit a fresh destination, including retrying an unchanged terminal goal.
-/// Call before `navigation.follow`; only the follower submits physical displacement.
+/// This releases entity-target tracking. Call before the installed policy stage:
+/// `navigation.targets.prepare`, `navigation.passage_routes.prepare`, or (without
+/// those layers) `navigation.follow`. Only the follower submits displacement.
 /// The returned logical revision is checkpoint state. It is sampled on the next
 /// follow unless an automatic passage must finish clearing before changing goals.
 pub fn move_navigation_to(
@@ -569,8 +571,8 @@ fn move_navigation_point(
     set_navigation_destination(world, id, Some(destination))
 }
 
-/// Stop future navigation displacement without cancelling physics gravity or
-/// teleporting an airborne character. Existing completed receipts stay observable.
+/// Cancel the logical route and release entity-target tracking. Physics gravity
+/// continues without teleporting the character; completed receipts stay observable.
 /// An automatic passage finishes physical clearing before applying cancellation.
 pub fn cancel_navigation(world: &mut EngineWorld, id: &str) -> Result<u64, String> {
     let revision = cancel_navigation_point(world, id)?;

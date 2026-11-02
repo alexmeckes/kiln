@@ -185,6 +185,9 @@ pub fn run(kind: &str) -> Result<Value, String> {
     let mut cold = e.restored_candidate(e.checkpoint()?)?;
     let mut tape = Vec::new();
     let mut saves = Vec::new();
+    let mut saved_inside = false;
+    let mut saved_event = false;
+    let mut saved_second = false;
     let mut event = false;
     let mut saw_second = false;
     let mut saw_clearing = false;
@@ -303,24 +306,24 @@ pub fn run(kind: &str) -> Result<Value, String> {
         // Save early pending admission, while owned, and after the event/second door.
         let saving = step == 0
             || step == 20
-            || inside && !saves.contains(&10000)
-            || event && !saves.contains(&10001)
-            || saw_second && !saves.contains(&10002);
+            || inside && !saved_inside
+            || event && !saved_event
+            || saw_second && !saved_second;
         if saving {
             saves.push(step);
-            if inside {
-                saves.push(10000)
-            }
-            if event {
-                saves.push(10001)
-            }
-            if saw_second {
-                saves.push(10002)
-            }
+            saved_inside |= inside;
+            saved_event |= event;
+            saved_second |= saw_second;
             cold = start(kind)?;
             cold.restore(serde_json::from_value(json!(cp)).map_err(|e| e.to_string())?)?;
         }
-        tape.push(json!({"step":step,"checkpoint_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(&cp).unwrap())),"state":if saving||finished {Some(json!({"checkpoint":cp,"snapshot":e.snapshot()?}))} else {None}}));
+        tape.push(json!({
+            "step":step,
+            "checkpoint_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(&cp).unwrap())),
+            "state":if saving || finished {
+                Some(json!({"checkpoint":cp,"snapshot":e.snapshot()?}))
+            } else {None}
+        }));
         if finished {
             break;
         }
@@ -345,7 +348,12 @@ pub fn run(kind: &str) -> Result<Value, String> {
     if !saw_second || plan_changes.iter().any(|n| *n > 32) {
         return Err(format!("Unexpected planning work {plan_changes:?}"));
     }
-    Ok(
-        json!({"passed":true,"kind":kind,"plans":plan_changes,"waiting_samples":waiting_samples,"saves":saves.into_iter().filter(|i|*i<10000).collect::<Vec<_>>(),"event":event,"tape":tape,"actors":[inspect_navigation_passage_route(e.world(),&actor(0))?,inspect_navigation_passage_route(e.world(),&actor(1))?]}),
-    )
+    Ok(json!({
+        "passed":true,"kind":kind,"plans":plan_changes,"waiting_samples":waiting_samples,
+        "saves":saves,"event":event,"tape":tape,
+        "actors":[
+            inspect_navigation_passage_route(e.world(),&actor(0))?,
+            inspect_navigation_passage_route(e.world(),&actor(1))?
+        ]
+    }))
 }
