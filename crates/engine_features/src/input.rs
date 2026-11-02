@@ -420,3 +420,18 @@ pub fn map_inputs(maps: &[InputMap], sample: &InputSample) -> Result<InputState,
 
 mod controllers;
 pub use controllers::*;
+
+/// Logical actions are application-owned; admission never invents missing actions.
+pub(crate) fn validate_actions(world: &engine_core::EngineWorld) -> Result<(), String> {
+    for id in world.query::<crate::InputMap>() {
+        for binding in &world.get::<crate::InputMap>(&id).unwrap().bindings {
+            if !world.has_action(binding.action()) {
+                return Err(format!(
+                    "Input map {id} references unregistered action {}",
+                    binding.action()
+                ));
+            }
+        }
+    }
+    Ok(())
+}

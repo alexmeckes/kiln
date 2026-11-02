@@ -210,30 +210,7 @@ impl Plugin for FeaturesPlugin {
                 .writes(AUDIO_MIXER_STATE),
             audio_mixer::update,
         )?;
-        builder.add_system(
-            SystemDescriptor::new("features.ui_drag").before("features.ui"),
-            ui_drag::update,
-        )?;
-        builder.add_system(
-            SystemDescriptor::new("features.ui_widgets")
-                .before("features.ui")
-                .reads(UI_WIDGET)
-                .writes(UI_WIDGET_STATE),
-            ui_widgets::update,
-        )?;
-        builder.add_system(
-            SystemDescriptor::new("features.ui_locale")
-                .before("features.ui")
-                .reads(UI_LOCALE)
-                .writes(UI_LOCALE_STATE),
-            ui_locale::update,
-        )?;
-        builder.add_system(
-            SystemDescriptor::new("features.ui")
-                .reads(UI)
-                .writes(UI_STATE),
-            ui::update,
-        )?;
+        super::ui_bundle::install_systems(builder)?;
         let mut particles = SystemDescriptor::new("features.particles")
             .after("features.rig")
             .reads(PARTICLE_EMITTER)
@@ -345,11 +322,9 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     sprite_animation::validate_world(world)?;
     tile_animation::validate_world(world)?;
     behavior_animation::validate_world(world)?;
-    ui_widgets::validate_world(world)?;
-    ui_drag::validate_world(world)?;
-    ui_popup::validate_world(world)?;
-    ui_locale::validate_world(world)?;
+    super::ui_bundle::validate_controls(world)?;
     ui::validate_actions(world)?;
+    input::validate_actions(world)?;
     ui_control::validate_actions(world)
 }
 
@@ -358,10 +333,9 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
 /// their one-time sprite entry events are part of successful admission.
 fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     paths::initialize(world)?;
-    ui_widgets::initialize(world)?;
-    ui_drag::initialize(world)?;
-    ui_locale::initialize(world)?;
+    super::ui_bundle::initialize_controls(world)?;
     ui::validate_actions(world)?;
+    input::validate_actions(world)?;
     ui_control::validate_actions(world)?;
     animation::initialize(world, context)?;
     morph_animation::initialize(world, context)?;
@@ -380,26 +354,6 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
     trails::initialize(world, context)?;
     sprite_animation::initialize(world, context)?;
     tile_animation::initialize(world, context)?;
-    for id in world.query::<UiElement>() {
-        if world.get::<UiState>(&id).is_some() {
-            continue;
-        }
-        let element = world.get::<UiElement>(&id).unwrap().clone();
-        let resource = element
-            .binding
-            .as_ref()
-            .map(|binding| world.resource_json(&binding.resource))
-            .transpose()?;
-        world.insert(
-            &id,
-            UiState {
-                text: ui_locale::world_localization(world, &id)?.map_or_else(
-                    || ui::resolve_ui_text(&element, resource.as_ref()),
-                    |report| Ok(report.text),
-                )?,
-                visible: element.visible,
-            },
-        )?;
-    }
+    super::ui_bundle::initialize_elements(world)?;
     Ok(())
 }

@@ -1,0 +1,166 @@
+//! Shared UI assembly. Registration order and full-bundle system names are stable.
+use super::schema::descriptor;
+use crate::*;
+use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
+use engine_model::Diagnostic;
+use serde_json::json;
+use std::collections::BTreeSet;
+
+pub(super) struct UiSelection;
+pub(super) const MAX_ELEMENTS: usize = 256;
+
+impl Plugin for UiTypesPlugin {
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        if builder.model_registry().contains(UI) {
+            return Err("UiTypesPlugin/UiPlugin already provided by this composition; install either the full FeaturesPlugin bundle or focused UI once".into());
+        }
+        let before = builder
+            .model_registry()
+            .capture_scene_validator_registrations();
+        register_types(builder)?;
+        builder
+            .model_registry_mut()
+            .register_scene_validator("engine.ui.capacity@1", |scene| {
+                if scene
+                    .entities
+                    .values()
+                    .filter(|e| e.components.contains_key(UI))
+                    .count()
+                    > MAX_ELEMENTS
+                {
+                    vec![Diagnostic::new(
+                        "ui_capacity",
+                        "/entities",
+                        "At most 256 UI elements",
+                    )]
+                } else {
+                    Vec::new()
+                }
+            })?;
+        builder
+            .model_registry_mut()
+            .declare_runtime_scene_reads_since(
+                &before,
+                &runtime_validation::scene_reads(),
+                &BTreeSet::new(),
+            )?;
+        builder.register_extension("engine.ui.composition@1", json!({
+            "provides":"UI types, layout, controls, collections, localization and presentation declarations",
+            "requires":["engine_core"],
+            "runtime_plugin":"UiPlugin",
+            "optional":"InputPlugin for physical input maps; actions and bound resources belong to the application",
+        }), UiSelection)?;
+        Ok(())
+    }
+}
+
+impl Plugin for UiPlugin {
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        builder.add_plugin(UiTypesPlugin)?;
+        builder.add_startup_system(SystemDescriptor::new("ui.initialize"), initialize)?;
+        install_systems(builder)?;
+        builder.add_reconcile_system(SystemDescriptor::new("ui.reconcile"), initialize)?;
+        builder.add_restore_validator(validate_world);
+        Ok(())
+    }
+}
+
+pub(super) fn register_types(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<UiElement>(UI, descriptor(UI), validate_ui)?;
+    builder.register_component::<UiState>(UI_STATE, descriptor(UI_STATE), validate_ui_state)?;
+    ui_visual::register(builder)?;
+    ui_motion::register(builder)?;
+    ui_mask::register(builder)?;
+    ui_viewport::register(builder)?;
+    ui_grid::register(builder)?;
+    ui_bitmap_font::register(builder)?;
+    ui_progress::register(builder)?;
+    ui_world_anchor::register(builder)?;
+    ui_layout::register(builder)?;
+    ui_focus::register(builder)?;
+    ui_popup::register(builder)?;
+    ui_drag::register(builder)?;
+    ui_text::register(builder)?;
+    ui_shaping::register(builder)?;
+    ui_control::register(builder)?;
+    ui_widgets::register(builder)?;
+    ui_locale::register(builder)?;
+    Ok(())
+}
+
+pub(super) fn install_systems(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.add_system(
+        SystemDescriptor::new("features.ui_drag").before("features.ui"),
+        ui_drag::update,
+    )?;
+    builder.add_system(
+        SystemDescriptor::new("features.ui_widgets")
+            .before("features.ui")
+            .reads(UI_WIDGET)
+            .writes(UI_WIDGET_STATE),
+        ui_widgets::update,
+    )?;
+    builder.add_system(
+        SystemDescriptor::new("features.ui_locale")
+            .before("features.ui")
+            .reads(UI_LOCALE)
+            .writes(UI_LOCALE_STATE),
+        ui_locale::update,
+    )?;
+    builder.add_system(
+        SystemDescriptor::new("features.ui")
+            .reads(UI)
+            .writes(UI_STATE),
+        ui::update,
+    )?;
+    Ok(())
+}
+
+pub(super) fn initialize_controls(world: &mut EngineWorld) -> Result<(), String> {
+    ui_widgets::initialize(world)?;
+    ui_drag::initialize(world)?;
+    ui_locale::initialize(world)
+}
+
+pub(super) fn initialize_elements(world: &mut EngineWorld) -> Result<(), String> {
+    for id in world.query::<UiElement>() {
+        if world.get::<UiState>(&id).is_some() {
+            continue;
+        }
+        let element = world.get::<UiElement>(&id).unwrap().clone();
+        let resource = element
+            .binding
+            .as_ref()
+            .map(|binding| world.resource_json(&binding.resource))
+            .transpose()?;
+        world.insert(
+            &id,
+            UiState {
+                text: ui_locale::world_localization(world, &id)?.map_or_else(
+                    || ui::resolve_ui_text(&element, resource.as_ref()),
+                    |report| Ok(report.text),
+                )?,
+                visible: element.visible,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_controls(world: &EngineWorld) -> Result<(), String> {
+    ui_widgets::validate_world(world)?;
+    ui_drag::validate_world(world)?;
+    ui_popup::validate_world(world)?;
+    ui_locale::validate_world(world)
+}
+fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    validate_controls(world)?;
+    ui::validate_actions(world)?;
+    ui_control::validate_actions(world)
+}
+fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    initialize_controls(world)?;
+    ui::validate_actions(world)?;
+    ui_control::validate_actions(world)?;
+    initialize_elements(world)
+}

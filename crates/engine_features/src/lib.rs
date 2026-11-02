@@ -166,3 +166,22 @@ pub struct FeaturesTypesPlugin;
 /// Default composed feature schedule. This convenience bundle is not a primitive;
 /// its registration and reconciliation order live in `composition/runtime.rs`.
 pub struct FeaturesPlugin;
+
+/// UI declarations/validators for authoring without ticking systems. Does not
+/// install input maps, animation, audio, navigation or physics. Use `UiPlugin`
+/// instead for runtime ownership; do not combine with the full feature bundle.
+pub struct UiTypesPlugin;
+
+/// UI layout, controls, collections and locale runtime, including reconciliation
+/// and save validation. Installs `UiTypesPlugin`. Actions and bound resources must
+/// be supplied by the application before world admission.
+pub struct UiPlugin;
+
+/// Physical input-map declarations for authoring. Logical actions remain owned
+/// by the application; use `InputPlugin` for runtime wiring validation.
+pub struct InputTypesPlugin;
+
+/// Input maps plus action checks at startup, reconciliation and restoration.
+/// Hosts map samples with `map_inputs`; no per-tick device system is installed.
+/// Input contexts and controller feedback remain separate opt-in plugins.
+pub struct InputPlugin;

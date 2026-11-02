@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 impl Plugin for FeaturesTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        super::reject_focused_composition(builder)?;
         let scene_validators = builder
             .model_registry()
             .capture_scene_validator_registrations();
@@ -49,25 +50,7 @@ impl Plugin for FeaturesTypesPlugin {
             descriptor(ANIMATION_STATE),
             validate_animation_state,
         )?;
-        builder.register_component::<UiElement>(UI, descriptor(UI), validate_ui)?;
-        builder.register_component::<UiState>(UI_STATE, descriptor(UI_STATE), validate_ui_state)?;
-        ui_visual::register(builder)?;
-        ui_motion::register(builder)?;
-        ui_mask::register(builder)?;
-        ui_viewport::register(builder)?;
-        ui_grid::register(builder)?;
-        ui_bitmap_font::register(builder)?;
-        ui_progress::register(builder)?;
-        ui_world_anchor::register(builder)?;
-        ui_layout::register(builder)?;
-        ui_focus::register(builder)?;
-        ui_popup::register(builder)?;
-        ui_drag::register(builder)?;
-        ui_text::register(builder)?;
-        ui_shaping::register(builder)?;
-        ui_control::register(builder)?;
-        ui_widgets::register(builder)?;
-        ui_locale::register(builder)?;
+        super::ui_bundle::register_types(builder)?;
         builder.register_component::<AudioSource>(
             AUDIO_SOURCE,
             descriptor(AUDIO_SOURCE),
@@ -85,11 +68,7 @@ impl Plugin for FeaturesTypesPlugin {
             descriptor(AUDIO_STATE),
             validate_audio_state,
         )?;
-        builder.register_component::<InputMap>(
-            INPUT_MAP,
-            descriptor(INPUT_MAP),
-            validate_input_map,
-        )?;
+        super::input_bundle::register_types(builder)?;
         builder.register_component::<PrefabLink>(PREFAB_INSTANCE,json!({
             "requires": ["engine.transform3d@1"],
             "description": "Persistent anchored prefab metadata; mapping/overrides use stable local template UUIDs.",
@@ -268,7 +247,10 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
             }
         }
     }
-    if ui_count > 256 || audio_count > 128 || maps > 256 {
+    if ui_count > super::ui_bundle::MAX_ELEMENTS
+        || audio_count > 128
+        || maps > super::input_bundle::MAX_MAPS
+    {
         errors.push(Diagnostic::new(
             "feature_capacity",
             "/entities",
