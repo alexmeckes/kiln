@@ -15,7 +15,11 @@ mod geometry;
 #[path = "navigation_query.rs"]
 mod query;
 pub use geometry::{bake_navigation, navigation_source_hash, validate_navigation_bake};
-pub use query::{project_navigation, route_navigation};
+pub use query::{
+    NAVIGATION_ROUTE_JOB, NAVIGATION_ROUTE_JOB_WORK, NavigationRouteJob, NavigationRouteJobInput,
+    NavigationRouteJobOutput, NavigationRouteJobProgress, navigation_route_job_descriptor,
+    project_navigation, route_navigation,
+};
 
 pub const NAVIGATION_MESH: &str = "engine.navigation_mesh@1";
 pub const MAX_NAVIGATION_REGIONS: usize = 512;
@@ -93,16 +97,18 @@ pub struct NavigationBake {
 #[derive(Clone, Debug)]
 pub struct PreparedNavigation {
     bake: NavigationBake,
+    routes: query::RouteGraph,
 }
 impl PreparedNavigation {
     pub fn from_mesh(mesh: &NavigationMesh) -> Result<Self, NavigationError> {
-        Ok(Self {
-            bake: bake_navigation(mesh)?,
-        })
+        let bake = bake_navigation(mesh)?;
+        let routes = query::RouteGraph::new(&bake);
+        Ok(Self { bake, routes })
     }
     pub fn from_bake(bake: NavigationBake) -> Result<Self, NavigationError> {
         geometry::validate_baked_input(&bake)?;
-        Ok(Self { bake })
+        let routes = query::RouteGraph::new(&bake);
+        Ok(Self { bake, routes })
     }
     pub fn bake(&self) -> &NavigationBake {
         &self.bake
@@ -120,7 +126,7 @@ impl PreparedNavigation {
         &self,
         request: &NavigationRouteRequest,
     ) -> Result<NavigationRoute, NavigationError> {
-        query::route_prepared(&self.bake, request)
+        query::route_prepared(&self.bake, &self.routes, request)
     }
     pub fn project(
         &self,

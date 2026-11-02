@@ -11,18 +11,31 @@ pub(super) struct ColorPipelines {
     pub blend: wgpu::RenderPipeline,
     pub sprite: wgpu::RenderPipeline,
     pub sprite_additive: wgpu::RenderPipeline,
+    pub effects: super::effect_programs::Color,
 }
 #[derive(Clone)]
 pub(super) struct Program {
     pub source: MaterialProgram,
     pub compiled: CompiledMaterialProgram,
+    pub surface: Option<SurfacePipelines>,
+    pub post: Option<super::effects::Pipelines>,
+    pub bytes: usize,
+    pub metadata: String,
+}
+#[derive(Clone)]
+pub(super) struct SurfacePipelines {
     pub ldr: ColorPipelines,
     pub hdr: Option<ColorPipelines>,
     pub oit: Option<super::oit::Pair>,
+    pub effects_oit: Option<super::effect_programs::Weighted>,
     pub shadow: wgpu::RenderPipeline,
     pub soft_depth: wgpu::RenderPipeline,
-    pub bytes: usize,
-    pub metadata: String,
+    pub outline_depth: wgpu::RenderPipeline,
+}
+impl Program {
+    pub fn surface(&self) -> &SurfacePipelines {
+        self.surface.as_ref().expect("surface domain was admitted")
+    }
 }
 pub(super) struct Pending {
     pub id: String,
@@ -44,6 +57,7 @@ pub(super) struct Layouts<'a> {
     pub material: &'a wgpu::BindGroupLayout,
     pub skin: &'a wgpu::BindGroupLayout,
     pub texture: &'a wgpu::BindGroupLayout,
+    pub post: &'a wgpu::BindGroupLayout,
     pub soft: &'a wgpu::BindGroupLayout,
 }
 pub(super) fn prepare(
@@ -55,6 +69,50 @@ pub(super) fn prepare(
     bytes: usize,
     asset_id: &str,
 ) -> Program {
+    let metadata = serde_json::json!({
+        "asset": asset_id,
+        "kind": "material_program",
+        "texture_ids": compiled.texture_bindings.iter().map(|binding| &binding.asset).collect::<Vec<_>>(),
+        "parameter_bindings": compiled.parameter_bindings,
+        "texture_bindings": compiled.texture_bindings,
+        "stats": compiled.stats,
+        "domain": source.domain,
+        "shader_stages": if source.domain == engine_assets::ProgramDomain::Post { vec!["post"] } else { vec!["mesh", "shadow", "sprite", "particle", "trail"] },
+        "vertex_deformation": source.vertex.is_some(),
+    }).to_string();
+    if source.domain == engine_assets::ProgramDomain::Post {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Candidate post effect"),
+            source: wgpu::ShaderSource::Wgsl(super::effects::shader(&compiled.wgsl).into()),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Post effect layout"),
+            bind_group_layouts: &[Some(layouts.post), None, Some(layouts.material)],
+            immediate_size: 0,
+        });
+        let pipeline = |format| {
+            super::post::fullscreen_pipeline(
+                device,
+                &layout,
+                &shader,
+                "post_fragment",
+                format,
+                false,
+            )
+        };
+        let post = super::effects::Pipelines {
+            ldr: pipeline(wgpu::TextureFormat::Rgba8Unorm),
+            hdr: hdr.then(|| pipeline(wgpu::TextureFormat::Rgba16Float)),
+        };
+        return Program {
+            source,
+            compiled,
+            surface: None,
+            post: Some(post),
+            bytes,
+            metadata,
+        };
+    }
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Candidate authored mesh/shadow material"),
         source: wgpu::ShaderSource::Wgsl(program_shader::mesh(&compiled.wgsl).into()),
@@ -80,6 +138,7 @@ pub(super) fn prepare(
         immediate_size: 0,
     });
     let color = |format| ColorPipelines {
+        effects: super::effect_programs::color(device, &layouts, &compiled.wgsl, format),
         opaque: geometry_pipeline(device, &shader, &layout, format, false, false),
         blend: geometry_pipeline(device, &shader, &layout, format, false, true),
         sprite: sprites_gpu::pipeline(
@@ -115,17 +174,16 @@ pub(super) fn prepare(
             },
         ),
     };
-    let metadata = serde_json::json!({
-        "asset": asset_id,
-        "kind": "material_program",
-        "texture_ids": compiled.texture_bindings.iter().map(|binding| &binding.asset).collect::<Vec<_>>(),
-        "parameter_bindings": compiled.parameter_bindings,
-        "texture_bindings": compiled.texture_bindings,
-        "stats": compiled.stats,
-        "shader_stages": ["mesh", "shadow", "sprite"],
-        "vertex_deformation": source.vertex.is_some(),
-    }).to_string();
-    Program {
+    let surface = SurfacePipelines {
+        effects_oit: hdr
+            .then(|| super::effect_programs::weighted(device, &layouts, &compiled.wgsl)),
+        outline_depth: super::geometry_pipeline_mode(
+            device,
+            &shader,
+            &layout,
+            wgpu::TextureFormat::Rgba8Unorm,
+            super::GeometryPass::Outline,
+        ),
         oit: hdr.then(|| super::oit::Pair {
             accumulation: super::geometry_pipeline_mode(
                 device,
@@ -161,8 +219,12 @@ pub(super) fn prepare(
             true,
             false,
         ),
+    };
+    Program {
         source,
         compiled,
+        surface: Some(surface),
+        post: None,
         bytes,
         metadata,
     }

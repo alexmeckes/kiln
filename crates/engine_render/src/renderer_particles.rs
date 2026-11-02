@@ -2,8 +2,8 @@
 //! Runtime clocks, particle budgets and random state remain in engine_features.
 use super::{camera::Camera, sprites};
 use engine_features::{ParticleBlend, ParticleDimension, ParticleRenderInstance};
-use glam::{Mat4, Vec3};
-use std::collections::BTreeSet;
+use glam::{Mat4, Vec3, Vec4};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct ParticleQuad<'a> {
     pub depth: f32,
@@ -31,12 +31,77 @@ fn visible(model: Mat4, view_projection: Mat4) -> bool {
         && !points.iter().all(|p| p.z > p.w)
 }
 
+/// +Y follows projected velocity; the authored angle is applied afterward.
+/// No camera observation or velocity projection is written back to a save.
+fn billboard_geometry(
+    particle: &ParticleRenderInstance,
+    mut basis: Mat4,
+) -> Result<(Mat4, f32, f32), String> {
+    let Some(style) = &particle.billboard else {
+        return Ok((basis, particle.size, particle.size));
+    };
+    style.validate(particle.size)?;
+    let velocity = Vec3::from_array(particle.velocity.ok_or("Missing particle velocity")?);
+    if !velocity.is_finite() || velocity.abs().max_element() > 10_000_000. {
+        return Err("Invalid particle velocity".into());
+    }
+    let speed_squared = velocity.length_squared();
+    if style.velocity_aligned {
+        let x = velocity.dot(basis.x_axis.truncate());
+        let y = velocity.dot(basis.y_axis.truncate());
+        let projected = x * x + y * y;
+        // Relative threshold avoids unstable normalization for camera-parallel
+        // travel, with an absolute floor for stationary/subnormal particles.
+        if projected > 1e-12 * speed_squared.max(1.) {
+            let inverse = 1. / projected.sqrt();
+            basis *= Mat4::from_cols(
+                Vec4::new(y * inverse, -x * inverse, 0., 0.),
+                Vec4::new(x * inverse, y * inverse, 0., 0.),
+                Vec4::Z,
+                Vec4::W,
+            );
+        }
+    }
+    let height =
+        (particle.size + speed_squared.sqrt() * style.stretch_seconds).min(style.max_length);
+    Ok((basis, particle.size * style.aspect_ratio, height))
+}
+
+#[cfg(test)]
 pub(super) fn frame<'a>(
     particles: &'a [ParticleRenderInstance],
     camera: &Camera,
     aspect: f32,
     hidden_emitters: &BTreeSet<&str>,
+    surfaces: &BTreeMap<&str, &'a engine_model::SurfaceDefinition>,
 ) -> Result<Frame<'a>, String> {
+    let mut result = Frame {
+        xy: Vec::new(),
+        billboards: Vec::new(),
+        culled: 0,
+        hidden: 0,
+    };
+    fill_frame(
+        particles,
+        camera,
+        aspect,
+        hidden_emitters,
+        surfaces,
+        &mut result,
+    )?;
+    Ok(result)
+}
+
+pub(super) fn fill_frame<'a>(
+    particles: &'a [ParticleRenderInstance],
+    camera: &Camera,
+    aspect: f32,
+    hidden_emitters: &BTreeSet<&str>,
+    surfaces: &BTreeMap<&str, &'a engine_model::SurfaceDefinition>,
+    result: &mut Frame<'a>,
+) -> Result<(), String> {
+    #[cfg(feature = "allocation-tracing")]
+    let _preparation = crate::allocation_probe::PreparationScope::new(1);
     if particles.len() > engine_features::MAX_WORLD_PARTICLES as usize {
         return Err("Particle presentation exceeds 8192 live particles".into());
     }
@@ -51,18 +116,17 @@ pub(super) fn frame<'a>(
         (-forward).extend(0.),
         Vec3::ZERO.extend(1.),
     );
-    let mut result = Frame {
-        xy: Vec::new(),
-        billboards: Vec::new(),
-        culled: 0,
-        hidden: 0,
-    };
+    debug_assert!(result.xy.is_empty() && result.billboards.is_empty());
     for particle in particles {
         // Match the emitter's own Presentation.active flag, exactly like sprite
         // and mesh rendering. This hides output without pausing its simulation.
         if hidden_emitters.contains(particle.emitter.as_str()) {
             result.hidden += 1;
             continue;
+        }
+        let surface = surfaces.get(particle.emitter.as_str()).copied();
+        if surface.is_some() && particle.mesh.is_some() {
+            return Err("Mesh particle surface programs are unsupported".into());
         }
         let position = Vec3::from_array(particle.position);
         if !particle.soft_distance.is_finite()
@@ -100,24 +164,36 @@ pub(super) fn frame<'a>(
         {
             return Err("Particle presentation contains invalid geometry or color".into());
         }
+        if particle.billboard.is_some() != particle.velocity.is_some() {
+            return Err(
+                "Particle billboard geometry requires paired instantaneous velocity".into(),
+            );
+        }
         if particle.mesh.is_some() {
+            if particle.billboard.is_some() {
+                return Err("Mesh particles cannot use billboard geometry".into());
+            }
             continue;
         }
         let basis = match particle.dimension {
             ParticleDimension::Xy => Mat4::IDENTITY,
             ParticleDimension::Billboard => billboard_basis,
         };
+        let (basis, width, height) = billboard_geometry(particle, basis)?;
         let model = Mat4::from_translation(position)
             * basis
             * Mat4::from_rotation_z(particle.rotation)
-            * Mat4::from_scale(Vec3::new(particle.size, particle.size, 1.))
+            * Mat4::from_scale(Vec3::new(width, height, 1.))
             * Mat4::from_translation(Vec3::new(-0.5, -0.5, 0.));
-        if particle.size == 0. || particle.color[3] <= 0. || !visible(model, view_projection) {
+        if particle.size == 0.
+            || (particle.color[3] <= 0. && surface.is_none())
+            || !visible(model, view_projection)
+        {
             result.culled += 1;
             continue;
         }
         let quad = sprites::Quad {
-            surface: None,
+            surface,
             normal_texture: None,
             entity: &particle.emitter,
             texture: particle.texture.as_deref(),
@@ -143,7 +219,7 @@ pub(super) fn frame<'a>(
             }),
         }
     }
-    Ok(result)
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,13 +240,23 @@ pub(super) struct TransparentEntry<'a> {
 }
 
 pub(super) fn sort_transparent(entries: &mut [TransparentEntry<'_>]) {
-    entries.sort_by(|a, b| {
+    #[cfg(feature = "allocation-tracing")]
+    let _preparation = crate::allocation_probe::PreparationScope::new(3);
+    #[cfg(feature = "allocation-tracing")]
+    let mut comparisons = 0;
+    super::sort::stable_by(entries, |a, b| {
+        #[cfg(feature = "allocation-tracing")]
+        {
+            comparisons += 1;
+        }
         b.depth
             .total_cmp(&a.depth)
             .then_with(|| a.entity.cmp(b.entity))
             .then_with(|| transparent_kind(a.item).cmp(&transparent_kind(b.item)))
             .then_with(|| a.index.cmp(&b.index))
     });
+    #[cfg(feature = "allocation-tracing")]
+    crate::allocation_probe::record_sort(1, entries.len(), comparisons);
 }
 
 fn transparent_kind(item: TransparentItem) -> u8 {

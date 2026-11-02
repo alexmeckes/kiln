@@ -285,6 +285,7 @@ fn fake_web(root: &std::path::Path) {
         "player.js",
         "player.css",
         "player-runtime.js",
+        "renderer-recovery.js",
         "playtest-recorder.js",
         "playtest-panel.js",
         "playtest.css",
@@ -294,6 +295,8 @@ fn fake_web(root: &std::path::Path) {
         "audio-reverb.js",
         "audio-stretch.js",
         "game-host-ui.js",
+        "game-host-ui-masks.js",
+        "game-host-ui-stylized.js",
         "game-host-ui-images.js",
         "game-host-widgets.js",
         "desktop-storage.js",
@@ -312,6 +315,11 @@ fn fake_web(root: &std::path::Path) {
 #[test]
 fn world_exports_include_dormant_programs_and_unused_textures_and_reject_missing_closure() {
     let (dir, project, texture) = fixture();
+    replace_shape_with_effect(
+        &project,
+        "engine.particle_emitter@1",
+        json!({"autoplay":false,"trail":{}}),
+    );
     let source = source(Some(&texture));
     let observed = inspect(&project, &source);
     let prepared = material(&project, prepare_request(&observed, &source, "prepare"));
@@ -481,4 +489,180 @@ fn tracked_program_reimport_publishes_new_bytes_and_rechecks_texture_integrity()
             .unwrap(),
         source.as_bytes()
     );
+}
+
+#[test]
+fn dormant_toon_palette_requires_existing_texture_with_matching_dimensions() {
+    let (_dir, project, texture) = fixture();
+    let mut scene = engine_model::Scene::from_json(
+        &fs::read_to_string(project.root().join("main.scene.json")).unwrap(),
+    )
+    .unwrap();
+    scene.entities.get_mut(ENTITY).unwrap().components.insert(
+        "engine.material@1".into(),
+        json!({"color":[1,1,1],"roughness":0.5,"metallic":0,"shading":"pbr",
+            "toon":{"thresholds":[0,1],"palette":texture}}),
+    );
+    let error = project.validate_assets(&scene).unwrap_err();
+    assert_eq!(error.code, "invalid_toon_palette");
+    scene
+        .entities
+        .get_mut(ENTITY)
+        .unwrap()
+        .components
+        .get_mut("engine.material@1")
+        .unwrap()["toon"]["palette"] = json!("f".repeat(64));
+    assert!(project.validate_assets(&scene).is_err());
+}
+
+#[test]
+fn post_effect_assets_use_guarded_apply_and_reject_wrong_domains_and_parameters() {
+    let (dir, project, texture) = fixture();
+    let source = json!({"format":"engine-material-program","version":1,"domain":"post","textures":{"noise":{"asset":texture,"role":"data"}},"parameters":{"amount":{"type":"float","default":0.25}},"source":"fn post_effect(input: PostInput) -> vec4<f32> { return screen_color(input.uv + vec2<f32>(param_amount(),0.)); }"}).to_string();
+    let observed = inspect(&project, &source);
+    assert_eq!(observed["program"]["domain"], "post");
+    assert_eq!(
+        project
+            .material(
+                serde_json::from_value(prepare_request(&observed, &source, "prepare")).unwrap()
+            )
+            .unwrap_err()
+            .code,
+        "material_domain_mismatch"
+    );
+    let imported = project.import_asset(source.as_bytes()).unwrap();
+    let inspect = project.inspect("main.scene.json").unwrap();
+    let request = |component: &str, value: Value, id: &str| {
+        json!({
+            "protocol_version":"1.0","request_id":id,"method":"project.apply","params":{
+                "documents":{inspect["document_id"].as_str().unwrap():inspect["document_revision"]},
+                "validation_catalog":engine_cli::store::catalog_revision(),
+                "operations":[{"op":"component.add","document_id":inspect["document_id"],"entity_id":ENTITY,"component":component,"value":value}]
+            }
+        })
+    };
+    for (component, value, id) in [
+        (
+            SURFACE,
+            json!({"program":imported["asset_id"]}),
+            "wrong-domain",
+        ),
+        (
+            "engine.render_pipeline@1",
+            json!({"post":{"effects":[{"program":imported["asset_id"],"parameters":{"unknown":0.5}}]}}),
+            "wrong-parameter",
+        ),
+        (
+            "engine.render_pipeline@1",
+            json!({"post":{"effects":[{"program":"f".repeat(64)}]}}),
+            "missing-program",
+        ),
+    ] {
+        assert!(
+            project
+                .apply(
+                    "main.scene.json",
+                    serde_json::from_value(request(component, value, id)).unwrap()
+                )
+                .is_err()
+        );
+        assert_eq!(
+            project.inspect("main.scene.json").unwrap()["document_revision"],
+            inspect["document_revision"]
+        );
+    }
+    let request = request(
+        "engine.render_pipeline@1",
+        json!({"post":{"effects":[{"program":imported["asset_id"],"parameters":{"amount":0.1}}]}}),
+        "post-publish",
+    );
+    project
+        .apply(
+            "main.scene.json",
+            serde_json::from_value(request.clone()).unwrap(),
+        )
+        .unwrap();
+    project
+        .apply("main.scene.json", serde_json::from_value(request).unwrap())
+        .unwrap();
+    let web = tempfile::tempdir().unwrap();
+    fake_web(web.path());
+    let output = dir.path().join("post-export");
+    let exported = project
+        .export("main.scene.json", web.path(), &output)
+        .unwrap();
+    let assets = exported["manifest"]["assets"].as_array().unwrap();
+    assert!(assets.contains(&imported["asset_id"]));
+    assert!(assets.contains(&json!(texture)));
+    fs::remove_file(dir.path().join(format!("assets/{texture}.png"))).unwrap();
+    assert!(
+        project
+            .export(
+                "main.scene.json",
+                web.path(),
+                &dir.path().join("missing-texture-export")
+            )
+            .is_err()
+    );
+}
+
+fn replace_shape_with_effect(project: &Project, component: &str, value: Value) {
+    let observed = project.inspect("main.scene.json").unwrap();
+    project.apply("main.scene.json", serde_json::from_value(json!({
+        "protocol_version":"1.0","request_id":"effect-owner","method":"project.apply","params":{
+            "documents":{observed["document_id"].as_str().unwrap():observed["document_revision"]},
+            "validation_catalog":engine_cli::store::catalog_revision(),
+            "operations":[
+                {"op":"component.remove","document_id":observed["document_id"],"entity_id":ENTITY,"component":"engine.shape@1","expected":observed["scene"]["entities"][ENTITY]["components"]["engine.shape@1"]},
+                {"op":"component.add","document_id":observed["document_id"],"entity_id":ENTITY,"component":component,"value":value}
+            ]
+        }
+    })).unwrap()).unwrap();
+}
+
+#[test]
+fn effect_materials_use_guarded_authoring_and_reject_vertex_or_mesh_bindings() {
+    for (component, value) in [
+        (
+            "engine.particle_emitter@1",
+            json!({"autoplay":false,"trail":{}}),
+        ),
+        ("engine.trail_emitter@1", json!({"autoplay":false})),
+    ] {
+        let (_dir, project, texture) = fixture();
+        replace_shape_with_effect(&project, component, value);
+        let source = source(Some(&texture));
+        let observed = inspect(&project, &source);
+        let prepared = material(&project, prepare_request(&observed, &source, "prepare"));
+        project.import_asset(source.as_bytes()).unwrap();
+        project
+            .apply(
+                "main.scene.json",
+                serde_json::from_value(apply_request(&prepared, "publish-effect")).unwrap(),
+            )
+            .unwrap();
+        let saved = project.inspect("main.scene.json").unwrap();
+        assert_ne!(saved["document_revision"], observed["document_revision"]);
+        let mut bad = prepare_request(&saved, &source, "prepare");
+        bad["validation_catalog"] = observed["validation_catalog"].clone();
+        bad["parameters"] = json!({"not_declared":1});
+        assert!(
+            project
+                .material(serde_json::from_value(bad).unwrap())
+                .is_err()
+        );
+        let vertex = json!({"format":"engine-material-program","version":1,"vertex":{"max_displacement":1},"parameters":{"amount":{"type":"float","default":1}},"source":"fn vertex_effect(input: VertexInput) -> VertexOutput { return vertex_default(input); } fn material_effect(input: MaterialInput) -> MaterialOutput { return material_default(input); }"}).to_string();
+        let current = inspect(&project, &vertex);
+        let result = project.material(
+            serde_json::from_value(prepare_request(&current, &vertex, "prepare")).unwrap(),
+        );
+        assert!(
+            result.is_err(),
+            "Effect vertex program admitted: {result:?}"
+        );
+        assert_eq!(
+            project.inspect("main.scene.json").unwrap()["document_revision"],
+            saved["document_revision"]
+        );
+    }
 }

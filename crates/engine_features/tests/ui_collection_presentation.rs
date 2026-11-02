@@ -30,6 +30,7 @@ fn dormant_images_are_declared_and_rich_projection_is_bounded_and_read_only() {
     let r = resolve_world_ui_layout(
         e.world(),
         &UiLayoutRequest {
+            device: None,
             viewport: [160., 64.],
             scroll: Default::default(),
         },
@@ -111,6 +112,7 @@ fn collection_images_share_the_full_ui_dimension_and_byte_budget() {
         let result = resolve_ui_layout(
             &s,
             &UiLayoutRequest {
+                device: None,
                 viewport: [320., 180.],
                 scroll: Default::default(),
             },
@@ -143,6 +145,7 @@ fn dormant_button_images_are_export_references_and_device_admission_inputs() {
     let report = resolve_world_ui_layout(
         e.world(),
         &UiLayoutRequest {
+            device: None,
             viewport: [160., 64.],
             scroll: Default::default(),
         },

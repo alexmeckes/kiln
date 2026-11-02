@@ -57,7 +57,58 @@
             0.8
           ],
           "additive": true,
-          "playing": true
+          "playing": true,
+          "texture": {
+            "asset": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "columns": 4,
+            "rows": 2,
+            "frame_ticks": 7,
+            "looped": true
+          },
+          "size_curve": [
+            {
+              "time": 0,
+              "value": 0
+            },
+            {
+              "time": 0.5,
+              "value": 0.3
+            },
+            {
+              "time": 1,
+              "value": 0
+            }
+          ],
+          "color_curve": [
+            {
+              "time": 0,
+              "value": [
+                1,
+                0.5,
+                0,
+                1
+              ]
+            },
+            {
+              "time": 1,
+              "value": [
+                0,
+                0,
+                1,
+                0
+              ]
+            }
+          ],
+          "rotation_curve": [
+            {
+              "time": 0,
+              "value": -2
+            },
+            {
+              "time": 1,
+              "value": 2
+            }
+          ]
         }
       }
     }

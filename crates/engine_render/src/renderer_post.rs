@@ -4,11 +4,12 @@
 //! holds what they share (formats, fullscreen pipeline and pass helpers).
 //!
 //! Targets are keyed by [`AllocationKey`], which contains only the fields that
-//! decide what is allocated. Everything else in a `RenderPipeline` (cameras,
+//! decide what is allocated now or after a resize. Everything else in a
+//! `RenderPipeline` (cameras,
 //! rectangles, opacity, order, exposure, tint, bloom, FXAA) is read from the
 //! active configuration every frame, so editing it allocates nothing.
 use super::pixel::FitInputs;
-use super::{compose, tone};
+use super::{compose, outline, tone};
 use engine_model::{HdrMode, RenderPipeline, ToneMapping, TransparencyMode};
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
@@ -45,23 +46,28 @@ impl Accumulation {
     }
 }
 
-/// Every field that decides which textures exist, and nothing else. Two
+/// Every field that decides which textures exist now or after resize. Two
 /// configurations with equal keys share one [`Prepared`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct AllocationKey {
     pub surface: [u32; 2],
-    /// Size of the primary view target: `surface`, or in pixel mode the fitted
-    /// internal image plus overscan.
+    /// Independent-resolution visible dimensions; pixel-mode fitted target including overscan.
     pub internal: [u32; 2],
-    /// What decides `internal` in pixel mode, kept so a resized surface can refit.
+    pub target: [u32; 2],
+    overscan: u32,
+    // Resize identity retains source policy: equal current dimensions can diverge
+    // on the next resize (fixed versus scaled), so they cannot share a descriptor.
+    resolution_size: Option<[u32; 2]>,
+    resolution_scale_bits: u64,
     pub pixel: Option<FitInputs>,
     /// The resolved choice (adapter support applied), not the requested mode.
     pub hdr: bool,
     /// What `hdr`, pixel mode and `tone_mapping` resolve the scene format to.
     pub accumulation: Accumulation,
     pub transparency: TransparencyMode,
-    /// False until outline targets exist.
+    /// Scene requires silhouette IDs and style tables.
     pub outline_targets: bool,
+    pub custom_effects: bool,
     pub shadow_map_size: u32,
     /// Each secondary view's id and size, in declaration order.
     pub views: Vec<(String, [u32; 2])>,
@@ -76,7 +82,21 @@ impl AllocationKey {
         let pixel = config.pixel.as_ref().map(FitInputs::from);
         Self {
             surface,
-            internal: pixel.map_or(surface, |inputs| inputs.target_size(surface)),
+            internal: pixel.map_or_else(
+                || resolved(config, surface).internal,
+                |p| p.target_size(surface),
+            ),
+            target: pixel.map_or_else(
+                || resolved(config, surface).target,
+                |p| p.target_size(surface),
+            ),
+            overscan: resolved(config, surface).overscan,
+            resolution_size: config.resolution.as_ref().and_then(|r| r.size),
+            resolution_scale_bits: config
+                .resolution
+                .as_ref()
+                .map_or(1f64, |r| r.scale)
+                .to_bits(),
             pixel,
             hdr,
             accumulation: if hdr {
@@ -88,6 +108,7 @@ impl AllocationKey {
             },
             transparency: config.transparency,
             outline_targets: false,
+            custom_effects: !config.post.effects.is_empty(),
             shadow_map_size,
             views: config
                 .views
@@ -98,11 +119,20 @@ impl AllocationKey {
     }
     /// The same allocation after the surface changed size.
     pub fn resized(&self, surface: [u32; 2]) -> Self {
+        let internal = self.resolution_size.unwrap_or_else(|| {
+            surface.map(|v| {
+                (f64::from(v) * f64::from_bits(self.resolution_scale_bits))
+                    .round()
+                    .max(1.) as u32
+            })
+        });
         Self {
             surface,
-            internal: self
-                .pixel
-                .map_or(surface, |inputs| inputs.target_size(surface)),
+            internal: self.pixel.map_or(internal, |p| p.target_size(surface)),
+            target: self.pixel.map_or_else(
+                || internal.map(|v| v.saturating_add(self.overscan.saturating_mul(2))),
+                |p| p.target_size(surface),
+            ),
             ..self.clone()
         }
     }
@@ -114,10 +144,11 @@ impl AllocationKey {
     ) -> (
         [u32; 2],
         [u32; 2],
-        Option<FitInputs>,
+        ([u32; 2], u32, Option<[u32; 2]>, u64, Option<FitInputs>),
         bool,
         Accumulation,
         u8,
+        bool,
         bool,
         u32,
         &[(String, [u32; 2])],
@@ -129,11 +160,18 @@ impl AllocationKey {
         (
             self.surface,
             self.internal,
-            self.pixel,
+            (
+                self.target,
+                self.overscan,
+                self.resolution_size,
+                self.resolution_scale_bits,
+                self.pixel,
+            ),
             self.hdr,
             self.accumulation,
             transparency,
             self.outline_targets,
+            self.custom_effects,
             self.shadow_map_size,
             &self.views,
         )
@@ -162,10 +200,12 @@ pub(super) struct Target {
     pub depth: wgpu::TextureView,
     pub soft_depth: wgpu::TextureView,
     pub oit: Option<super::oit::Targets>,
+    pub outline: Option<outline::Targets>,
     pub tone: wgpu::TextureView,
     pub antialiased: wgpu::TextureView,
     /// Bloom, tone and FXAA settings buffer and bind groups for these textures.
     pub post: tone::Bindings,
+    pub effects: Option<super::effects::Targets>,
 }
 impl Target {
     pub fn output(&self, fxaa: bool) -> &wgpu::TextureView {
@@ -188,6 +228,8 @@ pub(super) struct Cache {
     pub active_key: AllocationKey,
     /// The configuration of the last completed draw, read by capabilities.
     pub active_config: RenderPipeline,
+    /// Admitted primary mapping, including configuration changes before the next draw.
+    pub presentation_config: RenderPipeline,
     pub generation: u64,
     pub pending_bytes: u64,
     /// Counted by every `prepare` call, so a test can prove a frame allocated nothing.
@@ -211,6 +253,39 @@ impl Cache {
         self.allocation_bytes += bytes;
     }
 }
+/// Convert full-surface normalized coordinates to primary-image coordinates.
+/// Half-open bounds exclude letterbox bars and the far edge consistently with pointer input.
+pub(super) fn primary_coordinate(
+    surface: [u32; 2],
+    viewport: [u32; 4],
+    point: [f32; 2],
+) -> Option<[f32; 2]> {
+    let [x, y, width, height] = viewport;
+    let px = point[0] * surface[0] as f32 - x as f32;
+    let py = point[1] * surface[1] as f32 - y as f32;
+    if !px.is_finite()
+        || !py.is_finite()
+        || px < 0.
+        || py < 0.
+        || px >= width as f32
+        || py >= height as f32
+    {
+        return None;
+    }
+    Some([px / width as f32, py / height as f32])
+}
+
+pub(super) fn resolved(
+    config: &RenderPipeline,
+    surface: [u32; 2],
+) -> engine_model::ResolvedResolution {
+    config
+        .resolution
+        .clone()
+        .unwrap_or_default()
+        .resolve(surface)
+}
+
 pub(super) fn hdr_enabled(config: &RenderPipeline, supported: bool) -> Result<bool, String> {
     if config.transparency == TransparencyMode::Weighted && !supported {
         return Err("Weighted transparency requires RGBA16Float rendering/blending; no silent sorting fallback".into());
@@ -230,7 +305,10 @@ fn target_bytes([width, height]: [u32; 2], hdr: bool) -> u64 {
 }
 /// Byte count and dimension check for an already validated configuration's key.
 pub(super) fn validate_allocation(key: &AllocationKey, max_dimension: u32) -> Result<u64, String> {
-    let dimensions = std::iter::once(key.internal).chain(key.views.iter().map(|(_, size)| *size));
+    if key.pixel.is_none() && key.surface.iter().any(|v| *v == 0 || *v > max_dimension) {
+        return Err("Composition surface exceeds the adapter dimension limit".into());
+    }
+    let dimensions = std::iter::once(key.target).chain(key.views.iter().map(|(_, size)| *size));
     // Composition blends decoded linear values in an sRGB target before final
     // encoding. Pixel mode writes the surface directly and allocates no such target.
     let mut bytes = if key.pixel.is_some() {
@@ -243,6 +321,14 @@ pub(super) fn validate_allocation(key: &AllocationKey, max_dimension: u32) -> Re
             return Err("Render target exceeds the adapter's dimension limit".into());
         }
         bytes += target_bytes(dimensions, key.hdr);
+        if key.custom_effects {
+            bytes +=
+                u64::from(dimensions[0]) * u64::from(dimensions[1]) * if key.hdr { 16 } else { 8 };
+            bytes += 16;
+        }
+        if key.outline_targets {
+            bytes += u64::from(dimensions[0]) * u64::from(dimensions[1]) * 4 + outline::STYLE_BYTES;
+        }
         if key.transparency == TransparencyMode::Weighted {
             bytes += u64::from(dimensions[0]) * u64::from(dimensions[1]) * 12;
         }
@@ -283,6 +369,8 @@ fn target(
     size: [u32; 2],
     accumulation: Accumulation,
     weighted: bool,
+    outlines: bool,
+    effects: bool,
 ) -> Target {
     // Bloom needs float targets, so only the scene follows the accumulation format.
     let format = if accumulation == Accumulation::Rgba16Float {
@@ -301,26 +389,32 @@ fn target(
     let antialiased = texture(device, size, DISPLAY_FORMAT, "Antialiased view");
     let bloom_a = texture(device, half, format, "Bloom extraction/vertical blur");
     let bloom_b = texture(device, half, format, "Bloom horizontal blur");
+    let soft_depth = texture(
+        device,
+        size,
+        wgpu::TextureFormat::Rgba8Unorm,
+        "Packed opaque soft particle depth",
+    );
+    let effects = effects.then(|| {
+        super::effects::Targets::new(device, &passes.effects, size, format, &scene, &soft_depth)
+    });
     Target {
         size,
         oit: weighted.then(|| super::oit::Targets::new(device, size)),
         depth: texture(device, size, wgpu::TextureFormat::Depth24Plus, "View depth"),
-        soft_depth: texture(
-            device,
-            size,
-            wgpu::TextureFormat::Rgba8Unorm,
-            "Packed opaque soft particle depth",
-        ),
+        outline: outlines.then(|| passes.outline.target(device, size, &soft_depth)),
+        soft_depth,
         post: passes.tone.bind(
             device,
             tone::Textures {
-                scene: &scene,
+                scene: effects.as_ref().map_or(&scene, |t| &t.ping[0]),
                 bloom_a: &bloom_a,
                 bloom_b: &bloom_b,
                 tone: &tone,
                 antialiased: &antialiased,
             },
         ),
+        effects,
         scene,
         tone,
         antialiased,
@@ -336,11 +430,29 @@ pub(super) fn prepare(
 ) -> Result<Prepared, String> {
     let bytes = validate_allocation(&key, max_dimension)?;
     let weighted = key.transparency == TransparencyMode::Weighted;
-    let primary = target(device, passes, key.internal, key.accumulation, weighted);
+    let primary = target(
+        device,
+        passes,
+        key.target,
+        key.accumulation,
+        weighted,
+        key.outline_targets,
+        key.custom_effects,
+    );
     let views: Vec<Target> = key
         .views
         .iter()
-        .map(|(_, size)| target(device, passes, *size, key.accumulation, weighted))
+        .map(|(_, size)| {
+            target(
+                device,
+                passes,
+                *size,
+                key.accumulation,
+                weighted,
+                key.outline_targets,
+                key.custom_effects,
+            )
+        })
         .collect();
     let sources: Vec<_> = std::iter::once(&primary)
         .chain(&views)
@@ -359,14 +471,18 @@ pub(super) fn prepare(
 
 /// The post pipelines, created once with the renderer.
 pub(super) struct Passes {
+    pub effects: wgpu::BindGroupLayout,
     pub tone: tone::Tone,
     pub compose: compose::Compose,
+    pub outline: outline::Passes,
 }
 impl Passes {
     pub fn new(device: &wgpu::Device, surface: wgpu::TextureFormat, hdr_supported: bool) -> Self {
         Self {
+            effects: super::effects::layout(device),
             tone: tone::Tone::new(device, hdr_supported),
             compose: compose::Compose::new(device, surface),
+            outline: outline::Passes::new(device, hdr_supported),
         }
     }
 }
@@ -513,6 +629,7 @@ mod tests {
             |v: &mut Value| v["post"]["contrast"] = json!(1.5),
             |v: &mut Value| v["post"]["bloom"] = json!({"enabled": true, "strength": 0.4}),
             |v: &mut Value| v["post"]["fxaa"] = json!(true),
+            |v: &mut Value| v["post"]["tone_mapping"] = json!("none"),
         ] {
             assert_eq!(base, key(&pipeline(edit)));
         }
@@ -538,6 +655,139 @@ mod tests {
         assert_eq!(base.resized([160, 120]).surface, [160, 120]);
         assert_eq!(base.resized([160, 120]).internal, [160, 120]);
         assert_eq!(base.resized([320, 240]), base);
+    }
+
+    #[test]
+    fn letterbox_input_matches_projection_and_excludes_bars() {
+        let config = pipeline(|v| v["resolution"] = json!({"size": [160, 90], "fit": "integer"}));
+        let surface = [800, 600];
+        let r = resolved(&config, surface);
+        assert_eq!(r.viewport, [0, 75, 800, 450]);
+        assert_eq!(
+            primary_coordinate(surface, r.viewport, [0.5, 0.5]),
+            Some([0.5, 0.5])
+        );
+        assert_eq!(primary_coordinate(surface, r.viewport, [0.5, 0.1]), None);
+        assert_eq!(primary_coordinate(surface, r.viewport, [0.5, 0.9]), None);
+        assert_eq!(primary_coordinate(surface, r.viewport, [1., 0.5]), None);
+        let small = resolved(&config, [80, 60]);
+        assert!(small.integer_fallback);
+        assert_eq!(
+            primary_coordinate([80, 60], small.viewport, [0.5, 0.5]),
+            Some([0.5, 23. / 45.])
+        );
+        // The same camera projection used by drawing is scaled into the viewport,
+        // then maps back to its original image coordinate at the input boundary.
+        let camera = super::super::camera::Camera {
+            perspective: false,
+            ..Default::default()
+        };
+        let value: serde_json::Value =
+            serde_json::from_str(&camera.project_points_json(160. / 90., "[[0,0,0]]").unwrap())
+                .unwrap();
+        let image = [
+            value[0][0].as_f64().unwrap() as f32,
+            value[0][1].as_f64().unwrap() as f32,
+        ];
+        let surface_point = [image[0], (75. + image[1] * 450.) / 600.];
+        assert_eq!(
+            primary_coordinate(surface, r.viewport, surface_point),
+            Some(image)
+        );
+    }
+
+    #[test]
+    fn primary_resolution_allocations_preserve_resize_policy() {
+        let fixed = pipeline(|v| {
+            v["resolution"] = json!({"size": [160, 90], "filter": "nearest", "fit": "integer"})
+        });
+        let fixed_key = key(&fixed);
+        assert_eq!(fixed_key.internal, [160, 90]);
+        assert_eq!(fixed_key.resized([800, 600]).internal, [160, 90]);
+        let scaled = pipeline(|v| v["resolution"] = json!({"scale": 0.5}));
+        let scaled_key = key(&scaled);
+        assert_eq!(scaled_key.internal, [160, 120]);
+        assert_eq!(scaled_key.resized([801, 601]).internal, [401, 301]);
+        assert!(
+            validate_allocation(&fixed_key, 2048).unwrap()
+                < validate_allocation(&key(&pipeline(|_| {})), 2048).unwrap()
+        );
+        let changed_sampling = pipeline(
+            |v| v["resolution"] = json!({"size": [160, 90], "filter": "linear", "fit": "contain", "backdrop": [0.2, 0.1, 0.3]}),
+        );
+        assert_eq!(fixed_key, key(&changed_sampling));
+    }
+
+    #[test]
+    fn outline_budget_is_optional_and_includes_each_view_style_buffer() {
+        let mut key = key(&pipeline(|_| {}));
+        let baseline = validate_allocation(&key, 2048).unwrap();
+        assert!(!key.outline_targets);
+        key.outline_targets = true;
+        let pixels = u64::from(key.internal[0]) * u64::from(key.internal[1])
+            + key
+                .views
+                .iter()
+                .map(|(_, s)| u64::from(s[0]) * u64::from(s[1]))
+                .sum::<u64>();
+        assert_eq!(
+            validate_allocation(&key, 2048).unwrap() - baseline,
+            pixels * 4 + (key.views.len() as u64 + 1) * outline::STYLE_BYTES
+        );
+        assert!(key.resized([160, 120]).outline_targets);
+    }
+
+    #[test]
+    fn overscan_is_bounded_allocation_identity_while_camera_flags_are_live() {
+        let padded = pipeline(|v| v["resolution"] = json!({"size":[64,48],"overscan":1}));
+        let padded_key = key(&padded);
+        assert_eq!(padded_key.internal, [64, 48]);
+        assert_eq!(padded_key.target, [66, 50]);
+        assert_eq!(padded_key.resized([800, 600]).target, [66, 50]);
+        let compensated = pipeline(|v| {
+            v["resolution"] =
+                json!({"size":[64,48],"overscan":1,"snap_camera":true,"subpixel_compensation":true})
+        });
+        assert_eq!(padded_key, key(&compensated));
+        assert!(validate_allocation(&padded_key, 64).is_err());
+        let plain = key(&pipeline(|v| v["resolution"] = json!({"size":[64,48]})));
+        assert!(
+            validate_allocation(&padded_key, 2048).unwrap()
+                > validate_allocation(&plain, 2048).unwrap()
+        );
+        let scaled = key(&pipeline(|v| {
+            v["resolution"] = json!({"scale":0.5,"overscan":4})
+        }));
+        assert_eq!(scaled.resized([801, 601]).target, [409, 309]);
+        assert!(validate_allocation(&scaled.resized([u32::MAX, u32::MAX]), 2048).is_err());
+    }
+
+    #[test]
+    fn post_targets_are_bounded_and_live_pass_edits_reuse_two_textures() {
+        let base = pipeline(|_| {});
+        let mut config = base.clone();
+        config.post.effects.push(engine_model::SurfaceDefinition {
+            program: "a".repeat(64),
+            parameters: Default::default(),
+        });
+        let one = key(&config);
+        let baseline = validate_allocation(&key(&base), 2048).unwrap();
+        let pixels = u64::from(one.target[0]) * u64::from(one.target[1])
+            + one
+                .views
+                .iter()
+                .map(|(_, s)| u64::from(s[0]) * u64::from(s[1]))
+                .sum::<u64>();
+        assert_eq!(
+            validate_allocation(&one, 2048).unwrap() - baseline,
+            pixels * 16 + 16 * (one.views.len() as u64 + 1)
+        );
+        config.post.effects = vec![config.post.effects[0].clone(); 4];
+        config.post.effects[0]
+            .parameters
+            .insert("offset".into(), json!(0.2));
+        assert_eq!(key(&config), one);
+        assert!(one.resized([640, 480]).custom_effects);
     }
 
     #[test]

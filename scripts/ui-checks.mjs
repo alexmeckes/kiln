@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 export function uiPolicy(value = {}) {
   assert(value && typeof value === 'object' && !Array.isArray(value), 'ui must be an object');
   assert(
-    Object.keys(value).every((key) => ['viewports', 'allow'].includes(key)),
+    Object.keys(value).every((key) => ['viewports', 'devices', 'allow'].includes(key)),
     'Unknown UI policy field',
   );
   const viewports = value.viewports ?? [
@@ -26,6 +26,45 @@ export function uiPolicy(value = {}) {
         viewport.every((n) => Number.isInteger(n) && n >= 1 && n <= 32768),
       'Viewport dimensions must be integers in 1..32768',
     );
+  const devices = value.devices;
+  if (devices !== undefined) {
+    assert(
+      Array.isArray(devices) && devices.length === viewports.length,
+      'devices must match viewports in order',
+    );
+    for (const device of devices) {
+      assert(
+        device &&
+          Object.keys(device).every((key) =>
+            ['surface', 'scale', 'pixel_k', 'align'].includes(key),
+          ),
+        'Unknown UI device fact',
+      );
+      assert(
+        Array.isArray(device.surface) &&
+          device.surface.length === 2 &&
+          device.surface.every((n) => Number.isInteger(n) && n >= 1 && n <= 262144),
+        'Invalid physical surface',
+      );
+      assert(
+        Number.isFinite(device.scale) && device.scale >= 0.5 && device.scale <= 8,
+        'Invalid device scale',
+      );
+      assert(
+        Object.hasOwn(device, 'pixel_k') &&
+          (device.pixel_k === null ||
+            (Number.isInteger(device.pixel_k) && device.pixel_k >= 1 && device.pixel_k <= 262144)),
+        'Declare pixel_k or null for a non-pixel renderer',
+      );
+      if (device.align !== undefined)
+        assert(
+          Array.isArray(device.align) &&
+            device.align.length === 2 &&
+            device.align.every((n) => Number.isInteger(n) && Math.abs(n) <= 262144),
+          'Invalid UI alignment',
+        );
+    }
+  }
   const allow = value.allow ?? [];
   assert(Array.isArray(allow) && allow.length <= 256, 'Use at most 256 explicit UI allowances');
   const codes = [
@@ -51,7 +90,7 @@ export function uiPolicy(value = {}) {
       'UI allowance requires a bounded explanation',
     );
   }
-  return { viewports, allow };
+  return { viewports, ...(devices ? { devices } : {}), allow };
 }
 
 export function checkLayout(layout, policy) {

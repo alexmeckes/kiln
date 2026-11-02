@@ -13,19 +13,21 @@ pub fn particle_mesh_ids(world: &EngineWorld) -> Vec<String> {
         .collect()
 }
 pub fn particle_texture_ids(world: &EngineWorld) -> Vec<String> {
-    world
-        .query::<ParticleEmitter>()
-        .into_iter()
-        .filter_map(|id| {
-            world
-                .get::<ParticleEmitter>(&id)?
-                .texture
-                .as_ref()
-                .map(|t| t.asset.clone())
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
+    let mut ids = BTreeSet::new();
+    for id in world.query::<ParticleEmitter>() {
+        let source = world.get::<ParticleEmitter>(&id).unwrap();
+        if let Some(texture) = &source.texture {
+            ids.insert(texture.asset.clone());
+        }
+        if let Some(texture) = source
+            .trail
+            .as_ref()
+            .and_then(|trail| trail.texture.as_ref())
+        {
+            ids.insert(texture.clone());
+        }
+    }
+    ids.into_iter().collect()
 }
 /// A read-only projection. It neither samples mutable RNG nor advances animation.
 /// Callers may sort the returned stable UUID/serial order for their render backend.
@@ -68,6 +70,28 @@ pub(super) fn particle_position(
         return Err("Particle position exceeds finite presentation bounds".into());
     }
     Ok(position)
+}
+
+/// Derivative of the same trajectory used for position, excluding motion of the
+/// emitter frame itself. Collision particles use their completed solver velocity.
+pub(super) fn particle_velocity(
+    source: &ParticleEmitter,
+    particle: &Particle,
+    local_frame: Mat4,
+) -> Result<[f32; 3], String> {
+    let velocity = if let Some(motion) = &particle.motion {
+        Vec3::from_array(motion.velocity)
+    } else {
+        let frame = Mat4::from_cols_array_2d(&particle.birth_frame);
+        local_frame.transform_vector3(
+            frame.transform_vector3(sampling::velocity(source, particle.serial))
+                + Vec3::from_array(source.acceleration) * (particle.age_ticks as f32 / 60.),
+        )
+    };
+    if !velocity.is_finite() || velocity.abs().max_element() > 10_000_000. {
+        return Err("Particle velocity exceeds finite presentation bounds".into());
+    }
+    Ok(velocity.to_array())
 }
 
 pub(super) fn render_particle(
@@ -117,6 +141,12 @@ pub(super) fn render_particle(
         position: position.to_array(),
         size,
         rotation,
+        billboard: source.billboard.clone(),
+        velocity: source
+            .billboard
+            .as_ref()
+            .map(|_| particle_velocity(source, particle, local_frame))
+            .transpose()?,
         color,
         uv_rect,
         texture: source.texture.as_ref().map(|t| t.asset.clone()),

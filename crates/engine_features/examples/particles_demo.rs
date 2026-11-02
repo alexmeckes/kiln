@@ -1,5 +1,7 @@
 #[path = "support/particles.rs"]
 mod demo;
+#[path = "support/particle_trails.rs"]
+mod particle_trails;
 use engine_core::InputState;
 use engine_features::*;
 use serde_json::{Value, json};
@@ -96,7 +98,7 @@ fn run() -> Result<Value, String> {
     let preview = preview_particles(&scene, demo::EMITTER, Some(19), 45, Some(100))?;
     let shaped_schedules = shaped_schedules()?;
     Ok(
-        json!({"catalog":run.catalog(),"frames":frames,"checkpoint":checkpoint,"after":expected,"particles":expected_particles,"paused_checkpoint":paused_checkpoint,"paused":paused,"preview":preview,"shaped_schedules":shaped_schedules,"queued":queued,"admitted":admitted,"observation_read_only":true,"checkpoint_roundtrip":true}),
+        json!({"catalog":run.catalog(),"frames":frames,"checkpoint":checkpoint,"after":expected,"particles":expected_particles,"paused_checkpoint":paused_checkpoint,"paused":paused,"preview":preview,"shaped_schedules":shaped_schedules,"attached_trails":particle_trails::run()?,"collision_trails":particle_trails::collision_trial()?,"queued":queued,"admitted":admitted,"observation_read_only":true,"checkpoint_roundtrip":true}),
     )
 }
 
@@ -137,6 +139,12 @@ fn shaped_schedules() -> Result<Vec<Value>, String> {
         ),
     ] {
         let source = ParticleEmitter {
+            billboard: Some(ParticleBillboard {
+                aspect_ratio: 0.25,
+                velocity_aligned: true,
+                stretch_seconds: 0.2,
+                max_length: 2.,
+            }),
             autoplay: true,
             capacity: 16,
             burst: 2,

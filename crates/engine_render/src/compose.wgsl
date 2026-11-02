@@ -3,6 +3,7 @@
 @group(0) @binding(0) var source_image: texture_2d<f32>;
 struct ComposeSettings {
     output: vec4<f32>,    // opacity, explicit display encoding, unused, unused
+    crop: vec4<f32>, // normalized source origin and extent
     placement: vec4<f32>, // pixel mode: origin x, origin y (surface pixels), scale, overscan
     visible: vec4<f32>,   // pixel mode: visible internal width and height, unused, unused
     backdrop: vec4<f32>,  // pixel mode: sRGB bar colour, unused
@@ -16,8 +17,16 @@ fn surface_color(color: vec3<f32>) -> vec3<f32> {
     return color;
 }
 @fragment fn compose_fragment(input: FullscreenOutput) -> @location(0) vec4<f32> {
-    let color = surface_color(sample_image(source_image,input.uv).rgb);
-    return vec4(color,settings.output.x);
+    let uv = settings.crop.xy + input.uv * settings.crop.zw;
+    var color: vec3<f32>;
+    if settings.output.z > 0.5 {
+        let size = vec2<i32>(textureDimensions(source_image, 0));
+        let pixel = clamp(vec2<i32>(floor(uv * vec2<f32>(size))), vec2<i32>(0), size - vec2<i32>(1));
+        color = finite_texel(textureLoad(source_image, pixel, 0)).rgb;
+    } else {
+        color = sample_image(source_image, uv).rgb;
+    }
+    return vec4(surface_color(color),settings.output.x);
 }
 
 // Pixel mode. The internal image is an `Rgba8UnormSrgb` target of (w + 2m) × (h + 2m)

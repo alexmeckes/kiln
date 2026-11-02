@@ -436,6 +436,25 @@ impl WasmSimulation {
         serde_json::to_string(&serde_json::to_value(report).map_err(error)?).map_err(error)
     }
 
+    /// Shared geometric hit predicate for captured device pointers.
+    pub fn ui_mask_hit(&self, request_json: &str) -> Result<bool, JsValue> {
+        if request_json.len() > 64 * 1024 {
+            return Err(error("UI mask request exceeds 64 KiB"));
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            masks: Vec<engine_features::UiResolvedMask>,
+            point: [f32; 2],
+        }
+        let request: Request = serde_json::from_str(request_json).map_err(error)?;
+        engine_features::validate_ui_masks(&request.masks).map_err(error)?;
+        Ok(engine_features::ui_masks_contain(
+            &request.masks,
+            request.point,
+        ))
+    }
+
     /// Pure shared focus policy over a compact, transient layout observation.
     pub fn ui_focus(&self, request_json: &str) -> Result<String, JsValue> {
         if request_json.len() > 2 * 1024 * 1024 {

@@ -252,6 +252,12 @@ fn prewarm_compiles_the_srgb_scene_pipelines_once_and_weighted_transparency_is_r
             "post": {"tone_mapping": "none"}}),
     );
     assert!(weighted.contains("rgba8unorm_srgb"), "{weighted}");
+    let effects = rejection(
+        &mut renderer,
+        &json!({"hdr":"off", "pixel":pixel,
+            "post":{"tone_mapping":"none", "effects":[{"program":"a".repeat(64)}]}}),
+    );
+    assert!(effects.contains("Custom post effects"), "{effects}");
     // Tone mapping aces keeps the 8-bit linear scene and its weighted resolve.
     configure(
         &mut renderer,

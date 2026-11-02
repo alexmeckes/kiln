@@ -86,7 +86,8 @@ used. Atlas textures, additive mode and soft fading cannot accompany a mesh.
 Dormant mesh assets participate in typed validation, browser admission/retention
 and export. Derived render instances are never ECS entities or picking targets.
 
-For billboards, `soft_distance` defaults to zero (ordinary depth testing). A
+Billboard [trails](soft-trails.md), CPU particles and [compute GPU billboards](gpu-particles.md#depth-and-transparency) share
+the same view-local packed-depth reconstruction. For billboards, `soft_distance` defaults to zero (ordinary depth testing). A
 positive value up to 100 fades alpha with the view-depth gap to the nearest opaque
 surface, measured in world metres. The renderer first draws the exact opaque
 geometry into a separate 24-bit depth value packed in an RGBA8 target, then uses
@@ -94,7 +95,7 @@ that depth during the
 normal sorted transparent pass. Masked materials retain their normal discard
 behavior. Transparent meshes, sprites and decals do not contribute to soft depth.
 The extra target participates in per-view allocation budgets; the extra opaque
-pass runs only when a soft particle is present. Rendering never steps the effect.
+pass runs only when a soft effect or another depth consumer needs it. Rendering never steps the effect.
 
 ## Surface decals
 
@@ -129,13 +130,16 @@ supported. Terrain uses its currently selected render LOD. Parenting the project
 to the receiver makes the mark follow it; an unparented projector stays in world
 space. Texture dependencies remain present while the decal is hidden.
 
+Read [decal scratch and lookup](decal-work.md) for the allocation-free clipping
+scratch, shared receiver lookup and exact work-count regression checks.
+
 ## Verification
 
 ```sh
 cargo test -p engine_features --test particles_expansion --test particles --test particles_shapes --locked
 cargo test -p engine_physics -p engine_physics2d --test particle_collisions --locked
 cargo test -p engine_model --test decals --locked
-cargo test -p engine_render --lib --locked
+cargo test -p engine_render --features native --lib --test decal_work --locked -j2
 cargo test -p engine_cli --test project_service decals_and_dormant_mesh_particles --locked
 node scripts/check-particle-collisions.mjs NEW_DIRECTORY engine_physics
 node scripts/check-particle-collisions.mjs ANOTHER_NEW_DIRECTORY engine_physics2d

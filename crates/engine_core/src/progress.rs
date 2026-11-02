@@ -3,8 +3,10 @@
 //! Migration callbacks are trusted, deterministic, side-effect-free Rust. They
 //! transform bounded domain JSON; they never receive an ECS or physical world.
 use crate::{
-    Engine, EngineBuilder, EngineWorld, canonical_hash, catalog, ordered, validate_wire_numbers,
+    Engine, EngineBuilder, EngineWorld, Registry, ResourceBinding, canonical_hash, catalog,
+    ordered, validate_wire_numbers,
 };
+use engine_numeric::BigNum;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
@@ -14,6 +16,11 @@ use std::{
 };
 
 pub const MAX_PROGRESS_BYTES: usize = 1024 * 1024;
+/// Engine-owned sections in a version 2 envelope.
+pub const MAX_DURABLE_SECTIONS: usize = 4;
+/// The serialized size limit of each section's data, and of all sections together.
+pub const MAX_SECTION_BYTES: usize = 256 * 1024;
+const MAX_SUMMARY_CAPTION_BYTES: usize = 64;
 const MAX_VERSIONS: u32 = 32;
 const MAX_CHANGES: usize = 128;
 
@@ -54,15 +61,40 @@ pub struct ProgressProvenance {
     pub catalog_hash: String,
 }
 
+/// One engine-owned durable section of a version 2 envelope. The section's own
+/// `version` selects its validator and migrations, independent of the game's.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SectionEnvelope {
+    pub version: u32,
+    pub data: Value,
+}
+
+/// A host-facing description of a save, from the game's optional summary hook.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProgressSummary {
+    pub progress_key: BigNum,
+    /// At most 64 bytes.
+    pub caption: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ProgressSave {
     pub format: String,
+    /// 1, or 2 when a durable section is registered or the contract has a summary hook.
     pub version: u32,
     pub game_id: String,
     pub schema_version: u32,
     pub label: String,
     pub data: Value,
+    /// Version 2 only; empty (and omitted from the JSON) in version 1.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub engine: BTreeMap<String, SectionEnvelope>,
+    /// Version 2 only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<ProgressSummary>,
     pub provenance: ProgressProvenance,
     pub seed: u32,
     pub checksum: String,
@@ -76,22 +108,38 @@ impl ProgressSave {
         save.validate()?;
         Ok(save)
     }
+    /// The version 2 digest extends the version 1 tuple with `engine` and `summary`.
     pub fn digest(&self) -> ProgressResult<String> {
-        canonical_hash(&(
-            &self.format,
-            self.version,
-            &self.game_id,
-            self.schema_version,
-            &self.label,
-            &self.data,
-            &self.provenance,
-            self.seed,
-        ))
+        if self.version == 2 {
+            canonical_hash(&(
+                &self.format,
+                self.version,
+                &self.game_id,
+                self.schema_version,
+                &self.label,
+                &self.data,
+                &self.provenance,
+                self.seed,
+                &self.engine,
+                &self.summary,
+            ))
+        } else {
+            canonical_hash(&(
+                &self.format,
+                self.version,
+                &self.game_id,
+                self.schema_version,
+                &self.label,
+                &self.data,
+                &self.provenance,
+                self.seed,
+            ))
+        }
         .map_err(|error| failure("progress_numeric", error))
     }
     pub fn validate(&self) -> ProgressResult<()> {
         if self.format != "engine-progress-save"
-            || self.version != 1
+            || !matches!(self.version, 1 | 2)
             || !valid_game_id(&self.game_id)
             || self.schema_version == 0
             || self.label.len() > 128
@@ -109,6 +157,7 @@ impl ProgressSave {
                 "Invalid progress format, identity, label or provenance",
             ));
         }
+        self.validate_members()?;
         bounded_value(&self.data)?;
         if serde_json::to_vec(self)
             .map_err(|e| failure("progress_json", e.to_string()))?
@@ -119,6 +168,51 @@ impl ProgressSave {
         }
         if self.digest()? != self.checksum {
             return Err(failure("progress_checksum", "Progress checksum mismatch"));
+        }
+        Ok(())
+    }
+}
+
+impl ProgressSave {
+    /// Version 1 carries neither engine members; version 2 bounds them.
+    fn validate_members(&self) -> ProgressResult<()> {
+        if self.version == 1 {
+            if self.engine.is_empty() && self.summary.is_none() {
+                return Ok(());
+            }
+            return Err(failure(
+                "progress_format",
+                "Progress version 1 carries no engine sections or summary",
+            ));
+        }
+        if self.engine.len() > MAX_DURABLE_SECTIONS
+            || self.engine.iter().any(|(name, section)| {
+                !valid_section_name(name) || !(1..=MAX_VERSIONS).contains(&section.version)
+            })
+            || self
+                .summary
+                .as_ref()
+                .is_some_and(|summary| summary.caption.len() > MAX_SUMMARY_CAPTION_BYTES)
+        {
+            return Err(failure(
+                "progress_format",
+                "Invalid engine section count, name or version, or summary caption",
+            ));
+        }
+        let mut total = 0;
+        for (name, section) in &self.engine {
+            bounded_value(&section.data)?;
+            let bytes = serde_json::to_vec(&section.data)
+                .map_err(|e| failure("progress_json", e.to_string()))?
+                .len();
+            total += bytes;
+            if bytes > MAX_SECTION_BYTES || total > MAX_SECTION_BYTES {
+                return Err(ProgressError::new(
+                    "progress_section_oversize",
+                    "Engine sections exceed 256 KiB each or together",
+                    json!({"section":name}),
+                ));
+            }
         }
         Ok(())
     }
@@ -160,6 +254,7 @@ impl ProgressResources {
 type Validate = Arc<dyn Fn(&Value) -> Result<(), String> + Send + Sync>;
 type Capture = Arc<dyn Fn(&EngineWorld) -> Result<Value, String> + Send + Sync>;
 type Resume = Arc<dyn Fn(&Value) -> Result<ProgressResources, String> + Send + Sync>;
+type SummaryHook = fn(&EngineWorld) -> Result<ProgressSummary, String>;
 /// One pure adjacent migration. Returning an error leaves the source untouched.
 pub type ProgressMigration = fn(Value) -> Result<Value, String>;
 #[derive(Clone)]
@@ -178,6 +273,7 @@ pub struct ProgressContract {
     migrations: BTreeMap<u32, ProgressMigration>,
     capture: Capture,
     resume: Resume,
+    summary: Option<SummaryHook>,
 }
 impl ProgressContract {
     pub fn new<T: Serialize + DeserializeOwned + Send + Sync + 'static>(
@@ -214,7 +310,14 @@ impl ProgressContract {
             resume: Arc::new(move |value| {
                 resume(&serde_json::from_value::<T>(value.clone()).map_err(|e| e.to_string())?)
             }),
+            summary: None,
         })
+    }
+    /// Describe each captured save to the host. A contract with a summary hook
+    /// writes version 2 envelopes even when it registers no durable section.
+    pub fn with_summary(mut self, summary: SummaryHook) -> Self {
+        self.summary = Some(summary);
+        self
     }
     /// Register exactly one adjacent migration. Missing historical versions are
     /// allowed declarations, but saves requiring those gaps are rejected.
@@ -264,12 +367,39 @@ impl ProgressContract {
     }
 }
 
+/// An engine-owned durable section: bounded JSON captured from the same world as
+/// the game's progress data and seeded back into one engine resource. Callbacks
+/// are trusted, deterministic, side-effect-free Rust. The data holds no tick or
+/// boundary values: reconstruction restarts the simulation clock, so `seed`
+/// rebuilds every transient field as of tick 0 of the new runtime.
+#[derive(Clone)]
+pub struct DurableSection {
+    /// Matches the host-channel pattern `engine.<name>@<major>`, at most 64 bytes.
+    pub name: String,
+    /// The registered `engine.*` resource this section seeds, and no other.
+    pub resource: String,
+    /// Current section version, 1..=32.
+    pub version: u32,
+    /// Largest serialized capture. Each and all sections together are at most
+    /// [`MAX_SECTION_BYTES`].
+    pub max_bytes: usize,
+    pub capture: fn(&EngineWorld) -> Result<Value, String>,
+    pub validate: fn(u32, &Value) -> Result<(), String>,
+    /// Adjacent steps keyed by their from-version, ending at `version - 1`.
+    pub migrations: BTreeMap<u32, ProgressMigration>,
+    /// The full initial resource JSON for validated data of the current version.
+    pub seed: fn(&Value) -> Result<Value, String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ProgressMigrationStep {
     pub from_version: u32,
     pub to_version: u32,
     pub before_hash: String,
     pub after_hash: String,
+    /// The engine section this step migrates; absent for the game's own steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ProgressChange {
@@ -302,6 +432,69 @@ impl EngineBuilder {
             return Err("A game may register only one progress contract".into());
         }
         self.registry.progress = Some(contract);
+        Ok(self)
+    }
+    /// Whether a [`ProgressContract`] is registered; without one,
+    /// `capture_progress` fails `progress_unsupported`.
+    pub fn has_progress_contract(&self) -> bool {
+        self.registry.progress.is_some()
+    }
+    /// Register one engine durable section (at most four) after the `engine.*`
+    /// resource it seeds. Registration is part of catalog identity.
+    pub fn register_durable_section(
+        &mut self,
+        section: DurableSection,
+    ) -> Result<&mut Self, String> {
+        let sections = &self.registry.durable_sections;
+        let name = &section.name;
+        if sections.len() >= MAX_DURABLE_SECTIONS {
+            return Err(format!(
+                "At most {MAX_DURABLE_SECTIONS} engine durable sections can be registered"
+            ));
+        }
+        if !valid_section_name(name) {
+            return Err(format!(
+                "Durable section {name} must match engine.<name>@<major> in at most 64 bytes"
+            ));
+        }
+        if sections
+            .iter()
+            .any(|other| other.name == *name || other.resource == section.resource)
+        {
+            return Err(format!(
+                "Durable section {name} or its resource {} is already registered",
+                section.resource
+            ));
+        }
+        if !(1..=MAX_VERSIONS).contains(&section.version) {
+            return Err(format!("Durable section {name} version must be 1..=32"));
+        }
+        if !(1..=MAX_SECTION_BYTES).contains(&section.max_bytes)
+            || sections.iter().map(|other| other.max_bytes).sum::<usize>() + section.max_bytes
+                > MAX_SECTION_BYTES
+        {
+            return Err(format!(
+                "Durable section {name} max_bytes must leave all sections within 256 KiB"
+            ));
+        }
+        if !section.resource.starts_with("engine.")
+            || !self.registry.resources.contains_key(&section.resource)
+        {
+            return Err(format!(
+                "Durable section {name} must seed an already registered engine.* resource"
+            ));
+        }
+        let mut next = section.version;
+        for &from in section.migrations.keys().rev() {
+            if from == 0 || from + 1 != next {
+                return Err(format!(
+                    "Durable section {name} migrations must be adjacent steps ending at version {}",
+                    section.version - 1
+                ));
+            }
+            next = from;
+        }
+        self.registry.durable_sections.push(section);
         Ok(self)
     }
     fn progress_target_hash(&self) -> ProgressResult<String> {
@@ -356,11 +549,7 @@ impl EngineBuilder {
                     json!({"resource":name}),
                 ));
             }
-            bounded_value(&value)?;
-            let decoded = (binding.decode)(value.clone())
-                .map_err(|e| failure("progress_resource_invalid", e))?;
-            (binding.validate)(decoded.as_ref())
-                .map_err(|e| failure("progress_resource_invalid", e))?;
+            check_resource_seed(binding, &value)?;
             result.insert(name, value);
         }
         bounded_value(&json!(result))?;
@@ -419,10 +608,11 @@ impl EngineBuilder {
                 to_version: version + 1,
                 before_hash,
                 after_hash,
+                section: None,
             });
             data = next;
         }
-        let resource_seeds = self.validated_progress_resources(
+        let mut resource_seeds = self.validated_progress_resources(
             (contract.resume)(&data).map_err(|e| failure("progress_resume", e))?,
         )?;
         let repeat = self.validated_progress_resources(
@@ -436,6 +626,7 @@ impl EngineBuilder {
                 "Repeated resume returned different resource seeds",
             ));
         }
+        self.prepare_sections(save, &mut steps, &mut resource_seeds)?;
         let mut changes = Vec::new();
         let mut truncated = false;
         diff(
@@ -463,6 +654,126 @@ impl EngineBuilder {
         prepared.preparation_hash =
             canonical_hash(&prepared).map_err(|e| failure("progress_numeric", e))?;
         Ok(prepared)
+    }
+    /// Validate, migrate (twice) and seed each engine section in the save. The
+    /// seed enters only the section's own registered resource, which is why the
+    /// `engine.*` refusal for game progress does not apply here.
+    fn prepare_sections(
+        &self,
+        save: &ProgressSave,
+        steps: &mut Vec<ProgressMigrationStep>,
+        resource_seeds: &mut BTreeMap<String, Value>,
+    ) -> ProgressResult<()> {
+        for (name, saved) in &save.engine {
+            let section = self
+                .registry
+                .durable_sections
+                .iter()
+                .find(|section| section.name == *name)
+                .ok_or_else(|| {
+                    ProgressError::new(
+                        "progress_section_unsupported",
+                        "This build does not register that engine durable section",
+                        json!({"section":name}),
+                    )
+                })?;
+            if saved.version > section.version {
+                return Err(ProgressError::new(
+                    "progress_section_future_version",
+                    "Engine section was written by a newer unsupported version",
+                    json!({"section":name,"version":saved.version,"supported":section.version}),
+                ));
+            }
+            let check = |version: u32, data: &Value| {
+                bounded_value(data)?;
+                let bytes = serde_json::to_vec(data)
+                    .map_err(|e| failure("progress_json", e.to_string()))?
+                    .len();
+                if bytes > section.max_bytes {
+                    return Err(ProgressError::new(
+                        "progress_section_oversize",
+                        "Engine section exceeds its registered size bound",
+                        json!({"section":name,"bytes":bytes,"max_bytes":section.max_bytes}),
+                    ));
+                }
+                (section.validate)(version, data).map_err(|message| {
+                    ProgressError::new(
+                        "progress_data_invalid",
+                        message,
+                        json!({"section":name,"version":version}),
+                    )
+                })
+            };
+            let failed = |message: String| {
+                ProgressError::new(
+                    "progress_migration_failed",
+                    message,
+                    json!({"section":name}),
+                )
+            };
+            let mut data = saved.data.clone();
+            check(saved.version, &data)?;
+            for version in saved.version..section.version {
+                let migrate = section.migrations.get(&version).ok_or_else(|| {
+                    ProgressError::new(
+                        "progress_migration_missing",
+                        "No adjacent section migration is registered",
+                        json!({"section":name,"from_version":version,"to_version":version+1}),
+                    )
+                })?;
+                let next = migrate(data.clone()).map_err(failed)?;
+                check(version + 1, &next)?;
+                let repeat = migrate(data.clone()).map_err(failed)?;
+                bounded_value(&repeat)?;
+                let before_hash =
+                    canonical_hash(&data).map_err(|e| failure("progress_numeric", e))?;
+                let after_hash =
+                    canonical_hash(&next).map_err(|e| failure("progress_numeric", e))?;
+                if canonical_hash(&repeat).map_err(|e| failure("progress_numeric", e))?
+                    != after_hash
+                {
+                    return Err(ProgressError::new(
+                        "progress_migration_nondeterministic",
+                        "Repeated section migration returned a different result",
+                        json!({"section":name}),
+                    ));
+                }
+                steps.push(ProgressMigrationStep {
+                    from_version: version,
+                    to_version: version + 1,
+                    before_hash,
+                    after_hash,
+                    section: Some(name.clone()),
+                });
+                data = next;
+            }
+            let seed = (section.seed)(&data).map_err(|message| {
+                ProgressError::new("progress_resume", message, json!({"section":name}))
+            })?;
+            let binding = self
+                .registry
+                .resources
+                .get(&section.resource)
+                .expect("A section's resource is registered before the section");
+            check_resource_seed(binding, &seed)?;
+            // Like game resume callbacks, section reconstruction must reproduce the
+            // same typed resource before a prepared load can be published.
+            let repeat = (section.seed)(&data).map_err(|message| {
+                ProgressError::new("progress_resume", message, json!({"section":name}))
+            })?;
+            check_resource_seed(binding, &repeat)?;
+            if canonical_hash(&seed).map_err(|e| failure("progress_numeric", e))?
+                != canonical_hash(&repeat).map_err(|e| failure("progress_numeric", e))?
+            {
+                return Err(ProgressError::new(
+                    "progress_resume_nondeterministic",
+                    "Repeated section seed returned different resource state",
+                    json!({"section":name}),
+                ));
+            }
+            resource_seeds.insert(section.resource.clone(), seed);
+        }
+        Ok(())
     }
     pub fn guarded_progress(
         &self,
@@ -517,13 +828,60 @@ impl Engine {
         })?;
         let data = (contract.capture)(&self.world).map_err(|e| failure("progress_capture", e))?;
         contract.validate_version(contract.current_version, &data)?;
+        // Sections and the summary are read from the same world in the same call.
+        let mut engine = BTreeMap::new();
+        for section in &self.registry.durable_sections {
+            let name = &section.name;
+            let data = (section.capture)(&self.world).map_err(|message| {
+                ProgressError::new("progress_capture", message, json!({"section":name}))
+            })?;
+            let bytes = serde_json::to_vec(&data)
+                .map_err(|e| failure("progress_json", e.to_string()))?
+                .len();
+            if bytes > section.max_bytes {
+                return Err(ProgressError::new(
+                    "progress_section_oversize",
+                    "Engine section exceeds its registered size bound",
+                    json!({"section":name,"bytes":bytes,"max_bytes":section.max_bytes}),
+                ));
+            }
+            bounded_value(&data)?;
+            (section.validate)(section.version, &data).map_err(|message| {
+                ProgressError::new(
+                    "progress_data_invalid",
+                    message,
+                    json!({"section":name,"version":section.version}),
+                )
+            })?;
+            engine.insert(
+                name.clone(),
+                SectionEnvelope {
+                    version: section.version,
+                    data,
+                },
+            );
+        }
+        let summary = contract
+            .summary
+            .map(|summarize| {
+                summarize(&self.world).map_err(|message| {
+                    ProgressError::new("progress_capture", message, json!({"summary":true}))
+                })
+            })
+            .transpose()?;
         let mut save = ProgressSave {
             format: "engine-progress-save".into(),
-            version: 1,
+            version: if engine.is_empty() && summary.is_none() {
+                1
+            } else {
+                2
+            },
             game_id: contract.game_id.clone(),
             schema_version: contract.current_version,
             label: label.into(),
             data,
+            engine,
+            summary,
             provenance: ProgressProvenance {
                 application_identity: self.application_identity().map(str::to_owned),
                 catalog_hash: self.catalog_hash().into(),
@@ -535,6 +893,58 @@ impl Engine {
         save.validate()?;
         Ok(save)
     }
+}
+
+impl EngineWorld {
+    /// Whether the game registered a [`ProgressContract`].
+    pub fn has_progress_contract(&self) -> bool {
+        self.registry.progress.is_some()
+    }
+}
+
+/// Add registered durable sections to the catalog. A build with none keeps its
+/// historical catalog hash.
+pub(crate) fn include_sections_catalog(registry: &Registry, catalog: &mut Value) {
+    if !registry.durable_sections.is_empty() {
+        catalog["durable_sections"] = registry
+            .durable_sections
+            .iter()
+            .map(|section| {
+                (
+                    section.name.clone(),
+                    json!({"resource":section.resource,"version":section.version,
+                        "max_bytes":section.max_bytes,
+                        "migrations":section.migrations.keys().collect::<Vec<_>>()}),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+    }
+}
+
+/// `^engine\.[a-z][a-z0-9_.]*@[1-9][0-9]{0,3}$`, at most 64 bytes.
+fn valid_section_name(name: &str) -> bool {
+    let Some((body, major)) = name
+        .strip_prefix("engine.")
+        .and_then(|rest| rest.split_once('@'))
+    else {
+        return false;
+    };
+    name.len() <= 64
+        && body.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
+        && (1..=4).contains(&major.len())
+        && major.bytes().all(|b| b.is_ascii_digit())
+        && !major.starts_with('0')
+}
+/// A seed must be bounded, decode as its resource's registered type and pass its validator.
+fn check_resource_seed(binding: &ResourceBinding, value: &Value) -> ProgressResult<()> {
+    bounded_value(value)?;
+    let decoded =
+        (binding.decode)(value.clone()).map_err(|e| failure("progress_resource_invalid", e))?;
+    (binding.validate)(decoded.as_ref()).map_err(|e| failure("progress_resource_invalid", e))
 }
 
 fn valid_game_id(id: &str) -> bool {

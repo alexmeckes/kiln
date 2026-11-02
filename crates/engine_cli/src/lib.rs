@@ -1,5 +1,7 @@
 mod audio_assets;
+mod bitmap_font;
 mod entry;
+mod instance_assets;
 mod mesh_lod;
 mod terrain_assets;
 mod tile_assets;
@@ -67,6 +69,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Prepare a deterministic bitmap atlas without running game startup.
+    UiBitmapFont(bitmap_font::BitmapFontArgs),
     /// Import a project-relative source into immutable storage; returns asset_id.
     AssetImport {
         #[arg(long, default_value = ".")]
@@ -510,6 +514,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         return result;
     }
     match cli.command {
+        Command::UiBitmapFont(args) => bitmap_font::prepare(args),
         Command::AssetImport { project, path } => {
             project::Project::open(&project)?.import_asset_path(&path)
         }

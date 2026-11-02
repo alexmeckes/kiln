@@ -1,10 +1,17 @@
 # Pixel presentation for 3D scenes (design)
 
-Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Design, not
-implemented (drafted 2026-10-26, frozen 2026-10-26). None of the
-`render_pipeline.pixel` block, toon shading, outlines, instance sets or analytic
-bursts below exists yet; [implementation status](implementation-status.md) stays
-authoritative. Companion designs: [mobile hosts](mobile-hosts.md) (UI raster,
+Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Design drafted 2026-10-26, frozen 2026-10-26. Explicit instance sets and analytic
+bursts are implemented; see [their executable contract](instance-rendering.md).
+The `render_pipeline.pixel` block, full toon schema and full outline design below remain planned.
+[Material silhouettes](material-outlines.md) implement a separate bounded color/width
+contract; they do not implement the crease or strength-multiplier schema below.
+[Material toon ramps](toon-materials.md) implement a smaller independent contract
+on `engine.material@1`; they do not implement the frozen `engine.toon_shading@1` schema.
+[Independent world resolution](render-resolution.md),
+[compensated orthographic scrolling](render-resolution.md#compensated-scrolling-and-overscan),
+and [unlit materials with ACES bypass](unlit-materials.md) are implemented as
+smaller primitives; they do not implement that complete block or palette-exact LDR.
+[Implementation status](implementation-status.md) stays authoritative. Companion designs: [mobile hosts](mobile-hosts.md) (UI raster,
 pacing, quality tiers) and [device lab](device-lab.md) (measurement and budgets).
 A change to a frozen schema, bound or state class needs a new review and sign-off.
 
@@ -16,7 +23,11 @@ are pixel sprites drawn 1:1 inside the 3D world.
 
 ## What exists and what blocks the look
 
-Read from `crates/engine_render` at engine commit `4ff6666`.
+Historical design baseline from `crates/engine_render` at commit `4ff6666`.
+Subsequent work added allocation-only target keys, persistent post uniforms,
+[GPU recovery](device-recovery.md), [world resolution](render-resolution.md) and
+[unlit/tone selection](unlit-materials.md);
+the bullets below describe the original motivation, not current API status.
 
 - Primary view targets are allocated at surface size (`renderer_post.rs::prepare`). Tone and compose passes reconstruct with an explicit 4-tap bilinear filter (`post.wgsl::sample_image`). Composition draws every view into a full-surface `Rgba8UnormSrgb` composition target, then a display-encoding pass writes the surface (`Passes::compose`). For a 1179×2556 phone the HDR target set, composition target included, is about 96 MB by `validate_allocation`'s own count.
 - ACES tone mapping is always applied (`tone_fragment`). With `hdr: off` the scene accumulates linear values in `Rgba8Unorm`, so dark palette colours cannot round-trip exactly.
@@ -69,6 +80,22 @@ Budget: in pixel mode at 1179×2556 the view targets total under 8 MiB (295×639
 ## Device loss
 
 Device loss (the wgpu device-lost callback or `CurrentSurfaceTexture::Lost`) becomes a recoverable status, `RenderStatus::Lost { reason }`, instead of a fault string. The renderer stops drawing and holds no state that cannot be rebuilt: the host drops it and creates a new one from the same presentation inputs (render pipeline, admitted assets, quality profile). Nothing in the simulation changes, and ticks are unaffected. How many losses a host tolerates before it falls back or shows a fatal screen is host policy ([mobile hosts](mobile-hosts.md#lifecycle); the web host's own rule). Validation errors stay faults.
+
+The shipping browser player and Studio retain the same runtime while reconstructing
+an isolated renderer, admitting its assets and render pipeline before publication.
+WebGL context loss calls `preventDefault`, releases held device capture and waits
+for `webglcontextrestored` before reconstruction. Restoration is sticky even if both
+events arrive between frames. Browser recovery permits three losses per launch and
+15 seconds per admission, then reports a host fault. A late candidate is disposed.
+The native desktop player likewise permits three reconstructions per launch and
+replays retained GPU content without replacing its runtime, input, audio or saves.
+Recovery elapsed time is excluded from the host accumulator; no synthetic ticks
+or gameplay callbacks are run. Mobile policy is unchanged.
+
+`node scripts/check-renderer-recovery.mjs` tests host cancellation, events and
+publication ordering. The native acceptance script injects `device_loss` with a
+held key and checks its existing replay/save assertions after reconstruction.
+These host tests do not replace real backend acceptance.
 
 ## Pixel mode (`engine.render_pipeline@1`)
 

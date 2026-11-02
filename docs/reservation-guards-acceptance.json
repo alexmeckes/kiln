@@ -1,0 +1,96 @@
+{
+  "passed": true,
+  "date": "2026-10-31",
+  "base_commit": "2258e1c667596475e0b4865a7aceb2e6b6cbc126",
+  "scope": "Explicit opt-in atomic reservation read guards: exact live grants at capture, submission and precommit. Rejection publishes no mixed effects; guards never consume or renew grants. Scene-local saved handles remain stale through restoration.",
+  "source_sha256": {
+    "crates/engine_core/src/atomic_commands.rs": "5fe99ad66036a1ac14b3ce2b3310a928eed2aaea4c621bb492b98e86d923b1a4",
+    "crates/engine_core/src/atomic_commands/reservation_guards.rs": "79400ff27d6fc8ec584a1057871de604732367243dab4acf38f68a394b09042b",
+    "crates/engine_core/src/reservations.rs": "d07fd8c25cc901dda8a3bf8ed200c577dd011f88f699154f26699b5b8d51e4c8",
+    "crates/engine_core/src/system_access.rs": "82e00be6ca1416574965f18a8c9c0de1a1bed3291dc6a86036ca7982f354c926",
+    "crates/engine_core/examples/support/reservations.rs": "1c06795c88be875c5127092647b2ec05482a1e58e2a7fdf841e65cc5daa1dfce",
+    "crates/engine_core/examples/support/reservation_guards.rs": "26229eac4707d5c6e1d3a4d4ca10067ea93d75aded75c537ba74a1813e966f14",
+    "crates/engine_core/tests/reservations_fixture.rs": "ae80f44bf77fb1ad25c97dff29b2058c252867706bc7184442f2c5283d088fe2",
+    "scripts/check-reservations.mjs": "95d615cc000f4ee2590322444362ac811c994f3f176cb1ff1df6e01782d3abe1"
+  },
+  "toolchain": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "contract": {
+    "max_distinct_guards_per_batch": 32,
+    "pending_queue_bytes": 524288,
+    "permissions": [
+      "$reservations read",
+      "$scopes read",
+      "$entities read"
+    ],
+    "opt_in": "enable_atomic_reservation_guards",
+    "restore": "Validate bounds, opt-in and handle history without live checks; acknowledged historical grants remain valid saved inputs and reject at execution.",
+    "consumption": "None; existing value guards/CAS retain single-use effect policy."
+  },
+  "conformance": {
+    "passed": true,
+    "scope": "Exact every-boundary native dev/Node-Wasm release FIFO capacity, scoped cancellation, claimant/pool incarnation expiry and complete JSON-restored continuation; atomic grant preconditions reject mixed effects after invalidation. Shared SDK targets; no game, device or performance claim.",
+    "native_trace": "native.json.gz",
+    "wasm_trace": "wasm.json.gz",
+    "assertions": [
+      "fifo_two_slots_four_actors",
+      "weighted_head_blocks_bypass",
+      "immediate_release_boundary_grants",
+      "recursive_scope_cancel",
+      "claimant_and_pool_incarnation_reuse",
+      "paused_boundary_without_tick",
+      "withdraw_waiter",
+      "deferred_destruction_before_grants",
+      "no_restore_cleanup",
+      "terminal_receipts_do_not_pin_scopes",
+      "complete_json_restored_continuation",
+      "atomic_grant_preconditions_before_mixed_effects",
+      "paused_and_saved_stale_guards_do_not_renew",
+      "guard_does_not_consume_grant",
+      "competing_batches_preserve_existing_cas"
+    ],
+    "metrics": {
+      "cases": 8,
+      "continued_boundaries_each": 8,
+      "atomic_guard_cases": 12,
+      "atomic_guard_boundaries_each": 4
+    },
+    "native_sha256": "df6bd89341c6144ca0d79475f5a06c51c06c0aa4840f5949b2af24abc219ab27",
+    "wasm_sha256": "19f8ccd2d738ef97a01ac170c631bc2676a2afd3bdcca2c7e276b85a0b77b7b5",
+    "cleanup": {
+      "skipped": "Project was not created"
+    }
+  },
+  "checks": {
+    "focused_integration_tests": 74,
+    "reservation_fixture_tests": 19,
+    "core_unit_tests": 56,
+    "existing_ignored_unit_tests": 1,
+    "ignored_scope": "Existing release-only atomic staging performance benchmark.",
+    "malformed_saved_guard_controls": 6,
+    "checked_access_cases": 12,
+    "native_clippy_all_targets": true,
+    "wasm_clippy_all_targets": true,
+    "fresh_cli_and_production_wasm": true,
+    "format": true,
+    "whitespace": true
+  },
+  "storage": {
+    "shared_sdk_target": true,
+    "private_game_or_cache": false,
+    "removed_files": 10,
+    "removed_allocated_bytes": 190533632,
+    "retained_cli_verified": true,
+    "allocation_note": "Hard-linked aliases counted once only when all links were removed; APFS shared extents may reduce physical reclamation.",
+    "evidence_budget": {
+      "allocated_bytes": 7763447808,
+      "limit_bytes": 8589934592,
+      "within_budget": true
+    }
+  },
+  "local_evidence": "test-results/reservation-guards-20261031",
+  "limitations": [
+    "Simulation-only proof; no GPU, physical device or packaged-player claim.",
+    "Guards check prebatch state and do not consume reservations, undo prior effects, acquire multiple pools or authorize separately queued effects.",
+    "Exact checkpoints require compatible simulation and catalog identities."
+  ]
+}

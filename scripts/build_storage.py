@@ -24,6 +24,10 @@ def require_build_space(path, minimum_gib=12):
     if free < minimum_gib * 1024 ** 3:
         raise RuntimeError(f'Only {free / 1024 ** 3:.1f} GiB free; a disposable proof requires '
                            f'{minimum_gib} GiB. Clean completed build artifacts first.')
+    # A free-disk threshold alone lets completed evidence grow indefinitely.
+    # Only check here: deletion remains an explicit offline maintenance action.
+    from evidence_storage import require_evidence_budget
+    require_evidence_budget()
 
 
 def allocated_bytes(path):

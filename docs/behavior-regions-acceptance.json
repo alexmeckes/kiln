@@ -1,0 +1,99 @@
+{
+  "passed": true,
+  "date": "2026-10-31",
+  "base_commit": "dd3cc1a5aff0bd30054077b0cd1c3413ee617873",
+  "scope": "Independent named FSM regions on one entity using the existing executor, capability registry and restore validator. Authored serial ordering, isolated clocks/parameters/input state, targeted next-tick signals, local/group/global pause, source-only guarded preparation and exact saved/dormant continuation. No new game.",
+  "source_sha256": {
+    "crates/engine_features/src/behavior/mod.rs": "41be821044ba038a64f8c6e2e93b8ffbcf8072cc7a785c88c562061ea9b6a06b",
+    "crates/engine_features/src/behavior/runtime.rs": "8a9cb062fe39d03e16ab562f3e2fb1b440e70830c69067a933adbe3151445650",
+    "crates/engine_features/src/behavior/regions.rs": "9e258653c3ab0f32eca82caeebca372893e227a43668b597390648b441c6a038",
+    "crates/engine_features/src/behavior/regions/controls.rs": "03e66dadcd9ea44912e09409187240df288b49bf656c4432315cac584eabd899",
+    "crates/engine_features/src/behavior/validation.rs": "74a8beacd601fcc9c124e98bac1ec75964de139d6965f22b792916a45870947d",
+    "crates/engine_features/src/behavior/builtin.rs": "1b98082520e703ce6a5bc76e93c2dbc574a061155bb81ea96c955f3f0b343819",
+    "crates/engine_features/examples/behavior_composition.rs": "444ed4c60453ba38bce3b228930c89e9122e31f754c5e8567bf517ce13626e3a",
+    "crates/engine_features/examples/support/behavior_regions.rs": "86fbd365c99aff954ef3c0a4b27ff38ac7d479312d3c89638514082b7d9d4d1f",
+    "crates/engine_features/tests/behavior_regions.rs": "43f255e56fd08b39055f4664ed0d0d52638b4551952d866b477138ef604cc378",
+    "crates/engine_cli/src/behavior.rs": "102a85b3e3874c97992bb8d06cf421cc7befef974006326e0075d3503ffb358d",
+    "crates/engine_cli/tests/behavior.rs": "9d50d9133f72c7ebdcbd73331f7a4aaec84927d134c4ed5d4470aaf1e9cd987a",
+    "crates/engine_runtime/src/lib.rs": "beffaa900183ba15c3a307dcd141d3dc71cea41c0b1c107a757e5d961b749de9",
+    "scripts/check-behavior-composition.mjs": "f1a5c28db529735616880ec14a488efa54def7e3daf60b0dbcf69f877a6730d9"
+  },
+  "toolchain": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "limits": {
+    "regions_per_group": 4,
+    "aggregate_states": 32,
+    "aggregate_transitions": 128,
+    "aggregate_parameters": 32,
+    "aggregate_bindings": 32,
+    "fsm_and_group_owners": 128,
+    "signal_queue": 256
+  },
+  "conformance": {
+    "passed": true,
+    "scope": "Exact native/Node-Wasm hierarchical FSM, independent regions, behavior tree state and save continuation. Shared SDK caches; no new game or device/pixel claim.",
+    "cases": [
+      "hierarchy",
+      "tree_complete",
+      "tree_cancel",
+      "tree_timeout"
+    ],
+    "native_trace": "native.json.gz",
+    "wasm_trace": "wasm.json.gz",
+    "assertions": [
+      "legacy_hierarchy_and_tree_continuation",
+      "independent_region_paths",
+      "serial_entry_exit_order",
+      "targeted_next_tick_interruption",
+      "region_and_global_pause",
+      "complete_restored_continuation_without_callbacks",
+      "dormant_clock_rebasing"
+    ],
+    "metrics": {
+      "legacy_cases": 4,
+      "legacy_continuation_ticks": 30,
+      "region_continuation_calls": 12
+    },
+    "native_sha256": "9fded39a10d87b2cc95c4aab691ba53d9be79a4e8e28459e1a14be4b5f07f5bd",
+    "wasm_sha256": "29382296de32e72f6a5bd9c9980466df952cee6181a4bcd01b28a0148060b1b6",
+    "cleanup": {
+      "skipped": "Project was not created"
+    }
+  },
+  "checks": {
+    "focused_tests": 69,
+    "region_tests": 8,
+    "legacy_behavior_tests": 35,
+    "adapter_tests": 17,
+    "cli_behavior_tests": 9,
+    "corrupt_saved_region_controls": 7,
+    "invalid_source_controls": 8,
+    "native_features_clippy_all_targets": true,
+    "native_cli_clippy_all_targets": true,
+    "wasm_features_clippy_all_targets": true,
+    "fresh_cli_and_production_wasm": true,
+    "format": true,
+    "whitespace": true,
+    "loopback_note": "Two initial HTTP tests were blocked by sandbox socket permissions. All nine CLI tests subsequently passed with local loopback access."
+  },
+  "storage": {
+    "shared_sdk_target": true,
+    "private_game_or_cache": false,
+    "removed_files": 13,
+    "removed_allocated_bytes": 1003655168,
+    "retained_cli_verified": true,
+    "allocation_note": "Hard-linked aliases counted once only when all links were removed; APFS shared extents may reduce physical reclamation.",
+    "evidence_budget": {
+      "allocated_bytes": 7780909056,
+      "limit_bytes": 8589934592,
+      "within_budget": true
+    }
+  },
+  "local_evidence": "test-results/behavior-regions-20261031",
+  "limitations": [
+    "Simulation and public authoring checks, not GPU, physical device or packaged-player evidence.",
+    "Regions run serially; later callbacks can observe earlier ordinary writes. No concurrent scheduler, nested orthogonal statechart regions or shared-write arbitration.",
+    "Signals retain existing UUID provenance rather than incarnation ownership; locally paused/inactive recipients do not retain delivered signals.",
+    "Callbacks remain trusted and errors quarantine; region exits do not automatically cancel arbitrary game-owned work.",
+    "Exact checkpoints require compatible sources, simulation and catalog identities."
+  ]
+}

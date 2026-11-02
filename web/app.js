@@ -1,3 +1,4 @@
+import { RendererRecovery } from './renderer-recovery.js';
 import { VisualPreview, visualPreviewContract } from './visual-preview.js';
 import { mountPlaytest } from './playtest-panel.js';
 import { prepareMeasuredUiFonts } from './game-host-ui.js';
@@ -57,6 +58,11 @@ let droppedSeconds = 0;
 const TRANSFORM = 'engine.transform3d@1';
 const SHAPE = 'engine.shape@1';
 const canvas = $('canvas');
+const rendererRecovery = new RendererRecovery(canvas, {
+  onContextLost: () => gameHost.clearInput(),
+});
+let recoveringRenderer = false;
+let rendererRecoveryFailed = false;
 const navigationOverlay = new NavigationOverlay($('navigation-overlay'), $('navigation-status'));
 if (playMode) $('navigation-button').hidden = true;
 $('navigation-button').addEventListener('click', () => {
@@ -138,6 +144,10 @@ const gameHost = new GameHost(canvas, $('game-ui'), {
     notify(`Sound warning: ${error.message}`, true);
   },
   assetUrl: (id) => (state.connected ? `/assets/${id}` : `./assets/${id}`),
+  presentUiViews: (simulation, report, scale, x, y) =>
+    simulation
+      ? state.renderer?.set_ui_views?.(simulation, JSON.stringify(report), scale, x, y)
+      : state.renderer?.clear_ui_views?.(),
   projectWorldPoints: (points) =>
     state.renderer ? JSON.parse(state.renderer.project_world_points(JSON.stringify(points))) : [],
   pointerRay: (x, y) => (state.renderer ? JSON.parse(state.renderer.pointer_ray(x, y)) : null),
@@ -268,6 +278,7 @@ function savedStatus() {
 }
 function ensureEditable() {
   if (state.playing) throw new Error('Stop the running game before changing the authored scene.');
+  if (state.rendererRecovering) throw new Error('Wait for GPU recovery to finish.');
   if (state.busy) throw new Error('An operation is already in progress.');
   if (state.pending)
     throw new Error('Refresh to reconcile the pending transaction before another edit.');
@@ -309,6 +320,11 @@ function renderScenes() {
 async function loadAssets(scene, options = {}) {
   const ids = new Map();
   for (const entity of Object.values(scene.entities)) {
+    for (const name of ['engine.instance_set@1', 'engine.instance_burst@1']) {
+      const population = entity.components[name];
+      if (population?.mesh) ids.set(population.mesh, 'mesh');
+      if (population?.table) ids.set(population.table, 'instance_table');
+    }
     if (entity.components['engine.surface@1']?.program)
       ids.set(entity.components['engine.surface@1'].program, 'material_program');
     if (entity.components['engine.mesh@1']?.asset)
@@ -342,6 +358,7 @@ async function loadAssets(scene, options = {}) {
       mesh: 'import_glb',
       texture: 'import_texture',
       material_program: 'import_material_program',
+      instance_table: 'import_instance_table',
     }[kind];
     const metadata = JSON.parse(await state.renderer[method](id, bytes));
     if (options.isCurrent && !options.isCurrent())
@@ -1451,7 +1468,8 @@ function studioControlsBusy() {
     state.runtimeStepping ||
     state.assetLoading ||
     state.transitionLoading ||
-    state.assetError,
+    state.assetError ||
+    state.rendererRecovering,
   );
 }
 function setStudioPaused(paused) {
@@ -1783,6 +1801,8 @@ async function runStudioTransition() {
       preloader: worldPreloader,
       onImport: importedAsset,
       submit: drawSubmitted,
+      recoverRenderer: (error, retained, token) =>
+        rendererRecovery.lost(state.renderer) ? beginRendererRecovery(retained, token) : null,
       onActivated: () => {
         const active = JSON.parse(owner.game_host_state_json());
         gameHost.configure(active.scene, active);
@@ -2590,7 +2610,87 @@ function studioProfile(options) {
     devices: gameHost.deviceState(),
   };
 }
+async function beginRendererRecovery(retained = [], token = { isCurrent: () => true }) {
+  recoveringRenderer = true;
+  state.rendererRecovering = true;
+  gameHost.enabled = false;
+  gameHost.clearInput();
+  const owner = live();
+  const previousRenderer = state.renderer;
+  const camera = previousRenderer.camera_json();
+  await worldPreloader.stager?.detach?.(previousRenderer);
+  return rendererRecovery
+    .recover({
+      create: () => ArenaRenderer.create(canvas, query.get('backend') || 'auto'),
+      admit: async (candidate, recovery) => {
+        candidate.resize(Math.max(1, canvas.width), Math.max(1, canvas.height));
+        for (const simulation of [...new Set([state.editor, state.game, ...retained])].filter(
+          Boolean,
+        )) {
+          await loadRenderAssets(candidate, simulation, runtimeAssetUrl, {
+            ...token,
+            signal: recovery.signal,
+          });
+        }
+        if (!token.isCurrent() || live() !== owner)
+          throw new DOMException('Superseded GPU recovery', 'AbortError');
+        candidate.set_camera(camera);
+        candidate.set_grid(state.playing ? false : state.grid);
+        candidate.set_gizmos(!state.playing && state.tool === 'move');
+        candidate.select(state.selected || '');
+        candidate.draw(live());
+      },
+      publish: (candidate) => {
+        if (!token.isCurrent() || live() !== owner)
+          throw new DOMException('Superseded GPU recovery', 'AbortError');
+        state.renderer = candidate;
+        previousRenderer.free();
+      },
+    })
+    .then(() => {
+      recoveringRenderer = false;
+      resetClock('gpu-recovery', true);
+      if (!retained.length) worldPreloader.refresh(owner);
+      updateTransport();
+      return state.renderer;
+    })
+    .catch((error) => {
+      if (token.isCurrent()) {
+        rendererRecoveryFailed = true;
+        state.running = false;
+      }
+      throw error;
+    })
+    .finally(() => {
+      recoveringRenderer = false;
+      state.rendererRecovering = false;
+      updateTransport();
+    });
+}
+
 function animate(now) {
+  if (
+    state.renderer &&
+    (rendererRecoveryFailed || recoveringRenderer || rendererRecovery.lost(state.renderer))
+  ) {
+    if (
+      !rendererRecoveryFailed &&
+      !recoveringRenderer &&
+      !state.transitionLoading &&
+      !state.runtimeLoading &&
+      !state.assetLoading
+    ) {
+      beginRendererRecovery().catch((error) => {
+        rendererRecoveryFailed = true;
+        state.running = false;
+        fail(error);
+        updateTransport();
+      });
+    }
+    lastTime = now;
+    requestAnimationFrame(animate);
+    return;
+  }
   const started = performance.now();
   const interval = Math.max(0, now - lastTime);
   const frame = {
@@ -2645,6 +2745,10 @@ function animate(now) {
           })
             .catch((error) => {
               if (!token.isCurrent() || live() !== owner) return;
+              if (rendererRecovery.lost(state.renderer)) {
+                beginRendererRecovery([], token).catch(fail);
+                return;
+              }
               state.assetError = true;
               state.running = false;
               fail(error);
@@ -2771,10 +2875,12 @@ function animate(now) {
       }
     }
   } catch (error) {
-    state.running = false;
-    state.assetError = true;
-    fail(error);
-    updateTransport();
+    if (!rendererRecovery.lost(state.renderer)) {
+      state.running = false;
+      state.assetError = true;
+      fail(error);
+      updateTransport();
+    }
   } finally {
     frame.total_cpu_ms = performance.now() - started;
     if (!admitted) {
@@ -2788,6 +2894,13 @@ function animate(now) {
 if (!playMode)
   window.engineStudio = {
     ready,
+    simulateDeviceLoss: () => state.renderer.simulate_device_loss(),
+    rendererRecovery: () => ({
+      attempts: rendererRecovery.attempts,
+      recovering: recoveringRenderer,
+      failed: rendererRecoveryFailed,
+      status: JSON.parse(state.renderer.render_status_json()),
+    }),
     previewDebugFrame,
     visualPreviewContract: () => structuredClone(visualPreviewContract),
     visualPreview: () => visualPreview.observe(),

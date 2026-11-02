@@ -128,6 +128,33 @@ sample, preserving the existing 32-message transport bound. Stale keyboard repea
 keydown is required. Legacy runtimes do not receive reset messages. Hosts must still map physical input in Rust and keep
 DOM focus/composition as device observations.
 
+## Host channels
+
+A trusted host plugin can reserve up to four nil-entity channels on the same message
+lane with `EngineBuilder::register_host_channel(channel, handler)`. Names match
+`^engine\.[a-z][a-z0-9_.]*@[1-9][0-9]{0,3}$` (at most 96 bytes), and
+`engine.input_capture_reset@1` is reserved. The feature is opt-in: with no channel
+registered the catalog has no `host_channels` key, checkpoint bytes are unchanged and
+every message behaves as before. Registration is part of catalog identity.
+
+With a channel registered, admission rejects, before any mutation and like an unknown
+action, a nil-entity message on an unregistered, unreserved channel that matches the
+pattern; a registered-channel message on any other entity; and more than 16
+registered-channel messages in one step. Nil-entity messages outside the pattern keep
+their old behavior. `InputState::validate` is unchanged: it has no registry and hosts
+use it to measure remaining lane capacity.
+
+Immediately after player-input admission and before scope expiry, the kernel removes
+registered-channel messages from the lane in lane order and calls each handler once, in
+channel-name order, with its own messages and a `HostBoundary { tick, gameplay_admitted }`.
+This happens on every step call, including paused calls (`gameplay_admitted: false`,
+the tick does not advance), with an empty slice when a channel has nothing. Systems
+never see registered-channel messages in `TickContext.input`. Every other message keeps
+its position and order, so the capture reset reaches input contexts exactly as before,
+with or without a channel registered. A handler error quarantines the runtime like a
+system error. `Engine::advance` still delivers messages on its first tick only. See
+[platform services](platform-services.md#host-channels-on-the-message-lane).
+
 ## Verification
 
 ```sh

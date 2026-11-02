@@ -57,6 +57,7 @@ fn resolve(scene: &Scene) -> Result<UiLayoutReport, String> {
     resolve_ui_layout(
         scene,
         &UiLayoutRequest {
+            device: None,
             viewport: [320., 180.],
             scroll: BTreeMap::new(),
         },

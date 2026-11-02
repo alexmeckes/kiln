@@ -8,6 +8,142 @@ use glam::{Quat, Vec3};
 use serde_json::json;
 
 #[test]
+fn live_fades_continue_outgoing_clocks_and_only_destination_emits_motion_and_events() {
+    let mut live = fixture::builder()
+        .unwrap()
+        .build(fixture::live_scene(), 43)
+        .unwrap();
+    let mut frozen_scene = fixture::live_scene();
+    for transition in frozen_scene
+        .entities
+        .get_mut(fixture::OWNER)
+        .unwrap()
+        .components
+        .get_mut(ANIMATION_CONTROLLER)
+        .unwrap()["transitions"]
+        .as_array_mut()
+        .unwrap()
+    {
+        transition["fade_mode"] = json!("frozen");
+    }
+    let mut frozen = fixture::builder().unwrap().build(frozen_scene, 43).unwrap();
+    for engine in [&mut live, &mut frozen] {
+        engine.advance(2, fixture::input(&[("speed", 1.)])).unwrap();
+        engine
+            .advance(2, fixture::input(&[("mode", 1.), ("speed", 1.)]))
+            .unwrap();
+    }
+    let state = live
+        .world()
+        .get::<AnimationControllerState>(fixture::OWNER)
+        .unwrap();
+    let source = state.fade.as_ref().unwrap().live.as_ref().unwrap();
+    assert_eq!(source.blend.clips["short"].position_ticks, 0);
+    assert_eq!(source.blend.clips["short"].cycles, 1);
+    assert_eq!(
+        state.events,
+        frozen
+            .world()
+            .get::<AnimationControllerState>(fixture::OWNER)
+            .unwrap()
+            .events
+    );
+    assert_eq!(
+        live.world().get::<RootMotionState>(fixture::OWNER),
+        frozen.world().get::<RootMotionState>(fixture::OWNER)
+    );
+    assert_ne!(
+        live.world().get::<Transform>(fixture::UPPER),
+        frozen.world().get::<Transform>(fixture::UPPER)
+    );
+}
+
+#[test]
+fn live_interruption_pause_sample_seek_and_save_continuation_are_exact() {
+    let scene = fixture::live_scene();
+    let mut engine = fixture::builder()
+        .unwrap()
+        .build(scene.clone(), 43)
+        .unwrap();
+    for input in fixture::tape() {
+        engine.step(input).unwrap();
+        let checkpoint =
+            serde_json::from_str(&serde_json::to_string(&engine.checkpoint().unwrap()).unwrap())
+                .unwrap();
+        let mut restored = fixture::builder()
+            .unwrap()
+            .build(scene.clone(), 43)
+            .unwrap();
+        restored.restore(checkpoint).unwrap();
+        assert_eq!(restored.snapshot().unwrap(), engine.snapshot().unwrap());
+        let snapshot = engine
+            .world()
+            .get::<AnimationControllerState>(fixture::OWNER)
+            .unwrap();
+        if !engine
+            .world()
+            .get::<AnimationBlendState>(fixture::OWNER)
+            .unwrap()
+            .playing
+        {
+            let before = snapshot.fade.clone();
+            restored.step(fixture::input(&[("mode", -1.)])).unwrap();
+            assert_eq!(
+                restored
+                    .world()
+                    .get::<AnimationControllerState>(fixture::OWNER)
+                    .unwrap()
+                    .fade,
+                before
+            );
+        }
+    }
+}
+
+#[test]
+fn live_fades_reject_excess_interruption_history_instead_of_freezing_silently() {
+    let mut engine = fixture::builder()
+        .unwrap()
+        .build(fixture::live_scene(), 43)
+        .unwrap();
+    for mode in [1., -1., 0., 1.] {
+        engine.step(fixture::input(&[("mode", mode)])).unwrap();
+    }
+    assert!(engine.step(fixture::input(&[("mode", -1.)])).is_err());
+}
+
+#[test]
+fn live_source_clock_corruption_is_rejected_on_restore() {
+    let mut engine = fixture::builder()
+        .unwrap()
+        .build(fixture::live_scene(), 43)
+        .unwrap();
+    engine.step(fixture::input(&[("mode", 1.)])).unwrap();
+    let mut checkpoint = engine.checkpoint().unwrap();
+    checkpoint
+        .scene
+        .entities
+        .get_mut(fixture::OWNER)
+        .unwrap()
+        .components
+        .get_mut(ANIMATION_CONTROLLER_STATE)
+        .unwrap()["fade"]["live"]["blend"]["clips"]["short"]["position_ticks"] = json!(3);
+    checkpoint.checksum = engine_core::canonical_hash(&(
+        checkpoint.format,
+        &checkpoint.engine,
+        &checkpoint.catalog_hash,
+        &checkpoint.scene_revision,
+        checkpoint.tick,
+        checkpoint.seed,
+        &checkpoint.scene,
+        &checkpoint.resources,
+        &checkpoint.events,
+    ))
+    .unwrap();
+    assert!(engine.restore(checkpoint).is_err());
+}
+
+#[test]
 fn matching_current_state_blocks_lower_priority_fallback_and_explains_false_conditions() {
     let mut scene = fixture::scene();
     let c = &mut scene

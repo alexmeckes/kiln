@@ -21,6 +21,8 @@ pub struct UiCollectionTouchObservation {
     pub source: String,
     pub rect: [f32; 4],
     pub clip: [f32; 4],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clip_masks: Vec<crate::UiResolvedMask>,
     pub enabled: bool,
     pub drag_enabled: bool,
     pub cells: Vec<UiDragCell>,
@@ -42,6 +44,7 @@ impl UiCollectionTouchObservation {
             source: value.source.clone(),
             rect: e.rect,
             clip: e.clip,
+            clip_masks: e.clip_masks.clone(),
             enabled: e.visible
                 && e.interactive
                 && report
@@ -81,20 +84,29 @@ impl UiCollectionTouchObservation {
         })
     }
     fn hit(&self, point: [f32; 2]) -> Option<&UiDragCell> {
-        if !contains(self.rect, point) || !contains(self.clip, point) {
+        if !contains(self.rect, point)
+            || !contains(self.clip, point)
+            || !crate::ui_masks_contain(&self.clip_masks, point)
+        {
             return None;
         }
         let local = [point[0] - self.rect[0], point[1] - self.rect[1]];
         self.cells.iter().find(|c| contains(c.rect, local))
     }
     fn hit_button(&self, point: [f32; 2]) -> Option<&UiCollectionTouchButton> {
-        if !contains(self.rect, point) || !contains(self.clip, point) {
+        if !contains(self.rect, point)
+            || !contains(self.clip, point)
+            || !crate::ui_masks_contain(&self.clip_masks, point)
+        {
             return None;
         }
         let local = [point[0] - self.rect[0], point[1] - self.rect[1]];
         self.buttons.iter().find(|b| contains(b.rect, local))
     }
     fn valid(&self) -> bool {
+        if crate::validate_ui_masks(&self.clip_masks).is_err() {
+            return false;
+        }
         entity_id(&self.entity)
             && self.generation <= engine_core::MAX_TICK
             && self.source.len() == 64
@@ -307,7 +319,11 @@ pub fn ui_collection_touch_transition(
         return out;
     }
     if let UiCollectionTouchCommand::Down { pointer, point, .. } = command {
-        if state.pointer.is_some() || !contains(o.rect, point) || !contains(o.clip, point) {
+        if state.pointer.is_some()
+            || !contains(o.rect, point)
+            || !contains(o.clip, point)
+            || !crate::ui_masks_contain(&o.clip_masks, point)
+        {
             return out;
         }
         *state = UiCollectionTouchState {

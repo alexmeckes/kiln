@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UiQueryRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<engine_features::UiLayoutDevice>,
     pub scene: String,
     pub viewport: [f32; 2],
     #[serde(default)]
@@ -25,6 +27,7 @@ pub fn request_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["scene","viewport"],"properties":{
         "scene":{"type":"string","description":"Project-relative authored scene path"},
         "viewport":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":1,"maximum":32768}},
+        "device":{"type":["object","null"],"description":"Optional UI raster facts: surface [device pixels], scale 0.5..8, pixel_k integer or null, align [device pixels]. Grid scenes use these facts; other scenes ignore them."},
         "scroll":{"type":"object","maxProperties":256,"description":"UI UUID to requested [x,y] scroll in CSS pixels; resolver clamps to content bounds"},
         "input":{"type":["object","null"],"description":"Optional virtual-control sample: controls:[{entity:UUID,value:[right,up]}]; holds use [pressure,0]. At most ten samples."}
     }})
@@ -52,6 +55,7 @@ fn resolve_query(
     catalog: &str,
 ) -> Result<Value, CliError> {
     let query = UiLayoutRequest {
+        device: request.device.clone(),
         viewport: request.viewport,
         scroll: request.scroll.clone(),
     };
@@ -247,6 +251,7 @@ mod tests {
                 .document_revision;
             queries.push(UiBatchItem {
                 query: UiQueryRequest {
+                    device: None,
                     scene: scene.into(),
                     viewport: [390., 844.],
                     scroll: BTreeMap::new(),

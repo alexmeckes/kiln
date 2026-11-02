@@ -13,6 +13,19 @@ its existing private Cargo cache. It does not create or select a publication,
 update Studio, or change the selected browser bundle. Normal discovery and
 authoring operations keep their existing paired-build behavior.
 
+If dependency resolution rejects an outdated `Cargo.lock`, keep the build locked
+and repair the project metadata explicitly. For an SDK checkout that already has
+the required dependencies cached, `cargo metadata --offline --format-version 1
+--manifest-path /absolute/game/Cargo.toml` resolves the updated dependency graph
+while retaining compatible locked versions. Redirect its large JSON output to
+scratch, inspect the lockfile diff, then retry native authoring. This changes the
+project lockfile; it is not a read-only status check. Avoid regenerating the entire
+lockfile merely to add a new SDK path dependency, because that can upgrade
+unrelated registry packages. Finish the lockfile repair before starting a build;
+changing the lock during compilation can waste the entire dependency build and
+requires a new source observation. Missing offline dependencies need separate
+resolution.
+
 ## Discover and observe
 
 The request contains one bounded operation. Discover uses the existing focused
@@ -149,6 +162,12 @@ complete iteration verification. Native steps deliberately point wasm-bindgen
 at an absent executable and check that selected publications remain unchanged.
 The helper retains reports and cleans its owned fixture cache in `finally`.
 Use `--keep-build-cache` only for an immediate follow-up investigation.
+
+The native-authoring, native UI layout and live UI feedback proof helpers accept
+`--timeout SECONDS` (5,400 by default). It bounds each proof-owned command and is
+also passed to the nested iteration verifier, avoiding an unexpected shorter
+build deadline. A timeout remains a failed, unverified stage; inspect retained
+logs and rerun into a fresh output directory with an appropriate explicit limit.
 
 The [October 25 acceptance record](native-authoring-acceptance.json) covers all
 11 Workshop scenarios, exact native/Wasm and save comparisons, stale guards,

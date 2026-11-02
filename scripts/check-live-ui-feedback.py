@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Check runtime Focus HUD assertions before Wasm, then exact paired iteration.
 
-Reuses all seven Focus scenarios in the existing owned Workshop fixture. Native
+Reuses every declared UI-observation scenario in the owned Workshop fixture,
+including the seven Focus cases and interactive panel. Native
 feedback runs with an absent wasm-bindgen and preserves selected publications.
 Wrong text, missing entities and wrong geometry must fail in full and compact
-responses. Final iteration covers all 11 existing scenarios and exact live UI
+responses. Final iteration covers the complete declared suite and exact live UI
 and save continuation. No game, GPU, browser or device evidence is created.
 """
 
@@ -106,12 +107,19 @@ class Proof(native.Proof):
         declaration = re.search(r'(?m)^tests\s*=\s*(\[[^\n]*\])\s*$', manifest.read_text())
         require(declaration is not None, 'Review fixture parsing if its test declaration changes')
         paths = json.loads(declaration[1])
-        self.paths = [path for path in paths if '/focus-' in path]
-        require(len(paths) == 11 and len(self.paths) == 7, 'Expected the existing Workshop suite')
-        self.requests = [json.loads((self.project / path).read_text()) for path in self.paths]
+        native.require_workshop_suite(paths)
+        # Follow the declared suite as it grows: panel assertions are just as
+        # important as the original Focus HUD cases. Never infer coverage from
+        # an old fixed scenario count or a filename prefix.
+        selected = [(path, json.loads((self.project / path).read_text())) for path in paths]
+        selected = [(path, request) for path, request in selected if request.get('ui_observations')]
+        self.paths = [path for path, _ in selected]
+        self.requests = [request for _, request in selected]
         self.original_tests = {path: (self.project / path).read_bytes() for path in self.paths}
-        require(all(request.get('ui_observations') for request in self.requests),
-                'Every existing Focus scenario must declare live UI assertions')
+        required_ui = {path for path in native.WORKSHOP_CASES
+                       if '/focus-' in path or path.endswith('/interactive-panel.scenario.json')}
+        require(required_ui.issubset(self.paths),
+                'Every Focus and interactive-panel scenario must declare live UI assertions')
         self.report.update(format='engine-live-ui-feedback-v1', scope=__doc__,
                            script_sha256=digest(Path(__file__).read_bytes()),
                            inherited_helper_sha256=digest((ROOT / 'scripts/check-native-authoring.py').read_bytes()),
@@ -246,6 +254,7 @@ class Proof(native.Proof):
         self.report['selection_after_native'] = native.selection(self.project)
         self.report['selected_publication_bytes_after_native'] = layout.publication_bytes(self.project)
         verification = self.call('iteration', ['verify', '--mode', 'iteration', '--target', 'web',
+                                               '--timeout', str(self.args.timeout),
                                                '--output', self.output / 'iteration'], native=False)
         self.report['iteration'] = verification
         self.report['iteration_detail'] = native.validate_iteration(self.output, verification)

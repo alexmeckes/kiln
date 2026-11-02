@@ -7,10 +7,13 @@ their recorded source and host, not every later build.
 
 | Your task | Start here |
 | --- | --- |
-| Play an existing game without Studio | `"$ENGINE" play --project "$PROJECT"`; native window by default; `--target web --no-open` returns a browser URL |
+| Play an existing game without Studio | On macOS: `"$ENGINE" play --project "$PROJECT"`; elsewhere use `--target web --no-open` for a browser URL. Scene-only projects also require `--scene`. |
 | Create a game | [Independent-project setup](../README.md#create-an-independent-game), then this page |
 | Edit or repair a game | [Select the application](#find-the-right-application), discover contracts, then make a guarded edit |
 | Change the engine | [AGENTS.md](../AGENTS.md) → one [code-map row](code-map.md#where-to-make-a-change) → its domain contract and checks |
+
+Set `ENGINE` and `PROJECT` using [the application-selection steps](#find-the-right-application)
+before running these command examples.
 
 ## Check feature availability
 
@@ -22,6 +25,10 @@ For collection prices and labels, use `update_ui_collection_presentation`;
 structural replacement intentionally invalidates input captures. Consume
 `UiCollectionEvents` after `features.ui_widgets` and keep purchase rules in the game.
 See the [numeric](big-numbers.md) and [collection](ui-collections.md) contracts.
+
+For a button with a cooldown, changing labels and an animated modal, start with
+[interactive UI composition](interactive-ui.md). It maps existing primitives to
+the Workshop example, including system ordering, input ownership and saved motion.
 
 ## Find the right application
 
@@ -73,17 +80,23 @@ Both forms refuse pending transaction recovery and never run game startup.
    `{"operation":"list","kind":"component","search":"sprite"}` in
    `$PROJECT/.engine/scratch/discover.json`, then run
    `"$ENGINE" discover --project "$PROJECT" --request "$PROJECT/.engine/scratch/discover.json"`.
-   Fetch the exact descriptor with `operation:"get"`, or use `kind:"operation"`
-   for a command's request schema. Retain its catalog identity and page cursors.
+   Fetch the exact descriptor with a request such as
+   `{"operation":"get","kind":"component","name":"engine.sprite@1","catalog_revision":"OBSERVED_REVISION"}`,
+   using the name and catalog revision returned by discovery. Use `kind:"operation"`
+   for a command's request schema. Retain the observed catalog identity and page
+   cursors; see [focused discovery](discovery.md) for complete request shapes.
 2. **Observe the destination.** Use source-only inspection for one scene or
    [query](project-query.md) for a selection across documents. Address entities
    by stable UUID, not label or ECS index.
-3. **Prepare with the original guards.** Use `apply` for one scene,
-   `transact` for coordinated documents, or a [change plan](changes.md) for tested
-   candidates. Preserve the complete consumed read set, including unchanged
-   dependencies. Never substitute a newer revision into an old candidate.
-4. **Test, publish and retain evidence.** Evaluate a change-plan candidate before
-   publishing its exact writes. `ok:true` means the operation returned;
+3. **Prepare with the original guards.** Construct the edit request, or use the
+   relevant recipe/asset preparation operation. Preserve the complete consumed
+   read set, including unchanged dependencies. Never substitute a newer revision
+   into an old candidate. Use a [change plan](changes.md) when a candidate must
+   be evaluated before publication.
+4. **Publish, check and retain evidence.** `apply` publishes a single-scene edit;
+   `transact` publishes coordinated document edits. These are mutations, not
+   dry-run preparation commands. For a change plan, evaluate first, then publish
+   its exact tested writes. `ok:true` means the operation returned;
    assertion-bearing operations also require `result.passed:true`. Retry an
    uncertain mutation with the same request ID and payload. Reconsider a candidate
    after a confirmed conflict.
@@ -91,9 +104,13 @@ Both forms refuse pending transaction recovery and never run game startup.
 Game rules belong in the game's Rust crate. Author scenes through shared project
 operations. Generated `web/pkg`, `target`, `.engine/builds` and exports are outputs.
 
-For human playtesting, use `"$ENGINE" play --project "$PROJECT"` to launch the
-native desktop window. It uses the manifest entry scene, preserves the selected
+For human playtesting on macOS, use `"$ENGINE" play --project "$PROJECT"` to
+launch the native desktop window. It uses the manifest entry scene, preserves the selected
 dev preview and pins the session's release export. Close the window to finish.
+For a scene-only project, supply the chosen scene explicitly, for example
+`"$ENGINE" play --project "$PROJECT" --scene examples/physics.scene.json` in this
+SDK checkout. Native convenience launch currently targets macOS; use the existing
+export route for a Windows native package.
 `--target web --no-open` instead serves a standalone browser player and emits its
 URL on stderr as `event:"play_ready"`; Ctrl-C stops serving. It does not watch edits or
 constitute acceptance evidence. See [launch cost, saves and options](../README.md#play-without-the-editor).
@@ -107,6 +124,7 @@ constitute acceptance evidence. See [launch cost, saves and options](../README.m
 | Can I wire newly compiled contracts before Wasm? | `native-authoring --project "$PROJECT" --request REQUEST.json` | Native discovery, source inspection, scene apply and UI batches; preserve the returned context |
 | Do several scenarios still work? | `feedback --project "$PROJECT" --batch --request BATCH.json` | One build/worker, immutable preparation reuse and fresh runtime state per case |
 | Does gameplay produce the expected UI? | `feedback` with scenario `ui_observations` | Live bound text, geometry and interaction assertions at chosen boundaries; save continuation when requested |
+| What does an engine-only scene fixture look like? | [Guarded scene capture](scene-capture.md) | One browser frame with shared player UI and complete native/Wasm state checks; no game manifest, build or export |
 | What does that running state look like? | [`feedback --captures CAPTURES.json`](native-feedback-capture.md) | Native GPU frames at input boundaries; no export or Wasm build |
 | Do native and Wasm agree? | `verify --project "$PROJECT" --mode iteration --output NEW_DIRECTORY` | Paired build, declared tests, authored UI and exact state/save parity |
 | Does the actual player work? | `verify --project "$PROJECT" --target web --output NEW_DIRECTORY` | Full web packaging and device checks; use `--target macos` separately on a Mac |
@@ -119,6 +137,11 @@ Choose an existing scenario from the declared suite. A batch contains
 For wiring after a Rust edit, follow [native authoring](native-authoring.md).
 Its explicit route leaves the browser publication unchanged; ordinary discovery
 still requires a current paired build.
+
+Native feedback requires an `engine.toml` game project. For a scene-only fixture,
+use `scenario` for CPU assertions or [scene capture](scene-capture.md) for an
+engine-only visual preview. A manifest requirement is not a reason to create a
+new game merely to inspect a fixture.
 
 Feedback leaves the selected native/Wasm publication unchanged and reports
 `acceptance:false`. Ordinary feedback and iteration are CPU checks; iteration

@@ -19,13 +19,14 @@ const run = (program, args, capture = false) =>
 const native = JSON.parse(
   run(
     'cargo',
-    ['run', '--locked', '--quiet', '-p', 'engine_features', '--example', 'sequence_demo'],
+    ['run', '--locked', '-j2', '--quiet', '-p', 'engine_features', '--example', 'sequence_demo'],
     true,
   ),
 );
 run('cargo', [
   'build',
   '--locked',
+  '-j2',
   '-p',
   'engine_features',
   '--example',

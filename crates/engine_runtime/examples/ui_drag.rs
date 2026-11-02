@@ -35,6 +35,7 @@ fn layout(sim: &Simulation) -> Result<engine_features::UiLayoutReport, String> {
     resolve_world_ui_layout(
         sim.engine().world(),
         &UiLayoutRequest {
+            device: None,
             viewport: [800., 600.],
             scroll: BTreeMap::new(),
         },

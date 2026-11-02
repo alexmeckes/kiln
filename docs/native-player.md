@@ -97,7 +97,7 @@ verifies all packaged pages and admits initial geometry before opening the windo
 
 - **F5** writes the `quick` slot without changing the running/paused state.
 - **F9** validates and loads that slot, then leaves the game paused.
-- **Escape** cancels pending travel/save/page loading; an active modal consumes it. Otherwise it releases UI focus first, then toggles global pause.
+- **Escape** cancels pending travel/save/page loading first. When paused, it resumes without dismissing an active modal. While running, an active modal consumes it; otherwise it releases UI focus first, then pauses.
 
 The window title shows the paused state and the resume control. Missing,
 corrupted or incompatible saves leave the current game intact and display an

@@ -47,6 +47,8 @@ pub mod rotation_move;
 pub mod rotation_sweep;
 pub mod slide_test;
 pub use hierarchy::HierarchyStats;
+pub mod entity_pools;
+pub mod host_channels;
 pub mod input_contexts;
 pub mod jobs;
 pub mod messages;
@@ -55,6 +57,7 @@ pub mod queries;
 pub mod random;
 pub mod relationships;
 pub mod reparent;
+pub mod reservations;
 pub mod scopes;
 pub mod spatial;
 pub mod spatial_overlaps;
@@ -75,6 +78,7 @@ mod lighting2d;
 mod material;
 pub use lighting2d::{Light2d, Light2dEnvironment, Light2dOccluder, Light2dReceiver};
 pub mod gpu_particles;
+pub mod instances;
 pub use gpu_particles::{GpuParticleEmitter, GpuParticleState};
 pub mod procedural_geometry;
 pub use procedural_geometry::{PROCEDURAL_MESH, ProceduralMesh, ProceduralVertex};
@@ -214,6 +218,10 @@ pub struct RenderEntity {
     pub mesh_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub procedural_mesh: Option<ProceduralMesh>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_set: Option<engine_model::instances::InstanceSet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_burst: Option<engine_model::instances::InstanceBurst>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_particle_emitter: Option<engine_model::gpu_particles::GpuParticleEmitter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -437,6 +445,7 @@ struct ComponentBinding {
     ty: TypeId,
     normalize: fn(Value) -> Result<Value, String>,
     insert: fn(&mut EcsWorld, Entity, Value) -> Result<(), String>,
+    copy: fn(&EcsWorld, Entity, &mut EcsWorld, Entity),
     encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
     read: for<'world> fn(&'world EcsWorld, Entity) -> Option<&'world dyn Any>,
     runtime_eligible: Option<RuntimeComponentBinding>,
@@ -488,10 +497,12 @@ struct Registry {
     actions: BTreeMap<String, ActionDescriptor>,
     presentation_modifiers: BTreeMap<String, PresentationModifier>,
     progress: Option<progress::ProgressContract>,
+    durable_sections: Vec<progress::DurableSection>,
     component_clocks: BTreeMap<String, ClockFields>,
     resource_clocks: BTreeMap<String, ClockFields>,
     extensions: BTreeMap<String, extensions::ExtensionBinding>,
     big_numbers: bool,
+    host_channels: host_channels::HostChannels,
 }
 #[derive(Clone)]
 struct RegisteredSystem {
@@ -534,10 +545,12 @@ impl EngineBuilder {
                 actions: BTreeMap::new(),
                 presentation_modifiers: BTreeMap::new(),
                 progress: None,
+                durable_sections: vec![],
                 component_clocks: BTreeMap::new(),
                 resource_clocks: BTreeMap::new(),
                 extensions: BTreeMap::new(),
                 big_numbers: false,
+                host_channels: Default::default(),
             },
             authoring_identity: None,
             systems: vec![],
@@ -590,6 +603,10 @@ impl EngineBuilder {
             .unwrap();
         out.bind_component::<Lod>("engine.lod@1").unwrap();
         out.bind_component::<MeshLod>("engine.mesh_lod@1").unwrap();
+        out.bind_component::<instances::InstanceSet>(engine_model::instances::INSTANCE_SET)
+            .unwrap();
+        out.bind_component::<instances::InstanceBurst>(engine_model::instances::INSTANCE_BURST)
+            .unwrap();
         out.bind_component::<Sprite>("engine.sprite@1").unwrap();
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
         out.bind_component::<Camera2d>("engine.camera2d@1").unwrap();
@@ -625,6 +642,11 @@ impl EngineBuilder {
                 ty: TypeId::of::<T>(),
                 read: |world, entity| world.get::<T>(entity).map(|value| value as &dyn Any),
                 runtime_eligible: None,
+                copy: |source, from, destination, to| {
+                    destination
+                        .entity_mut(to)
+                        .insert(source.get::<T>(from).expect("Prepared component").clone());
+                },
                 normalize: |value| {
                     let value: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
                     serde_json::to_value(value).map_err(|e| e.to_string())
@@ -1156,8 +1178,10 @@ fn catalog(
     if let Some(progress) = &registry.progress {
         value["progress"] = progress.descriptor();
     }
+    progress::include_sections_catalog(registry, &mut value);
     extensions::include_catalog(registry, &mut value);
     numeric::include_catalog(registry, &mut value);
+    host_channels::include_catalog(registry, &mut value);
     jobs::include_catalog(registry, &mut value);
     value_modifiers::include_catalog(registry, &mut value);
     atomic_commands::include_catalog(registry, &mut value);
@@ -1920,6 +1944,10 @@ impl EngineWorld {
                     active: presentation.active,
                     mesh_id: entity.get::<Mesh>().map(|m| m.asset.clone()),
                     procedural_mesh: entity.get::<ProceduralMesh>().cloned(),
+                    instance_set: entity.get::<instances::InstanceSet>().map(|v| v.0.clone()),
+                    instance_burst: entity
+                        .get::<instances::InstanceBurst>()
+                        .map(|v| v.0.clone()),
                     gpu_particle_emitter: entity.get::<GpuParticleEmitter>().map(|v| v.0.clone()),
                     gpu_particle_state: entity.get::<GpuParticleState>().map(|v| v.0.clone()),
                     terrain: entity.get::<Terrain>().map(|t| t.0.clone()),
@@ -2252,6 +2280,7 @@ impl Engine {
                     ));
                 }
             }
+            host_channels::check_admission(&self.registry.host_channels, &input)?;
             if let Some(fault) = &self.fault {
                 return Err(format!("Session is faulted: {fault}"));
             }
@@ -2261,6 +2290,13 @@ impl Engine {
             Ok(())
         })?;
         let gameplay_admitted = self.admit_player_input(&mut input)?;
+        host_channels::partition_and_dispatch(
+            &mut self.world,
+            &self.registry.host_channels,
+            &mut input,
+            gameplay_admitted,
+        )
+        .inspect_err(|error| self.fault = Some(error.clone()))?;
         scopes::expire(&mut self.world);
         value_modifiers::expire(&mut self.world);
         let domain_before = time::clock_samples(&self.world);
@@ -2279,6 +2315,7 @@ impl Engine {
         // subscription or independent timer can publish at this boundary.
         scopes::expire(&mut self.world);
         value_modifiers::expire(&mut self.world);
+        reservations::advance(&mut self.world);
         if gameplay_admitted && jobs::execution_enabled(&self.registry) {
             profiling::observe_phase(&mut profiler, "runtime_jobs", || {
                 jobs::advance(&mut self.world)

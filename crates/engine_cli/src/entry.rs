@@ -134,7 +134,8 @@ pub(crate) fn execute_with_application(
     let _attestation = ApplicationEntryAttestation::enter(factory.is_some());
     if matches!(
         &cli.command,
-        Command::ChangeJobWorker { .. }
+        Command::UiBitmapFont(_)
+            | Command::ChangeJobWorker { .. }
             | Command::Verify(_)
             | Command::TestSuite { .. }
             | Command::Feedback { .. }

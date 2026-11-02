@@ -56,7 +56,7 @@ Views compose over the primary view in `(order, id)` order. Camera projections
 are `perspective`, `orthographic` or flat XY `2d`. View textures may supply mesh/primitive base-color maps through
 [`engine.view_texture@1`](render-textures.md). All consumers are excluded from
 secondary views, so there is no feedback cycle.
-Picking uses the primary camera; secondary views do not expose a picking API.
+Picking defaults to the primary camera. Named-view queries and UI viewport picking are explicit; see [view textures](render-textures.md).
 
 With the optional `pixel` block ([pixel presentation](pixel-presentation.md); status in
 [implementation status](implementation-status.md)) a view carries exactly one of
@@ -66,7 +66,8 @@ internal image before the integer upscale; `rect` views draw over the composed
 surface as above, blending in linear light at any opacity (a surface that is not sRGB
 is configured with its sRGB view format for it). `pixel_rect` without `pixel` is rejected, and pixel mode requires
 `post.fxaa: false`. Pixel mode composes straight to the surface and allocates no
-full-surface composition target.
+full-surface composition target. `pixel` and `resolution` are alternative primary
+size policies; authoring rejects a pipeline that specifies both.
 
 `post.tone_mapping` is `aces` (default) or `none`, which is `clamp(color · exposure ·
 tint)` with saturation and contrast in their usual order. `post.lut` grades the display
@@ -77,7 +78,8 @@ not loaded or not exactly `size² × size` pixels. With `hdr: off` in pixel mode
 `tone_mapping: none` the scene accumulates in `Rgba8UnormSrgb`, so an unlit sRGB colour
 round-trips byte for byte; `capabilities_json().tone` reports `accumulation` and
 `palette_exact`. That scene format has no pipelines for authored material programs,
-GPU particles or weighted transparency, which are refused at admission with the reason.
+GPU particles, custom post effects or weighted transparency, which are refused at
+admission with the reason. Use HDR auto or ACES when those paths are required.
 
 There are at most four additional views, each 16–2,048 pixels per dimension,
 with at most 4,194,304 additional pixels in total. Device allocation limits and
@@ -88,6 +90,18 @@ tone mapping, FXAA, the half-resolution bloom pair and linear composition target
 accounting. Tracked texture bytes describe allocations, not measured driver
 residency. Secondary views redraw geometry and shadows; their CPU/GPU cost grows
 with scene complexity as well as pixel count.
+
+Custom [screen effects](screen-effects.md) add up to four ordered `post.effects`
+passes. Their `domain: "post"` programs read preceding linear color and original
+opaque depth. Two reusable targets per view are included in the same budgets;
+tone mapping and UI follow the chain.
+
+## Primary world resolution
+
+The optional `resolution` field separates the primary world target from the
+full-size UI surface. It supports proportional scaling, fixed dimensions,
+nearest/linear composition and contain/integer letterboxing. Picking and
+projection share the resolved viewport; see [sizing, input and verification](render-resolution.md).
 
 ## Portable material programs
 
@@ -117,7 +131,7 @@ The component selects that immutable asset and supplies optional typed overrides
 ```
 
 `engine.material@1` still describes the underlying PBR material and alpha mode.
-The surface program modifies fragment values. An optional bounded
+The surface program modifies fragment values before the selected PBR/unlit equation. An optional bounded
 [vertex hook](vertex-programs.md) deforms static mesh presentation with explicit
 conservative bounds. Programs cannot change animation, collision or picking. Picking remains geometric even when an
 effect makes pixels transparent. Material output alpha participates in the
@@ -229,13 +243,21 @@ candidate admission. See [world preloading](worlds.md#background-render-asset-pr
 
 ## Stylized colors and bloom
 
+[Unlit materials and tone selection](unlit-materials.md) provide independent
+`material.shading: "unlit"` and `post.tone_mapping: "none"` controls. The default
+remains PBR plus ACES. Unlit bypasses 3D lighting; fog, alpha and post-processing
+remain explicit. Tone bypass preserves the existing HDR/LDR formats and their
+precision limits.
+
 Surface programs run before lighting, fog and final tone mapping. Writing a base
-color does not bypass those later stages. For an emission-driven palette, set the
+color alone does not bypass those later stages; choose the explicit shading and
+tone options when those bypasses are intended. For an emission-driven palette, set the
 underlying material's PBR contribution deliberately and return linear emission;
 verify the result under the selected render pipeline. An inverse tone-map trick
 is not a general unlit mode: exposure, fog, bloom and output clipping still apply.
 
-Bloom extracts `max(linear_scene_rgb - threshold, 0)` before exposure and ACES.
+Bloom extracts `max(linear_scene_rgb - threshold, 0)` before exposure and the
+selected tone mapping (ACES by default).
 Its threshold is in pre-exposure scene units, not displayed brightness. Lowering
 exposure does not stop an HDR surface from contributing bloom. To debug colored
 halos, disable bloom first, inspect the linear emission/base values, then tune

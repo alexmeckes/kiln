@@ -63,7 +63,15 @@ const report = {
   comparison:
     'Entire native/Wasm result without field removal or numeric tolerance: catalogs, every complete snapshot, all checkpoints and immediate plus every-tick restored continuations.',
   scope:
-    'Independent unequal-duration synchronized gait, explicit zero-weight event source, interrupted frozen-pose fades, root motion, IK, paused edits, sample, seek, phase handoff, one-shot hold and multi-sample yaw in the interval-start body frame.',
+    'Independent unequal-duration synchronized gait, explicit zero-weight event source, interrupted frozen-pose and live-source fades, UI mask/view layout and save restoration, root motion, IK, paused edits, sample, seek, phase handoff, one-shot hold and multi-sample yaw in the interval-start body frame.',
+  live_fades: {
+    snapshots: native.result.live_fades.frames.length,
+    exact_continuation: native.result.live_fades.exact_continuation,
+  },
+  ui_surfaces: {
+    reports: native.result.ui_surfaces.reports.length,
+    exact_restore: native.result.ui_surfaces.exact_restore,
+  },
   snapshot_count: native.result.frames.length,
   final_tick: native.result.frames.at(-1).tick,
   final_state_hash: native.result.frames.at(-1).state_hash,

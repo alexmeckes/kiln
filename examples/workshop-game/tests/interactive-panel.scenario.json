@@ -1,0 +1,661 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 550,
+  "seed": 17,
+  "checkpoint_at": 210,
+  "actions": [
+    {
+      "actions": {
+        "focus": 1
+      }
+    },
+    {
+      "actions": {},
+      "hold": 199
+    },
+    {
+      "actions": {
+        "guide_open": 1,
+        "launch": 1,
+        "aim": 1,
+        "focus": 1
+      }
+    },
+    {
+      "actions": {
+        "launch": 1,
+        "aim": 1,
+        "focus": 1
+      },
+      "hold": 39
+    },
+    {
+      "actions": {
+        "guide_close": 1,
+        "launch": 1,
+        "aim": 1,
+        "focus": 1
+      }
+    },
+    {
+      "actions": {
+        "launch": 1,
+        "aim": 1,
+        "focus": 1
+      },
+      "hold": 17
+    },
+    {
+      "actions": {},
+      "hold": 291
+    },
+    {
+      "actions": {
+        "focus": 1
+      }
+    }
+  ],
+  "ui_observations": [
+    {
+      "at": 0,
+      "viewport": [
+        390,
+        844
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/disabled",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/normal/background",
+          "op": "eq",
+          "value": [
+            0.07999999821186066,
+            0.3799999952316284,
+            0.3799999952316284,
+            1.0
+          ]
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/text/plain_text",
+          "op": "eq",
+          "value": "FOCUS / F"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/visible",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000114/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/routing/active_modal",
+          "op": "eq",
+          "value": null
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        }
+      ]
+    },
+    {
+      "at": 1,
+      "viewport": [
+        390,
+        844
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/disabled",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/normal/background",
+          "op": "eq",
+          "value": [
+            0.029999999329447746,
+            0.1899999976158142,
+            0.23999999463558197,
+            1.0
+          ]
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/text/plain_text",
+          "op": "eq",
+          "value": "FOCUS ACTIVE"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/visible",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000114/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/routing/active_modal",
+          "op": "eq",
+          "value": null
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        }
+      ]
+    },
+    {
+      "at": 181,
+      "viewport": [
+        390,
+        844
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/disabled",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/normal/background",
+          "op": "eq",
+          "value": [
+            0.029999999329447746,
+            0.1899999976158142,
+            0.23999999463558197,
+            1.0
+          ]
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/text/plain_text",
+          "op": "eq",
+          "value": "RECHARGING"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/visible",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000114/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/routing/active_modal",
+          "op": "eq",
+          "value": null
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        }
+      ]
+    },
+    {
+      "at": 201,
+      "viewport": [
+        390,
+        844
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/disabled",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/normal/background",
+          "op": "eq",
+          "value": [
+            0.029999999329447746,
+            0.1899999976158142,
+            0.23999999463558197,
+            1.0
+          ]
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/text/plain_text",
+          "op": "eq",
+          "value": "RECHARGING"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000114/interactive",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/routing/active_modal",
+          "op": "eq",
+          "value": "10000000-0000-4000-8000-000000000110"
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        }
+      ]
+    },
+    {
+      "at": 210,
+      "viewport": [
+        390,
+        844
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/disabled",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/normal/background",
+          "op": "eq",
+          "value": [
+            0.029999999329447746,
+            0.1899999976158142,
+            0.23999999463558197,
+            1.0
+          ]
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/text/plain_text",
+          "op": "eq",
+          "value": "RECHARGING"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000114/interactive",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/routing/active_modal",
+          "op": "eq",
+          "value": "10000000-0000-4000-8000-000000000110"
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/rect/1",
+          "op": "gt",
+          "value": 235
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/rect/1",
+          "op": "lt",
+          "value": 267
+        }
+      ]
+    },
+    {
+      "at": 220,
+      "viewport": [
+        390,
+        844
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/disabled",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/normal/background",
+          "op": "eq",
+          "value": [
+            0.029999999329447746,
+            0.1899999976158142,
+            0.23999999463558197,
+            1.0
+          ]
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/text/plain_text",
+          "op": "eq",
+          "value": "RECHARGING"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000114/interactive",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/routing/active_modal",
+          "op": "eq",
+          "value": "10000000-0000-4000-8000-000000000110"
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/rect/1",
+          "op": "eq",
+          "value": 267
+        }
+      ]
+    },
+    {
+      "at": 241,
+      "viewport": [
+        390,
+        844
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/disabled",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/normal/background",
+          "op": "eq",
+          "value": [
+            0.029999999329447746,
+            0.1899999976158142,
+            0.23999999463558197,
+            1.0
+          ]
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/text/plain_text",
+          "op": "eq",
+          "value": "RECHARGING"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000114/interactive",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/routing/active_modal",
+          "op": "eq",
+          "value": "10000000-0000-4000-8000-000000000110"
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        }
+      ]
+    },
+    {
+      "at": 250,
+      "viewport": [
+        390,
+        844
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/disabled",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/normal/background",
+          "op": "eq",
+          "value": [
+            0.029999999329447746,
+            0.1899999976158142,
+            0.23999999463558197,
+            1.0
+          ]
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/text/plain_text",
+          "op": "eq",
+          "value": "RECHARGING"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000114/interactive",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/routing/active_modal",
+          "op": "eq",
+          "value": "10000000-0000-4000-8000-000000000110"
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/rect/1",
+          "op": "gt",
+          "value": 235
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/rect/1",
+          "op": "lt",
+          "value": 267
+        }
+      ]
+    },
+    {
+      "at": 259,
+      "viewport": [
+        390,
+        844
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/disabled",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/normal/background",
+          "op": "eq",
+          "value": [
+            0.029999999329447746,
+            0.1899999976158142,
+            0.23999999463558197,
+            1.0
+          ]
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/text/plain_text",
+          "op": "eq",
+          "value": "RECHARGING"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/visible",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000114/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/routing/active_modal",
+          "op": "eq",
+          "value": null
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        }
+      ]
+    },
+    {
+      "at": 541,
+      "viewport": [
+        390,
+        844
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/disabled",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/normal/background",
+          "op": "eq",
+          "value": [
+            0.07999999821186066,
+            0.3799999952316284,
+            0.3799999952316284,
+            1.0
+          ]
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/text/plain_text",
+          "op": "eq",
+          "value": "FOCUS / F"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/visible",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000114/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/routing/active_modal",
+          "op": "eq",
+          "value": null
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        }
+      ]
+    },
+    {
+      "at": 550,
+      "viewport": [
+        390,
+        844
+      ],
+      "assertions": [
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/disabled",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/visual/normal/background",
+          "op": "eq",
+          "value": [
+            0.029999999329447746,
+            0.1899999976158142,
+            0.23999999463558197,
+            1.0
+          ]
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000107/text/plain_text",
+          "op": "eq",
+          "value": "FOCUS ACTIVE"
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000110/visible",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/elements/10000000-0000-4000-8000-000000000114/interactive",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "/routing/active_modal",
+          "op": "eq",
+          "value": null
+        },
+        {
+          "path": "/diagnostics",
+          "op": "eq",
+          "value": []
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/resources/workshop.state@1/shots",
+      "op": "eq",
+      "value": 0
+    },
+    {
+      "path": "/resources/workshop.state@1/aim_x",
+      "op": "eq",
+      "value": 0
+    },
+    {
+      "path": "/resources/workshop.state@1/focus_activations",
+      "op": "eq",
+      "value": 2
+    },
+    {
+      "path": "/resources/workshop.state@1/focus_active_ticks",
+      "op": "eq",
+      "value": 180
+    },
+    {
+      "path": "/resources/workshop.panel@1/open",
+      "op": "eq",
+      "value": false
+    },
+    {
+      "path": "/resources/workshop.panel@1/closing",
+      "op": "eq",
+      "value": false
+    },
+    {
+      "path": "/resources/workshop.panel@1/motion",
+      "op": "eq",
+      "value": null
+    }
+  ]
+}

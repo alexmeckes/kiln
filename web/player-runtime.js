@@ -55,6 +55,7 @@ export async function loadRenderAssets(
   // admission so an exported material never relies on an unrelated cache entry.
   const groups = [
     ['missing_assets', 'import_glb', 'mesh'],
+    ['missing_instance_tables', 'import_instance_table', 'instance_table'],
     ['missing_material_programs', 'import_material_program', 'material_program'],
     ['missing_textures', 'import_texture', 'texture'],
   ];
@@ -210,7 +211,8 @@ export class WorldAssetPreloader {
       plan.assets.length > 4096 ||
       plan.assets.some(
         (asset) =>
-          !validId(asset.id) || !['mesh', 'texture', 'material_program'].includes(asset.kind),
+          !validId(asset.id) ||
+          !['mesh', 'texture', 'material_program', 'instance_table'].includes(asset.kind),
       )
     )
       throw new Error('Invalid world preload plan');
@@ -474,7 +476,7 @@ class SharedResourceLoader {
       if (
         typeof asset.id !== 'string' ||
         !/^[0-9a-f]{64}$/.test(asset.id) ||
-        !['mesh', 'texture', 'material_program'].includes(asset.kind)
+        !['mesh', 'texture', 'material_program', 'instance_table'].includes(asset.kind)
       )
         throw new Error('Invalid preload asset');
       assets.set(`${asset.kind}:${asset.id}`, asset);
@@ -566,12 +568,12 @@ class SharedResourceLoader {
 // per yielded browser turn. A single decoder/upload is not preemptible; timings
 // make that limit visible rather than promising a frame-time guarantee.
 const renderStaging = new WeakMap();
-const emptyReferences = () => ({ meshes: [], textures: [], programs: [] });
+const emptyReferences = () => ({ meshes: [], textures: [], programs: [], instance_tables: [] });
 function mergedReferences(base, extra) {
   return Object.fromEntries(
-    ['meshes', 'textures', 'programs'].map((kind) => [
+    ['meshes', 'textures', 'programs', 'instance_tables'].map((kind) => [
       kind,
-      [...new Set([...base[kind], ...extra[kind]])],
+      [...new Set([...(base[kind] || []), ...(extra[kind] || [])])],
     ]),
   );
 }
@@ -612,7 +614,12 @@ export class WorldRenderStager {
       ? Object.entries(this.record.warm).every(([kind, ids]) =>
           ids.every((id) =>
             this.renderer.has_render_asset(
-              { meshes: 'mesh', textures: 'texture', programs: 'material_program' }[kind],
+              {
+                meshes: 'mesh',
+                textures: 'texture',
+                programs: 'material_program',
+                instance_tables: 'instance_table',
+              }[kind],
               id,
             ),
           ),
@@ -641,6 +648,16 @@ export class WorldRenderStager {
     // Foreground admission waits only for a currently running device operation,
     // never all speculative downloads or future yielded work.
     await this.operation?.catch(() => {});
+  }
+  async detach(renderer) {
+    if (this.renderer !== renderer) return;
+    await this.suspend();
+    if (this.renderer !== renderer) return;
+    // The host is about to free this device. Future refresh/cancel/status calls
+    // must not access its Wasm wrapper, even when encoded warm bytes survive.
+    this.record = null;
+    this.pipeline = null;
+    this.renderer = null;
   }
   start(plan, loading, preloader, renderer, owners) {
     this.cancel({ clear: true });
@@ -704,15 +721,19 @@ export class WorldRenderStager {
           report.deferred++;
           continue;
         }
-        const key = { mesh: 'meshes', texture: 'textures', material_program: 'programs' }[
-          asset.kind
-        ];
+        const key = {
+          mesh: 'meshes',
+          texture: 'textures',
+          material_program: 'programs',
+          instance_table: 'instance_tables',
+        }[asset.kind];
         try {
           if (!renderer.has_render_asset(asset.kind, asset.id)) {
             const method = {
               mesh: 'import_glb',
               texture: 'import_texture',
               material_program: 'import_material_program',
+              instance_table: 'import_instance_table',
             }[asset.kind];
             await measure(() => renderer[method](asset.id, new Uint8Array(bytes)));
           }
@@ -839,14 +860,21 @@ export function retainRenderAssets(renderer, simulations) {
   if (!renderer?.render_asset_ids || !renderer?.retain_render_assets) return;
   const meshes = new Set(),
     textures = new Set(),
-    programs = new Set();
+    programs = new Set(),
+    instanceTables = new Set();
   for (const simulation of simulations.filter(Boolean)) {
     const references = JSON.parse(renderer.render_asset_ids(simulation));
     references.meshes.forEach((id) => meshes.add(id));
     references.textures.forEach((id) => textures.add(id));
     (references.programs || []).forEach((id) => programs.add(id));
+    (references.instance_tables || []).forEach((id) => instanceTables.add(id));
   }
-  const references = { meshes: [...meshes], textures: [...textures], programs: [...programs] };
+  const references = {
+    meshes: [...meshes],
+    textures: [...textures],
+    programs: [...programs],
+    instance_tables: [...instanceTables],
+  };
   const staged = renderStaging.get(renderer);
   if (staged) staged.base = references;
   renderer.retain_render_assets(
@@ -865,6 +893,7 @@ export async function admitPreparedScene({
   preloader,
   onImport,
   onActivated,
+  recoverRenderer,
   submit = (candidate) => renderer.draw(candidate),
 }) {
   const status = sessionStatus(owner);
@@ -873,11 +902,25 @@ export async function admitPreparedScene({
   if (!token.isCurrent()) throw new DOMException('Superseded transition', 'AbortError');
   let candidate = owner.take_prepared(status.epoch);
   try {
-    retainRenderAssets(renderer, [owner, candidate, ...retained]);
-    await loadRenderAssets(renderer, candidate, assetUrl, { ...token, onImport, preloader });
-    if (!token.isCurrent()) throw new DOMException('Superseded transition', 'AbortError');
-    configureGameCamera(renderer, candidate);
-    submit(candidate);
+    const admit = async () => {
+      retainRenderAssets(renderer, [owner, candidate, ...retained]);
+      await loadRenderAssets(renderer, candidate, assetUrl, { ...token, onImport, preloader });
+      if (!token.isCurrent()) throw new DOMException('Superseded transition', 'AbortError');
+      configureGameCamera(renderer, candidate);
+      submit(candidate);
+    };
+    try {
+      await admit();
+    } catch (failure) {
+      // Retain the original prepared candidate: reconstruction must never rerun
+      // destination startup or consume the transition ticket a second time.
+      if (!recoverRenderer || !token.isCurrent()) throw failure;
+      const replacement = await recoverRenderer(failure, [owner, candidate, ...retained], token);
+      if (!replacement) throw failure;
+      renderer = replacement;
+      if (!token.isCurrent()) throw new DOMException('Superseded transition', 'AbortError');
+      await admit();
+    }
     // wasm-bindgen consumes candidate here, including when Rust rejects its ticket.
     const consumed = candidate;
     candidate = null;

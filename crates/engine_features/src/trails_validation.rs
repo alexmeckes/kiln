@@ -21,6 +21,12 @@ fn curve_times(times: impl Iterator<Item = f32>) -> bool {
             .all(|pair| pair[0].is_finite() && pair[0] < pair[1])
 }
 pub fn validate_trail_emitter(source: &TrailEmitter) -> Result<(), String> {
+    if !source.soft_distance.is_finite()
+        || !(0. ..=100.).contains(&source.soft_distance)
+        || (source.soft_distance > 0. && source.dimension != TrailDimension::Billboard)
+    {
+        return Err("Soft trails require billboards and a finite fade distance 0..100".into());
+    }
     if !(2..=MAX_TRAIL_POINTS_PER_EMITTER).contains(&source.capacity)
         || !(2..=3600).contains(&source.lifetime_ticks)
         || !(1..=60).contains(&source.sample_interval_ticks)
@@ -158,12 +164,16 @@ pub(super) fn frames(
 }
 pub(super) fn validate_population(world: &EngineWorld) -> Result<(), String> {
     let ids = world.query::<TrailEmitter>();
-    let capacity: u64 = ids
-        .iter()
-        .map(|id| u64::from(world.get::<TrailEmitter>(id).unwrap().capacity))
-        .sum();
+    let capacity: u64 = crate::particles::attached_trails::world_capacity(world)
+        + ids
+            .iter()
+            .map(|id| u64::from(world.get::<TrailEmitter>(id).unwrap().capacity))
+            .sum::<u64>();
     if ids.len() > MAX_TRAIL_EMITTERS || capacity > u64::from(MAX_WORLD_TRAIL_POINTS) {
-        return Err("Trail world exceeds 32 emitters or 4096 reserved points".into());
+        return Err(
+            "Trail world exceeds 32 standalone emitters or 4096 combined reserved trail points"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -171,6 +181,13 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     let mut count = 0;
     let mut capacity = 0u64;
+    for entity in scene.entities.values() {
+        if let Some(value) = entity.components.get(crate::PARTICLE_EMITTER)
+            && let Ok(source) = serde_json::from_value::<crate::ParticleEmitter>(value.clone())
+        {
+            capacity += crate::particles::attached_trails::reserved(&source);
+        }
+    }
     for (id, entity) in &scene.entities {
         let path = format!("/entities/{id}/components/{TRAIL_EMITTER}");
         if let Some(value) = entity.components.get(TRAIL_EMITTER) {
@@ -214,7 +231,7 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         errors.push(Diagnostic::new(
             "trail_capacity",
             "/entities",
-            "At most 32 trail emitters and 4096 reserved points",
+            "At most 32 standalone trail emitters and 4096 combined reserved trail points",
         ));
     }
     errors

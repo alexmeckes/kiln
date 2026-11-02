@@ -249,6 +249,8 @@ pub fn ui_scene(world: &EngineWorld) -> Result<Scene, String> {
         let mut components = BTreeMap::new();
         copy::<UiElement>(world, &id, UI, &mut components)?;
         copy::<UiLayout>(world, &id, UI_LAYOUT, &mut components)?;
+        copy::<crate::UiMask>(world, &id, crate::UI_MASK, &mut components)?;
+        copy::<crate::UiViewport>(world, &id, crate::UI_VIEWPORT, &mut components)?;
         copy::<crate::UiPopup>(world, &id, crate::UI_POPUP, &mut components)?;
         copy::<crate::UiFocusScope>(world, &id, crate::UI_FOCUS_SCOPE, &mut components)?;
         copy::<crate::UiDragSource>(world, &id, crate::UI_DRAG_SOURCE, &mut components)?;
@@ -293,6 +295,21 @@ pub fn ui_scene(world: &EngineWorld) -> Result<Scene, String> {
                 parent: None,
                 components: BTreeMap::new(),
             });
+        }
+    }
+    if !world.query::<crate::UiViewport>().is_empty() {
+        for id in world.query::<engine_core::RenderPipeline>() {
+            let entity = entities.entry(id.clone()).or_insert_with(|| EntityDef {
+                label: world.label(&id).unwrap_or_default().into(),
+                parent: None,
+                components: BTreeMap::new(),
+            });
+            copy::<engine_core::RenderPipeline>(
+                world,
+                &id,
+                "engine.render_pipeline@1",
+                &mut entity.components,
+            )?;
         }
     }
     // Locale dependencies need not have UI themselves. Retain only the catalogs

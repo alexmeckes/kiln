@@ -1,0 +1,221 @@
+{
+  "passed": true,
+  "date": "2026-10-31",
+  "base_commit": "eaf640f899801928966077cdb5b68b59a3b0dcad",
+  "scope": "Renderer-only, view-local decal clipping scratch, shared requested-receiver lookup and triangle-input reuse. No simulation, save, shader or game changes.",
+  "profile": "dev, existing SDK cache, Cargo -j2; no timing/profile gate",
+  "source_sha256": {
+    "crates/engine_render/src/renderer.rs": "b7ece1e4ab3997215eefa7af7311d65bfa9dae57ac73796a2b7b0623e7b14b6a",
+    "crates/engine_render/src/renderer_decals.rs": "1ac1ec9bd0fc4bbe165bcafabe5c1f718d677f1c3a92d7de9ddc6e0d74bca0c4",
+    "crates/engine_render/src/renderer_decal_clip.rs": "997ff1622a69d23088be91c05da489048ad7b3c036fd849293ec8becffe21b14",
+    "crates/engine_render/src/renderer_decal_receivers.rs": "223f6742605952dc46e31f69432227ad370b3262e026f6f1b95f061f9ae61a6c",
+    "crates/engine_render/tests/decal_work.rs": "be10b5c403d483672f8748c0e2c23e4d788a25e72d0672fcafd6a2240110de66",
+    "crates/engine_render/examples/runtime_rendering.rs": "ce7b2440493242d1ae1041441aa6eca38203d94276db08680f6de1a969d1adc7",
+    "crates/engine_render/examples/support/decal_work.rs": "96339e1c0004edb4569f2573b0ed4d6cb153f4cd9c44ab0975c2ed055ee19317",
+    "scripts/fixtures/runtime-rendering.mjs": "fe4bb787b7d8f7a19a23682e66a9415f44fd3a5fbd81ba78fdb80d2661a6bc49",
+    "scripts/check-decal-work.py": "3adb5449be9903ec2c4dd451431f00d3ed08a774712b0545073996135fcec7bf"
+  },
+  "toolchain": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "cpu_work_tests": [
+    {
+      "new_entity_visits": 2048,
+      "old_entity_visits": 129056,
+      "receiver_queries": 64
+    },
+    {
+      "exact_vertex_bits": true,
+      "new_calls": 0,
+      "new_requested_bytes": 0,
+      "old_calls": 54795,
+      "old_requested_bytes": 2836728,
+      "triangles": 10006
+    }
+  ],
+  "native_work_comparison": {
+    "passed": true,
+    "exact_native_pixel_cases": 172,
+    "timing_gate": false,
+    "scope": "Exact pixels, full projected scenes and save restoration; work/allocation counts only. Hidden decals still require receiver admission and may pay bounded index allocation.",
+    "cases": [
+      {
+        "name": "decal_work_clipped",
+        "before": {
+          "effects": {
+            "decal_input_triangles": 768,
+            "decal_output_triangles": 256,
+            "decals": "explicit receiver clipping, read-only",
+            "mesh_particle_triangles": 0,
+            "receiver_lookup_entity_visits": 34848,
+            "soft_depth": "opaque prepass, view-space metres"
+          },
+          "rust_allocation_calls": 7110,
+          "rust_requested_bytes": 7977122
+        },
+        "after": {
+          "effects": {
+            "decal_input_triangles": 768,
+            "decal_output_triangles": 256,
+            "decals": "explicit receiver clipping, read-only",
+            "mesh_particle_triangles": 0,
+            "receiver_lookup_entity_visits": 576,
+            "soft_depth": "opaque prepass, view-space metres"
+          },
+          "rust_allocation_calls": 5974,
+          "rust_requested_bytes": 7870586
+        }
+      },
+      {
+        "name": "decal_work_shifted",
+        "before": {
+          "effects": {
+            "decal_input_triangles": 768,
+            "decal_output_triangles": 256,
+            "decals": "explicit receiver clipping, read-only",
+            "mesh_particle_triangles": 0,
+            "receiver_lookup_entity_visits": 34848,
+            "soft_depth": "opaque prepass, view-space metres"
+          },
+          "rust_allocation_calls": 7302,
+          "rust_requested_bytes": 7995554
+        },
+        "after": {
+          "effects": {
+            "decal_input_triangles": 768,
+            "decal_output_triangles": 256,
+            "decals": "explicit receiver clipping, read-only",
+            "mesh_particle_triangles": 0,
+            "receiver_lookup_entity_visits": 576,
+            "soft_depth": "opaque prepass, view-space metres"
+          },
+          "rust_allocation_calls": 5974,
+          "rust_requested_bytes": 7870586
+        }
+      },
+      {
+        "name": "decal_work_rotated",
+        "before": {
+          "effects": {
+            "decal_input_triangles": 768,
+            "decal_output_triangles": 256,
+            "decals": "explicit receiver clipping, read-only",
+            "mesh_particle_triangles": 0,
+            "receiver_lookup_entity_visits": 34848,
+            "soft_depth": "opaque prepass, view-space metres"
+          },
+          "rust_allocation_calls": 7046,
+          "rust_requested_bytes": 7970978
+        },
+        "after": {
+          "effects": {
+            "decal_input_triangles": 768,
+            "decal_output_triangles": 256,
+            "decals": "explicit receiver clipping, read-only",
+            "mesh_particle_triangles": 0,
+            "receiver_lookup_entity_visits": 576,
+            "soft_depth": "opaque prepass, view-space metres"
+          },
+          "rust_allocation_calls": 5974,
+          "rust_requested_bytes": 7870586
+        }
+      },
+      {
+        "name": "decal_work_hidden",
+        "before": {
+          "effects": {
+            "decal_input_triangles": 0,
+            "decal_output_triangles": 0,
+            "decals": "explicit receiver clipping, read-only",
+            "mesh_particle_triangles": 0,
+            "receiver_lookup_entity_visits": 34848,
+            "soft_depth": "opaque prepass, view-space metres"
+          },
+          "rust_allocation_calls": 5456,
+          "rust_requested_bytes": 4738670
+        },
+        "after": {
+          "effects": {
+            "decal_input_triangles": 0,
+            "decal_output_triangles": 0,
+            "decals": "explicit receiver clipping, read-only",
+            "mesh_particle_triangles": 0,
+            "receiver_lookup_entity_visits": 576,
+            "soft_depth": "opaque prepass, view-space metres"
+          },
+          "rust_allocation_calls": 5469,
+          "rust_requested_bytes": 4743254
+        }
+      }
+    ],
+    "negative_controls": 5
+  },
+  "verification": {
+    "renderer_unit_tests": 120,
+    "device_free_work_tests": 2,
+    "clipping_oracle": "10,006 cases, exact ordered f32 vertex bits; warmed clipping 54,795 -> 0 allocations. Fixed scratch has 192 vertices per bank, two banks, no convexity assumption required for bound.",
+    "receiver_oracle": "Original selection and owner order; duplicate/missing IDs, no owners and over-limit rejection.",
+    "native_rendered_cases": 172,
+    "native_exact_baseline_pixel_cases": 172,
+    "webgpu_rendered_cases": 172,
+    "webgl_rendered_cases": 110,
+    "webgl_expected_compute_rejections": 62,
+    "unchanged_prior_browser_cases_per_backend": 168,
+    "new_decal_cases_per_backend": 4,
+    "native_wasm": "Complete decal scenes and geometry/receiver work receipts match; exact saved pixels, visible shifted/rotated/hidden counterfactuals.",
+    "native_rejection_recovery": "Missing receiver and excess projector reject; valid subsequent draw preserves original pixels.",
+    "report_negative_controls": 5,
+    "host_checks": 51,
+    "clippy": "Native renderer all targets and renderer/web release Wasm WebGL, warnings denied.",
+    "format": "Cargo fmt plus repository Prettier check passed.",
+    "catalog": "Native CLI and production Wasm component catalogs match."
+  },
+  "limits": [
+    "No frame-time or FPS claim; counts exclude backend-thread and driver allocations.",
+    "Receiver visit count excludes projector discovery and ordered-map comparisons.",
+    "Hidden-decal case pays 13 extra allocation calls and 4,584 requested bytes for bounded indexing.",
+    "Scratch is view-local and bounded; the renderer as a whole still allocates.",
+    "Native GPU execution here is Metal; no mobile or other desktop OS performance claim."
+  ],
+  "fixture_corrections": [
+    "Rejection probe clears the duplicated render-pipeline field so it reaches the intended decal limit.",
+    "Both native baseline and candidate were refreshed with explicit presentation defaults and live browser mode; full native/Wasm scene equality remains strict. Earlier failed probe artifacts retained."
+  ],
+  "storage": {
+    "disposable_project_or_cache_created": false,
+    "removed_allocated_bytes": 228093952,
+    "removed_executables": 4,
+    "retained_cli_verified": true,
+    "sdk_target_approx_gib": 27,
+    "evidence_budget": {
+      "allocated_bytes": 7432093696,
+      "limit_bytes": 8589934592,
+      "within_budget": true
+    },
+    "note": "Hard-linked aliases counted once only when all links were removed; APFS shared extents may reduce physical reclamation.",
+    "retained_task_evidence_allocated_bytes": 92270592
+  },
+  "evidence_root": "test-results/decal-work-20261031",
+  "artifact_sha256": {
+    "test-results/decal-work-20261031/baseline-explicit-source.json": "4df13976d56a40455fe6bbe4b14d72ca31e4445dc309c1bffaed222beafb5ccf",
+    "test-results/decal-work-20261031/baseline.patch": "901f76e536a1b08452bd2a77806163559b1c8dca002ac6bd3f7d403934fb33c5",
+    "test-results/decal-work-20261031/baseline-explicit-native/native.json": "fa7a87828dfce17e7b200664d9dbd64ba0620d7d56b5537b8865ef9509803417",
+    "test-results/decal-work-20261031/baseline-explicit-native/fixture.json": "d3c5421578ea802f7d20e96b0f6a303921f799d1b9273e2381cc643a9f5606a8",
+    "test-results/decal-work-20261031/native/native.json": "55204510cd9aa30c1678d1c659c29598b15b3f23c324dc5cc73d9637831a6b69",
+    "test-results/decal-work-20261031/native/fixture.json": "d3c5421578ea802f7d20e96b0f6a303921f799d1b9273e2381cc643a9f5606a8",
+    "test-results/decal-work-20261031/comparison-explicit.json": "937d378e4e63cba81442e320aacc87d3be744e50c124b5bf03fc0095a9b63d36",
+    "test-results/decal-work-20261031/work-tests.log": "e08c05c345765c587edf4bd6dabd093d9a1279c5e1188caf344469fd2ea096c8",
+    "test-results/decal-work-20261031/native-tests.log": "7cba1d7be6add4304385c6a01b466f70051bcef3db094c7d63d28da5d68e00f6",
+    "test-results/decal-work-20261031/final-clippy-native.log": "3183ed00c79b90fe629ad00a1d4747ae005b9cc7c13516cf776d185807c5cfbd",
+    "test-results/decal-work-20261031/clippy-wasm.log": "44af3089f31eef9840f55469e4205b4f25fc39a360deede24acacca73c3306d2",
+    "test-results/decal-work-20261031/wasm-build.log": "4d8dacfa8af0828d5b5ebbdbba1d8dbe892b83a86b48e53562a2cc02899a0b6c",
+    "test-results/decal-work-20261031/browser/webgpu.json": "310b1a901c95cb89693e8f346d0ddc2dcb6fd63ba2e35e37623173232ee832f6",
+    "test-results/decal-work-20261031/browser/webgl.json": "af4633511a50e36961a56efb3cca54341beaff36b4dc6ef5d153ee7dab1b93eb",
+    "test-results/decal-work-20261031/browser-equivalence.json": "234e8889c7d75c47f5c46db86f987ff77b7308f3475c1e514ba4f2c0966b078e",
+    "test-results/decal-work-20261031/host.log": "350998b2bbe68f9c9823a6ca613e1e0d53b48c102ba1fbc05d07fd83b6dc96ae",
+    "test-results/decal-work-20261031/format.log": "f6f523fd6869aecb7fee709100df2ce7d06c56ca90d5d8481458d4e755aa1bbb",
+    "test-results/decal-work-20261031/final-format.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "test-results/decal-work-20261031/refreshed-stages.log": "f153eb0e561335b074496155760284e4a16b177db80c025801496ac51f099e6b",
+    "test-results/decal-work-20261031/storage-cleanup.json": "bcb7a4debd78aca2b021448a5ec0be979ea5c029b58f1a3b52e9620c7e693699",
+    "test-results/decal-work-20261031/evidence-budget-final.json": "34a16d66729af7ddbe8e1aadb9b18378939033fa800e1c70ec62db298f6d8a78"
+  },
+  "production_wasm_sha256": "7562e9702367d61fcb8c45c3efa601a95a881fff5e464ffa16dde44495605314"
+}

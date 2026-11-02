@@ -47,4 +47,3 @@ the dither crossfade. The example's `--palette FILE.json` replaces `palette48.js
 their strips were generated from. The LUT strips are admitted as texture assets under
 their sha256 ids, and `fixture.json` carries their bytes for the browser check. See
 `palette/README.md` for the strip layout.
-

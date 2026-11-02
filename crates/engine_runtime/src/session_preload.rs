@@ -80,7 +80,10 @@ impl WorldSession {
                     // would defeat paging even if the host fetched every page.
                     if !matches!(
                         reference.kind,
-                        AssetKind::Mesh | AssetKind::Texture | AssetKind::MaterialProgram
+                        AssetKind::Mesh
+                            | AssetKind::Texture
+                            | AssetKind::MaterialProgram
+                            | AssetKind::InstanceTable
                     ) {
                         continue;
                     }

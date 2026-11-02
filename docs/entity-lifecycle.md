@@ -151,6 +151,9 @@ prefab remapping and incarnation guards for new deferred work remain unchanged.
 [Transform constraints](transform-constraints.md) use this policy to hold their
 historical sample until expiry is observed, including after save/load.
 
+For fixed-capacity reuse of prepared fragments, see [entity pools](entity-pools.md).
+Each acquisition creates fresh member incarnations; idle slots have no live entities.
+
 ## Runtime prefab instantiation
 
 Call `expand_prefab(template, instance, registry)`, then publish `expansion.entities`

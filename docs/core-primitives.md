@@ -356,3 +356,9 @@ ownership scopes; cancellation recomputes from the current base without undoing
 other effects. Consumers explicitly use the resolved scalar through their
 subsystem's existing authority. The bounded ledger and incarnation bindings
 restore exactly without reapplying gameplay effects.
+
+## Scarce capacity
+
+[Ownership-scoped reservations](reservations.md) coordinate limited capacity with
+strict FIFO waiting, all-or-nothing grants and explicit receipt retirement. They
+reuse entity incarnations and action scopes; game code decides what a grant allows.

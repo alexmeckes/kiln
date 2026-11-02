@@ -18,6 +18,8 @@ pub const SCOPES: &str = "$scopes";
 /// Typed scalar bases and scoped modifier contributions. This broad ledger
 /// capability grants no direct references to arbitrary components or resources.
 pub const VALUES: &str = "$values";
+/// Scene-local capacity pools, requests and terminal receipts.
+pub const RESERVATIONS: &str = "$reservations";
 pub type CheckedSystemFn = fn(&mut SystemWorld<'_>, &TickContext) -> Result<(), String>;
 
 #[derive(Clone, Copy)]
@@ -202,6 +204,68 @@ impl SystemWorld<'_> {
         self.world.release_scope(scope)
     }
 
+    pub fn create_reservation_pool(
+        &mut self,
+        owner: &deferred_commands::EntityLifetime,
+        capacity: u16,
+    ) -> Result<reservations::ReservationPoolId, String> {
+        self.permit(RESERVATIONS, true)?;
+        self.permit(ENTITIES, false)?;
+        self.world.create_reservation_pool(owner, capacity)
+    }
+    pub fn reservation_pool(
+        &self,
+        id: &reservations::ReservationPoolId,
+    ) -> Result<Option<reservations::ReservationPoolObservation>, String> {
+        self.permit(RESERVATIONS, false)?;
+        self.world.reservation_pool(id)
+    }
+    pub fn remove_reservation_pool(
+        &mut self,
+        id: &reservations::ReservationPoolId,
+    ) -> Result<bool, String> {
+        self.permit(RESERVATIONS, true)?;
+        self.world.remove_reservation_pool(id)
+    }
+    pub fn request_reservation(
+        &mut self,
+        pool: &reservations::ReservationPoolId,
+        scope: &scopes::ScopeId,
+        units: u16,
+    ) -> Result<reservations::ReservationId, String> {
+        self.permit(RESERVATIONS, true)?;
+        self.permit(SCOPES, false)?;
+        self.permit(ENTITIES, false)?;
+        self.world.request_reservation(pool, scope, units)
+    }
+    pub fn reservation_observation(
+        &self,
+        id: &reservations::ReservationId,
+    ) -> Result<Option<reservations::ReservationObservation>, String> {
+        self.permit(RESERVATIONS, false)?;
+        self.world.reservation_observation(id)
+    }
+    pub fn reservation_is_held(&self, id: &reservations::ReservationId) -> Result<bool, String> {
+        self.permit(RESERVATIONS, false)?;
+        self.permit(SCOPES, false)?;
+        self.permit(ENTITIES, false)?;
+        self.world.reservation_is_held(id)
+    }
+    pub fn release_reservation(
+        &mut self,
+        id: &reservations::ReservationId,
+    ) -> Result<bool, String> {
+        self.permit(RESERVATIONS, true)?;
+        self.world.release_reservation(id)
+    }
+    pub fn take_reservation_receipt(
+        &mut self,
+        id: &reservations::ReservationId,
+    ) -> Result<Option<reservations::ReservationObservation>, String> {
+        self.permit(RESERVATIONS, true)?;
+        self.world.take_reservation_receipt(id)
+    }
+
     /// Create a scalar owned by an explicitly observed entity incarnation.
     pub fn create_scalar_value<K: Send + Sync + 'static>(
         &mut self,
@@ -338,6 +402,18 @@ impl SystemWorld<'_> {
     ) -> Result<(), String> {
         self.permit(T::NAME, true)?;
         batch.publish_message(self.world, value)?;
+        Ok(())
+    }
+
+    pub fn guard_atomic_reservation(
+        &self,
+        batch: &mut crate::atomic_commands::AtomicCommandBatch,
+        id: &reservations::ReservationId,
+    ) -> Result<(), String> {
+        self.permit(RESERVATIONS, false)?;
+        self.permit(SCOPES, false)?;
+        self.permit(ENTITIES, false)?;
+        batch.guard_reservation(self.world, id)?;
         Ok(())
     }
 
@@ -699,6 +775,15 @@ pub(crate) fn validate(registry: &Registry, systems: &[RegisteredSystem]) -> Res
             return Err(format!("System {} exceeds 128 access declarations", d.name));
         }
         for name in d.reads.iter().chain(&d.writes) {
+            if name == RESERVATIONS {
+                if !registry.resources.contains_key(reservations::RESERVATIONS) {
+                    return Err(format!(
+                        "System {} declares {RESERVATIONS} without ReservationsPlugin",
+                        d.name
+                    ));
+                }
+                continue;
+            }
             if name == VALUES {
                 if !value_modifiers::installed(registry) {
                     return Err(format!(

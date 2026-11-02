@@ -1,6 +1,7 @@
 use engine_features::*;
 fn observation() -> UiCollectionTouchObservation {
     UiCollectionTouchObservation {
+        clip_masks: Vec::new(),
         buttons: vec![],
         entity: "d6000000-0000-4000-8000-000000000001".into(),
         generation: 1,

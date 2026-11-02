@@ -54,6 +54,7 @@ fn resolve(scene: &Scene, viewport: [f32; 2]) -> UiLayoutReport {
     resolve_ui_layout(
         scene,
         &UiLayoutRequest {
+            device: None,
             viewport,
             scroll: BTreeMap::new(),
         },
@@ -236,6 +237,7 @@ fn scrolling_clamps_offsets_and_intersects_every_ancestor_clip() {
         component(&mut scene, index, UI)["action"] = json!("select");
     }
     let request = UiLayoutRequest {
+        device: None,
         viewport: [300., 200.],
         scroll: BTreeMap::from([(id(1), [999., 999.])]),
     };
@@ -253,6 +255,7 @@ fn scrolling_clamps_offsets_and_intersects_every_ancestor_clip() {
     let negative = resolve_ui_layout(
         &scene,
         &UiLayoutRequest {
+            device: None,
             scroll: BTreeMap::from([(id(1), [-10., -20.])]),
             ..request
         },
@@ -375,6 +378,7 @@ fn malformed_tree_bounds_controls_and_scroll_requests_fail_before_layout() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [100., 100.],
                 scroll: BTreeMap::new()
             }
@@ -392,6 +396,7 @@ fn malformed_tree_bounds_controls_and_scroll_requests_fail_before_layout() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [100., 100.],
                 scroll: BTreeMap::new()
             }
@@ -403,10 +408,12 @@ fn malformed_tree_bounds_controls_and_scroll_requests_fail_before_layout() {
     component(&mut scene, 1, UI_LAYOUT)["parent"] = Value::Null;
     for request in [
         UiLayoutRequest {
+            device: None,
             viewport: [f32::NAN, 100.],
             scroll: BTreeMap::new(),
         },
         UiLayoutRequest {
+            device: None,
             viewport: [100., 100.],
             scroll: BTreeMap::from([(id(1), [0., 0.])]),
         },
@@ -425,6 +432,7 @@ fn malformed_tree_bounds_controls_and_scroll_requests_fail_before_layout() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [100., 100.],
                 scroll: BTreeMap::new()
             }
@@ -441,6 +449,7 @@ fn malformed_tree_bounds_controls_and_scroll_requests_fail_before_layout() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [100., 100.],
                 scroll: BTreeMap::new()
             }
@@ -486,6 +495,7 @@ fn ancestry_limit_and_registered_scene_validation_are_enforced() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [100., 100.],
                 scroll: BTreeMap::new()
             }
@@ -518,6 +528,7 @@ fn diagnostic_and_element_counts_are_bounded() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [100., 100.],
                 scroll: BTreeMap::new()
             }
@@ -730,6 +741,7 @@ fn intrinsic_parent_dependencies_fail_with_entity_and_axis() {
         let error = resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [320., 240.],
                 scroll: BTreeMap::new(),
             },
@@ -764,6 +776,7 @@ fn wrapped_columns_reject_auto_width_with_definite_height() {
     let error = resolve_ui_layout(
         &scene,
         &UiLayoutRequest {
+            device: None,
             viewport: [320., 240.],
             scroll: BTreeMap::new(),
         },
@@ -772,5 +785,141 @@ fn wrapped_columns_reject_auto_width_with_definite_height() {
     assert!(
         error.contains(&id(1)) && error.contains("explicit width and height"),
         "{error}"
+    );
+}
+
+#[test]
+fn nested_masks_share_point_geometry_and_preserve_checkpoint_reports() {
+    let mut scene = scene();
+    add(&mut scene, 1, [10., 10., 100., 100.], None);
+    add(
+        &mut scene,
+        2,
+        [0., 0., 100., 100.],
+        Some(json!({"parent":id(1)})),
+    );
+    scene
+        .entities
+        .get_mut(&id(1))
+        .unwrap()
+        .components
+        .insert(UI_MASK.into(), json!({"kind":"ellipse"}));
+    scene.entities.get_mut(&id(2)).unwrap().components.insert(
+        UI_MASK.into(),
+        json!({"kind":"polygon","points":[[0,0],[1,0],[0.5,1]]}),
+    );
+    let report = resolve(&scene, [320., 240.]);
+    let child = &report.elements[&id(2)];
+    assert_eq!(child.clip_masks.len(), 2);
+    assert!(!child.contains_point([11., 11.]));
+    assert!(child.contains_point([60., 50.]));
+    assert!(!child.contains_point([90., 90.]));
+    let mut b = EngineBuilder::new();
+    b.add_plugin(FeaturesPlugin).unwrap();
+    let e = b.build(scene, 17).unwrap();
+    let checkpoint =
+        serde_json::from_str(&serde_json::to_string(&e.checkpoint().unwrap()).unwrap()).unwrap();
+    let restored = e.restored_candidate(checkpoint).unwrap();
+    let request = UiLayoutRequest {
+        device: None,
+        viewport: [320., 240.],
+        scroll: Default::default(),
+    };
+    assert_eq!(
+        resolve_world_ui_layout(e.world(), &request).unwrap(),
+        resolve_world_ui_layout(restored.world(), &request).unwrap()
+    );
+}
+
+#[test]
+fn mask_admission_rejects_concavity_degenerate_shapes_and_deep_chains() {
+    for points in [
+        json!([[0, 0], [1, 0], [0.4, 0.4], [1, 1], [0, 1]]),
+        json!([[0, 0], [1, 0], [0.5, 0]]),
+        json!([[0, 0], [1, 0]]),
+    ] {
+        let shape: UiMask =
+            serde_json::from_value(json!({"kind":"polygon","points":points})).unwrap();
+        assert!(validate_ui_mask(&shape).is_err());
+    }
+    assert!(
+        !UiResolvedMask {
+            rect: [0., 0., 10., 10.],
+            shape: UiMask::Polygon { points: vec![] }
+        }
+        .contains([5., 5.])
+    );
+    let mut s = scene();
+    for i in 1..=9 {
+        add(
+            &mut s,
+            i,
+            [0., 0., 100., 100.],
+            if i == 1 {
+                None
+            } else {
+                Some(json!({"parent":id(i-1)}))
+            },
+        );
+        s.entities
+            .get_mut(&id(i))
+            .unwrap()
+            .components
+            .insert(UI_MASK.into(), json!({"kind":"ellipse"}));
+    }
+    assert!(
+        resolve_ui_layout(
+            &s,
+            &UiLayoutRequest {
+                device: None,
+                viewport: [320., 240.],
+                scroll: Default::default()
+            }
+        )
+        .unwrap_err()
+        .contains("eight")
+    );
+    s.entities
+        .get_mut(&id(9))
+        .unwrap()
+        .components
+        .remove(UI_MASK);
+    assert_eq!(
+        resolve(&s, [320., 240.]).elements[&id(9)].clip_masks.len(),
+        8
+    );
+}
+
+#[test]
+fn viewport_binding_pointer_mapping_resize_and_source_validation() {
+    let mut s = scene();
+    add(&mut s, 1, [10., 10., 100., 100.], None);
+    let c = &mut s.entities.get_mut(&id(1)).unwrap().components;
+    c.insert(UI_VIEWPORT.into(), json!({"view":"portrait"}));
+    c.insert(UI_MASK.into(), json!({"kind":"rounded_rect","radius":20}));
+    c.insert("engine.render_pipeline@1".into(),json!({"views":[{"id":"portrait","size":[64,64],"camera":{"projection":"orthographic","target":[0,0,0],"yaw":0,"pitch":0,"distance":8,"ortho_height":2},"rect":[0,0,1,1],"opacity":0}]}));
+    for scale in [1., 2., 8.] {
+        let report = resolve(&s, [320., 240.]);
+        let views = report.view_surfaces(scale).unwrap();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].point([60. * scale, 60. * scale]), Some([0.5, 0.5]));
+        assert_eq!(views[0].point([10. * scale, 10. * scale]), None);
+    }
+    component(&mut s, 1, UI)["anchor"] = json!("bottom_right");
+    let first = resolve(&s, [320., 240.]).view_surfaces(1.).unwrap();
+    let resized = resolve(&s, [640., 480.]).view_surfaces(1.).unwrap();
+    assert_ne!(first[0].rect, resized[0].rect);
+    component(&mut s, 1, UI_VIEWPORT)["view"] = json!("missing");
+    assert!(
+        resolve_ui_layout(
+            &s,
+            &UiLayoutRequest {
+                device: None,
+                viewport: [320., 240.],
+                scroll: Default::default()
+            }
+        )
+        .unwrap_err()
+        .contains("missing named view")
     );
 }

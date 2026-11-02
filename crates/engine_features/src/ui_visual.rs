@@ -11,9 +11,66 @@ pub const UI_IMAGE: &str = "engine.ui_image@1";
 pub const UI_THEME: &str = "engine.ui_theme@1";
 pub const UI_STYLE: &str = "engine.ui_style@1";
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+fn is_zero(value: &u16) -> bool {
+    *value == 0
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiOutlineShape {
+    #[default]
+    Square,
+    Diamond,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UiTextOutline {
+    pub color: [f32; 4],
+    #[serde(default = "outline_width")]
+    pub width: u8,
+    #[serde(default)]
+    pub shape: UiOutlineShape,
+}
+fn outline_width() -> u8 {
+    1
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UiTextShadow {
+    pub color: [f32; 4],
+    #[serde(default = "shadow_offset")]
+    pub offset: [i8; 2],
+}
+fn shadow_offset() -> [i8; 2] {
+    [0, 1]
+}
+impl UiTextOutline {
+    pub fn offsets(&self) -> Vec<[i32; 2]> {
+        let w = i32::from(self.width);
+        (-w..=w)
+            .flat_map(|y| (-w..=w).map(move |x| [x, y]))
+            .filter(|[x, y]| {
+                (*x != 0 || *y != 0)
+                    && (self.shape == UiOutlineShape::Square || x.abs() + y.abs() <= w)
+            })
+            .collect()
+    }
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiPaint {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub face_image: Option<UiImage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub face_offset: Option<[f32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub face_inset: Option<[f32; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_outline: Option<UiTextOutline>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_shadow: Option<UiTextShadow>,
     pub color: Option<[f32; 4]>,
     pub background: Option<[f32; 4]>,
     pub border_color: Option<[f32; 4]>,
@@ -22,6 +79,15 @@ pub struct UiPaint {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiStyleRule {
+    #[serde(skip_serializing_if = "UiPaint::is_empty")]
+    pub selected: UiPaint,
+    #[serde(skip_serializing_if = "UiPaint::is_empty")]
+    pub attention: UiPaint,
+    #[serde(skip_serializing_if = "UiPaint::is_empty")]
+    pub released: UiPaint,
+    // Presence matters for local overrides: explicit zero disables theme release.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_ms: Option<u16>,
     pub font_size: Option<f32>,
     pub padding: Option<[f32; 4]>,
     pub gap: Option<f32>,
@@ -39,6 +105,10 @@ pub struct UiTheme {
 #[derive(Component, Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiStyle {
+    #[serde(skip_serializing_if = "is_false")]
+    pub selected: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub attention: bool,
     pub theme: Option<String>,
     pub name: String,
     pub overrides: UiStyleRule,
@@ -77,6 +147,10 @@ pub struct UiImageReport {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiVisualReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<UiPaint>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub release_ms: u16,
     pub disabled: bool,
     pub font_size: f32,
     pub normal: UiPaint,
@@ -86,6 +160,34 @@ pub struct UiVisualReport {
     pub disabled_paint: UiPaint,
 }
 impl UiVisualReport {
+    pub fn paints(&self) -> impl Iterator<Item = &UiPaint> {
+        [
+            &self.normal,
+            &self.hover,
+            &self.pressed,
+            &self.focused,
+            &self.disabled_paint,
+        ]
+        .into_iter()
+        .chain(self.released.iter())
+    }
+    pub fn paint_released(
+        &self,
+        hover: bool,
+        pressed: bool,
+        released: bool,
+        focused: bool,
+    ) -> &UiPaint {
+        if !self.disabled
+            && !pressed
+            && released
+            && let Some(p) = &self.released
+        {
+            return p;
+        }
+        self.paint(hover, pressed, focused)
+    }
+
     /// Exclusive precedence keeps adapters from implementing different cascades.
     pub fn paint(&self, hover: bool, pressed: bool, focused: bool) -> &UiPaint {
         if self.disabled {
@@ -102,7 +204,34 @@ impl UiVisualReport {
     }
 }
 impl UiPaint {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+    pub fn has_face_geometry(&self) -> bool {
+        self.face_image.is_some()
+            || self.face_offset.is_some_and(|v| v != [0.; 2])
+            || self.face_inset.is_some_and(|v| v != [0.; 4])
+    }
+    pub fn has_text_effects(&self) -> bool {
+        self.text_outline.is_some() || self.text_shadow.is_some()
+    }
+
     pub(crate) fn overlay(&mut self, other: &Self) {
+        if other.face_image.is_some() {
+            self.face_image = other.face_image.clone();
+        }
+        if other.face_offset.is_some() {
+            self.face_offset = other.face_offset;
+        }
+        if other.face_inset.is_some() {
+            self.face_inset = other.face_inset;
+        }
+        if other.text_outline.is_some() {
+            self.text_outline = other.text_outline.clone();
+        }
+        if other.text_shadow.is_some() {
+            self.text_shadow = other.text_shadow.clone();
+        }
         if other.color.is_some() {
             self.color = other.color;
         }
@@ -118,6 +247,23 @@ impl UiPaint {
     }
 }
 impl UiStyleRule {
+    pub fn release_duration(&self) -> u16 {
+        self.release_ms.unwrap_or(0)
+    }
+    pub fn paints(&self) -> impl Iterator<Item = &UiPaint> {
+        [
+            &self.normal,
+            &self.hover,
+            &self.pressed,
+            &self.focused,
+            &self.disabled,
+            &self.selected,
+            &self.attention,
+            &self.released,
+        ]
+        .into_iter()
+    }
+
     pub(crate) fn overlay(&mut self, other: &Self) {
         if other.font_size.is_some() {
             self.font_size = other.font_size;
@@ -127,6 +273,12 @@ impl UiStyleRule {
         }
         if other.gap.is_some() {
             self.gap = other.gap;
+        }
+        self.selected.overlay(&other.selected);
+        self.attention.overlay(&other.attention);
+        self.released.overlay(&other.released);
+        if other.release_ms.is_some() {
+            self.release_ms = other.release_ms;
         }
         self.normal.overlay(&other.normal);
         self.hover.overlay(&other.hover);
@@ -149,13 +301,42 @@ pub(crate) fn validate_rule(rule: &UiStyleRule) -> Result<(), String> {
     {
         return Err("UI style exceeds font/spacing bounds".into());
     }
+    if rule.release_ms.is_some_and(|v| v > 500) {
+        return Err("UI released duration exceeds 500 ms".into());
+    }
     for paint in [
+        &rule.selected,
+        &rule.attention,
+        &rule.released,
         &rule.normal,
         &rule.hover,
         &rule.pressed,
         &rule.focused,
         &rule.disabled,
     ] {
+        if let Some(image) = &paint.face_image {
+            validate_ui_image(image)?;
+        }
+        if paint
+            .face_offset
+            .into_iter()
+            .flatten()
+            .chain(paint.face_inset.into_iter().flatten())
+            .any(|v| !v.is_finite() || !(-64.0..=64.0).contains(&v))
+        {
+            return Err("UI face geometry exceeds -64..64".into());
+        }
+        if let Some(outline) = &paint.text_outline
+            && (outline.width > 2 || outline.color.iter().any(|v| !bounded(*v, 1.)))
+        {
+            return Err("UI outline exceeds width 0..2 or RGBA bounds".into());
+        }
+        if let Some(shadow) = &paint.text_shadow
+            && (shadow.offset.iter().any(|v| !(-4..=4).contains(v))
+                || shadow.color.iter().any(|v| !bounded(*v, 1.)))
+        {
+            return Err("UI shadow exceeds offset -4..4 or RGBA bounds".into());
+        }
         if [paint.color, paint.background, paint.border_color]
             .into_iter()
             .flatten()
@@ -322,8 +503,15 @@ pub(crate) fn resolve_style(
         background: Some(ui.background),
         border_color: Some([0.; 4]),
         border_width: Some(0.),
+        ..UiPaint::default()
     };
     normal.overlay(&rule.normal);
+    if style.attention {
+        normal.overlay(&rule.attention);
+    }
+    if style.selected {
+        normal.overlay(&rule.selected);
+    }
     ui.color = normal.color.unwrap();
     ui.background = normal.background.unwrap();
     let state = |p: &UiPaint| {
@@ -332,6 +520,8 @@ pub(crate) fn resolve_style(
         resolved
     };
     Ok(Some(UiVisualReport {
+        released: (rule.release_duration() > 0).then(|| state(&rule.released)),
+        release_ms: rule.release_duration(),
         disabled: style.disabled,
         font_size: ui.font_size,
         hover: state(&rule.hover),
@@ -357,6 +547,31 @@ pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
             ids.extend(p.images().map(|image| image.texture.clone()));
         }
     }
+    for id in world.query::<UiTheme>() {
+        if let Some(theme) = world.get::<UiTheme>(&id) {
+            for rule in theme.styles.values() {
+                ids.extend(
+                    rule.paints()
+                        .filter_map(|p| p.face_image.as_ref().map(|i| i.texture.clone())),
+                );
+            }
+        }
+    }
+    for id in world.query::<UiStyle>() {
+        if let Some(style) = world.get::<UiStyle>(&id) {
+            ids.extend(
+                style
+                    .overrides
+                    .paints()
+                    .filter_map(|p| p.face_image.as_ref().map(|i| i.texture.clone())),
+            );
+        }
+    }
+    for id in world.query::<crate::UiBitmapFont>() {
+        if let Some(font) = world.get::<crate::UiBitmapFont>(&id) {
+            ids.insert(font.texture.clone());
+        }
+    }
     ids.into_iter().collect()
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
@@ -372,13 +587,18 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "color":{"type":"float_array_or_null","length":4,"range":[0,1]},
         "background":{"type":"float_array_or_null","length":4,"range":[0,1]},
         "border_color":{"type":"float_array_or_null","length":4,"range":[0,1]},
-        "border_width":{"type":"number_or_null","range":[0,32]}
+        "border_width":{"type":"number_or_null","range":[0,32]},
+        "face_image":{"type":"object_or_null","description":"UiImage nine-slice face"},
+        "face_offset":{"type":"float_array_or_null","length":2,"range":[-64,64]},
+        "face_inset":{"type":"float_array_or_null","length":4,"range":[-64,64]},
+        "text_outline":{"type":"object_or_null","fields":{"color":{"type":"float_array","length":4,"range":[0,1]},"width":{"type":"integer","range":[0,2],"default":1},"shape":{"type":"enum","values":["square","diamond"],"default":"square"}}},
+        "text_shadow":{"type":"object_or_null","fields":{"color":{"type":"float_array","length":4,"range":[0,1]},"offset":{"type":"integer_array","length":2,"range":[-4,4],"default":[0,1]}}}
     }});
     let rule = json!({"type":"object","fields":{
         "font_size":{"type":"number_or_null","range":[6,256]},
         "padding":{"type":"float_array_or_null","length":4,"order":"top,right,bottom,left","range":[0,32768]},
         "gap":{"type":"number_or_null","range":[0,32768]},
-        "normal":paint,"hover":paint,"pressed":paint,"focused":paint,"disabled":paint
+        "normal":paint,"hover":paint,"pressed":paint,"focused":paint,"disabled":paint,"selected":paint,"attention":paint,"released":paint,"release_ms":{"type":"integer","range":[0,500],"default":0}
     }});
     builder.register_component::<UiTheme>(UI_THEME, json!({
         "description":"Explicit shared named styles. State paints never resize hit geometry.",
@@ -388,7 +608,38 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "requires":[crate::UI],"entity_references":["/theme"],
         "description":"Theme/name plus local overrides. Precedence disabled > pressed > focused > hover > normal.",
         "fields":{"theme":{"type":"string_or_null","format":"uuid"},"name":{"type":"string","default":""},
-            "overrides":rule,"disabled":{"type":"boolean","default":false}}
+            "overrides":rule,"selected":{"type":"boolean","default":false},"attention":{"type":"boolean","default":false},"disabled":{"type":"boolean","default":false}}
     }),validate_ui_style)?;
+    for component in [UI_THEME, UI_STYLE] {
+        let references = [
+            "normal",
+            "hover",
+            "pressed",
+            "focused",
+            "disabled",
+            "selected",
+            "attention",
+            "released",
+        ]
+        .into_iter()
+        .map(|state| {
+            let mut path = if component == UI_THEME {
+                vec![
+                    AssetPathSegment::field("styles"),
+                    AssetPathSegment::object_values(64),
+                ]
+            } else {
+                vec![AssetPathSegment::optional_field("overrides")]
+            };
+            path.extend([
+                AssetPathSegment::optional_field(state),
+                AssetPathSegment::optional_field("face_image"),
+                AssetPathSegment::field("texture"),
+            ]);
+            AssetReferenceDeclaration::new(AssetKind::Texture, path)
+        })
+        .collect();
+        builder.register_component_asset_references(component, references)?;
+    }
     Ok(())
 }

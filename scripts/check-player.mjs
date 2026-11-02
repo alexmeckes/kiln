@@ -1,3 +1,4 @@
+import { RendererRecovery } from '../web/renderer-recovery.js';
 import { PlaytestRecorder } from '../web/playtest-recorder.js';
 // Test the shipped player functions, including recovery after a runtime fault.
 import assert from 'node:assert/strict';
@@ -170,6 +171,7 @@ const renderer = {
 const context = vm.createContext({
   PlaytestRecorder,
   GameHost: FakeHost,
+  RendererRecovery,
   RuntimeGeneration,
   WorldAssetPreloader,
   PresentationClock,
@@ -245,10 +247,12 @@ assert.deepEqual(Object.keys(context.window.enginePlayer).sort(), [
   'progress',
   'ready',
   'releaseController',
+  'rendererRecovery',
   'report',
   'resetProfile',
   'setInputPreferences',
   'setProfiling',
+  'simulateDeviceLoss',
   'snapshot',
   'uiState',
 ]);
@@ -569,3 +573,28 @@ assert.equal(vm.runInContext('simulation.pausedCalls', context), 3);
 assert.equal(context.window.enginePlayer.progress().clock.paused_domain_samples, 3);
 assert(Math.abs(context.window.enginePlayer.progress().clock.reconciliation_error_seconds) < 1e-12);
 console.log('Player RAF pumps bounded neutral domain samples while gameplay stays paused');
+
+// A lost renderer changes only device ownership. The live simulation, active
+// save storage and clock tick stay retained while the candidate is admitted.
+const recoveryOwner = vm.runInContext('simulation', context);
+const beforeRecoverySave = recoveryOwner.save_game('proof');
+const beforeRecoverySteps = counts.steps;
+const beforeRecoveryClears = counts.cleared;
+let oldRendererFreed = false;
+renderer.free = () => {
+  oldRendererFreed = true;
+};
+renderer.render_status_json = () => '{"status":"lost","reason":"injected"}';
+const replacement = { ...renderer, render_status_json: () => '{"status":"ready"}', free() {} };
+context.replacementRenderer = replacement;
+vm.runInContext('ArenaRenderer={create:async()=>replacementRenderer};draw(1200)', context);
+await vm.runInContext('rendererRecovery.pending', context);
+await new Promise((resolve) => setImmediate(resolve));
+assert.equal(vm.runInContext('renderer', context), replacement);
+assert.equal(vm.runInContext('simulation', context), recoveryOwner);
+assert.equal(recoveryOwner.save_game('proof'), beforeRecoverySave);
+assert.equal(counts.steps, beforeRecoverySteps, 'recovery never invents simulation ticks');
+assert.ok(counts.cleared > beforeRecoveryClears, 'lost device releases capture');
+assert.ok(oldRendererFreed, 'old GPU freed only after candidate publication');
+assert.equal(vm.runInContext('recoveringRenderer', context), false);
+console.log('Player retains runtime, exact save and input tick history across GPU reconstruction');

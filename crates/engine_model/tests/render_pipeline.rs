@@ -2,6 +2,99 @@ use engine_model::{HdrMode, RenderPipeline, SurfaceDefinition, ToneMapping, buil
 use serde_json::{Value, json};
 
 #[test]
+fn tone_mapping_choice_is_explicit_and_default_bytes_stay_unchanged() {
+    let default = RenderPipeline::parse_value(json!({})).unwrap();
+    let explicit = RenderPipeline::parse_value(json!({"post":{"tone_mapping":"aces"}})).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&default).unwrap(),
+        serde_json::to_vec(&explicit).unwrap()
+    );
+    assert!(
+        serde_json::to_value(default).unwrap()["post"]
+            .get("tone_mapping")
+            .is_none()
+    );
+    let bypass =
+        RenderPipeline::parse_value(json!({"post":{"tone_mapping":"none","exposure":2}})).unwrap();
+    assert_eq!(bypass.post.tone_mapping, engine_model::ToneMapping::None);
+    assert_eq!(bypass.post.exposure, 2.);
+    assert_eq!(
+        serde_json::to_value(&bypass).unwrap()["post"]["tone_mapping"],
+        json!("none")
+    );
+    for value in [json!("linear"), json!(null), json!(0), json!(false)] {
+        assert!(!valid(&json!({"post":{"tone_mapping":value}})));
+    }
+}
+
+#[test]
+fn resolution_policy_is_bounded_and_legacy_serialization_stays_unchanged() {
+    assert!(
+        serde_json::to_value(RenderPipeline::default())
+            .unwrap()
+            .get("resolution")
+            .is_none()
+    );
+    for settings in [
+        json!({}),
+        json!({"scale":0.125}),
+        json!({"size":[320,180],"fit":"integer","filter":"nearest"}),
+        json!({"size":[4096,16],"fit":"contain","backdrop":[0.5,0.2,0.1]}),
+    ] {
+        assert!(valid(&json!({"resolution":settings})), "{settings}");
+    }
+    for settings in [
+        json!({"scale":0.124999999999}),
+        json!({"scale":1.00000000001}),
+        json!({"size":[15,320]}),
+        json!({"size":[4097,320]}),
+        json!({"size":[320,180],"scale":0.5}),
+        json!({"fit":"contain"}),
+        json!({"fit":"integer"}),
+        json!({"backdrop":[0,1.00000000001,0]}),
+        json!({"size":[320.5,180]}),
+        json!({"filter":"cubic"}),
+        json!({"unknown":true}),
+    ] {
+        assert!(!valid(&json!({"resolution":settings})), "{settings}");
+    }
+}
+
+#[test]
+fn resolution_fit_is_centered_bounded_and_reports_small_window_fallback() {
+    use engine_model::{RenderResolution, ResolutionFit};
+    let policy = RenderResolution {
+        size: Some([320, 180]),
+        fit: ResolutionFit::Integer,
+        ..Default::default()
+    };
+    assert_eq!(policy.resolve([1920, 1080]).viewport, [0, 0, 1920, 1080]);
+    assert_eq!(policy.resolve([1000, 700]).viewport, [20, 80, 960, 540]);
+    let small = policy.resolve([200, 200]);
+    assert!(small.integer_fallback);
+    assert_eq!(small.internal, [320, 180]);
+    assert_eq!(small.viewport, [0, 44, 200, 112]);
+    let contain = RenderResolution {
+        fit: ResolutionFit::Contain,
+        ..policy
+    };
+    assert_eq!(contain.resolve([1000, 700]).viewport, [0, 69, 1000, 562]);
+    let scaled = RenderResolution {
+        scale: 0.5,
+        ..Default::default()
+    };
+    assert_eq!(scaled.resolve([801, 601]).internal, [401, 301]);
+    assert_eq!(scaled.resolve([1, 1]).internal, [1, 1]);
+    // Tiny and extreme aspect windows still have a nonempty in-bounds viewport.
+    for width in [1, 15, 16, 319, 320, 321, 1000, 16384] {
+        for height in [1, 15, 16, 179, 180, 181, 700, 16384] {
+            let [x, y, w, h] = contain.resolve([width, height]).viewport;
+            assert!(w > 0 && h > 0 && x + w <= width && y + h <= height);
+        }
+    }
+}
+
+#[test]
 fn borrowed_surface_validation_preserves_typed_admission_and_diagnostics() {
     let mut registry = builtin_registry();
     // The allocation-free default path must not remove the existing typed
@@ -215,6 +308,93 @@ fn curved_primitives_admit_only_registered_kinds() {
     );
 }
 
+#[test]
+fn camera_snapping_is_explicit_bounded_and_default_bytes_unchanged() {
+    let omitted = RenderPipeline::parse_value(json!({"resolution":{"size":[320,180]}})).unwrap();
+    let disabled =
+        RenderPipeline::parse_value(json!({"resolution":{"size":[320,180],"snap_camera":false}}))
+            .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&omitted).unwrap(),
+        serde_json::to_vec(&disabled).unwrap()
+    );
+    assert!(
+        serde_json::to_value(&omitted).unwrap()["resolution"]
+            .get("snap_camera")
+            .is_none()
+    );
+    let enabled = RenderPipeline::parse_value(json!({"resolution":{"snap_camera":true}})).unwrap();
+    assert!(enabled.resolution.unwrap().snap_camera);
+    for value in [json!(null), json!(1), json!("true"), json!({})] {
+        assert!(!valid(&json!({"resolution":{"snap_camera":value}})));
+    }
+}
+
+#[test]
+fn compensated_scrolling_requires_padding_and_preserves_default_bytes() {
+    let omitted = RenderPipeline::parse_value(json!({"resolution":{}})).unwrap();
+    let disabled = RenderPipeline::parse_value(json!({"resolution":{
+        "subpixel_compensation":false,"overscan":0
+    }}))
+    .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&omitted).unwrap(),
+        serde_json::to_vec(&disabled).unwrap()
+    );
+    let encoded = serde_json::to_value(&omitted).unwrap();
+    assert!(encoded["resolution"].get("subpixel_compensation").is_none());
+    assert!(encoded["resolution"].get("overscan").is_none());
+    for padding in 1..=4 {
+        let source = json!({"resolution":{
+            "size":[48,32],"filter":"nearest","fit":"integer",
+            "snap_camera":true,"subpixel_compensation":true,"overscan":padding
+        }});
+        assert!(valid(&source));
+        let pipeline = RenderPipeline::parse_value(source).unwrap();
+        let restored: RenderPipeline =
+            serde_json::from_value(serde_json::to_value(&pipeline).unwrap()).unwrap();
+        assert_eq!(pipeline, restored);
+        let resolved = pipeline.resolution.unwrap().resolve([200, 180]);
+        assert_eq!(resolved.internal, [48, 32]);
+        assert_eq!(resolved.target, [48 + 2 * padding, 32 + 2 * padding]);
+        assert_eq!(resolved.overscan, padding);
+        assert_eq!(resolved.viewport, [4, 26, 192, 128]);
+    }
+    assert!(valid(&json!({"resolution":{"overscan":2}})));
+    for invalid in [
+        json!({"subpixel_compensation":true}),
+        json!({"subpixel_compensation":true,"overscan":1}),
+        json!({"subpixel_compensation":true,"snap_camera":true}),
+        json!({"overscan":5}),
+        json!({"overscan":-1}),
+        json!({"overscan":0.5}),
+        json!({"overscan":null}),
+        json!({"overscan":"1"}),
+        json!({"overscan":4294967296u64}),
+        json!({"subpixel_compensation":1}),
+        json!({"subpixel_compensation":null}),
+    ] {
+        assert!(!valid(&json!({"resolution":invalid})), "{invalid}");
+    }
+}
+
+#[test]
+fn post_effects_are_bounded_declared_assets_and_preserve_legacy_serialization() {
+    let id = "a".repeat(64);
+    let base = engine_model::RenderPipeline::default();
+    assert!(
+        serde_json::to_value(&base).unwrap()["post"]
+            .get("effects")
+            .is_none()
+    );
+    let mut value =
+        serde_json::json!({"post":{"effects":[{"program":id,"parameters":{"offset":0.1}}]}});
+    let pipeline = engine_model::RenderPipeline::parse_value(value.clone()).unwrap();
+    assert_eq!(pipeline.post.effects.len(), 1);
+    value["post"]["effects"] = serde_json::json!(vec![serde_json::json!({"program":id}); 5]);
+    assert!(engine_model::RenderPipeline::parse_value(value).is_err());
+}
+
 fn pixel_block() -> Value {
     json!({"pixel_world_size":0.0260417,"min_internal":[240,480],"max_internal":[420,760]})
 }
@@ -404,4 +584,28 @@ fn lut_textures_are_declared_references_even_while_dormant() {
     );
     assert!(references(json!({})).is_empty());
     assert!(references(json!({"post":{"exposure":2}})).is_empty());
+}
+
+#[test]
+fn pixel_and_resolution_are_alternative_size_authorities() {
+    assert!(!valid(
+        &json!({"pixel":pixel_block(),"resolution":{"size":[320,180]}})
+    ));
+}
+
+#[test]
+fn lut_and_post_program_dependencies_coexist() {
+    let value = json!({"post":{"lut":lut_block(),"effects":[{"program":"c".repeat(64)}]}});
+    let refs = builtin_registry()
+        .component_asset_references("engine.render_pipeline@1", &value)
+        .unwrap();
+    assert_eq!(refs.len(), 3);
+    assert!(
+        refs.iter()
+            .any(|r| r.asset_id == "c".repeat(64) && r.kind.as_str() == "material_program")
+    );
+    assert_eq!(
+        refs.iter().filter(|r| r.kind.as_str() == "texture").count(),
+        2
+    );
 }

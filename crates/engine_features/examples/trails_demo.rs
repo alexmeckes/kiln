@@ -13,6 +13,7 @@ fn run() -> Result<Value, String> {
     for space in [TrailSpace::World, TrailSpace::Local] {
         let scene = demo::scene(TrailEmitter {
             space,
+            soft_distance: 0.8,
             autoplay: true,
             capacity: 8,
             lifetime_ticks: 20,

@@ -1,0 +1,420 @@
+{
+  "passed": true,
+  "date": "2026-11-01",
+  "base_commit": "b8883a4792f8997f227921944534a94912cb9ba5",
+  "scope": "Opt-in budgeted 3D capsule navigation: captured portal/link search, shared deterministic job quotas, saved admission/completion fairness, cancellation and exact saved continuation. No new game, GPU/device result or hard wall-time guarantee.",
+  "source_sha256": {
+    "Cargo.lock": "56cb67d55145c1a545274e8b0e76b554ef81207197d9600da939630af0356eb4",
+    "crates/engine_features/src/navigation.rs": "d631570d5ca6061ad769deadc140a88da1ae75946d89a9463913793e9b89474c",
+    "crates/engine_features/src/navigation_query.rs": "0982f91b5f964c35dbfff15ffb4d74c473ff99ef0c6e276e433b6b73f6a6cceb",
+    "crates/engine_features/src/navigation_job.rs": "1adf3a5e52ee61c2836c66e629a680e5083cbd594d8feef55fe316b3b34ff873",
+    "crates/engine_features/src/navigation_job_validation.rs": "36da16e49d20588bf2c11918ea93a6c910a22fa40ba56e768690eea1dc918f4b",
+    "crates/engine_features/examples/support/navigation_job_fixture.rs": "016d6d47c6a961a0606c37450dedd1f7e4f74e435c4b92437e9d79d9eaf1df0e",
+    "crates/engine_physics/src/lib.rs": "b5833e70db79b8b6aa13bd448b727590b75c1bbc5588e5cf8611e726ce350664",
+    "crates/engine_physics/src/character_motion.rs": "c9578a0102b5fe3380e3481faf69a6f9a9b7544a6e794d12868c329f8beb1273",
+    "crates/engine_physics/src/navigation.rs": "2b56e4d994044a0f0fcd65f64c6398ea4328359a0605e1f20ba0ab92bead18eb",
+    "crates/engine_physics/src/navigation_runtime.rs": "8221b3d291fd9b4d4cf7bd4054829c1ed733875a47aec54f64c448de9c9035cc",
+    "crates/engine_physics/src/navigation_budgeted.rs": "cbb18dc554cfbc641ce58e65b4129f387e43d5a41f2278fd4243e14113334d96",
+    "crates/engine_physics/examples/navigation_budgeted.rs": "95ddad0761200de08a3295147571e47bfc1c78f95dd51da182ebc4aa6e5aecad",
+    "crates/engine_physics/examples/support/navigation_budgeted.rs": "b192a29e9b9efc6d6d5d62dd778e0a393794b2628d1273ac682090430607104b",
+    "scripts/check-navigation-budgeted.mjs": "e35b783c8a1794f2609fe72df310e0b100a36586ade417149fe3616b192dd80e",
+    "crates/engine_features/tests/navigation_jobs.rs": "c032d597675538ded7b3e7fb2569e2724626d8233c8fc5d2ca3e30bb426b97a0",
+    "crates/engine_physics/tests/navigation_budgeted.rs": "8dc442a60a3bc8e72838574f31f299b83a3b766a602ada779b679685a2e13d69",
+    "crates/engine_physics/examples/navigation_budgeted_bench.rs": "c592fcf2381acd194adc03e6b6e90f141c713326271c90d458d34b71066d7908",
+    "docs/navigation-budgeted.md": "e1865478e2efab45ddcd35632b85f2ed5a6ffb744bcff4be81e5c9cdae1cb258",
+    "docs/character-root-motion.md": "d9e2312c08149bdde25e2efeb09639f5a902775c86c73fe808a2cd3af8019c04"
+  },
+  "focused_tests_passed": 61,
+  "tests_log": "final-tests.log",
+  "conformance": {
+    "passed": true,
+    "scope": "Budgeted physical 3D planning: exact native/Wasm snapshots, solver checkpoints, per-scene admission/completion caps, cancellation, owner replacement, pause/inactivity and save continuation. Shared SDK caches; no game, GPU or frame-rate claim.",
+    "examples": [
+      {
+        "name": "navigation_budgeted",
+        "native_sha256": "d74d49304f40617c92e0fc73dda870b0ceb0e87dc849bb0f8b6f2a4718d66112",
+        "wasm_sha256": "0183358be474dc44a7ecd19791a459c145817461049fff8775110b0ebf14479f"
+      }
+    ],
+    "trials": [
+      {
+        "kind": "burst",
+        "boundaries": 45,
+        "max_admissions": 2,
+        "max_completions": 1
+      },
+      {
+        "kind": "geometry",
+        "boundaries": 45,
+        "max_admissions": 2,
+        "max_completions": 1
+      },
+      {
+        "kind": "retarget",
+        "boundaries": 45,
+        "max_admissions": 2,
+        "max_completions": 1
+      },
+      {
+        "kind": "cancel",
+        "boundaries": 45,
+        "max_admissions": 2,
+        "max_completions": 1
+      },
+      {
+        "kind": "destroy",
+        "boundaries": 45,
+        "max_admissions": 2,
+        "max_completions": 1
+      },
+      {
+        "kind": "reuse",
+        "boundaries": 45,
+        "max_admissions": 2,
+        "max_completions": 1
+      },
+      {
+        "kind": "pause",
+        "boundaries": 45,
+        "max_admissions": 2,
+        "max_completions": 1
+      },
+      {
+        "kind": "inactive",
+        "boundaries": 45,
+        "max_admissions": 2,
+        "max_completions": 1
+      }
+    ],
+    "cleanup": {
+      "skipped": "Project was not created"
+    }
+  },
+  "save_boundaries": [
+    0,
+    2,
+    5,
+    8,
+    20
+  ],
+  "comparison": {
+    "passed": true,
+    "protocol": "Three alternating synchronous/budgeted until-ready pairs per quota; exact first-route equality; additional synchronous equal-horizon runs. Busy shared Mac, no task-owned builds during measurements. Medians of per-run peaks, not FPS or hard thresholds.",
+    "rows": [
+      {
+        "quota": 4,
+        "pairs": [
+          {
+            "synchronous": {
+              "ready_ticks": 1,
+              "peak_ns": 13601167,
+              "total_ns": 13601167,
+              "max_admissions": 0,
+              "max_completions": 0,
+              "ticks": 1
+            },
+            "budgeted": {
+              "ready_ticks": 97,
+              "peak_ns": 6963125,
+              "total_ns": 462763875,
+              "max_admissions": 2,
+              "max_completions": 1,
+              "ticks": 97
+            },
+            "synchronous_equal_horizon": {
+              "ready_ticks": 1,
+              "peak_ns": 14099542,
+              "total_ns": 455378917,
+              "max_admissions": 0,
+              "max_completions": 0,
+              "ticks": 97
+            }
+          },
+          {
+            "synchronous": {
+              "ready_ticks": 1,
+              "peak_ns": 13816416,
+              "total_ns": 13816416,
+              "max_admissions": 0,
+              "max_completions": 0,
+              "ticks": 1
+            },
+            "budgeted": {
+              "ready_ticks": 97,
+              "peak_ns": 6632584,
+              "total_ns": 464651003,
+              "max_admissions": 2,
+              "max_completions": 1,
+              "ticks": 97
+            },
+            "synchronous_equal_horizon": {
+              "ready_ticks": 1,
+              "peak_ns": 14386000,
+              "total_ns": 463498750,
+              "max_admissions": 0,
+              "max_completions": 0,
+              "ticks": 97
+            }
+          },
+          {
+            "synchronous": {
+              "ready_ticks": 1,
+              "peak_ns": 13351041,
+              "total_ns": 13351041,
+              "max_admissions": 0,
+              "max_completions": 0,
+              "ticks": 1
+            },
+            "budgeted": {
+              "ready_ticks": 97,
+              "peak_ns": 6929375,
+              "total_ns": 470026832,
+              "max_admissions": 2,
+              "max_completions": 1,
+              "ticks": 97
+            },
+            "synchronous_equal_horizon": {
+              "ready_ticks": 1,
+              "peak_ns": 14631208,
+              "total_ns": 461872338,
+              "max_admissions": 0,
+              "max_completions": 0,
+              "ticks": 97
+            }
+          }
+        ],
+        "medians": {
+          "synchronous": {
+            "ready_ticks": 1,
+            "peak_ns": 13601167,
+            "total_ns": 13601167,
+            "ticks": 1
+          },
+          "budgeted": {
+            "ready_ticks": 97,
+            "peak_ns": 6929375,
+            "total_ns": 464651003,
+            "ticks": 97
+          },
+          "synchronous_equal_horizon": {
+            "ready_ticks": 1,
+            "peak_ns": 14386000,
+            "total_ns": 461872338,
+            "ticks": 97
+          }
+        },
+        "peak_reduction_percent": 49.05308493013871
+      },
+      {
+        "quota": 16,
+        "pairs": [
+          {
+            "synchronous": {
+              "ready_ticks": 1,
+              "peak_ns": 13781541,
+              "total_ns": 13781541,
+              "max_admissions": 0,
+              "max_completions": 0,
+              "ticks": 1
+            },
+            "budgeted": {
+              "ready_ticks": 31,
+              "peak_ns": 8222833,
+              "total_ns": 198698958,
+              "max_admissions": 2,
+              "max_completions": 1,
+              "ticks": 31
+            },
+            "synchronous_equal_horizon": {
+              "ready_ticks": 1,
+              "peak_ns": 13619750,
+              "total_ns": 159188918,
+              "max_admissions": 0,
+              "max_completions": 0,
+              "ticks": 31
+            }
+          },
+          {
+            "synchronous": {
+              "ready_ticks": 1,
+              "peak_ns": 14671167,
+              "total_ns": 14671167,
+              "max_admissions": 0,
+              "max_completions": 0,
+              "ticks": 1
+            },
+            "budgeted": {
+              "ready_ticks": 31,
+              "peak_ns": 7862834,
+              "total_ns": 196634958,
+              "max_admissions": 2,
+              "max_completions": 1,
+              "ticks": 31
+            },
+            "synchronous_equal_horizon": {
+              "ready_ticks": 1,
+              "peak_ns": 13999959,
+              "total_ns": 160027169,
+              "max_admissions": 0,
+              "max_completions": 0,
+              "ticks": 31
+            }
+          },
+          {
+            "synchronous": {
+              "ready_ticks": 1,
+              "peak_ns": 13732958,
+              "total_ns": 13732958,
+              "max_admissions": 0,
+              "max_completions": 0,
+              "ticks": 1
+            },
+            "budgeted": {
+              "ready_ticks": 31,
+              "peak_ns": 8313625,
+              "total_ns": 197211457,
+              "max_admissions": 2,
+              "max_completions": 1,
+              "ticks": 31
+            },
+            "synchronous_equal_horizon": {
+              "ready_ticks": 1,
+              "peak_ns": 14249041,
+              "total_ns": 158463082,
+              "max_admissions": 0,
+              "max_completions": 0,
+              "ticks": 31
+            }
+          }
+        ],
+        "medians": {
+          "synchronous": {
+            "ready_ticks": 1,
+            "peak_ns": 13781541,
+            "total_ns": 13781541,
+            "ticks": 1
+          },
+          "budgeted": {
+            "ready_ticks": 31,
+            "peak_ns": 8222833,
+            "total_ns": 197211457,
+            "ticks": 31
+          },
+          "synchronous_equal_horizon": {
+            "ready_ticks": 1,
+            "peak_ns": 13999959,
+            "total_ns": 159188918,
+            "ticks": 31
+          }
+        },
+        "peak_reduction_percent": 40.334444457263515
+      }
+    ]
+  },
+  "checks": [
+    {
+      "command": [
+        "cargo",
+        "clippy",
+        "-p",
+        "engine_features",
+        "-p",
+        "engine_physics",
+        "--all-targets",
+        "--locked",
+        "-j2",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "seconds": 0.882019917,
+      "log": "final-check-0.log"
+    },
+    {
+      "command": [
+        "cargo",
+        "clippy",
+        "-p",
+        "engine_features",
+        "-p",
+        "engine_physics",
+        "--lib",
+        "--examples",
+        "--target",
+        "wasm32-unknown-unknown",
+        "--locked",
+        "-j2",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "seconds": 0.5892287919999999,
+      "log": "final-check-1.log"
+    },
+    {
+      "command": [
+        "cargo",
+        "build",
+        "-p",
+        "engine_cli",
+        "--locked",
+        "-j2"
+      ],
+      "exit_code": 0,
+      "seconds": 46.393686542,
+      "log": "final-check-2.log"
+    },
+    {
+      "command": [
+        "bash",
+        "scripts/build-web.sh"
+      ],
+      "exit_code": 0,
+      "seconds": 139.61095966599999,
+      "log": "final-check-3.log"
+    },
+    {
+      "command": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "seconds": 4.996932750000013,
+      "log": "final-check-4.log"
+    },
+    {
+      "command": [
+        "node_modules/.bin/prettier",
+        "--check",
+        "scripts/check-navigation-budgeted.mjs"
+      ],
+      "exit_code": 0,
+      "seconds": 0.0987152920000085,
+      "log": "final-check-5.log"
+    },
+    {
+      "command": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "exit_code": 0,
+      "seconds": 0.02140975000000367,
+      "log": "final-check-6.log"
+    }
+  ],
+  "cleanup": {
+    "removed_paths": 19,
+    "allocated_bytes_unique_inodes": 655532032,
+    "cli_sha256": "4a7a9c2633c04d9d90efb4dd13711299d1dc52f73936d12941bb27915c4868bb",
+    "benchmark_sha256": "af1996fd188e6110ea2bcd5c1016af5da0280a77639552dba4857609a6b7924a",
+    "cli_help_passed": true,
+    "scope": "Completed task test/example executable files only; apply only after all task Cargo/proof processes exit and open-file checks pass. Preserve CLI, dependencies and proof reports."
+  },
+  "local_evidence": "test-results/navigation-budgeted3d-20261101/"
+}

@@ -87,6 +87,7 @@ try {
     meshes: [],
     textures: [texture.id],
     programs: [program.id],
+    instance_tables: [],
   });
 
   admitted = false;
@@ -318,6 +319,7 @@ const operationRenderer = {
       meshes: [],
       textures: [],
       programs: [activeProgram.id],
+      instance_tables: [],
     });
     for (const id of pendingPrograms) {
       if (!references.programs.includes(id)) pendingPrograms.delete(id);
@@ -328,6 +330,7 @@ const operationRenderer = {
 const operationContext = vm.createContext({
   worldPreloader: { cancel() {}, refresh() {} },
   operationBusy: false,
+  recoveringRenderer: false,
   loadingAssets: true,
   transitionLoading: true,
   running: true,

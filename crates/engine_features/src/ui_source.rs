@@ -46,7 +46,8 @@ impl<'a> UiSource<'a> {
     pub(crate) fn has_layout_or_control(self, id: &str) -> bool {
         match self {
             Self::Scene(scene) => scene.entities.get(id).is_some_and(|entity| {
-                entity.components.contains_key(crate::UI_POPUP)
+                entity.components.contains_key(crate::UI_MOTION)
+                    || entity.components.contains_key(crate::UI_POPUP)
                     || entity.components.contains_key(crate::UI_DRAG_SOURCE)
                     || entity.components.contains_key(crate::UI_DROP_TARGET)
                     || entity.components.contains_key(crate::UI_FOCUS_SCOPE)
@@ -54,6 +55,8 @@ impl<'a> UiSource<'a> {
                     || entity.components.contains_key(crate::UI_PROGRESS)
                     || entity.components.contains_key(crate::UI_STYLE)
                     || entity.components.contains_key(crate::UI_IMAGE)
+                    || entity.components.contains_key(crate::UI_MASK)
+                    || entity.components.contains_key(crate::UI_VIEWPORT)
                     || entity.components.contains_key(UI_WIDGET)
                     || entity.components.contains_key(UI_LAYOUT)
                     || entity.components.contains_key(UI_CONTROL)
@@ -61,6 +64,8 @@ impl<'a> UiSource<'a> {
             }),
             Self::World(world) => {
                 world.get::<crate::UiPopup>(id).is_some()
+                    || world.get::<crate::UiMask>(id).is_some()
+                    || world.get::<crate::UiViewport>(id).is_some()
                     || world.get::<crate::UiDragSource>(id).is_some()
                     || world.get::<crate::UiDropTarget>(id).is_some()
                     || world.get::<crate::UiFocusScope>(id).is_some()

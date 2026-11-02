@@ -4,35 +4,14 @@ use engine_core::RenderEntity;
 use glam::{Mat4, Vec3};
 pub(super) const MAX_INPUT: usize = 131072;
 pub(super) const MAX_OUTPUT: usize = 8192;
-/// Sutherland-Hodgman against six box planes. Convex triangle input yields at most nine vertices.
-fn clip(mut polygon: Vec<Vec3>, half: Vec3) -> Vec<Vec3> {
-    for axis in 0..3 {
-        for sign in [-1., 1.] {
-            let input = std::mem::take(&mut polygon);
-            if input.is_empty() {
-                return polygon;
-            }
-            let mut previous = *input.last().unwrap();
-            let mut a = half[axis] - sign * previous[axis];
-            for current in input {
-                let b = half[axis] - sign * current[axis];
-                if (a >= 0.) != (b >= 0.) {
-                    polygon.push(previous + (current - previous) * (a / (a - b)));
-                }
-                if b >= 0. {
-                    polygon.push(current);
-                }
-                previous = current;
-                a = b;
-            }
-        }
-    }
-    polygon
-}
+#[path = "renderer_decal_clip.rs"]
+mod clip;
+pub(super) use clip::Scratch;
 pub(super) fn project<'a>(
     entity: &'a RenderEntity,
     triangles: &[[Vec3; 3]],
     camera: &Camera,
+    scratch: &mut Scratch,
 ) -> Result<Vec<ParticleQuad<'a>>, String> {
     let source = entity.decal.as_ref().ok_or("Missing decal source")?;
     source.validate()?;
@@ -62,7 +41,7 @@ pub(super) fn project<'a>(
         if normal == Vec3::ZERO || normal.dot(direction) < source.normal_cos {
             continue;
         }
-        let polygon = clip(triangle.map(|p| inverse.transform_point3(p)).to_vec(), half);
+        let polygon = scratch.clip(triangle.map(|p| inverse.transform_point3(p)), half);
         for index in 1..polygon.len().saturating_sub(1) {
             if output.len() >= MAX_OUTPUT {
                 return Err("Decal output exceeds 8192 triangles".into());
@@ -113,8 +92,9 @@ mod tests {
     use super::*;
     #[test]
     fn clipping_preserves_box_bounds_and_surface_intersections() {
-        let clipped = clip(
-            vec![
+        let mut scratch = Scratch::default();
+        let clipped = scratch.clip(
+            [
                 Vec3::new(-2., -2., 0.2),
                 Vec3::new(2., -2., 0.2),
                 Vec3::new(0., 2., 0.2),
@@ -127,11 +107,12 @@ mod tests {
             assert!((p.z - 0.2).abs() < 1e-6);
         }
         assert!(
-            clip(
-                vec![Vec3::splat(2.), Vec3::splat(3.), Vec3::new(3., 2., 2.)],
-                Vec3::splat(0.5)
-            )
-            .is_empty()
+            scratch
+                .clip(
+                    [Vec3::splat(2.), Vec3::splat(3.), Vec3::new(3., 2., 2.)],
+                    Vec3::splat(0.5)
+                )
+                .is_empty()
         );
     }
 }

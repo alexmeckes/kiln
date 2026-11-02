@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 const WATCH: &str = "ed100000-0000-4000-8000-000000000001";
-const TWO: &str = "ed100000-0000-4000-8000-000000000002";
-const THREE: &str = "ed100000-0000-4000-8000-000000000003";
-const ROOT: &str = "ed100000-0000-4000-8000-000000000004";
+pub const TWO: &str = "ed100000-0000-4000-8000-000000000002";
+pub const THREE: &str = "ed100000-0000-4000-8000-000000000003";
+pub const ROOT: &str = "ed100000-0000-4000-8000-000000000004";
 const LINKS: &str = "fixture.lifecycle_links@1";
 #[derive(Component, Clone, Serialize, Deserialize)]
 struct Links {
@@ -32,7 +32,7 @@ fn entity() -> EntityDef {
         ]),
     }
 }
-fn scene() -> Scene {
+pub fn scene() -> Scene {
     let mut watcher = entity();
     watcher.components.insert(
         LINKS.into(),
@@ -45,7 +45,7 @@ fn scene() -> Scene {
         entities: BTreeMap::from([(WATCH.into(), watcher)]),
     }
 }
-fn expansion(builder: &EngineBuilder) -> Result<PrefabExpansion, String> {
+pub fn expansion(builder: &EngineBuilder) -> Result<PrefabExpansion, String> {
     let mut two = entity();
     two.components.insert(
         engine_physics2d::RIGID_BODY2D.into(),
@@ -87,7 +87,7 @@ fn expansion(builder: &EngineBuilder) -> Result<PrefabExpansion, String> {
     )
     .map_err(|e| serde_json::to_string(&e).unwrap())
 }
-fn builder() -> Result<EngineBuilder, String> {
+pub fn builder() -> Result<EngineBuilder, String> {
     let mut b = EngineBuilder::new();
     b.register_component::<Links>(LINKS, json!({"entity_references":["/targets/*"]}), |_| {
         Ok(())

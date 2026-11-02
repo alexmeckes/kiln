@@ -1,4 +1,7 @@
 #![allow(dead_code)]
+#[cfg(not(feature = "native"))]
+#[path = "renderer_presentation_clock.rs"]
+mod presentation_clock;
 #[cfg(feature = "native")]
 use super::{
     Vertex, camera, debug, glb, lighting, lighting2d, local_shadows, material, morph, particles,
@@ -36,6 +39,9 @@ struct Vertex {
 #[cfg(not(feature = "native"))]
 #[path = "renderer_camera.rs"]
 mod camera;
+#[cfg(not(feature = "native"))]
+#[path = "renderer_camera_snap.rs"]
+mod camera_snap;
 #[cfg(not(feature = "native"))]
 #[path = "renderer_debug.rs"]
 mod debug;
@@ -87,6 +93,9 @@ mod terrain;
 #[path = "renderer_texture.rs"]
 mod texture;
 #[cfg(not(feature = "native"))]
+#[path = "renderer_toon.rs"]
+mod toon;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_trails.rs"]
 mod trails;
 #[path = "renderer_trails_tests.rs"]
@@ -133,8 +142,14 @@ fn shader_validates_and_translates_every_entrypoint_to_webgl() {
         include_str!("present.wgsl"),
         program_shader::TONE,
         program_shader::COMPOSE,
+        program_shader::UI_VIEWS,
         include_str!("oit-resolve.wgsl"),
         include_str!("ui-overlay.wgsl"),
+        &format!(
+            "{}\n{}",
+            include_str!("fullscreen.wgsl"),
+            include_str!("outline.wgsl")
+        ),
     ] {
         validate_shader(source);
     }
@@ -1059,6 +1074,7 @@ fn material_adapter_preserves_all_roles_and_alpha_without_changing_geometry() {
         ),
         (Some(0), Some(1), Some(0), Some(1))
     );
+    assert_eq!(part.features.shading, engine_model::MaterialShading::Pbr);
     assert_eq!(part.features.alpha_mode, 1.);
     assert_eq!(part.features.alpha_cutoff, 0.4);
     assert_eq!(part.features.opacity, 0.6);
@@ -1152,6 +1168,8 @@ fn point_light_admission_does_not_require_an_unused_direction() {
 
 fn particle_instance(emitter: &str) -> engine_features::ParticleRenderInstance {
     engine_features::ParticleRenderInstance {
+        billboard: None,
+        velocity: None,
         mesh: None,
         soft_distance: 0.,
         emitter: emitter.into(),
@@ -1173,7 +1191,14 @@ fn hdr_particles_keep_quad_radiance_and_split_mesh_emission() {
     let mut input = [particle_instance("effect")];
     input[0].color = [4., 2., 0.5, 0.25];
     let camera = camera::Camera::default();
-    let frame = particles::frame(&input, &camera, 1., &Default::default()).unwrap();
+    let frame = particles::frame(
+        &input,
+        &camera,
+        1.,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(frame.billboards[0].quad.instance.tint, input[0].color);
     input[0].mesh = Some("a".repeat(64));
     let meshes = particles::meshes(&input, &Default::default()).unwrap();
@@ -1183,7 +1208,16 @@ fn hdr_particles_keep_quad_radiance_and_split_mesh_emission() {
     assert_eq!(material.opacity, 0.25);
     for color in [[64.01, 0., 0., 1.], [1., 1., 1., 1.01]] {
         input[0].color = color;
-        assert!(particles::frame(&input, &camera, 1., &Default::default()).is_err());
+        assert!(
+            particles::frame(
+                &input,
+                &camera,
+                1.,
+                &Default::default(),
+                &Default::default()
+            )
+            .is_err()
+        );
     }
 }
 
@@ -1191,7 +1225,14 @@ fn hdr_particles_keep_quad_radiance_and_split_mesh_emission() {
 fn billboard_quads_face_camera_preserve_center_size_color_and_atlas() {
     let camera = camera::Camera::default();
     let input = [particle_instance("effect")];
-    let frame = particles::frame(&input, &camera, 1.5, &Default::default()).unwrap();
+    let frame = particles::frame(
+        &input,
+        &camera,
+        1.5,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
     assert!(frame.xy.is_empty());
     assert_eq!(frame.billboards.len(), 1);
     let quad = &frame.billboards[0].quad;
@@ -1220,9 +1261,15 @@ fn xy_particles_share_sprite_painter_order_and_do_not_group_across_layers() {
     inputs[1].layer = 3;
     let mut quads = sprites::quads(&entities).unwrap();
     quads.extend(
-        particles::frame(&inputs, &camera::Camera::default(), 1., &Default::default())
-            .unwrap()
-            .xy,
+        particles::frame(
+            &inputs,
+            &camera::Camera::default(),
+            1.,
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap()
+        .xy,
     );
     sprites::sort_quads(&mut quads);
     assert_eq!(
@@ -1386,7 +1433,14 @@ fn particle_culling_retains_partial_quads_and_never_changes_runtime_input() {
     input[1].position = [5.5, 0., 0.];
     input[2].position = [0., 0., 40.];
     let before = input.clone();
-    let frame = particles::frame(&input, &camera, 1., &Default::default()).unwrap();
+    let frame = particles::frame(
+        &input,
+        &camera,
+        1.,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(frame.culled, 2);
     assert_eq!(frame.billboards.len(), 1);
     assert_eq!(frame.billboards[0].quad.entity, "partial");
@@ -1398,7 +1452,14 @@ fn hidden_emitters_suppress_output_without_culling_or_mutating_particle_values()
     let input = [particle_instance("hidden"), particle_instance("shown")];
     let before = input.clone();
     let hidden = std::collections::BTreeSet::from(["hidden"]);
-    let frame = particles::frame(&input, &camera::Camera::default(), 1., &hidden).unwrap();
+    let frame = particles::frame(
+        &input,
+        &camera::Camera::default(),
+        1.,
+        &hidden,
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(frame.hidden, 1);
     assert_eq!(frame.culled, 0);
     assert_eq!(frame.billboards.len(), 1);
@@ -1485,6 +1546,42 @@ fn material_uniforms_keep_independent_uv_sets_and_occlusion_strength() {
         values[7], 0.,
         "rotated normal maps derive their tangent frame"
     );
+}
+
+#[test]
+fn unlit_material_uniform_preserves_pbr_defaults_and_splits_batches() {
+    let default = material::Values::default().parameters(false);
+    let authored = engine_core::RenderMaterialFeatures::default();
+    assert_eq!(
+        material::Values::authored(&authored).parameters(false),
+        default
+    );
+    assert_eq!(default[9], 0f32.to_bits());
+    let unlit = engine_core::RenderMaterialFeatures {
+        shading: engine_model::MaterialShading::Unlit,
+        ..authored
+    };
+    let parameters = material::Values::authored(&unlit).parameters(false);
+    for index in 0..52 {
+        assert_eq!(
+            parameters[index],
+            if index == 9 {
+                1f32.to_bits()
+            } else {
+                default[index]
+            }
+        );
+    }
+    #[cfg(feature = "native")]
+    {
+        let textures = std::array::from_fn(|_| super::TextureKey::White);
+        let pbr_key = super::MaterialKey::new(textures.clone(), default);
+        let unlit_key = super::MaterialKey::new(textures, parameters);
+        assert!(
+            pbr_key != unlit_key,
+            "shading modes cannot share a material batch"
+        );
+    }
 }
 
 #[test]
@@ -1930,7 +2027,7 @@ fn vertex_program_assembles_identical_color_and_shadow_deformation() {
 
 #[test]
 fn gpu_particle_shader_has_valid_compute_and_billboard_entrypoints() {
-    let module = naga::front::wgsl::parse_str(include_str!("gpu_particles.wgsl")).unwrap();
+    let module = naga::front::wgsl::parse_str(&super::gpu_particles::shader()).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),
@@ -1942,6 +2039,78 @@ fn gpu_particle_shader_has_valid_compute_and_billboard_entrypoints() {
         .iter()
         .map(|entry| entry.name.as_str())
         .collect();
-    assert_eq!(entrypoints, ["simulate", "vertex", "fragment"]);
+    assert_eq!(
+        entrypoints,
+        [
+            "simulate",
+            "vertex",
+            "fragment",
+            "accumulation",
+            "revealage"
+        ]
+    );
     assert_eq!(module.entry_points[0].workgroup_size, [64, 1, 1]);
+}
+
+#[cfg(feature = "native")]
+#[test]
+fn post_shader_assembles_the_real_portable_fullscreen_interface() {
+    let source = serde_json::json!({"format":"engine-material-program","version":1,"domain":"post","source":"fn post_effect(input: PostInput) -> vec4<f32> { return mix(screen_color(input.uv),input.color,screen_depth(input.uv)); }"});
+    let program =
+        engine_assets::MaterialProgram::parse(&serde_json::to_vec(&source).unwrap()).unwrap();
+    validate_shader(&super::effects::shader(&program.compile().unwrap().wgsl));
+}
+
+#[test]
+fn particle_billboard_geometry_aligns_caps_and_falls_back_without_mutating_inputs() {
+    use engine_features::{ParticleBillboard, ParticleDimension};
+    let mut particle = particle_instance("aligned");
+    particle.dimension = ParticleDimension::Xy;
+    particle.size = 0.5;
+    particle.billboard = Some(ParticleBillboard {
+        aspect_ratio: 0.25,
+        velocity_aligned: true,
+        stretch_seconds: 2.,
+        max_length: 3.,
+    });
+    particle.velocity = Some([2., 0., 0.]);
+    let camera = camera::Camera::default();
+    let model = |p: &engine_features::ParticleRenderInstance| {
+        let input = [p.clone()];
+        let frame = particles::frame(
+            &input,
+            &camera,
+            1.,
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        glam::Mat4::from_cols_array_2d(&frame.xy[0].instance.model)
+    };
+    let before = particle.clone();
+    let m = model(&particle);
+    assert!((m.x_axis.truncate().length() - 0.125).abs() < 1e-6);
+    assert!((m.y_axis.truncate() - Vec3::new(3., 0., 0.)).length() < 1e-6);
+    assert_eq!(particle, before);
+    particle.velocity = Some([0.; 3]);
+    let stationary = model(&particle);
+    assert!((stationary.y_axis.truncate() - Vec3::new(0., 0.5, 0.)).length() < 1e-6);
+    particle.velocity = Some([0., 0., 2.]);
+    let parallel = model(&particle);
+    assert!((parallel.y_axis.truncate() - Vec3::new(0., 3., 0.)).length() < 1e-6);
+    particle.rotation = std::f32::consts::FRAC_PI_2;
+    particle.velocity = Some([2., 0., 0.]);
+    let rotated = model(&particle);
+    assert!((rotated.y_axis.truncate() - Vec3::new(0., 3., 0.)).length() < 1e-5);
+    particle.billboard.as_mut().unwrap().max_length = 0.1;
+    assert!(
+        particles::frame(
+            &[particle],
+            &camera,
+            1.,
+            &Default::default(),
+            &Default::default()
+        )
+        .is_err()
+    );
 }

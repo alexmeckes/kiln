@@ -9,6 +9,12 @@ pub type RenderLight = engine_model::LightDefinition;
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Material {
+    #[serde(default, skip_serializing_if = "engine_model::MaterialShading::is_pbr")]
+    pub shading: engine_model::MaterialShading,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toon: Option<engine_model::ToonShading>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<engine_model::MaterialOutline>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_texture: Option<String>,
     pub color: [f32; 3],
@@ -67,6 +73,9 @@ impl Material {
     /// None preserves the original presentation shape for legacy materials.
     pub fn features(&self) -> Option<RenderMaterialFeatures> {
         let features = RenderMaterialFeatures {
+            shading: self.shading,
+            toon: self.toon.clone(),
+            outline: self.outline.clone(),
             opacity: self.opacity,
             alpha_mode: self.alpha_mode,
             alpha_cutoff: self.alpha_cutoff,

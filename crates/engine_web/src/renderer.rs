@@ -9,6 +9,7 @@ use wasm_bindgen::prelude::*;
 pub struct ArenaRenderer {
     renderer: SceneRenderer,
     last_interpolation_alpha: f32,
+    ui_view_owner: Option<(std::sync::Arc<()>, String)>,
 }
 
 #[wasm_bindgen]
@@ -21,6 +22,7 @@ impl ArenaRenderer {
         Ok(Self {
             renderer: SceneRenderer::create(canvas, backend).await?,
             last_interpolation_alpha: 1.,
+            ui_view_owner: None,
         })
     }
 
@@ -30,6 +32,11 @@ impl ArenaRenderer {
 
     /// `{"status":"ready"}` or `{"status":"lost","reason":...}`; a lost renderer is
     /// dropped and recreated by the host.
+    #[doc(hidden)]
+    pub fn simulate_device_loss(&mut self) {
+        self.renderer.simulate_device_loss();
+    }
+
     pub fn render_status_json(&self) -> String {
         self.renderer.status_json()
     }
@@ -94,8 +101,10 @@ impl ArenaRenderer {
         &mut self,
         view: &crate::network_view::WasmNetworkView,
     ) -> Result<(), JsValue> {
+        self.clear_ui_views()?;
         let frame = view.client.frame().map_err(error)?;
         let entities = frame.presentation();
+        self.renderer.set_presentation_tick(frame.tick, 0.)?;
         self.renderer
             .set_presentation_time((frame.tick % 60_000_000) as f32 / 60.)?;
         self.renderer.draw_entities(&entities, &[])?;
@@ -134,6 +143,11 @@ impl ArenaRenderer {
 
     pub fn camera_json(&self) -> String {
         self.renderer.camera_json()
+    }
+
+    /// Device-only world target dimensions and placement within the full UI surface.
+    pub fn viewport_mapping_json(&self) -> String {
+        self.renderer.viewport_mapping_json()
     }
 
     /// Bounded world-to-canvas debug projection. Returned X/Y are normalized
@@ -197,6 +211,21 @@ impl ArenaRenderer {
 
     pub fn import_glb(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, JsValue> {
         self.renderer.import_glb(asset_id, bytes)
+    }
+    pub fn import_instance_table(&mut self, id: &str, bytes: &[u8]) -> Result<String, JsValue> {
+        self.renderer.import_instance_table(id, bytes)
+    }
+    pub fn missing_instance_tables(&self, simulation: &WasmSimulation) -> String {
+        self.renderer
+            .missing_instance_tables(simulation.simulation().engine().presentation_ref())
+    }
+    pub fn missing_network_view_instance_tables(
+        &self,
+        view: &crate::network_view::WasmNetworkView,
+    ) -> Result<String, JsValue> {
+        Ok(self
+            .renderer
+            .missing_instance_tables(&view.client.frame().map_err(error)?.presentation()))
     }
     pub fn has_render_asset(&self, kind: &str, id: &str) -> Result<bool, JsValue> {
         self.renderer.has_render_asset(kind, id)
@@ -443,6 +472,89 @@ impl ArenaRenderer {
         self.renderer.pick(&entities, nx, ny)
     }
 
+    pub fn pick_view(
+        &self,
+        simulation: &WasmSimulation,
+        view: &str,
+        nx: f32,
+        ny: f32,
+    ) -> Result<String, JsValue> {
+        let entities = simulation
+            .presentation
+            .entities(
+                simulation.simulation().engine(),
+                self.last_interpolation_alpha,
+            )
+            .map_err(error)?;
+        self.renderer.pick_view(&entities, view, nx, ny)
+    }
+    pub fn pick_ui_view(
+        &self,
+        simulation: &WasmSimulation,
+        owner: &str,
+        x: f32,
+        y: f32,
+    ) -> Result<String, JsValue> {
+        if !self.owns_ui_views(simulation) {
+            return Err(error("UI viewport geometry belongs to another runtime"));
+        }
+        let entities = simulation
+            .presentation
+            .entities(
+                simulation.simulation().engine(),
+                self.last_interpolation_alpha,
+            )
+            .map_err(error)?;
+        self.renderer.pick_ui_view(&entities, owner, [x, y])
+    }
+    /// Pass the host's already resolved report; no second layout or simulation tick.
+    pub fn set_ui_views(
+        &mut self,
+        simulation: &WasmSimulation,
+        report_json: &str,
+        scale: f32,
+        offset_x: f32,
+        offset_y: f32,
+    ) -> Result<(), JsValue> {
+        if report_json.len() > 2 * 1024 * 1024 {
+            return Err(error("UI view report exceeds 2 MiB"));
+        }
+        if !offset_x.is_finite()
+            || !offset_y.is_finite()
+            || offset_x.abs() > 262144.
+            || offset_y.abs() > 262144.
+        {
+            return Err(error("Invalid UI surface offset"));
+        }
+        let report: engine_features::UiLayoutReport =
+            serde_json::from_str(report_json).map_err(error)?;
+        let mut surfaces = report.view_surfaces(scale).map_err(error)?;
+        for surface in &mut surfaces {
+            for rect in std::iter::once(&mut surface.rect)
+                .chain(std::iter::once(&mut surface.clip))
+                .chain(surface.masks.iter_mut().map(|m| &mut m.rect))
+            {
+                rect[0] += offset_x;
+                rect[1] += offset_y;
+            }
+        }
+        self.renderer.set_ui_views(surfaces)?;
+        self.ui_view_owner = Some((
+            simulation.page_owner.clone(),
+            simulation
+                .simulation()
+                .engine()
+                .world()
+                .scene_id()
+                .to_owned(),
+        ));
+        Ok(())
+    }
+    pub fn clear_ui_views(&mut self) -> Result<(), JsValue> {
+        self.ui_view_owner = None;
+        self.renderer.set_ui_views(Vec::new())
+    }
+
     pub fn gizmo_hit(&self, simulation: &WasmSimulation, nx: f32, ny: f32) -> String {
         self.renderer
             .gizmo_hit(simulation.simulation().engine().presentation_ref(), nx, ny)
@@ -469,9 +581,11 @@ impl ArenaRenderer {
     }
 
     pub fn draw(&mut self, simulation: &WasmSimulation) -> Result<(), JsValue> {
+        self.reconcile_ui_view_owner(simulation)?;
         let engine = simulation.simulation().engine();
         // A bounded, reproducible shader clock. Draw frequency and background
         // browser time never advance it; wrapping avoids unbounded f32 inputs.
+        self.renderer.set_presentation_tick(engine.tick(), 0.)?;
         self.renderer
             .set_presentation_time((engine.tick() % 60_000_000) as f32 / 60.)?;
         self.renderer
@@ -499,8 +613,13 @@ impl ArenaRenderer {
         simulation: &WasmSimulation,
         alpha: f32,
     ) -> Result<(), JsValue> {
+        self.reconcile_ui_view_owner(simulation)?;
         let alpha = crate::presentation::checked_alpha(alpha).map_err(error)?;
         let engine = simulation.simulation().engine();
+        self.renderer.set_presentation_tick(
+            engine.tick().saturating_sub(1),
+            if engine.tick() == 0 { 0. } else { alpha },
+        )?;
         self.renderer
             .set_presentation_time((engine.tick() % 60_000_000) as f32 / 60.)?;
         let entities = simulation.visual_entities(alpha).map_err(error)?;
@@ -523,4 +642,21 @@ fn effect_texture_ids(world: &engine_core::EngineWorld) -> Vec<String> {
     ids.sort();
     ids.dedup();
     ids
+}
+
+impl ArenaRenderer {
+    fn owns_ui_views(&self, simulation: &WasmSimulation) -> bool {
+        self.ui_view_owner.as_ref().is_some_and(|(owner, scene)| {
+            std::sync::Arc::ptr_eq(owner, &simulation.page_owner)
+                && scene == simulation.simulation().engine().world().scene_id()
+        })
+    }
+    fn reconcile_ui_view_owner(&mut self, simulation: &WasmSimulation) -> Result<(), JsValue> {
+        // Retain only the unique device ownership token, never the runtime.
+        // A raw runtime address could be reused after free by a new candidate.
+        if self.ui_view_owner.is_some() && !self.owns_ui_views(simulation) {
+            self.clear_ui_views()?;
+        }
+        Ok(())
+    }
 }

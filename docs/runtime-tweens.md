@@ -41,8 +41,13 @@ retain separately bounded history when their policy requires it.
 Tweens share the [sequence target registry](sequences.md): scalar, vec2, vec3,
 vec4 and normalized quaternion values, registered bounds, parameterized material
 overrides, component validation and declared write paths. Quaternion interpolation
-uses the registry's shortest-arc normalized interpolation. Easing is `linear`,
-`step`, `ease_in`, `ease_out` or `smooth_step`. The engine does not interpret
+uses the registry's shortest-arc normalized interpolation. Easing includes `linear`,
+`step`, `ease_in`, `ease_out`, `smooth_step`, and the parameterized `back_in`,
+`back_out`, `back_in_out` and `spring` curves. In Rust, use variants such as
+`SequenceEasing::BackOut { overshoot: 1.70158 }`; JSON uses an object such as
+`{"back_out": {"overshoot": 1.70158}}`, not the string `"back_out"`.
+See [curve parameters and bounds](ui-stylized.md#b-overshoot-and-spring-easing).
+The engine does not interpret
 arbitrary JSON pointers or infer targets from component field names.
 
 The catalog extension `engine.runtime_tween_contract@1` describes the runtime API,

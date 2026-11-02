@@ -46,6 +46,7 @@ fn report(scene: &Scene) -> UiLayoutReport {
     resolve_ui_layout(
         scene,
         &UiLayoutRequest {
+            device: None,
             viewport: [320., 240.],
             scroll: BTreeMap::new(),
         },
@@ -184,6 +185,7 @@ fn manual_popup_remains_interactive_and_tooltip_rejects_controls_and_scopes() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [320., 240.],
                 scroll: BTreeMap::new()
             }
@@ -202,6 +204,7 @@ fn manual_popup_remains_interactive_and_tooltip_rejects_controls_and_scopes() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [320., 240.],
                 scroll: BTreeMap::new()
             }
@@ -221,6 +224,7 @@ fn rejects_missing_anchor_nested_popups_and_parent_mismatch() {
             resolve_ui_layout(
                 &scene,
                 &UiLayoutRequest {
+                    device: None,
                     viewport: [320., 240.],
                     scroll: BTreeMap::new()
                 }
@@ -261,6 +265,7 @@ fn live_save_keeps_declaration_without_device_delay_and_validates_sources() {
     let mut r = resolve_world_ui_layout(
         engine.world(),
         &UiLayoutRequest {
+            device: None,
             viewport: [320., 240.],
             scroll: BTreeMap::new(),
         },
@@ -271,6 +276,7 @@ fn live_save_keeps_declaration_without_device_delay_and_validates_sources() {
         resolve_ui_layout(
             &projection,
             &UiLayoutRequest {
+                device: None,
                 viewport: [320., 240.],
                 scroll: BTreeMap::new()
             }
@@ -292,6 +298,7 @@ fn live_save_keeps_declaration_without_device_delay_and_validates_sources() {
     let restored = resolve_world_ui_layout(
         engine.world(),
         &UiLayoutRequest {
+            device: None,
             viewport: [320., 240.],
             scroll: BTreeMap::new(),
         },
@@ -384,6 +391,7 @@ fn tooltip_rejects_scroll_and_unbounded_device_clock_resets() {
         resolve_ui_layout(
             &scene,
             &UiLayoutRequest {
+                device: None,
                 viewport: [320., 240.],
                 scroll: BTreeMap::new()
             }

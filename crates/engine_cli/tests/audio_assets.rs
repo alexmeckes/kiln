@@ -64,6 +64,7 @@ fn fake_web(root: &std::path::Path) {
         "audio-reverb.js",
         "audio-stretch.js",
         "game-host-ui.js",
+        "game-host-ui-masks.js",
         "game-host-ui-images.js",
         "game-host-widgets.js",
         "desktop-storage.js",

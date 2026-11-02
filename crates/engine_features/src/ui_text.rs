@@ -62,6 +62,8 @@ pub struct UiTextSpan {
 #[serde(default, deny_unknown_fields)]
 pub struct UiText {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub bitmap: Option<crate::UiBitmapText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub shaping: Option<crate::UiShaping>,
     /// Empty spans measure the live UiState text (or authored UiElement text).
     /// Explicit spans replace it and cannot be combined with resource binding.
@@ -77,6 +79,7 @@ pub struct UiText {
 impl Default for UiText {
     fn default() -> Self {
         Self {
+            bitmap: None,
             shaping: None,
             spans: Vec::new(),
             wrap: UiTextWrap::Word,
@@ -101,6 +104,8 @@ pub struct UiTextFragment {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiTextReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitmap: Option<crate::UiBitmapTextReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shaped: Option<crate::UiShapedReport>,
     pub font: String,
@@ -115,6 +120,19 @@ pub struct UiTextReport {
 }
 
 pub fn validate_ui_text(text: &UiText) -> Result<(), String> {
+    if let Some(bitmap) = &text.bitmap
+        && (uuid::Uuid::parse_str(&bitmap.font).is_err()
+            || !(1..=8).contains(&bitmap.scale)
+            || text.shaping.is_some()
+            || text.letter_spacing.fract() != 0.
+            || text
+                .spans
+                .iter()
+                .any(|s| s.font_size.is_some() || s.bold || s.italic || s.underline))
+    {
+        return Err("Bitmap text requires font UUID, scale 1..8, integer spacing and color-only spans; excludes shaping".into());
+    }
+
     if text
         .shaping
         .as_ref()
@@ -366,6 +384,7 @@ pub fn measure_ui_text(
         height += line_height;
     }
     Ok(UiTextReport {
+        bitmap: None,
         shaped: None,
         font: ui_font_family().into(),
         plain_text,
@@ -381,8 +400,8 @@ pub fn measure_ui_text(
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiText>(UI_TEXT,json!({
-        "requires":[crate::UI],"entity_references":["/shaping/font"],
+        "requires":[crate::UI],"entity_references":["/shaping/font","/bitmap/font"],
         "description":"Measured rich text with the embedded OFL Roboto font. Empty spans use live bound text. Rust owns line breaks and positions; browser paints identical font bytes without kerning/ligatures. Optional shaping references an explicit hash-bound embedded UiFont entity; Rust emits glyph outlines with bidi/ligatures. No system-font fallback.",
-        "fields":{"shaping":"optional {font:font entity UUID,direction:auto|ltr|rtl}; explicit face, no synthetic bold/italic/letter spacing; up to16 shaped labels/32KiB logical text per UI tree","spans":"0..128 {text,color?:float4,font_size?:6..256,bold?:bool,italic?:bool,underline?:bool}; <=8192 UTF-8 bytes; explicit spans cannot coexist with UI binding","wrap":"none | word | character; default word","align":"start | center | end","vertical_align":"start | center | end; default start; inside layout padding","line_height":"1..4; default 1.2","letter_spacing":"0..64 CSS pixels","max_lines":"1..256"}
+        "fields":{"bitmap":"optional {font:font entity UUID,scale:integer 1..8}; color-only spans; excludes shaping","shaping":"optional {font:font entity UUID,direction:auto|ltr|rtl}; explicit face, no synthetic bold/italic/letter spacing; up to16 shaped labels/32KiB logical text per UI tree","spans":"0..128 {text,color?:float4,font_size?:6..256,bold?:bool,italic?:bool,underline?:bool}; <=8192 UTF-8 bytes; explicit spans cannot coexist with UI binding","wrap":"none | word | character; default word","align":"start | center | end","vertical_align":"start | center | end; default start; inside layout padding","line_height":"1..4; default 1.2","letter_spacing":"0..64 CSS pixels","max_lines":"1..256"}
     }),validate_ui_text).map(|_| ())
 }

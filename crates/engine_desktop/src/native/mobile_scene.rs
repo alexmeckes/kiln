@@ -456,6 +456,15 @@ impl SceneHost {
             return Ok(());
         }
         let engine = self.runtime.engine();
+        let ui_surface = viewport
+            .size
+            .map(|v| (f64::from(v) * devices.scale).round().max(1.) as u32);
+        devices.ui.set_device(Some(engine_features::UiLayoutDevice {
+            surface: ui_surface,
+            scale: devices.scale as f32,
+            pixel_k: None,
+            align: [0; 2],
+        }));
         let t = self.lab.stamp();
         let frame = devices.ui.render_with_images(
             engine.world(),
@@ -465,27 +474,63 @@ impl SceneHost {
         )?;
         self.lab.time(Phase::Ui, t);
         let t = self.lab.stamp();
-        devices
-            .overlay
-            .resize(devices.size[0] as usize * devices.size[1] as usize * 4, 0);
-        devices.overlay.fill(0);
-        let stride = devices.size[0] as usize * 4;
-        let row_bytes = frame.width as usize * 4;
-        for row in 0..frame.height as usize {
-            let offset =
-                (row + viewport.origin[1] as usize) * stride + viewport.origin[0] as usize * 4;
-            devices.overlay[offset..offset + row_bytes]
-                .copy_from_slice(&frame.rgba[row * row_bytes..(row + 1) * row_bytes]);
+        let mut surfaces = frame.layout.view_surfaces(devices.scale as f32)?;
+        let origin = viewport.origin.map(|v| v as f32 * devices.scale as f32);
+        for surface in &mut surfaces {
+            for rect in std::iter::once(&mut surface.rect)
+                .chain(std::iter::once(&mut surface.clip))
+                .chain(surface.masks.iter_mut().map(|m| &mut m.rect))
+            {
+                rect[0] += origin[0];
+                rect[1] += origin[1];
+            }
         }
-        devices
-            .renderer
-            .set_ui_overlay(devices.size[0], devices.size[1], &devices.overlay)?;
+        devices.renderer.set_ui_views(surfaces)?;
+        devices.renderer.set_ui_overlay_nearest(frame.bitmap_text);
+        if frame.layout.grid.is_some() {
+            let surface = self.pixels;
+            let safe = frame.surface_rgba(ui_surface)?;
+            devices
+                .overlay
+                .resize(surface[0] as usize * surface[1] as usize * 4, 0);
+            devices.overlay.fill(0);
+            let origin = viewport
+                .origin
+                .map(|v| (f64::from(v) * devices.scale).round() as u32);
+            for y in 0..ui_surface[1].min(surface[1].saturating_sub(origin[1])) {
+                let columns = ui_surface[0].min(surface[0].saturating_sub(origin[0])) as usize;
+                let target = (((y + origin[1]) * surface[0] + origin[0]) * 4) as usize;
+                let source = (y * ui_surface[0] * 4) as usize;
+                devices.overlay[target..target + columns * 4]
+                    .copy_from_slice(&safe[source..source + columns * 4]);
+            }
+            devices
+                .renderer
+                .set_ui_overlay(surface[0], surface[1], &devices.overlay)?;
+        } else {
+            devices
+                .overlay
+                .resize(devices.size[0] as usize * devices.size[1] as usize * 4, 0);
+            devices.overlay.fill(0);
+            let stride = devices.size[0] as usize * 4;
+            let row_bytes = frame.width as usize * 4;
+            for row in 0..frame.height as usize {
+                let offset =
+                    (row + viewport.origin[1] as usize) * stride + viewport.origin[0] as usize * 4;
+                devices.overlay[offset..offset + row_bytes]
+                    .copy_from_slice(&frame.rgba[row * row_bytes..(row + 1) * row_bytes]);
+            }
+            devices
+                .renderer
+                .set_ui_overlay(devices.size[0], devices.size[1], &devices.overlay)?;
+        }
         self.lab.time(Phase::Upload, t);
         let t = self.lab.stamp();
         devices.renderer.set_scene_camera(
             engine.presentation_ref(),
             engine_features::follow_camera_view(engine.world())?,
         );
+        devices.renderer.set_presentation_tick(engine.tick(), 0.)?;
         devices.renderer.set_presentation_time(
             (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32,
         )?;

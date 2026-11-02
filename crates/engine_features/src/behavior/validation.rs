@@ -206,7 +206,11 @@ pub(super) fn validate_signals(signals: &BehaviorSignals) -> Result<(), String> 
     }
     let mut previous = None;
     for signal in &signals.pending {
-        if !name(&signal.name)
+        if signal
+            .region
+            .as_ref()
+            .is_some_and(|r| !name(r) || signal.target.is_none())
+            || !name(&signal.name)
             || signal.delivery_tick > MAX_TICK
             || signal.sequence >= signals.next_sequence
             || previous.is_some_and(|value| value >= signal.sequence)

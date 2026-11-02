@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "id": "e5000000-0000-4000-8000-000000000000",
+  "label": "Existing primitive subpixel camera fixture",
+  "entities": {
+    "e5000000-0000-4000-8000-000000000001": {
+      "label": "Subject",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [-0.25, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 2, 0.1]
+        },
+        "engine.material@1": {
+          "color": [0.7, 0.05, 0.03],
+          "roughness": 0.8,
+          "metallic": 0,
+          "shading": "unlit"
+        },
+        "engine.render_pipeline@1": {
+          "hdr": "required",
+          "resolution": {
+            "size": [48, 48],
+            "filter": "nearest",
+            "fit": "contain",
+            "snap_camera": true,
+            "subpixel_compensation": true,
+            "overscan": 2
+          },
+          "post": {
+            "tone_mapping": "none",
+            "fxaa": false
+          },
+          "environment": {
+            "clear_color": [0, 0, 0],
+            "fog_density": 0,
+            "shadows": false
+          }
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [1, 1, 1]
+        }
+      }
+    },
+    "e5000000-0000-4000-8000-000000000002": {
+      "label": "Overscan coverage backdrop",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0, 0, -1],
+          "rotation": [0, 0, 0, 1],
+          "scale": [12, 12, 0.1]
+        },
+        "engine.material@1": {
+          "color": [0.04, 0.3, 0.08],
+          "roughness": 0.8,
+          "metallic": 0,
+          "shading": "unlit"
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [1, 1, 1]
+        }
+      }
+    },
+    "e5000000-0000-4000-8000-000000000003": {
+      "label": "Fixed surface pixel UI",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "kind": "panel",
+          "text": "",
+          "rect": [1, 1, 1, 20],
+          "background": [0, 1, 0, 1],
+          "visible": true
+        }
+      }
+    }
+  }
+}

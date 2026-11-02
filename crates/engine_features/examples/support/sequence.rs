@@ -37,8 +37,13 @@ fn validate_intensity(value: &FixtureIntensity) -> Result<(), String> {
 }
 
 fn track(entity: &str, property: &str, kind: &str, from: Value, to: Value) -> Value {
+    let easing = match property {
+        "transform.translation" => json!({"back_out":{}}),
+        "ui.background" => json!({"spring":{"oscillations":2,"damping":3}}),
+        _ => json!("smooth_step"),
+    };
     json!({"target":{"entity_id":entity,"property":property},"keys":[
-        {"tick":0,"value":{"type":kind,"value":from},"easing":"smooth_step"},
+        {"tick":0,"value":{"type":kind,"value":from},"easing":easing},
         {"tick":12,"value":{"type":kind,"value":to}}
     ]})
 }

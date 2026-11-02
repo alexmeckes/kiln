@@ -25,10 +25,12 @@ pub(super) struct Vertex {
     pub position: [f32; 3],
     pub uv: [f32; 2],
     pub color: [f32; 4],
+    pub soft_distance: f32,
 }
 
 pub(super) struct Chunk<'a> {
     pub entity: &'a str,
+    pub surface: Option<&'a engine_model::SurfaceDefinition>,
     pub texture: Option<&'a str>,
     pub additive: bool,
     pub layer: i32,
@@ -43,6 +45,7 @@ pub(super) struct Chunk<'a> {
 /// Only increasing contiguous ranges can merge without reordering transparency.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Batch<'a> {
+    pub surface: Option<&'a engine_model::SurfaceDefinition>,
     pub texture: Option<&'a str>,
     pub additive: bool,
     pub dimension: TrailDimension,
@@ -52,6 +55,7 @@ pub(super) struct Batch<'a> {
 impl<'a> Batch<'a> {
     pub fn new(chunk: &Chunk<'a>) -> Self {
         Self {
+            surface: chunk.surface,
             texture: chunk.texture,
             additive: chunk.additive,
             dimension: chunk.dimension,
@@ -61,6 +65,7 @@ impl<'a> Batch<'a> {
     }
     pub fn append(&mut self, chunk: &Chunk<'a>) -> bool {
         if self.end != chunk.start
+            || self.surface != chunk.surface
             || self.texture != chunk.texture
             || self.additive != chunk.additive
             || self.dimension != chunk.dimension
@@ -87,6 +92,7 @@ pub(super) struct Frame<'a> {
     pub vertices: Vec<Vertex>,
     pub chunks: Vec<Chunk<'a>>,
     pub statistics: Statistics,
+    pub needs_soft_depth: bool,
 }
 
 fn canonical_uuid(value: &str) -> bool {
@@ -100,16 +106,32 @@ fn canonical_uuid(value: &str) -> bool {
         })
 }
 
+#[derive(Default)]
+struct HistoryBudget {
+    points: usize,
+    last_serial: Option<u32>,
+}
+
 /// Detached previews receive the same complete bounds as live presentation. Check
 /// hidden sources too: hiding an invalid owner must not bypass raw admission.
 fn validate(strips: &[TrailRenderStrip]) -> Result<(), String> {
     if strips.len() > MAX_POINTS {
         return Err("Trail presentation exceeds 4096 strip records".into());
     }
-    let mut owners: BTreeMap<&str, (usize, Option<u32>)> = BTreeMap::new();
+    let mut owners: BTreeMap<(&str, Option<u32>), HistoryBudget> = BTreeMap::new();
+    let mut standalone = BTreeSet::new();
+    let mut particle_owners: BTreeMap<&str, BTreeSet<u32>> = BTreeMap::new();
     let mut keys = BTreeSet::new();
     let mut total = 0usize;
     for strip in strips {
+        if !strip.soft_distance.is_finite()
+            || !(0. ..=100.).contains(&strip.soft_distance)
+            || (strip.soft_distance > 0. && strip.dimension != TrailDimension::Billboard)
+        {
+            return Err(
+                "Soft trail presentation requires billboards and finite distance 0..100".into(),
+            );
+        }
         if !canonical_uuid(&strip.emitter)
             || !(-10000..=10000).contains(&strip.layer)
             || strip.texture.as_ref().is_some_and(|id| {
@@ -118,27 +140,48 @@ fn validate(strips: &[TrailRenderStrip]) -> Result<(), String> {
                         .bytes()
                         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
             })
-            || !keys.insert((strip.emitter.as_str(), strip.strip_serial))
+            || !keys.insert((
+                strip.emitter.as_str(),
+                strip.particle_serial,
+                strip.strip_serial,
+            ))
         {
             return Err(
                 "Trail presentation has invalid identity, texture, layer or duplicate strip".into(),
             );
         }
-        let owner = owners.entry(&strip.emitter).or_default();
-        owner.0 = owner
-            .0
+        if let Some(serial) = strip.particle_serial {
+            particle_owners
+                .entry(&strip.emitter)
+                .or_default()
+                .insert(serial);
+        } else {
+            standalone.insert(strip.emitter.as_str());
+        }
+        let owner = owners
+            .entry((&strip.emitter, strip.particle_serial))
+            .or_default();
+        owner.points = owner
+            .points
             .checked_add(strip.points.len())
             .ok_or("Trail point count overflow")?;
         total = total
             .checked_add(strip.points.len())
             .ok_or("Trail point count overflow")?;
-        if owner.0 > MAX_POINTS_PER_EMITTER || total > MAX_POINTS {
-            return Err("Trail presentation exceeds 128 points per emitter or 4096 total".into());
+        let owner_limit = if strip.particle_serial.is_some() {
+            64
+        } else {
+            MAX_POINTS_PER_EMITTER
+        };
+        if owner.points > owner_limit || total > MAX_POINTS {
+            return Err("Trail presentation exceeds per-history point bounds or 4096 total".into());
         }
         let mut prior_u = 0.;
         for point in &strip.points {
             if point.serial < strip.strip_serial
-                || owner.1.is_some_and(|serial| point.serial <= serial)
+                || owner
+                    .last_serial
+                    .is_some_and(|serial| point.serial <= serial)
                 || !point
                     .position
                     .iter()
@@ -156,12 +199,19 @@ fn validate(strips: &[TrailRenderStrip]) -> Result<(), String> {
                     "Trail presentation has invalid point serial, geometry, color or UV".into(),
                 );
             }
-            owner.1 = Some(point.serial);
+            owner.last_serial = Some(point.serial);
             prior_u = point.u;
         }
     }
-    if owners.len() > MAX_EMITTERS {
-        return Err("Trail presentation exceeds 32 emitters".into());
+    if standalone.len() > MAX_EMITTERS
+        || particle_owners.len() > 64
+        || particle_owners
+            .values()
+            .any(|histories| histories.len() > 256)
+    {
+        return Err(
+            "Trail presentation exceeds standalone or particle owner/history bounds".into(),
+        );
     }
     Ok(())
 }
@@ -219,13 +269,14 @@ fn joined_offset(before: Segment, after: Segment, width: f32) -> Option<DVec3> {
     Some(miter * length)
 }
 
-fn vertex(point: &TrailRenderPoint, offset: DVec3, side: f32) -> Vertex {
+fn vertex(point: &TrailRenderPoint, offset: DVec3, side: f32, soft_distance: f32) -> Vertex {
     Vertex {
         position: (DVec3::from_array(point.position.map(f64::from)) + offset)
             .as_vec3()
             .to_array(),
         uv: [point.u, side],
         color: point.color,
+        soft_distance,
     }
 }
 
@@ -274,6 +325,7 @@ pub(super) fn frame<'a>(
     camera: &Camera,
     aspect: f32,
     hidden_emitters: &BTreeSet<&str>,
+    surfaces: &BTreeMap<&str, &'a engine_model::SurfaceDefinition>,
 ) -> Result<Frame<'a>, String> {
     validate(strips)?;
     let eye = camera.eye();
@@ -281,6 +333,7 @@ pub(super) fn frame<'a>(
     let view_projection = camera.matrix(aspect);
     let mut result = Frame {
         vertices: Vec::new(),
+        needs_soft_depth: false,
         chunks: Vec::new(),
         statistics: Statistics {
             strips: strips.len(),
@@ -327,15 +380,19 @@ pub(super) fn frame<'a>(
             let b = &strip.points[index + 1];
             let offset_a = joins[index].unwrap_or(segment.side * f64::from(a.width) * 0.5);
             let offset_b = joins[index + 1].unwrap_or(segment.side * f64::from(b.width) * 0.5);
-            let left_a = vertex(a, offset_a, 0.);
-            let right_a = vertex(a, -offset_a, 1.);
-            let left_b = vertex(b, offset_b, 0.);
-            let right_b = vertex(b, -offset_b, 1.);
+            let left_a = vertex(a, offset_a, 0., strip.soft_distance);
+            let right_a = vertex(a, -offset_a, 1., strip.soft_distance);
+            let left_b = vertex(b, offset_b, 0., strip.soft_distance);
+            let right_b = vertex(b, -offset_b, 1., strip.soft_distance);
             let Some(vertices) = triangulate([left_a, right_a, right_b, left_b], normal) else {
                 result.statistics.degenerate_segments += 1;
                 continue;
             };
-            if (a.color[3] == 0. && b.color[3] == 0.) || !visible(&vertices, view_projection) {
+            if (a.color[3] == 0.
+                && b.color[3] == 0.
+                && !surfaces.contains_key(strip.emitter.as_str()))
+                || !visible(&vertices, view_projection)
+            {
                 result.statistics.culled_segments += 1;
                 continue;
             }
@@ -343,9 +400,11 @@ pub(super) fn frame<'a>(
             if start.checked_add(6).is_none_or(|end| end > MAX_VERTICES) {
                 return Err("Trail geometry exceeds bounded vertex capacity".into());
             }
+            result.needs_soft_depth |= strip.soft_distance > 0.;
             result.vertices.extend(vertices);
             let center = (Vec3::from_array(a.position) + Vec3::from_array(b.position)) * 0.5;
             result.chunks.push(Chunk {
+                surface: surfaces.get(strip.emitter.as_str()).copied(),
                 entity: &strip.emitter,
                 texture: strip.texture.as_deref(),
                 additive: strip.blend == ParticleBlend::Additive,

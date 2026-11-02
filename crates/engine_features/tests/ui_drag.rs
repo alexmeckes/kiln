@@ -19,6 +19,7 @@ fn layout(e: &Engine) -> UiLayoutReport {
     resolve_world_ui_layout(
         e.world(),
         &UiLayoutRequest {
+            device: None,
             viewport: [640., 480.],
             scroll: Default::default(),
         },

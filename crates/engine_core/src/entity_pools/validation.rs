@@ -1,0 +1,106 @@
+//! Bounds, closed-fragment admission and transient reset decoding.
+//! Repeated world validation may warm caches, but never publishes live entities.
+use super::*;
+
+pub(super) fn validate_ledger(pools: &Pools) -> Result<(), String> {
+    if pools.serial > MAX_TICK || pools.pools.len() > MAX_ENTITY_POOLS {
+        return Err("Entity pool count/serial exceeds bounds".into());
+    }
+    let mut member_ids = BTreeSet::new();
+    let mut slot_count = 0;
+    for (serial, slots) in &pools.pools {
+        if *serial == 0 || *serial > pools.serial || slots.is_empty() {
+            return Err("Invalid entity pool identity/capacity".into());
+        }
+        slot_count += slots.len();
+        for slot in slots {
+            if slot.reset.is_empty() || slot.generation.is_some_and(|g| g == 0 || g > MAX_TICK) {
+                return Err("Invalid entity pool slot or lease generation".into());
+            }
+            for id in slot.reset.keys() {
+                if !uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == *id)
+                    || !member_ids.insert(id)
+                {
+                    return Err("Entity pool slots require unique canonical UUIDs".into());
+                }
+            }
+        }
+    }
+    // Reserve enough wire space for every idle slot's largest future generation.
+    // Acquisition then cannot fail its byte budget after publishing live entities.
+    let generation_width = MAX_TICK.to_string().len();
+    let lease_headroom: usize = pools
+        .pools
+        .values()
+        .flatten()
+        .map(|slot| {
+            generation_width.saturating_sub(slot.generation.map_or(4, |g| g.to_string().len()))
+        })
+        .sum();
+    if slot_count > MAX_ENTITY_POOL_SLOTS
+        || member_ids.len() > MAX_ENTITY_POOL_MEMBERS
+        || serde_json::to_vec(pools).map_err(|e| e.to_string())?.len() + lease_headroom
+            > MAX_ENTITY_POOL_BYTES
+    {
+        return Err("Entity pool slot/member/byte capacity exceeded".into());
+    }
+    Ok(())
+}
+pub(super) fn prewarm(world: &EngineWorld, slot: &Slot) -> Result<(), String> {
+    if slot.warmed.get().is_some() {
+        return Ok(());
+    }
+    let reset = &slot.reset;
+    for entity in reset.values() {
+        if entity
+            .parent
+            .as_ref()
+            .is_some_and(|id| !reset.contains_key(id))
+        {
+            return Err("Entity pool fragment has an external parent".into());
+        }
+        for reference in world
+            .registry
+            .model
+            .entity_references(entity)
+            .map_err(|e| format!("{e:?}"))?
+        {
+            if !reset.contains_key(&reference.entity_id) {
+                return Err("Entity pool fragment has an external component reference".into());
+            }
+        }
+    }
+    // Exercise runtime codecs as well as model validation without live publication.
+    let prepared = EngineWorld::from_scene(
+        Scene {
+            schema_version: 1,
+            id: world.scene_id.clone(),
+            label: "Entity pool reset".into(),
+            entities: reset.clone(),
+        },
+        world.seed,
+        world.registry.clone(),
+    )?;
+    let _ = slot.warmed.set(PreparedSlot {
+        ecs: prepared.ecs,
+        entities: prepared.entities,
+    });
+    Ok(())
+}
+pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    let pools = pools(world)?;
+    validate_ledger(pools)?;
+    let serial = world
+        .resource::<entity_lifecycle::EntityLifecycle>()
+        .unwrap()
+        .serial;
+    for slot in pools.pools.values().flatten() {
+        if slot.generation.is_some_and(|g| g > serial) {
+            return Err("Entity pool lease generation is from the future".into());
+        }
+        prewarm(world, slot)?;
+    }
+    // Missing/replaced live members remain historical leases until explicit return.
+    // Validation must never attach a historical lease to a replacement incarnation.
+    Ok(())
+}

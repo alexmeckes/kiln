@@ -74,8 +74,8 @@ pub struct SequenceKeyframe {
     pub easing: SequenceEasing,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum SequenceEasing {
     #[default]
     Linear,
@@ -83,15 +83,97 @@ pub enum SequenceEasing {
     EaseIn,
     EaseOut,
     SmoothStep,
+    BackIn {
+        #[serde(default = "default_overshoot")]
+        overshoot: f32,
+    },
+    BackOut {
+        #[serde(default = "default_overshoot")]
+        overshoot: f32,
+    },
+    BackInOut {
+        #[serde(default = "default_overshoot")]
+        overshoot: f32,
+    },
+    Spring {
+        #[serde(default = "default_oscillations")]
+        oscillations: u8,
+        #[serde(default = "default_damping")]
+        damping: u8,
+    },
+}
+fn default_overshoot() -> f32 {
+    1.70158
+}
+fn default_oscillations() -> u8 {
+    2
+}
+fn default_damping() -> u8 {
+    3
 }
 impl SequenceEasing {
+    pub fn validate(self) -> Result<(), String> {
+        let valid = match self {
+            Self::BackIn { overshoot }
+            | Self::BackOut { overshoot }
+            | Self::BackInOut { overshoot } => {
+                overshoot.is_finite() && (0. ..=6.).contains(&overshoot)
+            }
+            Self::Spring {
+                oscillations,
+                damping,
+            } => (1..=8).contains(&oscillations) && (1..=8).contains(&damping),
+            _ => true,
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err("Easing requires overshoot 0..6, oscillations and damping 1..8".into())
+        }
+    }
     pub fn sample(self, factor: f32) -> f32 {
+        // Preserve legacy step semantics. Authored end keys/completed tweens
+        // publish exact endpoints without sampling their outgoing curve.
+        if self == Self::Step {
+            return 0.;
+        }
+        if factor <= 0. {
+            return 0.;
+        }
+        if factor >= 1. {
+            return 1.;
+        }
+        let back_in = |t: f32, s: f32| t * t * ((s + 1.) * t - s);
+        let back_out = |t: f32, s: f32| {
+            let u = t - 1.;
+            1. + u * u * ((s + 1.) * u + s)
+        };
         match self {
             Self::Linear => factor,
             Self::Step => 0.,
             Self::EaseIn => factor * factor,
             Self::EaseOut => factor * (2. - factor),
             Self::SmoothStep => factor * factor * (3. - 2. * factor),
+            Self::BackIn { overshoot } => back_in(factor, overshoot),
+            Self::BackOut { overshoot } => back_out(factor, overshoot),
+            Self::BackInOut { overshoot } => {
+                if factor < 0.5 {
+                    0.5 * back_in(2. * factor, overshoot)
+                } else {
+                    0.5 + 0.5 * back_out(2. * factor - 1., overshoot)
+                }
+            }
+            Self::Spring {
+                oscillations,
+                damping,
+            } => {
+                let mut envelope = 1.;
+                for _ in 0..damping {
+                    envelope *= 1. - factor;
+                }
+                let frequency = core::f32::consts::PI * (f32::from(oscillations) + 0.5);
+                1. - envelope * libm::cosf(frequency * factor)
+            }
         }
     }
 }
@@ -141,6 +223,10 @@ pub enum SequenceCueKind {
         count: u32,
         #[serde(default)]
         position: Option<[f32; 3]>,
+    },
+    GpuParticles {
+        entity_id: String,
+        control: crate::gpu_particles::GpuParticleControl,
     },
     Trail {
         entity_id: String,
@@ -211,16 +297,16 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         validate_sequence_cues,
     )?;
     builder.register_component::<Sequence>(SEQUENCE, json!({
-        "description":"Reusable fixed-tick scene sequence. Properties have one sequence owner. Tracks override captured initial values with explicit weights; they never accumulate sampled values. Cues run before particle/audio/trail resolution, in tick then authored order. Trail controls change intent/history only; the trail consumer samples once at the final solved pose, never at skipped cue positions.",
+        "description":"Reusable fixed-tick scene sequence. Properties have one sequence owner. Tracks override captured initial values with explicit weights; they never accumulate sampled values. Cues run before particle/audio/trail/GPU intent resolution, in tick then authored order. Trail controls change intent/history only; the trail consumer samples once at the final solved pose, never at skipped cue positions.",
         "entity_references":entity_references,
         "cue_stream":{"resource":SEQUENCE_CUES,"maximum_per_tick":MAX_SEQUENCE_DELIVERIES,"consumer":"Read after features.sequence and filter frame.tick == world.tick(); retained older frames are history, while GameEvent is diagnostic only"},
         "limits":{"sequences":MAX_SEQUENCES,"tracks":MAX_SEQUENCE_TRACKS,"keys":MAX_SEQUENCE_KEYS,"cues":MAX_SEQUENCE_CUES,"sections":32,"duration_ticks":MAX_SEQUENCE_DURATION},
         "fields":{
             "duration_ticks":"integer 1..216000",
             "autoplay":"boolean default true", "looped":"boolean default false",
-            "tracks":"array {target:{entity_id:UUID,property:registered name,parameter?:string},keys:[{tick,value:{type:scalar|vec2|vec3|vec4|quaternion,value:number|array},easing?:linear|step|ease_in|ease_out|smooth_step}],weight?:0..1}; unique target, first key tick0, increasing ticks",
+            "tracks":"array {target:{entity_id:UUID,property:registered name,parameter?:string},keys:[{tick,value:{type:scalar|vec2|vec3|vec4|quaternion,value:number|array},easing?:linear|step|ease_in|ease_out|smooth_step|{back_in|back_out|back_in_out:{overshoot?:0..6}}|{spring:{oscillations?:1..8,damping?:1..8}}}],weight?:0..1}; unique target, first key tick0, increasing ticks",
             "sections":"map name -> {start_tick,end_tick}; bounded nonempty ranges, overlapping sections permitted",
-            "cues":"array {tick,action:{kind:marker,name} | {kind:audio,entity_id,cue,gain?:0..4,position?:world XYZ} | {kind:particles,entity_id,count:1..8192,position?:world XYZ} | {kind:trail,entity_id,control:play|pause|stop|restart|break}}; same-tick source order is significant; restart clears trail history and increments an existing generation"
+            "cues":"array {tick,action:{kind:marker,name} | {kind:audio,entity_id,cue,gain?:0..4,position?:world XYZ} | {kind:particles,entity_id,count:1..8192,position?:world XYZ} | {kind:trail,entity_id,control:play|pause|stop|restart|break} | {kind:gpu_particles,entity_id,control:{kind:burst,count:1..8192}|{kind:drain|stop|restart}}}; same-tick source order is significant; restart clears trail history and increments an existing generation; GPU finite controls preflight the ordered queue and sample births only at the final fixed-tick pose"
         }
     }), validate_sequence)?;
     builder.register_component::<SequenceState>(SEQUENCE_STATE, json!({

@@ -215,7 +215,7 @@ try {
   assert.deepEqual(requests[0], { viewport: [320, 480], scroll: {} });
   assert.equal(host.nodes.get('button').style.left, '200px');
   assert.equal(host.nodes.get('child').style.clipPath, 'inset(9px 22px 11px 8px)');
-  assert.equal(host.nodes.get('hold').style.zIndex, '4');
+  assert.equal(host.nodes.get('hold').style.zIndex, '8');
   const observation = host.uiState();
   observation.elements.hold.rect[0] = 999;
   assert.equal(

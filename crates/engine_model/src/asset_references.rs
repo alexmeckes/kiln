@@ -22,6 +22,7 @@ pub enum AssetKind {
     MaterialProgram,
     TileChunk,
     TerrainPage,
+    InstanceTable,
 }
 impl AssetKind {
     pub const fn as_str(self) -> &'static str {
@@ -32,6 +33,7 @@ impl AssetKind {
             Self::MaterialProgram => "material_program",
             Self::TileChunk => "tile_chunk",
             Self::TerrainPage => "terrain_page",
+            Self::InstanceTable => "instance_table",
         }
     }
 }

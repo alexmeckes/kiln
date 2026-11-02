@@ -212,6 +212,7 @@ fn command(sim: &Simulation, s: &mut UiDragState, c: UiDragCommand) -> Result<In
     let layout = resolve_world_ui_layout(
         sim.engine().world(),
         &UiLayoutRequest {
+            device: None,
             viewport: [800., 600.],
             scroll: Default::default(),
         },

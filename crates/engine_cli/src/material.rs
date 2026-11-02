@@ -139,26 +139,94 @@ pub(crate) fn validate_bindings_with(
     scene: &engine_model::Scene,
     read_asset: impl Fn(&str) -> Result<Vec<u8>, CliError>,
 ) -> Result<(), CliError> {
+    // Dormant toon configurations still consume immutable assets and must be
+    // admitted before publication, export, or later shading-mode changes.
+    for (entity_id, entity) in &scene.entities {
+        if let Some(value) = entity
+            .components
+            .get("engine.material@1")
+            .and_then(|v| v.get("toon"))
+            .filter(|v| !v.is_null())
+        {
+            let toon: engine_model::ToonShading =
+                serde_json::from_value(value.clone()).map_err(crate::serialization_error)?;
+            toon.validate().map_err(|message| {
+                CliError::new(
+                    "invalid_toon",
+                    message,
+                    json!({"entity_id":entity_id,"component":"engine.material@1"}),
+                )
+            })?;
+            if let Some(id) = &toon.palette {
+                engine_assets::inspect_toon_palette(&read_asset(id)?, toon.thresholds.len())
+                    .map_err(|diagnostics| {
+                        CliError::new(
+                            "invalid_toon_palette",
+                            "Toon palette dimensions do not match the material contract",
+                            json!({"entity_id":entity_id,"asset_id":id,"diagnostics":diagnostics}),
+                        )
+                    })?;
+            }
+        }
+    }
     let mut programs = BTreeMap::new();
     for (entity_id, entity) in &scene.entities {
-        let Some(value) = entity.components.get(SURFACE) else {
-            continue;
-        };
-        let surface: engine_model::SurfaceDefinition =
-            serde_json::from_value(value.clone()).map_err(crate::serialization_error)?;
-        if !programs.contains_key(&surface.program) {
-            programs.insert(
-                surface.program.clone(),
-                parse_program(&read_asset(&surface.program)?)?,
-            );
+        let mut bindings = Vec::new();
+        if let Some(value) = entity.components.get(SURFACE) {
+            let surface: engine_model::SurfaceDefinition =
+                serde_json::from_value(value.clone()).map_err(crate::serialization_error)?;
+            bindings.push((SURFACE, engine_assets::ProgramDomain::Surface, surface));
         }
-        validate_parameters(&programs[&surface.program], &surface.parameters).map_err(
-            |mut error| {
+        if let Some(value) = entity.components.get("engine.render_pipeline@1") {
+            let pipeline =
+                engine_model::RenderPipeline::parse_value(value.clone()).map_err(|message| {
+                    CliError::new(
+                        "invalid_render_pipeline",
+                        message,
+                        json!({"entity_id":entity_id}),
+                    )
+                })?;
+            bindings.extend(pipeline.post.effects.into_iter().map(|effect| {
+                (
+                    "engine.render_pipeline@1",
+                    engine_assets::ProgramDomain::Post,
+                    effect,
+                )
+            }));
+        }
+        for (component, domain, surface) in bindings {
+            if !programs.contains_key(&surface.program) {
+                programs.insert(
+                    surface.program.clone(),
+                    parse_program(&read_asset(&surface.program)?)?,
+                );
+            }
+            let program = &programs[&surface.program];
+            if program.domain != domain {
+                return Err(CliError::new(
+                    "material_domain_mismatch",
+                    "Shader domain does not match its binding",
+                    json!({"entity_id":entity_id,"component":component,"asset_id":surface.program,"expected":domain,"actual":program.domain}),
+                ));
+            }
+            if component == SURFACE
+                && program.vertex.is_some()
+                && ["engine.particle_emitter@1", "engine.trail_emitter@1"]
+                    .iter()
+                    .any(|key| entity.components.contains_key(*key))
+            {
+                return Err(CliError::new(
+                    "material_effect_vertex_unsupported",
+                    "CPU particles and trails accept fragment programs only",
+                    json!({"entity_id":entity_id,"component":component,"asset_id":surface.program}),
+                ));
+            }
+            validate_parameters(program, &surface.parameters).map_err(|mut error| {
                 error.details =
-                    json!({"entity_id":entity_id,"component":SURFACE,"cause":error.details});
+                    json!({"entity_id":entity_id,"component":component,"cause":error.details});
                 error
-            },
-        )?;
+            })?;
+        }
     }
     Ok(())
 }
@@ -240,6 +308,15 @@ impl Project {
             let dependencies = texture_dependencies(&program, |id| self.asset_bytes(id))?;
             (bytes, program, dependencies)
         };
+        if program.domain == engine_assets::ProgramDomain::Post
+            && !matches!(request, MaterialRequest::Inspect { .. })
+        {
+            return Err(CliError::new(
+                "material_domain_mismatch",
+                "Post effects use render_pipeline.post.effects; material prepare/preview bind surfaces only",
+                json!({"domain":"post"}),
+            ));
+        }
         let asset_id = crate::store::digest(&bytes);
         let mut result =
             observed.response(request.scene(), "isolated_material_without_game_startup");

@@ -60,17 +60,22 @@ pub mod tiles;
 pub mod trails;
 pub mod transform_constraints;
 pub mod ui;
+pub mod ui_bitmap_font;
 pub mod ui_control;
 pub mod ui_drag;
 pub mod ui_focus;
+pub mod ui_grid;
 pub mod ui_layout;
 pub mod ui_locale;
+pub mod ui_mask;
+pub mod ui_motion;
 mod ui_numeric;
 pub mod ui_popup;
 pub mod ui_progress;
 pub mod ui_shaping;
 mod ui_source;
 pub mod ui_text;
+pub mod ui_viewport;
 pub mod ui_visual;
 pub mod ui_world_anchor;
 pub use ui_shaping::*;
@@ -122,15 +127,20 @@ pub use tiles::*;
 pub use trails::*;
 pub use transform_constraints::*;
 pub use ui::*;
+pub use ui_bitmap_font::*;
 pub use ui_collection::*;
 pub use ui_control::*;
 pub use ui_drag::*;
 pub use ui_focus::*;
+pub use ui_grid::*;
 pub use ui_layout::*;
 pub use ui_locale::*;
+pub use ui_mask::*;
+pub use ui_motion::*;
 pub use ui_popup::*;
 pub use ui_progress::*;
 pub use ui_text::*;
+pub use ui_viewport::*;
 pub use ui_visual::*;
 pub use ui_widgets::*;
 pub use ui_world_anchor::*;
@@ -477,6 +487,11 @@ impl Plugin for FeaturesTypesPlugin {
         builder.register_component::<UiElement>(UI, descriptor(UI), validate_ui)?;
         builder.register_component::<UiState>(UI_STATE, descriptor(UI_STATE), validate_ui_state)?;
         ui_visual::register(builder)?;
+        ui_motion::register(builder)?;
+        ui_mask::register(builder)?;
+        ui_viewport::register(builder)?;
+        ui_grid::register(builder)?;
+        ui_bitmap_font::register(builder)?;
         ui_progress::register(builder)?;
         ui_world_anchor::register(builder)?;
         ui_layout::register(builder)?;
@@ -767,13 +782,15 @@ impl Plugin for FeaturesPlugin {
             .before("features.audio_mixer")
             .before("features.particles")
             .before("features.trails")
+            .before("features.gpu_particles")
             .before("features.ui")
             .reads(sequence::SEQUENCE)
             .writes(sequence::SEQUENCE_STATE)
             .writes(AUDIO_MIXER_STATE)
             .writes(sequence::SEQUENCE_CUES)
             .writes(PARTICLE_STATE)
-            .writes(TRAIL_STATE);
+            .writes(TRAIL_STATE)
+            .writes(engine_model::gpu_particles::GPU_PARTICLE_STATE);
         let target_components = builder
             .extension::<sequence_targets::SequenceTargetRegistry>()
             .ok_or("Missing sequence target registry")?
@@ -947,6 +964,7 @@ impl Plugin for FeaturesPlugin {
             SystemDescriptor::new("features.gpu_particles")
                 .after("features.particles")
                 .reads(engine_model::gpu_particles::GPU_PARTICLE_EMITTER)
+                .reads("engine.transform3d@1")
                 .writes(engine_model::gpu_particles::GPU_PARTICLE_STATE),
             gpu_particles::update,
         )?;

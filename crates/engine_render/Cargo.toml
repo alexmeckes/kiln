@@ -6,6 +6,8 @@ publish.workspace = true
 
 [features]
 default = ["webgpu"]
+# Fixture-only allocation attribution; no allocator is installed by the library.
+allocation-tracing = []
 webgpu = ["wgpu/webgpu"]
 webgl = ["wgpu/webgl"]
 native = ["wgpu/metal", "wgpu/dx12", "wgpu/vulkan"]
@@ -46,4 +48,8 @@ required-features = ["native"]
 
 [[test]]
 name = "render_status"
+required-features = ["native"]
+
+[[example]]
+name = "render_hotpath_bench"
 required-features = ["native"]

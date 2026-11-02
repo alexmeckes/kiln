@@ -14,6 +14,8 @@ pub struct ParticlePreview {
     pub state: ParticleState,
     pub instances: Vec<ParticleRenderInstance>,
     pub peak_live: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trails: Vec<crate::TrailRenderStrip>,
 }
 /// Preview one emitter with its original transform ancestry and isolated seed.
 /// The selected emitter always starts; `burst:Some(0)` suppresses its startup burst.
@@ -34,6 +36,9 @@ pub fn preview_particles(
         .entities
         .get(emitter)
         .ok_or("Particle preview emitter does not exist")?;
+    if entity.components.contains_key("engine.surface@1") {
+        return Err("Detached particle preview cannot render an owner surface program; use complete-scene effects preview".into());
+    }
     let mut source: ParticleEmitter = serde_json::from_value(
         entity
             .components
@@ -112,5 +117,6 @@ pub fn preview_particles(
         state: run.world().get::<ParticleState>(emitter).unwrap().clone(),
         instances: extract_particles(run.world())?,
         peak_live,
+        trails: crate::extract_trails(run.world())?,
     })
 }

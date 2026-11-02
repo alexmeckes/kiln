@@ -24,6 +24,12 @@ pub use carriers::{
     NAVIGATION_CARRIERS, NavigationCarrierBinding, NavigationCarrierDecision,
     NavigationCarrierFrame, NavigationCarrierPhase, NavigationCarrierSample, NavigationCarriers,
 };
+#[path = "navigation_budgeted.rs"]
+mod budgeted;
+pub use budgeted::{
+    MAX_NAVIGATION_ADMISSIONS_PER_TICK, MAX_NAVIGATION_COMPLETIONS_PER_TICK,
+    NavigationPlanningWork, PhysicsNavigationBudgetedPlugin, navigation_planning_work,
+};
 #[path = "navigation_runtime.rs"]
 mod runtime;
 pub use avoidance::{NavigationAvoidance, NavigationNeighbor, NavigationSteeringSample};
@@ -77,6 +83,7 @@ pub enum NavigationStatus {
     #[default]
     Idle,
     Disabled,
+    Pending,
     Following,
     Arrived,
     Unreachable,
@@ -161,6 +168,10 @@ pub struct NavigationTraversalState {
 /// starts with an empty cache; source geometry is validated again before use.
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct NavigationCache {
+    #[serde(skip)]
+    ready_completions: BTreeSet<String>,
+    #[serde(skip)]
+    planning_inputs: BTreeMap<u64, budgeted::Certificate>,
     #[serde(skip)]
     carved: BTreeMap<String, NavigationCarveCache>,
     #[serde(skip)]
@@ -301,7 +312,7 @@ fn validate_state(state: &NavigationAgentState) -> Result<(), String> {
     } else if state.waypoint != 0
         || !matches!(
             state.status,
-            NavigationStatus::Idle | NavigationStatus::Disabled
+            NavigationStatus::Idle | NavigationStatus::Disabled | NavigationStatus::Pending
         )
     {
         return Err("Navigation status/cursor without a route".into());
@@ -360,7 +371,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<NavigationAgentState>(NAVIGATION_AGENT_STATE,json!({
         "scope":"runtime","requires":[NAV_AGENT],
         "description":"Inspectable route, cursor, failure reason, sampled policy, blockage retries and exact physics receipt. Restore recomputes route and submitted displacement; it does not authenticate historical counters.",
-        "fields":{"request":"{kind,revision,sampled_revision,submitted_tick}; explicit public controls increment revision and force one new plan, including same-goal retries","status":"idle | disabled | following | arrived | unreachable | blocked","route":"NavigationRoute or null","waypoint":"next waypoint index","planned_tick":"last planning tick","replan_count":"blockage retries only","blocked_ticks":"consecutive no-progress samples","last_motion":"physics CharacterMotionReceipt or null","sample":"pre-sweep intent or null","settings":"last sampled NavigationAgent or null","reason":"bounded diagnostic text"}
+        "fields":{"request":"{kind,revision,sampled_revision,submitted_tick}; explicit public controls increment revision and force one new plan, including same-goal retries","status":"idle | disabled | pending (budgeted plugin) | following | arrived | unreachable | blocked","route":"NavigationRoute or null","waypoint":"next waypoint index","planned_tick":"last planning tick","replan_count":"blockage retries only","blocked_ticks":"consecutive no-progress samples","last_motion":"physics CharacterMotionReceipt or null","sample":"pre-sweep intent or null","settings":"last sampled NavigationAgent or null","reason":"bounded diagnostic text"}
     }),validate_state)?;
     builder.register_component_clock_fields::<NavigationAgentState>(
         NAVIGATION_AGENT_STATE,
@@ -576,7 +587,8 @@ pub fn inspect_navigation_request(
     let state = world
         .get::<NavigationAgentState>(id)
         .ok_or("Navigation state missing; install PhysicsNavigationPlugin")?;
-    let pending = state.request.revision != state.request.sampled_revision
+    let pending = state.status == NavigationStatus::Pending
+        || state.request.revision != state.request.sampled_revision
         || state.sample.as_ref().is_none_or(|sample| {
             state
                 .last_motion

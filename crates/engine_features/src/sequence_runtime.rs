@@ -70,7 +70,7 @@ pub(super) fn sample_track(track: &SequenceTrack, tick: u32) -> Result<SequenceV
     let (left, right) = (&track.keys[end - 1], &track.keys[end]);
     let factor = (tick - left.tick) as f32 / (right.tick - left.tick) as f32;
     left.value
-        .interpolate(&right.value, left.easing.sample(factor))
+        .interpolate_eased(&right.value, left.easing.sample(factor))
 }
 
 fn sample_at(
@@ -88,7 +88,8 @@ fn sample_at(
         .iter()
         .zip(&state.bases)
         .map(|(track, base)| {
-            base.interpolate(&sample_track(track, tick)?, track.weight * state.weight)
+            let sampled = targets.clamp_eased(&track.target, sample_track(track, tick)?)?;
+            base.interpolate(&sampled, track.weight * state.weight)
         })
         .collect::<Result<Vec<_>, String>>()?;
     for (track, value) in source.tracks.iter().zip(values) {
@@ -252,6 +253,15 @@ fn dispatch(world: &mut EngineWorld, id: &str, cue: &SequenceCue) -> Result<(), 
                 &count.to_string(),
             );
         }
+        SequenceCueKind::GpuParticles { entity_id, control } => {
+            crate::gpu_particles::control_gpu_particles(world, entity_id, *control)?;
+            world.emit(
+                "sequence.gpu_particles",
+                id,
+                Some(entity_id),
+                control.name(),
+            );
+        }
         SequenceCueKind::Trail { entity_id, control } => {
             let name = match control {
                 SequenceTrailControl::Play => {
@@ -290,6 +300,8 @@ fn preflight_cues<'a>(
     delivered: u64,
 ) -> Result<(), String> {
     let mut particles = std::collections::BTreeMap::<&str, (usize, u64)>::new();
+    let mut gpu_candidates =
+        std::collections::BTreeMap::<&str, engine_model::gpu_particles::GpuParticleState>::new();
     let mut trail_restarts = std::collections::BTreeMap::<&str, u32>::new();
     let mut count = 0u64;
     for cue in cues {
@@ -301,6 +313,24 @@ fn preflight_cues<'a>(
             let entry = particles.entry(entity_id).or_default();
             entry.0 += 1;
             entry.1 += u64::from(*count);
+        }
+        if let SequenceCueKind::GpuParticles { entity_id, control } = &cue.action {
+            let source = &world
+                .get::<engine_core::GpuParticleEmitter>(entity_id)
+                .ok_or("Sequence GPU target is missing")?
+                .0;
+            if !gpu_candidates.contains_key(entity_id.as_str()) {
+                let state = match world.get::<engine_core::GpuParticleState>(entity_id) {
+                    Some(state) => state.0.clone(),
+                    None => crate::gpu_particles::initial_state(source)?,
+                };
+                gpu_candidates.insert(entity_id, state);
+            }
+            crate::gpu_particles::apply_control(
+                source,
+                gpu_candidates.get_mut(entity_id.as_str()).unwrap(),
+                *control,
+            )?;
         }
         if let SequenceCueKind::Trail { entity_id, control } = &cue.action {
             let source = world

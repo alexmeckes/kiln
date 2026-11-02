@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "id": "e5000000-0000-4000-8000-000000000000",
+  "label": "Existing primitive outline proof",
+  "entities": {
+    "e5000000-0000-4000-8000-000000000001": {
+      "label": "Subject",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2, 2, 0.1]
+        },
+        "engine.material@1": {
+          "color": [0.2, 0.4, 0.7],
+          "roughness": 0.8,
+          "metallic": 0,
+          "shading": "unlit"
+        },
+        "engine.render_pipeline@1": {
+          "hdr": "required",
+          "resolution": {
+            "size": [64, 64],
+            "filter": "nearest"
+          },
+          "post": {
+            "tone_mapping": "none",
+            "fxaa": false
+          },
+          "environment": {
+            "fog_density": 0,
+            "clear_color": [0, 0, 0],
+            "shadows": false
+          }
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [1, 1, 1]
+        }
+      }
+    }
+  }
+}

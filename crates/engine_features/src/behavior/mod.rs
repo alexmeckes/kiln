@@ -3,6 +3,8 @@
 //! are authoritative state shared by native and Wasm runtimes.
 mod builtin;
 mod hierarchy;
+mod regions;
+pub use regions::*;
 pub mod tree;
 pub use tree::*;
 pub mod interaction;
@@ -252,6 +254,8 @@ pub struct BehaviorState {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BehaviorSignal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
     pub sequence: u64,
     pub delivery_tick: u64,
     pub name: String,
@@ -280,6 +284,8 @@ impl Plugin for BehaviorPlugin {
         let mut system = SystemDescriptor::new("features.behavior")
             .reads(BEHAVIOR)
             .reads(BEHAVIOR_TREE)
+            .reads(BEHAVIOR_REGIONS)
+            .writes(BEHAVIOR_REGIONS_STATE)
             .writes(BEHAVIOR_TREE_STATE)
             .reads(crate::SEQUENCE_CUES)
             .writes(BEHAVIOR_STATE)
@@ -329,11 +335,15 @@ impl Plugin for BehaviorPlugin {
             }
         }
         builder.add_startup_system(
-            SystemDescriptor::new("behavior.initialize").writes(BEHAVIOR_STATE),
+            SystemDescriptor::new("behavior.initialize")
+                .writes(BEHAVIOR_STATE)
+                .writes(BEHAVIOR_REGIONS_STATE),
             runtime::initialize,
         )?;
         builder.add_reconcile_system(
-            SystemDescriptor::new("behavior.reconcile").writes(BEHAVIOR_STATE),
+            SystemDescriptor::new("behavior.reconcile")
+                .writes(BEHAVIOR_STATE)
+                .writes(BEHAVIOR_REGIONS_STATE),
             runtime::initialize,
         )?;
         builder.add_system(system, runtime::update)?;
@@ -368,5 +378,6 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             registry.validate_scene(scene)
         })?;
     tree::register(builder)?;
+    regions::register(builder)?;
     Ok(())
 }

@@ -388,3 +388,21 @@ at input-frame boundaries, and check optional exact hashes. Explicit regression
 assertions run through the existing scenario evaluator. `checkpoint_at` remains
 an input-frame boundary; save continuation covers the same control sequence.
 A recording does not grant full acceptance or bypass original scene/build guards.
+
+### Integer UI grid cases
+
+A grid scene needs measured device facts in `verification.json`'s `ui.devices`,
+one entry for each `ui.viewports` entry, in the same order. Each device declares
+`surface` in physical pixels, `scale` in points-to-pixels, `pixel_k` (an integer
+fit, or `null` for ordinary world rendering), and optional `align` in physical
+pixels. For example:
+
+```json
+{"ui":{"viewports":[[390,844]],"devices":[{"surface":[1170,2532],"scale":3,"pixel_k":null}]}}
+```
+
+The verifier passes those facts to the shared Rust solver. Grid reports use their
+resolved integer viewport; the report retains the requested viewport and device
+facts as evidence. Missing device facts fail grid verification rather than treating
+source-only unit coordinates as device acceptance. Ordinary scenes keep the
+existing viewport-only policy.

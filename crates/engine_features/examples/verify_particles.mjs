@@ -51,6 +51,8 @@ assert.deepEqual(wasm, native);
 assert.equal(native.result.observation_read_only, true);
 assert.equal(native.result.checkpoint_roundtrip, true);
 assert.equal(native.result.shaped_schedules.length, 4);
+assert.equal(native.result.attached_trails.length, 4);
+assert.equal(native.result.collision_trails.length, 2);
 const result = {
   ok: true,
   comparison:
@@ -60,6 +62,8 @@ const result = {
   live: native.result.particles.length,
   preview_peak_live: native.result.preview.peak_live,
   preview_dropped: native.result.preview.state.dropped,
+  collision_trail_cases: native.result.collision_trails.length,
+  attached_trail_cases: native.result.attached_trails.length,
   shaped_schedule_cases: native.result.shaped_schedules.length,
 };
 mkdirSync(resolve(root, 'target'), { recursive: true });

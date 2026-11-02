@@ -127,14 +127,16 @@ pub use joints::{
     MAX_PHYSICS_JOINTS, PHYSICS_JOINT, PhysicsJoint, repair_joint,
 };
 pub use navigation::{
-    MAX_NAVIGATION_AGENTS, MAX_NAVIGATION_OBSTACLES, NAV_AGENT, NAVIGATION_AGENT_STATE,
-    NAVIGATION_CARRIERS, NAVIGATION_OBSTACLE, NavigationAgent, NavigationAgentState,
-    NavigationAvoidance, NavigationCarrierBinding, NavigationCarrierDecision,
-    NavigationCarrierFrame, NavigationCarrierPhase, NavigationCarrierSample, NavigationCarriers,
-    NavigationNeighbor, NavigationObstacle, NavigationObstacleSample, NavigationRequestKind,
+    MAX_NAVIGATION_ADMISSIONS_PER_TICK, MAX_NAVIGATION_AGENTS, MAX_NAVIGATION_COMPLETIONS_PER_TICK,
+    MAX_NAVIGATION_OBSTACLES, NAV_AGENT, NAVIGATION_AGENT_STATE, NAVIGATION_CARRIERS,
+    NAVIGATION_OBSTACLE, NavigationAgent, NavigationAgentState, NavigationAvoidance,
+    NavigationCarrierBinding, NavigationCarrierDecision, NavigationCarrierFrame,
+    NavigationCarrierPhase, NavigationCarrierSample, NavigationCarriers, NavigationNeighbor,
+    NavigationObstacle, NavigationObstacleSample, NavigationPlanningWork, NavigationRequestKind,
     NavigationRequestObservation, NavigationRequestState, NavigationSample, NavigationStatus,
-    NavigationSteeringSample, NavigationTraversalState, PhysicsNavigationPlugin, cancel_navigation,
-    inspect_navigation_request, move_navigation_to, navigation_agent_foot,
+    NavigationSteeringSample, NavigationTraversalState, PhysicsNavigationBudgetedPlugin,
+    PhysicsNavigationPlugin, cancel_navigation, inspect_navigation_request, move_navigation_to,
+    navigation_agent_foot, navigation_planning_work,
 };
 pub use queries::{
     MAX_OVERLAP_RESULTS3D, MAX_QUERY_EXCLUSIONS3D, OverlapQuery3d, OverlapResult3d, QueryFilter3d,
@@ -226,6 +228,9 @@ struct BodyLink {
     parent_matrix: Option<[[f32; 4]; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     motion_receipt: Option<CharacterMotionReceipt>,
+    // A zero-time reactivation may retain historical motion until the next step.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    motion_suspended: bool,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -342,6 +347,9 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
     let mut bodies = BTreeSet::new();
     let mut colliders = BTreeSet::new();
     for (id, link) in &value.links {
+        if link.motion_suspended && link.motion_receipt.is_none() {
+            return Err("Suspended character history requires a receipt".into());
+        }
         if let Some(receipt) = &link.motion_receipt {
             character_motion::validate_receipt(receipt)?;
             if !link.character
@@ -1072,6 +1080,7 @@ fn reconcile(world: &mut EngineWorld, intent: ReconcileIntent) -> Result<(), Str
                     last_local: local,
                     parent_matrix: parent,
                     motion_receipt: None,
+                    motion_suspended: false,
                 },
             );
         } else {

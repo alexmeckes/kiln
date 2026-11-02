@@ -21,6 +21,7 @@ pub(super) const COMPOSE: &str = concat!(
 const PRESENTATION_MODULES: &[&str] = &[];
 pub(super) fn default_program() -> String {
     engine_assets::MaterialProgram {
+        domain: engine_assets::ProgramDomain::Surface,
         format: engine_assets::MATERIAL_PROGRAM_FORMAT.into(),
         version: 1,
         label: String::new(),
@@ -46,6 +47,7 @@ pub(super) fn mesh(program: &str) -> String {
         "// ENGINE_MATERIAL_PROGRAM",
         &format!("{program}\n{bindings}\n{SANITIZE}\n{OIT}"),
     );
+    source.push_str(include_str!("toon.wgsl"));
     for module in PRESENTATION_MODULES {
         source.push('\n');
         source.push_str(module);
@@ -55,7 +57,7 @@ pub(super) fn mesh(program: &str) -> String {
 pub(super) fn sprite(program: &str) -> String {
     include_str!("sprites.wgsl").replace(
         "// ENGINE_MATERIAL_PROGRAM",
-        &format!("{program}\n{SANITIZE}\n{OIT}"),
+        &format!("{program}\n{SANITIZE}\n{OIT}\n{SOFT_DEPTH}"),
     )
 }
 /// Ribbons share the unlit sprite fragment path while supplying their own
@@ -94,4 +96,11 @@ fn _engine_material(input:MaterialInput)->MaterialOutput {
 }
 "#;
 
+const SOFT_DEPTH: &str = include_str!("soft-depth.wgsl");
 const OIT: &str = include_str!("oit-output.wgsl");
+
+pub(super) const UI_VIEWS: &str = concat!(
+    include_str!("fullscreen.wgsl"),
+    "\n",
+    include_str!("ui-views.wgsl")
+);

@@ -15,9 +15,20 @@ use uuid::Uuid;
 pub const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_PROJECT_FILES: usize = 10_000;
 pub const MAX_EXPORT_BYTES: usize = 256 * 1024 * 1024;
-const ASSET_EXTENSIONS: [&str; 12] = [
-    "glb", "png", "jpg", "wav", "flac", "mp3", "aac", "opus", "audio", "material", "tile",
+const ASSET_EXTENSIONS: [&str; 13] = [
+    "glb",
+    "png",
+    "jpg",
+    "wav",
+    "flac",
+    "mp3",
+    "aac",
+    "opus",
+    "audio",
+    "material",
+    "tile",
     "terrain",
+    "instances",
 ];
 
 #[derive(Clone)]
@@ -504,6 +515,7 @@ impl Project {
         crate::tile_assets::validate(scene, &read_asset)?;
         crate::terrain_assets::validate(scene, &read_asset)?;
         crate::mesh_lod::validate(scene, &read_asset)?;
+        crate::instance_assets::validate(scene, &read_asset)?;
         Ok(())
     }
 
@@ -847,6 +859,7 @@ fn player_payloads(web: &Path, shell: WebShell) -> Result<Vec<(String, PathBuf)>
         ("player.js", "player.js"),
         ("player.css", "player.css"),
         ("player-runtime.js", "player-runtime.js"),
+        ("renderer-recovery.js", "renderer-recovery.js"),
         ("playtest-recorder.js", "playtest-recorder.js"),
         ("playtest-panel.js", "playtest-panel.js"),
         ("playtest.css", "playtest.css"),
@@ -856,6 +869,8 @@ fn player_payloads(web: &Path, shell: WebShell) -> Result<Vec<(String, PathBuf)>
         ("audio-reverb.js", "audio-reverb.js"),
         ("audio-stretch.js", "audio-stretch.js"),
         ("game-host-ui.js", "game-host-ui.js"),
+        ("game-host-ui-masks.js", "game-host-ui-masks.js"),
+        ("game-host-ui-stylized.js", "game-host-ui-stylized.js"),
         ("game-host-ui-images.js", "game-host-ui-images.js"),
         ("game-host-widgets.js", "game-host-widgets.js"),
         ("desktop-storage.js", "desktop-storage.js"),
@@ -917,6 +932,7 @@ pub fn asset_kind(extension: &str) -> &'static str {
         "material" => "material_program",
         "tile" => "tile_chunk",
         "terrain" => "terrain_page",
+        "instances" => "instance_table",
         _ => "unknown",
     }
 }
@@ -943,6 +959,11 @@ pub fn asset_format(bytes: &[u8]) -> Result<(&'static str, &'static str), CliErr
             "Assets are limited to 32 MiB",
             json!({}),
         ));
+    }
+    if bytes.starts_with(b"EINS") {
+        engine_model::instances::InstanceTable::decode(bytes)
+            .map_err(|e| CliError::new("instance_table", e, json!({})))?;
+        return Ok(("instances", asset_mime("instances")));
     }
     if bytes
         .iter()
@@ -1365,11 +1386,12 @@ mod build_profile_tests {
 mod payload_tests {
     use super::*;
 
-    const DEV: [&str; 25] = [
+    const DEV: [&str; 28] = [
         "index.html",
         "player.js",
         "player.css",
         "player-runtime.js",
+        "renderer-recovery.js",
         "playtest-recorder.js",
         "playtest-panel.js",
         "playtest.css",
@@ -1379,6 +1401,8 @@ mod payload_tests {
         "audio-reverb.js",
         "audio-stretch.js",
         "game-host-ui.js",
+        "game-host-ui-masks.js",
+        "game-host-ui-stylized.js",
         "game-host-ui-images.js",
         "game-host-widgets.js",
         "desktop-storage.js",

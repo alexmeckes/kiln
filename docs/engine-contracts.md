@@ -38,6 +38,13 @@ stack changes apply on the next boundary. Keep raw/routed history and buffers in
 saves, cancel expired owners by incarnation, and record browser capture resets as
 input messages. Contexts do not change global pause or route DOM widget edits.
 
+Host channels (`engine_core::host_channels`) are opt-in: with none registered the catalog,
+checkpoints and lane are byte-identical. Admission checks (nil entity, registered
+name, 16 messages) run before player-input admission mutates anything; the partition
+runs after it and before scope expiry on every step call, paused ones included, and a
+handler error quarantines. Never move either point, reorder other messages or let a
+registered-channel message reach `TickContext.input`; the capture reset always passes.
+
 `docs/core-primitives.md` defines typed next-boundary messages, domain-aware
 processing, inherited activation, world-preserving reparenting and runtime query
 observations. Keep subscriber cursors and incarnation owners in saves; never use
@@ -66,6 +73,10 @@ commands. Entity capability arguments resolve binding names, never UUID text.
 Keep movement and animation writes behind their subsystem adapters. Interaction
 and animation conditions read producer-owned prior-tick observations, never the
 lossy diagnostic event ring; preserve pending requests and deliveries on restore.
+Independent region groups reuse the same FSM executor and validators. Preserve
+authored serial order, per-region clocks/parameters/input histories, aggregate
+bounds and next-tick targeted signals. Pause/control writes must preserve other
+regions; restore never repeats callbacks, and dormancy rebases every entry clock.
 
 `docs/perception.md` defines bounded sight/hearing, completed-physics visibility and
 producer-owned awareness memory. Install PerceptionPlugin after features and physics.
@@ -141,6 +152,21 @@ validates bindings without executing cleanup. Release closed subtrees only after
 retained timer/job references are acknowledged; IDs never recycle. Scope metadata
 must participate in adapter byte admission and checked access remains explicit.
 
+`docs/entity-pools.md` defines bounded scene-local reset fragments and exact leases.
+Keep idle slots outside the live ECS; acquire validates the current complete scene
+and publishes fresh generations. Cached decoded resets are transient and immutable;
+restore rebuilds them without gameplay callbacks. Return only original incarnations,
+reject foreign descendants and require explicit incoming-reference repairs. Expired
+leases remain saved history until explicit return. Preserve normal lifetime/physics
+boundaries; pool slots are not device allocations or session-transfer authority.
+
+`docs/reservations.md` defines fixed-capacity incarnation-owned pools and scoped
+FIFO requests. Grant all-or-nothing in request order only after deferred work and
+scope expiry at accepted boundaries, including paused calls. Release/cancel frees
+capacity immediately but never grants synchronously. Live checks must reject stale
+owners before cleanup. Preserve historical queue/grants on restore, detach terminal
+scope bindings, retain receipts until acknowledged, and never bypass an older waiter.
+
 `docs/atomic-commands.md` defines opt-in mixed deferred entity/resource/message
 batches. Stage complete candidates before publication, keep exact value and entity
 preimages distinct from incarnation guards, and reject stale work at its boundary.
@@ -154,6 +180,10 @@ Validate the complete candidate and reject overlapping whole-entity/component ed
 Read-only guards compare prebatch values without publishing writes or dirty entries;
 static restore must preserve stale observations. Recheck named read permissions at
 submission, distinguish absence from null, and share guard/write capacity bounds.
+Opt-in reservation guards recheck exact live grants at capture, admission and
+precommit; never consume or renew them. Restore validates serial history without
+requiring retained receipts or live grants. Earlier deferred destruction invalidates
+a grant before reservation cleanup; all guarded effects publish together or none do.
 
 `docs/value-modifiers.md` defines typed scalar bases and scoped additive,
 multiplicative and priority-override contributions. Consumers explicitly read
@@ -349,7 +379,10 @@ movement receipts.
 and ordered cues. Sequence owners remain exclusive while paused or finished.
 Register custom adapters before FeaturesPlugin; descriptors and declared write paths
 participate in identity. Controls belong before `features.sequence`; cues run before
-audio/particle/trail consumers. Trail cues control flags/history but never sample
+audio/CPU-particle/GPU-particle/trail consumers. GPU controls share the behavior/Rust
+transport; preflight ordered queue mutations across all owners before track writes.
+Only the real GPU consumer captures the final birth pose; seek never fabricates
+intermediate births. Preview advances selected GPU targets only. Trail cues control flags/history but never sample
 points; forward seeks sample only on the next real trail update. Preflight restart
 capacity across the complete cue batch before property writes. Preview replaces
 game callbacks with an isolated schedule and binds its selected owner on restore;
@@ -424,6 +457,15 @@ complete original document guards for authored source edits.
 `docs/navigation.md` defines static world-space navigation surfaces, bounded planar
 recipe preparation and capsule followers. Preparation is read-only; persist the
 candidate through guarded scene operations. Route clearance includes physics skin.
+Prepared search indexes are derived from admitted immutable geometry, never save
+authority. Preserve UUID/cost tie order, visited counts and budget outcomes when
+changing the frontier or adjacency layout; restoration rebuilds the index.
+`docs/navigation-budgeted.md` defines opt-in captured 3D search jobs. Preserve
+exact synchronous costs/ties and saved partial expansions; share runtime-job
+quotas and separate scene-wide admission/completion caps. Pending followers emit
+zero intent. Certify restored captures against admitted source and sampled obstacles;
+validate a completed report canonically before acceptance. Keep saved fairness
+cursors and pre-physics start provenance; reconciliation never steps work.
 Game policy runs before `navigation.follow`; only `physics.step` moves capsules.
 Inspect `navigation.complete` receipts for actual motion. Navigation and root motion
 cannot share displacement authority; physical blockers do not silently edit a mesh. Explicit carving subtracts sampled AABBs from immutable surfaces per capsule profile; restore uses saved samples, not pending live obstacle edits. Ride links require explicit carrier/station bindings; physics alone owns support carry, while navigation retains replayable dock/board/ride/leave decisions.
@@ -459,8 +501,51 @@ lanes. Preview burst overrides affect startup births, not authored schedules.
 `docs/effects-expansion.md` defines point-swept visual collisions, delayed acyclic
 sub-emitter delivery, mesh particles, opaque-depth fading and clipped decals.
 Save historical particle motion and pending deliveries; never apply particle
-impulses or recurse into child updates in the same tick. Typed dormant mesh/decal
+impulses or recurse into child updates in the same tick. [Decal scratch](decal-work.md)
+must preserve clipping arithmetic/order, first-match receiver selection and validation
+errors; retain only requested receiver IDs and keep scratch local to the view. Typed dormant mesh/decal
 assets remain dependencies. Renderer projections never alter receiver geometry.
+
+`docs/particle-trails.md` defines CPU per-birth histories in particle state. Sample completed motion, retain birth identities through slot reuse, share the 4,096-point reservation with standalone trails, and drop only new trails on saturation. Pause freezes age, stop drains, restart/destruction clear histories. Keep saved clocks, parent/death consistency and drop/retirement accounting valid without resampling.
+
+`docs/effect-materials.md` binds existing owner surfaces to CPU quads and standalone/attached trails. Preserve dormant asset closure, typed overrides and fixed-tick shader time. Never regroup transparent draws by material; retain zero-alpha geometry for custom fragments, apply soft fade afterward and keep geometry/history unchanged. Effect bindings reject vertex hooks, mesh/compute particles and misleading detached previews.
+
+[Stable draw sorting](sorting-work.md) skips temporary sorting storage for ordered
+streams and sorts sprites once after appending XY particles. Preserve comparator
+fields, total floating-point order and stable ties, including across appended
+streams. Unordered data retains the standard stable algorithm; no material regrouping
+or scene-reference cache may substitute for painter order.
+
+[Particle expansion scratch](particle-scratch-work.md) lends billboard storage to
+one view at a time. Clear all live borrowed records before returning empty storage;
+release capacity above 2 MiB on return, including errors. Preserve geometry budgets,
+validation and transparent ordering. In-place collection reuse is pinned by an
+allocation test; never extend a live reference lifetime to reuse capacity.
+
+[Environment diagnostics](diagnostic-work.md) own last-view IDs as typed records
+and construct JSON only for readers. Preserve field names, explicit nulls, order
+and the existing report-reset/rejected-draw boundary. Drop prior-view strings at
+reset and retire empty backing capacity above 2 MiB; do not truncate live reports.
+
+[Draw-list selection](draw-selection-work.md) borrows unchanged projections and
+owns only active mesh-LOD replacements until draw encoding finishes. Preserve
+source iteration order, original identities, resident fallback and complementary
+fades; never retain borrowed scene data between views.
+
+[CPU upload staging](staging-work.md) retains only owned upload values, shared
+across sequential views. Clear all logical lengths on every normal success/error;
+drop capacity above 2 MiB per lane after each view. Larger valid draws remain
+allowed. Never retain scene references or use these diagnostics as save state.
+
+`docs/render-hotpaths.md` defines material-slot reuse. Admit the complete view set
+before updates; exact live keys keep distinct uniforms and only retired keys with
+identical program/texture/encoding identities can donate bindings. Submit each
+view before rewriting reused buffers, retain asset/view-texture invalidation and
+drop unused retired slots. Borrow entity projections only when no mesh particles
+need appending. Work counters describe renderer-local traffic, not FPS or memory.
+
+
+`docs/soft-trails.md` adds billboard-only opaque intersection fading to standalone and particle-attached ribbons. Preserve zero defaults/source pins, reuse view-local depth and shared alpha/weighted/additive fragments, and request depth only for surviving soft geometry. Never change histories or physics during rendering.
 
 `docs/trails.md` defines bounded fixed-tick point histories and read-only ribbon
 presentation. Sample after solved rig and physical movement; controls run before
@@ -501,7 +586,21 @@ previews retain original guards and never run game startup; dormant cue assets
 remain export dependencies. Game event readers must filter the current tick,
 because the engine retains a bounded history rather than clearing events each tick.
 
-`docs/renderer-extensibility.md` defines named camera targets, HDR/post-processing and portable fragment programs. Programs are immutable assets with explicit texture dependencies; component parameter overrides must validate against the program. GPU candidates retain prior resources until successful admission. Prepare target configurations before drawing; never hold a mutable Wasm renderer borrow across an asynchronous device check. Material clocks follow fixed ticks, and shader output cannot change geometry, picking or simulation. `docs/material-programs.md` defines the shared inspect/prepare/preview operations and original publication guards.
+`docs/render-resolution.md` defines opt-in primary world sizing and letterbox placement. Keep UI and named-view composition in surface coordinates. Use one resolved viewport for drawing, picking, rays and projection; bars never address world geometry. Preserve the default full-resolution output, candidate admission and recovery policy. Target dimensions are device observations, not simulation state. Optional camera snapping derives an orthographic view-plane grid from the admitted internal height; all primary drawing/pointer queries use that effective camera, while authored camera/physics state stays unchanged. Optional subpixel compensation crops a padded primary target using the snap residual; keep visible dimensions separate from padded allocation dimensions and make public queries agree with the composed image. Camera movement cannot allocate targets. Perspective retains its visible projection with a fixed centered crop; secondary cameras keep their own unsnapped projection.
+
+`docs/unlit-materials.md` defines independent unlit 3D shading and ACES bypass. Preserve default PBR/ACES serialization and pixels. Material factors remain linear; textures retain their declared color spaces. Unlit bypasses received lighting, not alpha/depth/picking or fog/post. Tone bypass does not change accumulation formats, disable exposure/bloom, or claim palette exactness.
+
+`docs/material-outlines.md` defines bounded opaque/cutout outer silhouettes. Validate every style and the admitted owner budget before publication; keep derived IDs and masks out of saves. Use shared alpha/LOD/vertex deformation for the depth/identity prepass, account for optional targets in allocation/recovery, and preserve the no-outline path. Visible nearer opaque geometry occludes edges; blended surfaces render afterward. Width is measured in each view's internal pixels. Outlines never expand geometry or picking.
+
+`docs/renderer-extensibility.md` defines named camera targets, HDR/post-processing and portable fragment programs. Programs are immutable assets with explicit texture dependencies; component parameter overrides must validate against the program. GPU candidates retain prior resources until successful admission. Prepare target configurations before drawing; never hold a mutable Wasm renderer borrow across an asynchronous device check. Material clocks follow fixed ticks. Fragment/post output cannot change geometry, picking or simulation; bounded vertex programs change presentation geometry only, under their explicit displacement contract. `docs/material-programs.md` defines the shared inspect/prepare/preview operations and original publication guards.
+
+`docs/screen-effects.md` defines ordered read-only color/depth post programs. Keep domains explicit, validate shader bindings before candidate publication, and include post program IDs in declared asset closure. Every pass reads previous color and original normalized opaque depth, never its own output; retain two bounded targets per view across live edits. Effect output remains presentation-only and precedes tone/UI. Preserve the omitted-effects path and exact native/Wasm save semantics.
+
+`docs/particle-billboards.md` defines shared CPU/GPU quad aspect, velocity alignment and capped stretch. Keep camera-dependent orientation out of saved state. Derive instantaneous velocity from the existing trajectory or completed CPU collision motion; moving the owner frame does not add velocity. Respect world-birth versus current-local frames and existing acceleration spaces. Apply authored rotation after alignment, retain it for zero/projected-parallel velocity, and include maximum width/length in conservative bounds. Omission preserves legacy source serialization; mesh particles reject billboard geometry.
+
+`docs/gpu-particles.md` defines compute-only visual particles, with legacy local loops and optional finite local/world-space emission. Keep source pins, integer phases, bounded birth batches and pending requests in saved state, and GPU output transient. World births capture the completed owner transform on the accepted tick; destruction cancels owner batches. Validate serial/drop/retirement accounting on restoration. Texture atlases and bounded lifetime curves derive from particle age; declare texture ownership and reject missing/incompatible images before admission. Reuse imported texture bindings and prepared owner/count buffers. Soft intersections reuse per-view opaque depth; weighted GPU draws join shared accumulation/revealage, count two live triangles per particle against the shared bound, and dispatch compute only once per view. Keep additive effects after resolve. Per-view culling includes lifetime motion, maximum billboard size, composed local transforms and saved world birth frames; uncertain bounds remain visible. Skip only GPU work, never simulation clocks or complete source/asset admission. Count only potentially visible GPU quads toward each view’s weighted bound and preserve buffer residency across camera changes. Birth distributions reuse shared CPU disk/sphere and cone validation; omit default box fields to preserve legacy source pins and random lanes. Bounds include shaped radius and maximum cone speed. WebGL rejects this primitive explicitly.
+
+`docs/instance-rendering.md` defines immutable EINS instance tables and analytic bursts. Keep tables content-addressed and their complete scene counts/ranges checked at content admission, including dormant sets. Prefix reveals change only GPU draw ranges; repeated immutable imports allocate nothing. Burst lists are checkpoint state; transforms, quality caps and buffers are device state. Evaluate integer tick offsets with the shared scalar function, never the float material clock, and never feed presentation samples back to simulation. Palette rows select the atlas row of `docs/toon-materials.md`; outline policies select exact instance/entity identity or exclude the set from silhouette sources. Toon bands and atlas dependencies are validated even while dormant. Palette selection never changes simulation or splits per-instance material batches.
 
 ## Networking, streaming and additional systems
 
@@ -556,7 +655,11 @@ GPU caches are derived; complete candidate geometry validates before publication
 `docs/vertex-programs.md` defines presentation-only local displacement with an
 enforced radius. Color/depth/shadows share the hook; picking/collision retain
 original geometry and unsupported animation combinations reject explicitly.
-`docs/render-textures.md` defines one-way secondary-camera material textures.
+`docs/render-textures.md` defines one-way secondary-camera material textures and
+bounded UI viewports. Reuse admitted GPU targets; UI mask geometry and view-local
+picking share resolved coordinates. Host surfaces belong to their current runtime
+and never enter snapshots. `docs/ui-visuals.md` defines inherited geometric masks:
+painting and pointer observations share shapes, while layout/focus remain rectangular.
 Exclude consumers from producer views and release draw bindings before retiring
 target allocations. `docs/gpu-particles.md` defines compute-only visual effects:
 saved source/phase inputs are authoritative, GPU buffers never enter saves and

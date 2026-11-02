@@ -240,6 +240,8 @@ pub struct UiPopupReport {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiPopupHoverSurface {
     pub clip: [f32; 4],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clip_masks: Vec<crate::UiResolvedMask>,
     pub z_index: i32,
 }
 
@@ -269,6 +271,7 @@ impl UiPopupObservation {
                     .clip
                     .iter()
                     .all(|v| v.is_finite() && v.abs() <= 1_000_000.)
+                    && crate::validate_ui_masks(&surface.clip_masks).is_ok()
                     && surface.clip[2] >= 0.
                     && surface.clip[3] >= 0.
             })
@@ -292,7 +295,8 @@ impl UiPopupObservation {
                 .hover_surfaces
                 .iter()
                 .filter(|(_, surface)| {
-                    point.iter().all(|v| v.is_finite())
+                    crate::ui_masks_contain(&surface.clip_masks, point)
+                        && point.iter().all(|v| v.is_finite())
                         && point[0] >= surface.clip[0]
                         && point[1] >= surface.clip[1]
                         && point[0] < surface.clip[0] + surface.clip[2]

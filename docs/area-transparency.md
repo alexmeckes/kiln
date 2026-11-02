@@ -34,7 +34,7 @@ Opt in through `engine.render_pipeline@1`:
 
 The default `sorted` mode preserves stable far-to-near primitive sorting. Weighted
 mode accumulates nonadditive 3D mesh fragments, mesh particles, billboard
-particles/decals and billboard trails into a half-float weighted-color attachment
+particles/decals, compute-driven GPU particles and billboard trails into a half-float weighted-color attachment
 and an 8-bit multiplicative revealage attachment. Separate geometry passes use identical equations on WebGPU and WebGL, avoiding independent MRT blending. A fullscreen resolve composites
 them over opaque depth-tested geometry before tone mapping. Additive billboard
 particles/trails render afterward and are not attenuated by the weighted layer.
@@ -53,7 +53,8 @@ Weighted mode requires adapter support for rendering and blending RGBA16Float,
 even when the final scene selects LDR. Unsupported devices reject preparation
 explicitly, retaining the previous targets; there is no silent sorting fallback.
 Each view admits at most 4,096 submitted transparent triangles, conservatively
-including additive effects. The complete count is checked before encoding the
+including additive effects and two triangles per live GPU particle (at most 2,048
+GPU particles when no other transparent geometry is submitted). The complete count is checked before encoding the
 view. Fragment radiance clamps to 64 and weights to 1/8, bounding accumulated
 half-float values even at maximum overlap. This is a safety bound, not a frame-time
 promise. Each view adds 12 bytes per pixel; targets participate in the existing

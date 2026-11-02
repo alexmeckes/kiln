@@ -112,6 +112,7 @@ fn run() -> Result<Value, String> {
     let ui = resolve_world_ui_layout(
         sim.engine().world(),
         &UiLayoutRequest {
+            device: None,
             viewport: [800., 600.],
             scroll: Default::default(),
         },

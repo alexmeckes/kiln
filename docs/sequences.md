@@ -1,7 +1,7 @@
 # Scene sequences
 
 `engine.sequence@1` coordinates typed property tracks on stable entity UUIDs,
-named timeline sections, audio cues, particle bursts, trail controls and gameplay markers. It is
+named timeline sections, audio cues, particle bursts, GPU-effect controls, trail controls and gameplay markers. It is
 generic engine data; game decisions remain in the game's plugin. Skeletal
 animation retains its separate pose and root-motion contracts.
 
@@ -103,7 +103,9 @@ simulation from the candidate is not equivalent to this isolated preview.
 The complete scene remains as visual context. All sequence tracks receive their
 initial sample, then only the selected sequence plays; other sequence clocks stay
 paused. Its cue recipients retain configured mixer music or emitter autoplay.
-Unreferenced particle/trail emitters, mixers and legacy audio sources are paused. This still
+Unreferenced particle/trail emitters, mixers and legacy audio sources are paused.
+GPU emitters named by the selected sequence advance; unrelated GPU phases, batches
+and pending requests remain frozen without rewriting their sources. This still
 initializes feature state on the detached copy; it does not initialize only the
 selected component or mutate the original authored source.
 
@@ -126,7 +128,10 @@ fixed ticks, up to 64 tracks, 4,096 total keys, 128 cues and 32 named sections.
 Keys start at tick zero and increase strictly. Values are explicitly tagged
 `scalar`, `vec2`, `vec3`, `vec4` or `quaternion`; the registered target validates
 their exact type and legal range. Easing belongs to the interval leaving a key:
-`linear`, `step`, `ease_in`, `ease_out` or `smooth_step`.
+`linear`, `step`, `ease_in`, `ease_out` or `smooth_step`. Parameterized curves
+use objects: `{"back_out": {"overshoot": 1.70158}}`, for example. `back_in`,
+`back_in_out` and `spring` are also available; see
+[curve parameters and bounds](ui-stylized.md#b-overshoot-and-spring-easing).
 
 Properties have one sequence owner, including paused and completed sequences.
 [Runtime property tweens](runtime-tweens.md) share these typed adapters but cannot
@@ -143,6 +148,15 @@ optional world position. Marker cues carry a name. These use the normal audio an
 particle intent systems, preserve cue ordering and do not depend on device
 completion. The audio and particle guides define their admission and capacity
 behavior.
+
+GPU cues use `{"kind":"gpu_particles","entity_id":"<effect UUID>",
+"control":{"kind":"burst","count":24}}` as their action. Controls also include
+`{"kind":"drain"}`, `{"kind":"stop"}` and `{"kind":"restart"}`. They require
+finite emission and use the shared [GPU transport contract](gpu-particles.md#behavior-and-sequence-controls).
+Preflight applies the whole ordered batch to candidate queues, including existing
+requests and intervening clears, before sampling properties. Births capture only
+the final pose at the next real GPU update; forward seek does not create
+intermediate births or skipped aging. Suppressed seek emits no GPU controls.
 
 Trail cues select one of five typed controls on an existing
 `engine.trail_emitter@1` entity:
@@ -179,7 +193,7 @@ Game plugins call the public `engine_features` controls before
 - `seek_sequence(world, owner, tick, policy)` moves within the selected interval.
   `skip_sequence(world, owner, policy)` samples its end.
 
-`SequenceSeekCues::Suppress` scrubs without sound, particle, trail or marker cues.
+`SequenceSeekCues::Suppress` scrubs without sound, particle, GPU, trail or marker cues.
 `DeliverForward` delivers the open/closed interval `(old_tick, destination_tick]`
 and rejects a backwards seek. Normal entry cues, including tick-zero cues, are
 deferred to the first playing fixed tick. Looping delivers the end before the
@@ -219,7 +233,7 @@ Read `last_sequence_cues(world)` in a game system scheduled after
 `features.sequence`. Its checkpointed `SequenceCueFrame` resource,
 `engine.sequence_cues@1`, retains ordered typed deliveries containing `owner`,
 `cue_index`, `sequence_tick`, `cycle` and the complete cue `action`. Select marker
-actions to drive gameplay; audio, particle and trail actions have already entered
+actions to drive gameplay; audio, CPU/GPU particle and trail actions have already entered
 their normal consumers and must not be dispatched a second time. Saved cue frames
 are historical receipts: restore does not replay them or require their past
 targets to remain alive once the authored references have been removed.

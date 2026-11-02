@@ -41,6 +41,7 @@ fn resolve(scene: &Scene) -> UiLayoutReport {
     resolve_ui_layout(
         scene,
         &UiLayoutRequest {
+            device: None,
             viewport: [320., 400.],
             scroll: BTreeMap::new(),
         },
@@ -141,6 +142,7 @@ fn intrinsic_height_matches_wrapped_content_and_live_query_is_read_only() {
     let live = resolve_world_ui_layout(
         engine.world(),
         &UiLayoutRequest {
+            device: None,
             viewport: [320., 400.],
             scroll: BTreeMap::new(),
         },
@@ -166,6 +168,7 @@ fn intrinsic_height_matches_wrapped_content_and_live_query_is_read_only() {
         resolve_world_ui_layout(
             engine.world(),
             &UiLayoutRequest {
+                device: None,
                 viewport: [320., 400.],
                 scroll: BTreeMap::new(),
             }

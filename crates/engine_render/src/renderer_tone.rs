@@ -224,3 +224,28 @@ impl Tone {
         count
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tone_mapping_selection_changes_only_reserved_uniform_lane() {
+        let default = PostProcessSettings::default();
+        let aces = ToneSettings::new(&default, 1., true, None);
+        assert_eq!(aces.tone, [1., 1., 1., 0.]);
+        let none = ToneSettings::new(
+            &PostProcessSettings {
+                tone_mapping: engine_model::ToneMapping::None,
+                ..default
+            },
+            1.,
+            true,
+            None,
+        );
+        assert_eq!(&none.tone[..3], &aces.tone[..3]);
+        assert_eq!(none.tone[3], 1.);
+        assert_eq!(none.tint, aces.tint);
+        assert_eq!(none.bloom, aces.bloom);
+    }
+}

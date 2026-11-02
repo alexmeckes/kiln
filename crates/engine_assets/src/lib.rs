@@ -20,10 +20,12 @@ pub use retarget::*;
 mod retarget_anatomy;
 pub use retarget_anatomy::{AnatomicalAxis, AnatomicalCalibration, ResolvedCalibration};
 pub mod atlas;
+pub mod bitmap_font;
 mod texture_inspect;
-pub use texture_inspect::{TextureInspection, inspect_texture};
+pub use texture_inspect::{TextureInspection, inspect_texture, inspect_toon_palette};
 mod textures;
 
+mod instances;
 pub mod simplify;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

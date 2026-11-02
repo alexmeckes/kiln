@@ -181,6 +181,61 @@ Both submission methods recheck all declared reads, including externally capture
 batches, in addition to their ordinary effect permissions. Write access is needed
 only for actual effects. A dependency does not need a dummy write.
 
+## Live reservation preconditions
+
+After installing both `ReservationsPlugin` and `AtomicCommandsPlugin`, call
+`builder.enable_atomic_reservation_guards()?`. This explicit opt-in adds the
+reservation guard contract to the catalog; other factories retain their existing
+atomic contract and omit empty guard arrays from queued payloads.
+
+```rust,ignore
+builder.enable_atomic_reservation_guards()?;
+let mut batch = AtomicCommandBatch::default();
+batch.guard_reservation(world, &granted_request)?;
+// Add typed component/resource writes, spawns or messages to this same batch.
+let ticket = world.defer_atomic_batch(&issuer, batch)?;
+```
+
+The exact request must be live and `Granted` at capture, submission, and immediately
+before the batch's effects. A waiting request is not permission to queue a future
+action. Release, cancellation, pool removal, or claimant/pool incarnation expiry
+invalidates the guard. Another request receiving the same slot cannot satisfy it.
+A failed guard rejects the entire batch with the ordinary deferred receipt, without
+publishing entities, component/resource writes or messages. Existing scoped queue
+cancellation may instead produce a cancelled receipt before guard evaluation.
+
+Guards inspect prebatch state. The same batch may destroy the grant's owner or pool
+owner after passing its guard. Earlier queued destruction is visible to later
+guards even before the post-flush reservation cleanup. Grant promotion runs after
+the deferred flush; an expired grant cannot borrow a newly promoted request's
+permission. Paused calls may settle reservations, but atomic batches still wait
+for an unpaused gameplay boundary and recheck then.
+
+This is a read precondition, **not consumption**: a successful batch leaves the
+grant held. Multiple batches may legitimately use it. Use existing value guards
+or compare/exchange for single-use effects, and explicitly release the reservation
+when the action ends. The batch issuer may differ from the claimant; this is
+trusted game coordination, not an identity or security boundary. The guard covers
+only effects inside its batch, not previously applied or separately queued work.
+
+At most **32 distinct reservation guards** fit in one batch, within the existing
+512 KiB pending queue envelope. Duplicates and overflow reject without mutation.
+All supplied guards must hold; there is no multi-pool acquisition or deadlock policy.
+`SystemWorld::guard_atomic_reservation` requires `$reservations`, `$scopes` and
+`$entities` reads. Both checked submission methods recheck these permissions for
+prebuilt/deserialized batches; no reservation write permission is granted.
+
+Saves preserve request handles, never renew or rebind grants. Restore validates
+opt-in, scene identity, serial history, shape and bounds without live admission.
+Released, cancelled, expired and already acknowledged requests are valid historical
+pending guards; they reject on execution. Future or malformed handles reject on
+restore. Compatible simulation/catalog identities remain required.
+
+The extended [reservation fixture](reservations.md#verification) compares twelve
+atomic cases over four native/Wasm continuation boundaries each, including mixed
+effects, contention, paused release, destruction, cancellation and acknowledged
+receipts. See [recorded acceptance](reservation-guards-acceptance.json).
+
 ## Boundary and failure behavior
 
 Admission validates the complete entity candidate, resource values and grouped

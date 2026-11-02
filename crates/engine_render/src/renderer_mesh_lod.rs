@@ -14,14 +14,20 @@ impl SceneRenderer {
         })
     }
     pub(super) fn mesh_level_selection(&self, e: &RenderEntity) -> Vec<(RenderEntity, f32)> {
+        self.mesh_level_selection_at(e, self.raster_observer_camera())
+    }
+    pub(super) fn mesh_level_selection_at(
+        &self,
+        e: &RenderEntity,
+        camera: Camera,
+    ) -> Vec<(RenderEntity, f32)> {
         let Some(lod) = &e.mesh_lod else {
             return vec![(e.clone(), 0.)];
         };
         if lod.validate().is_err() {
             return vec![(e.clone(), 0.)];
         }
-        let distance = self
-            .camera
+        let distance = camera
             .eye()
             .distance(entity_matrix(e).transform_point3(Vec3::ZERO));
         let (wanted, blend) = lod.sample(distance);
@@ -61,7 +67,7 @@ impl SceneRenderer {
                     continue;
                 }
                 let (wanted, blend) = lod.sample(
-                    self.camera
+                    self.raster_observer_camera()
                         .eye()
                         .distance(entity_matrix(e).transform_point3(Vec3::ZERO)),
                 );
@@ -115,7 +121,7 @@ impl SceneRenderer {
                     continue;
                 }
                 let (wanted, blend) = lod.sample(
-                    self.camera
+                    self.raster_observer_camera()
                         .eye()
                         .distance(entity_matrix(e).transform_point3(Vec3::ZERO)),
                 );

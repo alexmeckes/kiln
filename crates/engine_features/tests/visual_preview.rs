@@ -35,6 +35,7 @@ fn request() -> VisualOverrides {
 }
 fn viewport() -> UiLayoutRequest {
     UiLayoutRequest {
+        device: None,
         viewport: [640., 480.],
         scroll: BTreeMap::new(),
     }

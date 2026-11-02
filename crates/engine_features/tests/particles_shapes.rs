@@ -495,3 +495,167 @@ fn restored_serials_must_include_all_continuous_and_scheduled_requests() {
         assert_eq!(run.checkpoint().unwrap(), saved);
     }
 }
+
+#[test]
+fn billboard_velocity_is_the_trajectory_derivative_and_survives_restoration() {
+    for space in [ParticleSpace::Local, ParticleSpace::World] {
+        let source = ParticleEmitter {
+            autoplay: true,
+            capacity: 1,
+            burst: 1,
+            lifetime_ticks: [120, 120],
+            space,
+            velocity_min: [1., 2., 0.],
+            velocity_max: [1., 2., 0.],
+            acceleration: [0., 3., 0.],
+            billboard: Some(ParticleBillboard {
+                velocity_aligned: true,
+                stretch_seconds: 0.2,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut scene = scene(source);
+        let frame = Transform {
+            rotation: glam::Quat::from_rotation_z(0.7).to_array(),
+            scale: [2., 0.5, 1.],
+            ..Default::default()
+        };
+        scene
+            .entities
+            .get_mut(demo::EMITTER)
+            .unwrap()
+            .components
+            .insert(
+                "engine.transform3d@1".into(),
+                serde_json::to_value(&frame).unwrap(),
+            );
+        let mut run = demo::builder().unwrap().build(scene, 7).unwrap();
+        run.advance(25, InputState::default()).unwrap();
+        let particle = &state(&run).particles[0];
+        let time = particle.age_ticks as f32 / 60.;
+        let m = run.world().world_matrix(demo::EMITTER).unwrap();
+        let expected = if space == ParticleSpace::World {
+            m.transform_vector3(Vec3::new(1., 2., 0.)) + Vec3::new(0., 3., 0.) * time
+        } else {
+            m.transform_vector3(Vec3::new(1., 2., 0.) + Vec3::new(0., 3., 0.) * time)
+        };
+        let rendered = extract_particles(run.world()).unwrap();
+        assert!((Vec3::from_array(rendered[0].velocity.unwrap()) - expected).length() < 1e-5);
+        run = run
+            .edited_candidate(|world| {
+                let mut frame = world.get::<Transform>(demo::EMITTER).unwrap().clone();
+                frame.rotation = glam::Quat::from_rotation_z(1.2).to_array();
+                frame.scale = [1., 3., 1.];
+                frame.translation = [2., 0., 0.];
+                world.insert(demo::EMITTER, frame)
+            })
+            .unwrap();
+        let moved = extract_particles(run.world()).unwrap()[0].velocity.unwrap();
+        if space == ParticleSpace::World {
+            assert_eq!(Some(moved), rendered[0].velocity);
+        } else {
+            assert_ne!(Some(moved), rendered[0].velocity);
+        }
+        let saved = run.checkpoint().unwrap();
+        let mut restored = run.restored_candidate(saved).unwrap();
+        run.advance(11, InputState::default()).unwrap();
+        restored.advance(11, InputState::default()).unwrap();
+        assert_eq!(run.checkpoint().unwrap(), restored.checkpoint().unwrap());
+        assert_eq!(
+            extract_particles(run.world()).unwrap(),
+            extract_particles(restored.world()).unwrap()
+        );
+    }
+}
+
+#[test]
+fn billboard_limits_and_mesh_incompatibility_reject_at_admission() {
+    for style in [
+        ParticleBillboard {
+            aspect_ratio: 0.,
+            ..Default::default()
+        },
+        ParticleBillboard {
+            stretch_seconds: -1.,
+            ..Default::default()
+        },
+        ParticleBillboard {
+            max_length: 0.01,
+            ..Default::default()
+        },
+        ParticleBillboard {
+            max_length: f32::NAN,
+            ..Default::default()
+        },
+    ] {
+        let source = ParticleEmitter {
+            billboard: Some(style),
+            ..Default::default()
+        };
+        assert!(validate_particle_emitter(&source).is_err());
+    }
+    let source = ParticleEmitter {
+        mesh: Some("a".repeat(64)),
+        billboard: Some(ParticleBillboard::default()),
+        ..Default::default()
+    };
+    assert!(validate_particle_emitter(&source).is_err());
+}
+
+#[test]
+fn billboard_uses_completed_collision_velocity_instead_of_birth_velocity() {
+    let source = ParticleEmitter {
+        autoplay: true,
+        capacity: 1,
+        burst: 1,
+        lifetime_ticks: [120, 120],
+        space: ParticleSpace::World,
+        velocity_min: [1., -2., 0.],
+        velocity_max: [1., -2., 0.],
+        acceleration: [0.; 3],
+        billboard: Some(ParticleBillboard {
+            velocity_aligned: true,
+            ..Default::default()
+        }),
+        collision: Some(ParticleCollision {
+            dimension: PerceptionDimension::Xyz,
+            response: ParticleCollisionResponse::Bounce,
+            restitution: 0.5,
+            friction: 0.,
+            max_hits: 4,
+            memberships: u32::MAX,
+            filter: u32::MAX,
+        }),
+        ..Default::default()
+    };
+    let mut builder = demo::builder().unwrap();
+    builder
+        .register_extension(
+            "test.particle_query@1",
+            serde_json::json!({}),
+            ParticleQuery3d {
+                cast: |_, query| {
+                    Ok(Some(ParticleCollisionHit {
+                        distance: query.distance * 0.5,
+                        normal: [0., 1., 0.],
+                    }))
+                },
+            },
+        )
+        .unwrap();
+    let mut run = builder.build(scene(source), 7).unwrap();
+    run.advance(2, InputState::default()).unwrap();
+    let motion = state(&run).particles[0].motion.as_ref().unwrap();
+    assert_eq!(motion.hits, 1);
+    assert!(motion.velocity[1] > 0.);
+    assert_eq!(
+        extract_particles(run.world()).unwrap()[0].velocity,
+        Some(motion.velocity)
+    );
+    let saved = run.checkpoint().unwrap();
+    assert_eq!(
+        extract_particles(run.restored_candidate(saved).unwrap().world()).unwrap(),
+        extract_particles(run.world()).unwrap()
+    );
+}

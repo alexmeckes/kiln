@@ -1,0 +1,156 @@
+//! Bounded dynamic instancing sampled from an exact integer presentation clock.
+use super::*;
+use engine_model::instances::burst_transform;
+impl SceneRenderer {
+    pub(super) fn append_bursts(
+        &mut self,
+        entities: &[RenderEntity],
+        instances: &mut Vec<Instance>,
+        batches: &mut Vec<Batch>,
+    ) -> Result<(), RenderError> {
+        self.burst_receipts.clear();
+        let environment = environment::frame(entities).map_err(error)?;
+        let mut scene_live = 0usize;
+        for e in entities {
+            let Some(source) = &e.instance_burst else {
+                continue;
+            };
+            source.validate().map_err(error)?;
+            let asset = self
+                .assets
+                .get(&source.mesh)
+                .ok_or_else(|| error("Burst mesh is not admitted"))?;
+            if !asset.skins.is_empty() || asset.parts.iter().any(|p| !p.morph_targets.is_empty()) {
+                return Err(error(
+                    "Analytic bursts require static unskinned geometry without morph targets",
+                ));
+            }
+            let parts: Vec<_> = asset
+                .parts
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.node == Some(source.mesh_node as usize))
+                .collect();
+            if parts.is_empty() {
+                return Err(error("Analytic burst mesh_node has no geometry"));
+            }
+            let mut transforms = Vec::new();
+            let mut skipped = 0usize;
+            for b in &source.bursts {
+                let Some(age) = self.presentation_tick.checked_sub(b.start_tick) else {
+                    continue;
+                };
+                for i in 0..((b.count as f32 * self.burst_scale).ceil() as u32) {
+                    if let Some(t) =
+                        burst_transform(b, &source.surface, i, age, self.presentation_fraction)
+                    {
+                        if transforms.len() >= source.max_live as usize {
+                            skipped += 1;
+                        } else {
+                            transforms.push((t, b.palette_row));
+                        }
+                    }
+                }
+            }
+            if e.active {
+                scene_live += transforms.len();
+            }
+            if scene_live > 1024 {
+                return Err(error("Scene exceeds 1024 live analytic instances"));
+            }
+            if e.active && self.geometry_visible(e) {
+                for (index, part) in parts {
+                    let (features, material, color, roughness, metallic) =
+                        self.instance_part_material(e, &source.mesh, part)?;
+                    if features.blended() {
+                        return Err(error(
+                            "Analytic bursts require opaque or cutout mesh materials",
+                        ));
+                    }
+                    let mut material = self.attach_environment(
+                        material,
+                        e,
+                        environment.select(entity_matrix(e).transform_point3(Vec3::ZERO)),
+                    )?;
+                    let start = instances.len() as u32;
+                    if f32::from_bits(material.parameters[10]) >= 1024. {
+                        material.parameters[11] = (start as f32).to_bits();
+                    }
+                    for (t, row) in &transforms {
+                        if t.scale <= 0. {
+                            continue;
+                        }
+                        let model = entity_matrix(e)
+                            * Mat4::from_scale_rotation_translation(
+                                Vec3::splat(t.scale),
+                                glam::Quat::from_array(t.rotation),
+                                Vec3::from_array(t.position),
+                            );
+                        let mut instance = Instance::with_model(model, color, roughness, metallic);
+                        instance.color[3] = features.opacity;
+                        instance.material[3] += if features.double_sided { 1. } else { 0. };
+                        instance.normal[0][3] = t.fade;
+                        instance.normal[2][3] = f32::from(*row);
+                        instances.push(instance);
+                    }
+                    batches.push(Batch {
+                        static_instances: None,
+                        casts_shadow: true,
+                        skin: None,
+                        material,
+                        blended: false,
+                        geometry: Geometry::Asset(source.mesh.clone(), index),
+                        start,
+                        end: instances.len() as u32,
+                    });
+                }
+            }
+            self.burst_receipts.push(serde_json::json!({"entity":e.id,"live":transforms.len(),"skipped":skipped,"tick":self.presentation_tick,"fraction":self.presentation_fraction}));
+        }
+        Ok(())
+    }
+}
+
+impl SceneRenderer {
+    /// Conservative local envelope of every scheduled trajectory, including held
+    /// landings and the sink interval. It does not depend on the float clock and
+    /// remains valid before the first draw, across ticks and after device recovery.
+    pub(super) fn burst_local_bounds(&self, e: &RenderEntity) -> Option<(Vec3, Vec3)> {
+        use engine_model::instances::BurstSurface;
+        let source = e.instance_burst.as_ref()?;
+        let mesh = self.assets.get(&source.mesh)?;
+        let radius = mesh
+            .parts
+            .iter()
+            .filter(|p| p.node == Some(source.mesh_node as usize))
+            .map(|p| p.local_bounds.0.abs().max(p.local_bounds.1.abs()).length())
+            .fold(0f32, f32::max)
+            + self.instance_vertex_radius(e);
+        let (floor, ceiling) = match source.surface {
+            BurstSurface::Plane { center } => (center[1], center[1]),
+            BurstSurface::Dome { center, height, .. } => (center[1], center[1] + height),
+        };
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for burst in &source.bursts {
+            let origin = Vec3::from_array(burst.origin);
+            let center = Vec3::from_array(burst.target.center);
+            let target_lo = Vec3::new(
+                center.x - burst.target.radius,
+                floor,
+                center.z - burst.target.radius,
+            );
+            let target_hi = Vec3::new(
+                center.x + burst.target.radius,
+                ceiling,
+                center.z + burst.target.radius,
+            );
+            let lower = origin.min(target_lo) - Vec3::new(0.01, 1., 0.01) - Vec3::splat(radius);
+            let upper =
+                origin.max(target_hi) + Vec3::new(0.01, burst.apex, 0.01) + Vec3::splat(radius);
+            lo = lo.min(lower);
+            hi = hi.max(upper);
+        }
+        lo.is_finite().then_some((lo, hi))
+    }
+}

@@ -36,6 +36,7 @@ fn observe(
 ) -> Result<Value, String> {
     let checkpoint = sim.try_checkpoint()?;
     let query = UiLayoutRequest {
+        device: None,
         viewport: [800., 600.],
         scroll: Default::default(),
     };

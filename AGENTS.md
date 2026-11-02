@@ -127,7 +127,6 @@ the registered command before physics; the clock and unrelated solver/world stat
 continue. Restore validates receipts without callbacks or failure resampling;
 never repin changed live recipe sources on restart.
 
-
 ## Gameplay and verification
 
 Use `crates/engine_core/examples/support/motion.rs` as the minimal complete custom plugin. Register serializable typed data, validators, named actions and ordered systems. Components/resources participate in snapshots and checkpoints. Legacy system access metadata is advisory; opt-in checked callbacks use the restricted typed view described in `docs/system-access.md`. Plugins remain trusted Rust code. Returned system errors quarantine the runtime rather than rolling arbitrary writes back.
@@ -176,6 +175,15 @@ acceptance runs. Retained evidence describes its recorded build and scope; it do
 not establish correctness of later changes.
 
 ## Build storage discipline
+
+Before and after creating acceptance evidence, run
+`python3 scripts/clean-test-artifacts.py --check`. The repository evidence budget
+is 8 GiB; shared Python proof preflights enforce it too. For idle historical runs,
+inspect `python3 scripts/clean-test-artifacts.py` and apply its bounded plan with
+`--apply`: it retires compiled payloads after seven inactive days, preserving
+reports, sources, saves and media. A run's `.keep` file or historical debug/change
+records pin its packages. Do not remove pins or discard reports to force the
+budget; follow [evidence retention](docs/build-storage.md#retaining-test-evidence-and-old-packages).
 
 Before a large proof, check free disk and `du -sh target test-results`; do not
 start disposable native/Wasm builds with less than 12 GiB free. Reuse the same

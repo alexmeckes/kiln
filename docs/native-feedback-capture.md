@@ -9,6 +9,10 @@ target/debug/engine feedback --project /absolute/game \
   --captures /absolute/game/.engine/scratch/captures.json --timeout-ms 120000
 ```
 
+This route requires an independent game with `engine.toml`. For a manifest-free
+engine-only fixture, use [guarded scene capture](scene-capture.md); it reuses the
+current SDK browser runtime without compiling or exporting.
+
 The captures file is a JSON array. Create the output parent directory first;
 each PNG path must be absolute, distinct and unused:
 

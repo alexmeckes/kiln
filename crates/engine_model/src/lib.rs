@@ -32,8 +32,8 @@ pub use lighting2d::{
 };
 mod presentation2d;
 pub use material::{
-    AlphaMode, LightDefinition, LightKind, MaterialFeatures, MaterialTextureTransforms,
-    TextureTransform,
+    AlphaMode, LightDefinition, LightKind, MaterialFeatures, MaterialOutline, MaterialShading,
+    MaterialTextureTransforms, TextureTransform, ToonShading, ToonTextureMode,
 };
 mod decals;
 mod environment;
@@ -52,9 +52,18 @@ mod render_extension_validation;
 pub use render_detail::{LodDefinition, MeshLevel, MeshLodDefinition};
 mod debug_draw;
 pub mod gpu_particles;
+mod particle_billboards;
+mod particle_shapes;
+pub use particle_billboards::ParticleBillboard;
+pub use particle_shapes::{ParticleShape, ParticleVelocityShape};
+pub mod instances;
 mod pixel_mode;
 mod render_lut;
 mod render_pipeline;
+mod render_resolution;
+pub use render_resolution::{
+    RenderResolution, ResolutionFilter, ResolutionFit, ResolvedResolution,
+};
 mod view_texture;
 pub use debug_draw::{
     DEBUG_CIRCLE_SEGMENTS, DEBUG_DRAW, DebugCircle, DebugDraw, DebugLine, MAX_DEBUG_SEGMENTS,
@@ -1317,6 +1326,7 @@ pub fn builtin_registry() -> ComponentRegistry {
         )
         .unwrap();
     material::register(&mut registry);
+    instances::register(&mut registry);
     render_detail::register(&mut registry);
     render_detail::register_mesh_lod(&mut registry);
     terrain::register(&mut registry);
@@ -1370,6 +1380,13 @@ pub fn builtin_registry() -> ComponentRegistry {
                     [AssetPathSegment::optional_field(field)],
                 )
             })
+            .chain(std::iter::once(AssetReferenceDeclaration::new(
+                AssetKind::Texture,
+                [
+                    AssetPathSegment::optional_field("toon"),
+                    AssetPathSegment::optional_field("palette"),
+                ],
+            )))
             .collect(),
         )
         .expect("builtin material assets");

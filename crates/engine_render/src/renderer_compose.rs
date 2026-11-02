@@ -21,8 +21,10 @@ use engine_model::{PixelSettings, RenderPipeline, RenderView};
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
 struct ComposeSettings {
-    /// Opacity, explicit display encoding, unused, unused.
+    /// Opacity, explicit display encoding, nearest reconstruction, unused.
     output: [f32; 4],
+    /// Normalized source origin and visible extent within a padded target.
+    crop: [f32; 4],
     /// Pixel mode: origin x and y (surface pixels, or internal texels for a pixel
     /// view), scale, overscan.
     placement: [f32; 4],
@@ -35,6 +37,7 @@ impl ComposeSettings {
     fn view(opacity: f32, encode: bool) -> Self {
         Self {
             output: [opacity, if encode { 1. } else { 0. }, 0., 0.],
+            crop: [0., 0., 1., 1.],
             ..Default::default()
         }
     }
@@ -237,6 +240,7 @@ impl Compose {
     /// Blend the primary view and the live configuration's views into the
     /// composition target, then encode it to `output`. `config` is the active
     /// configuration, whose view list matches the prepared targets' allocation key.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         queue: &wgpu::Queue,
@@ -245,14 +249,22 @@ impl Compose {
         config: &RenderPipeline,
         output: &wgpu::TextureView,
         size: [u32; 2],
+        compensation: [f32; 2],
     ) {
         let composition = bindings
             .composition
             .as_ref()
             .expect("outside pixel mode the targets own a composition target");
         let fxaa = config.post.fxaa;
-        let mut order = vec![("primary", 0, [0., 0., 1., 1.], 1., i32::MIN)];
-        // Every view has a `rect` here: `pixel_rect` requires the pixel block.
+        let resolved = super::post::resolved(config, size);
+        let [x, y, width, height] = resolved.viewport;
+        let primary_rect = [
+            x as f32 / size[0] as f32,
+            y as f32 / size[1] as f32,
+            width as f32 / size[0] as f32,
+            height as f32 / size[1] as f32,
+        ];
+        let mut order = vec![("primary", 0, primary_rect, 1., i32::MIN)];
         order.extend(config.views.iter().enumerate().filter_map(|(index, view)| {
             Some((
                 view.id.as_str(),
@@ -267,7 +279,32 @@ impl Compose {
             queue.write_buffer(
                 &bindings.sources[*slot].settings,
                 0,
-                bytemuck::bytes_of(&ComposeSettings::view(*opacity, false)),
+                bytemuck::bytes_of(&ComposeSettings {
+                    crop: if *slot == 0 {
+                        [
+                            (resolved.overscan as f32 + compensation[0])
+                                / resolved.target[0] as f32,
+                            (resolved.overscan as f32 + compensation[1])
+                                / resolved.target[1] as f32,
+                            resolved.internal[0] as f32 / resolved.target[0] as f32,
+                            resolved.internal[1] as f32 / resolved.target[1] as f32,
+                        ]
+                    } else {
+                        [0., 0., 1., 1.]
+                    },
+                    output: [
+                        *opacity,
+                        0.,
+                        if *slot == 0 && resolved.filter == engine_model::ResolutionFilter::Nearest
+                        {
+                            1.
+                        } else {
+                            0.
+                        },
+                        0.,
+                    ],
+                    ..Default::default()
+                }),
             );
         }
         let mut composition_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -277,7 +314,12 @@ impl Compose {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: srgb_to_linear(resolved.backdrop[0]),
+                        g: srgb_to_linear(resolved.backdrop[1]),
+                        b: srgb_to_linear(resolved.backdrop[2]),
+                        a: 1.,
+                    }),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -392,6 +434,7 @@ impl Compose {
                 ],
                 visible: [fit.internal[0] as f32, fit.internal[1] as f32, 0., 0.],
                 backdrop: [backdrop[0], backdrop[1], backdrop[2], 0.],
+                crop: [0., 0., 1., 1.],
             }),
         );
         {
@@ -457,5 +500,13 @@ impl Compose {
             pass.set_bind_group(0, &bindings.sources[*slot].tone, &[]);
             pass.draw(0..3, 0..1);
         }
+    }
+}
+
+fn srgb_to_linear(value: f64) -> f64 {
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
     }
 }

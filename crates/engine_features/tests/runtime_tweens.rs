@@ -415,3 +415,101 @@ fn ancestor_cancellation_releases_tweens_and_closed_scopes_reject_new_work() {
     assert_eq!(x(&restored), held);
     edit(&mut restored, |w| start_tween(w, request()));
 }
+
+#[test]
+fn overshoot_survives_pause_and_exact_checkpoint_continuation() {
+    let mut e = engine();
+    let mut r = request();
+    r.easing = SequenceEasing::BackOut { overshoot: 1.70158 };
+    r.duration_ticks = 8;
+    edit(&mut e, |w| start_tween(w, r));
+    for _ in 0..4 {
+        e.step(InputState::default()).unwrap();
+    }
+    assert!(x(&e) > 10., "must actually extrapolate beyond endpoint");
+    let mut restored = e.restored_candidate(e.checkpoint().unwrap()).unwrap();
+    for _ in 0..4 {
+        e.step(InputState::default()).unwrap();
+        restored.step(InputState::default()).unwrap();
+        assert_eq!(e.checkpoint().unwrap(), restored.checkpoint().unwrap());
+    }
+    assert_eq!(x(&e), 10.);
+}
+
+#[test]
+fn easing_serialization_bounds_and_endpoint_contract() {
+    for text in [
+        r#"{"back_in":{}}"#,
+        r#"{"back_out":{}}"#,
+        r#"{"back_in_out":{}}"#,
+        r#"{"spring":{}}"#,
+    ] {
+        let easing: SequenceEasing = serde_json::from_str(text).unwrap();
+        easing.validate().unwrap();
+        assert_eq!(easing.sample(0.).to_bits(), 0f32.to_bits());
+        assert_eq!(easing.sample(1.).to_bits(), 1f32.to_bits());
+        for i in 0..=1000 {
+            assert!((-1. ..=2.).contains(&easing.sample(i as f32 / 1000.)));
+        }
+    }
+    assert!(
+        SequenceEasing::BackIn {
+            overshoot: f32::NAN
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        SequenceEasing::Spring {
+            oscillations: 0,
+            damping: 2
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(serde_json::from_str::<SequenceEasing>(r#"{"spring":{"unexpected":1}}"#).is_err());
+    assert!(
+        SequenceValue::Scalar(0.)
+            .interpolate(&SequenceValue::Scalar(1.), 1.1)
+            .is_err()
+    );
+    assert_eq!(
+        SequenceValue::Scalar(0.)
+            .interpolate_eased(&SequenceValue::Scalar(1.), 1.1)
+            .unwrap(),
+        SequenceValue::Scalar(1.1)
+    );
+}
+
+#[test]
+fn eased_values_clamp_to_registered_target_bounds() {
+    let registry = engine_features::sequence_targets::SequenceTargetRegistry::builtin();
+    let target = SequenceTarget {
+        entity_id: TARGET.into(),
+        property: "ui.color".into(),
+        parameter: None,
+    };
+    let sampled = SequenceValue::Vec4([0.; 4])
+        .interpolate_eased(&SequenceValue::Vec4([1.; 4]), 1.5)
+        .unwrap();
+    assert_eq!(
+        registry.clamp_eased(&target, sampled).unwrap(),
+        SequenceValue::Vec4([1.; 4])
+    );
+    let sampled = SequenceValue::Vec4([0.; 4])
+        .interpolate_eased(&SequenceValue::Vec4([1.; 4]), -0.5)
+        .unwrap();
+    assert_eq!(
+        registry.clamp_eased(&target, sampled).unwrap(),
+        SequenceValue::Vec4([0.; 4])
+    );
+    for i in 0..=64 {
+        let t = i as f32 / 64.;
+        let a = SequenceValue::Vec3([-2., 4., 9.]);
+        let b = SequenceValue::Vec3([10., -9., 0.]);
+        assert_eq!(
+            a.interpolate(&b, t).unwrap(),
+            a.interpolate_eased(&b, t).unwrap()
+        );
+    }
+}

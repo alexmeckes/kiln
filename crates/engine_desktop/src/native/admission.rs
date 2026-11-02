@@ -39,6 +39,8 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
         return Err("Native asset index exceeds 4096 entries".into());
     }
     let mut kinds = BTreeMap::new();
+    let mut instance_tables = BTreeMap::new();
+    let mut instance_meshes = BTreeMap::new();
     let mut page_paths = BTreeMap::new();
     let mut audio = NativeAudioAssets::default();
     let mut programs = Vec::new();
@@ -69,7 +71,21 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
         }
         match entry.kind.as_str() {
             "mesh" => {
-                engine_assets::CharacterAsset::parse(&bytes).map_err(diagnostics)?;
+                let mesh = engine_assets::CharacterAsset::parse(&bytes).map_err(diagnostics)?;
+                let static_ok = mesh.skins.is_empty()
+                    && mesh.primitives.iter().all(|p| p.morph_targets.is_empty());
+                let mut nodes = BTreeMap::<u32, bool>::new();
+                for part in &mesh.primitives {
+                    *nodes.entry(part.node as u32).or_insert(static_ok) &=
+                        part.material.alpha_mode != engine_assets::AlphaMode::Blend;
+                }
+                instance_meshes.insert(entry.asset_id.clone(), nodes);
+            }
+            "instance_table" => {
+                instance_tables.insert(
+                    entry.asset_id.clone(),
+                    engine_model::instances::InstanceTable::decode(&bytes)?,
+                );
             }
             "texture" => {
                 engine_assets::inspect_texture(&bytes).map_err(diagnostics)?;
@@ -132,7 +148,46 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
                 )
                 .map(|bytes| bytes.to_vec())
         })?;
+        let mut instance_count = 0usize;
         for entity in scene.entities.values() {
+            for name in [
+                engine_model::instances::INSTANCE_SET,
+                engine_model::instances::INSTANCE_BURST,
+            ] {
+                let Some(value) = entity.components.get(name) else {
+                    continue;
+                };
+                let (mesh, node) = if name == engine_model::instances::INSTANCE_SET {
+                    let source: engine_model::instances::InstanceSet =
+                        serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                    let table = instance_tables
+                        .get(&source.table)
+                        .ok_or("Instance table missing from package")?;
+                    instance_count += table.records.len();
+                    if instance_count > engine_model::instances::MAX_INSTANCES
+                        || source.visible[0]
+                            .checked_add(source.visible[1])
+                            .is_none_or(|end| end as usize > table.records.len())
+                    {
+                        return Err("Invalid instance table scene count or visible range".into());
+                    }
+                    (source.mesh, source.mesh_node)
+                } else {
+                    let source: engine_model::instances::InstanceBurst =
+                        serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                    (source.mesh, source.mesh_node)
+                };
+                if instance_meshes
+                    .get(&mesh)
+                    .and_then(|nodes| nodes.get(&node))
+                    != Some(&true)
+                {
+                    return Err(
+                        "Instance mesh requires an existing opaque/cutout static node".into(),
+                    );
+                }
+            }
+
             for reference in registry
                 .entity_asset_references(entity)
                 .map_err(diagnostics)?

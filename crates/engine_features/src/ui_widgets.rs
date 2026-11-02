@@ -288,37 +288,74 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "list":{"initial":"unique option ids","options":"1..128 unique {id,label,disabled:false}","max_selected":"1..options.length"}
         }}}}), validate_ui_widget)?;
     use engine_model::{AssetKind, AssetPathSegment as P, AssetReferenceDeclaration};
-    builder.register_component_asset_references(
-        UI_WIDGET,
-        vec![
-            AssetReferenceDeclaration::new(
-                AssetKind::Texture,
-                vec![
-                    P::field("control"),
-                    P::optional_field("collection"),
-                    P::optional_field("presentation"),
-                    P::optional_field("items"),
-                    P::object_values(4096),
-                    P::optional_field("image"),
-                    P::field("texture"),
-                ],
-            ),
-            AssetReferenceDeclaration::new(
-                AssetKind::Texture,
-                vec![
-                    P::field("control"),
-                    P::optional_field("collection"),
-                    P::optional_field("presentation"),
-                    P::optional_field("items"),
-                    P::object_values(4096),
-                    P::optional_field("buttons"),
-                    P::object_values(3),
-                    P::optional_field("image"),
-                    P::field("texture"),
-                ],
-            ),
-        ],
-    )?;
+    let mut image_references = vec![
+        AssetReferenceDeclaration::new(
+            AssetKind::Texture,
+            vec![
+                P::field("control"),
+                P::optional_field("collection"),
+                P::optional_field("presentation"),
+                P::optional_field("items"),
+                P::object_values(4096),
+                P::optional_field("image"),
+                P::field("texture"),
+            ],
+        ),
+        AssetReferenceDeclaration::new(
+            AssetKind::Texture,
+            vec![
+                P::field("control"),
+                P::optional_field("collection"),
+                P::optional_field("presentation"),
+                P::optional_field("items"),
+                P::object_values(4096),
+                P::optional_field("buttons"),
+                P::object_values(3),
+                P::optional_field("image"),
+                P::field("texture"),
+            ],
+        ),
+    ];
+    for state in [
+        "normal",
+        "hover",
+        "pressed",
+        "focused",
+        "disabled",
+        "selected",
+        "attention",
+        "released",
+    ] {
+        for suffix in [
+            vec![P::optional_field("style")],
+            vec![
+                P::optional_field("buttons"),
+                P::array_items(3),
+                P::optional_field("style"),
+            ],
+            vec![
+                P::optional_field("items"),
+                P::object_values(4096),
+                P::optional_field("buttons"),
+                P::object_values(3),
+                P::optional_field("style"),
+            ],
+        ] {
+            let mut path = vec![
+                P::field("control"),
+                P::optional_field("collection"),
+                P::optional_field("presentation"),
+            ];
+            path.extend(suffix);
+            path.extend([
+                P::optional_field(state),
+                P::optional_field("face_image"),
+                P::field("texture"),
+            ]);
+            image_references.push(AssetReferenceDeclaration::new(AssetKind::Texture, path));
+        }
+    }
+    builder.register_component_asset_references(UI_WIDGET, image_references)?;
     builder.register_component::<UiWidgetState>(UI_WIDGET_STATE,json!({"scope":"runtime","requires":[UI_WIDGET],
         "fields":{"value":{"tag":"kind","variants":{"collection":"{owner_generation,source,selected,focused,anchor,offset}","text":"string","toggle":"boolean","number":"number","selection":"string","selections":"string array"}},
         "revision":"integer 0..MAX_TICK","last_edit":"null or {tick,accepted,reason}"}}),validate_ui_widget_state)?;

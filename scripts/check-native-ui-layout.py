@@ -193,6 +193,7 @@ class Proof(native.Proof):
         self.report['selection_after_native'] = native.selection(self.project)
         self.report['selected_publication_bytes_after_native'] = publication_bytes(self.project)
         verification = self.call('iteration', ['verify', '--mode', 'iteration', '--target', 'web',
+                                               '--timeout', str(self.args.timeout),
                                                '--output', self.output / 'iteration'], native=False)
         self.report['iteration'] = verification
         self.report['iteration_detail'] = native.validate_iteration(self.output, verification)

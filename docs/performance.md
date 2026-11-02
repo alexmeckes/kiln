@@ -1,5 +1,137 @@
 # Web packaging and performance evidence
 
+## Stable draw sorting — 2026-10-31
+
+[Ordered-stream checks and one combined sprite sort](sorting-work.md) remove
+106,496 requested allocation bytes from the existing mixed draw without retaining
+another cache. Eight warm samples used the same opt-in instrumentation and SDK
+profile on both sides; this busy-host check gates allocations and work, not time.
+
+| Native fixture | Requested bytes before → after | Allocation calls before → after |
+| --- | --- | --- |
+| Mixed | 393,510 → 287,014 (27.1% reduction) | 578 → 575 |
+| Three views | 1,166,862 → 847,374 | 1,661 → 1,652 |
+| Overlapping alpha sprites + XY/billboard particles | 815,894 → 762,646 | 591 → 589 |
+| Overlap, three views | 2,434,014 → 2,274,270 | 1,700 → 1,694 |
+
+Mixed sprite comparisons fall from 254 to 127 per view; overlapping sprite
+comparisons fall from 2,046 to 1,921. Small and empty draws retain their allocation
+counts/bytes. Already ordered sprite and transparency lists allocate nothing for
+sorting; unordered sprite lists still use the standard adaptive stable sort.
+All 178 native case pixels, projected scenes, diagnostics and saved pixels match.
+The [source-pinned acceptance](sorting-work-acceptance.json) records native and
+real browser checks. This does not establish FPS, frame time or a universal
+comparison reduction on arbitrary unordered inputs.
+
+
+## Scoped particle expansion reuse — 2026-10-31
+
+[Preparation attribution](particle-scratch-work.md) identified billboard-array
+growth as the largest remaining preparation allocation source: nine calls and
+474,208 requested bytes per mixed view. A scoped lease now reuses its empty storage,
+clearing all borrowed records on return and dropping capacity above 2 MiB.
+
+Across eight warm native samples, mixed draws fall from 867,718 to 393,510 requested
+bytes (54.7%) and 587 to 578 calls. Three-view draws fall from 2,589,486 to 1,166,862
+bytes and 1,688 to 1,661 calls. Small draws save 928 bytes / one call; empty draws
+are unchanged. Warm billboard expansion allocates nothing. The fixture retains
+232 KiB of empty scratch; no live scene references survive between leases.
+
+All 176 native images, environment reports, projected scenes and saved pixels
+match the baseline. See the [acceptance record](particle-scratch-work-acceptance.json)
+for browser checks, lifetime/error tests and source identity. These are caller-thread
+Rust allocation totals, not live memory, GPU costs or FPS measurements.
+
+## Deferred environment report JSON — 2026-10-31
+
+[Environment receipt capture](diagnostic-work.md) accounted for 1,280 of 1,288
+mesh-grouping allocation calls in the existing mixed fixture. Typed owned records
+remove per-draw JSON map/key construction while preserving exact report values.
+The capture block falls to 256 calls / 9,216 requested bytes from 1,280 / 177,408.
+JSON is constructed when readers request capabilities; owned ID copies remain.
+
+Across eight warmed native draws, whole-draw calls fall from 1,611 to 587 (63.6%)
+and requested bytes from 1,036,726 to 868,054 (16.3%). Three views fall from 4,760
+to 1,688 calls and 3,095,694 to 2,590,158 bytes. Small draws improve; empty draws
+keep 263 calls, with requested bytes decreasing by 480 in this build. These are
+caller-thread allocation totals, not live-memory or FPS measurements.
+
+All 176 native images, environment reports, full projected scenes and saved pixels
+match the baseline. See the [source-pinned acceptance](diagnostic-work-acceptance.json)
+for browser checks, error recovery, retention bounds and evidence scope.
+
+## Borrowed draw-list selection — 2026-10-31
+
+[Stage attribution](draw-selection-work.md) found mesh selection was the largest
+allocation contributor in the existing mixed fixture: 2,351 calls and 3,836,703
+requested bytes per draw. Borrowing unchanged entities removes that entire stage's
+allocation traffic in ordinary scenes, while owning only mesh-LOD replacements.
+No retained cache or shader change was needed.
+
+Across eight warm native samples, mixed draws fall from 3,962 to 1,611 calls and
+4,872,613 to 1,035,910 requested bytes (59.3% fewer calls, 78.7% fewer bytes).
+Three-view draws fall from 11,822 to 4,760 calls and 14,604,825 to 3,094,062 bytes.
+Small and empty cases also improve. These figures include remaining renderer and
+wgpu caller-thread allocations; they are neither live memory nor FPS measurements.
+See the [source-pinned acceptance](draw-selection-work-acceptance.json) for exact
+pixels, state/save comparisons, stage breakdowns and LOD checks.
+
+## Bounded CPU upload reuse — 2026-10-31
+
+[Mesh, sprite and particle staging](staging-work.md) now retains at most 2 MiB per
+array (6 MiB per renderer), shared across views and cleared after success or error.
+The warmed mixed fixture requests 202,728 fewer Rust allocation bytes per draw
+(5,075,365 → 4,872,637); three views save 608,208 bytes. Calls fall by three per
+view. The smaller fixture saves 984 bytes; the empty control keeps 269 calls but
+requests 24 extra bytes. These are caller-thread allocation totals, not live memory
+or FPS measurements. The fixture retains 239,616 bytes across its three arrays.
+
+All 176 native baseline images and full projected states match. WebGPU passes 176
+cases; WebGL passes 114 with 62 expected compute rejections. Previous browser
+outcomes remain unchanged; warm reuse, rejection recovery and saved pixels pass.
+See the [recorded acceptance](staging-work-acceptance.json) for build identity,
+tradeoffs and repeatable checks.
+
+## Decal scratch and receiver scans — 2026-10-31
+
+A [structural follow-up](decal-work.md) removes per-triangle clipping allocations
+and repeated per-decal entity scans. A bit-exact 10,006-case oracle reduces 54,795
+temporary allocations to zero. In the complete 64-decal fixture, receiver visits
+fall from 34,848 to 576 and visible-frame Rust allocation calls fall 15–18%, with
+identical native images. Hidden decals pay 13 extra bounded index allocations.
+Acceptance uses geometry, state, pixels and work counts; no timing profile or FPS
+claim is involved. See the [acceptance record](decal-work-acceptance.json).
+
+## Renderer material reuse and borrowed views — 2026-10-31
+
+A [small offscreen fixture](render-hotpaths.md) compares frozen baseline/candidate
+release executables while unrelated applications remain active. The renderer now
+recycles compatible retired material bindings, uploads only changed uniform blocks,
+short-circuits unchanged material sets and borrows entity projections when no mesh
+particles need appending. It preserves transparent order and bounded cache lifetime.
+
+Four alternating pairs matched every captured frame and complete checkpoint hash.
+For each 24-frame animated workload, material bindings created fell from 764 to 0,
+uniform buffers created from 3,056 to 0, and logical uniform upload traffic from
+660,096 to 195,584 bytes (70.4% less). All unnecessary view entity copies disappeared.
+
+| Workload | Requested Rust allocation bytes | Paired CPU-submit median change | Faster timing pairs |
+| --- | ---: | ---: | ---: |
+| 512 mostly culled shapes | −22.5% | +15.8% | 2/4 |
+| 1,024 static particles / 32 materials | −7.6% | −7.0% | 3/4 |
+| Animated parameters | −25.7% | −51.4% | 4/4 |
+| Animated parameters / three views | −15.4% | −36.2% | 4/4 |
+
+These are 96×96 CPU submission measurements, not game FPS or GPU execution times.
+The mostly culled workload has a reliable allocation reduction but no established
+latency improvement. Its timing changed direction between rounds under external
+load. The initial round's static-effect slowdown prompted the unchanged-set fast
+path; both rounds are retained. Allocation/work reductions and exact pixels/state
+are acceptance gates; timings are diagnostics. See the
+[acceptance record](render-hotpaths-acceptance.json) and
+[protocol and limits](render-hotpaths.md).
+
+
 ## Composed runtime primitives — 2026-10-26
 
 The [composition scaling fixture](composition-scaling.md) combines runtime spawn,
@@ -1908,3 +2040,38 @@ must match its own single-case state hash and pass JSON save continuation.
 See [the source reuse contract](native-feedback.md) and
 [recorded acceptance](scene-preparation-acceptance.json) for source invalidation,
 matching native/Wasm checks and storage cleanup.
+
+## GPU-effect per-view culling — 2026-10-31
+
+The existing native `runtime_rendering` fixture measures 32,768 particles across
+eight owners at 320×240 on Apple M5 Pro/Metal in the native development profile.
+Each case has five warmups and 21
+samples of draw plus blocking RGBA readback. Baseline was measured before adding
+culling; all benchmark pixel hashes match afterward.
+
+| Visible owners | Workgroups before → after | Median ms before → final | p95 ms before → final |
+| --- | --- | --- | --- |
+| 8 / 8 | 512 → 512 | 3.150 → 2.451 | 4.340 → 4.495 |
+| 1 / 8 | 512 → 64 | 2.430 → 2.973 | 4.573 → 3.638 |
+| 0 / 8 | 512 → 0 | 2.501 → 2.161 | 4.884 → 4.516 |
+
+The measured improvement is **87.5% fewer dispatched workgroups** with seven
+owners offscreen and **100% fewer** with all offscreen. These counts are asserted
+in the repeatable fixture. Uniform uploads and draws for those owners are skipped;
+reserved buffers remain unchanged. Whole-owner bounds can conservatively retain
+partially visible effects, and legacy bounds span the entire particle lifetime.
+
+Wall-clock timings are mixed and vary across retained runs. The one-visible-owner
+median increased despite reduced GPU work; these samples do not establish an FPS
+or general frame-time improvement. Readback, submission and uncontrolled machine
+load are included. The acceptance record retains the baseline, intermediate and
+final measurements rather than selecting the fastest run.
+
+All 51 preceding native/WebGPU fixture cases retain their pixels. Seven additional
+cases cover secondary cameras, world-space birth frames after owner movement,
+peak-size edge particles, offscreen weighted populations, camera re-entry and saved
+continuation. The browser proof now uses live runtimes for GPU continuation:
+static editor previews intentionally do not run particle systems. It asserts actual
+particle-state advancement and exact initial/continued native/Wasm components.
+See [verification](runtime-rendering-verification.md) and
+[recorded acceptance](gpu-visibility-acceptance.json).

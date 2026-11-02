@@ -29,6 +29,26 @@ pub fn validate_particle_emitter(source: &ParticleEmitter) -> Result<(), String>
     {
         return Err("Particle capacity must be 1..2048, rate 0..12000/s, burst 0..8192".into());
     }
+    if let Some(trail) = &source.trail {
+        attached_trails::validate_source(trail)?;
+        if trail.soft_distance > 0. && source.dimension != ParticleDimension::Billboard {
+            return Err("Soft particle trails require billboard dimension".into());
+        }
+    }
+    if let Some(billboard) = &source.billboard {
+        if source.mesh.is_some() {
+            return Err(
+                "Particle billboard geometry is only supported for quads, not mesh particles"
+                    .into(),
+            );
+        }
+        billboard.validate(
+            source
+                .size
+                .iter()
+                .fold(0.0_f32, |peak, key| peak.max(key.value)),
+        )?;
+    }
     if !source.soft_distance.is_finite()
         || !(0. ..=100.).contains(&source.soft_distance)
         || (source.soft_distance > 0. && source.dimension != ParticleDimension::Billboard)
@@ -120,52 +140,19 @@ pub fn validate_particle_emitter(source: &ParticleEmitter) -> Result<(), String>
 
 fn validate_shapes(source: &ParticleEmitter) -> Result<(), String> {
     let defaults = ParticleEmitter::default();
-    match source.shape {
-        ParticleShape::Box => {}
-        ParticleShape::Disk {
-            inner_radius,
-            outer_radius,
-        }
-        | ParticleShape::Sphere {
-            inner_radius,
-            outer_radius,
-        } => {
-            if !inner_radius.is_finite()
-                || !outer_radius.is_finite()
-                || !(0.0..=1000.).contains(&inner_radius)
-                || !(inner_radius..=1000.).contains(&outer_radius)
-            {
-                return Err(
-                    "Particle shape radii must be finite and ordered within 0..1000".into(),
-                );
-            }
-            if source.position_min != defaults.position_min
-                || source.position_max != defaults.position_max
-            {
-                return Err("Disk/sphere particle shapes require default position_min/max; move the emitter transform to offset the shape".into());
-            }
-        }
-    }
-    if let ParticleVelocityShape::Cone {
-        axis,
-        half_angle_radians,
-        speed,
-    } = source.velocity_shape
+    source.shape.validate()?;
+    source.velocity_shape.validate()?;
+    if !source.shape.is_box()
+        && (source.position_min != defaults.position_min
+            || source.position_max != defaults.position_max)
     {
-        if !vector_bounded(&axis, 1.)
-            || glam::Vec3::from_array(axis).length_squared() < 0.000001
-            || !half_angle_radians.is_finite()
-            || !(0.0..=std::f32::consts::PI).contains(&half_angle_radians)
-            || !range(&speed[..1], &speed[1..], 100.)
-            || speed[0] < 0.
-        {
-            return Err("Particle cone requires a nonzero axis (components -1..1, length at least 0.001), half angle 0..pi and ordered speed 0..100".into());
-        }
-        if source.velocity_min != defaults.velocity_min
-            || source.velocity_max != defaults.velocity_max
-        {
-            return Err("Cone particle velocity requires default velocity_min/max; use cone speed and axis for velocity".into());
-        }
+        return Err("Disk/sphere particle shapes require default position_min/max; move the emitter transform to offset the shape".into());
+    }
+    if !source.velocity_shape.is_box()
+        && (source.velocity_min != defaults.velocity_min
+            || source.velocity_max != defaults.velocity_max)
+    {
+        return Err("Cone particle velocity requires default velocity_min/max; use cone speed and axis for velocity".into());
     }
     Ok(())
 }
@@ -227,6 +214,7 @@ pub(super) fn validate_frame(frame: &[[f32; 4]; 4]) -> Result<(), String> {
     Ok(())
 }
 pub fn validate_particle_state(state: &ParticleState) -> Result<(), String> {
+    attached_trails::validate_state(state)?;
     if !crate::asset_id(&state.source_hash)
         || state.elapsed_ticks > engine_core::MAX_TICK
         || state.emission_ticks > state.elapsed_ticks
@@ -323,6 +311,18 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
                 .map(|s| (id.clone(), s))
         })
         .collect();
+    for (id, source) in &sources {
+        if let Some(value) = scene.entities[id].components.get(PARTICLE_STATE)
+            && let Ok(state) = serde_json::from_value::<ParticleState>(value.clone())
+            && let Err(error) = attached_trails::validate_source_state(source, &state)
+        {
+            errors.push(Diagnostic::new(
+                "particle_trails",
+                format!("/entities/{id}/components/{PARTICLE_STATE}"),
+                error,
+            ));
+        }
+    }
     if let Err(error) = validate_graph(&sources) {
         errors.push(Diagnostic::new("particle_links", "/entities", error));
     }
@@ -476,11 +476,23 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             return Err("Particle source, reserved capacity or clock disagrees with world".into());
         }
         validate_emission_accounting(source, state)?;
+        attached_trails::validate_source_state(source, state)?;
         let local_frame = if source.space == ParticleSpace::Local {
             world.world_matrix(&id)?
         } else {
             Mat4::IDENTITY
         };
+        if let Some(tails) = &state.trails {
+            for history in &tails.histories {
+                for point in &history.points {
+                    let position =
+                        local_frame.transform_point3(glam::Vec3::from_array(point.position));
+                    if !position.is_finite() || position.abs().max_element() > 10_000_000. {
+                        return Err("Particle trail exceeds presentation bounds".into());
+                    }
+                }
+            }
+        }
         for particle in &state.particles {
             match (&source.collision, &particle.motion) {
                 (None, None) => {}
@@ -507,6 +519,9 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
                 );
             }
             presentation::particle_position(source, particle, local_frame)?;
+            if source.billboard.is_some() {
+                presentation::particle_velocity(source, particle, local_frame)?;
+            }
         }
     }
     Ok(())

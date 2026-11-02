@@ -398,6 +398,63 @@ Source equality, sampled obstacles, profiles and exclusions guard that reuse.
 Caches are omitted from saves; restoration reconstructs geometry and validates
 routes against the saved samples before continuation.
 
+### Indexed route searches
+
+Prepared navigation also retains a derived adjacency index. Each expansion reads
+only that region's outgoing portals and links. Search costs, settlement flags and
+predecessors use dense state indices; a bounded ordered frontier replaces the
+scan over every discovered state. Decreasing a cost removes the old frontier
+entry rather than accumulating stale queue entries.
+
+Indices follow the original `(region UUID, optional arrival UUID)` ordering.
+Costs still use `f32::total_cmp`; equal-cost relaxations retain the first
+predecessor. Portal/link order, distances, visited counts, budget rejection,
+projection errors and complete route reports remain unchanged. This accelerates
+the existing midpoint/anchor search; it does not add continuous path smoothing,
+background execution or a larger search budget.
+
+The index contains at most 512 region starts, 2,048 directed portal arrivals and
+256 link arrivals. Its storage is derived from admitted geometry, omitted from
+saves and rebuilt after restoration. Per-query arrays and frontier entries are
+bounded by that state count. Reuse `PreparedNavigation` for repeated queries;
+the ordinary untrusted-bake entry point validates and builds an index per call.
+Preparation consumes additional bounded memory and work; the warm-query
+measurement below excludes it. Projection still examines eligible regions.
+
+```sh
+node scripts/check-navigation-scaling.mjs test-results/NEW_NAVIGATION_SCALING
+```
+
+The shared-cache verifier checks 16/64/256/512-region grids: forward/reverse
+routes, equal-cost choices, budget exhaustion, a disconnected exclusion wall
+and a rejected goal. Complete route-report digests are pinned to the original
+full-scan implementation. Ordinary and prepared queries, plus reconstruction
+from JSON-saved bakes, must agree. Native and Node-Wasm results match exactly;
+the existing navigation and physical traversal fixtures additionally check
+complete snapshots/checkpoints and saved continuation. Native allocation calls
+and requested bytes must remain below the original workload's baseline at each
+size. Timings are reported separately, without a machine-dependent pass threshold.
+No browser, GPU or device claim follows from these CPU checks.
+
+Recorded on the busy development Mac, using three alternating baseline/candidate
+process pairs after task-owned builds stopped. Each process warms the queries
+and takes five elapsed samples per size; the table reports medians of process
+medians for one prepared diagonal route. Complete reports match the original
+search in every pair. These are local observations, not portable timing budgets.
+
+| Regions | Original query (ms) | Indexed query (ms) | Original / indexed allocation calls |
+| --- | ---: | ---: | ---: |
+| 16 | 0.077 | 0.011 | 849 / 86 |
+| 64 | 1.294 | 0.067 | 4,046 / 289 |
+| 256 | 27.518 | 0.477 | 17,399 / 1,020 |
+| 512 | 127.909 | 1.283 | 35,365 / 1,981 |
+
+At 512 regions, requested allocation bytes fell from 1,959,711 to 232,523.
+Requested bytes are allocator traffic, not retained heap or RSS. Baking/index
+construction, physics, rendering, serialization and multiple actors are outside
+these measurements. The [acceptance record](navigation-scaling-acceptance.json)
+pins the sources, binaries, checks and measurement scope.
+
 ### Crowd capacity and measurement
 
 The 3D physical follower and capsule-controller limits are 128 per scene. Local

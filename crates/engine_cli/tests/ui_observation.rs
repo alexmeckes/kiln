@@ -28,6 +28,7 @@ fn fixture() -> (tempfile::TempDir, Project) {
 
 fn query() -> UiQueryRequest {
     UiQueryRequest {
+        device: None,
         scene: SCENE.into(),
         viewport: [320., 240.],
         scroll: BTreeMap::new(),

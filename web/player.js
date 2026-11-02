@@ -1,3 +1,4 @@
+import { RendererRecovery } from './renderer-recovery.js';
 import { PlaytestRecorder } from './playtest-recorder.js';
 import { GameHost, SaveSlots } from './game-host.js';
 import { createDesktopStorage } from './desktop-storage.js';
@@ -36,6 +37,9 @@ let chrome = null;
 const query = new URLSearchParams(location.search);
 const measuring = query.get('measure') === '1';
 const canvas = document.getElementById('canvas');
+const rendererRecovery = new RendererRecovery(canvas, { onContextLost: () => host.clearInput() });
+let ArenaRenderer;
+let recoveringRenderer = false;
 const loading = document.getElementById('loading');
 const errorPanel = document.getElementById('error');
 const pauseButton = document.getElementById('pause');
@@ -51,6 +55,10 @@ const host = new GameHost(canvas, document.getElementById('game-ui'), {
   decodeFlac: (bytes) => WasmSimulation.decode_flac_audio(bytes),
   decodeCompressed: (bytes) => WasmSimulation.decode_compressed_audio(bytes),
   onAudioError: audioWarning,
+  presentUiViews: (simulation, report, scale, x, y) =>
+    simulation
+      ? renderer?.set_ui_views?.(simulation, JSON.stringify(report), scale, x, y)
+      : renderer?.clear_ui_views?.(),
   projectWorldPoints: (points) =>
     renderer ? JSON.parse(renderer.project_world_points(JSON.stringify(points))) : [],
   pointerRay: (x, y) => (renderer ? JSON.parse(renderer.pointer_ray(x, y)) : null),
@@ -216,7 +224,8 @@ function pollPauseGamepad() {
 
 function updateControls() {
   if (shell === 'ship') return;
-  pauseButton.disabled = operationBusy || loadingAssets || faulted || !simulation;
+  pauseButton.disabled =
+    recoveringRenderer || operationBusy || loadingAssets || faulted || !simulation;
   pauseButton.textContent = playing() ? 'Pause' : 'Resume';
   pauseButton.setAttribute('aria-pressed', String(!playing()));
   restartButton.disabled =
@@ -234,6 +243,7 @@ function saveMessage(message, error = false) {
   saveStatus.textContent = String(message).slice(0, 600);
 }
 async function playerOperation(operation) {
+  if (recoveringRenderer) throw new Error('Wait for GPU recovery to finish');
   if (operationBusy) throw new Error('Another player operation is still in progress');
   if (loadingAssets && !transitionLoading)
     throw new Error('Wait for the current game assets to finish loading');
@@ -382,6 +392,8 @@ function preparePendingTransition() {
     renderer,
     token,
     preloader: worldPreloader,
+    recoverRenderer: (error, retained, token) =>
+      rendererRecovery.lost(renderer) ? recoverPlayerRenderer(retained, token) : null,
     onActivated: () => {
       snapshot = JSON.parse(owner.game_host_state_json());
       host.configure(snapshot.scene, snapshot);
@@ -459,7 +471,55 @@ document.getElementById('progress-close')?.addEventListener('click', () => {
   document.getElementById('progress-dialog').close();
 });
 
+async function recoverPlayerRenderer(retained = [], token = { isCurrent: () => true }) {
+  recoveringRenderer = true;
+  host.enabled = false;
+  host.clearInput();
+  const oldRenderer = renderer;
+  const owner = simulation;
+  try {
+    await worldPreloader.stager?.detach?.(oldRenderer);
+    await rendererRecovery.recover({
+      create: () => ArenaRenderer.create(canvas, query.get('backend') || 'auto'),
+      admit: async (candidate, recovery) => {
+        resizeRenderer(canvas, candidate);
+        for (const source of [...new Set([owner, ...retained])].filter(Boolean)) {
+          await loadRenderAssets(candidate, source, undefined, {
+            ...token,
+            signal: recovery.signal,
+          });
+        }
+        if (!token.isCurrent() || simulation !== owner)
+          throw new DOMException('Superseded GPU recovery', 'AbortError');
+        configureGameCamera(candidate, owner);
+        candidate.draw(owner);
+      },
+      publish: (candidate) => {
+        if (!token.isCurrent() || simulation !== owner)
+          throw new DOMException('Superseded GPU recovery', 'AbortError');
+        renderer = candidate;
+        oldRenderer.free();
+      },
+    });
+    resetClock('gpu-recovery', true);
+    if (!retained.length) worldPreloader.refresh(owner);
+    updateHost();
+    return renderer;
+  } finally {
+    recoveringRenderer = false;
+  }
+}
+
 function draw(now) {
+  if (!faulted && renderer && (recoveringRenderer || rendererRecovery.lost(renderer))) {
+    // An in-flight transition owns its prepared candidate and readmits that same
+    // object through recoverRenderer below. Do not invalidate its generation.
+    if (!recoveringRenderer && !transitionLoading && !operationBusy && !loadingAssets) {
+      recoverPlayerRenderer().catch(fail);
+    }
+    requestAnimationFrame(draw);
+    return;
+  }
   if (faulted) {
     requestAnimationFrame(draw);
     return;
@@ -570,6 +630,7 @@ function draw(now) {
       JSON.parse(renderer.missing_assets(simulation)).length +
       JSON.parse(renderer.missing_textures(simulation)).length +
       JSON.parse(renderer.missing_material_programs?.(simulation) || '[]').length +
+      JSON.parse(renderer.missing_instance_tables?.(simulation) || '[]').length +
       Number(renderer.render_pipeline_ready?.(simulation) === false) +
       Number(simulation.needs_chunk_pages?.() || false);
     if (missing && !loadingAssets) {
@@ -584,14 +645,31 @@ function draw(now) {
           resetClock('assets', true);
           updateControls();
         })
-        .catch((error) => {
-          if (token.isCurrent() && simulation === owner) fail(error);
+        .catch(async (error) => {
+          if (!token.isCurrent() || simulation !== owner) return;
+          if (!rendererRecovery.lost(renderer)) {
+            fail(error);
+            return;
+          }
+          try {
+            await recoverPlayerRenderer([], token);
+            loadingAssets = false;
+            updateControls();
+          } catch (failure) {
+            fail(failure);
+          }
         });
     }
     if (!missing && !loadingAssets && !transitionLoading) {
       const owner = simulation;
-      updateMeshStreaming(renderer, owner, undefined, {
-        isCurrent: () => simulation === owner && !loadingAssets && !transitionLoading,
+      const targetRenderer = renderer;
+      updateMeshStreaming(targetRenderer, owner, undefined, {
+        isCurrent: () =>
+          renderer === targetRenderer &&
+          simulation === owner &&
+          !recoveringRenderer &&
+          !loadingAssets &&
+          !transitionLoading,
       });
     }
     if (!missing) {
@@ -614,7 +692,7 @@ function draw(now) {
     frames++;
     frame.total_cpu_ms = performance.now() - started;
   } catch (error) {
-    fail(error);
+    if (!rendererRecovery.lost(renderer)) fail(error);
   } finally {
     frame.total_cpu_ms = performance.now() - started;
     profiler.record(frame);
@@ -684,6 +762,12 @@ new ResizeObserver(() => {
   // legacy evidence remains available only with ?measure=1.
   window.enginePlayer = Object.freeze({
     ready,
+    simulateDeviceLoss: () => renderer.simulate_device_loss(),
+    rendererRecovery: () => ({
+      attempts: rendererRecovery.attempts,
+      recovering: recoveringRenderer,
+      status: JSON.parse(renderer.render_status_json()),
+    }),
     uiState: () => host.uiState(),
     controllers: () => host.controllerState(),
     claimController: (slot, player) => host.claimController(slot, player),
@@ -813,6 +897,7 @@ async function boot() {
     progressPanel = new ProgressPanel(document.getElementById('progress-panel'), progressOptions);
   }
   const imported = await import('./pkg/engine_web.js');
+  ArenaRenderer = imported.ArenaRenderer;
   WasmSimulation = imported.WasmSimulation;
   WasmResourceLedger = imported.WasmResourceLedger;
   marks.glue_ready = performance.now();

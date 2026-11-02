@@ -7,6 +7,7 @@ function adapter(renderer, view) {
   if (entry?.view === view) return entry.value;
   const value = {
     missing_assets: () => renderer.missing_network_view_assets(view),
+    missing_instance_tables: () => renderer.missing_network_view_instance_tables?.(view) || '[]',
     missing_textures: () => renderer.missing_network_view_textures(view),
     missing_material_programs: () => renderer.missing_network_view_programs(view),
     prepare_scene_render_pipeline: () => renderer.prepare_network_view(view),
@@ -15,6 +16,7 @@ function adapter(renderer, view) {
     validate_streaming_meshes: () => renderer.validate_network_view_meshes(view),
     retain_render_assets: (ids) => renderer.retain_render_assets(ids),
     import_glb: (...args) => renderer.import_glb(...args),
+    import_instance_table: (...args) => renderer.import_instance_table(...args),
     import_texture: (...args) => renderer.import_texture(...args),
     import_material_program: (...args) => renderer.import_material_program(...args),
   };

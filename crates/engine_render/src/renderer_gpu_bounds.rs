@@ -1,0 +1,312 @@
+//! Conservative per-view rejection only. No particle simulation or saved state lives here.
+use engine_model::gpu_particles::{GpuParticleEmitter, GpuParticleState};
+use engine_model::{ParticleShape, ParticleVelocityShape};
+use glam::{DMat4, DVec3, DVec4, Mat4};
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    center: DVec3,
+    half: DVec3,
+}
+
+fn bounds(source: &GpuParticleEmitter, model: Mat4, age: Option<u32>) -> Bounds {
+    let extent = match source.shape {
+        ParticleShape::Box => DVec3::from_array(source.position_extent.map(f64::from)),
+        ParticleShape::Disk { outer_radius, .. } => {
+            DVec3::new(f64::from(outer_radius), f64::from(outer_radius), 0.)
+        }
+        ParticleShape::Sphere { outer_radius, .. } => DVec3::splat(f64::from(outer_radius)),
+    };
+    let (lo, hi) = match source.velocity_shape {
+        ParticleVelocityShape::Box => (
+            DVec3::from_array(source.velocity_min.map(f64::from)),
+            DVec3::from_array(source.velocity_max.map(f64::from)),
+        ),
+        // A speed cube encloses every cone orientation, including a full sphere.
+        ParticleVelocityShape::Cone { speed, .. } => (
+            -DVec3::splat(f64::from(speed[1])),
+            DVec3::splat(f64::from(speed[1])),
+        ),
+    };
+    let acceleration = DVec3::from_array(source.acceleration.map(f64::from));
+    let (center, half) = if let Some(ticks) = age {
+        let t = f64::from(ticks) / 60.;
+        (
+            (lo + hi) * (0.5 * t) + acceleration * (0.5 * t * t),
+            extent + (hi - lo) * (0.5 * t),
+        )
+    } else {
+        // Legacy seeded ages span the lifetime. Absolute envelopes include
+        // interior ballistic extrema, not merely the two endpoint positions.
+        let t = f64::from(source.lifetime_ticks) / 60.;
+        (
+            DVec3::ZERO,
+            extent + lo.abs().max(hi.abs()) * t + acceleration.abs() * (0.5 * t * t),
+        )
+    };
+    let m = DMat4::from_cols_array(&model.to_cols_array().map(f64::from));
+    let axes = [
+        m.x_axis.truncate().abs(),
+        m.y_axis.truncate().abs(),
+        m.z_axis.truncate().abs(),
+    ];
+    let world_center = (m * center.extend(1.)).truncate();
+    let world_half = axes[0] * half.x + axes[1] * half.y + axes[2] * half.z;
+    // Billboard size is in world units, independent of emitter scale. A full
+    // size radius encloses every rotated square, including curve extrema.
+    let size = source
+        .size_curve
+        .iter()
+        .fold(f64::from(source.size), |size, key| {
+            size.max(f64::from(key.value))
+        });
+    let size = source
+        .billboard
+        .as_ref()
+        .map_or(size, |style| f64::from(style.radius(size as f32)));
+    // GPU arithmetic may fuse operations or flush subnormals. Retain a generous
+    // roundoff envelope from absolute operands, including cancelled motion terms.
+    let t = f64::from(age.unwrap_or(source.lifetime_ticks)) / 60.;
+    let magnitude = extent + lo.abs().max(hi.abs()) * t + acceleration.abs() * (0.5 * t * t);
+    let scale = axes[0] * magnitude.x
+        + axes[1] * magnitude.y
+        + axes[2] * magnitude.z
+        + m.w_axis.truncate().abs();
+    let roundoff = (scale + DVec3::splat(size + 1.)) * (64. * f64::from(f32::EPSILON));
+    Bounds {
+        center: world_center,
+        half: world_half + DVec3::splat(size) + roundoff,
+    }
+}
+
+impl Bounds {
+    fn visible(self, projection: Mat4) -> bool {
+        if !self.center.is_finite() || !self.half.is_finite() || !projection.is_finite() {
+            return true; // Uncertain math must never hide an effect.
+        }
+        let m = DMat4::from_cols_array(&projection.to_cols_array().map(f64::from)).transpose();
+        let rows = [m.x_axis, m.y_axis, m.z_axis, m.w_axis];
+        // WebGPU homogeneous clipping: -w<=x,y<=w and 0<=z<=w.
+        for (a, b) in [
+            (rows[3], rows[0]),
+            (rows[3], -rows[0]),
+            (rows[3], rows[1]),
+            (rows[3], -rows[1]),
+            (rows[2], DVec4::ZERO),
+            (rows[3], -rows[2]),
+        ] {
+            let plane = a + b;
+            let maximum = plane.dot(self.center.extend(1.)) + plane.truncate().abs().dot(self.half);
+            let magnitude = (a.abs() + b.abs()).dot((self.center.abs() + self.half).extend(1.));
+            let margin = 64. * f64::from(f32::EPSILON) * magnitude.max(1.);
+            if maximum < -margin {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Finite cohorts use their saved age and birth frame. One visible cohort keeps
+/// the whole owner; no per-particle readback, reordering or partial dispatch.
+pub(super) fn visible(
+    source: &GpuParticleEmitter,
+    state: &GpuParticleState,
+    model: Mat4,
+    projection: Mat4,
+) -> bool {
+    if let Some(stream) = &state.stream {
+        stream.batches.iter().any(|batch| {
+            bounds(
+                source,
+                batch
+                    .birth_frame
+                    .as_ref()
+                    .map_or(model, Mat4::from_cols_array_2d),
+                Some(batch.age_ticks),
+            )
+            .visible(projection)
+        })
+    } else {
+        bounds(source, model, None).visible(projection)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_model::gpu_particles::{GpuParticleBatch, GpuParticleStream};
+    fn source() -> GpuParticleEmitter {
+        serde_json::from_value(serde_json::json!({"count":64,"lifetime_ticks":120,"seed":1,"position_extent":[0,0,0],"velocity_min":[0,0,0],"velocity_max":[0,0,0],"acceleration":[0,0,0],"size":0.1,"color":[1,1,1,1]})).unwrap()
+    }
+    fn state() -> GpuParticleState {
+        GpuParticleState {
+            source_hash: String::new(),
+            phase_tick: 0,
+            stream: None,
+        }
+    }
+    fn pose(x: f32, y: f32, z: f32) -> Mat4 {
+        Mat4::from_translation(glam::Vec3::new(x, y, z))
+    }
+    #[test]
+    fn stretched_and_wide_billboards_keep_offscreen_centers_visible() {
+        let mut s = source();
+        assert!(!visible(&s, &state(), pose(2., 0., 0.5), Mat4::IDENTITY));
+        s.billboard = Some(engine_model::ParticleBillboard {
+            aspect_ratio: 16.,
+            ..Default::default()
+        });
+        assert!(visible(&s, &state(), pose(2., 0., 0.5), Mat4::IDENTITY));
+        s.billboard = Some(engine_model::ParticleBillboard {
+            stretch_seconds: 0.5,
+            max_length: 3.,
+            ..Default::default()
+        });
+        assert!(visible(&s, &state(), pose(2., 0., 0.5), Mat4::IDENTITY));
+        assert!(!visible(&s, &state(), pose(8., 0., 0.5), Mat4::IDENTITY));
+    }
+    #[test]
+    fn shaped_radius_and_cone_motion_keep_visible_edges() {
+        let mut s = source();
+        let state = state();
+        assert!(!visible(&s, &state, pose(2., 0., 0.5), Mat4::IDENTITY));
+        s.shape = ParticleShape::Disk {
+            inner_radius: 1.,
+            outer_radius: 1.,
+        };
+        assert!(visible(&s, &state, pose(2., 0., 0.5), Mat4::IDENTITY));
+        s.shape = ParticleShape::Sphere {
+            inner_radius: 0.,
+            outer_radius: 1.,
+        };
+        assert!(visible(&s, &state, pose(0., 0., 2.), Mat4::IDENTITY));
+        s.shape = ParticleShape::Box;
+        s.velocity_shape = ParticleVelocityShape::Cone {
+            axis: [-1., 0., 0.],
+            half_angle_radians: 0.,
+            speed: [1., 1.],
+        };
+        assert!(visible(&s, &state, pose(2., 0., 0.5), Mat4::IDENTITY));
+        assert!(!visible(&s, &state, pose(5., 0., 0.5), Mat4::IDENTITY));
+    }
+    #[test]
+    fn all_six_planes_and_grazing_squares() {
+        let source = source();
+        let state = state();
+        assert!(visible(&source, &state, pose(0., 0., 0.5), Mat4::IDENTITY));
+        for p in [
+            pose(-2., 0., 0.5),
+            pose(2., 0., 0.5),
+            pose(0., -2., 0.5),
+            pose(0., 2., 0.5),
+            pose(0., 0., -1.),
+            pose(0., 0., 2.),
+        ] {
+            assert!(!visible(&source, &state, p, Mat4::IDENTITY));
+        }
+        assert!(visible(
+            &source,
+            &state,
+            pose(1.05, 0., 0.5),
+            Mat4::IDENTITY
+        ));
+    }
+    #[test]
+    fn finite_birth_frames_override_offscreen_owner_and_empty_is_culled() {
+        let source = source();
+        let mut state = state();
+        state.stream = Some(GpuParticleStream::default());
+        assert!(!visible(&source, &state, pose(0., 0., 0.5), Mat4::IDENTITY));
+        state
+            .stream
+            .as_mut()
+            .unwrap()
+            .batches
+            .push(GpuParticleBatch {
+                first_serial: 0,
+                count: 1,
+                age_ticks: 20,
+                birth_frame: Some(pose(0., 0., 0.5).to_cols_array_2d()),
+            });
+        assert!(visible(
+            &source,
+            &state,
+            pose(100., 0., 0.5),
+            Mat4::IDENTITY
+        ));
+        state.stream.as_mut().unwrap().batches[0].birth_frame = None;
+        assert!(!visible(
+            &source,
+            &state,
+            pose(100., 0., 0.5),
+            Mat4::IDENTITY
+        ));
+    }
+    #[test]
+    fn lifetime_motion_includes_turnaround_and_peak_size() {
+        let mut source = source();
+        let state = state();
+        source.velocity_min = [-4., 0., 0.];
+        source.velocity_max = source.velocity_min;
+        source.acceleration = [4., 0., 0.];
+        // At t=1 the particle is in view; at both t=0 and t=2 it is outside.
+        assert!(visible(&source, &state, pose(2.5, 0., 0.5), Mat4::IDENTITY));
+        source.velocity_min = [0.; 3];
+        source.velocity_max = [0.; 3];
+        source.acceleration = [0.; 3];
+        assert!(!visible(&source, &state, pose(2., 0., 0.5), Mat4::IDENTITY));
+        source.size_curve = serde_json::from_value(
+            serde_json::json!([{"time":0,"value":0},{"time":0.5,"value":4},{"time":1,"value":0}]),
+        )
+        .unwrap();
+        assert!(visible(&source, &state, pose(2., 0., 0.5), Mat4::IDENTITY));
+    }
+    #[test]
+    fn affine_bounds_enclose_sampled_motion_and_billboards() {
+        let mut source = source();
+        source.position_extent = [2., 3., 1.];
+        source.velocity_min = [-3., -1., 0.];
+        source.velocity_max = [2., 4., 1.];
+        source.acceleration = [1., -9., 2.];
+        let model = Mat4::from_cols_array(&[
+            -2., 1., 0., 0., 0.5, 3., 1., 0., 1., 0., 0.2, 0., 4., -8., 2., 1.,
+        ]);
+        for ticks in 0..120 {
+            let envelope = bounds(&source, model, Some(ticks));
+            let legacy = bounds(&source, model, None);
+            let t = ticks as f32 / 60.;
+            for bits in 0..64 {
+                let p = glam::Vec3::from_array(std::array::from_fn(|i| {
+                    source.position_extent[i] * if bits & (1 << i) == 0 { -1. } else { 1. }
+                }));
+                let v = glam::Vec3::from_array(std::array::from_fn(|i| {
+                    if bits & (8 << i) == 0 {
+                        source.velocity_min[i]
+                    } else {
+                        source.velocity_max[i]
+                    }
+                }));
+                let world = model.transform_point3(
+                    p + v * t + glam::Vec3::from_array(source.acceleration) * (0.5 * t * t),
+                );
+                for bound in [envelope, legacy] {
+                    let distance = (DVec3::from_array(world.to_array().map(f64::from))
+                        - bound.center)
+                        .abs()
+                        + DVec3::splat(f64::from(source.size) * std::f64::consts::FRAC_1_SQRT_2);
+                    assert!(distance.cmple(bound.half).all());
+                }
+            }
+        }
+    }
+    #[test]
+    fn perspective_behind_camera_and_large_uncertain_values() {
+        let projection = Mat4::perspective_rh(1., 1., 0.1, 100.);
+        assert!(visible(&source(), &state(), pose(0., 0., -2.), projection));
+        assert!(!visible(&source(), &state(), pose(0., 0., 2.), projection));
+        let mut invalid = Mat4::IDENTITY;
+        invalid.x_axis.x = f32::NAN;
+        assert!(visible(&source(), &state(), invalid, projection));
+    }
+}

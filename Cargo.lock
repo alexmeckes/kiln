@@ -1199,6 +1199,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "symphonia",
+ "ttf-parser",
  "wasm-bindgen",
 ]
 
@@ -1322,10 +1323,12 @@ name = "engine_model"
 version = "0.1.0"
 dependencies = [
  "glam 0.30.10",
+ "libm",
  "serde",
  "serde_json",
  "sha2",
  "uuid",
+ "wasm-bindgen",
 ]
 
 [[package]]

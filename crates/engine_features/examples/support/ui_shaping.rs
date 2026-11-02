@@ -58,6 +58,7 @@ pub fn conformance() -> Result<Value, String> {
     let mut layouts = Vec::new();
     for viewport in [[320., 568.], [740., 390.], [1280., 800.]] {
         let query = UiLayoutRequest {
+            device: None,
             viewport,
             scroll: BTreeMap::new(),
         };

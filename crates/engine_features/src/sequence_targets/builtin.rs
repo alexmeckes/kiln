@@ -256,6 +256,15 @@ pub(super) fn registry() -> SequenceTargetRegistry {
         [6., 256.],
         crate::validate_ui
     );
+    field!(
+        crate::UiMotion,
+        "engine.ui_motion@1",
+        "ui.offset",
+        Vec2,
+        [offset],
+        [-4096., 4096.],
+        crate::validate_ui_motion
+    );
     for (property, start, bounds) in [
         ("ui.position", 0, [-16384., 16384.]),
         ("ui.size", 2, [1., 8192.]),

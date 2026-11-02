@@ -1,7 +1,3 @@
-struct _engine_SoftView { inverse_view_projection: mat4x4<f32>, forward: vec4<f32>, size: vec4<f32> };
-@group(3) @binding(0) var _engine_opaque_depth: texture_2d<f32>;
-@group(3) @binding(2) var _engine_depth_sampler: sampler;
-@group(3) @binding(1) var<uniform> _engine_soft_view: _engine_SoftView;
 struct _engine_Camera {
     view_projection: mat4x4<f32>,
     light_projection: mat4x4<f32>,
@@ -141,15 +137,7 @@ fn _engine_shade_sprite(input:_engine_SpriteOutput) -> vec4<f32> {
     let inset = min(texel,(frame_max-frame_min)*0.5);
     let uv = clamp(effect.uv,frame_min+inset,frame_max-inset);
     let color = textureSampleLevel(_engine_atlas,_engine_atlas_sampler,uv,0.) * effect.base_color;
-    var fade = 1.;
-    if input.lighting.w < 0. {
-        let uv = input.clip.xy/_engine_soft_view.size.xy;
-        let packed = textureSampleLevel(_engine_opaque_depth,_engine_depth_sampler,uv,0.).rgb;
-        let depth = dot(packed,vec3<f32>(65536.,256.,1.))*(255./16777215.);
-        let homogeneous = _engine_soft_view.inverse_view_projection*vec4<f32>(uv.x*2.-1.,1.-uv.y*2.,depth,1.);
-        let world = homogeneous.xyz/homogeneous.w;
-        fade = clamp(dot(world-input.world,_engine_soft_view.forward.xyz)/(-input.lighting.w),0.,1.);
-    }
+    let fade = _engine_soft_fade(input.clip.xy,input.world,max(0.,-input.lighting.w));
     return vec4(_engine_radiance(color.rgb*_engine_illumination2d(input.world.xy,input.lighting,effect.normal)+effect.emission),color.a*fade);
 }
 

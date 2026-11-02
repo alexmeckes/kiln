@@ -95,6 +95,7 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
     crate::audio_mixer::initialize(world, context)?;
     crate::particles::initialize(world, context)?;
     crate::trails::initialize(world, context)?;
+    crate::gpu_particles::initialize(world, context)?;
     crate::ui::update(world, context)?;
     let owner = world
         .resource::<PreviewSelection>()
@@ -118,7 +119,8 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
             crate::sequence::SequenceCueKind::Trail { entity_id, .. } => {
                 trails.insert(entity_id.clone());
             }
-            crate::sequence::SequenceCueKind::Marker { .. } => {}
+            crate::sequence::SequenceCueKind::GpuParticles { .. }
+            | crate::sequence::SequenceCueKind::Marker { .. } => {}
         }
     }
     // Retain the full visual context, but unrelated ambient transports must not
@@ -160,6 +162,26 @@ fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
     crate::audio_mixer::update(world, context)?;
     crate::particles::update(world, context)?;
     crate::trails::update(world, context)?;
+    // Advance only explicitly selected GPU targets; unrelated saved phases and
+    // batches remain untouched. Birth frames come from the final sampled pose.
+    let gpu_targets: BTreeSet<String> = world
+        .get::<crate::Sequence>(&owner)
+        .unwrap()
+        .cues
+        .iter()
+        .filter_map(|cue| {
+            if let crate::SequenceCueKind::GpuParticles { entity_id, .. } = &cue.action {
+                Some(entity_id.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    if context.dt != 0. {
+        for id in gpu_targets {
+            crate::gpu_particles::update_owner(world, &id)?;
+        }
+    }
     crate::ui::update(world, context)
 }
 
@@ -170,5 +192,6 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     crate::audio::validate_world(world)?;
     crate::audio_mixer::validate_world(world)?;
     crate::particles::validate_world(world)?;
-    crate::trails::validate_world(world)
+    crate::trails::validate_world(world)?;
+    crate::gpu_particles::validate_world(world)
 }

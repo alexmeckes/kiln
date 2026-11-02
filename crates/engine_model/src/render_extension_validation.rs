@@ -26,14 +26,25 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
                     }
                 }
                 if components.contains_key("engine.surface@1")
-                    && !["engine.mesh@1", "engine.procedural_mesh@1", "engine.shape@1", "engine.sprite@1", "engine.tilemap@1"]
+                    && (components.contains_key("engine.gpu_particle_emitter@1")
+                        || components.get("engine.particle_emitter@1")
+                            .and_then(|p| p.get("mesh")).is_some_and(|v| !v.is_null()))
+                {
+                    diagnostics.push(Diagnostic::new(
+                        "surface_effect_owner",
+                        format!("/entities/{id}/components/engine.surface@1"),
+                        "Effect surface programs support CPU quads and trails, not mesh or GPU particles",
+                    ));
+                }
+                if components.contains_key("engine.surface@1")
+                    && !["engine.mesh@1", "engine.procedural_mesh@1", "engine.shape@1", "engine.sprite@1", "engine.tilemap@1", "engine.instance_set@1", "engine.instance_burst@1", "engine.particle_emitter@1", "engine.trail_emitter@1"]
                         .iter()
                         .any(|name| components.contains_key(*name))
                 {
                     diagnostics.push(Diagnostic::new(
                         "surface_geometry",
                         format!("/entities/{id}/components/engine.surface@1"),
-                        "A surface program requires a mesh, procedural mesh, primitive, sprite or tilemap on the same entity",
+                        "A surface program requires supported geometry, a CPU particle quad emitter or a trail emitter on the same entity",
                     ));
                 }
             }

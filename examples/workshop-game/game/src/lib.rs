@@ -10,6 +10,8 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+mod panel;
+
 pub const STATE: &str = "workshop.state@1";
 pub const MARBLE: &str = "workshop.marble@1";
 pub const LAUNCHER: &str = "10000000-0000-4000-8000-000000000010";
@@ -117,6 +119,7 @@ impl Plugin for WorkshopPlugin {
         builder.register_action("launch", "Launch one marble on a new press", 0., 1.)?;
         builder.register_action("focus", "Widen the delivery gate for three seconds", 0., 1.)?;
         builder.enable_player_controls("pause")?;
+        panel::register(builder)?;
         builder.add_startup_system(
             SystemDescriptor::new("workshop.initialize")
                 .after("features.initialize")
@@ -225,8 +228,14 @@ fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), String
             state.focus_active_ticks = 0;
         }
     }
+    let panel_open = panel::is_open(world);
     let focus_pressed = context.input.action("focus") > 0.5;
-    if focus_pressed && !state.focus_held && state.focus_timer.is_none() && !state.completed {
+    if focus_pressed
+        && !state.focus_held
+        && state.focus_timer.is_none()
+        && !state.completed
+        && !panel_open
+    {
         state.focus_timer = Some(world.start_timer("game", FOCUS_DURATION as u64, None, None)?);
         state.focus_active_ticks = FOCUS_DURATION;
         state.focus_activations = state.focus_activations.saturating_add(1);
@@ -256,13 +265,23 @@ fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), String
     } else {
         1.55
     };
-    state.aim_x = (state.aim_x + context.input.action("aim") * 3. * context.dt).clamp(-3., 3.);
+    let aim = if panel_open {
+        0.
+    } else {
+        context.input.action("aim")
+    };
+    state.aim_x = (state.aim_x + aim * 3. * context.dt).clamp(-3., 3.);
     world
         .get_mut::<Transform>(LAUNCHER)
         .ok_or("Missing launcher")?
         .translation[0] = state.aim_x;
     let pressed = context.input.action("launch") > 0.5;
-    if pressed && !state.launch_held && context.tick >= state.ready_tick && !state.completed {
+    if pressed
+        && !state.launch_held
+        && context.tick >= state.ready_tick
+        && !state.completed
+        && !panel_open
+    {
         let id = world
             .query::<Marble>()
             .into_iter()
@@ -602,6 +621,64 @@ mod tests {
                 1
             );
         }
+    }
+
+    #[test]
+    fn guide_reopens_and_reverses_a_saved_exit_without_snapping() {
+        fn guide(action: &str) -> InputState {
+            InputState {
+                actions: BTreeMap::from([(action.into(), 1.)]),
+                messages: Vec::new(),
+            }
+        }
+        fn offset(engine: &engine_core::Engine) -> f32 {
+            engine
+                .world()
+                .get::<engine_features::UiMotion>(panel::PANEL)
+                .unwrap()
+                .offset[1]
+        }
+        let mut original = engine();
+        original.step(guide("guide_open")).unwrap();
+        for _ in 0..18 {
+            original.step(InputState::default()).unwrap();
+        }
+        assert_eq!(offset(&original), 0.);
+        original.step(guide("guide_close")).unwrap();
+        for _ in 0..18 {
+            original.step(InputState::default()).unwrap();
+        }
+        assert!(!panel::is_open(original.world()));
+        assert_eq!(offset(&original), -32.);
+        original.step(guide("guide_open")).unwrap();
+        assert!(panel::is_open(original.world()));
+        assert!(offset(&original) > -32. && offset(&original) < 0.);
+        for _ in 0..8 {
+            original.step(InputState::default()).unwrap();
+        }
+        original.step(guide("guide_close")).unwrap();
+        for _ in 0..5 {
+            original.step(InputState::default()).unwrap();
+        }
+        let wire = serde_json::to_string(&original.checkpoint().unwrap()).unwrap();
+        let mut restored = engine();
+        restored
+            .restore(serde_json::from_str(&wire).unwrap())
+            .unwrap();
+        let before_reverse = offset(&original);
+        original.step(guide("guide_open")).unwrap();
+        restored.step(guide("guide_open")).unwrap();
+        assert!(offset(&original) > before_reverse && offset(&original) < 0.);
+        for _ in 0..30 {
+            original.step(InputState::default()).unwrap();
+            restored.step(InputState::default()).unwrap();
+            assert_eq!(
+                original.snapshot().unwrap().state_hash,
+                restored.snapshot().unwrap().state_hash
+            );
+        }
+        assert!(panel::is_open(original.world()));
+        assert_eq!(offset(&original), 0.);
     }
 
     #[test]

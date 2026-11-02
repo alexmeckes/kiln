@@ -56,6 +56,7 @@ FIXTURE_FILES = {
 GENERATED_INPUTS = {
     "/runtime-rendering-data.json": "--runtime-rendering-dir",
     "/runtime-rendering-program.json": "--runtime-rendering-dir",
+    "/runtime-ui-layouts.json": "--runtime-rendering-dir",
     '/audio-complete-data.json': '--audio-data',
     '/mesh-lod-data.json': '--mesh-lod-data',
     '/sprite-rig-data.json': '--sprite-rig-dir',
@@ -104,6 +105,7 @@ if __name__ == '__main__':
     if args.runtime_rendering_dir:
         fixture_paths["/runtime-rendering-data.json"] = args.runtime_rendering_dir / "fixture.json"
         fixture_paths["/runtime-rendering-program.json"] = args.runtime_rendering_dir / "program.json"
+        fixture_paths["/runtime-ui-layouts.json"] = args.runtime_rendering_dir / "ui-layouts.json"
     for route, path in {
         '/audio-complete-data.json': args.audio_data,
         '/mesh-lod-data.json': args.mesh_lod_data,

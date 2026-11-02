@@ -11,6 +11,7 @@ const run = (program, args, capture = false) =>
   execFileSync(program, args, {
     cwd: root,
     encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
     stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
   });
 const native = JSON.parse(
@@ -45,6 +46,12 @@ const wasm = JSON.parse(
 assert.equal(native.ok, true, JSON.stringify(native));
 assert.deepEqual(wasm, native);
 assert.equal(native.result.checkpoint_roundtrip, true);
+assert.equal(native.result.finite.length, 2);
+assert.equal(native.result.shapes.length, 2);
+for (const shaped of native.result.shapes) assert.deepEqual(shaped.restored, shaped.restarted);
+assert.ok(native.result.controls.preview_continued);
+assert.ok(native.result.controls.pending_seek);
+for (const finite of native.result.finite) assert.deepEqual(finite.restored, finite.restarted);
 assert.equal(native.result.continued.tick, 260);
 assert.notDeepEqual(native.result.presentation, native.result.continued_presentation);
 const report = {
@@ -52,6 +59,8 @@ const report = {
   comparison:
     'Complete native/Wasm GPU particle presentation, GPU input updates, saved checkpoint and uninterrupted/restored continuation',
   checkpoint_roundtrip: true,
+  behavior_sequence_controls: true,
+  shaped_local_world_continuation: true,
   state_hash: native.result.continued.state_hash,
 };
 mkdirSync(resolve(root, 'target'), { recursive: true });

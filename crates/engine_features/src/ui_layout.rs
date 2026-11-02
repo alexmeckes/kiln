@@ -118,6 +118,8 @@ impl Default for UiLayout {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct UiLayoutRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<crate::UiLayoutDevice>,
     pub viewport: [f32; 2],
     #[serde(default)]
     pub scroll: BTreeMap<String, [f32; 2]>,
@@ -126,6 +128,9 @@ impl UiLayoutRequest {
     /// Validate device observation bounds without reading a scene or executing startup.
     /// Scroll-container membership is checked against the observed live tree later.
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(device) = &self.device {
+            device.validate()?;
+        }
         if !self.viewport.iter().all(|v| bounded(*v, 1., MAX_SIZE))
             || self.scroll.len() > MAX_UI_ELEMENTS
         {
@@ -146,6 +151,12 @@ impl UiLayoutRequest {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiResolvedElement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<crate::UiViewport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub face_chain: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paint_clip: Option<[f32; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection: Option<crate::UiCollectionView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -171,6 +182,8 @@ pub struct UiResolvedElement {
     /// Actual painted/hittable part of this element, intersected with viewport
     /// and ancestor clips. Children may extend beyond it for visible overflow.
     pub clip: [f32; 4],
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clip_masks: Vec<crate::UiResolvedMask>,
     /// Scrollable inner content extent, excluding padding; at least inner size.
     pub content_size: [f32; 2],
     pub scroll: [f32; 2],
@@ -191,6 +204,8 @@ pub struct UiLayoutDiagnostic {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiLayoutReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<crate::UiGridReport>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub popup_hover_surfaces: BTreeMap<String, crate::UiPopupHoverSurface>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -256,6 +271,8 @@ pub fn validate_ui_layout(layout: &UiLayout) -> Result<(), String> {
 
 #[derive(Clone)]
 struct Node<'a> {
+    motion: [f32; 2],
+    bitmap_font: Option<crate::UiBitmapFont>,
     id: String,
     progress: Option<crate::UiProgress>,
     world_anchor: Option<crate::UiWorldAnchor>,
@@ -374,6 +391,28 @@ impl<'a> Tree<'a> {
                     return Err("UI images exceed 128 textures or 32 MiB decoded pixels".into());
                 }
             }
+            if let Some(visual) = &visual {
+                for image in visual.paints().filter_map(|p| p.face_image.as_ref()) {
+                    if source
+                        .component::<crate::UiWidget>(&id, crate::UI_WIDGET)?
+                        .is_some()
+                    {
+                        return Err(
+                            "UI face images require a separate element behind typed widgets".into(),
+                        );
+                    }
+                    if let Some(size) = image_sizes.insert(image.texture.clone(), image.size) {
+                        if size != image.size {
+                            return Err("Conflicting UI image dimensions".into());
+                        }
+                    } else {
+                        image_bytes += u64::from(image.size[0]) * u64::from(image.size[1]) * 4;
+                    }
+                }
+                if image_sizes.len() > 128 || image_bytes > 32 * 1024 * 1024 {
+                    return Err("UI images exceed 128 textures or 32 MiB decoded pixels".into());
+                }
+            }
             if let Some(widget) = source.component::<UiWidget>(&id, crate::UI_WIDGET)?
                 && let crate::UiWidgetKind::Collection { collection } = &widget.control
             {
@@ -415,6 +454,23 @@ impl<'a> Tree<'a> {
                 plain_text.clone_from(text);
             }
             let text = source.component::<UiText>(&id, UI_TEXT)?;
+            let bitmap_font = text
+                .as_ref()
+                .and_then(|t| t.bitmap.as_ref())
+                .map(|b| crate::ui_bitmap_font::read(source, &b.font))
+                .transpose()?;
+            if let Some(font) = &bitmap_font {
+                if let Some(size) = image_sizes.insert(font.texture.clone(), font.size) {
+                    if size != font.size {
+                        return Err("Conflicting bitmap atlas dimensions".into());
+                    }
+                } else {
+                    image_bytes += u64::from(font.size[0]) * u64::from(font.size[1]) * 4;
+                }
+                if image_sizes.len() > 128 || image_bytes > 32 * 1024 * 1024 {
+                    return Err("UI images exceed 128 textures or 32 MiB decoded pixels".into());
+                }
+            }
             let font = if let Some(options) = text.as_ref().and_then(|t| t.shaping.as_ref()) {
                 shaped_labels += 1;
                 shaped_bytes += if text.as_ref().unwrap().spans.is_empty() {
@@ -472,6 +528,7 @@ impl<'a> Tree<'a> {
                         ui.color,
                         MAX_SIZE,
                         font.as_ref(),
+                        bitmap_font.as_ref(),
                     )
                     .map(|r| [r.unwrapped_width, r.size[1]])
                 })
@@ -514,6 +571,15 @@ impl<'a> Tree<'a> {
             nodes.insert(
                 id.to_string(),
                 Node {
+                    bitmap_font,
+                    motion: source
+                        .component::<crate::UiMotion>(&id, crate::UI_MOTION)?
+                        .map(|m| {
+                            crate::validate_ui_motion(&m)?;
+                            Ok::<_, String>(m.offset)
+                        })
+                        .transpose()?
+                        .unwrap_or([0.; 2]),
                     id: id.to_string(),
                     world_anchor,
                     popup,
@@ -590,6 +656,8 @@ impl<'a> Tree<'a> {
             heights: RefCell::new(BTreeMap::new()),
         };
         tree.measure_containers()?;
+        crate::ui_mask::validate_source(source)?;
+        crate::ui_viewport::validate_source(source)?;
         Ok(tree)
     }
     fn measure_containers(&mut self) -> Result<(), String> {
@@ -807,8 +875,11 @@ fn measure_text(
     color: [f32; 4],
     width: f32,
     font: Option<&(String, std::sync::Arc<Vec<u8>>)>,
+    bitmap_font: Option<&crate::UiBitmapFont>,
 ) -> Result<crate::UiTextReport, String> {
-    if let Some((hash, bytes)) = font {
+    if let Some(bitmap) = bitmap_font {
+        crate::measure_bitmap_text(text, plain, color, width, bitmap)
+    } else if let Some((hash, bytes)) = font {
         crate::measure_shaped_text(text, plain, size, color, width, bytes, hash)
     } else {
         measure_ui_text(text, plain, size, color, width)
@@ -845,6 +916,7 @@ fn height_at_width(
                     node.ui.color,
                     inner_width,
                     node.font.as_ref(),
+                    node.bitmap_font.as_ref(),
                 )
                 .map(|report| report.size[1])
             })
@@ -1117,6 +1189,7 @@ fn geometry(
                 node.ui.color,
                 inner[2].clamp(0., MAX_SIZE),
                 node.font.as_ref(),
+                node.bitmap_font.as_ref(),
             )
         })
         .transpose()?;
@@ -1214,8 +1287,13 @@ impl Resolver<'_, '_> {
         let tree = self.tree;
         let node = &tree.nodes[id];
         let geometry = &self.geometry[id];
-        let rect = translated(geometry.rect, offset);
-        let inner = translated(geometry.inner, offset);
+        let offset = [offset[0] - node.motion[0], offset[1] - node.motion[1]];
+        let mut rect = translated(geometry.rect, offset);
+        let mut inner = translated(geometry.inner, offset);
+        if self.report.grid.is_some() {
+            rect = crate::ui_grid::snap(rect);
+            inner = crate::ui_grid::snap(inner);
+        }
         let clip = intersection(rect, ancestor_clip);
         let visible = ancestor_visible && node.visible && clip[2] > 0. && clip[3] > 0.;
         let actionable = node.ui.kind == UiKind::Button && node.ui.action.is_some();
@@ -1237,7 +1315,7 @@ impl Resolver<'_, '_> {
                 || matches!(node.control.as_deref(), Some(UiControl::Hold { .. })));
         let wanted = self.request.scroll.get(id).copied().unwrap_or([0.; 2]);
         let scrollable = node.layout.overflow == UiOverflow::Scroll;
-        let scroll_max = if scrollable {
+        let mut scroll_max = if scrollable {
             [
                 (geometry.content_size[0] - inner[2]).max(0.),
                 (geometry.content_size[1] - inner[3]).max(0.),
@@ -1245,7 +1323,7 @@ impl Resolver<'_, '_> {
         } else {
             [0.; 2]
         };
-        let scroll = if scrollable {
+        let mut scroll = if scrollable {
             [
                 wanted[0].clamp(0., scroll_max[0]),
                 wanted[1].clamp(0., scroll_max[1]),
@@ -1253,9 +1331,36 @@ impl Resolver<'_, '_> {
         } else {
             [0.; 2]
         };
+        if self.report.grid.is_some() {
+            scroll = scroll.map(|v| (v + 0.5).floor());
+            scroll_max = scroll_max.map(|v| (v + 0.5).floor());
+        }
+        let mut chain = Vec::new();
+        let mut parent = node.layout.parent.as_deref();
+        while let Some(id) = parent {
+            let ancestor = &tree.nodes[id];
+            if ancestor
+                .visual
+                .as_ref()
+                .is_some_and(|v| v.paints().any(|p| p.has_face_geometry()))
+            {
+                chain.push(id.to_owned());
+            }
+            parent = ancestor.layout.parent.as_deref();
+        }
+        chain.reverse();
+        let has_paint_clip = !chain.is_empty()
+            || node.visual.as_ref().is_some_and(|v| {
+                v.paints()
+                    .any(|p| p.has_face_geometry() || p.has_text_effects())
+            });
         self.report.elements.insert(
             id.into(),
             UiResolvedElement {
+                clip_masks: Vec::new(),
+                viewport: None,
+                face_chain: chain,
+                paint_clip: has_paint_clip.then_some(ancestor_clip),
                 drag_source: None,
                 drop_target: None,
                 progress: node
@@ -1284,6 +1389,12 @@ impl Resolver<'_, '_> {
                         _ => 0.,
                     };
                     let text_top = node.layout.padding[0] + alignment - scroll[1];
+                    if let Some(bitmap) = &mut text.bitmap {
+                        for glyph in &mut bitmap.glyphs {
+                            glyph.position[0] += node.layout.padding[3] - scroll[0];
+                            glyph.position[1] += text_top.floor();
+                        }
+                    }
                     if let Some(shaped) = &mut text.shaped {
                         for glyph in &mut shaped.glyphs {
                             glyph.position[0] += node.layout.padding[3] - scroll[0];
@@ -1330,7 +1441,8 @@ impl Resolver<'_, '_> {
                 "Element is partially or fully clipped by viewport or ancestor",
             );
         }
-        if interactive && (clip[2] < 44. || clip[3] < 32.) {
+        let points = self.report.grid.as_ref().map_or(1., |g| g.points_per_unit);
+        if interactive && (clip[2] < (44. / points).ceil() || clip[3] < (32. / points).ceil()) {
             self.diagnostic(
                 "ui_small_hit_target",
                 id,
@@ -1436,8 +1548,19 @@ fn resolve_from_source_projected(
     {
         return Err("World UI projections exceed bounded normalized coordinates".into());
     }
+    let grid = crate::ui_grid::read(source)?
+        .map(|grid| grid.resolve(request.viewport, request.device.as_ref()))
+        .transpose()?;
+    let mut effective_request = request.clone();
+    if let Some(grid) = &grid {
+        effective_request.viewport = grid.viewport;
+    }
+    let request = &effective_request;
     request.validate()?;
     let tree = Tree::read_preview(source, overrides)?;
+    if grid.is_some() {
+        validate_grid_tree(&tree)?;
+    }
     for id in request.scroll.keys() {
         if tree
             .nodes
@@ -1485,6 +1608,7 @@ fn resolve_from_source_projected(
         geometry: &boxes,
         request,
         report: UiLayoutReport {
+            grid,
             popup_hover_surfaces: BTreeMap::new(),
             popups: BTreeMap::new(),
             routing: crate::UiFocusRouting::default(),
@@ -1556,6 +1680,11 @@ fn resolve_from_source_projected(
             visible,
         );
     }
+    // Modal-covered controls remain painted, but cannot compete for activation.
+    // Diagnose overlap only after shared routing has resolved that eligibility.
+    crate::ui_mask::apply(source, &mut resolver.report)?;
+    crate::ui_viewport::apply(source, &mut resolver.report)?;
+    crate::ui_focus::apply(source, &mut resolver.report)?;
     let active = resolver
         .report
         .elements
@@ -1576,7 +1705,6 @@ fn resolve_from_source_projected(
             }
         }
     }
-    crate::ui_focus::apply(source, &mut resolver.report)?;
     crate::ui_drag::apply(source, &mut resolver.report)?;
     for id in popup_roots {
         let popup = tree.nodes[&id].popup.as_ref().unwrap();
@@ -1665,11 +1793,22 @@ fn resolve_from_source_projected(
                     id.clone(),
                     crate::UiPopupHoverSurface {
                         clip: element.clip,
+                        clip_masks: element.clip_masks.clone(),
                         z_index: element.z_index,
                     },
                 )
             })
             .collect();
+    }
+    let bitmap_glyphs = resolver
+        .report
+        .elements
+        .values()
+        .filter_map(|e| e.text.as_ref().and_then(|t| t.bitmap.as_ref()))
+        .map(|b| b.glyphs.len())
+        .sum::<usize>();
+    if bitmap_glyphs > 8192 {
+        return Err("UI bitmap labels exceed 8192 output glyphs per report".into());
     }
     let mut collection_glyphs = 0usize;
     for (id, resolved) in &mut resolver.report.elements {
@@ -1747,11 +1886,65 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder
         .model_registry_mut()
         .register_scene_validator("engine.ui_layout.scene@1", |scene| {
-            match Tree::read(UiSource::Scene(scene)) {
+            let validate = || {
+                let tree = Tree::read(UiSource::Scene(scene))?;
+                if crate::ui_grid::read(UiSource::Scene(scene))?.is_some() {
+                    validate_grid_tree(&tree)?;
+                }
+                Ok::<_, String>(())
+            };
+            match validate() {
                 Ok(_) => Vec::new(),
                 Err(message) => vec![Diagnostic::new("ui_layout_tree", "/entities", message)],
             }
         })?;
+    Ok(())
+}
+
+fn validate_grid_tree(tree: &Tree<'_>) -> Result<(), String> {
+    for (id, node) in &tree.nodes {
+        let check = |field: &str, values: &[f32]| -> Result<(), String> {
+            if values.iter().any(|v| v.fract() != 0.) {
+                Err(format!(
+                    "UI grid {id} field {field} requires integer UI pixels"
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        check("rect", &node.ui.rect)?;
+        check("padding", &node.layout.padding)?;
+        check("gap", &[node.layout.gap])?;
+        check("min_size", &node.layout.min_size)?;
+        check("max_size", &node.layout.max_size)?;
+        // Motion is a sampled translation, not a layout length. Tween samples
+        // and their saved checkpoints may be fractional; edges snap afterwards.
+        for (name, length) in [("width", node.layout.width), ("height", node.layout.height)] {
+            if let Some(length) = length
+                && length.kind == UiLengthKind::Px
+            {
+                check(name, &[length.value])?;
+            }
+        }
+        if let Some(text) = &node.text {
+            check("letter_spacing", &[text.letter_spacing])?;
+        }
+        if let Some(visual) = &node.visual {
+            for paint in visual.paints() {
+                if let Some(v) = paint.face_offset {
+                    check("face_offset", &v)?;
+                }
+                if let Some(v) = paint.face_inset {
+                    check("face_inset", &v)?;
+                }
+            }
+        }
+        if let Some(widget) = &node.widget
+            && let crate::UiWidgetKind::Collection { collection } = &widget.control
+        {
+            check("row_height", &[collection.row_height])?;
+        }
+    }
     Ok(())
 }
 

@@ -134,6 +134,63 @@ def focus_ui(scene):
     return scene
 
 
+def interactive_panel(scene):
+    """Style the existing ability and add its saved, modal Focus guide."""
+    entities = scene['entities']
+    button_style = dict(
+        normal=dict(background=[0.03, 0.19, 0.24, 1], color=[0.88, 1, 1, 1],
+                    border_color=[0.13, 0.5, 0.56, 1], border_width=2),
+        attention=dict(background=[0.08, 0.38, 0.38, 1], border_color=[0.4, 0.95, 0.8, 1]),
+        hover=dict(background=[0.1, 0.48, 0.46, 1]),
+        focused=dict(border_color=[1, 0.72, 0.23, 1], border_width=3),
+        pressed=dict(face_offset=[0, 2], background=[0.03, 0.27, 0.28, 1]),
+        disabled=dict(background=[0.1, 0.14, 0.17, 1], color=[0.48, 0.59, 0.63, 1],
+                      border_color=[0.23, 0.29, 0.32, 1]),
+        release_ms=100)
+    entities[uid(109)] = dict(label='Workshop panel theme', parent=None, components={
+        'engine.ui_theme@1': dict(styles=dict(workshop=button_style))})
+    def style(attention=False):
+        return dict(theme=uid(109), name='workshop', overrides={}, disabled=False,
+                    attention=attention)
+    entities[uid(107)]['components']['engine.ui_style@1'] = style(True)
+    entities[uid(115)] = dict(label='Focus guide opener', parent=None, components={
+        'engine.ui@1': dict(kind='button', text='FOCUS GUIDE', action='guide_open',
+            rect=[0, 0, 260, 34], font_size=12, z_index=1),
+        'engine.ui_layout@1': dict(parent=uid(8000), order=5,
+            width=dict(kind='fill', value=1), height=dict(kind='px', value=34)),
+        'engine.ui_style@1': style(),
+        'engine.ui_text@1': dict(vertical_align='center', align='center')})
+    entities[uid(110)] = dict(label='Focus guide modal', parent=None, components={
+        'engine.ui@1': dict(kind='panel', anchor='center', rect=[0, 0, 420, 310],
+            visible=False, background=[0.018, 0.07, 0.09, 1], z_index=2000),
+        'engine.ui_layout@1': dict(direction='column', gap=12, padding=[20, 20, 20, 20],
+            width=dict(kind='percent', value=90), max_size=[420, 32768],
+            height=dict(kind='px', value=310)),
+        'engine.ui_focus_scope@1': dict(active=True, modal=True, order=100,
+            default_focus=uid(114)),
+        'engine.ui_motion@1': dict(offset=[0, -32])})
+    for number, text, height, size in [
+        (111, 'FOCUS / WIDER DELIVERY GATE', 42, 16),
+        (112, 'Activate Focus to widen the amber gate for 3 seconds. Then recharge for 6 seconds.', 76, 14),
+        (113, 'Release before activating again. The guide blocks aim and launch; gameplay time continues.', 58, 12),
+        (114, 'RESUME WORKSHOP', 40, 14),
+    ]:
+        value = dict(kind='button' if number == 114 else 'text', text=text,
+            rect=[0, 0, 380, height], color=[0.88, 1, 1, 1], font_size=size, z_index=2001)
+        if number == 114:
+            value['action'] = 'guide_close'
+        components = {
+            'engine.ui@1': value,
+            'engine.ui_layout@1': dict(parent=uid(110), order=number,
+                width=dict(kind='fill', value=1), height=dict(kind='px', value=height)),
+            'engine.ui_text@1': dict(wrap='word', vertical_align='center', max_lines=4)}
+        if number == 114:
+            components['engine.ui_style@1'] = style()
+        entities[uid(number)] = dict(label='Focus guide ' + str(number), parent=None,
+                                     components=components)
+    return scene
+
+
 def focus_scenarios():
     resource = '/resources/workshop.state@1/'
     ready = 'FOCUS READY / F'
@@ -156,7 +213,7 @@ def focus_scenarios():
             (timer + '/interactive', 'eq', False),
             (timer + '/text/truncated', 'eq', False),
             (button + '/visible', 'eq', True),
-            (button + '/interactive', 'eq', True),
+            (button + '/interactive', 'eq', text == ready),
             (timer + '/clip/2', 'gt', 0),
             (timer + '/clip/3', 'eq', 40),
             ('/diagnostics', 'eq', []),
@@ -187,6 +244,60 @@ def focus_scenarios():
         dict(score=1, misses=0, shots=1, focus_activations=1, focus_active_ticks=61), 45)
     case('focus-gamepad', 30, [dict(sample=dict(gamepads=[dict(buttons=[0, 1], axes=[0])]), hold=30)],
         dict(focus_active_ticks=151, focus_activations=1), 10)
+
+
+def interactive_panel_scenarios():
+    """Check recharge styling, animated modal blocking and mid-entry exact saves."""
+    state = '/resources/workshop.state@1/'
+    panel = '/resources/workshop.panel@1/'
+    def assertion(path, value):
+        return dict(path=path, op='eq', value=value)
+    def observation(at, modal, disabled, label):
+        # Reports promote authored f32 channels to JSON f64; retain exact values.
+        color = [0.03, 0.19, 0.24, 1] if disabled else [0.08, 0.38, 0.38, 1]
+        color = [struct.unpack('<f', struct.pack('<f', value))[0] for value in color]
+        return dict(at=at, viewport=[390, 844], assertions=[
+            assertion('/elements/' + uid(107) + '/visual/disabled', disabled),
+            assertion('/elements/' + uid(107) + '/visual/normal/background',
+                color),
+            assertion('/elements/' + uid(107) + '/text/plain_text', label),
+            assertion('/elements/' + uid(110) + '/visible', modal),
+            assertion('/elements/' + uid(114) + '/interactive', modal),
+            assertion('/routing/active_modal', uid(110) if modal else None),
+            assertion('/diagnostics', []),
+        ])
+    tape = [dict(actions=dict(focus=1)), dict(actions={}, hold=199),
+            dict(actions=dict(guide_open=1, launch=1, aim=1, focus=1)),
+            dict(actions=dict(launch=1, aim=1, focus=1), hold=39),
+            dict(actions=dict(guide_close=1, launch=1, aim=1, focus=1)),
+            dict(actions=dict(launch=1, aim=1, focus=1), hold=17),
+            dict(actions={}, hold=291), dict(actions=dict(focus=1))]
+    observations = [
+        observation(0, False, False, 'FOCUS / F'),
+        observation(1, False, True, 'FOCUS ACTIVE'),
+        observation(181, False, True, 'RECHARGING'),
+        observation(201, True, True, 'RECHARGING'),
+        observation(210, True, True, 'RECHARGING'),
+        observation(220, True, True, 'RECHARGING'),
+        observation(241, True, True, 'RECHARGING'),
+        observation(250, True, True, 'RECHARGING'),
+        observation(259, False, True, 'RECHARGING'),
+        observation(541, False, False, 'FOCUS / F'),
+        observation(550, False, True, 'FOCUS ACTIVE'),
+    ]
+    for index in [4, 7]:
+        observations[index]['assertions'].extend([
+            dict(path='/elements/' + uid(110) + '/rect/1', op='gt', value=235),
+            dict(path='/elements/' + uid(110) + '/rect/1', op='lt', value=267)])
+    observations[5]['assertions'].append(
+        assertion('/elements/' + uid(110) + '/rect/1', 267))
+    save('tests/interactive-panel.scenario.json', dict(
+        path='scenes/main.scene.json', ticks=550, seed=17, checkpoint_at=210,
+        actions=tape, ui_observations=observations,
+        assertions=[assertion(state+'shots', 0), assertion(state+'aim_x', 0),
+            assertion(state+'focus_activations', 2), assertion(state+'focus_active_ticks', 180),
+            assertion(panel+'open', False), assertion(panel+'closing', False),
+            assertion(panel+'motion', None)]))
 
 
 def main():
@@ -267,7 +378,7 @@ def main():
     ui(105, 'Launch action', 'LAUNCH  /  SPACE', [20, 20, 220, 48], anchor='bottom_right', kind='button', action='launch', color=[0.03, 0.07, 0.08, 1], background=[1, 0.64, 0.13, 1], font_size=15)
     ui(106, 'Controls legend', 'A / D or ← / → aim  ·  Space launch  ·  Gamepad: left stick + A', [20, 73, 480, 32], anchor='bottom_left', font_size=12)
     scene = dict(schema_version=1, id=uid(999), label='Kinetic Workshop — six deliveries', entities=entities)
-    save('scenes/main.scene.json', focus_ui(compose(scene, 'workshop')))
+    save('scenes/main.scene.json', interactive_panel(focus_ui(compose(scene, 'workshop'))))
     def scenario(name, ticks, actions, assertions):
         save(f'tests/{name}.scenario.json', dict(path='scenes/main.scene.json', ticks=ticks, seed=17, actions=actions, assertions=assertions))
     def assertion(path, op, value):
@@ -277,6 +388,7 @@ def main():
     scenario('aim', 60, [dict(actions=dict(aim=1)) for _ in range(60)], [assertion(resource+'aim_x','gte',2.99), assertion(resource+'shots','eq',0), assertion(resource+'score','eq',0)])
     scenario('idle', 240, [], [assertion(resource+'score','eq',0), assertion(resource+'shots','eq',0), assertion(f'/scene/entities/{uid(53)}/components/engine.animation_state@1/cycles','eq',1)])
     focus_scenarios()
+    interactive_panel_scenarios()
     save('assets/manifest.json', dict(png=PNG, glb=GLB, chime=audio, provenance='Original procedurally generated fixtures; no third-party art.'))
     print(f'Wrote {len(entities)} entities and original audio {audio}')
 

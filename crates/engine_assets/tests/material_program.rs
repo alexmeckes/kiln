@@ -288,3 +288,46 @@ fn vertex_program_rejects_texture_reads_even_through_helpers() {
             .any(|e| e.code == "vertex_texture_contract")
     );
 }
+
+#[test]
+fn post_domain_compiles_portable_reads_and_counts_the_engine_input_samples() {
+    let mut value = document(
+        "fn post_effect(input: PostInput) -> vec4<f32> { return mix(input.color, screen_color(input.uv + vec2<f32>(param_offset(),0.)), screen_depth(input.uv)); }",
+    );
+    value["domain"] = json!("post");
+    value["parameters"] = json!({"offset":{"type":"float","default":0.02}});
+    let program = parse(value.clone()).unwrap();
+    let compiled = program.compile().unwrap();
+    assert_eq!(compiled.stats.texture_samples, 10); // 5 implicit + 4 color + 1 depth.
+    assert_eq!(program.domain, engine_assets::ProgramDomain::Post);
+    value["vertex"] = json!({"max_displacement":1});
+    assert!(
+        parse(value.clone())
+            .unwrap_err()
+            .iter()
+            .any(|d| d.code == "post_vertex_contract")
+    );
+    value.as_object_mut().unwrap().remove("vertex");
+    value["domain"] = json!("surface");
+    assert!(parse(value).is_err());
+    let legacy = parse(document(IDENTITY)).unwrap();
+    assert!(
+        serde_json::to_value(legacy)
+            .unwrap()
+            .get("domain")
+            .is_none()
+    );
+}
+
+#[test]
+fn post_domain_rejects_writes_wrong_signatures_and_excessive_reads() {
+    for source in [
+        "fn post_effect(input: PostInput) -> f32 { return 1.; }".to_string(),
+        "fn post_effect(input: PostInput) -> vec4<f32> { textureStore(output,vec2<i32>(0),input.color); return input.color; }".to_string(),
+        format!("fn post_effect(input: PostInput) -> vec4<f32> {{ return {}; }}", vec!["screen_color(input.uv)";8].join(" + ")),
+    ] {
+        let mut value = document(&source);
+        value["domain"] = json!("post");
+        assert!(parse(value).is_err(), "{source}");
+    }
+}

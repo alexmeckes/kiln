@@ -114,6 +114,8 @@ pub(crate) fn scene_reads() -> BTreeSet<String> {
             crate::ui_shaping::UI_FONT,
             crate::ui_text::UI_TEXT,
             crate::ui_visual::UI_IMAGE,
+            crate::UI_MASK,
+            crate::UI_VIEWPORT,
             crate::ui_visual::UI_THEME,
             crate::ui_visual::UI_STYLE,
             crate::ui_widgets::UI_WIDGET,

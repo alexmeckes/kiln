@@ -671,3 +671,91 @@ fn trail_cue_preparation_checks_dormant_texture_bytes_before_preview_isolation()
     );
     assert_eq!(fs::read(directory.path().join(SCENE)).unwrap(), original);
 }
+
+#[test]
+fn gpu_controls_prepare_preview_and_publish_through_guarded_operations() {
+    let (directory, project) = fixture();
+    let catalog = project
+        .behavior(serde_json::from_value(json!({"action":"inspect","scene":SCENE})).unwrap())
+        .unwrap();
+    for name in [
+        "gpu_particles.burst",
+        "gpu_particles.drain",
+        "gpu_particles.stop",
+        "gpu_particles.restart",
+    ] {
+        assert!(
+            catalog["contracts"]["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["name"] == name)
+        );
+    }
+    assert!(
+        catalog["contracts"]["conditions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == "gpu_particles.finished")
+    );
+    let observed = project.inspect(SCENE).unwrap();
+    apply(
+        &project,
+        &observed,
+        json!([{
+            "op":"component.add","document_id":observed["document_id"],"entity_id":TARGET,
+            "component":"engine.gpu_particle_emitter@1",
+            "value":{"count":32,"lifetime_ticks":8,"seed":42,"position_extent":[0,0,0],"velocity_min":[0,0,0],"velocity_max":[0,0,0],"acceleration":[0,0,0],"size":0.1,"color":[1,1,1,1],"emission":{"autoplay":false}}
+        }]),
+        "add-gpu-target",
+    );
+    let observed = sequence(&project, json!({"action":"inspect","scene":SCENE}));
+    let mut request = prepared_request(&observed, "preview");
+    request["candidate"]["cues"] = json!([
+        {"tick":3,"action":{"kind":"gpu_particles","entity_id":TARGET,"control":{"kind":"burst","count":4}}},
+        {"tick":6,"action":{"kind":"gpu_particles","entity_id":TARGET,"control":{"kind":"drain"}}}
+    ]);
+    request["ticks"] = json!(4);
+    let before = fs::read(directory.path().join(SCENE)).unwrap();
+    let preview = sequence(&project, request.clone());
+    assert_eq!(preview["preview"]["executed"], false);
+    assert_eq!(
+        preview["preview"]["candidate_scene"]["entities"][OWNER]["components"][SEQUENCE]["cues"],
+        request["candidate"]["cues"]
+    );
+    assert_eq!(fs::read(directory.path().join(SCENE)).unwrap(), before);
+    let mut invalid = request.clone();
+    invalid["candidate"]["cues"][0]["action"]["entity_id"] = json!(OTHER);
+    assert!(
+        project
+            .sequence(serde_json::from_value(invalid).unwrap())
+            .is_err()
+    );
+    assert_eq!(fs::read(directory.path().join(SCENE)).unwrap(), before);
+    request["action"] = json!("prepare");
+    request.as_object_mut().unwrap().remove("ticks");
+    let prepared = sequence(&project, request.clone());
+    let receipt = apply(
+        &project,
+        &prepared,
+        prepared["operations"].clone(),
+        "publish-gpu-sequence",
+    );
+    assert_eq!(
+        apply(
+            &project,
+            &prepared,
+            prepared["operations"].clone(),
+            "publish-gpu-sequence"
+        ),
+        receipt
+    );
+    assert_eq!(
+        project
+            .sequence(serde_json::from_value(request).unwrap())
+            .unwrap_err()
+            .code,
+        "sequence_conflict"
+    );
+}
