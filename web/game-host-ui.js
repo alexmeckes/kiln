@@ -293,6 +293,17 @@ export class GameHostUi {
     const hasUi = Object.values(scene.entities).some((entity) => entity.components[UI]);
     if (hasUi && !simulation?.ui_layout)
       throw new Error('This runtime does not provide the Rust UI layout capability');
+    const dpr = globalThis.devicePixelRatio || 1;
+    const surface = [
+      Math.max(1, Math.round((this.layer.clientWidth || 1) * dpr)),
+      Math.max(1, Math.round((this.layer.clientHeight || 1) * dpr)),
+    ];
+    // The receipt counts k and origin in its backing-store pixels: use it only when that
+    // surface is this UI device surface, else keep the scale fallback.
+    const facts =
+      this.deviceFacts?.surface?.[0] === surface[0] && this.deviceFacts?.surface?.[1] === surface[1]
+        ? this.deviceFacts
+        : null;
     const request = JSON.stringify({
       viewport: [
         clamp(this.layer.clientWidth || 1, 1, 32768),
@@ -302,19 +313,10 @@ export class GameHostUi {
       ...(Object.values(scene.entities).some((e) => e.components['engine.ui_grid@1'])
         ? {
             device: {
-              surface: [
-                Math.max(
-                  1,
-                  Math.round((this.layer.clientWidth || 1) * (globalThis.devicePixelRatio || 1)),
-                ),
-                Math.max(
-                  1,
-                  Math.round((this.layer.clientHeight || 1) * (globalThis.devicePixelRatio || 1)),
-                ),
-              ],
-              scale: globalThis.devicePixelRatio || 1,
-              pixel_k: this.deviceFacts?.pixel_k ?? null,
-              align: this.deviceFacts?.align ?? [0, 0],
+              surface,
+              scale: dpr,
+              pixel_k: facts?.pixel_k ?? null,
+              align: facts?.align ?? [0, 0],
             },
           }
         : {}),

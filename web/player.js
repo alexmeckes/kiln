@@ -706,7 +706,7 @@ function draw(now) {
       playtest.presented();
       if (pixelReceiptStale) {
         pixelReceiptStale = false;
-        host.ui.deviceFacts = pixelDeviceFacts(renderer);
+        host.ui.deviceFacts = pixelDeviceFacts(renderer, canvas);
       }
       frame.submissions++;
       frame.render_submit_ms = performance.now() - renderStart;

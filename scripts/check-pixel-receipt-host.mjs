@@ -33,8 +33,9 @@ const scene = {
     grid: { components: { 'engine.ui_grid@1': { unit: 'world' } } },
   },
 };
-const device = (facts) => {
-  ui.deviceFacts = pixelDeviceFacts(receipt(facts));
+const backing = { width: 3510, height: 7596 };
+const device = (facts, canvas = backing) => {
+  ui.deviceFacts = pixelDeviceFacts(receipt(facts), canvas);
   ui.render(scene, simulation);
   return requests.at(-1).device;
 };
@@ -44,9 +45,15 @@ assert.equal(sent.pixel_k, 3);
 assert.deepEqual(sent.align, [1, 2]);
 assert.deepEqual(sent.surface, [3510, 7596]);
 assert.equal(sent.scale, 3);
+// A backing store that is not the UI device surface (the dev shell's 2x cap at dpr 3, GPU
+// recovery, a texture clamp) counts k in other pixels: the scale fallback, no alignment.
+sent = device({ active: true, k: 2, origin: [1, 2] }, { width: 2340, height: 5064 });
+assert.equal(sent.pixel_k, null);
+assert.deepEqual(sent.align, [0, 0]);
+assert.deepEqual(sent.surface, [3510, 7596]);
 // Pixel mode off, or no receipt yet: the scale fallback and no alignment.
 for (const none of [{ active: false, k: null, origin: null }, undefined]) {
-  assert.equal(pixelDeviceFacts(receipt(none)), null);
+  assert.equal(pixelDeviceFacts(receipt(none), backing), null);
   sent = device(none);
   assert.equal(sent.pixel_k, null);
   assert.deepEqual(sent.align, [0, 0]);

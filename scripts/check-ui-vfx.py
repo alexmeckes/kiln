@@ -113,7 +113,10 @@ GRID_FIXTURE = ROOT / 'scripts/fixtures/ui-grid-window.scene.json'
 GRID_ATLAS = ROOT / 'scripts/fixtures/ui-stylized-atlas.png'
 # Fit-table surfaces (test-assets/pixel-art/fit/fit-table.json) with k = 2, 3 and 4.
 GRID_SURFACES = ([750, 1334], [828, 1792], [1080, 1920])
-# The fixture label is an 'A' (3 x 5 font pixels, 10 of them set) at bitmap scale 2.
+# The pixel-measured label is the one 'A' (3 x 5 font pixels, 10 of them set, bitmap scale 2)
+# of grid_scene() in crates/engine_desktop/src/native_ui_grid_tests.rs, drawn on the real
+# offscreen renderer. The window fixture's 'AAA' label is not pixel-measured: the window step
+# compares its resolved grid/device with the receipt.
 GRID_GLYPH = (3, 5, 10, 2)
 
 def grid_rows():

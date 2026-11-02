@@ -537,7 +537,9 @@ The desktop window and the browser player pass the renderer's pixel receipt
 `align` its `origin`, otherwise `pixel_k` is null and `align` `[0, 0]`. The receipt has
 a fit only after a frame was drawn with the current pipeline and surface, so each host
 reads it once after the first frame following creation, a resize, a scene swap or a
-pipeline prepare, never per frame. A desktop surface above 4096 px per side or 8 Mi
+pipeline prepare, never per frame. The browser receipt counts `k` and `origin` in canvas
+backing-store pixels, so the grid uses it only while the backing store equals the UI
+device surface (layer size × `devicePixelRatio`) and otherwise keeps the scale fallback. A desktop surface above 4096 px per side or 8 Mi
 pixels is not expanded ×`d` on the CPU: the window uploads the unexpanded UI-viewport
 raster (nearest-filtered, so the origin offset is lost), reports
 `grid_frame_oversized` in the UI stats and warns once on stderr instead of exiting.
