@@ -65,14 +65,15 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 
-const [output] = process.argv.slice(2);
+const [output, ...files] = process.argv.slice(2);
+assert(files.length > 0, 'Declare the complete expected native report set');
 const readJson = (name) => JSON.parse(readFileSync(join(output, name), 'utf8'));
 const require = createRequire(join(output, 'pkg', 'package.json'));
 const bindings = require(join(output, 'pkg', 'native_player.js'));
 const scene = readFileSync(join(output, 'resources', 'player', 'scene.json'), 'utf8');
 const reports = [];
 
-for (const file of ['native.json', 'relaunch.json', 'modal.json', 'drag.json', 'collection.json']) {
+for (const file of files) {
   const native = readJson(file);
   assert.equal(native.passed, true);
   assert.equal(native.trace_truncated, false, 'Complete native trace is required');
@@ -403,10 +404,15 @@ def retain_saved_envelope(output):
     (output / 'saved-envelope.json').write_text(saves[0]['json'], encoding='utf-8')
 
 
-def compare_wasm(output):
+def compare_wasm(output, files=('native.json', 'relaunch.json', 'modal.json', 'drag.json', 'collection.json')):
+    # Specialized device proofs declare their complete case set. Do not infer it
+    # from files that happen to exist: a missing required report must still fail.
+    allowed = {'native.json', 'relaunch.json', 'modal.json', 'drag.json', 'collection.json'}
+    check(bool(files) and len(set(files)) == len(files) and set(files) <= allowed,
+          'Declare unique known native replay cases')
     script = output / 'check-parity.mjs'
     script.write_text(PARITY_SCRIPT, encoding='utf-8')
-    run_command(output, ['node', script, output], 'parity')
+    run_command(output, ['node', script, output, *files], 'parity')
     parity = read_json(output / 'parity.json')
     check(parity['passed'], 'Wasm replay did not pass')
     return parity

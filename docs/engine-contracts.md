@@ -618,7 +618,9 @@ physics; publish the separate complete candidate operations with original guards
 music. Explicit listeners, acoustic boxes and versioned completed-physics queries project occlusion read-only; bounded device DSP never supplies simulation state. Game requests run before `features.audio_mixer`; Web Audio only renders
 resolved intent. Voice admission, private variation counters and pending fades
 are checkpoint state. Device completion never drives gameplay. Isolated audio
-previews retain original guards and never run game startup; dormant cue assets
+previews retain original guards and never run game startup. Focused `AudioPlugin`
+must share source/mixer lifecycle and validation with the full bundle; preserve
+full registration order and keep optional physics/device dependencies explicit. Dormant cue assets
 remain export dependencies. Game event readers must filter the current tick,
 because the engine retains a bounded history rather than clearing events each tick.
 

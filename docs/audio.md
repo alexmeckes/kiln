@@ -5,6 +5,12 @@ system decides which sounds exist and how they are mixed. Web Audio decodes and
 plays that intent; device clocks, output latency and `onended` callbacks never
 drive gameplay. Legacy `engine.audio_source@1` transports remain supported.
 
+Install `AudioPlugin` for focused audio, or retain `FeaturesPlugin` for the full
+bundle. `AudioTypesPlugin` provides authoring declarations only. Both paths share
+asset declarations, initialization, transport/mixer callbacks and restore checks.
+See [focused audio composition](feature-bundles.md#add-sound-without-the-full-bundle)
+for dependencies, ordering and save identity.
+
 ## Authoring contract
 
 The mixer contains a `seed`, `voice_limit`, named `buses`, named `cues`, optional

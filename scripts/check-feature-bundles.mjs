@@ -1,4 +1,4 @@
-// Existing UI-controls source, exact CPU native/Wasm parity, bounded shared cache.
+// Existing UI/audio fixtures, exact CPU native/Wasm parity, bounded shared cache.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
@@ -8,16 +8,18 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tweens = process.argv.length === 4 && process.argv[3] === '--tweens';
+const audio = process.argv.length === 4 && process.argv[3] === '--audio';
+const example = audio ? 'audio_mixer_demo' : 'ui_input_bundles';
 assert(
-  process.argv.length === 3 || tweens,
-  'Usage: node scripts/check-feature-bundles.mjs NEW_OUTPUT [--tweens]',
+  process.argv.length === 3 || tweens || audio,
+  'Usage: node scripts/check-feature-bundles.mjs NEW_OUTPUT [--tweens|--audio]',
 );
 const output = resolve(process.argv[2]);
 mkdirSync(output, { recursive: false });
 const report = {
   passed: false,
   scope:
-    'CPU state/save/layout parity and callback counts; no device, binary-size or frame-time claim',
+    'CPU state/save and layout or audio-mix parity; callback counts, no device, binary-size or frame-time claim',
 };
 const invoke = (program, args, capture = false) =>
   execFileSync(program, args, {
@@ -33,17 +35,15 @@ try {
   const disk = statfsSync(root);
   assert(disk.bavail * disk.bsize >= 12 * 1024 ** 3, 'At least 12 GiB free required');
   invoke('python3', ['scripts/clean-test-artifacts.py', '--check'], true);
-  const common = [
-    '--locked',
-    '-p',
-    'engine_features',
-    '--example',
-    'ui_input_bundles',
-    '--release',
-  ];
+  const common = ['--locked', '-p', 'engine_features', '--example', example, '--release'];
   const nativeText = invoke(
     'cargo',
-    ['run', '--quiet', ...common, ...(tweens ? ['--', '--tweens'] : [])],
+    [
+      'run',
+      '--quiet',
+      ...common,
+      ...(audio ? ['--', '--bundles'] : tweens ? ['--', '--tweens'] : []),
+    ],
     true,
   );
   const native = JSON.parse(nativeText);
@@ -56,7 +56,7 @@ try {
     process.env.WASM_BINDGEN ||
       resolve(root, `.tools/bin/wasm-bindgen${process.platform === 'win32' ? '.exe' : ''}`),
     [
-      resolve(root, 'target/wasm32-unknown-unknown/release/examples/ui_input_bundles.wasm'),
+      resolve(root, `target/wasm32-unknown-unknown/release/examples/${example}.wasm`),
       '--target',
       'nodejs',
       '--out-dir',
@@ -67,8 +67,8 @@ try {
     process.execPath,
     [
       '-e',
-      `process.stdout.write(require(process.argv[1]).${tweens ? 'run_ui_tween_bundles' : 'run_ui_input_bundles'}())`,
-      resolve(scratch, 'ui_input_bundles.js'),
+      `process.stdout.write(require(process.argv[1]).${audio ? 'run_audio_bundles' : tweens ? 'run_ui_tween_bundles' : 'run_ui_input_bundles'}())`,
+      resolve(scratch, `${example}.js`),
     ],
     true,
   );
@@ -76,7 +76,20 @@ try {
   writeFileSync(resolve(output, 'wasm.json'), wasmText);
   const { full, focused, baseline } = native.result;
   for (const variant of [full, focused]) {
-    if (tweens) {
+    if (audio) {
+      assert.equal(variant.frames.length, 19);
+      assert.deepEqual(
+        variant.frames.slice(-6).map((frame) => frame.label),
+        [
+          'player pause',
+          'resume and stop',
+          'source restart',
+          'destroy',
+          'recreate',
+          'finish fades',
+        ],
+      );
+    } else if (tweens) {
       assert.equal(variant.frames.length, 11);
       assert.deepEqual(
         variant.frames.slice(1).map((frame) => frame.label),
@@ -97,7 +110,7 @@ try {
       assert.equal(variant.samples.length, 17);
       assert.equal(variant.metrics.save_continuation_boundaries, 8);
     }
-    assert.equal(variant.metrics.idle_callbacks.length, tweens ? 4 : 8);
+    assert.equal(variant.metrics.idle_callbacks.length, tweens || audio ? 4 : 8);
     for (const names of variant.metrics.idle_callbacks) {
       assert.equal(names.length, variant.metrics.systems);
       assert.deepEqual(names, variant.metrics.idle_callbacks[0]);
@@ -113,13 +126,16 @@ try {
   }
   assert.deepEqual(
     [...focused.metrics.idle_callbacks[0]].sort(),
-    [
-      'features.ui',
-      'features.ui_drag',
-      'features.ui_locale',
-      'features.ui_widgets',
-      ...(tweens ? ['features.tweens', 'features.tweens.domain.ui'] : []),
-    ].sort(),
+    (audio
+      ? ['audio_fixture.controls', 'features.audio', 'features.audio_mixer']
+      : [
+          'features.ui',
+          'features.ui_drag',
+          'features.ui_locale',
+          'features.ui_widgets',
+          ...(tweens ? ['features.tweens', 'features.tweens.domain.ui'] : []),
+        ]
+    ).sort(),
   );
   if (tweens) {
     assert.equal(focused.metrics.components, baseline.components);
@@ -129,8 +145,9 @@ try {
     report.baseline = baseline;
     report.save_continuation_boundaries = 10;
   }
+  if (audio) report.save_continuation_boundaries = 18;
   report.metrics = { full: full.metrics, focused: focused.metrics };
-  report.state_boundaries_per_variant = (tweens ? full.frames : full.samples).length;
+  report.state_boundaries_per_variant = (tweens || audio ? full.frames : full.samples).length;
   invoke('python3', ['scripts/clean-test-artifacts.py', '--check'], true);
   report.passed = true;
 } catch (error) {

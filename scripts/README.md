@@ -18,6 +18,7 @@ outputs and cleanup responsibilities; it is not a suite to run in full.
 | Verify application isolation and save parity | `node scripts/check-application-isolation.mjs NEW_DIRECTORY` | Pinned native/Wasm tools, Node and 12 GiB free. Existing motion fixture, shared SDK cache, two jobs. Exact selected-application state across native/Wasm and generic/bundled modes; records artifact bytes, retains JSON traces/reports and removes temporary bindings in `finally`. No new game or device/performance claim. |
 | Verify focused UI/input plugins | `node scripts/check-feature-bundles.mjs NEW_DIRECTORY` | Shared SDK release native/Node-Wasm; existing UI-controls fixture, complete state/save/layout parity, mapped input and pause, and idle callback/checkpoint counts. Checks evidence/free-space budgets; removes temporary bindings. No game, private cache or device/FPS claim. [Contract](../docs/feature-bundles.md). |
 | Verify focused property targets/tweens | `node scripts/check-feature-bundles.mjs NEW_DIRECTORY --tweens` | Extends that fixture with UI offsets, independent/gameplay clocks, cancellation, replacement, destruction/recreation and JSON-save continuation. Compares full/focused native/Wasm state and layout; records added work/state over UI/input alone. Same storage limits and CPU-only scope. |
+| Verify focused audio | `node scripts/check-feature-bundles.mjs NEW_DIRECTORY --audio` | Existing mixer fixture plus legacy source; complete native/Wasm state/mix and JSON-save continuation, play/stop, fades, pause and destruction/recreation. Shared cache, bounded evidence and temporary-binding cleanup; no device claim. Run `check-audio-browser.mjs` and `check-native-audio-stream.py` for shared host output regression. |
 | Check crate boundaries | `python3 scripts/check-architecture.py`; optional `--json` or `--self-test` | Locked offline Cargo metadata; no compilation or source writes. Checks all workspace crates against [layer policy](../docs/architecture.md), including optional/target-specific normal, build and dev dependencies. Does not enforce semantic ownership inside modules. |
 | Check handbook links | `python3 scripts/check-docs.py`; optional `--json` or `--self-test` | Checks local inline/reference links and Markdown fragments in README, root/scoped instructions, docs and this guide; ignores fenced/inline code and external URLs. No build or network access. Optional file arguments narrow the scope. It does not verify documented runtime behavior. |
 | Build, test, export and browser-check a game | `engine verify --project GAME --output NEW_EVIDENCE_DIRECTORY` | SDK `verify-game.py` orchestrates public CLI calls, source/build guards, authored/live UI gates, complete declared-suite discovery (independent of change-plan limits), exact native/Wasm scenario parity and save continuation with per-case progress, fresh release export and real WebGL/WebGPU checks; retains logs and compact results. Optional authored browser hook. See [workflow and limits](../docs/game-verification.md). |
@@ -532,11 +533,17 @@ python3 scripts/check-native-audio-stream.py --output test-results/native-stream
 ```
 
 The helper reuses the native-player fixture and SDK native/Wasm caches, creates
-an eight-segment track, and verifies actual CPAL output, window bounds, looping,
+a five-segment track (larger than its four-segment cache window), and verifies actual CPAL output, window bounds, looping,
 paused silence, disk-save relaunch and exact Wasm continuation. CPU package
 verification rejects a corrupt dormant segment. It requires an unlocked desktop,
 GPU/audio device and 12 GiB free; `--skip-build` does not establish freshness.
 Reports/packages/saves are retained and proof cleanup runs in `finally`.
+The short loop keeps complete native traces inside the 32 MiB bound. Audio proofs
+declare their two replay cases explicitly; the general native-player check still
+requires all five UI/input cases, and missing declared reports remain failures.
+`python3 scripts/check-native-replay-cases.py` checks that case-selection contract
+with stub bindings, including missing/failed reports; it does not replace engine
+replay or device acceptance.
 
 ## Dormant world archive conformance
 

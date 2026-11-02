@@ -23,7 +23,9 @@ proof = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = proof
 _SPEC.loader.exec_module(proof)
 
-SEGMENTS = 8
+# Exceed the four-segment cache window without filling the native trace budget.
+# Five distinct chunks still require eviction and a complete logical loop.
+SEGMENTS = 5
 RATE = 24000
 AUDIO = 'cb000000-0000-4000-8000-000000000005'
 
@@ -106,7 +108,7 @@ def steps(count):
 def initial_script():
     # More than a complete logical track, then save a nonzero phase while paused.
     # Native scripts sample at 20ms; this also permits real callback window changes.
-    return (steps(SEGMENTS * 60 + 65)
+    return (steps(SEGMENTS * 60 + 5)
             + [{'op': 'pause', 'paused': True}]
             + [{'op': 'step'} for _ in range(15)]
             + [{'op': 'save'}, {'op': 'pause', 'paused': False}]
@@ -142,6 +144,11 @@ def check_stream(report, require_loop):
                 'Shared native audio byte admission exceeded its budget')
     # Actual callback crossings distinguish device playback from simulation stepping.
     proof.check(audio['stream_segment_crossings'] >= (8 if require_loop else 1), audio)
+    if require_loop:
+        proof.check(any(event['kind'] == 'audio.looped' and event['entity_id'] == AUDIO
+                        for entry in report['trace']
+                        for event in entry['state']['snapshot']['events']),
+                    'The complete logical source loop must be observed')
     paused = False
     first = None
     paused_samples = 0
@@ -213,7 +220,7 @@ def execute(output, skip_build, report):
     proof.retain_saved_envelope(output)
     relaunch = proof.run_player(output, common, relaunch_script(), 'relaunch', 'relaunch-script.json')
     report['relaunch'] = check_stream(relaunch, False)
-    report['parity'] = proof.compare_wasm(output)
+    report['parity'] = proof.compare_wasm(output, ('native.json', 'relaunch.json'))
     check_dormant_corruption(output, resources, artifacts.native, manifest)
     current = source_hashes()
     proof.check(current == hashes, 'Fixture sources changed during proof')
