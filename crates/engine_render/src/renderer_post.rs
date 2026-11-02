@@ -358,7 +358,14 @@ pub(super) fn texture(
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                // Native captures read the internal display image back.
+                | if cfg!(target_arch = "wasm32") {
+                    wgpu::TextureUsages::empty()
+                } else {
+                    wgpu::TextureUsages::COPY_SRC
+                },
             view_formats: &[],
         })
         .create_view(&Default::default())

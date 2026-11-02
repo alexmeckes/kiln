@@ -3,7 +3,7 @@
 @group(0) @binding(0) var source_image: texture_2d<f32>;
 struct ComposeSettings {
     output: vec4<f32>,    // opacity, explicit display encoding, unused, unused
-    crop: vec4<f32>, // normalized source origin and extent
+    crop: vec4<f32>, // normalized source origin and extent; pixel mode: compensation in texels (xy)
     placement: vec4<f32>, // pixel mode: origin x, origin y (surface pixels), scale, overscan
     visible: vec4<f32>,   // pixel mode: visible internal width and height, unused, unused
     backdrop: vec4<f32>,  // pixel mode: sRGB bar colour, unused
@@ -43,7 +43,10 @@ fn backdrop_color() -> vec3<f32> {
     return vec4(textureLoad(source_image,texel,0).rgb,settings.output.x);
 }
 // Nearest ×k straight into the surface: surface pixel p reads texel
-// floor((p - origin)/k) + m, and pixels outside the image are bars of `backdrop`.
+// floor((p - origin)/k) + m, and pixels outside the image are bars of `backdrop`. With a
+// compensation c (snapped camera) it reads floor((p + 0.5 - origin)/k + c) + m: the
+// pixel centre makes the image move by round(k·c) surface pixels, and c = 0 is the
+// integer expression above.
 @fragment fn compose_nearest(input: FullscreenOutput) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(floor(input.position.xy));
     let relative = pixel - vec2<i32>(settings.placement.xy);
@@ -52,7 +55,11 @@ fn backdrop_color() -> vec3<f32> {
     if any(relative < vec2<i32>(0)) || any(relative >= visible*scale) {
         return vec4(backdrop_color(),1.);
     }
-    let texel = relative/scale + vec2<i32>(i32(settings.placement.w));
+    var texel = relative/scale;
+    if any(settings.crop.xy != vec2<f32>(0.)) {
+        texel = vec2<i32>(floor((vec2<f32>(relative) + vec2(0.5))/f32(scale) + settings.crop.xy));
+    }
+    texel += vec2<i32>(i32(settings.placement.w));
     return vec4(surface_color(textureLoad(source_image,texel,0).rgb),1.);
 }
 // Bilinear reconstruction at a position in texel units (centres at +0.5), exact at
@@ -77,15 +84,20 @@ fn sample_texels(image: texture_2d<f32>, position: vec2<f32>) -> vec3<f32> {
     let scale = settings.placement.z;
     let visible = settings.visible.xy;
     let overscan = vec2(settings.placement.w);
-    let image = (input.position.xy - settings.placement.xy)/scale;
-    if any(image < vec2(0.)) || any(image >= visible) {
+    let unshifted = (input.position.xy - settings.placement.xy)/scale;
+    if any(unshifted < vec2(0.)) || any(unshifted >= visible) {
         return vec4(backdrop_color(),1.);
     }
+    let image = unshifted + settings.crop.xy;
     let base = floor(image);
     let range = max(0.5 - 0.5/scale,0.);
     let offset = image - base - vec2(0.5);
     let seam = (offset - clamp(offset,vec2(-range),vec2(range)))*scale + vec2(0.5);
-    // Never blend with overscan texels: stay on the visible image's own texel centres.
-    let position = clamp(base + overscan + seam,overscan + vec2(0.5),overscan + visible - vec2(0.5));
+    // Never blend with overscan texels: stay on the visible image's own texel centres,
+    // unless a compensation shifts the image into the overscan on purpose.
+    let compensated = any(settings.crop.xy != vec2<f32>(0.));
+    let low = select(overscan + vec2(0.5),vec2(0.5),compensated);
+    let high = select(overscan + visible - vec2(0.5),2.*overscan + visible - vec2(0.5),compensated);
+    let position = clamp(base + overscan + seam,low,high);
     return vec4(surface_color(sample_texels(source_image,position)),1.);
 }

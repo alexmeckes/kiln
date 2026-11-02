@@ -89,7 +89,35 @@ impl SceneRenderer {
         if !self.offscreen_ready {
             return Err(error("Draw an admitted scene before capturing"));
         }
-        let size = [self.config.width, self.config.height];
+        self.read_texture(view.texture(), [self.config.width, self.config.height])
+    }
+    /// Read the pixel-mode internal display image of the last draw: the primary
+    /// target, `(w + 2m) × (h + 2m)` texels with the overscan included, RGB encoded
+    /// as sRGB. Before compose, so it shows the unscaled, unshifted internal grid.
+    #[doc(hidden)]
+    pub fn capture_internal_rgba(&self) -> Result<CapturedFrame, RenderError> {
+        if let Some(message) = self.lost_message() {
+            return Err(error(message));
+        }
+        if !self.offscreen_ready {
+            return Err(error("Draw an admitted scene before capturing"));
+        }
+        let cache = self.render_cache.borrow();
+        let active = cache
+            .prepared
+            .iter()
+            .find(|entry| entry.key == cache.active_key)
+            .ok_or_else(|| error("No drawn render targets to capture"))?;
+        if cache.active_config.pixel.is_none() {
+            return Err(error("The internal image exists only in pixel mode"));
+        }
+        self.read_texture(active.primary.tone.texture(), active.primary.size)
+    }
+    fn read_texture(
+        &self,
+        texture: &wgpu::Texture,
+        size: [u32; 2],
+    ) -> Result<CapturedFrame, RenderError> {
         dimensions(size)?;
         let row = padded_row(size[0]);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -104,7 +132,7 @@ impl SceneRenderer {
                 label: Some("Offscreen texture to CPU"),
             });
         encoder.copy_texture_to_buffer(
-            view.texture().as_image_copy(),
+            texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {

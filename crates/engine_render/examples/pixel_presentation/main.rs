@@ -167,6 +167,10 @@ impl Ctx {
     pub fn capabilities(&self) -> Value {
         serde_json::from_str(&self.renderer.capabilities_json()).expect("capabilities are JSON")
     }
+    /// The simulation's presentation entities, for the renderer's picking queries.
+    pub fn entities(&self) -> Vec<engine_core::RenderEntity> {
+        self.engine.presentation()
+    }
     /// The checksum of the simulation checkpoint.
     pub fn state_hash(&self) -> Result<String, String> {
         Ok(self.engine.checkpoint()?.checksum)

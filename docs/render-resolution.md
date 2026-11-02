@@ -27,7 +27,7 @@ For a fixed pixel image with integer enlargement and centered bars, use:
 These are fields of an ordinary guarded render-pipeline component; discover its
 contract through `engine discover` or `engine schema` and publish through the
 existing scene operations. This is independent of the broader planned
-[`pixel` presentation block](pixel-presentation.md): it does not add object snapping or palette-exact tone mapping.
+[`pixel` presentation block](pixel-presentation.md): it does not add object snapping or palette-exact tone mapping. Pixel mode has its own camera snap, residual compensation and picking through the pixel fit; the two blocks cannot be combined.
 [Material silhouettes](material-outlines.md) have a separate opt-in contract. The
 bounded `snap_camera` option below independently quantizes the primary camera.
 

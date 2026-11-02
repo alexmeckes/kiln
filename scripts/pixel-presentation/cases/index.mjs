@@ -2,5 +2,6 @@
 // are `<module>/<case>`, matching crates/engine_render/examples/pixel_presentation/cases.
 import { cases as fit } from './fit.mjs';
 import { cases as palette } from './palette.mjs';
+import { cases as snap } from './snap.mjs';
 
-export const cases = { ...fit, ...palette };
+export const cases = { ...fit, ...palette, ...snap };

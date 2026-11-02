@@ -25,8 +25,10 @@ struct ComposeSettings {
     output: [f32; 4],
     /// Normalized source origin and visible extent within a padded target.
     crop: [f32; 4],
-    /// Pixel mode: origin x and y (surface pixels, or internal texels for a pixel
-    /// view), scale, overscan.
+    /// Pixel mode: the sub-pixel compensation, a source offset in internal texels
+    /// (X follows camera right, Y is top-down) in `crop.xy`.
+    /// Pixel mode placement: origin x and y (surface pixels, or internal texels for a
+    /// pixel view), scale, overscan.
     placement: [f32; 4],
     /// Pixel mode: visible internal width and height, unused, unused.
     visible: [f32; 4],
@@ -105,6 +107,8 @@ pub(super) struct PixelDraw<'a> {
     /// The surface through the view `rect` views blend through: its sRGB view
     /// (`Compose::linear_view`), or the surface's own view when that is sRGB.
     pub over: &'a wgpu::TextureView,
+    /// The snapped camera's residual as a texel offset, zero without compensation.
+    pub compensation: [f32; 2],
 }
 
 /// The views that have a rectangle of type `R` as `(source slot, rectangle,
@@ -434,7 +438,7 @@ impl Compose {
                 ],
                 visible: [fit.internal[0] as f32, fit.internal[1] as f32, 0., 0.],
                 backdrop: [backdrop[0], backdrop[1], backdrop[2], 0.],
-                crop: [0., 0., 1., 1.],
+                crop: [pixel.compensation[0], pixel.compensation[1], 1., 1.],
             }),
         );
         {
