@@ -3635,7 +3635,7 @@ impl SceneRenderer {
         self.presentation_fraction = fraction;
         Ok(())
     }
-    /// Compile the `Rgba8UnormSrgb` scene pipelines once; returns how many it compiled.
+    /// Compile the `Rgba8UnormSrgb` scene and outline pipelines once; returns how many it compiled.
     fn ensure_srgb_pipelines(&mut self) -> u32 {
         if self.scene_srgb.is_some() {
             return 0;
@@ -3644,8 +3644,9 @@ impl SceneRenderer {
             self.scene_builder
                 .build(wgpu::TextureFormat::Rgba8UnormSrgb),
         );
-        self.pipeline_prepares += SceneBuilder::PIPELINES;
-        SceneBuilder::PIPELINES
+        let compiled = SceneBuilder::PIPELINES + self.post_passes.outline.ensure_srgb(&self.device);
+        self.pipeline_prepares += compiled;
+        compiled
     }
     pub fn set_presentation_time(&mut self, seconds: f32) -> Result<(), RenderError> {
         if !seconds.is_finite() || !(0. ..=1_000_000.).contains(&seconds) {
@@ -3902,7 +3903,7 @@ impl SceneRenderer {
     /// pipelines it compiled (each also counts in `pipeline_prepares`). All post
     /// pipelines are created in `create`; the scene pipelines for the sRGB
     /// accumulation (pixel mode, `hdr: off`, `tone_mapping: none`) are compiled here,
-    /// and toon shading and outlines register theirs here too.
+    /// together with the outline dilation pipeline for that format.
     pub fn prewarm(&mut self) -> Result<usize, RenderError> {
         Ok(self.ensure_srgb_pipelines() as usize)
     }
@@ -5803,7 +5804,7 @@ impl SceneRenderer {
                 outlines,
                 &target.scene,
                 &self.outline_frame,
-                self.active_hdr,
+                self.active_accumulation,
             );
             self.outline_pass_count += 1;
         }

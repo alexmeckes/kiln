@@ -634,6 +634,56 @@ try {
         secondary32.pixel_sha256,
         'Secondary32 outline grid must match primary32 under same linear composition',
       );
+      // Palette-exact pixel scene (EI-284): rgba8unorm_srgb accumulation (pixel mode, hdr off,
+      // tone_mapping none) must draw outlines and encode the linear style colour to the exact
+      // sRGB byte triple; hdr auto accumulates in float and must give the same bytes.
+      const paletteBytes = [0xf1, 0x2b, 0xea];
+      const linear = (byte) => {
+        const c = byte / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      };
+      const paletteCapture = {};
+      for (const hdr of ['off', 'auto']) {
+        const capture = await render(
+          `palette-exact-hdr-${hdr}`,
+          (c) => {
+            outline(c, 1, paletteBytes.map(linear));
+            const pipeline = c['engine.render_pipeline@1'];
+            delete pipeline.resolution;
+            pipeline.hdr = hdr;
+            pipeline.pixel = {
+              pixel_world_size: 0.0625,
+              min_internal: [64, 64],
+              max_internal: [64, 64],
+            };
+          },
+          { scene: outlineFixture, viewport: [256, 256] },
+        );
+        assert.equal(
+          capture.capabilities.tone.accumulation,
+          hdr === 'off' ? 'rgba8unorm_srgb' : 'rgba16float',
+        );
+        // k = 4: the 2 m box spans surface x 64..192; the one-pixel outline is four columns.
+        for (let x = 60; x < 64; x++) {
+          assert.deepEqual(
+            [...pixel(capture, x, 128).slice(0, 3)],
+            paletteBytes,
+            `${hdr} left ${x}`,
+          );
+          assert.deepEqual(
+            [...pixel(capture, x + 132, 128).slice(0, 3)],
+            paletteBytes,
+            `${hdr} right ${x}`,
+          );
+        }
+        assert.notDeepEqual([...pixel(capture, 59, 128).slice(0, 3)], paletteBytes);
+        paletteCapture[hdr] = capture;
+      }
+      assert.equal(
+        paletteCapture.off.pixel_sha256,
+        paletteCapture.auto.pixel_sha256,
+        'hdr auto must give the same palette-exact bytes as the sRGB scene',
+      );
       run.outline_properties = {
         widths_internal_pixels: [1, 2, 4],
         exact_cpu_chebyshev_dilation_oracle: true,
@@ -644,6 +694,7 @@ try {
         secondary32_matched_filter_exact: true,
         resize: true,
         alpha_picking_unchanged: true,
+        palette_exact_outline_bytes: paletteBytes,
         foreground_blend_sorted_and_weighted: true,
       };
     }

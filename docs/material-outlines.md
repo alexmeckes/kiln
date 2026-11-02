@@ -86,8 +86,23 @@ instance tables with `outline_ids: "none"` do not consume this capacity. Each vi
 owner target; depth uses the existing packed-depth path. Existing adapter and
 render-target byte budgets still apply. With no enabled source, the default
 rendering path allocates no outline target/style buffer and runs no outline
-pass. Shared outline shader/pipeline objects are compiled during renderer
-creation, including when no scene requests outlines.
+pass. The shared outline shader and its `Rgba8Unorm` (and, where supported,
+`Rgba16Float`) dilation pipelines are compiled during renderer creation,
+including when no scene requests outlines. The dilation pipeline follows the
+scene accumulation format, not the HDR flag: the `Rgba8UnormSrgb` variant is
+compiled with the other sRGB scene pipelines on first use of that scene or in
+`prewarm()`, so renderers that never use it create nothing new (that set is now
+14 pipelines: 13 scene pipelines and this one, counted in `pipeline_prepares`).
+
+## Palette-exact pixel scenes
+
+In the palette-exact configuration (`render_pipeline.pixel` present, `hdr: off`,
+`post.tone_mapping: none`) the scene accumulates in `Rgba8UnormSrgb`. The outline
+shader writes the style colour as linear light and the sRGB attachment encodes
+it, so an outline whose `color` is the linear value of a palette byte triple
+produces exactly that triple on Metal, WebGPU and WebGL2, and `hdr: auto`
+(float accumulation) gives the same bytes. The native and browser checks assert
+this with palette48 `#f12bea`.
 
 Owner IDs require separate batch keys where geometry previously shared a draw.
 Color or width changes update style data without reuploading immutable instance
@@ -131,7 +146,9 @@ restoration. GPU checks separately establish silhouette width, ownership,
 occlusion, cutouts, transparency ordering, resolution/secondary-view behavior
 and restoration on the affected native and browser backends. Exact native/Wasm
 checkpoint comparison establishes authored/state parity, not matching pixels
-across GPU implementations.
+across GPU implementations. The palette-exact case (`palette_exact_pixel_scene_...`
+in the native test and `palette-exact-hdr-*` in the browser check) fails on
+`d8c04e5` with a pipeline/attachment format validation fault.
 
 
 ## Recorded acceptance (2026-10-28)

@@ -129,8 +129,12 @@ pub(super) struct Targets {
 }
 pub(super) struct Passes {
     layout: wgpu::BindGroupLayout,
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
     ldr: wgpu::RenderPipeline,
     hdr: Option<wgpu::RenderPipeline>,
+    /// Compiled with the other `Rgba8UnormSrgb` scene pipelines (`ensure_srgb`).
+    srgb: Option<wgpu::RenderPipeline>,
 }
 impl Passes {
     pub fn new(device: &wgpu::Device, hdr: bool) -> Self {
@@ -171,8 +175,27 @@ impl Passes {
         Self {
             ldr: pipeline(wgpu::TextureFormat::Rgba8Unorm),
             hdr: hdr.then(|| pipeline(wgpu::TextureFormat::Rgba16Float)),
+            srgb: None,
             layout,
+            shader,
+            pipeline_layout,
         }
+    }
+    /// Compile the `Rgba8UnormSrgb` dilation pipeline once; returns how many it compiled.
+    /// The shader writes linear colour, which the sRGB attachment encodes.
+    pub fn ensure_srgb(&mut self, device: &wgpu::Device) -> u32 {
+        if self.srgb.is_some() {
+            return 0;
+        }
+        self.srgb = Some(post::fullscreen_pipeline(
+            device,
+            &self.pipeline_layout,
+            &self.shader,
+            "outline_fragment",
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            true,
+        ));
+        1
     }
     pub fn target(
         &self,
@@ -214,7 +237,7 @@ impl Passes {
         target: &Targets,
         output: &wgpu::TextureView,
         frame: &Frame,
-        hdr: bool,
+        accumulation: post::Accumulation,
     ) {
         queue.write_buffer(
             &target.styles,
@@ -240,10 +263,13 @@ impl Passes {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(if hdr {
-            self.hdr.as_ref().unwrap_or(&self.ldr)
-        } else {
-            &self.ldr
+        pass.set_pipeline(match accumulation {
+            post::Accumulation::Rgba16Float => self.hdr.as_ref().unwrap_or(&self.ldr),
+            post::Accumulation::Rgba8UnormSrgb => self
+                .srgb
+                .as_ref()
+                .expect("sRGB outline pipeline is compiled when the configuration is admitted"),
+            post::Accumulation::Rgba8Unorm => &self.ldr,
         });
         pass.set_bind_group(0, &target.group, &[]);
         pass.draw(0..3, 0..1);
