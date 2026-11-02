@@ -1212,6 +1212,27 @@ size, audio unlock, throttle, back, splash and the fatal screen, with a screensh
 0.2.129 and `npm ci` with Playwright's browsers. No audible-output or device claim.
 See [web shipping](../docs/web-shipping.md).
 
+`node scripts/check-ship-persistence-host.mjs` (part of `npm run test:host`) runs ship
+persistence in plain node on a fake IndexedDB: strict durability on every readwrite
+transaction, each restore branch, quarantine order, the third failure and the recovery
+screen, foreign game ids, Retry/Export/Start new, autosave timing on a fake clock, saves
+only between ticks, the replay hash with autosave on and off, and the fatal flush.
+`node scripts/check-ship-persistence.mjs --game-upgrade DIR --web WEB --output NEW_DIR
+[--backend webgl|webgpu] [--browser chromium,webkit] [--cases a,b]` drives two ship
+exports of an application with a progress migration between builds (DIR is the output of
+`python3 scripts/check-progress-upgrade.py --game action-game --output DIR`; run that
+first, the check waits for its `report.json`) at one origin and path in Chromium and
+WebKit: reload restores exactly, autosave within 10 s of active time, a hidden tab saves,
+strict durability as the browser reports it, a corrupt record is quarantined byte for byte,
+the third failure shows the recovery screen and changes nothing, Start new keeps every
+record, a fatal Restart restores, the two-build migration, and a recorded input sequence
+on a synthetic clock with autosave on and off. `--export DIR` runs one ship export (no
+build swap); `--reuse-exports DIR` with `--game-upgrade` reuses the `export-n` and
+`export-n1` directories of an earlier run. Needs `target/debug/engine`, `web/pkg`, wasm-bindgen 0.2.129 and Playwright's
+browsers; it writes `recovery-*.png`, `fatal-*.png` and `report.json`. IndexedDB flushing
+to disk and a Capacitor WebView are not established. See
+[web shipping](../docs/web-shipping.md#persistence).
+
 ## Phone bring-up kit
 
 `. scripts/mobile/env.sh` (zsh or bash) exports the Android SDK/NDK, JDK, `adb`, pinned `wasm-bindgen`, heavy-lock and Simulator names the spike runner uses, picks the highest installed Android build-tools and platform that are at least 35.0.0 and android-35 (`ENGINE_ANDROID_BUILD_TOOLS` / `ENGINE_ANDROID_PLATFORM` override; the APK still targets SDK 35), and defines the `hk_*` helpers. `scripts/mobile/env.sh --check` prints one `ok:` or `missing:` line per prerequisite with its install item and exits 1 if any is missing; it installs nothing. `scripts/mobile/fixture-ids.json` is the allowlist of fixture app ids every device script accepts (`fixture_ids.py`; the git-ignored `fixture-ids.local.json` holds a Personal Team replacement). See `scripts/mobile/README.md`.

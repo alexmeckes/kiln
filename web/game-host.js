@@ -721,6 +721,20 @@ export class GameHost extends AudioDevice {
   }
 }
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+// A save counts as stored only after its transaction completes with strict durability,
+// which asks the browser to flush to disk before oncomplete (a progress write is the
+// platform commit basis, EI-033). ProgressSlots opens its own readwrite transaction
+// through db(), so the request is made here for every caller. The handle stays the real
+// IDBDatabase (close, versionchange and the rest unchanged): only this instance's
+// transaction method is shadowed. A browser that does not know the option ignores it.
+function requestStrictWrites(database) {
+  const open = database.transaction.bind(database);
+  database.transaction = (stores, mode, options) =>
+    mode === 'readwrite'
+      ? open(stores, mode, { ...options, durability: 'strict' })
+      : open(stores, mode, options);
+  return database;
+}
 export class SaveSlots {
   constructor(project, scene, storage = null) {
     this.prefix = `${project}:${scene}:`;
@@ -729,12 +743,13 @@ export class SaveSlots {
   }
   async db() {
     if (this.database) return this.database;
-    this.database = await new Promise((resolve, reject) => {
+    const database = await new Promise((resolve, reject) => {
       const request = indexedDB.open('rust-engine-saves', 1);
       request.onupgradeneeded = () => request.result.createObjectStore('saves', { keyPath: 'id' });
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
+    this.database = requestStrictWrites(database);
     return this.database;
   }
   key(slot) {

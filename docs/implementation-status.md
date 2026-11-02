@@ -1153,6 +1153,31 @@ restore (WEB-2), platform facts (WEB-6), the pacer's `requestAnimationFrame` pol
 (PX-16), GPU-loss recovery (WEB-3) and the Capacitor wrapper (WEB-4) are separate. See
 [web shipping](web-shipping.md).
 
+### Web persistence
+
+The ship shell keeps a player's game across reloads, tab closes and builds. At boot it
+restores the exact `resume` slot when it belongs to the build and is not older than the
+newest progress, otherwise the newest valid entry of a three-slot progress ring through
+`prepare_progress` and `progress_candidate`, otherwise a fresh game. A failing record
+moves to one of two quarantine slots with its bytes unaltered; a failure with both taken
+shows the recovery screen (Retry, Export, Start new) and leaves every slot as it was. An
+exact slot of another build is superseded, not quarantined, and a copy per build is kept.
+Autosave writes the exact slot every 10 s of active play and progress every 60 s, plus
+both when the page is hidden or leaves, and before the fatal screen reloads. Saves are
+serialized between ticks and only read the simulation. `SaveSlots` requests
+`durability: 'strict'` for every readwrite transaction and resolves a write at
+`oncomplete`; `progressCommitted` fires after a progress write completed, for PS-8. The
+dev player is unchanged. The host test covers the branches on a fake IndexedDB;
+`scripts/check-ship-persistence.mjs` drives them in Chromium and WebKit on the action
+game before and after its progress migration (reload restores the exact checkpoint hash,
+the first autosave lands within 10 s of active time with a write latency of about 125 ms,
+a hidden tab saves, corrupt records are quarantined byte for byte, the third failure shows
+the recovery screen and changes nothing, Start new keeps every record, a build swap
+restores through the migration, and a recorded input sequence reaches the same state
+hashes with autosave on and off). Both browsers report durability `strict` for every
+readwrite transaction. Durability on a real device, a Capacitor WebView (WEB-4) and two
+tabs on one origin are not established. See [web shipping](web-shipping.md#persistence).
+
 ## Presentation primitives: viewports, masks and live fades
 
 [UI viewports](render-textures.md#interactive-ui-viewports) reuse up to four named

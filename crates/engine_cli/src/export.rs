@@ -712,6 +712,7 @@ mod tests {
             "ship/index.html",
             "ship/ship.js",
             "ship/ship.css",
+            "ship/persistence.js",
             "player.js",
             "player.css",
             "player-runtime.js",
@@ -865,6 +866,7 @@ mod tests {
             "playtest-recorder.js",
             "ship/ship.js",
             "ship/ship.css",
+            "ship/persistence.js",
         ] {
             assert!(ship.join(kept).is_file(), "{kept} must ship");
         }

@@ -37,6 +37,22 @@
       <p id="fatal-message"></p>
       <button id="fatal-restart" type="button">Restart</button>
     </div>
+    <div
+      id="recovery"
+      role="alertdialog"
+      aria-labelledby="recovery-title"
+      aria-describedby="recovery-message"
+      hidden
+    >
+      <h1 id="recovery-title">Your saved game could not be restored</h1>
+      <p id="recovery-message"></p>
+      <div id="recovery-actions">
+        <button id="recovery-retry" type="button">Retry</button>
+        <button id="recovery-export" type="button">Export</button>
+        <button id="recovery-new" type="button">Start new</button>
+      </div>
+      <p id="recovery-status" role="status"></p>
+    </div>
     <script type="module" src="./player.js"></script>
   </body>
 </html>

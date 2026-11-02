@@ -58,6 +58,7 @@ const hostChecks = [
   'check-progress-cloud.mjs',
   'check-progress-admission.mjs',
   'check-ship-shell-host.mjs',
+  'check-ship-persistence-host.mjs',
 ];
 
 for (const [index, check] of hostChecks.entries()) {
