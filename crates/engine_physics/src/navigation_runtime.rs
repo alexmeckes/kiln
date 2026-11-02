@@ -132,6 +132,7 @@ pub(super) fn reconcile_layers(
         }
     }
     budgeted::synchronize(world)?;
+    shared::synchronize(world)?;
     Ok(())
 }
 
@@ -146,6 +147,9 @@ fn plan(
     request: NavigationRouteRequest,
     tick: u64,
 ) -> Result<(), String> {
+    if shared::enabled(world) {
+        return shared::plan(world, id, state, agent, prepared, request, tick, admissions);
+    }
     if budgeted::enabled(world) {
         return budgeted::plan(world, id, state, agent, prepared, request, tick, admissions);
     }
@@ -173,7 +177,10 @@ pub(super) fn accept_route(state: &mut NavigationAgentState, route: NavigationRo
 pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     let bakes = mesh_bakes(world)?;
     budgeted::synchronize(world)?;
+    shared::synchronize(world)?;
     budgeted::begin(world)?;
+    shared::begin(world)?;
+    shared::synchronize(world)?;
     let mut admissions = budgeted::MAX_NAVIGATION_ADMISSIONS_PER_TICK;
     let neighbors = world
         .query_active::<NavigationAgent>()
@@ -204,6 +211,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     let mut followers = world.query_active::<NavigationAgent>();
     budgeted::order(world, &mut followers);
+    shared::order(world, &mut followers);
     for id in followers {
         let agent = world.get::<NavigationAgent>(&id).unwrap().clone();
         let profile = profile(world, &id, &agent)?;
@@ -250,7 +258,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
         validate_state(&state)?;
         if let Some(route) = &state.route {
             let cache = world
-                .resource_mut::<NavigationCache>()
+                .resource::<NavigationCache>()
                 .ok_or("Navigation cache missing")?;
             if !cache
                 .routes
@@ -258,11 +266,15 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 .is_some_and(|canonical| canonical == route)
             {
                 if route.source_hash == bake.source_hash
-                    && derived.route(&route.request).map_err(|e| e.to_string())? != *route
+                    && !shared::route_matches(world, &id, &derived, route)?
                 {
                     return Err("Live navigation route differs from its source query".into());
                 }
-                cache.routes.insert(id.clone(), route.clone());
+                world
+                    .resource_mut::<NavigationCache>()
+                    .unwrap()
+                    .routes
+                    .insert(id.clone(), route.clone());
             }
         }
         if state
@@ -277,6 +289,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
         let mut jump = false;
         if !agent.enabled || agent.destination.is_none() {
             budgeted::cancel(world, &id)?;
+            shared::release(world, &id)?;
             state = NavigationAgentState {
                 admitted_tick: state.admitted_tick,
                 request: state.request.clone(),
@@ -806,7 +819,7 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                         != capabilities(settings, world.get::<CharacterController>(&id).unwrap())
                     || (!(cached_bake.is_some()
                         && cache.and_then(|cache| cache.routes.get(&id)) == Some(route))
-                        && derived.route(&route.request).map_err(|e| e.to_string())? != *route)
+                        && !shared::route_matches(world, &id, &derived, route)?)
                 {
                     return Err(
                         "Navigation checkpoint route differs from source geometry and query".into(),
@@ -868,7 +881,7 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                         && (!settings.enabled || settings.destination.is_some()))
                     || (state.status == NavigationStatus::Disabled && settings.enabled)
                     || (state.status == NavigationStatus::Pending
-                        && (!budgeted::enabled(world)
+                        && (!(budgeted::enabled(world) || shared::enabled(world))
                             || !settings.enabled
                             || settings.destination.is_none()))
                 {
@@ -883,5 +896,6 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         }
     }
     budgeted::validate(world)?;
+    shared::validate(world)?;
     Ok(())
 }

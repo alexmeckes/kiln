@@ -1261,3 +1261,11 @@ pool reuse and 2D/3D resets, and records native structural allocation counts aga
 ordinary prepared spawning. Writes compressed traces, bindings, `work.json` and
 `report.json`; calls `finish_proof` in `finally`. No game project, device execution,
 private Cargo cache, frame-time claim or automatic deletion of retained evidence.
+
+For [shared 3D destination searches](../docs/navigation-shared.md),
+`node scripts/check-navigation-shared.mjs NEW_DIRECTORY` compares complete
+native/Wasm state and five saved continuations across eleven small cases. It reuses
+SDK caches (`-j2`), checks disk/evidence budgets and retains compressed observations.
+`cargo run --release --locked -j2 -p engine_physics --example navigation_shared_bench`
+compares common and unrelated goals, reporting peak/total CPU work, latency and
+cold saves separately; wall-clock results on a busy host are not thresholds.

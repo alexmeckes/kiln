@@ -128,15 +128,17 @@ pub use joints::{
 };
 pub use navigation::{
     MAX_NAVIGATION_ADMISSIONS_PER_TICK, MAX_NAVIGATION_AGENTS, MAX_NAVIGATION_COMPLETIONS_PER_TICK,
-    MAX_NAVIGATION_OBSTACLES, NAV_AGENT, NAVIGATION_AGENT_STATE, NAVIGATION_CARRIERS,
-    NAVIGATION_OBSTACLE, NavigationAgent, NavigationAgentState, NavigationAvoidance,
-    NavigationCarrierBinding, NavigationCarrierDecision, NavigationCarrierFrame,
-    NavigationCarrierPhase, NavigationCarrierSample, NavigationCarriers, NavigationNeighbor,
-    NavigationObstacle, NavigationObstacleSample, NavigationPlanningWork, NavigationRequestKind,
-    NavigationRequestObservation, NavigationRequestState, NavigationSample, NavigationStatus,
-    NavigationSteeringSample, NavigationTraversalState, PhysicsNavigationBudgetedPlugin,
-    PhysicsNavigationPlugin, cancel_navigation, inspect_navigation_request, move_navigation_to,
-    navigation_agent_foot, navigation_planning_work,
+    MAX_NAVIGATION_OBSTACLES, MAX_NAVIGATION_SHARED_EXTRACTIONS_PER_TICK,
+    MAX_NAVIGATION_SHARED_FIELDS, NAV_AGENT, NAVIGATION_AGENT_STATE, NAVIGATION_CARRIERS,
+    NAVIGATION_OBSTACLE, NAVIGATION_SHARED_PLANNING, NavigationAgent, NavigationAgentState,
+    NavigationAvoidance, NavigationCarrierBinding, NavigationCarrierDecision,
+    NavigationCarrierFrame, NavigationCarrierPhase, NavigationCarrierSample, NavigationCarriers,
+    NavigationNeighbor, NavigationObstacle, NavigationObstacleSample, NavigationPlanningWork,
+    NavigationRequestKind, NavigationRequestObservation, NavigationRequestState, NavigationSample,
+    NavigationSharedObservation, NavigationSharedWork, NavigationStatus, NavigationSteeringSample,
+    NavigationTraversalState, PhysicsNavigationBudgetedPlugin, PhysicsNavigationPlugin,
+    PhysicsNavigationSharedPlugin, cancel_navigation, inspect_navigation_request,
+    inspect_navigation_shared, move_navigation_to, navigation_agent_foot, navigation_planning_work,
 };
 pub use queries::{
     MAX_OVERLAP_RESULTS3D, MAX_QUERY_EXCLUSIONS3D, OverlapQuery3d, OverlapResult3d, QueryFilter3d,

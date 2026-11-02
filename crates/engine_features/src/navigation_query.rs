@@ -326,6 +326,14 @@ fn fill_path(
         indices.push(previous);
     }
     indices.reverse();
+    fill_path_indices(bake, graph, result, &indices);
+}
+fn fill_path_indices(
+    bake: &NavigationBake,
+    graph: &RouteGraph,
+    result: &mut NavigationRoute,
+    indices: &[usize],
+) {
     let states: Vec<_> = indices.iter().map(|index| &graph.states[*index]).collect();
     result.waypoints.push(
         result

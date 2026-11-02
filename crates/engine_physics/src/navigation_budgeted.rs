@@ -46,6 +46,12 @@ struct Planning {
 pub struct PhysicsNavigationBudgetedPlugin;
 impl Plugin for PhysicsNavigationBudgetedPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        if builder.catalog()["resources"]
+            .get(shared::NAVIGATION_SHARED_PLANNING)
+            .is_some()
+        {
+            return Err("Shared and budgeted Navigation3D planners are mutually exclusive".into());
+        }
         if !builder.catalog()["systems"]
             .as_array()
             .is_some_and(|s| s.iter().any(|s| s["name"] == "navigation.follow"))
@@ -436,9 +442,11 @@ pub(super) fn plan(
 }
 pub(super) fn validate(world: &EngineWorld) -> Result<(), String> {
     let Some(p) = world.resource::<Planning>() else {
-        if world.query::<NavigationAgentState>().iter().any(|id| {
-            world.get::<NavigationAgentState>(id).unwrap().status == NavigationStatus::Pending
-        }) {
+        if !shared::enabled(world)
+            && world.query::<NavigationAgentState>().iter().any(|id| {
+                world.get::<NavigationAgentState>(id).unwrap().status == NavigationStatus::Pending
+            })
+        {
             return Err("Pending navigation requires budgeted plugin".into());
         }
         return Ok(());
