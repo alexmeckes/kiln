@@ -3483,8 +3483,10 @@ impl SceneRenderer {
             serde_json::to_value(self.camera_snap().1).expect("camera snap serializes");
         if let Some((_, fit)) = self.pixel_state() {
             // Additive: the resolution fields above keep their meaning. `internal` is
-            // the visible image, `origin` its top-left surface pixel; a tap maps to
-            // internal coordinates (surface - origin) / scale.
+            // the visible image and `origin` its top-left surface pixel, floored; a
+            // sharp-bilinear fit's exact origin is (surface - internal * scale) / 2. A
+            // tap maps to internal texels (surface - exact origin) / scale +
+            // crop_offset_internal, plus `overscan` for target texels.
             value["pixel"] = serde_json::json!({
                 "k": fit.k, "internal": fit.internal, "overscan": fit.overscan,
                 "origin": fit.origin, "residual": self.pixel_snap().1.residual,

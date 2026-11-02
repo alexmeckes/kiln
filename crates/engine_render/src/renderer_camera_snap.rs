@@ -137,24 +137,20 @@ pub(super) fn snap_pixel(target: DVec3, right: DVec3, up: DVec3, step: f64) -> (
 }
 
 /// Pixel-mode counterpart of `resolve_presentation`, derived from the unsnapped
-/// camera on every call. Only the final camera narrows to f32. Perspective cameras
-/// are not snapped.
+/// camera on every call. Only the final camera narrows to f32. As in `resolve`, a
+/// disabled flag wins over the projection: a perspective camera is `off` when snapping
+/// is disabled and `unsupported_perspective` (not snapped) when it is enabled.
 pub(super) fn resolve_pixel(camera: &Camera, step: f64, enabled: bool) -> (Camera, PixelSnap) {
-    if camera.perspective {
-        let state = "unsupported_perspective";
+    if !enabled || camera.perspective {
+        let state = if enabled {
+            "unsupported_perspective"
+        } else {
+            "off"
+        };
         return (
             *camera,
             PixelSnap {
                 state,
-                residual: [0.; 2],
-            },
-        );
-    }
-    if !enabled {
-        return (
-            *camera,
-            PixelSnap {
-                state: "off",
                 residual: [0.; 2],
             },
         );
@@ -359,6 +355,7 @@ mod tests {
             let forward = right.cross(up);
             assert!((snapped - target).dot(forward).abs() < 1e-9 * (1. + step));
         }
+        eprintln!("largest reconstruction error {worst:e}");
         assert!(worst <= 1e-9, "largest reconstruction error {worst}");
     }
     #[test]
@@ -385,6 +382,41 @@ mod tests {
         assert_eq!(
             (same.target, snap.state),
             (perspective.target, "unsupported_perspective")
+        );
+        let receipt = serde_json::to_value(Receipt::pixel(&perspective, &same, &snap, 0.0260417));
+        assert_eq!(
+            receipt.unwrap(),
+            serde_json::json!({"enabled": true, "applied": false, "reason": "unsupported_projection",
+                "world_step": null, "offset": [0., 0., 0.]})
+        );
+        // A disabled flag wins over the projection, as in main's `resolve`: the
+        // mapping's camera_snap and the capabilities receipt both read "off".
+        let (same, snap) = resolve_pixel(&perspective, 0.0260417, false);
+        assert_eq!(
+            (same.target, snap.state, snap.residual),
+            (perspective.target, "off", [0.; 2])
+        );
+        let receipt = serde_json::to_value(Receipt::pixel(&perspective, &same, &snap, 0.0260417));
+        assert_eq!(
+            receipt.unwrap(),
+            serde_json::json!({"enabled": false, "applied": false, "reason": "disabled",
+                "world_step": null, "offset": [0., 0., 0.]})
+        );
+        assert_eq!(
+            serde_json::to_value(resolve(&perspective, 48, false).1).unwrap()["reason"],
+            "disabled"
+        );
+        let settings: engine_model::PixelSettings = serde_json::from_value(serde_json::json!({
+            "pixel_world_size": 0.0260417, "min_internal": [240, 480], "max_internal": [420, 760],
+            "snap_camera": false, "subpixel_compensation": false
+        }))
+        .unwrap();
+        settings.validate().unwrap();
+        let capabilities =
+            super::super::pixel::receipt([1080, 1920], Some(&settings), false, 0, &snap);
+        assert_eq!(
+            (&capabilities["snap"], &capabilities["residual"]),
+            (&serde_json::json!("off"), &serde_json::json!([0., 0.]))
         );
     }
 }
