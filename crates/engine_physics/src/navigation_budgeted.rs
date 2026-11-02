@@ -372,6 +372,7 @@ pub(super) fn plan(
         state.replan_count = 0;
     }
     state.route = None;
+    state.path = None;
     state.waypoint = 0;
     state.traversal = None;
     state.blocked_ticks = 0;

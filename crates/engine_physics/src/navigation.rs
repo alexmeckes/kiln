@@ -3,8 +3,8 @@
 use crate::{CharacterController, CharacterMotion, CharacterMotionReceipt, CharacterMotor};
 use engine_core::{Component, EngineBuilder, EngineWorld, Plugin, SystemDescriptor, Transform};
 use engine_features::{
-    NAVIGATION_MESH, NavigationBake, NavigationMesh, NavigationQueryProfile, NavigationRoute,
-    PreparedNavigation,
+    NAVIGATION_MESH, NavigationBake, NavigationCorridorPath, NavigationMesh,
+    NavigationPathSmoothing, NavigationQueryProfile, NavigationRoute, PreparedNavigation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -39,6 +39,8 @@ pub use shared::{
 };
 #[path = "navigation_runtime.rs"]
 mod runtime;
+#[path = "navigation_smoothing.rs"]
+mod smoothing;
 pub use avoidance::{NavigationAvoidance, NavigationNeighbor, NavigationSteeringSample};
 pub const NAV_AGENT: &str = "engine.navigation_agent@1";
 pub const NAVIGATION_AGENT_STATE: &str = "engine.navigation_agent_state@1";
@@ -47,6 +49,8 @@ pub const MAX_NAVIGATION_AGENTS: usize = 128;
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NavigationAgent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smoothing: Option<NavigationPathSmoothing>,
     pub traversal: bool,
     pub max_drop: f32,
     pub excluded_links: BTreeSet<String>,
@@ -67,6 +71,7 @@ pub struct NavigationAgent {
 impl Default for NavigationAgent {
     fn default() -> Self {
         Self {
+            smoothing: None,
             traversal: false,
             max_drop: 10.,
             excluded_links: BTreeSet::new(),
@@ -132,6 +137,8 @@ pub struct NavigationAgentState {
     pub status: NavigationStatus,
     pub reason: String,
     pub route: Option<NavigationRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<NavigationCorridorPath>,
     pub waypoint: usize,
     pub planned_tick: u64,
     pub replan_count: u32,
@@ -175,6 +182,8 @@ pub struct NavigationTraversalState {
 /// starts with an empty cache; source geometry is validated again before use.
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct NavigationCache {
+    #[serde(skip)]
+    paths: BTreeMap<String, smoothing::Certificate>,
     #[serde(skip)]
     ready_completions: BTreeSet<String>,
     #[serde(skip)]
@@ -229,6 +238,9 @@ fn finite_point(point: &[f32; 3]) -> bool {
     point.iter().all(|v| v.is_finite() && v.abs() <= 100_000.)
 }
 fn validate_agent(agent: &NavigationAgent) -> Result<(), String> {
+    if let Some(smoothing) = agent.smoothing {
+        smoothing.validate()?;
+    }
     if let Some(avoidance) = &agent.avoidance {
         avoidance.validate()?;
     }
@@ -258,6 +270,7 @@ fn validate_agent(agent: &NavigationAgent) -> Result<(), String> {
     Ok(())
 }
 fn validate_state(state: &NavigationAgentState) -> Result<(), String> {
+    smoothing::validate_bounds(state)?;
     if state.request.revision > engine_core::MAX_TICK
         || state.request.sampled_revision > state.request.revision
         || (state.request.revision == 0) != state.request.submitted_tick.is_none()
@@ -373,12 +386,12 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "scene_limit":MAX_NAVIGATION_AGENTS,
         "neighbor_sampling":"completed pre-follow frame, overlapping vertical interval and within neighbor_distance; stable UUID order",
         "description":"World-foot destinations on a static navigation surface. Physics capsule dimensions determine clearance. Owns per-tick CharacterMotion; conflicts with root-motion authority. Explicit region closures and bounded blockage retries; moving goals are throttled by replan_interval.",
-        "fields":{"traversal":"bool, default false","max_drop":"0..100 meters","excluded_links":"up to256 existing link UUIDs","avoidance":"optional {neighbor_distance,horizon_seconds,margin}","mesh":{"type":"entity_id","requires":[NAVIGATION_MESH]},"destination":"world foot float3 or null","speed":"0..120, also <= controller max_speed","arrival_radius":"0.01..2 metres, final waypoint only","projection_distance":"0..10 metres","blocked_ticks":"1..3600 consecutive no-progress samples","replan_interval":"1..3600 ticks","max_replans":"0..32 blockage retries","enabled":"boolean","excluded_regions":"up to 512 region UUIDs"}
+        "fields":{"smoothing":"optional {lookahead:2..64 default32,max_portal_tests:1..16384 default4096}; bounded same-corridor shortcuts, preserving crossing gates and traversal anchors", "traversal":"bool, default false","max_drop":"0..100 meters","excluded_links":"up to256 existing link UUIDs","avoidance":"optional {neighbor_distance,horizon_seconds,margin}","mesh":{"type":"entity_id","requires":[NAVIGATION_MESH]},"destination":"world foot float3 or null","speed":"0..120, also <= controller max_speed","arrival_radius":"0.01..2 metres, final waypoint only","projection_distance":"0..10 metres","blocked_ticks":"1..3600 consecutive no-progress samples","replan_interval":"1..3600 ticks","max_replans":"0..32 blockage retries","enabled":"boolean","excluded_regions":"up to 512 region UUIDs"}
     }),validate_agent)?;
     builder.register_component::<NavigationAgentState>(NAVIGATION_AGENT_STATE,json!({
         "scope":"runtime","requires":[NAV_AGENT],
         "description":"Inspectable route, cursor, failure reason, sampled policy, blockage retries and exact physics receipt. Restore certifies the route under the selected planner and recomputes submitted displacement; it does not authenticate historical counters.",
-        "fields":{"request":"{kind,revision,sampled_revision,submitted_tick}; explicit public controls increment revision and force one new plan, including same-goal retries","status":"idle | disabled | pending (budgeted or shared plugin) | following | arrived | unreachable | blocked","route":"NavigationRoute or null","waypoint":"next waypoint index","planned_tick":"last planning tick","replan_count":"blockage retries only","blocked_ticks":"consecutive no-progress samples","last_motion":"physics CharacterMotionReceipt or null","sample":"pre-sweep intent or null","settings":"last sampled NavigationAgent or null","reason":"bounded diagnostic text"}
+        "fields":{"request":"{kind,revision,sampled_revision,submitted_tick}; explicit public controls increment revision and force one new plan, including same-goal retries","status":"idle | disabled | pending (budgeted or shared plugin) | following | arrived | unreachable | blocked","route":"NavigationRoute or null; original canonical search report", "path":"optional NavigationCorridorPath with shortened crossing points, display corner indices, geometric distance and bounded work; cold restore rederives from sampled geometry","waypoint":"next waypoint index","planned_tick":"last planning tick","replan_count":"blockage retries only","blocked_ticks":"consecutive no-progress samples","last_motion":"physics CharacterMotionReceipt or null","sample":"pre-sweep intent or null","settings":"last sampled NavigationAgent or null","reason":"bounded diagnostic text"}
     }),validate_state)?;
     builder.register_component_clock_fields::<NavigationAgentState>(
         NAVIGATION_AGENT_STATE,
