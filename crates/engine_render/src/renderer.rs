@@ -39,6 +39,8 @@ mod glb;
 mod gpu_bounds;
 #[path = "renderer_gpu_particles.rs"]
 mod gpu_particles;
+#[path = "renderer_gpu_particles_shader.rs"]
+mod gpu_particles_shader;
 #[path = "renderer_instance_sets.rs"]
 mod instance_sets;
 #[path = "renderer_lighting.rs"]

@@ -2,6 +2,7 @@
 use super::*;
 use engine_model::gpu_particles::*;
 use engine_model::{ParticleShape, ParticleVelocityShape};
+use gpu_particles_shader::shader;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct BirthBatch {
@@ -205,14 +206,6 @@ fn render_pipeline(
         multiview_mask: None,
         cache: None,
     })
-}
-pub(super) fn shader() -> String {
-    format!(
-        "{}\n{}\n{}",
-        include_str!("soft-depth.wgsl").replace("@group(3)", "@group(2)"),
-        include_str!("oit-output.wgsl"),
-        include_str!("gpu_particles.wgsl")
-    )
 }
 impl Cache {
     fn new(

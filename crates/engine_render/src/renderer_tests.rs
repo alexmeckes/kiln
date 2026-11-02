@@ -4,8 +4,9 @@
 mod presentation_clock;
 #[cfg(feature = "native")]
 use super::{
-    Vertex, camera, debug, glb, lighting, lighting2d, local_shadows, material, morph, particles,
-    primitives, program_shader, skin, sprites, texture, trails, transform,
+    Vertex, camera, debug, glb, gpu_particles_shader, lighting, lighting2d, local_shadows,
+    material, morph, particles, primitives, program_shader, skin, sprites, texture, trails,
+    transform,
 };
 #[cfg(not(feature = "native"))]
 struct LineVertex {
@@ -55,6 +56,9 @@ mod environment;
 #[path = "renderer_gltf.rs"]
 mod glb;
 #[cfg(not(feature = "native"))]
+#[path = "renderer_gpu_particles_shader.rs"]
+mod gpu_particles_shader;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_lighting.rs"]
 mod lighting;
 #[cfg(not(feature = "native"))]
@@ -81,6 +85,9 @@ mod program_shader;
 #[cfg(not(feature = "native"))]
 #[path = "renderer_skin.rs"]
 mod skin;
+#[cfg(not(feature = "native"))]
+#[path = "renderer_sort.rs"]
+mod sort;
 #[cfg(not(feature = "native"))]
 #[path = "renderer_sprites.rs"]
 mod sprites;
@@ -2027,7 +2034,7 @@ fn vertex_program_assembles_identical_color_and_shadow_deformation() {
 
 #[test]
 fn gpu_particle_shader_has_valid_compute_and_billboard_entrypoints() {
-    let module = naga::front::wgsl::parse_str(&super::gpu_particles::shader()).unwrap();
+    let module = naga::front::wgsl::parse_str(&gpu_particles_shader::shader()).unwrap();
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::empty(),
