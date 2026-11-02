@@ -492,6 +492,12 @@ from internal staging revisions. Reuse accepted routes and existing reservation
 ownership. Defer changed goals while clearing, acknowledge only owned receipts,
 and reject orphaned managed samples or tickets on restore. Derived binding lookup
 is a cache, never save authority.
+`docs/navigation-targets.md` defines opt-in entity-targeted walking. Capture target
+incarnations only on explicit follow; never rebind a reused UUID. Preserve separate
+stop/resume distances, per-actor intervals and the rotating eight-update budget.
+Sample before passage admission; coalesce while owned and withdraw stale goals
+before another passage can be selected. Target loss cancels with physical clearing;
+restore validates captured samples/ownership without issuing commands.
 Inspect `navigation.complete` receipts for actual motion. Navigation and root motion
 cannot share displacement authority; physical blockers do not silently edit a mesh. Explicit carving subtracts sampled AABBs from immutable surfaces per capsule profile; restore uses saved samples, not pending live obstacle edits. Ride links require explicit carrier/station bindings; physics alone owns support carry, while navigation retains replayable dock/board/ride/leave decisions.
 

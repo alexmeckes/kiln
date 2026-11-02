@@ -10,7 +10,7 @@ pub fn request_navigation_passage(
     side: usize,
     goal: Option<[f32; 3]>,
 ) -> Result<ReservationId, String> {
-    if routes::tracks(world, actor) {
+    if routes::tracks(world, actor) || crate::navigation::targets::owns(world, actor) {
         return Err("Logical route travel owns passage admission; use move_navigation_to".into());
     }
     request(world, actor, passage, side, goal, false)
