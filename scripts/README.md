@@ -1279,3 +1279,13 @@ retains compressed reports and bindings in the fresh output directory. It invoke
 proof cleanup from `finally`; no game/private target, browser or device is created.
 `cargo run --release --locked -j2 -p engine_physics --example navigation_smoothing_bench`
 prints bounded path-quality assertions and busy-host CPU/save observations.
+
+For [crowd scoring and congestion](../docs/navigation-crowds.md),
+`node scripts/check-navigation-congestion.mjs NEW_DIRECTORY` compares 360 exact
+native/Wasm checkpoint hashes and selected complete states, with cold JSON saves,
+cancellation and destroyed-neighbor cleanup. It uses the shared SDK cache with
+`-j2`, requires 12 GiB free and the pinned wasm-bindgen, checks the evidence budget,
+and runs `finish_proof` in `finally`. Compressed reports and bindings are retained.
+The `navigation_congestion` example accepts `--benchmark` for 32/64/128-actor
+arrival/stall/CPU measurements and `--profile` for phase/system timings. These
+checks create no game, browser or devices and do not assert frame-rate thresholds.
