@@ -115,10 +115,11 @@ async function runSweep(ctx, compensate) {
 export const cases = {
   // 26 frames panning right and up 0.1 texel at a time, with and without compensation.
   'snap/pan_sweep': async (ctx) => {
-    const before = ctx.simulation.checkpoint_json();
     const assertions = [];
     for (const compensate of [true, false]) {
       if (!compensate) await ctx.setScene('nocomp');
+      // The scene swap replaces the simulation, so each sweep is compared with its own scene.
+      const before = ctx.simulation.checkpoint_json();
       const tag = compensate ? 'compensated' : 'uncompensated';
       const sweep = await runSweep(ctx, compensate);
       assertions.push(
@@ -131,8 +132,8 @@ export const cases = {
       );
       if (!compensate)
         assertions.push(fromResult('uncompensated: every 4×4 block stays uniform', sweep.blocks));
+      assertions.push(unchanged(ctx, before, `${tag}: ${FRAMES} draws`));
     }
-    assertions.push(unchanged(ctx, before, '52 draws'));
     return assertions;
   },
   // Nine residuals, three discs.
