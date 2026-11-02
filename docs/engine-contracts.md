@@ -486,6 +486,12 @@ following, and release after physical exit clearance. Cancellation inside clears
 the exit; blocked exits retain capacity. Preserve gate/waypoint bindings on restore
 without issuing new movement. Game policy runs before `navigation.passages.prepare`
 when using the bridge, otherwise before `navigation.follow`; only `physics.step` moves capsules.
+`docs/navigation-route-passages.md` adds explicit two-portal bindings. Protect the
+first planned tick before ticket admission; keep logical request identity separate
+from internal staging revisions. Reuse accepted routes and existing reservation
+ownership. Defer changed goals while clearing, acknowledge only owned receipts,
+and reject orphaned managed samples or tickets on restore. Derived binding lookup
+is a cache, never save authority.
 Inspect `navigation.complete` receipts for actual motion. Navigation and root motion
 cannot share displacement authority; physical blockers do not silently edit a mesh. Explicit carving subtracts sampled AABBs from immutable surfaces per capsule profile; restore uses saved samples, not pending live obstacle edits. Ride links require explicit carrier/station bindings; physics alone owns support carry, while navigation retains replayable dock/board/ride/leave decisions.
 

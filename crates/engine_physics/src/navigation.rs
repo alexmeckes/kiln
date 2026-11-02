@@ -112,6 +112,8 @@ pub enum NavigationStatus {
 #[serde(deny_unknown_fields)]
 pub struct NavigationSample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_passage_gates: Option<Vec<NavigationPassageGate>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passage_gate: Option<NavigationPassageGate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carrier: Option<NavigationCarrierSample>,
@@ -536,12 +538,16 @@ fn profile(
 
 /// Submit a fresh destination, including retrying an unchanged terminal goal.
 /// Call before `navigation.follow`; only the follower submits physical displacement.
-/// The returned revision is checkpoint state and becomes sampled on the next follow.
+/// The returned logical revision is checkpoint state. It is sampled on the next
+/// follow unless an automatic passage must finish clearing before changing goals.
 pub fn move_navigation_to(
     world: &mut EngineWorld,
     id: &str,
     destination: [f32; 3],
 ) -> Result<u64, String> {
+    if let Some(revision) = passages::route_control(world, id, Some(destination))? {
+        return Ok(revision);
+    }
     if passages::owns(world, id) {
         return Err("Active passage owns navigation; use passage cancellation or retry".into());
     }
@@ -550,7 +556,11 @@ pub fn move_navigation_to(
 
 /// Stop future navigation displacement without cancelling physics gravity or
 /// teleporting an airborne character. Existing completed receipts stay observable.
+/// An automatic passage finishes physical clearing before applying cancellation.
 pub fn cancel_navigation(world: &mut EngineWorld, id: &str) -> Result<u64, String> {
+    if let Some(revision) = passages::route_control(world, id, None)? {
+        return Ok(revision);
+    }
     if passages::owns(world, id) {
         return Err("Use cancel_navigation_passage so an occupied passage can clear safely".into());
     }
@@ -631,14 +641,18 @@ pub fn inspect_navigation_request(
         || (agent.enabled
             && agent.destination.is_some()
             && state.route.as_ref().map(|route| route.request.goal) != agent.destination);
-    Ok(NavigationRequestObservation {
-        kind: state.request.kind,
-        revision: state.request.revision,
-        sampled_revision: state.request.sampled_revision,
-        submitted_tick: state.request.submitted_tick,
-        pending,
-        destination: agent.destination,
-        status: state.status,
-        reason: state.reason.clone(),
-    })
+    passages::route_observation(
+        world,
+        id,
+        NavigationRequestObservation {
+            kind: state.request.kind,
+            revision: state.request.revision,
+            sampled_revision: state.request.sampled_revision,
+            submitted_tick: state.request.submitted_tick,
+            pending,
+            destination: agent.destination,
+            status: state.status,
+            reason: state.reason.clone(),
+        },
+    )
 }

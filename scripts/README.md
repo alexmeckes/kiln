@@ -1299,3 +1299,12 @@ compressed reports/bindings and runs `finish_proof` in `finally`. No new game,
 private target or device access. The same example's `--benchmark` alternates
 uncoordinated/coordinated four-actor doorway runs and records arrivals and CPU
 times without timing thresholds.
+
+For [automatic passage routing](../docs/navigation-route-passages.md), run
+`node scripts/check-navigation-route-passages.mjs NEW_DIRECTORY`. It compares
+native/Wasm two-door, queue, planner, smoothing, redirect/cancel, retry and pause
+cases plus a legacy explicit passage. Every boundary is compared exactly, with
+cold saves and selected full snapshots; plan-change counts and stationary-wait
+assertions check repeated planning. Uses the SDK target, requires 12 GiB free
+and evidence within budget, retains compressed reports/bindings, and calls
+`finish_proof` in `finally`. No game, private cache or device access.

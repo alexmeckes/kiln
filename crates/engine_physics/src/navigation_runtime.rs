@@ -19,10 +19,18 @@ pub(super) fn sampled_displacement(sample: &NavigationSample) -> Result<[f32; 3]
     let motion = sample.steering.as_ref().map_or(Ok(preferred), |steering| {
         avoidance::steer(preferred, steering)
     })?;
-    sample
+    let mut result = sample
         .passage_gate
         .as_ref()
-        .map_or(Ok(motion), |gate| gate.apply(sample.start, motion))
+        .map_or(Ok(motion), |gate| gate.apply(sample.start, motion))?;
+    let route_gates = sample.route_passage_gates.as_deref().unwrap_or_default();
+    if route_gates.len() > MAX_NAVIGATION_PASSAGES {
+        return Err("Too many sampled route gates".into());
+    }
+    for gate in route_gates {
+        result = gate.apply(sample.start, result)?;
+    }
+    Ok(result)
 }
 pub(super) fn capabilities(
     agent: &NavigationAgent,
@@ -540,7 +548,10 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
         } else {
             None
         };
+        let route_passage_gates =
+            passages::route_sample(world, &id, &agent, &state, profile.radius, context.tick)?;
         let mut sample = NavigationSample {
+            route_passage_gates,
             passage_gate: passages::sampled_gate(world, &id, context.tick),
             carrier: carrier_sample,
             steering,
