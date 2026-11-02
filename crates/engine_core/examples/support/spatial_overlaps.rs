@@ -44,7 +44,7 @@ pub fn entity(x: f32, radius: f32) -> EntityDef {
     }
 }
 pub fn scene() -> Scene {
-    let mut scene = engine_model::sample_scene();
+    let mut scene = engine_legacy::sample_scene();
     scene.id = "ec000000-0000-4000-8000-000000000000".into();
     let mut target = entity(1.5, 0.5);
     target.parent = Some(GROUP.into());

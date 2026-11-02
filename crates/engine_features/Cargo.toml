@@ -25,4 +25,5 @@ unicode-script = "=0.5.8"
 base64 = "=0.22.1"
 
 [dev-dependencies]
+engine_legacy = { workspace = true, features = ["arena-schema"] }
 wasm-bindgen.workspace = true

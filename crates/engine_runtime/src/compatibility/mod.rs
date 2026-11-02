@@ -1,63 +1,20 @@
 //! Legacy arena input/snapshot facade and default-arena installation.
 //!
-//! This is the runtime's explicit game dependency exception, not a generic engine
-//! primitive. Existing root exports and Simulation methods remain compatible.
+//! Arena behavior is installed only with `bundled-arena`; selection rules live
+//! in game_arena. Default builds retain neutral wire adapters without game rules.
+//! Existing root exports and Simulation methods remain compatible.
 //! New game rules belong in game crates; generic systems use Engine/InputState.
 use super::Simulation;
-use engine_core::{EngineBuilder, Plugin};
+#[cfg(not(feature = "bundled-arena"))]
+use engine_core::EngineBuilder;
+pub use engine_legacy::{InputFrame, Snapshot};
+#[cfg(not(feature = "bundled-arena"))]
 use engine_model::Scene;
-pub use game_arena::{InputFrame, Snapshot};
+#[cfg(not(feature = "bundled-arena"))]
 use std::collections::BTreeMap;
 
-pub(super) fn install_types(builder: &mut EngineBuilder) -> Result<(), String> {
-    game_arena::ArenaTypesPlugin.build(builder)
-}
-
-pub(super) fn install_for_scene(builder: &mut EngineBuilder, scene: &Scene) -> Result<(), String> {
-    if scene
-        .entities
-        .values()
-        .any(|entity| entity.components.contains_key("game.player@1"))
-    {
-        game_arena::ArenaPlugin.build(builder)
-    } else {
-        install_types(builder)
-    }
-}
-
-/// A bundled arena world needs the same gameplay contract in every member.
-/// Mixed worlds must select an explicit application instead of changing the
-/// catalog as they transition between scenes.
-pub(super) fn install_for_scenes(
-    builder: &mut EngineBuilder,
-    scenes: &BTreeMap<String, Scene>,
-) -> Result<(), String> {
-    if scenes.values().any(|scene| {
-        scene
-            .entities
-            .values()
-            .any(|entity| entity.components.contains_key("game.player@1"))
-    }) {
-        let every_scene_has_one_player = scenes.values().all(|scene| {
-            scene
-                .entities
-                .values()
-                .filter(|entity| entity.components.contains_key("game.player@1"))
-                .count()
-                == 1
-        });
-        if !every_scene_has_one_player {
-            return Err(
-                "Mixed legacy-arena and generic scenes require a custom application \
-                 factory; the bundled arena needs exactly one player in every scene"
-                    .into(),
-            );
-        }
-        game_arena::ArenaPlugin.build(builder)
-    } else {
-        install_types(builder)
-    }
-}
+#[cfg(feature = "bundled-arena")]
+pub(super) use game_arena::composition::{install_for_scene, install_for_scenes, install_types};
 
 impl Simulation {
     pub fn step(&mut self, input: InputFrame) -> Result<(), String> {
@@ -109,10 +66,33 @@ impl Simulation {
         Ok(mapped)
     }
     pub fn try_snapshot(&self) -> Result<Snapshot, String> {
-        game_arena::compatibility_snapshot(&self.engine)
+        #[cfg(feature = "bundled-arena")]
+        {
+            game_arena::compatibility_snapshot(&self.engine)
+        }
+        #[cfg(not(feature = "bundled-arena"))]
+        {
+            engine_legacy::snapshot(&self.engine)
+        }
     }
     pub fn snapshot(&self) -> Snapshot {
         self.try_snapshot()
             .expect("Registered state must remain serializable")
     }
+}
+
+#[cfg(not(feature = "bundled-arena"))]
+pub(super) fn install_types(_: &mut EngineBuilder) -> Result<(), String> {
+    Ok(())
+}
+#[cfg(not(feature = "bundled-arena"))]
+pub(super) fn install_for_scene(_: &mut EngineBuilder, _: &Scene) -> Result<(), String> {
+    Ok(())
+}
+#[cfg(not(feature = "bundled-arena"))]
+pub(super) fn install_for_scenes(
+    _: &mut EngineBuilder,
+    _: &BTreeMap<String, Scene>,
+) -> Result<(), String> {
+    Ok(())
 }

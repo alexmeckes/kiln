@@ -7,11 +7,13 @@ edition = "2024"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["webgpu"]
+bundled-arena = ["engine_runtime/bundled-arena", "engine_legacy/arena-schema"]
+default = ["webgpu", "bundled-arena"]
 webgpu = ["engine_render/webgpu"]
 webgl = ["engine_render/webgl"]
 
 [dependencies]
+engine_legacy.workspace = true
 engine_assets.workspace = true
 engine_model = { path = "../engine_model" }
 engine_core.workspace = true
@@ -28,3 +30,6 @@ engine_render.workspace = true
 wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = ["HtmlCanvasElement", "console"] }
 js-sys.workspace = true
+
+[dev-dependencies]
+engine_legacy = { workspace = true, features = ["arena-schema"] }

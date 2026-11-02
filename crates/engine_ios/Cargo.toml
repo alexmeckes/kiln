@@ -8,3 +8,7 @@ name = "engine-ios"
 path = "src/main.rs"
 [target.'cfg(target_os = "ios")'.dependencies]
 engine_desktop = { workspace = true, features = ["mobile"] }
+
+[features]
+default = ["bundled-arena"]
+bundled-arena = ["engine_desktop/bundled-arena"]

@@ -16,7 +16,7 @@ pub fn entity() -> EntityDef {
     }
 }
 pub fn scene() -> Scene {
-    let mut scene = engine_model::sample_scene();
+    let mut scene = engine_legacy::sample_scene();
     scene.entities = BTreeMap::from([(OWNER.into(), entity())]);
     scene
 }

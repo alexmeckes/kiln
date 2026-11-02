@@ -542,7 +542,7 @@ mod tests {
 
     #[test]
     fn rejected_trusted_declarations_leave_cache_empty() {
-        let mut scene = engine_model::sample_scene();
+        let mut scene = engine_legacy::sample_scene();
         scene.entities.clear();
         let e = EngineBuilder::new().build(scene, 1).unwrap();
         e.edited_candidate(|w| {

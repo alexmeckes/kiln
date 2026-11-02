@@ -19,7 +19,7 @@ impl Default for Wallet {
 }
 
 fn scene() -> engine_model::Scene {
-    let mut scene = engine_model::sample_scene();
+    let mut scene = engine_legacy::sample_scene();
     scene.entities.clear();
     scene
 }

@@ -393,7 +393,7 @@ mod tests {
             "engine.transform3d@1".into(),
             json!({"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}),
         );
-        let mut scene = engine_model::sample_scene();
+        let mut scene = engine_legacy::sample_scene();
         scene.entities.clear();
         for index in 1..=7 {
             scene.entities.insert(

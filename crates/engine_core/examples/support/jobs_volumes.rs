@@ -258,7 +258,7 @@ fn capture_graph(world: &EngineWorld) -> Result<GraphInput, String> {
     Ok(input)
 }
 fn scene() -> Scene {
-    let mut scene = engine_model::sample_scene();
+    let mut scene = engine_legacy::sample_scene();
     scene.id = "de000000-0000-4000-8000-000000000000".into();
     scene.label = "Jobs and spatial volumes".into();
     scene.entities = BTreeMap::from([(OWNER.into(), entity())]);

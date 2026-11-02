@@ -14,6 +14,8 @@ their recorded source and host, not every later build.
 
 For new engine code, distinguish [primitives, composition and game policy](architecture.md)
 before choosing a module. Existing domain contracts remain the source of behavior.
+Independent wrappers disable bundled host defaults; see [arena isolation](arena-isolation.md)
+when migrating an older project or parsing old arena scenes.
 
 Set `ENGINE` and `PROJECT` using [the application-selection steps](#find-the-right-application)
 before running these command examples.

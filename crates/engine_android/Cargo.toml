@@ -9,3 +9,7 @@ crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 engine_desktop = { workspace = true, features = ["mobile"] }
+
+[features]
+default = ["bundled-arena"]
+bundled-arena = ["engine_desktop/bundled-arena"]

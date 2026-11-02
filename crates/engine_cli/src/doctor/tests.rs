@@ -117,7 +117,7 @@ fn desktop_stream_duration_metadata_and_mobile_rejection() {
             .unwrap_err()
             .contains("Mobile")
     );
-    let mut scene = engine_model::sample_scene();
+    let mut scene = engine_legacy::sample_scene();
     scene.entities.clear();
     scene.entities.insert("ca000000-0000-4000-8000-000000000001".into(), serde_json::from_value(json!({
         "label":"Short stream", "parent":null, "components":{"engine.audio_source@1":{"asset":"c".repeat(64),"duration_ticks":59}}

@@ -26,7 +26,9 @@
         "engine_numeric"
       ],
       "build": [],
-      "dev": []
+      "dev": [
+        "engine_legacy"
+      ]
     },
     "engine_features": {
       "role": "domain",
@@ -35,7 +37,9 @@
         "engine_model"
       ],
       "build": [],
-      "dev": []
+      "dev": [
+        "engine_legacy"
+      ]
     },
     "engine_physics": {
       "role": "domain",
@@ -61,6 +65,7 @@
       "role": "game",
       "normal": [
         "engine_core",
+        "engine_legacy",
         "engine_model"
       ],
       "build": [],
@@ -71,12 +76,16 @@
       "normal": [
         "engine_core",
         "engine_features",
+        "engine_legacy",
         "engine_model",
         "engine_physics",
         "engine_physics2d"
       ],
       "build": [],
-      "dev": []
+      "dev": [],
+      "forbidden_default_features": [
+        "bundled-arena"
+      ]
     },
     "engine_cli": {
       "role": "authoring",
@@ -85,13 +94,16 @@
         "engine_core",
         "engine_desktop",
         "engine_features",
+        "engine_legacy",
         "engine_model",
         "engine_physics",
         "engine_physics2d",
         "engine_runtime"
       ],
       "build": [],
-      "dev": []
+      "dev": [
+        "engine_legacy"
+      ]
     },
     "engine_desktop": {
       "role": "host",
@@ -105,6 +117,7 @@
       ],
       "build": [],
       "dev": [
+        "engine_legacy",
         "engine_physics"
       ]
     },
@@ -117,7 +130,9 @@
         "engine_model"
       ],
       "build": [],
-      "dev": []
+      "dev": [
+        "engine_legacy"
+      ]
     },
     "engine_web": {
       "role": "host",
@@ -125,12 +140,15 @@
         "engine_assets",
         "engine_core",
         "engine_features",
+        "engine_legacy",
         "engine_model",
         "engine_render",
         "engine_runtime"
       ],
       "build": [],
-      "dev": []
+      "dev": [
+        "engine_legacy"
+      ]
     },
     "engine_android": {
       "role": "host",
@@ -156,6 +174,18 @@
       ],
       "build": [],
       "dev": []
+    },
+    "engine_legacy": {
+      "role": "compatibility",
+      "normal": [
+        "engine_core",
+        "engine_model"
+      ],
+      "build": [],
+      "dev": [],
+      "forbidden_default_features": [
+        "arena-schema"
+      ]
     }
   },
   "exceptions": [
@@ -163,7 +193,8 @@
       "from": "engine_runtime",
       "to": "game_arena",
       "kind": "normal",
-      "reason": "Legacy arena facade and bundled default application; direct arena integration is isolated in crates/engine_runtime/src/compatibility/mod.rs. New game rules belong in game crates."
+      "reason": "Explicit optional compatibility for bundled tools only; independent wrappers disable host defaults. scripts/check-arena-isolation.py verifies resolved production graphs.",
+      "activation_feature": "bundled-arena"
     }
   ]
 }

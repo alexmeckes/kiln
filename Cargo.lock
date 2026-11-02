@@ -1213,6 +1213,7 @@ dependencies = [
  "engine_core",
  "engine_desktop",
  "engine_features",
+ "engine_legacy",
  "engine_model",
  "engine_physics",
  "engine_physics2d",
@@ -1236,6 +1237,7 @@ name = "engine_core"
 version = "0.1.0"
 dependencies = [
  "bevy_ecs",
+ "engine_legacy",
  "engine_model",
  "engine_numeric",
  "glam 0.30.10",
@@ -1255,6 +1257,7 @@ dependencies = [
  "engine_assets",
  "engine_core",
  "engine_features",
+ "engine_legacy",
  "engine_model",
  "engine_physics",
  "engine_render",
@@ -1286,6 +1289,7 @@ dependencies = [
  "base64",
  "bevy_ecs",
  "engine_core",
+ "engine_legacy",
  "engine_model",
  "glam 0.30.10",
  "intl_pluralrules",
@@ -1316,6 +1320,16 @@ version = "0.1.0"
 dependencies = [
  "engine_desktop",
  "engine_runtime",
+]
+
+[[package]]
+name = "engine_legacy"
+version = "0.1.0"
+dependencies = [
+ "engine_core",
+ "engine_model",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1383,6 +1397,7 @@ dependencies = [
  "engine_assets",
  "engine_core",
  "engine_features",
+ "engine_legacy",
  "engine_model",
  "glam 0.30.10",
  "gltf",
@@ -1406,6 +1421,7 @@ dependencies = [
  "bevy_ecs",
  "engine_core",
  "engine_features",
+ "engine_legacy",
  "engine_model",
  "engine_physics",
  "engine_physics2d",
@@ -1426,6 +1442,7 @@ dependencies = [
  "engine_assets",
  "engine_core",
  "engine_features",
+ "engine_legacy",
  "engine_model",
  "engine_render",
  "engine_runtime",
@@ -1649,6 +1666,7 @@ version = "0.1.0"
 dependencies = [
  "bevy_ecs",
  "engine_core",
+ "engine_legacy",
  "engine_model",
  "glam 0.30.10",
  "serde",

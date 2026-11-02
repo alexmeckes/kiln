@@ -5,7 +5,8 @@ edition.workspace = true
 publish = false
 
 [features]
-default = []
+default = ["bundled-arena"]
+bundled-arena = ["engine_runtime?/bundled-arena"]
 shell = ["dep:wry", "dep:tao"]
 capabilities = ["dep:engine_model", "dep:engine_features", "dep:engine_assets", "dep:ttf-parser"]
 native = ["dep:tao", "dep:gilrs", "player"]
@@ -64,6 +65,7 @@ name = "native_fixture"
 required-features = ["native"]
 
 [dev-dependencies]
+engine_legacy = { workspace = true, features = ["arena-schema"] }
 engine_physics.workspace = true
 
 [[example]]

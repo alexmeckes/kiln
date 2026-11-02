@@ -74,7 +74,7 @@ fn asset_cache() -> (String, BTreeMap<String, Arc<Clip>>) {
 fn source_engine(asset: &str, count: usize) -> Engine {
     let mut builder = EngineBuilder::new();
     builder.add_plugin(FeaturesPlugin).unwrap();
-    let mut scene = engine_model::sample_scene();
+    let mut scene = engine_legacy::sample_scene();
     scene.entities.clear();
     for i in 0..count {
         scene.entities.insert(
@@ -322,7 +322,7 @@ fn late_source_remains_silent_through_restore_until_audio_initializes_transport(
             },
         )
         .unwrap();
-    let mut scene = engine_model::sample_scene();
+    let mut scene = engine_legacy::sample_scene();
     scene.entities.clear();
     let mut engine = builder.build(scene, 1).unwrap();
     engine.step(InputState::default()).unwrap();

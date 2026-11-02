@@ -81,8 +81,9 @@ pub use render_pipeline::{
     SurfaceDefinition, TransparencyMode, ViewProjection,
 };
 pub use view_texture::{VIEW_TEXTURE, ViewTexture};
-mod physics_authoring;
 mod validation;
+pub mod validation_helpers;
+use validation_helpers::{check_number, parse_component};
 #[cfg(test)]
 mod validation_equivalence;
 pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap, validate_sprite_geometry};
@@ -91,9 +92,6 @@ pub use validation::{RuntimeValidationValues, ValidationContext};
 pub const TRANSFORM: &str = "engine.transform3d@1";
 pub const SHAPE: &str = "engine.shape@1";
 pub const BODY: &str = "engine.body@1";
-pub const PLAYER: &str = "game.player@1";
-pub const PICKUP: &str = "game.pickup@1";
-pub const ENEMY: &str = "game.enemy@1";
 pub const MAX_ENTITIES: usize = 4096;
 pub const MAX_LABEL_CHARS: usize = 96;
 pub const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
@@ -448,38 +446,6 @@ fn validate_label(label: &str, path: &str, diagnostics: &mut Vec<Diagnostic>) {
     }
 }
 
-fn check_number(
-    value: f64,
-    min: f64,
-    max: f64,
-    path: std::fmt::Arguments<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    if !value.is_finite() || value < min || value > max {
-        diagnostics.push(Diagnostic::new(
-            "number_out_of_range",
-            path.to_string(),
-            format!("Expected a finite number in [{min}, {max}]."),
-        ));
-    }
-}
-
-fn check_integer(
-    value: u32,
-    min: u32,
-    max: u32,
-    path: std::fmt::Arguments<'_>,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    if value < min || value > max {
-        diagnostics.push(Diagnostic::new(
-            "integer_out_of_range",
-            path.to_string(),
-            format!("Expected an integer in [{min}, {max}]."),
-        ));
-    }
-}
-
 fn require_component(
     entity: &EntityDef,
     required: &str,
@@ -492,24 +458,6 @@ fn require_component(
             format!("{path}/components"),
             format!("This entity requires component {required}."),
         ));
-    }
-}
-
-fn parse_component<T: serde::de::DeserializeOwned>(
-    value: &Value,
-    path: &str,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> Option<T> {
-    match T::deserialize(value) {
-        Ok(component) => Some(component),
-        Err(error) => {
-            diagnostics.push(Diagnostic::new(
-                "invalid_component",
-                path,
-                error.to_string(),
-            ));
-            None
-        }
     }
 }
 
@@ -588,30 +536,6 @@ enum BodyKind {
     Dynamic,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Player {
-    speed: f64,
-    dash_speed: f64,
-    dash_ticks: u32,
-    cooldown_ticks: u32,
-    health: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Pickup {
-    amount: u32,
-    respawn_ticks: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Enemy {
-    speed: f64,
-    damage: u32,
-}
-
 /// Catalog metadata mirrors the validator above. It is descriptive structured
 /// documentation, not a claim to accept arbitrary JSON Schema dialects.
 fn legacy_catalog() -> Value {
@@ -627,9 +551,7 @@ fn legacy_catalog() -> Value {
             "id": "lowercase hyphenated UUID; distinct from entity IDs",
             "label": {"type":"string", "min_length":1, "max_length":96, "non_whitespace":true, "control_characters":false},
             "entities": {"type":"map", "key":"lowercase hyphenated UUID", "max_entries":4096},
-            "parent": "null or an existing entity UUID; no cycles",
-            "max_players": 1,
-            "runtime_players_required": 1
+            "parent": "null or an existing entity UUID; no cycles"
         },
         "components": {
             TRANSFORM: {
@@ -656,37 +578,7 @@ fn legacy_catalog() -> Value {
                     "solid":{"type":"boolean"}
                 }
             },
-            PLAYER: {
-                "description":"Controllable player with tick-based dash and cooldown.",
-                "requires":[TRANSFORM,SHAPE,BODY], "body_kind":"dynamic",
-                "exclusive_with":[PICKUP,ENEMY],
-                "constraints":["dash_speed >= speed", "cooldown_ticks >= dash_ticks"],
-                "fields": {
-                    "speed":{"type":"number", "minimum":0.001, "maximum":100, "finite":true, "units":"meters/second"},
-                    "dash_speed":{"type":"number", "minimum":0.001, "maximum":100, "finite":true, "units":"meters/second"},
-                    "dash_ticks":{"type":"integer", "minimum":1, "maximum":600},
-                    "cooldown_ticks":{"type":"integer", "minimum":1, "maximum":36000},
-                    "health":{"type":"integer", "minimum":1, "maximum":10000}
-                }
-            },
-            PICKUP: {
-                "description":"Collectible reward; zero respawn_ticks means no respawn.",
-                "requires":[TRANSFORM,SHAPE,BODY], "body_kind":"dynamic",
-                "exclusive_with":[PLAYER,ENEMY],
-                "fields": {
-                    "amount":{"type":"integer", "minimum":1, "maximum":10000},
-                    "respawn_ticks":{"type":"integer", "minimum":0, "maximum":36000}
-                }
-            },
-            ENEMY: {
-                "description":"Moving enemy; contact damage is a positive integer.",
-                "requires":[TRANSFORM,SHAPE,BODY], "body_kind":"dynamic",
-                "exclusive_with":[PLAYER,PICKUP],
-                "fields": {
-                    "speed":{"type":"number", "minimum":0.001, "maximum":100, "finite":true, "units":"meters/second"},
-                    "damage":{"type":"integer", "minimum":1, "maximum":10000}
-                }
-            }
+
         }
     })
 }
@@ -1178,95 +1070,6 @@ fn validate_legacy_component(
         BODY => {
             let _ = parse_component::<Body>(value, path, diagnostics);
         }
-        PLAYER => {
-            if let Some(component) = parse_component::<Player>(value, path, diagnostics) {
-                check_number(
-                    component.speed,
-                    0.001,
-                    100.0,
-                    format_args!("{path}/speed"),
-                    diagnostics,
-                );
-                check_number(
-                    component.dash_speed,
-                    0.001,
-                    100.0,
-                    format_args!("{path}/dash_speed"),
-                    diagnostics,
-                );
-                if component.dash_speed < component.speed {
-                    diagnostics.push(Diagnostic::new(
-                        "invalid_dash_speed",
-                        format!("{path}/dash_speed"),
-                        "Dash speed must be at least movement speed.",
-                    ));
-                }
-                check_integer(
-                    component.dash_ticks,
-                    1,
-                    600,
-                    format_args!("{path}/dash_ticks"),
-                    diagnostics,
-                );
-                check_integer(
-                    component.cooldown_ticks,
-                    1,
-                    36_000,
-                    format_args!("{path}/cooldown_ticks"),
-                    diagnostics,
-                );
-                check_integer(
-                    component.health,
-                    1,
-                    10_000,
-                    format_args!("{path}/health"),
-                    diagnostics,
-                );
-                if component.cooldown_ticks < component.dash_ticks {
-                    diagnostics.push(Diagnostic::new(
-                        "invalid_cooldown",
-                        format!("{path}/cooldown_ticks"),
-                        "Cooldown must be at least the dash duration.",
-                    ));
-                }
-            }
-        }
-        PICKUP => {
-            if let Some(component) = parse_component::<Pickup>(value, path, diagnostics) {
-                check_integer(
-                    component.amount,
-                    1,
-                    10_000,
-                    format_args!("{path}/amount"),
-                    diagnostics,
-                );
-                check_integer(
-                    component.respawn_ticks,
-                    0,
-                    36_000,
-                    format_args!("{path}/respawn_ticks"),
-                    diagnostics,
-                );
-            }
-        }
-        ENEMY => {
-            if let Some(component) = parse_component::<Enemy>(value, path, diagnostics) {
-                check_number(
-                    component.speed,
-                    0.001,
-                    100.0,
-                    format_args!("{path}/speed"),
-                    diagnostics,
-                );
-                check_integer(
-                    component.damage,
-                    1,
-                    10_000,
-                    format_args!("{path}/damage"),
-                    diagnostics,
-                );
-            }
-        }
         _ => diagnostics.push(Diagnostic::new(
             "unknown_component",
             path,
@@ -1406,80 +1209,14 @@ pub fn builtin_registry() -> ComponentRegistry {
     registry
 }
 
-/// Compatibility catalog for the bundled arena and existing scene tools.
-/// EngineBuilder uses builtin_registry and plugins register additional types.
+/// Default model operations admit only engine-owned authored types.
+/// Games provide their own registry; bundled arena tools use engine_legacy.
 pub fn default_registry() -> ComponentRegistry {
-    let mut registry = builtin_registry();
-    let catalog = legacy_catalog();
-    for kind in [PLAYER, PICKUP, ENEMY] {
-        registry
-            .register_raw(
-                kind,
-                catalog["components"][kind].clone(),
-                move |value, path| {
-                    let mut diagnostics = Vec::new();
-                    validate_legacy_component(kind, value, path, &mut diagnostics);
-                    diagnostics
-                },
-            )
-            .unwrap();
-    }
-    registry
-        .register_scene_validator("game.arena.rules@1", arena_scene_rules)
-        .unwrap();
-    physics_authoring::register(&mut registry);
-    registry
-}
-
-pub fn arena_scene_rules(scene: &Scene) -> Vec<Diagnostic> {
-    let mut diagnostics = Vec::new();
-    let mut players = 0;
-    for (id, entity) in &scene.entities {
-        let markers = [PLAYER, PICKUP, ENEMY]
-            .iter()
-            .filter(|kind| entity.components.contains_key(**kind))
-            .count();
-        let path = format!("/entities/{}/components", pointer_segment(id));
-        if entity.components.contains_key(PLAYER) {
-            players += 1;
-        }
-        if markers > 1 {
-            diagnostics.push(Diagnostic::new(
-                "conflicting_markers",
-                &path,
-                "Only one arena gameplay marker is permitted per entity.",
-            ));
-        }
-        if markers > 0
-            && entity
-                .components
-                .get(BODY)
-                .is_some_and(|body| body["kind"] != "dynamic")
-        {
-            diagnostics.push(Diagnostic::new(
-                "dynamic_body_required",
-                format!("{path}/{BODY}/kind"),
-                "Arena actors require dynamic bodies.",
-            ));
-        }
-    }
-    if players > 1 {
-        diagnostics.push(Diagnostic::new(
-            "multiple_players",
-            "/entities",
-            "At most one arena player is supported.",
-        ));
-    }
-    diagnostics
+    builtin_registry()
 }
 
 pub fn schema_catalog() -> Value {
     default_registry().catalog()
-}
-
-pub fn sample_scene() -> Scene {
-    Scene::from_json(include_str!("../../../examples/arena.scene.json"))
-        .expect("The bundled arena fixture must pass engine_model validation")
 }
 
 struct UniqueJson(Value);
@@ -1549,6 +1286,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_model_registry_has_no_game_contracts() {
+        assert!(
+            default_registry().catalog()["components"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .all(|key| !key.starts_with("game."))
+        );
+        let source = json!({"schema_version":1,"id":"d0000000-0000-4000-8000-000000000001","label":"Unregistered game","entities":{"d0000000-0000-4000-8000-000000000002":{"label":"Actor","parent":null,"components":{"game.player@1":{}}}}});
+        assert!(
+            Scene::from_json(&source.to_string())
+                .unwrap_err()
+                .iter()
+                .any(|error| error.code == "unknown_component")
+        );
+    }
+
+    #[test]
     fn runtime_projection_builtin_reads_include_later_core_presentation_payload() {
         let mut registry = builtin_registry();
         registry
@@ -1587,359 +1342,5 @@ mod tests {
                 .runtime_validation_components(&BTreeSet::from(["test.number@1"]))
                 .is_empty()
         );
-    }
-
-    fn has_code(scene: &Scene, code: &str) -> bool {
-        scene
-            .validate()
-            .iter()
-            .any(|diagnostic| diagnostic.code == code)
-    }
-
-    fn player_mut(scene: &mut Scene) -> &mut EntityDef {
-        scene
-            .entities
-            .values_mut()
-            .find(|entity| entity.components.contains_key(PLAYER))
-            .unwrap()
-    }
-
-    #[test]
-    fn bundled_arena_is_valid_and_survives_canonical_roundtrip() {
-        let scene = sample_scene();
-        assert!(scene.validate().is_empty());
-        let decoded = Scene::from_json(&scene.to_pretty_json().unwrap()).unwrap();
-        assert_eq!(
-            scene.to_pretty_json().unwrap(),
-            decoded.to_pretty_json().unwrap()
-        );
-        assert_eq!(scene.revision(), decoded.revision());
-        assert_eq!(scene.revision().len(), 64);
-        assert_eq!(
-            scene
-                .entities
-                .values()
-                .filter(|entity| entity.components.contains_key(PICKUP))
-                .count(),
-            5
-        );
-        assert_eq!(
-            scene
-                .entities
-                .values()
-                .filter(|entity| entity.components.contains_key(ENEMY))
-                .count(),
-            4
-        );
-    }
-
-    #[test]
-    fn hierarchy_rejects_missing_parent_self_cycle_and_longer_cycle() {
-        let mut scene = sample_scene();
-        let ids: Vec<_> = scene.entities.keys().take(2).cloned().collect();
-        scene.entities.get_mut(&ids[0]).unwrap().parent =
-            Some("00000000-0000-4000-8000-000000000999".into());
-        assert!(has_code(&scene, "missing_parent"));
-        scene.entities.get_mut(&ids[0]).unwrap().parent = Some(ids[0].clone());
-        assert!(has_code(&scene, "hierarchy_cycle"));
-        scene.entities.get_mut(&ids[0]).unwrap().parent = Some(ids[1].clone());
-        scene.entities.get_mut(&ids[1]).unwrap().parent = Some(ids[0].clone());
-        assert!(has_code(&scene, "hierarchy_cycle"));
-    }
-
-    #[test]
-    fn rejects_unknown_components_fields_and_fractional_tick_counts() {
-        let original = sample_scene();
-        let mut scene = original.clone();
-        player_mut(&mut scene)
-            .components
-            .insert("game.imaginary@1".into(), json!({}));
-        assert!(has_code(&scene, "unknown_component"));
-        let mut scene = original.clone();
-        player_mut(&mut scene).components.get_mut(PLAYER).unwrap()["dash_tick"] = json!(8);
-        assert!(has_code(&scene, "invalid_component"));
-        let mut scene = original;
-        player_mut(&mut scene).components.get_mut(PLAYER).unwrap()["dash_ticks"] = json!(1.5);
-        assert!(has_code(&scene, "invalid_component"));
-    }
-
-    #[test]
-    fn rejects_invalid_transforms_including_float_overflow() {
-        let mut scene = sample_scene();
-        player_mut(&mut scene)
-            .components
-            .get_mut(TRANSFORM)
-            .unwrap()["translation"][0] = json!(1e100);
-        assert!(has_code(&scene, "number_out_of_range"));
-        player_mut(&mut scene)
-            .components
-            .get_mut(TRANSFORM)
-            .unwrap()["scale"][0] = json!(0);
-        assert!(has_code(&scene, "number_out_of_range"));
-        player_mut(&mut scene)
-            .components
-            .get_mut(TRANSFORM)
-            .unwrap()["rotation"] = json!([0, 0, 0, 0]);
-        assert!(has_code(&scene, "invalid_rotation"));
-    }
-
-    #[test]
-    fn nonfinite_json_number_tokens_fail_during_parsing() {
-        for number in ["NaN", "Infinity", "-Infinity", "1e999"] {
-            let source = format!("{{\"schema_version\":{number}}}");
-            let errors = Scene::from_json(&source).unwrap_err();
-            assert!(
-                errors
-                    .iter()
-                    .any(|diagnostic| diagnostic.code == "invalid_json")
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_invalid_gameplay_dependencies_and_parameter_relationships() {
-        let mut scene = sample_scene();
-        let player = player_mut(&mut scene);
-        player.components.get_mut(BODY).unwrap()["kind"] = json!("static");
-        player.components.get_mut(PLAYER).unwrap()["cooldown_ticks"] = json!(1);
-        player.components.get_mut(PLAYER).unwrap()["dash_speed"] = json!(0.5);
-        assert!(has_code(&scene, "dynamic_body_required"));
-        assert!(has_code(&scene, "invalid_cooldown"));
-        assert!(has_code(&scene, "invalid_dash_speed"));
-        player_mut(&mut scene).components.remove(SHAPE);
-        assert!(has_code(&scene, "missing_component"));
-    }
-
-    #[test]
-    fn rejects_duplicate_json_keys_and_unknown_scene_fields() {
-        let original = sample_scene().to_pretty_json().unwrap();
-        let duplicate = original.replacen(
-            "\"schema_version\": 1",
-            "\"schema_version\": 1, \"schema_version\": 1",
-            1,
-        );
-        let errors = Scene::from_json(&duplicate).unwrap_err();
-        assert!(
-            errors
-                .iter()
-                .any(|diagnostic| diagnostic.message.contains("duplicate object key"))
-        );
-        let unknown = original.replacen(
-            "\"schema_version\": 1",
-            "\"schema_version\": 1, \"surprise\": true",
-            1,
-        );
-        assert!(
-            Scene::from_json(&unknown)
-                .unwrap_err()
-                .iter()
-                .any(|diagnostic| diagnostic.code == "invalid_scene")
-        );
-    }
-
-    #[test]
-    fn checks_scene_schema_ids_labels_and_player_limit() {
-        let mut scene = sample_scene();
-        scene.schema_version = 2;
-        scene.id = "not-an-id".into();
-        scene.label = " ".into();
-        let player = player_mut(&mut scene).clone();
-        scene
-            .entities
-            .insert("00000000-0000-4000-8000-000000000888".into(), player);
-        for code in [
-            "unsupported_schema",
-            "invalid_id",
-            "invalid_label",
-            "multiple_players",
-        ] {
-            assert!(has_code(&scene, code), "missing {code}");
-        }
-    }
-
-    #[test]
-    fn scene_entity_capacity_has_an_explicit_boundary() {
-        let mut scene = sample_scene();
-        let visual = scene
-            .entities
-            .values()
-            .find(|entity| !entity.components.contains_key(BODY))
-            .unwrap()
-            .clone();
-        scene.entities.clear();
-        for index in 0..MAX_ENTITIES {
-            scene.entities.insert(
-                format!("b0000000-0000-4000-8000-{index:012x}"),
-                visual.clone(),
-            );
-        }
-        assert!(scene.validate().is_empty());
-        scene
-            .entities
-            .insert("b0000000-0000-4000-8000-ffffffffffff".into(), visual);
-        assert!(has_code(&scene, "entity_limit"));
-    }
-
-    #[test]
-    fn shape_color_and_kind_have_exact_constraints() {
-        let mut scene = sample_scene();
-        player_mut(&mut scene).components.get_mut(SHAPE).unwrap()["color"] =
-            json!([1.00000001, 0.0, 0.0]);
-        let errors = scene.validate();
-        assert!(
-            errors
-                .iter()
-                .any(|diagnostic| diagnostic.code == "number_out_of_range"
-                    && diagnostic.path.ends_with("/color/0"))
-        );
-        player_mut(&mut scene).components.get_mut(SHAPE).unwrap()["color"] = json!([1.0, 0.0, 0.0]);
-        player_mut(&mut scene).components.get_mut(SHAPE).unwrap()["kind"] = json!("capsule");
-        assert!(scene.validate().is_empty());
-        player_mut(&mut scene).components.get_mut(SHAPE).unwrap()["kind"] =
-            json!("unsupported_shape_kind");
-        assert!(has_code(&scene, "invalid_component"));
-    }
-
-    #[test]
-    fn resource_limits_reject_work_before_expensive_component_validation() {
-        let oversized = " ".repeat(MAX_JSON_BYTES + 1);
-        assert_eq!(
-            Scene::from_json(&oversized).unwrap_err()[0].code,
-            "input_too_large"
-        );
-        let mut scene = sample_scene();
-        let entity = player_mut(&mut scene);
-        for index in 0..MAX_COMPONENTS_PER_ENTITY {
-            entity
-                .components
-                .insert(format!("unknown.{index}@1"), json!({}));
-        }
-        let diagnostics = scene.validate();
-        assert!(
-            diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code == "component_limit")
-        );
-        assert!(
-            !diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code == "unknown_component")
-        );
-    }
-
-    #[test]
-    fn revision_ignores_json_key_order_but_tracks_content() {
-        let scene = sample_scene();
-        let mut changed = scene.clone();
-        changed.label.push('!');
-        assert_ne!(scene.revision(), changed.revision());
-        let compact = serde_json::to_string(&scene).unwrap();
-        assert_eq!(
-            Scene::from_json(&compact).unwrap().revision(),
-            scene.revision()
-        );
-        assert_eq!(
-            schema_catalog()["components"][PLAYER]["fields"]["cooldown_ticks"]["maximum"],
-            36000
-        );
-        assert!(schema_catalog().get("$schema").is_none());
-    }
-    #[test]
-    fn revision_and_canonical_text_survive_javascript_number_normalization() {
-        let mut source = sample_scene();
-        let transform = source
-            .entities
-            .values_mut()
-            .next()
-            .unwrap()
-            .components
-            .get_mut(TRANSFORM)
-            .unwrap();
-        transform["translation"] = json!([1.0, -0.0, 0.125]);
-        transform["scale"] = json!([1.0, 2.0, 1.0]);
-        let mut browser = source.clone();
-        let transform = browser
-            .entities
-            .values_mut()
-            .next()
-            .unwrap()
-            .components
-            .get_mut(TRANSFORM)
-            .unwrap();
-        transform["translation"] = json!([1, 0, 0.125]);
-        transform["scale"] = json!([1, 2, 1]);
-        assert!(source.validate().is_empty());
-        assert!(browser.validate().is_empty());
-        assert_eq!(source.revision(), browser.revision());
-        assert_eq!(
-            source.to_pretty_json().unwrap(),
-            browser.to_pretty_json().unwrap()
-        );
-        let adjacent = f64::from_bits(0.125_f64.to_bits() + 1);
-        browser
-            .entities
-            .values_mut()
-            .next()
-            .unwrap()
-            .components
-            .get_mut(TRANSFORM)
-            .unwrap()["translation"][2] = json!(adjacent);
-        assert_ne!(
-            source.revision(),
-            browser.revision(),
-            "Adjacent f64 values must not be rounded together"
-        );
-    }
-
-    #[test]
-    fn borrowed_component_decoding_preserves_complete_nested_validation() {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Nested {
-            label: String,
-            keys: Vec<Vec<f32>>,
-        }
-        fn validate(value: &Nested) -> Result<(), String> {
-            if value.label.is_empty()
-                || value
-                    .keys
-                    .iter()
-                    .flatten()
-                    .any(|n| !n.is_finite() || n.abs() > 10.)
-            {
-                Err("Invalid nested component".into())
-            } else {
-                Ok(())
-            }
-        }
-        let mut registry = ComponentRegistry::new();
-        registry
-            .register::<Nested>("test.nested@1", json!({}), validate)
-            .unwrap();
-        for value in [
-            json!({"label":"Valid", "keys":[[0.1, 1], [2.5]]}),
-            json!({"label":"", "keys":[[1]]}),
-            json!({"label":"Invalid deep value", "keys":[[1], [11]]}),
-            json!({"label":"Wrong type", "keys":[["text"]]}),
-            json!({"label":"Unknown field", "keys":[[1]], "unexpected":true}),
-            json!({"label":"Missing keys"}),
-        ] {
-            let owned = serde_json::from_value::<Nested>(value.clone())
-                .map_err(|error| error.to_string())
-                .and_then(|component| validate(&component));
-            let before = value.clone();
-            let observed = registry.validate_component("test.nested@1", &value);
-            match owned {
-                Ok(()) => assert!(observed.is_empty()),
-                Err(message) => assert_eq!(
-                    observed,
-                    vec![Diagnostic::new("invalid_component", "", message)]
-                ),
-            }
-            assert_eq!(
-                value, before,
-                "Borrowed decoding must not consume or rewrite input"
-            );
-        }
     }
 }

@@ -261,7 +261,7 @@ mod tests {
 
     fn fixture() -> (VerifiedPackage, PlayerRuntime) {
         let (_directory, _, mut package) = crate::package::test_package();
-        let mut scene = engine_model::sample_scene();
+        let mut scene = engine_legacy::sample_scene();
         scene.entities.clear();
         package.files.clear();
         package.files.insert(

@@ -581,7 +581,7 @@ fn cli_and_project_inspect_share_runtime_catalog_and_composition_diagnostics() {
     assert!(empty["runtime_catalog"].is_object());
     assert!(empty.get("runtime_diagnostic").is_none());
 
-    let mut scene = engine_model::sample_scene();
+    let mut scene = engine_legacy::sample_scene();
     let parent = scene
         .entities
         .iter()

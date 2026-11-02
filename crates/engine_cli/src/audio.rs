@@ -233,7 +233,7 @@ fn command_schema() -> Value {
 mod tests {
     #[test]
     fn persisted_pretty_encoding_sets_the_scene_limit() {
-        let mut scene = engine_model::sample_scene();
+        let mut scene = engine_legacy::sample_scene();
         scene.entities.clear();
         scene.entities.insert(
             "bd000000-0000-4000-8000-000000000001".into(),
