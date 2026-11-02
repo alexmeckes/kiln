@@ -16,9 +16,13 @@ pub(super) fn displacement(start: [f32; 3], target: Option<[f32; 3]>, speed: f32
 }
 pub(super) fn sampled_displacement(sample: &NavigationSample) -> Result<[f32; 3], String> {
     let preferred = displacement(sample.start, sample.target, sample.speed);
-    sample.steering.as_ref().map_or(Ok(preferred), |steering| {
+    let motion = sample.steering.as_ref().map_or(Ok(preferred), |steering| {
         avoidance::steer(preferred, steering)
-    })
+    })?;
+    sample
+        .passage_gate
+        .as_ref()
+        .map_or(Ok(motion), |gate| gate.apply(sample.start, motion))
 }
 pub(super) fn capabilities(
     agent: &NavigationAgent,
@@ -537,6 +541,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             None
         };
         let mut sample = NavigationSample {
+            passage_gate: passages::sampled_gate(world, &id, context.tick),
             carrier: carrier_sample,
             steering,
             jump,

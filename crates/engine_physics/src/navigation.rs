@@ -11,6 +11,10 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+#[path = "navigation_passages.rs"]
+mod passages;
+pub use passages::*;
+
 #[path = "navigation_avoidance.rs"]
 mod avoidance;
 #[path = "navigation_obstacles.rs"]
@@ -107,6 +111,8 @@ pub enum NavigationStatus {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationSample {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passage_gate: Option<NavigationPassageGate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carrier: Option<NavigationCarrierSample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -536,12 +542,18 @@ pub fn move_navigation_to(
     id: &str,
     destination: [f32; 3],
 ) -> Result<u64, String> {
+    if passages::owns(world, id) {
+        return Err("Active passage owns navigation; use passage cancellation or retry".into());
+    }
     set_navigation_destination(world, id, Some(destination))
 }
 
 /// Stop future navigation displacement without cancelling physics gravity or
 /// teleporting an airborne character. Existing completed receipts stay observable.
 pub fn cancel_navigation(world: &mut EngineWorld, id: &str) -> Result<u64, String> {
+    if passages::owns(world, id) {
+        return Err("Use cancel_navigation_passage so an occupied passage can clear safely".into());
+    }
     set_navigation_destination(world, id, None)
 }
 

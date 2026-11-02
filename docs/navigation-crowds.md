@@ -109,8 +109,10 @@ evaluator and the removed repeated geometry work are the narrower benefit.
 
 Dense opposing/crossing crowds and the doorway still make poor progress. This
 change preserves that behavior deliberately; a passing replay test does not mean
-a crowd can clear a bottleneck. Cooperative passage/admission and a distinction
-between deliberate waiting and poor goal progress remain movement-policy gaps.
+a crowd can clear a bottleneck. The optional [reserved passage bridge](navigation-passages.md) now adds explicit
+FIFO admission and waiting/blocked observations for authored X/Z walking passages.
+It does not change these uncoordinated crowd measurements or guarantee arbitrary
+layouts drain.
 
 The 128-actor crossing profile records these totals over 120 measured ticks after
 180 warmup ticks. Phase times include preemption; they identify candidate areas
