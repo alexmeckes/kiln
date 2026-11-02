@@ -185,3 +185,13 @@ pub struct InputTypesPlugin;
 /// Hosts map samples with `map_inputs`; no per-tick device system is installed.
 /// Input contexts and controller feedback remain separate opt-in plugins.
 pub struct InputPlugin;
+
+/// Register the shared typed property adapters without installing their component
+/// owners, sequence playback or tween state. Preserves a previously installed
+/// custom `SequenceTargetRegistry`; install custom adapters first.
+pub struct PropertyTargetsPlugin;
+
+/// Runtime property interpolation without sequence playback or other feature
+/// domains. Requires `PropertyTargetsPlugin` (or a custom target registry) first.
+/// Target component owners, clocks and ownership scopes are explicit choices.
+pub struct TweenPlugin;

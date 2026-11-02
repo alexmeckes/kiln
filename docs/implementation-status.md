@@ -15,10 +15,12 @@ historical verification notes; those describe the named build and fixture.
 
 ## Recent integration and design status
 
-[Focused UI/input plugins](feature-bundles.md) select those domains without the
+[Focused UI/input and tween plugins](feature-bundles.md) select those domains without the
 full feature bundle. They reuse registration and runtime code; their independent
 catalogs and save identities remain explicit. This is runtime composition, not
 compile-time dependency pruning or new device support.
+`PropertyTargetsPlugin` exposes the shared typed adapters independently;
+`TweenPlugin` adds interpolation without sequence playback or skeletal animation.
 
 The November 1 navigation additions provide [reserved passages](navigation-passages.md),
 [ordinary-route bindings](navigation-route-passages.md) and

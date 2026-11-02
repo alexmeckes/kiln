@@ -1,13 +1,17 @@
 // Existing UI-controls source, exact CPU native/Wasm parity, bounded shared cache.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-assert.equal(process.argv.length, 3, 'Usage: node scripts/check-feature-bundles.mjs NEW_OUTPUT');
+const tweens = process.argv.length === 4 && process.argv[3] === '--tweens';
+assert(
+  process.argv.length === 3 || tweens,
+  'Usage: node scripts/check-feature-bundles.mjs NEW_OUTPUT [--tweens]',
+);
 const output = resolve(process.argv[2]);
 mkdirSync(output, { recursive: false });
 const report = {
@@ -37,7 +41,11 @@ try {
     'ui_input_bundles',
     '--release',
   ];
-  const nativeText = invoke('cargo', ['run', '--quiet', ...common], true);
+  const nativeText = invoke(
+    'cargo',
+    ['run', '--quiet', ...common, ...(tweens ? ['--', '--tweens'] : [])],
+    true,
+  );
   const native = JSON.parse(nativeText);
   assert.equal(native.ok, true, JSON.stringify(native));
   assert.equal(native.result.passed, true);
@@ -59,34 +67,70 @@ try {
     process.execPath,
     [
       '-e',
-      'process.stdout.write(require(process.argv[1]).run_ui_input_bundles())',
+      `process.stdout.write(require(process.argv[1]).${tweens ? 'run_ui_tween_bundles' : 'run_ui_input_bundles'}())`,
       resolve(scratch, 'ui_input_bundles.js'),
     ],
     true,
   );
   assert.deepEqual(JSON.parse(wasmText), native, 'Complete native/Wasm bundle results differ');
   writeFileSync(resolve(output, 'wasm.json'), wasmText);
-  const { full, focused } = native.result;
+  const { full, focused, baseline } = native.result;
   for (const variant of [full, focused]) {
-    assert.equal(variant.samples.length, 17);
-    assert.equal(variant.metrics.save_continuation_boundaries, 8);
-    assert.equal(variant.metrics.idle_callbacks.length, 8);
+    if (tweens) {
+      assert.equal(variant.frames.length, 11);
+      assert.deepEqual(
+        variant.frames.slice(1).map((frame) => frame.label),
+        [
+          'start',
+          'advance',
+          'pause',
+          'resume',
+          'complete',
+          'scoped cancellation',
+          'replace and cancel',
+          'start before destruction',
+          'destroy',
+          'recreate same UUID',
+        ],
+      );
+    } else {
+      assert.equal(variant.samples.length, 17);
+      assert.equal(variant.metrics.save_continuation_boundaries, 8);
+    }
+    assert.equal(variant.metrics.idle_callbacks.length, tweens ? 4 : 8);
     for (const names of variant.metrics.idle_callbacks) {
       assert.equal(names.length, variant.metrics.systems);
       assert.deepEqual(names, variant.metrics.idle_callbacks[0]);
     }
   }
-  for (const metric of ['components', 'resources', 'systems', 'initial_checkpoint_bytes']) {
+  for (const metric of [
+    'components',
+    'resources',
+    'systems',
+    tweens ? 'idle_checkpoint_bytes' : 'initial_checkpoint_bytes',
+  ]) {
     assert(focused.metrics[metric] < full.metrics[metric], `Expected smaller focused ${metric}`);
   }
-  assert.deepEqual([...focused.metrics.idle_callbacks[0]].sort(), [
-    'features.ui',
-    'features.ui_drag',
-    'features.ui_locale',
-    'features.ui_widgets',
-  ]);
+  assert.deepEqual(
+    [...focused.metrics.idle_callbacks[0]].sort(),
+    [
+      'features.ui',
+      'features.ui_drag',
+      'features.ui_locale',
+      'features.ui_widgets',
+      ...(tweens ? ['features.tweens', 'features.tweens.domain.ui'] : []),
+    ].sort(),
+  );
+  if (tweens) {
+    assert.equal(focused.metrics.components, baseline.components);
+    assert.equal(focused.metrics.resources, baseline.resources + 1);
+    assert.equal(focused.metrics.systems, baseline.systems + 2);
+    assert(focused.metrics.idle_checkpoint_bytes > baseline.idle_checkpoint_bytes);
+    report.baseline = baseline;
+    report.save_continuation_boundaries = 10;
+  }
   report.metrics = { full: full.metrics, focused: focused.metrics };
-  report.state_boundaries_per_variant = full.samples.length;
+  report.state_boundaries_per_variant = (tweens ? full.frames : full.samples).length;
   invoke('python3', ['scripts/clean-test-artifacts.py', '--check'], true);
   report.passed = true;
 } catch (error) {

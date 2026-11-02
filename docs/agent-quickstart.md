@@ -285,10 +285,13 @@ The [evidence reference](agent-workflows.md#reliable-iteration-and-bug-evidence)
 covers outcome interpretation, source identities, capture, seeds and diagnostics.
 Keep full save/source guards intact when reproducing a failure.
 
-## Select only the needed UI/input systems
+## Select only the needed UI/input and tween systems
 
 For a UI-focused game, use `UiPlugin` and optionally `InputPlugin` in its Rust
 factory. They share the full bundle’s contracts without installing unrelated
 feature systems. Register logical actions and game resources explicitly. See
 [focused composition](feature-bundles.md) for type-only authoring, duplicate
 selection errors, save compatibility and the repeatable native/Wasm check.
+For animated UI, add `PropertyTargetsPlugin` then `TweenPlugin`; declare
+`engine.ui_motion@1` on an element to tween `ui.offset`. Time domains and ownership
+scopes remain explicit selections. Full sequence playback and rigs are not needed.

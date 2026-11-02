@@ -686,6 +686,10 @@ closed group; publish it with original guards, never partial generated entities.
 `docs/runtime-tweens.md` defines bounded runtime property tickets over registered
 sequence targets. Preserve captured endpoints, clock progress and incarnation
 owners; enforce shared property authority and release on completion/cancellation.
+Focused `PropertyTargetsPlugin` registers adapters without their component owners;
+`TweenPlugin` reuses the full bundle's ledger, execution and validation. Omit
+sequence ordering edges only when sequence playback is absent. Keep custom target
+registries immutable before scheduling and preserve full-bundle identity.
 `docs/procedural-geometry.md` defines bounded component-owned triangle meshes.
 GPU caches are derived; complete candidate geometry validates before publication.
 `docs/vertex-programs.md` defines presentation-only local displacement with an

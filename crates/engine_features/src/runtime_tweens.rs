@@ -87,13 +87,19 @@ struct Tweens {
 struct TweenDomains(Vec<String>);
 struct TweenContract;
 
-/// Install after FeaturesPlugin and TimePlugin to opt tweens into named clocks.
+/// Install after TweenPlugin (or FeaturesPlugin) and TimePlugin for named clocks.
 /// Each configured domain processes even when player gameplay is paused.
 pub struct TweenDomainsPlugin {
     pub domains: Vec<String>,
 }
 impl Plugin for TweenDomainsPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        if !builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|systems| systems.iter().any(|s| s["name"] == "features.tweens"))
+        {
+            return Err("Install TweenPlugin or FeaturesPlugin before TweenDomainsPlugin".into());
+        }
         if self.domains.is_empty()
             || self.domains.len() > 16
             || self.domains.iter().collect::<BTreeSet<_>>().len() != self.domains.len()
@@ -108,11 +114,13 @@ impl Plugin for TweenDomainsPlugin {
         for (index, name) in self.domains.iter().enumerate() {
             let mut descriptor = SystemDescriptor::new(format!("features.tweens.domain.{name}"))
                 .in_domain(name, ProcessMode::Always)
-                .before("features.sequence")
                 .writes(RUNTIME_TWEENS);
+            if builder.model_registry().contains(crate::SEQUENCE) {
+                descriptor = descriptor.before("features.sequence");
+            }
             for target in builder
                 .extension::<SequenceTargetRegistry>()
-                .ok_or("Install FeaturesPlugin before TweenDomainsPlugin")?
+                .ok_or("Missing tween target registry")?
                 .descriptors()
             {
                 descriptor = descriptor.writes(target.component);
@@ -121,6 +129,10 @@ impl Plugin for TweenDomainsPlugin {
         }
         Ok(())
     }
+}
+
+pub(crate) fn is_registered(builder: &EngineBuilder) -> bool {
+    builder.extension::<TweenContract>().is_some()
 }
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
@@ -139,9 +151,12 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
 }
 
 pub(crate) fn install(builder: &mut EngineBuilder) -> Result<(), String> {
-    let mut descriptor = SystemDescriptor::new("features.tweens")
-        .before("features.sequence")
-        .writes(RUNTIME_TWEENS);
+    let mut descriptor = SystemDescriptor::new("features.tweens").writes(RUNTIME_TWEENS);
+    // The full bundle registers sequence types before installing these systems.
+    // Keep its existing edge; a focused factory has no sequence callback to name.
+    if builder.model_registry().contains(crate::SEQUENCE) {
+        descriptor = descriptor.before("features.sequence");
+    }
     for target in builder
         .extension::<SequenceTargetRegistry>()
         .ok_or("Missing tween target registry")?
@@ -249,7 +264,7 @@ pub fn start_tween(world: &mut EngineWorld, request: TweenRequest) -> Result<Twe
     let captured_clock = domain_clock(world, &request.clock)?;
     let state = world
         .resource::<Tweens>()
-        .ok_or("FeaturesPlugin required for runtime tweens")?;
+        .ok_or("TweenPlugin or FeaturesPlugin required for runtime tweens")?;
     let mut conflicts = Vec::new();
     for (serial, entry) in &state.entries {
         if registry.conflicts(&request.target, &entry.target)? {
