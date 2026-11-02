@@ -403,3 +403,74 @@ fn widths_depth_mask_blend_instance_policies_and_save() {
         std::fs::write(std::path::PathBuf::from(path).join("report.json"),serde_json::to_vec_pretty(&json!({"passed":true,"fixture_sha256":hash(include_bytes!("../../../scripts/fixtures/outline-material.json")),"executable_sha256":hash(&std::fs::read(std::env::current_exe().unwrap()).unwrap()),"cases":lab.reports,"scope":"Native GPU outward square-radius outlines measured in internal pixels. Complete unchanged checkpoints/snapshots, exact restored pixels, depth occlusion and geometric picking. No image-quality/performance claim."})).unwrap()).unwrap();
     }
 }
+
+/// sRGB byte to the linear value an outline style carries.
+fn linear(byte: u8) -> f32 {
+    let c = f32::from(byte) / 255.;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Palette-exact pixel scene (EI-284): `Rgba8UnormSrgb` accumulation with `hdr: off` and
+/// `tone_mapping: none`. The outline pipeline must target that format, and its pixels must be
+/// the sRGB byte triple of the style colour; `hdr: auto` accumulates in float and must agree.
+#[test]
+fn palette_exact_pixel_scene_outlines_equal_the_srgb_bytes_with_and_without_hdr() {
+    // A colour of test-assets/pixel-art/palette/palette48.json.
+    let bytes = [0xf1u8, 0x2b, 0xea];
+    let mut frames = Vec::new();
+    for hdr in ["off", "auto"] {
+        let renderer =
+            pollster::block_on(SceneRenderer::create_native_offscreen([256, 256])).unwrap();
+        let mut lab = Lab {
+            renderer,
+            reports: Vec::new(),
+        };
+        lab.renderer.set_grid(false);
+        lab.renderer.set_gizmos(false);
+        let mut scene = fixture();
+        outline(components(&mut scene), 1, bytes.map(linear));
+        let pipeline = &mut components(&mut scene)["engine.render_pipeline@1"];
+        pipeline.as_object_mut().unwrap().remove("resolution");
+        pipeline["hdr"] = json!(hdr);
+        pipeline["pixel"] =
+            json!({"pixel_world_size":0.0625,"min_internal":[64,64],"max_internal":[64,64]});
+        let (frame, caps) = lab.draw(&format!("palette-exact-hdr-{hdr}"), scene, false);
+        assert_eq!(
+            caps["tone"]["accumulation"],
+            if hdr == "off" {
+                "rgba8unorm_srgb"
+            } else {
+                "rgba16float"
+            }
+        );
+        // k = 4: the 2 m box spans 32 internal pixels (surface x 64..192) and the one-pixel
+        // outline the four surface columns on each side.
+        let row = 128;
+        for x in 60..64 {
+            assert_eq!(
+                pixel(&frame, x, row)[..3],
+                bytes,
+                "hdr {hdr} left outline x{x}"
+            );
+            assert_eq!(
+                pixel(&frame, x + 132, row)[..3],
+                bytes,
+                "hdr {hdr} right outline x{x}"
+            );
+        }
+        assert_ne!(
+            pixel(&frame, 59, row)[..3],
+            bytes,
+            "hdr {hdr}: outline wider than one pixel"
+        );
+        frames.push(frame);
+    }
+    assert_eq!(
+        frames[0].rgba, frames[1].rgba,
+        "hdr auto must give the same bytes as the sRGB scene"
+    );
+}
