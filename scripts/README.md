@@ -956,6 +956,9 @@ See [the iOS guide](../docs/ios-exports.md) for signing bounds and build storage
 fixtures and web bindings, runs real WebGPU/WebGL UI/effects checks and macOS
 native scripted widgets/save/relaunch with exact Wasm replay. It needs an unlocked
 Mac, local browser/GPU/audio access and 12 GiB free build headroom.
+It also measures the UI grid fixture (`fixtures/ui-grid-window.scene.json`) at fit-table
+surfaces with k = 2, 3 and 4: font-pixel blocks of the composed label from the renderer's
+receipt, and, with the window, the receipt's `k` and `origin` in the window's grid.
 `--headless` omits native device execution; `--skip-build` requires current
 artifacts. Optional `--tick-p95-ms`, `--draw-p95-ms`, `--frame-p95-ms` fail
 when either density/backend exceeds the selected budget. Evidence includes

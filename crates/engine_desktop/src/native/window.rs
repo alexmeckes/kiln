@@ -3,7 +3,7 @@ use crate::{
     Result, SaveStore, VerifiedPackage,
     native_audio::{NativeAudio, PreparedAudio},
     native_input::NativeInput,
-    native_ui::NativeUi,
+    native_ui::{NativeUi, PixelFit},
 };
 use engine_core::Engine;
 use engine_render::SceneRenderer;
@@ -215,16 +215,9 @@ fn prepare_devices(
     let previous_camera = renderer.camera_json();
     let drawing = (|| {
         renderer.set_ui_views(frame.layout.view_surfaces(device.scale)?)?;
-        renderer.set_ui_overlay_nearest(frame.bitmap_text);
-        if frame.layout.grid.is_some() {
-            renderer.set_ui_overlay(
-                device.surface[0],
-                device.surface[1],
-                &frame.surface_rgba(device.surface)?,
-            )?;
-        } else {
-            renderer.set_ui_overlay(frame.width, frame.height, &frame.rgba)?;
-        }
+        let overlay = frame.surface_overlay(device.surface);
+        renderer.set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
+        renderer.set_ui_overlay(overlay.size[0], overlay.size[1], &overlay.rgba)?;
         renderer.set_scene_camera(
             engine.presentation_ref(),
             engine_features::follow_camera_view(engine.world())?,
@@ -289,6 +282,12 @@ struct Player {
     focused: bool,
     visible: bool,
     surface_available: bool,
+    // The pixel receipt feeding the UI grid device facts. The renderer has a fit only
+    // after a frame was drawn with the current pipeline and surface, so it is read
+    // again after the first draw following creation, a resize, a scene swap, a
+    // pipeline prepare or a renderer replacement, not every frame.
+    pixel_fit: Option<PixelFit>,
+    pixel_fit_stale: bool,
     // Factories may omit kernel player controls. Like the standalone browser,
     // those applications pause the host loop without adding save authority.
     host_paused: bool,
@@ -628,7 +627,7 @@ impl Player {
             return Ok(());
         }
         let pending = self.pending.take().unwrap();
-        let device = ui_device(&self.window);
+        let device = ui_device(&self.window, self.pixel_fit);
         let result = admission.and_then(|_| match &pending {
             PendingAdmission::World(candidate) => prepare_devices(
                 &mut self.renderer,
@@ -756,6 +755,7 @@ impl Player {
         self.presentation.snap(self.runtime.engine());
         self.presentation_alpha = 1.;
         self.ui = devices.ui;
+        self.pixel_fit_stale = true;
         self.audio.reset()?;
         self.audio.commit(devices.audio)?;
         self.reset_capture();
@@ -1050,6 +1050,7 @@ impl Player {
         self.renderer.resize(width, height)?;
         self.renderer
             .set_logical_size([self.size[0] as f32, self.size[1] as f32])?;
+        self.pixel_fit_stale = true;
         // Window systems may repeat their initial size after input has begun.
         // Only a real logical viewport change invalidates pointer/key capture.
         if changed {
@@ -1086,6 +1087,7 @@ impl Player {
         }
         // No runtime, input, audio, UI capture or save object is replaced.
         self.renderer = candidate;
+        self.pixel_fit_stale = true;
         self.recovery_clock_reset = true;
         Ok(())
     }
@@ -1109,7 +1111,7 @@ impl Player {
         let camera = self.presentation.camera(engine, self.presentation_alpha)?;
         self.renderer.set_scene_camera(&sample.entities, camera);
         let projections = world_ui_projections(&self.renderer, engine, sample.matrices.as_ref())?;
-        let device = ui_device(&self.window);
+        let device = ui_device(&self.window, self.pixel_fit);
         self.ui.set_device(Some(device.clone()));
         let frame = self.ui.render_with_projected_images(
             engine.world(),
@@ -1120,17 +1122,11 @@ impl Player {
         )?;
         self.renderer
             .set_ui_views(frame.layout.view_surfaces(self.scale as f32)?)?;
-        self.renderer.set_ui_overlay_nearest(frame.bitmap_text);
-        if frame.layout.grid.is_some() {
-            self.renderer.set_ui_overlay(
-                device.surface[0],
-                device.surface[1],
-                &frame.surface_rgba(device.surface)?,
-            )?;
-        } else {
-            self.renderer
-                .set_ui_overlay(frame.width, frame.height, &frame.rgba)?;
-        }
+        let overlay = frame.surface_overlay(device.surface);
+        self.renderer
+            .set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
+        self.renderer
+            .set_ui_overlay(overlay.size[0], overlay.size[1], &overlay.rgba)?;
         self.input.set_keyboard_captured(self.ui.input_captured());
         self.renderer.set_presentation_tick(
             engine.tick().saturating_sub(1),
@@ -1151,12 +1147,16 @@ impl Player {
                 self.renderer
                     .prepare_scene_render_pipeline(engine.presentation_ref())?,
             )?;
+            self.pixel_fit_stale = true;
         }
         let result = self.renderer.draw_entities_with_trails(
             &sample.entities,
             &engine_features::extract_particles(engine.world())?,
             &engine_features::extract_trails(engine.world())?,
         );
+        if result.is_ok() && std::mem::take(&mut self.pixel_fit_stale) {
+            self.pixel_fit = renderer_pixel_fit(&self.renderer);
+        }
         if result.is_err()
             && matches!(
                 self.renderer.status(),
@@ -1170,14 +1170,21 @@ impl Player {
     }
 }
 
-fn ui_device(window: &Window) -> engine_features::UiLayoutDevice {
+/// Device facts for grid scenes: the window surface and scale, and the cached pixel
+/// receipt (`Player::pixel_fit`), never parsed per frame.
+fn ui_device(window: &Window, fit: Option<PixelFit>) -> engine_features::UiLayoutDevice {
     let surface = window.inner_size();
-    engine_features::UiLayoutDevice {
-        surface: [surface.width.max(1), surface.height.max(1)],
-        scale: window.scale_factor() as f32,
-        pixel_k: None,
-        align: [0, 0],
-    }
+    PixelFit::device(
+        fit,
+        [surface.width.max(1), surface.height.max(1)],
+        window.scale_factor() as f32,
+    )
+}
+
+/// The renderer's current pixel receipt. It has a fit only after a frame was drawn
+/// with the current pipeline and surface.
+fn renderer_pixel_fit(renderer: &SceneRenderer) -> Option<PixelFit> {
+    PixelFit::from_capabilities(&serde_json::from_str(&renderer.capabilities_json()).ok()?)
 }
 
 fn logical_size(width: u32, height: u32, scale: f64) -> Result<[u32; 2]> {
@@ -1870,13 +1877,14 @@ pub(super) fn run(
         runtime.engine().presentation_ref(),
         engine_features::follow_camera_view(runtime.engine().world())?,
     );
+    let initial_pixel_fit = renderer_pixel_fit(&renderer);
     let devices = prepare_devices(
         &mut renderer,
         &audio,
         &resources.ui_images,
         runtime.engine(),
         size,
-        ui_device(&window),
+        ui_device(&window, initial_pixel_fit),
         runtime.paused(),
     )?;
     let capture_trace = script.is_some() || options.report.is_some();
@@ -1913,6 +1921,8 @@ pub(super) fn run(
         focused: true,
         visible: true,
         surface_available: true,
+        pixel_fit: initial_pixel_fit,
+        pixel_fit_stale: true,
         host_paused: false,
         trace: Vec::new(),
         capture_trace,

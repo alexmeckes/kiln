@@ -6,7 +6,9 @@ import hashlib
 import importlib.util
 import json
 import math
+import os
 from pathlib import Path
+import shutil
 import struct
 import sys
 import zlib
@@ -97,6 +99,113 @@ def prepare(output, artifacts):
     write(resources / 'desktop.json', config)
     return resources, texture_id, audio
 
+GRID_FIXTURE = ROOT / 'scripts/fixtures/ui-grid-window.scene.json'
+GRID_ATLAS = ROOT / 'scripts/fixtures/ui-stylized-atlas.png'
+# Fit-table surfaces (test-assets/pixel-art/fit/fit-table.json) with k = 2, 3 and 4.
+GRID_SURFACES = ([750, 1334], [828, 1792], [1080, 1920])
+# The fixture label is an 'A' (3 x 5 font pixels, 10 of them set) at bitmap scale 2.
+GRID_GLYPH = (3, 5, 10, 2)
+
+def grid_rows():
+    table = read(ROOT / 'test-assets/pixel-art/fit/fit-table.json')['rows']
+    return [next(row for row in table if row['surface'] == surface) for surface in GRID_SURFACES]
+
+def font_blocks(path, k):
+    """Measure the composed label: every font pixel is one scale x k block, nothing else is white."""
+    width, height, pixels = helper.png_rgba(path)
+    white = [(i % width, i // width) for i in range(width * height) if pixels[4 * i:4 * i + 4] == b'\xff\xff\xff\xff']
+    columns, rows_, set_pixels, scale = GRID_GLYPH
+    block = scale * k
+    xs, ys = [x for x, _ in white], [y for _, y in white]
+    extent = (max(xs) - min(xs) + 1, max(ys) - min(ys) + 1)
+    check(extent == (columns * block, rows_ * block) and len(white) == set_pixels * block * block,
+          f'{path.name}: font pixels are not uniform {block} px blocks (extent {extent}, {len(white)} white pixels)')
+    lit = set(white)
+    for axis in (0, 1):
+        for x, y in white:
+            step = (1, 0) if axis == 0 else (0, 1)
+            before = (x - step[0], y - step[1])
+            if before not in lit:
+                run = 0
+                while (x + run * step[0], y + run * step[1]) in lit:
+                    run += 1
+                check(run % block == 0, f'{path.name}: run of {run} px is not a multiple of {block}')
+    return {'k': k, 'block': block, 'extent': extent, 'white_pixels': len(white)}
+
+def check_grid_captures(output, rows):
+    """The grid label composed over a real pixel-mode frame, from the renderer's receipt (offscreen)."""
+    directory = output / 'grid-captures'
+    os.environ['HK_GRID_CAPTURE_DIR'] = str(directory)
+    try:
+        run(output, ['cargo', 'test', '-p', 'engine_desktop', '--features', 'capture', '--locked', '-j2',
+                     'native_ui::grid_tests::a_grid_label_over_a_pixel_mode_frame_is_exact_at_k_two_three_and_four',
+                     '--', '--exact'], 'grid-captures')
+    finally:
+        del os.environ['HK_GRID_CAPTURE_DIR']
+    return [font_blocks(directory / f"grid-label-k{row['k']}-{row['surface'][0]}x{row['surface'][1]}.png", row['k'])
+            for row in rows]
+
+def grid_resources(output, resources):
+    """The prepared native package with the grid fixture as its scene."""
+    grid = output / 'grid-resources'
+    shutil.copytree(resources, grid)
+    player = grid / 'player'
+    atlas = GRID_ATLAS.read_bytes()
+    atlas_id = hashlib.sha256(atlas).hexdigest()
+    fixture = read(GRID_FIXTURE)
+    check(atlas_id in json.dumps(fixture), 'The grid fixture font does not name the fixture atlas')
+    # The native fixture application needs its own scene content; the grid entities join it.
+    scene = read(player / 'scene.json')
+    check(not set(scene['entities']) & set(fixture['entities']), 'Grid fixture ids collide with the native fixture')
+    scene['entities'].update(fixture['entities'])
+    # Pixel mode is a block of the fixture's one render pipeline.
+    pipeline = scene['entities']['cb000000-0000-4000-8000-000000000007']['components']['engine.render_pipeline@1']
+    pipeline['pixel'] = read(ROOT / 'test-assets/pixel-art/fit/fit-table.json')['settings']
+    path = f'assets/{atlas_id}.png'
+    (player / path).write_bytes(atlas)
+    write(player / 'scene.json', scene)
+    assets = read(player / 'assets.index.json')
+    assets.append({'asset_id': atlas_id, 'kind': 'texture', 'path': path, 'bytes': len(atlas)})
+    write(player / 'assets.index.json', assets)
+    config = read(grid / 'desktop.json')
+    names = [entry['path'] for entry in config['payloads']] + [path]
+    config['payloads'] = [{'path': name, 'bytes': len((player / name).read_bytes()),
+                           'sha256': hashlib.sha256((player / name).read_bytes()).hexdigest()} for name in names]
+    write(grid / 'desktop.json', config)
+    return grid, config
+
+def check_grid_window(output, artifacts, resources, rows):
+    """The desktop window paints the grid fixture at k = 2, 3, 4 with the receipt's k and origin.
+
+    A window surface cannot be read back, so the proof compares what the window resolved
+    (ui_stats grid and device) with the renderer's pixel receipt in the same report; the
+    composed pixels are measured by check_grid_captures."""
+    grid, config = grid_resources(output, resources)
+    common = [artifacts.native, '--resources', grid, '--data-dir', output / 'grid-saves']
+    run(output, [*common, '--verify'], 'grid-verify')
+    probe = helper.run_player(output, common, [{'op': 'step'}] * 3, 'grid-scale', 'grid-scale-script.json')
+    scale = probe['ui_stats']['device']['scale']
+    sizes = [[round(side / scale) for side in row['surface']] for row in rows]
+    config.update(width=sizes[0][0], height=sizes[0][1])
+    write(grid / 'desktop.json', config)
+    cases = []
+    for row, (width, height) in zip(rows, sizes):
+        tape = [{'op': 'step'}] * 2 + [{'op': 'resize', 'width': width, 'height': height}] + [{'op': 'step'}] * 5
+        name = f"grid-window-k{row['k']}"
+        native = helper.run_player(output, common, tape, name, f'{name}-script.json')
+        pixel, stats = native['renderer']['pixel'], native['ui_stats']
+        check(stats['device']['surface'] == row['surface'],
+              f"{name}: the window surface {stats['device']['surface']} is not the fit-table surface {row['surface']}")
+        check(pixel['active'] and pixel['k'] == row['k'] and pixel['origin'] == row['origin'],
+              f'{name}: the receipt differs from the fit table: {pixel}')
+        check(stats['device']['pixel_k'] == pixel['k'] and stats['device']['align'] == pixel['origin']
+              and stats['grid']['divisor'] == pixel['k'], f'{name}: the window did not pass the receipt: {stats}')
+        check(all((stats['grid']['origin'][axis] - pixel['origin'][axis]) % pixel['k'] == 0 for axis in (0, 1)),
+              f'{name}: the UI pixel grid is off the world pixel grid: {stats}')
+        check(stats['grid_frame_oversized'] is False, f'{name}: unexpected oversized fallback')
+        cases.append({'k': pixel['k'], 'surface': row['surface'], 'origin': pixel['origin'], 'grid': stats['grid']})
+    return cases
+
 def click(x, y):
     return [{'op': 'pointer', 'x': x, 'y': y}, {'op': 'button', 'down': True}, {'op': 'button', 'down': False}]
 
@@ -128,6 +237,8 @@ def execute(output, args, report):
         if getattr(args, name) is not None:
             browser_command += ['--' + name.replace('_', '-'), str(getattr(args, name))]
     run(output, browser_command, 'browser', timeout=600)
+    rows = grid_rows()
+    report['grid'] = {'captures': check_grid_captures(output, rows)}
     if not args.headless:
         tape = [
             {'op': 'step'}, *click(100, 90), {'op': 'step'},
@@ -152,6 +263,7 @@ def execute(output, args, report):
         entities = native['final']['snapshot']['scene']['entities']
         values = [entities[uid(i)]['components']['engine.ui_widget_state@1']['value'] for i in range(1, 6)]
         check(values == [{'kind': 'text', 'value': 'Pilot Café'}, {'kind': 'toggle', 'value': True}, {'kind': 'number', 'value': 0.5}, {'kind': 'selection', 'value': 'b'}, {'kind': 'selections', 'value': ['a']}], values)
+        report['grid']['window'] = check_grid_window(output, artifacts, resources, rows)
         report['native'] = {'passed': True, 'presented_frames': native['presented_frames'], 'relaunch_frames': relaunch['presented_frames'], 'values': values, 'audio': audio_stats, 'parity': helper.compare_wasm(output)}
     report.update(passed=True, build_ran=not args.skip_build, native_scope='not_run' if args.headless else 'scripted macOS input/UI/audio/save and exact Wasm replay', browser=read(output / 'browser/report.json'))
 

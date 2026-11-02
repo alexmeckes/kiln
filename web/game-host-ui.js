@@ -24,6 +24,18 @@ const rgba = (color) =>
     .slice(0, 3)
     .map((v) => Math.round(clamp(v, 0, 1) * 255))
     .join(',')},${clamp(color[3], 0, 1)})`;
+// Rust's drag feedback rects are in layout units: UI pixels in a grid scene, which sit at
+// `(o + x·d) / dpr` CSS pixels and are `d / dpr` CSS pixels wide, like every other node.
+export function dragFeedbackStyle(rect, grid, dpr = 1) {
+  const factor = grid?.points_per_unit || 1,
+    origin = grid?.origin?.map((v) => v / dpr) || [0, 0];
+  return {
+    left: `${origin[0] + rect[0] * factor}px`,
+    top: `${origin[1] + rect[1] * factor}px`,
+    width: `${rect[2] * factor}px`,
+    height: `${rect[3] * factor}px`,
+  };
+}
 const emptyReport = () => ({ viewport: [1, 1], elements: {}, focus_order: [], diagnostics: [] });
 
 // Font records have no runtime/host ownership. Delayed completion may populate
@@ -841,12 +853,10 @@ export class GameHostUi {
       return element;
     };
     const place = (element, rect) =>
-      Object.assign(element.style, {
-        left: `${rect[0]}px`,
-        top: `${rect[1]}px`,
-        width: `${rect[2]}px`,
-        height: `${rect[3]}px`,
-      });
+      Object.assign(
+        element.style,
+        dragFeedbackStyle(rect, this.report.grid, globalThis.devicePixelRatio || 1),
+      );
     this.dragGhost ??= node('ghost');
     this.dragGhost.textContent = feedback.caption;
     const font = this.simulation.ui_default_font_family();
@@ -1033,7 +1043,16 @@ export class GameHostUi {
       report,
       paint?.text_outline,
       paint?.text_shadow,
-      report.bitmap ? [bounds.left, bounds.top, this.report.viewport, this.report.grid] : null,
+      // Outside a grid the canvas is rasterized per device pixel.
+      report.bitmap
+        ? [
+            bounds.left,
+            bounds.top,
+            this.report.viewport,
+            this.report.grid,
+            globalThis.devicePixelRatio || 1,
+          ]
+        : null,
     ]);
     if (values.textReport === signature) return;
     // Render only Rust-provided runs and coordinates. No HTML parsing, browser
