@@ -7,6 +7,17 @@ use engine_model::{ToonShading, ToonTextureMode};
 pub(super) const PARAMETER_COUNT: usize = 56;
 /// Lane of the `settings.y` texture mode (0 none, 1 multiply, 2 row_index).
 pub(super) const TEXTURE_MODE_LANE: usize = 41;
+/// Material parameter lane of the shading (`occlusion.y`: 0 PBR, 1 unlit, 2 toon), as
+/// `material::Values::parameters` writes it.
+pub(super) const SHADING_LANE: usize = 9;
+
+/// Whether the material binds its colour map through the undecoded view for `row_index`.
+/// Only a toon-shaded material reads the red byte as a row; dormant toon settings on a
+/// PBR or unlit material keep the decoded sRGB view.
+pub(super) fn row_index_view(key: &super::MaterialKey) -> bool {
+    f32::from_bits(key.parameters[SHADING_LANE]) > 1.5
+        && f32::from_bits(key.toon_parameters[TEXTURE_MODE_LANE]) > 1.5
+}
 
 #[cfg(test)]
 pub(super) fn parameters(toon: Option<&ToonShading>) -> [u32; PARAMETER_COUNT] {
@@ -121,7 +132,15 @@ mod tests {
         for index in 1..thresholds.len() {
             let mut threshold = thresholds[index];
             if dither > 0. {
-                threshold += slide * (thresholds[index] - thresholds[index - 1]);
+                // Down by the band below's width, up by the band above's (the top
+                // boundary has none and uses the band below's).
+                let upper = index + 1 < thresholds.len() && slide > 0.;
+                threshold += slide
+                    * if upper {
+                        thresholds[index + 1] - thresholds[index]
+                    } else {
+                        thresholds[index] - thresholds[index - 1]
+                    };
             }
             if intensity >= threshold {
                 band = index;
@@ -210,6 +229,61 @@ mod tests {
             .filter(|cell| reference_band(&thresholds, 0.375, 1., cell % 4, cell / 4) == 1)
             .collect();
         assert_eq!(upper, [0, 2, 8, 10]);
+    }
+    #[test]
+    fn dither_on_an_uneven_ramp_stays_within_one_band() {
+        let plain =
+            |thresholds: &[f32], intensity: f32| reference_band(thresholds, intensity, 0., 0, 0);
+        for thresholds in [
+            &[0., 1., 1.1][..],
+            &[0., 0.1, 0.4, 0.5],
+            &[0., 0.05, 2., 2.01],
+        ] {
+            for step in 0..=1200 {
+                let intensity = step as f32 * 0.002;
+                let undithered = plain(thresholds, intensity);
+                for cell in 0..16 {
+                    let band = reference_band(thresholds, intensity, 1., cell % 4, cell / 4);
+                    assert!(
+                        band.abs_diff(undithered) <= 1,
+                        "{thresholds:?} at {intensity}: cell {cell} band {band}, plain {undithered}"
+                    );
+                }
+            }
+        }
+        // Above every threshold of [0, 1, 1.1] no cell falls to band 0.
+        let bands: Vec<usize> = (0..16)
+            .map(|cell| reference_band(&[0., 1., 1.1], 1.12, 1., cell % 4, cell / 4))
+            .collect();
+        assert!(bands.iter().all(|band| *band >= 1), "{bands:?}");
+        // The GPU case: [0, 0.1, 0.4, 0.5] at 0.51875 puts Bayer ranks 0..10 in band 3
+        // and ranks 11..15 in band 2; the 0.4 boundary slides up by at most half of 0.1.
+        let thresholds = [0., 0.1, 0.4, 0.5];
+        let bands: Vec<usize> = (0..16)
+            .map(|cell| reference_band(&thresholds, 0.51875, 1., cell % 4, cell / 4))
+            .collect();
+        assert_eq!(bands.iter().filter(|band| **band == 3).count(), 11);
+        assert_eq!(bands.iter().filter(|band| **band == 2).count(), 5);
+    }
+    #[test]
+    fn only_toon_shading_binds_the_undecoded_colour_view() {
+        use engine_model::MaterialShading;
+        let key = |shading, mode: f32| {
+            let values = super::super::material::Values {
+                shading,
+                ..Default::default()
+            };
+            let mut key = super::super::MaterialKey::new(
+                std::array::from_fn(|_| super::super::TextureKey::White),
+                values.parameters(false),
+            );
+            key.toon_parameters[TEXTURE_MODE_LANE] = mode.to_bits();
+            key
+        };
+        assert!(row_index_view(&key(MaterialShading::Toon, 2.)));
+        assert!(!row_index_view(&key(MaterialShading::Toon, 1.)));
+        assert!(!row_index_view(&key(MaterialShading::Pbr, 2.)));
+        assert!(!row_index_view(&key(MaterialShading::Unlit, 2.)));
     }
     #[test]
     fn glint_wins_at_or_above_its_threshold() {

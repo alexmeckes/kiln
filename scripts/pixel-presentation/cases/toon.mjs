@@ -199,16 +199,45 @@ async function glint(ctx) {
   ];
 }
 
-// An f64 reference for the band at an internal pixel; ramps THRESHOLDS.
-function referenceBand(intensity, dither, x, y) {
+// An uneven ramp: the 0.4 boundary has a 0.3-wide band below and a 0.1-wide band above.
+const UNEVEN = [0, 0.1, 0.4, 0.5];
+const UNEVEN_INTENSITY = 0.51875;
+// An f64 reference for the band at an internal pixel. A boundary slides down by the band
+// below's width and up by the band above's (the top boundary uses the band below).
+function referenceBand(thresholds, intensity, dither, x, y) {
   const bayer = (BAYER[y % 4][x % 4] + 0.5) / 16;
+  const slide = (bayer - 0.5) * dither;
   let band = 0;
-  for (let j = 1; j < THRESHOLDS.length; j++) {
-    let threshold = THRESHOLDS[j];
-    if (dither > 0) threshold += (bayer - 0.5) * dither * (THRESHOLDS[j] - THRESHOLDS[j - 1]);
+  for (let j = 1; j < thresholds.length; j++) {
+    let threshold = thresholds[j];
+    if (dither > 0) {
+      const width =
+        slide > 0 && j + 1 < thresholds.length
+          ? thresholds[j + 1] - thresholds[j]
+          : thresholds[j] - thresholds[j - 1];
+      threshold += slide * width;
+    }
     if (intensity >= threshold) band = j;
   }
   return band;
+}
+// Compare the 12×16 box at internal column x0 with the reference: pixels per band, or
+// the first wrong pixel.
+function ditheredBox(image, ramp, overscan, x0, bandAt) {
+  const counts = [0, 0, 0, 0];
+  for (let y = TOP; y < TOP + 16; y++)
+    for (let x = x0; x < x0 + 12; x++) {
+      const band = bandAt(x + overscan, y + overscan);
+      counts[band] += 1;
+      const want = ramp[0][band];
+      for (let sy = 0; sy < K; sy++)
+        for (let sx = 0; sx < K; sx++) {
+          const got = rgb(image, x * K + sx, y * K + sy);
+          if (got.some((value, i) => value !== want[i]))
+            return { ok: false, detail: `pixel (${x}, ${y}) is [${got}], expected [${want}]` };
+        }
+    }
+  return { ok: true, counts };
 }
 async function dither(ctx) {
   const ramp = ctx.data.ramp;
@@ -225,33 +254,21 @@ async function dither(ctx) {
   ];
   const assertions = [];
   boxes.forEach(([d, intensity], n) => {
-    const x0 = 2 + 16 * n;
-    let upper = 0;
-    let wrong = null;
-    for (let y = TOP; y < TOP + 16; y++)
-      for (let x = x0; x < x0 + 12; x++) {
-        const band = referenceBand(intensity, d, x + overscan, y + overscan);
-        upper += band === 2 ? 1 : 0;
-        const want = ramp[0][band];
-        for (let sy = 0; sy < K; sy++)
-          for (let sx = 0; sx < K; sx++) {
-            const got = rgb(image, x * K + sx, y * K + sy);
-            if (!wrong && got.some((value, i) => value !== want[i]))
-              wrong = `pixel (${x}, ${y}) is [${got}], expected [${want}]`;
-          }
-      }
+    const result = ditheredBox(image, ramp, overscan, 2 + 16 * n, (x, y) =>
+      referenceBand(THRESHOLDS, intensity, d, x, y),
+    );
     assertions.push(
       assertion(
         `dither ${d} at intensity ${intensity} matches the Bayer reference`,
-        wrong === null,
-        wrong ?? `${upper} of 192 pixels in band 2`,
+        result.ok,
+        result.ok ? `${result.counts[2]} of 192 pixels in band 2` : result.detail,
       ),
     );
   });
   const upperCells = (intensity, d) => {
     let count = 0;
     for (let c = 0; c < 16; c++)
-      count += referenceBand(intensity, d, c % 4, Math.floor(c / 4)) === 2;
+      count += referenceBand(THRESHOLDS, intensity, d, c % 4, Math.floor(c / 4)) === 2;
     return count;
   };
   const cells = [
@@ -265,6 +282,21 @@ async function dither(ctx) {
       "the pattern's coverage follows the distance to the boundary",
       cells.join() === '16,10,6,12',
       `${cells.join(' ')} cells`,
+    ),
+  );
+  // On the uneven ramp a fully lit surface (band 3) dithers only into band 2.
+  const uneven = await draw(ctx, 'uneven');
+  const result = ditheredBox(uneven, ramp, overscan, 2, (x, y) =>
+    referenceBand(UNEVEN, UNEVEN_INTENSITY, 1, x, y),
+  );
+  const ok = result.ok && result.counts.join() === '0,0,60,132';
+  assertions.push(
+    assertion(
+      'an uneven ramp dithers a lit surface one band at most',
+      ok,
+      result.ok
+        ? `[${result.counts.join(', ')}] pixels per band${ok ? '' : ', expected [0, 0, 60, 132]'}`
+        : result.detail,
     ),
   );
   return assertions;

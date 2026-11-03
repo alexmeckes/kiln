@@ -80,13 +80,20 @@ fn _engine_toon_color(pixel: vec2<f32>, intensity: f32, glint: f32, instance_row
     let dither = _engine_toon.glint.w;
     var slide = 0.;
     if dither > 0. { slide = (_engine_toon_bayer(pixel) - 0.5) * dither; }
+    let count = u32(_engine_toon.settings.x);
     var band = 0u;
     for (var index = 1u; index < 8u; index += 1u) {
-        if index >= u32(_engine_toon.settings.x) { break; }
+        if index >= count { break; }
         var threshold = _engine_toon.thresholds[index / 4u][index % 4u];
         if dither > 0. {
-            // Slide the boundary by up to half the band's width below it.
-            threshold += slide * (threshold - _engine_toon.thresholds[(index - 1u) / 4u][(index - 1u) % 4u]);
+            // Slide the boundary down by up to half the band below it, or up by up to
+            // half the band above it (the top boundary uses the band below), so a slid
+            // boundary never passes its neighbour and a pixel moves at most one band.
+            var width = threshold - _engine_toon.thresholds[(index - 1u) / 4u][(index - 1u) % 4u];
+            if slide > 0. && index + 1u < count {
+                width = _engine_toon.thresholds[(index + 1u) / 4u][(index + 1u) % 4u] - threshold;
+            }
+            threshold += slide * width;
         }
         if intensity >= threshold { band = index; }
     }

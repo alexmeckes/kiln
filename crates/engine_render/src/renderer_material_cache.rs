@@ -25,8 +25,7 @@ impl From<&MaterialKey> for Resources {
             environment_texture: key.environment_texture.clone(),
             lightmap_texture: key.lightmap_texture.clone(),
             toon_palette: key.toon_palette.clone(),
-            toon_row_index: f32::from_bits(key.toon_parameters[super::toon::TEXTURE_MODE_LANE])
-                > 1.5,
+            toon_row_index: super::toon::row_index_view(key),
         }
     }
 }
@@ -64,12 +63,19 @@ mod tests {
             |k| k.environment_texture = TextureKey::External("d".repeat(64)),
             |k| k.lightmap_texture = TextureKey::External("e".repeat(64)),
             |k| k.toon_palette = TextureKey::External("f".repeat(64)),
-            |k| k.toon_parameters[super::super::toon::TEXTURE_MODE_LANE] = 2f32.to_bits(),
+            |k| {
+                k.parameters[super::super::toon::SHADING_LANE] = 2f32.to_bits();
+                k.toon_parameters[super::super::toon::TEXTURE_MODE_LANE] = 2f32.to_bits();
+            },
         ];
         for change in mutations {
             let mut key = base.clone();
             change(&mut key);
             assert!(Resources::from(&base) != Resources::from(&key));
         }
+        // A dormant row_index on a PBR material binds the same (sRGB) views.
+        let mut dormant = base.clone();
+        dormant.toon_parameters[super::super::toon::TEXTURE_MODE_LANE] = 2f32.to_bits();
+        assert!(Resources::from(&base) == Resources::from(&dormant));
     }
 }

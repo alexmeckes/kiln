@@ -320,6 +320,7 @@ impl SceneRenderer {
                     // Revalidate live references even on a transform-buffer cache hit.
                     let (_, material, _, _, _) =
                         self.instance_part_material(e, &set.mesh, &asset.parts[*index])?;
+                    self.count_toon_row_clamp(e, asset.parts[*index].material_name.as_deref());
                     batches.push(Batch {
                         skin: None,
                         material: self.attach_environment(

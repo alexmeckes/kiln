@@ -466,20 +466,65 @@ fn dither_bars() -> Vec<(String, Value)> {
         })
         .collect()
 }
-/// The band an f64 reference picks at an internal pixel; ramps `THRESHOLDS`.
-fn reference_band(intensity: f64, dither: f64, x: u32, y: u32) -> usize {
+/// An uneven ramp: the 0.4 boundary has a 0.3-wide band below and a 0.1-wide band above.
+const UNEVEN: [f64; 4] = [0., 0.1, 0.4, 0.5];
+/// Above every threshold of `UNEVEN`, midway between two Bayer steps of the top boundary.
+const UNEVEN_INTENSITY: f64 = 0.51875;
+fn uneven_bar() -> Vec<(String, Value)> {
+    vec![bar(
+        1,
+        -0.75,
+        [0.375, 0.5],
+        material(UNEVEN_INTENSITY, json!({"dither": 1, "thresholds": UNEVEN})),
+    )]
+}
+/// The band an f64 reference picks at an internal pixel. A boundary slides down by the
+/// band below's width and up by the band above's (the top boundary uses the band below).
+fn reference_band(thresholds: &[f64], intensity: f64, dither: f64, x: u32, y: u32) -> usize {
     let bayer = (f64::from(BAYER[(y % 4) as usize][(x % 4) as usize]) + 0.5) / 16.;
+    let slide = (bayer - 0.5) * dither;
     let mut band = 0;
-    for j in 1..THRESHOLDS.len() {
-        let mut threshold = THRESHOLDS[j];
+    for j in 1..thresholds.len() {
+        let mut threshold = thresholds[j];
         if dither > 0. {
-            threshold += (bayer - 0.5) * dither * (THRESHOLDS[j] - THRESHOLDS[j - 1]);
+            let width = if slide > 0. && j + 1 < thresholds.len() {
+                thresholds[j + 1] - thresholds[j]
+            } else {
+                thresholds[j] - thresholds[j - 1]
+            };
+            threshold += slide * width;
         }
         if intensity >= threshold {
             band = j;
         }
     }
     band
+}
+/// Compare the 12×16 box at internal column `x0` with the reference; the count of
+/// pixels in each band, or the first wrong pixel.
+fn dithered_box(
+    image: &Image,
+    ramp: &[Vec<Rgb>],
+    overscan: u32,
+    x0: u32,
+    band_at: impl Fn(u32, u32) -> usize,
+) -> Result<[usize; 4], String> {
+    let mut counts = [0; 4];
+    for y in TOP..TOP + 16 {
+        for x in x0..x0 + 12 {
+            let band = band_at(x + overscan, y + overscan);
+            counts[band] += 1;
+            // Every surface pixel of the internal pixel carries the colour.
+            let want = ramp[0][band];
+            for (sx, sy) in (0..K).flat_map(|a| (0..K).map(move |b| (a, b))) {
+                let got = image.rgb(x * K + sx, y * K + sy);
+                if got != want {
+                    return Err(format!("pixel ({x}, {y}) is {got:?}, expected {want:?}"));
+                }
+            }
+        }
+    }
+    Ok(counts)
 }
 fn dither(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
     let ramp = load_ramp(ctx)?;
@@ -493,33 +538,18 @@ fn dither(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
     let boxes = [(0., 0.425), (1., 0.425), (1., 0.375), (0.5, 0.425)];
     let mut assertions = Vec::new();
     for (n, (d, intensity)) in boxes.iter().enumerate() {
-        let x0 = 2 + 16 * n as u32;
-        let mut upper = 0;
-        let mut wrong = None;
-        for y in TOP..TOP + 16 {
-            for x in x0..x0 + 12 {
-                let band = reference_band(*intensity, *d, x + overscan, y + overscan);
-                upper += usize::from(band == 2);
-                // Every surface pixel of the internal pixel carries the colour.
-                let want = ramp[0][band];
-                for (sx, sy) in (0..K).flat_map(|a| (0..K).map(move |b| (a, b))) {
-                    let got = image.rgb(x * K + sx, y * K + sy);
-                    if got != want && wrong.is_none() {
-                        wrong = Some(format!("pixel ({x}, {y}) is {got:?}, expected {want:?}"));
-                    }
-                }
-            }
-        }
-        assertions.push(Assertion::check(
+        let result = dithered_box(&image, &ramp, overscan, 2 + 16 * n as u32, |x, y| {
+            reference_band(&THRESHOLDS, *intensity, *d, x, y)
+        });
+        assertions.push(Assertion::from(
             &format!("dither {d} at intensity {intensity} matches the Bayer reference"),
-            wrong.is_none(),
-            wrong.unwrap_or_else(|| format!("{upper} of 192 pixels in band 2")),
+            result.map(|counts| format!("{} of 192 pixels in band 2", counts[2])),
         ));
     }
     // dither 0 is the plain step; 1.0 at +0.025 is 10 of 16 cells, -0.025 is 6.
     let upper_cells = |intensity: f64, d: f64| {
         (0..16)
-            .filter(|c| reference_band(intensity, d, c % 4, c / 4) == 2)
+            .filter(|c| reference_band(&THRESHOLDS, intensity, d, c % 4, c / 4) == 2)
             .count()
     };
     assertions.push(Assertion::check(
@@ -535,6 +565,25 @@ fn dither(ctx: &mut Ctx) -> Result<Vec<Assertion>, String> {
             upper_cells(0.375, 1.),
             upper_cells(0.425, 0.5)
         ),
+    ));
+    // On the uneven ramp a fully lit surface (band 3) dithers only into band 2: the 0.4
+    // boundary slides up by at most half of the 0.1 band above it, never past 0.5, so no
+    // pixel reaches band 1 (sliding by the 0.3 band below would put ranks 14 and 15 there).
+    let uneven = draw(ctx, "uneven", &scene(uneven_bar(), FRONT, 0.), "uneven")?;
+    let result = dithered_box(&uneven, &ramp, overscan, 2, |x, y| {
+        reference_band(&UNEVEN, UNEVEN_INTENSITY, 1., x, y)
+    });
+    assertions.push(Assertion::from(
+        "an uneven ramp dithers a lit surface one band at most",
+        result.and_then(|counts| {
+            if counts == [0, 0, 60, 132] {
+                Ok(format!("{counts:?} pixels per band"))
+            } else {
+                Err(format!(
+                    "{counts:?} pixels per band, expected [0, 0, 60, 132]"
+                ))
+            }
+        }),
     ));
     Ok(assertions)
 }

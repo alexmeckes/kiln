@@ -70,9 +70,10 @@ second toon component. They are inert unless authored.
   at mip zero (`textureLoad`, UV wrapped as repeat, the entity's UV0 transform applied)
   is the base row for that texel and replaces `row` and `parts`; `row_offset` and the
   instance row still add, and the sum clamps. Green, blue and alpha do not select rows
-  (alpha still drives the alpha mode). The colour map is bound through its undecoded
-  view for this mode, so the byte is the row. Admission requires the entity to name a
-  loaded `color_texture`. The texture should be a lossless 8-bit PNG: JPEG artefacts
+  (alpha still drives the alpha mode). The colour map of a toon-shaded material is bound
+  through its undecoded view for this mode, so the byte is the row. Admission requires a
+  toon-shaded entity to name a loaded `color_texture`. A dormant `row_index` on a PBR or
+  unlit material changes nothing: its colour map keeps the decoded sRGB view. The texture should be a lossless 8-bit PNG: JPEG artefacts
   change the byte. Material-authored external textures always use the shared
   repeat/trilinear sampler, so "nearest, mip-free" is not an authorable property here;
   the integer fetch makes the sampler irrelevant.
@@ -83,19 +84,25 @@ second toon component. They are inert unless authored.
   inline `bands`. `H` is the half vector of the sun direction and the eye vector; local
   lights do not contribute.
 - `dither`: 0..1, default 0. For each boundary `j` the threshold slides per pixel by
-  `(bayer - 0.5) * dither * (threshold[j] - threshold[j-1])`, where
-  `bayer = (rank + 0.5) / 16` for the 4x4 Bayer matrix at the pixel's `(x mod 4, y mod 4)`.
-  A pixel takes the highest band whose slid threshold it reaches, so the dithered zone
-  around a boundary spans `dither` times the width of the band below it and each band
-  keeps its palette colours. This is the pattern and the **target-pixel coordinates** of
+  `s * width`, where `s = (bayer - 0.5) * dither`, `bayer = (rank + 0.5) / 16` for the
+  4x4 Bayer matrix at the pixel's `(x mod 4, y mod 4)`, and `width` is the band below
+  (`threshold[j] - threshold[j-1]`) when `s <= 0` or the band above
+  (`threshold[j+1] - threshold[j]`) when `s > 0`; the top boundary has no band above
+  and uses the band below. A pixel takes the highest band whose slid threshold it
+  reaches. A slid boundary stays within half a band of where it was, so it never passes
+  a neighbouring boundary, a pixel lands at most one band from its undithered band on
+  any ramp, and each band keeps its palette colours. On a ramp of equal widths the
+  dithered zone around a boundary spans `dither` times the band width. This is the
+  pattern and the **target-pixel coordinates** of
   the `engine.dither_fade@1` LOD fade: the render target includes the pixel block's
   `overscan`, so visible internal pixel `(x, y)` uses cell
   `((x + overscan) mod 4, (y + overscan) mod 4)`; the `pixel.overscan` receipt reports it.
 
 The `toon_shading` capability receipt lists the new fields and `row_clamped`: the number
-of toon draws in the last view whose authored row plus `row_offset` lay past the atlas
-(including `parts`). Rows that resolve on the GPU, from an instance lane or a texel,
-clamp there and are not counted.
+of toon-shaded draws in the last view (one per entity, GLB part, instance-set part or
+burst part) whose authored row plus `row_offset` lay past the atlas (including `parts`).
+Dormant toon settings on PBR or unlit materials are not counted. Rows that resolve on
+the GPU, from an instance lane or a texel, clamp there and are not counted.
 
 ## Instance rows and lifetime
 
