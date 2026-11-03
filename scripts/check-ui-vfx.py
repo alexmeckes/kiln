@@ -323,7 +323,7 @@ def execute(output, args, report):
         values = [entities[uid(i)]['components']['engine.ui_widget_state@1']['value'] for i in range(1, 6)]
         check(values == [{'kind': 'text', 'value': 'Pilot Café'}, {'kind': 'toggle', 'value': True}, {'kind': 'number', 'value': 0.5}, {'kind': 'selection', 'value': 'b'}, {'kind': 'selections', 'value': ['a']}], values)
         report['grid']['window'] = check_grid_window(output, artifacts, resources)
-        report['native'] = {'passed': True, 'presented_frames': native['presented_frames'], 'relaunch_frames': relaunch['presented_frames'], 'values': values, 'audio': audio_stats, 'parity': helper.compare_wasm(output)}
+        report['native'] = {'passed': True, 'presented_frames': native['presented_frames'], 'relaunch_frames': relaunch['presented_frames'], 'values': values, 'audio': audio_stats, 'parity': helper.compare_wasm(output, ('native.json', 'relaunch.json'))}
     report.update(passed=True, build_ran=not args.skip_build, native_scope='not_run' if args.headless else 'scripted macOS input/UI/audio/save and exact Wasm replay', browser=read(output / 'browser/report.json'))
 
 def main():
