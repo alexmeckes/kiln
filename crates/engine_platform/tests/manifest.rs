@@ -339,3 +339,23 @@ fn name_patterns_and_counts() {
     manifest.placements[0].format = AdFormat::AppOpen;
     assert!(registers(manifest).is_ok());
 }
+
+/// EI-328: `Int` bounds are range-checked without `i64::abs`, so `i64::MIN` is refused
+/// instead of panicking (debug) or wrapping into acceptance (release).
+#[test]
+fn config_int_bounds_refuse_i64_min() {
+    let int_key = |min: i64, max: i64, default: i64| {
+        let mut manifest = fixture_manifest();
+        manifest.remote_config = vec![ConfigKey {
+            key: "wide".into(),
+            ty: ConfigType::Int { min, max },
+            default: ConfigValue::Int(default),
+        }];
+        manifest
+    };
+    let limit = 9_007_199_254_740_991_i64;
+    assert!(int_key(i64::MIN, 0, 0).validate().is_err());
+    assert!(int_key(0, i64::MAX, 0).validate().is_err());
+    assert!(int_key(-limit - 1, 0, 0).validate().is_err());
+    assert!(int_key(-limit, limit, 0).validate().is_ok());
+}

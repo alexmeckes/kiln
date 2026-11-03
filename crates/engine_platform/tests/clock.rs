@@ -275,3 +275,14 @@ fn a_sample_at_the_integer_limit_never_extrapolates_past_it() {
         step(&mut engine, vec![], &[]);
     }
 }
+
+/// EI-352: `local_day` neither panics nor wraps for any caller input.
+#[test]
+fn local_day_holds_at_the_edges_of_the_domain() {
+    assert_eq!(api::local_day(u64::MAX, 840), 213_503_982_335);
+    assert_eq!(api::local_day(u64::MAX, -840), 213_503_982_334);
+    assert_eq!(api::local_day(0, -840), -1);
+    assert_eq!(api::local_day(0, 0), 0);
+    assert_eq!(api::local_day(86_399_999 - 420 * 60_000, 420), 0);
+    assert_eq!(api::local_day(86_400_000 - 420 * 60_000, 420), 1);
+}
