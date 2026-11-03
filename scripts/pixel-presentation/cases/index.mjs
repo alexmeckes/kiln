@@ -3,5 +3,6 @@
 import { cases as fit } from './fit.mjs';
 import { cases as palette } from './palette.mjs';
 import { cases as snap } from './snap.mjs';
+import { cases as toon } from './toon.mjs';
 
-export const cases = { ...fit, ...palette, ...snap };
+export const cases = { ...fit, ...palette, ...snap, ...toon };
