@@ -45,7 +45,7 @@ Approved designs remain distinct from executable APIs:
 | --- | --- |
 | [Platform services](platform-services.md) | SDK purchases, ads, consent/ATT, notifications, analytics and remote configuration remain planned. |
 | [Mobile embedding hosts](mobile-hosts.md) | The C ABI header and compatibility checks exist; the replacement embedding runtime and SDK hosts remain planned. Use the existing [Android](mobile-exports.md) and [iOS](ios-exports.md) export contracts. |
-| [Pixel presentation](pixel-presentation.md) | Explicit instance sets, analytic bursts, bounded material toon ramps and silhouettes are implemented; integer pixel fitting, overscanned targets, pixel views, tone bypass and LUT grading are implemented. Pixel-mode camera snapping/picking and crease outlines remain planned. Existing sprites, particles and rendering features retain their own contracts. |
+| [Pixel presentation](pixel-presentation.md) | Explicit instance sets, analytic bursts, bounded material toon ramps (with GLB part rows, row-index textures, glint and band dither) and silhouettes are implemented; integer pixel fitting, overscanned targets, pixel views, tone bypass and LUT grading are implemented. Pixel-mode camera snapping/picking and crease outlines remain planned. Existing sprites, particles and rendering features retain their own contracts. |
 | [Stylized UI](ui-stylized.md) | Collection interaction, face states, bitmap fonts, text effects, UI pixel grids, presentation motion and overshoot are implemented. Target-specific checks and remaining bounds are in the guide. |
 | [Release pipeline](release-pipeline.md) and [device lab](device-lab.md) | Store signing/upload automation and the proposed device-lab system remain planned; existing package/check scripts have narrower documented scope. |
 
@@ -81,8 +81,10 @@ These bounded silhouettes are separate from the frozen pixel/crease design.
 
 [Toon materials](toon-materials.md) add 2..8 lighting bands, inline linear colors
 or immutable sRGB palette atlases, and per-instance/burst row selection. Shared
-alpha, emission, fog and post-processing remain explicit; palette-exact LDR and
-the full pixel-presentation design remain separate.
+alpha, emission, fog and post-processing remain explicit. GLB material-name part rows,
+the `row_index` base-texture mode, a Blinn glint and Bayer band dither are optional
+fields of the same `toon` object (the frozen `engine.toon_shading@1` folded in); outline
+strength and the rest of the full pixel-presentation design remain separate.
 
 [Unlit 3D materials and selectable tone mapping](unlit-materials.md) provide
 independent `shading: "unlit"` and `post.tone_mapping: "none"` options, preserving

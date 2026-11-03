@@ -47,3 +47,17 @@ the dither crossfade. The example's `--palette FILE.json` replaces `palette48.js
 their strips were generated from. The LUT strips are admitted as texture assets under
 their sha256 ids, and `fixture.json` carries their bytes for the browser check. See
 `palette/README.md` for the strip layout.
+
+## `toon/`
+
+`toon/make_toon.py` (Python 3.9 standard library, deterministic; `--check` compares) writes
+the data the `toon/` cases share: `ramp.json` and `ramp.png` (a 4-band by 4-row ramp
+atlas of 16 distinct colours, none magenta, the cases' clear colour), `rowindex.png` (a
+4×4 base-colour texture whose red byte is a Latin square of rows 0..3, with decoy green and
+blue) and `kit.glb` (one mesh, two primitives named `body` and `trim`, two 0.5 m boxes).
+The cases render face-on boxes, a quad and a sphere under one directional light in pixel
+mode at 64×64 internal (k = 4), so intensity equals `light_scale` and each colour names
+its row and band. They check part rows and a colour-only row swap, a sphere whose pixel
+set is the ramp colours, texel rows, glint on both sides of its threshold and per-pixel
+Bayer dither against independent references. The Bayer cell of a visible pixel includes
+the pixel block's overscan (see [toon materials](../../docs/toon-materials.md)).

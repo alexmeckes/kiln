@@ -451,7 +451,9 @@ fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
     var color = base;
     if _engine_surface.occlusion.y > 1.5 {
         let intensity = _engine_toon_intensity(input, n, l, nl, shadow);
-        color = _engine_toon_color(intensity, input.instance_metadata.x, base);
+        let glint = _engine_toon_glint(n, l, v, shadow);
+        let texel_row = _engine_toon_texel_row(_engine_mapped_uv(0u, effect.uv, input.uv1));
+        color = _engine_toon_color(input.clip.xy, intensity, glint, input.instance_metadata.x, texel_row, base);
     } else if _engine_surface.occlusion.y < 0.5 {
         var reflected = vec3<f32>(0.);
         if _engine_image_lighting.sh[0].w>0.5 {

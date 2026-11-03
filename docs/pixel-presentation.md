@@ -2,11 +2,13 @@
 
 Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Design drafted 2026-10-26, frozen 2026-10-26. Explicit instance sets and analytic
 bursts are implemented; see [their executable contract](instance-rendering.md).
-The `render_pipeline.pixel` block, full toon schema and full outline design below remain planned.
+The `render_pipeline.pixel` block and full outline design below remain planned; the toon schema is implemented on `engine.material@1` (see below).
 [Material silhouettes](material-outlines.md) implement a separate bounded color/width
 contract; they do not implement the crease or strength-multiplier schema below.
 [Material toon ramps](toon-materials.md) implement a smaller independent contract
-on `engine.material@1`; they do not implement the frozen `engine.toon_shading@1` schema.
+on `engine.material@1`. The rest of the frozen `engine.toon_shading@1` schema (part rows,
+`row_index`, glint, dither) is folded into `engine.material@1.toon` and implemented there;
+outline strength remains planned.
 [Independent world resolution](render-resolution.md),
 [compensated orthographic scrolling](render-resolution.md#compensated-scrolling-and-overscan),
 and [unlit materials with ACES bypass](unlit-materials.md) are implemented as
@@ -302,7 +304,7 @@ Remove the per-frame entity clone; put receipts behind a diagnostics flag; pool 
 | `render_pipeline.pixel` (fit, overscan, snap, outlines, `pixel_rect` views) | `engine_model` schema; `engine_render` (`renderer_pixel.rs`) | A | none | `engine_model` bound tests; fit table, snap reconstruction and residual range in `engine_render` unit tests; component route; renderer route |
 | `render_pipeline.post.tone_mapping`, `post.lut` | `engine_model`; `engine_render` tone module | A | `post.lut.texture`, `post.lut.blend_to` (texture, optional) | bound tests; 48 unlit colours byte-exact; identity LUT identical; ACES goldens unchanged; renderer route |
 | `render_pipeline.environment.shadow` | `engine_model`; `engine_render` | A | none | bound tests; shadows shift exactly with the image; renderer route |
-| `engine.toon_shading@1` | `engine_model`; `engine_render` (`renderer_toon.rs`); material names in `engine_assets` | A | `palette` (texture, optional) | CPU band-selection reference; lit sphere pixel set equals the ramp colours; component and renderer routes |
+| `engine.toon_shading@1` (**folded into `engine.material@1.toon`**: the fields `parts`, `texture_mode: "row_index"`, `glint` and `dither` are on that component's `toon` object, see [toon materials](toon-materials.md); no second component is registered; `mode` is `shading`, `#rrggbb` `bands` stay linear `bands`, and `outline` is PX-9) | `engine_model` (`material.rs`); `engine_render` (`renderer_toon.rs`); material names in `engine_assets` | A | `palette` (texture, optional) | CPU band-selection reference; lit sphere pixel set equals the ramp colours; component and renderer routes |
 | `engine.pixel_snap@1` | `engine_model`; `engine_render` | A | `group` entity reference, declared with `retain_entity_references_on_delete: true`: deleting the group root leaves the field unchanged and members draw unsnapped while the root is missing ([entity lifecycle](entity-lifecycle.md#explicit-reference-cleanup)) | sub-texel motion moves in whole texels; component route with a deleted-root case; renderer route |
 | `engine.dither_fade@1` | `engine_model`; `engine_render` | A | none | coverage 0, 50 and 100% within ±1/16; complementary crossfade covers once; `mesh_lod` combination rejected; component and renderer routes |
 | `engine.sprite@1` fields (`orientation`, `pixel_scale`, `depth`, `alpha`, `outline_ids`) | `engine_model` (`presentation2d.rs`); `engine_render`; `engine_cli` `engine sprites` | A | existing atlas texture | 16×24 frame covers exactly 16×24 internal pixels at any residual; existing sprite goldens unchanged; component and renderer routes; CLI preparation tests |
@@ -317,7 +319,7 @@ Game systems write bursts, activity hints and visible ranges before presentation
 
 ## Asset and entity references
 
-New fields that name content-hash assets join the built-in declarations (the same contract as `register_component_asset_references`, [asset dependencies](asset-dependencies.md)), so validation and export include them even while dormant (for example a LUT used only at night or an instance table revealed later): `instance_set.table` (instance_table) and `instance_set.mesh` (mesh), `instance_burst.mesh` (mesh), `toon_shading.palette` (texture), `render_pipeline.post.lut.texture` and `post.lut.blend_to` (texture). `pixel_snap.group` is the only new entity reference; its policy is in the register above, and captures keep it as an authored UUID. No other new field names an entity.
+New fields that name content-hash assets join the built-in declarations (the same contract as `register_component_asset_references`, [asset dependencies](asset-dependencies.md)), so validation and export include them even while dormant (for example a LUT used only at night or an instance table revealed later): `instance_set.table` (instance_table) and `instance_set.mesh` (mesh), `instance_burst.mesh` (mesh), `material.toon.palette` (texture; the folded `toon_shading.palette`), `render_pipeline.post.lut.texture` and `post.lut.blend_to` (texture). `pixel_snap.group` is the only new entity reference; its policy is in the register above, and captures keep it as an authored UUID. No other new field names an entity.
 
 ## Verification
 

@@ -62,6 +62,7 @@ impl SceneRenderer {
                 for (index, part) in parts {
                     let (features, material, color, roughness, metallic) =
                         self.instance_part_material(e, &source.mesh, part)?;
+                    self.count_toon_row_clamp(e, part.material_name.as_deref());
                     if features.blended() {
                         return Err(error(
                             "Analytic bursts require opaque or cutout mesh materials",

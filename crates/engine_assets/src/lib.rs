@@ -46,6 +46,8 @@ pub const MAX_CLIP_TICKS: u32 = 36_000;
 pub const MAX_ANIMATION_KEYS: usize = 250_000;
 pub const MAX_BAKED_SAMPLES: usize = 1_000_000;
 pub const SAMPLE_RATE: u32 = 60;
+/// Longest glTF material name kept on a primitive, in bytes.
+pub const MAX_MATERIAL_NAME_BYTES: usize = 64;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -126,6 +128,10 @@ pub struct Vertex {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Material {
+    /// The glTF material name when it is 1..=64 bytes; longer names cannot key a
+    /// toon part mapping and stay `None`. Never read by rendering defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub color: [f32; 3],
     pub roughness: f32,
     pub metallic: f32,

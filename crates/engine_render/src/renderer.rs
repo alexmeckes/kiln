@@ -270,6 +270,8 @@ struct Mesh {
     emissive_texture: Option<usize>,
     occlusion_texture: Option<usize>,
     features: material::Values,
+    /// glTF material name, the key of a toon material's `parts` mapping.
+    material_name: Option<String>,
     has_uv: bool,
     has_uv1: bool,
 }
@@ -628,6 +630,8 @@ pub struct SceneRenderer {
     skin_layout: wgpu::BindGroupLayout,
     identity_skin: SkinBinding,
     skin_draws: usize,
+    /// Toon materials this frame whose authored row + offset lay past the atlas.
+    toon_row_clamped: std::cell::Cell<u32>,
     skin_vertices: usize,
     texture_layout: wgpu::BindGroupLayout,
     soft_layout: wgpu::BindGroupLayout,
@@ -1289,6 +1293,7 @@ impl SceneRenderer {
             skin_layout,
             identity_skin,
             skin_draws: 0,
+            toon_row_clamped: std::cell::Cell::new(0),
             skin_vertices: 0,
             texture_layout,
             soft_layout,
@@ -1529,7 +1534,7 @@ impl SceneRenderer {
             "uniform_bytes":std::mem::size_of::<lighting2d::Uniforms>()
         });
         value["outlines"] = serde_json::json!({"supported":true,"maximum_owners":outline::MAX_OWNERS,"active_owners":self.outline_frame.count(),"pass_count":self.outline_pass_count,"width_internal_pixels":[1,4],"shape":"outward square/Chebyshev dilation","identity":"exact sorted entity owner and 16-bit instance index; no hashes","source":"opaque/mask 3D geometry; blend styles dormant","instances":"entity, instance and none; burst indices aligned across mesh parts","order":"after opaque before transparency, sprites and post","fog":"outline color is linear unlit; no additional fog","prepass":"RGBA8 packed24 depth plus RGBA8 exact32 identity MRT","extra_target_bytes_per_pixel":4,"style_uniform_bytes_per_view":outline::STYLE_BYTES,"pipeline_preparation":"eager renderer/program admission; no optional targets/style buffers/passes without eligible source","batching":"outlined automatic batches split by owner; explicit instance tables retain buffers across style edits"});
-        value["toon_shading"] = serde_json::json!({"supported":true,"bands":[2,8],"palette":"sRGB atlas, integer mip-zero fetch; alpha ignored","row":"clamp(base row + row offset + instance palette row, 0, atlas height - 1)","inline":"linear RGB; row selection ignored","lighting":"Lambert luminance directional + bounded local lights with shadows; ambient hemisphere; no image/specular/lightmap contribution","max_fragment_textures":14,"row_variation":"instance lane; no material batch split or static table upload"});
+        value["toon_shading"] = serde_json::json!({"supported":true,"bands":[2,8],"palette":"sRGB atlas, integer mip-zero fetch; alpha ignored","row":"clamp(base row + row offset + instance palette row, 0, atlas height - 1)","inline":"linear RGB; row selection ignored","lighting":"Lambert luminance directional + bounded local lights with shadows; ambient hemisphere; no image/specular/lightmap contribution","max_fragment_textures":14,"row_variation":"instance lane; no material batch split or static table upload","parts":"GLB material name -> base row for meshes with an authored material","texture_modes":["none","multiply","row_index"],"row_index":"base-color red byte, integer mip-zero fetch from the undecoded view; replaces row and parts","glint":"Blinn light_scale*lum(sun)*max(N.H,0)^shininess*shadow at or above threshold replaces the ramp colour","dither":"boundary slides by (bayer-0.5)*dither times the band width below (down) or above (up; the top boundary uses below), internal 4x4 Bayer grid; at most one band from the plain step","row_clamped":self.toon_row_clamped.get(),"row_clamped_scope":"last view; one per toon-shaded draw or mesh part whose authored row + offset lies past the atlas; dormant PBR/unlit toon settings, instance-lane and texel rows are not counted"});
         value["sprites"] = serde_json::json!({"quad_count":self.sprite_count,"batch_count":self.sprite_batch_count,"maximum_quads":engine_model::MAX_2D_QUADS + engine_features::MAX_WORLD_PARTICLES as usize,"maximum_sprite_tile_quads":engine_model::MAX_2D_QUADS,"maximum_particle_quads":engine_features::MAX_WORLD_PARTICLES,"blend":"straight alpha in linear scene accumulation before shared post","atlas_sampling":"clamp to frame, mip zero; nearest or linear","order":"layer, world Z, UUID, tile index","picking":"sprite rectangle, deformed skin triangles or occupied tile; no alpha mask","compositing":"2D layer after 3D transparent content, before bloom/tone/FXAA"});
         value["sprites"]["visibility"] = serde_json::json!(self.sprite_visibility);
         value["sprites"]["visibility_scope"] = "last view; sprite/tile cells only; skipped tile cells include empty slots; picking and asset residency are unculled".into();
@@ -3022,8 +3027,12 @@ impl SceneRenderer {
             }
             let maps = std::array::from_fn(|index| {
                 let map = self.texture_maps(&key.textures[index]);
+                // Toon row_index reads the colour map's red byte as an integer, so it
+                // needs the undecoded view.
+                let row_index =
+                    index == 0 && toon::row_index_view(&key.parameters, &key.toon_parameters);
                 (
-                    if index == 1 || index == 2 || index == 4 {
+                    if index == 1 || index == 2 || index == 4 || row_index {
                         &map.linear
                     } else {
                         &map.srgb
@@ -3076,8 +3085,9 @@ impl SceneRenderer {
                 },
             );
             self.material_binding_creations = self.material_binding_creations.saturating_add(1);
-            self.material_uniform_upload_bytes =
-                self.material_uniform_upload_bytes.saturating_add(864);
+            self.material_uniform_upload_bytes = self
+                .material_uniform_upload_bytes
+                .saturating_add(672 + (toon::PARAMETER_COUNT * 4) as u64);
             self.materials.insert(key, binding);
         }
         Ok(())
@@ -3097,7 +3107,9 @@ impl SceneRenderer {
             }) {
                 return Err(error("Toon shading requires toon settings"));
             }
-            if let Some(toon) = e.material_features.as_ref().and_then(|f| f.toon.as_ref()) {
+            if let Some(features) = e.material_features.as_ref()
+                && let Some(toon) = &features.toon
+            {
                 toon.validate().map_err(error)?;
                 if let Some(id) = &toon.palette {
                     let texture = self
@@ -3105,6 +3117,15 @@ impl SceneRenderer {
                         .get(id)
                         .ok_or_else(|| error(format!("Toon palette {id} is not admitted")))?;
                     toon::validate_palette(texture.size, toon.thresholds.len()).map_err(error)?;
+                }
+                // A dormant row_index on a PBR or unlit material reads no texture.
+                if features.shading == engine_model::MaterialShading::Toon
+                    && toon.texture_mode == engine_model::ToonTextureMode::RowIndex
+                    && e.color_texture.is_none()
+                {
+                    return Err(error(
+                        "Toon row_index needs a base-color texture whose red byte selects the row",
+                    ));
                 }
             }
             let vertex_program = e.surface.as_ref().is_some_and(|surface| {
@@ -3425,6 +3446,32 @@ impl SceneRenderer {
         &self,
         e: &RenderEntity,
     ) -> Result<(material::Values, MaterialKey), RenderError> {
+        self.authored_part_material(e, None)
+    }
+    /// Count one emitted toon-shaded draw (entity, GLB part, instance-set or burst part)
+    /// whose authored row plus `row_offset` lies past its atlas. Dormant toon settings on
+    /// PBR or unlit materials draw no ramp and are not counted.
+    fn count_toon_row_clamp(&self, e: &RenderEntity, material_name: Option<&str>) {
+        let Some(features) = e.material_features.as_ref() else {
+            return;
+        };
+        if features.shading != engine_model::MaterialShading::Toon {
+            return;
+        }
+        if let Some(toon) = &features.toon
+            && let Some(texture) = toon.palette.as_ref().and_then(|id| self.textures.get(id))
+            && toon::row_clamped(toon, material_name, texture.size[1])
+        {
+            self.toon_row_clamped.set(self.toon_row_clamped.get() + 1);
+        }
+    }
+    /// `authored_material` for a GLB primitive whose material is named `material_name`:
+    /// a toon material's `parts` row replaces its `row` for that primitive.
+    fn authored_part_material(
+        &self,
+        e: &RenderEntity,
+        material_name: Option<&str>,
+    ) -> Result<(material::Values, MaterialKey), RenderError> {
         let features = e.material_features.as_ref();
         let values = features.map(material::Values::authored).unwrap_or_default();
         let textures = [
@@ -3439,7 +3486,7 @@ impl SceneRenderer {
             self.attach_surface(MaterialKey::new(textures, parameters), e.surface.as_ref())?;
         self.outline_frame.apply(e, &mut key.parameters);
         if let Some(toon) = features.and_then(|f| f.toon.as_ref()) {
-            key.toon_parameters = toon::parameters(Some(toon));
+            key.toon_parameters = toon::part_parameters(Some(toon), material_name);
             key.toon_palette = self.external_texture(toon.palette.as_deref())?;
         }
         if let Some(t) = &e.terrain
@@ -5135,6 +5182,7 @@ impl SceneRenderer {
             (self.effective_camera().target - self.effective_camera().eye()).normalize();
         let mut skin_bindings = Vec::new();
         self.skin_draws = 0;
+        self.toon_row_clamped.set(0);
         self.skin_vertices = 0;
         self.morph_vertices = 0;
         let mut morph_buffers = BTreeMap::new();
@@ -5238,7 +5286,8 @@ impl SceneRenderer {
                         (part.color, part.roughness, part.metallic)
                     };
                     let (features, material) = if e.material_override {
-                        self.authored_material(e)?
+                        self.count_toon_row_clamp(e, part.material_name.as_deref());
+                        self.authored_part_material(e, part.material_name.as_deref())?
                     } else {
                         let textures = [
                             part.color_texture,
@@ -5345,6 +5394,7 @@ impl SceneRenderer {
                 admitted_instances =
                     material::admit_instances(admitted_instances, 1).map_err(error)?;
                 let (features, material) = self.authored_material(e)?;
+                self.count_toon_row_clamp(e, None);
                 let material = self.attach_environment(material, e, selected_environment)?;
                 if material
                     .textures
@@ -6376,6 +6426,7 @@ fn mesh(
         occlusion_texture: None,
         has_uv1: false,
         features: material::Values::default(),
+        material_name: None,
         has_uv: true,
     }
 }

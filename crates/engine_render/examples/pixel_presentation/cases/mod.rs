@@ -6,11 +6,13 @@ use crate::Case;
 mod fit;
 mod palette;
 mod snap;
+mod toon;
 
 pub fn all() -> Vec<Case> {
     let mut cases = Vec::new();
     cases.extend(fit::cases());
     cases.extend(palette::cases());
     cases.extend(snap::cases());
+    cases.extend(toon::cases());
     cases
 }

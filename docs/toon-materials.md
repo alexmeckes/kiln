@@ -20,6 +20,10 @@ registered material contract before applying a guarded scene edit.
 }
 ```
 
+Optional fields, each omitted at its default so documents that do not use them
+serialize and hash exactly as before: `parts`, `texture_mode: "row_index"`, `glint`
+and `dither` ([below](#glb-part-rows-row-index-glint-and-dither)).
+
 ## Ramp contract
 
 Supply exactly one of `bands` or `palette`. Inline `bands` are **linear RGB**
@@ -47,6 +51,59 @@ it by the existing linear base color, decoded base-color texture and terrain
 color. Material opacity, masks, depth, transparency and geometric picking retain
 their existing contracts. Emission, fog and post-processing still apply.
 
+## GLB part rows, row index, glint and dither
+
+These fields fold the remainder of the frozen `engine.toon_shading@1` design into
+`engine.material@1.toon` ([register](pixel-presentation.md#schema-register)); there is no
+second toon component. They are inert unless authored.
+
+- `parts`: at most 16 entries, GLB material name (1..64 bytes) to row 0..255. An
+  entity with an authored material and a GLB mesh draws each primitive with the row of
+  its glTF material name, else `row`. `engine_assets` keeps the name on
+  `Material.name` (absent for unnamed materials and for names over 64 bytes, which
+  cannot key a mapping). The final row is
+  `min(part row (or row) + row_offset + instance palette_row, atlas_height - 1)`. A
+  name with no mapping uses `row`; a mapped name no primitive has is ignored. Inline
+  `bands` have one row, so `parts` has no effect there. The legacy static GLB path
+  carries no names.
+- `texture_mode: "row_index"` (palette atlas only): the base-color texture's **red byte**
+  at mip zero (`textureLoad`, UV wrapped as repeat, the entity's UV0 transform applied)
+  is the base row for that texel and replaces `row` and `parts`; `row_offset` and the
+  instance row still add, and the sum clamps. Green, blue and alpha do not select rows
+  (alpha still drives the alpha mode). The colour map of a toon-shaded material is bound
+  through its undecoded view for this mode, so the byte is the row. Admission requires a
+  toon-shaded entity to name a loaded `color_texture`. A dormant `row_index` on a PBR or
+  unlit material changes nothing: its colour map keeps the decoded sRGB view. The texture should be a lossless 8-bit PNG: JPEG artefacts
+  change the byte. Material-authored external textures always use the shared
+  repeat/trilinear sampler, so "nearest, mip-free" is not an authorable property here;
+  the integer fetch makes the sampler irrelevant.
+- `glint`: `{threshold (0, 64], color, shininess 1..1024}`. The Blinn term
+  `light_scale * lum(sun) * max(N.H, 0)^shininess * shadow` is compared with
+  `threshold`; at or above it the glint `color` replaces the ramp colour entirely
+  (it is not multiplied by the base color). `color` is **linear RGB** in [0,1], like
+  inline `bands`. `H` is the half vector of the sun direction and the eye vector; local
+  lights do not contribute.
+- `dither`: 0..1, default 0. For each boundary `j` the threshold slides per pixel by
+  `s * width`, where `s = (bayer - 0.5) * dither`, `bayer = (rank + 0.5) / 16` for the
+  4x4 Bayer matrix at the pixel's `(x mod 4, y mod 4)`, and `width` is the band below
+  (`threshold[j] - threshold[j-1]`) when `s <= 0` or the band above
+  (`threshold[j+1] - threshold[j]`) when `s > 0`; the top boundary has no band above
+  and uses the band below. A pixel takes the highest band whose slid threshold it
+  reaches. A slid boundary stays within half a band of where it was, so it never passes
+  a neighbouring boundary, a pixel lands at most one band from its undithered band on
+  any ramp, and each band keeps its palette colours. On a ramp of equal widths the
+  dithered zone around a boundary spans `dither` times the band width. This is the
+  pattern and the **target-pixel coordinates** of
+  the `engine.dither_fade@1` LOD fade: the render target includes the pixel block's
+  `overscan`, so visible internal pixel `(x, y)` uses cell
+  `((x + overscan) mod 4, (y + overscan) mod 4)`; the `pixel.overscan` receipt reports it.
+
+The `toon_shading` capability receipt lists the new fields and `row_clamped`: the number
+of toon-shaded draws in the last view (one per entity, GLB part, instance-set part or
+burst part) whose authored row plus `row_offset` lay past the atlas (including `parts`).
+Dormant toon settings on PBR or unlit materials are not counted. Rows that resolve on
+the GPU, from an instance lane or a texel, clamp there and are not counted.
+
 ## Instance rows and lifetime
 
 `row` and `row_offset` are integers in [0,255], default zero. Atlas row selection is
@@ -63,10 +120,11 @@ Exact saves still require compatible catalogs, simulation and initial content.
 
 ## Color and scope
 
-This adds the bounded material ramp primitive, not the complete frozen
-[pixel-presentation design](pixel-presentation.md). There is no row-index base
-texture mode, glint, dithering, outline, GLB part-name ramp mapping or new GLB
-extension import. Sprites and particle billboard paths retain their own shading.
+This is the bounded material ramp primitive plus the folded remainder of the frozen
+[toon schema](pixel-presentation.md): part rows, the row-index texture mode, glint and
+band dither. Outline strength, `#rrggbb` bands, a separate `mode` (use `shading`) and new
+GLB extensions are not part of it. Sprites and particle billboard paths retain their own
+shading.
 
 Use [tone bypass](unlit-materials.md) with neutral exposure/adjustments when
 checking swatches. Fog, bloom, alpha blending and output filtering can alter
@@ -96,6 +154,14 @@ sampling, lighting, alpha, batching and restoration. Default-rendering regressio
 uses the previous unlit helper's pre-change baseline and same-backend comparison.
 Browser checks own and close their browser/server in `finally`.
 
+
+The pixel-presentation cases `toon/parts`, `toon/sphere_ramp`, `toon/row_index`,
+`toon/glint` and `toon/dither` (`scripts/check-pixel-presentation.py`,
+`scripts/check-pixel-presentation-browser.mjs`, fixtures in
+`test-assets/pixel-art/toon/`) check the folded fields against independent references:
+exact part rows and a colour-only row swap, a lit sphere whose pixel set is the ramp
+colours, texel rows, glint on both sides of its threshold, and per-pixel Bayer dither.
+The CPU reference unit tests are `renderer_toon.rs`'s tests.
 
 ## Recorded GPU acceptance (2026-10-28)
 

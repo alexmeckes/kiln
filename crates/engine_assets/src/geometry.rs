@@ -469,6 +469,10 @@ fn material(material: gltf::Material<'_>, path: &str) -> ParseResult<Material> {
         )?,
     ];
     Ok(Material {
+        name: material
+            .name()
+            .filter(|name| (1..=MAX_MATERIAL_NAME_BYTES).contains(&name.len()))
+            .map(str::to_owned),
         color: [factor[0], factor[1], factor[2]],
         roughness: pbr.roughness_factor(),
         metallic: pbr.metallic_factor(),

@@ -179,3 +179,31 @@ fn uv1_occlusion_and_per_map_texture_transforms_preserve_source_contract() {
     assert_eq!(p.material.texture_transforms[4].scale, [2., 0.5]);
     assert_eq!(p.material.texture_transforms[4].tex_coord, 1);
 }
+
+#[test]
+fn material_names_are_kept_only_when_they_can_key_a_toon_part() {
+    let named = |name: &str| {
+        let mut f = Fixture::new();
+        f.document["materials"] = json!([{"name": name}]);
+        f.document["meshes"][0]["primitives"][0]["material"] = json!(0);
+        CharacterAsset::parse(&f.bytes()).unwrap().primitives[0]
+            .material
+            .clone()
+    };
+    assert_eq!(named("body").name.as_deref(), Some("body"));
+    assert_eq!(
+        named(&"n".repeat(64)).name.as_deref(),
+        Some(&*"n".repeat(64))
+    );
+    assert_eq!(named(&"n".repeat(65)).name, None);
+    assert_eq!(named("").name, None);
+    // No name serializes to no key, so unnamed materials report exactly as before.
+    let unnamed = CharacterAsset::parse(&Fixture::new().bytes()).unwrap();
+    assert_eq!(unnamed.primitives[0].material.name, None);
+    assert!(
+        serde_json::to_value(&unnamed.primitives[0].material)
+            .unwrap()
+            .get("name")
+            .is_none()
+    );
+}

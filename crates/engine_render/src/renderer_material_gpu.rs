@@ -113,7 +113,7 @@ pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         ty: wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
-            min_binding_size: wgpu::BufferSize::new(192),
+            min_binding_size: wgpu::BufferSize::new((super::toon::PARAMETER_COUNT * 4) as u64),
         },
         count: None,
     });
@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Parameters>(), 208);
         assert_eq!(
             std::mem::size_of::<[f32; super::super::toon::PARAMETER_COUNT]>(),
-            192
+            224
         );
     }
 }
