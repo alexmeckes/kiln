@@ -1,5 +1,7 @@
 use engine_core::{Component, EngineBuilder, InputState, Plugin, SystemDescriptor};
-use engine_features::{FeaturesPlugin, SessionContext, WORLD, request_scene_transition};
+use engine_features::{
+    FeaturesPlugin, SessionContext, WORLD, WORLD_ARCHIVE, request_scene_transition,
+};
 use engine_model::{EntityDef, Scene};
 use engine_runtime::session::{SessionPhase, WorldBundle, WorldSession};
 use serde::{Deserialize, Serialize};
@@ -833,4 +835,348 @@ fn preload_hints_use_registered_assets_without_startup_or_state_changes() {
             .is_err(),
         "Actual travel still executes the refusing destination startup"
     );
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct PlatformSeen {
+    recorded: bool,
+    states: Vec<String>,
+}
+
+fn platform_builder() -> EngineBuilder {
+    use engine_platform::api;
+    use engine_platform::manifest::{Placement, PlatformManifest};
+    use engine_platform::wire::{AdFormat, PlatformRequest};
+    let mut builder = builder();
+    builder
+        .register_action(
+            "ask",
+            "Make one owned and one unowned platform request",
+            0.,
+            1.,
+        )
+        .unwrap();
+    builder
+        .register_action("take", "Take the first request's result", 0., 1.)
+        .unwrap();
+    builder
+        .register_resource("test.platform_seen@1", PlatformSeen::default(), |_| Ok(()))
+        .unwrap();
+    engine_platform::install(
+        &mut builder,
+        PlatformManifest {
+            placements: vec![Placement {
+                key: "feast".into(),
+                format: AdFormat::Rewarded,
+            }],
+            ..PlatformManifest::default()
+        },
+    )
+    .unwrap();
+    builder
+        .add_system(SystemDescriptor::new("test.platform"), |world, tick| {
+            if tick.input.action("ask") > 0. {
+                let owner = world.entity_lifetime(META).ok_or("Missing owner entity")?;
+                let show = PlatformRequest::AdsShow {
+                    format: AdFormat::Rewarded,
+                    placement: "feast".into(),
+                };
+                api::request(world, show, Some(&owner)).map_err(|e| e.to_string())?;
+                api::request(world, PlatformRequest::PurchasesRestore {}, None)
+                    .map_err(|e| e.to_string())?;
+            }
+            if tick.input.action("take") > 0. {
+                api::take_result(world, engine_platform::state::RequestId(1));
+            }
+            // What this world saw of the carried requests at its first system tick.
+            if !world.resource::<PlatformSeen>().unwrap().recorded {
+                let states: Vec<String> = (1..=2)
+                    .map(|id| {
+                        api::request_state(world, engine_platform::state::RequestId(id))
+                            .map(|record| serde_json::to_string(&record.state).unwrap())
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                let seen = world.resource_mut::<PlatformSeen>().unwrap();
+                seen.recorded = true;
+                seen.states = states;
+            }
+            Ok(())
+        })
+        .unwrap();
+    builder
+}
+
+const HOST: engine_platform::Uuid = engine_platform::Uuid::from_u128(0x5e55);
+
+fn platform_session_info() -> engine_platform::wire::SessionInfo {
+    let mut capabilities = BTreeMap::new();
+    for service in engine_platform::wire::Service::ALL {
+        capabilities.insert(
+            *service,
+            engine_platform::wire::CapabilityInfo {
+                available: true,
+                reason: None,
+            },
+        );
+    }
+    engine_platform::wire::SessionInfo {
+        instance: engine_platform::Uuid::from_u128(0x1457),
+        platform: engine_platform::wire::Platform::Mock,
+        app_version: "1.0.0".into(),
+        build: 1,
+        os: "test".into(),
+        device_class: engine_platform::wire::DeviceClass::Desktop,
+        locale: "en-US".into(),
+        test_mode: true,
+        capabilities,
+        launch: engine_platform::wire::Launch {
+            cold: true,
+            from_notification: None,
+            previous_exit: engine_platform::wire::PreviousExit::Clean,
+            adopted_cloud: None,
+        },
+    }
+}
+
+#[test]
+fn platform_owned_requests_abandoned_on_travel() {
+    use engine_platform::state::{PlatformOwners, PlatformState};
+    use engine_platform::wire::{HostMessage, ReceiptCode};
+    let mut session = WorldSession::from_builder(bundle(), 17, platform_builder()).unwrap();
+    let host = HOST;
+    let info = platform_session_info();
+    session
+        .step(InputState {
+            actions: BTreeMap::new(),
+            messages: vec![HostMessage::Session(info).to_input_message(host, None)],
+        })
+        .unwrap();
+    session
+        .step(InputState {
+            actions: BTreeMap::from([("ask".into(), 1.)]),
+            messages: Vec::new(),
+        })
+        .unwrap();
+    let platform = |session: &WorldSession| {
+        session
+            .active()
+            .engine()
+            .world()
+            .resource::<PlatformState>()
+            .unwrap()
+            .clone()
+    };
+    let before = platform(&session);
+    assert_eq!(before.requests.records.len(), 2);
+    assert!(
+        before
+            .requests
+            .records
+            .values()
+            .all(|record| record.pending())
+    );
+    assert!(before.requests.records[&1].owned && !before.requests.records[&2].owned);
+
+    // Travel: the session resource crosses, the scene-scoped owners do not.
+    travel(&mut session);
+    assert_eq!(session.active_scene(), LEVEL);
+    let world = session.active().engine().world();
+    assert!(
+        !world
+            .resource::<PlatformOwners>()
+            .unwrap()
+            .synced_with(platform(&session).boundary),
+        "the destination has not run its first boundary yet"
+    );
+    assert_eq!(
+        platform(&session).requests.records.len(),
+        2,
+        "carried by the session resource"
+    );
+    session.step(InputState::default()).unwrap();
+
+    let after = platform(&session);
+    let world = session.active().engine().world();
+    assert!(
+        world
+            .resource::<PlatformOwners>()
+            .unwrap()
+            .synced_with(after.boundary)
+    );
+    let seen = world.resource::<PlatformSeen>().unwrap();
+    assert!(seen.recorded);
+    assert_eq!(
+        seen.states,
+        [
+            r#"{"state":"done","outcome":{"status":"abandoned"}}"#,
+            r#"{"state":"pending"}"#
+        ],
+        "owned request abandoned and unowned one carried, both before the first system tick"
+    );
+    assert!(
+        after
+            .receipts
+            .ring
+            .iter()
+            .any(|receipt| receipt.code == ReceiptCode::OwnerLeftScene)
+    );
+    // The abandoned record can still be taken by the game; the carried one stays pending.
+    assert!(!after.requests.records[&1].owned);
+    assert!(after.requests.records[&2].pending());
+}
+
+fn archive_bundle() -> WorldBundle {
+    let mut source = bundle();
+    source
+        .scenes
+        .get_mut(HUB)
+        .unwrap()
+        .entities
+        .get_mut(META)
+        .unwrap()
+        .components
+        .insert(WORLD_ARCHIVE.into(), json!({"scenes":[HUB]}));
+    source
+}
+
+fn start_platform_session(session: &mut WorldSession, extra: Vec<engine_core::InputMessage>) {
+    use engine_platform::wire::HostMessage;
+    let mut messages =
+        vec![HostMessage::Session(platform_session_info()).to_input_message(HOST, None)];
+    messages.extend(extra);
+    session
+        .step(InputState {
+            actions: BTreeMap::new(),
+            messages,
+        })
+        .unwrap();
+}
+
+fn act(session: &mut WorldSession, action: &str) {
+    session
+        .step(InputState {
+            actions: BTreeMap::from([(action.into(), 1.)]),
+            messages: Vec::new(),
+        })
+        .unwrap();
+}
+
+/// EI-311: a world archive restores the scene-scoped owners companion with stale entries
+/// while the session resource moved on (the record was abandoned at the other scene's
+/// first boundary, and perhaps taken). Return travel must not be refused.
+fn archived_return_after_owned_request(take: bool) {
+    use engine_platform::state::{PlatformOwners, PlatformState};
+    let mut session = WorldSession::from_builder(archive_bundle(), 17, platform_builder()).unwrap();
+    start_platform_session(&mut session, Vec::new());
+    act(&mut session, "ask");
+    travel(&mut session);
+    assert_eq!(session.active_scene(), LEVEL);
+    session.step(InputState::default()).unwrap();
+    if take {
+        act(&mut session, "take");
+    }
+    travel(&mut session);
+    assert_eq!(session.active_scene(), HUB, "return travel is not refused");
+    let world = session.active().engine().world();
+    let (state, owners) = (
+        world.resource::<PlatformState>().unwrap(),
+        world.resource::<PlatformOwners>().unwrap(),
+    );
+    assert!(
+        owners.owners.contains_key(&1) && !owners.synced_with(state.boundary),
+        "the archive restored a stale entry into an unsynced companion"
+    );
+    session.step(InputState::default()).unwrap();
+    let world = session.active().engine().world();
+    let (state, owners) = (
+        world.resource::<PlatformState>().unwrap(),
+        world.resource::<PlatformOwners>().unwrap(),
+    );
+    assert!(owners.owners.is_empty(), "step 1 dropped the stale entry");
+    assert!(owners.synced_with(state.boundary));
+    assert_eq!(state.requests.records.contains_key(&1), !take);
+    assert!(
+        state.requests.records[&2].pending(),
+        "the unowned request carries over"
+    );
+    // The world keeps running and validating.
+    session.step(InputState::default()).unwrap();
+}
+
+#[test]
+fn archived_return_travel_after_owned_request_untaken() {
+    archived_return_after_owned_request(false);
+}
+
+#[test]
+fn archived_return_travel_after_owned_request_taken() {
+    archived_return_after_owned_request(true);
+}
+
+/// EI-312: legacy (non-shared-clock) travel restarts the destination tick at 0, while
+/// the clock sample is anchored to a world tick in a session resource. `now` must keep
+/// running across the travel and `elapsed_since` a pre-travel stamp must not report
+/// the clock going backwards.
+#[test]
+fn wall_clock_does_not_step_back_across_legacy_travel() {
+    use engine_platform::api;
+    use engine_platform::wire::{ClockSample, HostMessage, Trust};
+    let sample = HostMessage::ClockSample(ClockSample {
+        utc_ms: 1_700_000_000_000,
+        utc_offset_min: 60,
+        monotonic_ms: 5_000,
+        boot: Some(engine_platform::Uuid::from_u128(0xb007)),
+        trust: Trust::Device,
+    })
+    .to_input_message(HOST, None);
+    let mut session = WorldSession::from_builder(bundle(), 17, platform_builder()).unwrap();
+    start_platform_session(&mut session, vec![sample]);
+    for _ in 0..50 {
+        session.step(InputState::default()).unwrap();
+    }
+    let world = session.active().engine().world();
+    let (before, source_tick) = (api::now(world).unwrap(), world.tick());
+    assert!(before.utc_ms >= 1_700_000_000_800 && source_tick >= 50);
+    let stamp = before.stamp();
+
+    travel(&mut session);
+    assert_eq!(session.active_scene(), LEVEL);
+    // EI-348: before the destination's first platform boundary (where destination startup
+    // systems and a host reading the view run) the tick restarted at 0 while the sample is
+    // still anchored to the source tick. Reads must already continue from the source time.
+    let world = session.active().engine().world();
+    assert!(world.tick() < source_tick, "the destination tick restarted");
+    let early = api::now(world).unwrap();
+    assert!(
+        early.utc_ms >= before.utc_ms && early.monotonic_ms >= before.monotonic_ms,
+        "now never steps back before the destination's first boundary: {early:?} < {before:?}"
+    );
+    assert_eq!(api::stamp(world), Some(early.stamp()));
+    let early_elapsed = api::elapsed_since(world, &stamp).unwrap();
+    assert_eq!(early_elapsed.backwards_ms, 0);
+    assert!(early_elapsed.ms < 1_000, "{early_elapsed:?}");
+
+    session.step(InputState::default()).unwrap();
+    let world = session.active().engine().world();
+    assert!(world.tick() < source_tick, "the destination tick restarted");
+    let after = api::now(world).unwrap();
+    assert!(
+        after.utc_ms >= before.utc_ms && after.monotonic_ms >= before.monotonic_ms,
+        "now never steps back across travel"
+    );
+    let elapsed = api::elapsed_since(world, &stamp).unwrap();
+    assert_eq!(elapsed.backwards_ms, 0);
+    assert!(elapsed.ms < 1_000, "{elapsed:?}");
+
+    for _ in 0..30 {
+        session.step(InputState::default()).unwrap();
+    }
+    let world = session.active().engine().world();
+    let later = api::now(world).unwrap();
+    assert!(
+        later.monotonic_ms >= after.monotonic_ms + 450,
+        "now keeps running in the destination world"
+    );
+    assert_eq!(api::elapsed_since(world, &stamp).unwrap().backwards_ms, 0);
 }

@@ -1,0 +1,32 @@
+[package]
+name = "engine_platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Simulation side of the platform services layer: wire, manifest, state, admission, clock and game API"
+
+# The only platform crate a game factory links. No I/O, no clock, no host code.
+[dependencies]
+engine_core.workspace = true
+engine_numeric.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+engine_model.workspace = true
+
+[[example]]
+name = "validator_budget"
+path = "examples/validator_budget.rs"
+
+[[example]]
+name = "admission_parity"
+path = "examples/admission_parity.rs"
+
+# Raw cdylib for wasm32 (no wasm-bindgen, no imports); driven by examples/verify_admission.mjs.
+[[example]]
+name = "admission_parity_wasm"
+path = "examples/admission_parity_wasm.rs"
+crate-type = ["cdylib"]

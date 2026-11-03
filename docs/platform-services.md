@@ -162,7 +162,7 @@ Manifest keys match `^[a-z][a-z0-9_]{0,47}$`, except that analytics event and pa
 pub struct PlatformManifest {
   pub products: Vec<Product>,               // <= 64 {key, kind: Consumable|NonConsumable|AutoRenewable|NonRenewing, max_quantity 1..=10}
   pub placements: Vec<Placement>,           // <= 32 {key, format: Rewarded|Interstitial|AppOpen}
-  pub remote_config: Vec<ConfigKey>,        // <= 128 {key, ty: Bool|Int{min,max}|Number{min,max}|Text{max_len<=256, allowed? <=16 values of <=64 B}|Big{min,max}, default}
+  pub remote_config: Vec<ConfigKey>,        // <= 128 {key, ty: Bool|Int{min,max}|Number{min,max}|Text{max_len<=256 characters, allowed? <=16 values of <=64 B}|Big{min,max}, default}
   pub config_activation: Activation,        // Explicit (default) | NextSession
   pub experiments: Vec<Experiment>,         // <= 16 {key, variants 2..=8 of <=48 B, default}
   pub analytics: Vec<AnalyticsEvent>,       // <= 64 {name, params <= 25 {name, ty: Bool|Int|Number|Enum[<=16 values of <=36 B]|Text{max<=64}|Big}}
@@ -702,7 +702,7 @@ The mock speaks the same port events as the real providers, so the driver's mapp
 | Notification plan / user properties | 16 / 16 |
 | Receipts ring / receipt analytics events | 32 / 1 per code and 16 per session |
 | Manifest | 64 products (quantity ≤ 10), 32 placements, 128 config keys (worst-case snapshot ≤ 16 KiB), 16 experiments × 2..=8 variants, 64 analytics events × 25 params, 16 user properties, 8 channels, 8 urls |
-| Strings | key 48 (analytics names 40, user properties 24), simulation transaction ids and store product ids 128, raw host store transaction ids 4,096, display price 32, title 96/128, body 384, share text 280, config text 256, reason and receipt detail 128, `persistence.flush` reason 32, version strings 32, locale 35, URLs 512 |
+| Strings | key 48 (analytics names 40, user properties 24), simulation transaction ids and store product ids 128, raw host store transaction ids 4,096, display price 32, title 96/128, body 384, share text 280, config text 256 characters, reason and receipt detail 128, `persistence.flush` reason 32, version strings 32, locale 35, URLs 512 |
 | Bindings | 32 test device ids per channel (≤ 64 B), `play_license_key` ≤ 1 KiB, `purchase_option_id` ≤ 128 B, `att.usage` and `att.markdown_usage` ≤ 1 KiB each, `consent.sheet_text` ≤ 4 KiB, `app_store_id` ≤ 16 B of digits, minimum fetch interval ≥ 3,600 s on `panel`/`internal`/`store` (default 43,200 s) |
 | Integers | Every wire and state integer ≤ 2^53−1; `utc_offset_min` ±840; `seq` ≥ 1 |
 | Clock | Samples at session start, resume, discontinuities and at least every 60 s while stepping; backwards detection at 10 minutes below the trusted high-water mark |
@@ -779,11 +779,12 @@ The draft's open questions are settled for version 1:
 6. The cloud provider order is decided with the deferred cloud work; the version-1 cloud kinds are reserved and every host reports `cloud` unsupported.
 7. Network time (`time_url`) is off at launch.
 
-## Amendments (v1, approved Oct 29)
+## Amendments (v1, approved Oct 29 and Nov 2)
 
-In-place edits to version 1 under the [freeze rules](#freeze-rules), made before the first implementing package merged:
+In-place edits to version 1 under the [freeze rules](#freeze-rules), made before the first implementing package merged, and later in-place edits the developer approved as version 1 amendments:
 
 - EI-036, developer-approved Oct 29, 2026: the inbound port kinds `notifications.status{authorization}` and `notifications.opened{key, plan_revision?}` ([the port](#the-port), notifications semantics, test registry); PS-4a implements them.
 - EI-031, developer-approved Oct 29, 2026: the browser host's first-party consent sheet (`consent.sheet_text`, `consent.sheet_regime`) and the browser-only `first_party` analytics provider with `analytics.endpoint` ([bindings](#manifest-and-bindings), consent and analytics semantics, provider matrix, bounds); WEB-6 implements them.
 - EI-055, developer-approved Oct 29, 2026: hosts add `image_path` to the outbound `share.image` params (share semantics); MH-15b implements it.
 - EI-157, developer-approved Oct 29, 2026: the optional `app_store_id` bindings key for the iOS store page, which reports `unsupported{not_configured}` without it ([bindings](#manifest-and-bindings), bounds); MH-15a implements it.
+- EI-321, developer-approved Nov 2, 2026: config `Text` `max_len` counts characters, not bytes (the `ConfigType` line in [the manifest](#manifest-and-bindings) and the bounds row "config text 256 characters"), as the manifest and the analytics `Text` rule already do; PS-2a implements it.

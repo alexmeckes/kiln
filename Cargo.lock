@@ -1391,6 +1391,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_platform"
+version = "0.1.0"
+dependencies = [
+ "engine_core",
+ "engine_model",
+ "engine_numeric",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "engine_render"
 version = "0.1.0"
 dependencies = [
@@ -1426,6 +1438,7 @@ dependencies = [
  "engine_model",
  "engine_physics",
  "engine_physics2d",
+ "engine_platform",
  "game_arena",
  "glam 0.30.10",
  "libm",
