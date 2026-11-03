@@ -1,7 +1,7 @@
 //! Manifest validation: worst-case facts, the `engine_` refusal, patterns and counts.
 mod support;
 use engine_platform::manifest::*;
-use engine_platform::wire::AdFormat;
+use engine_platform::wire::{AdFormat, ConfigSource, Envelope, RemoteConfigSnapshot};
 use support::lanes::{Shape, fixture_manifest, shaped_manifest};
 
 /// A manifest shaped like HK-00 section 10.1, with generic names.
@@ -77,6 +77,47 @@ fn worst_case_facts_fit_envelope() {
         .collect();
     let error = registers(config).unwrap_err();
     assert!(error.contains("remote_config.snapshot"), "{error}");
+}
+
+/// EI-327: an experiment's worst variant is the one with the longest JSON encoding, not the
+/// most bytes. 47 quotes encode to 96 bytes; 48 letters encode to 50.
+#[test]
+fn worst_case_snapshot_counts_escaped_variants() {
+    let quoted = "\"".repeat(47);
+    let mut manifest = fixture_manifest();
+    manifest.remote_config.clear();
+    manifest.experiments = vec![Experiment {
+        key: "quoted".into(),
+        variants: vec!["a".repeat(48), quoted.clone()],
+        default: "a".repeat(48),
+    }];
+    manifest
+        .validate()
+        .expect("quoted variants are in the declared space");
+
+    // The largest snapshot a host can send using only declared values.
+    let snapshot = RemoteConfigSnapshot {
+        revision: "\"".repeat(64),
+        fetched_utc_ms: (1 << 53) - 1,
+        source: ConfigSource::Network,
+        values: Default::default(),
+        experiments: [("quoted".to_owned(), quoted)].into(),
+    };
+    let envelope = Envelope {
+        v: 1,
+        session: uuid::Uuid::nil(),
+        kind: "remote_config.snapshot".into(),
+        instance: None,
+        seq: None,
+        data: serde_json::to_value(snapshot).unwrap(),
+    };
+    let encoded = serde_json::to_vec(&envelope).unwrap().len();
+    let (fact, worst) = manifest.worst_case_fact_sizes()[0];
+    assert_eq!(fact, "remote_config.snapshot");
+    assert!(
+        worst >= encoded,
+        "worst case {worst} < in-space snapshot {encoded}"
+    );
 }
 
 #[test]

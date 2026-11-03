@@ -371,8 +371,8 @@ impl PlatformManifest {
 
     /// Over the declared value space: each key's longest value of its type (a `Text` key's
     /// longest allowed value, or `max_len` four-byte characters) and each experiment's
-    /// longest declared variant. A host value outside that space is invalid for its key, so
-    /// it never needs to fit.
+    /// declared variant with the longest JSON encoding. A host value outside that space is
+    /// invalid for its key, so it never needs to fit.
     fn worst_config_snapshot(&self) -> usize {
         let mut values = serde_json::Map::new();
         for entry in &self.remote_config {
@@ -385,7 +385,7 @@ impl PlatformManifest {
                 let longest = experiment
                     .variants
                     .iter()
-                    .max_by_key(|variant| variant.len())
+                    .max_by_key(|variant| json_len(variant))
                     .map_or("", String::as_str);
                 (experiment.key.as_str(), longest)
             })

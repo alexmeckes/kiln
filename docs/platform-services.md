@@ -162,7 +162,7 @@ Manifest keys match `^[a-z][a-z0-9_]{0,47}$`, except that analytics event and pa
 pub struct PlatformManifest {
   pub products: Vec<Product>,               // <= 64 {key, kind: Consumable|NonConsumable|AutoRenewable|NonRenewing, max_quantity 1..=10}
   pub placements: Vec<Placement>,           // <= 32 {key, format: Rewarded|Interstitial|AppOpen}
-  pub remote_config: Vec<ConfigKey>,        // <= 128 {key, ty: Bool|Int{min,max}|Number{min,max}|Text{max_len<=256, allowed? <=16 values of <=64 B}|Big{min,max}, default}
+  pub remote_config: Vec<ConfigKey>,        // <= 128 {key, ty: Bool|Int{min,max}|Number{min,max}|Text{max_len<=256 characters, allowed? <=16 values of <=64 B}|Big{min,max}, default}
   pub config_activation: Activation,        // Explicit (default) | NextSession
   pub experiments: Vec<Experiment>,         // <= 16 {key, variants 2..=8 of <=48 B, default}
   pub analytics: Vec<AnalyticsEvent>,       // <= 64 {name, params <= 25 {name, ty: Bool|Int|Number|Enum[<=16 values of <=36 B]|Text{max<=64}|Big}}
@@ -779,11 +779,12 @@ The draft's open questions are settled for version 1:
 6. The cloud provider order is decided with the deferred cloud work; the version-1 cloud kinds are reserved and every host reports `cloud` unsupported.
 7. Network time (`time_url`) is off at launch.
 
-## Amendments (v1, approved Oct 29)
+## Amendments (v1, approved Oct 29 and Nov 2)
 
-In-place edits to version 1 under the [freeze rules](#freeze-rules), made before the first implementing package merged:
+In-place edits to version 1 under the [freeze rules](#freeze-rules), made before the first implementing package merged, and later in-place edits the developer approved as version 1 amendments:
 
 - EI-036, developer-approved Oct 29, 2026: the inbound port kinds `notifications.status{authorization}` and `notifications.opened{key, plan_revision?}` ([the port](#the-port), notifications semantics, test registry); PS-4a implements them.
 - EI-031, developer-approved Oct 29, 2026: the browser host's first-party consent sheet (`consent.sheet_text`, `consent.sheet_regime`) and the browser-only `first_party` analytics provider with `analytics.endpoint` ([bindings](#manifest-and-bindings), consent and analytics semantics, provider matrix, bounds); WEB-6 implements them.
 - EI-055, developer-approved Oct 29, 2026: hosts add `image_path` to the outbound `share.image` params (share semantics); MH-15b implements it.
 - EI-157, developer-approved Oct 29, 2026: the optional `app_store_id` bindings key for the iOS store page, which reports `unsupported{not_configured}` without it ([bindings](#manifest-and-bindings), bounds); MH-15a implements it.
+- EI-321, developer-approved Nov 2, 2026: config `Text` `max_len` counts characters, not bytes (the `ConfigType` line in [the manifest](#manifest-and-bindings) and the bounds row "config text 256 characters"), as the manifest and the analytics `Text` rule already do; PS-2a implements it.
