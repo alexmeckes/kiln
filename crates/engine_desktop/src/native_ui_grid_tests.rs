@@ -143,7 +143,37 @@ fn a_surface_above_the_expansion_budget_degrades_to_the_unexpanded_raster() {
         assert_eq!(ui.stats()["grid_frame_oversized"], true);
         assert!(ui.oversized_warned);
     }
+    // d = 1 leaves the unexpanded raster as large as the surface: the window still
+    // gets a raster within the overlay limits.
+    let engine = grid_scene(json!({GRID: {"label":"Grid","parent":null,
+        "components":{UI_GRID:{"unit":"divisor"}}}}));
+    let surface = [5120, 2880];
+    let mut ui = NativeUi::new();
+    ui.set_device(Some(device(
+        surface,
+        2.,
+        Some(PixelFit {
+            k: 4,
+            origin: [0, 0],
+        }),
+    )));
+    let frame = ui
+        .render_with_images(engine.world(), surface[0] / 2, surface[1] / 2, &images)
+        .unwrap();
+    assert_eq!(frame.layout.grid.as_ref().unwrap().divisor, 1);
+    assert_eq!([frame.width, frame.height], surface);
+    let overlay = frame.surface_overlay(surface);
+    assert!(overlay.oversized);
+    assert!(overlay.size.iter().all(|side| (1..=4096).contains(side)));
+    assert!(overlay.size[0] as usize * overlay.size[1] as usize <= 8 * 1024 * 1024);
+    assert_eq!(
+        overlay.rgba.len(),
+        overlay.size[0] as usize * overlay.size[1] as usize * 4
+    );
+    assert_eq!(ui.stats()["grid_frame_oversized"], true);
+    assert!(ui.oversized_warned);
     // Within the budget the raster is expanded and the flag is clear.
+    let engine = grid_scene(json!({}));
     let mut ui = NativeUi::new();
     ui.set_device(Some(device(
         [960, 540],

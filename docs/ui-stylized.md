@@ -541,7 +541,9 @@ pipeline prepare, never per frame. The browser receipt counts `k` and `origin` i
 backing-store pixels, so the grid uses it only while the backing store equals the UI
 device surface (layer size × `devicePixelRatio`) and otherwise keeps the scale fallback. A desktop surface above 4096 px per side or 8 Mi
 pixels is not expanded ×`d` on the CPU: the window uploads the unexpanded UI-viewport
-raster (nearest-filtered, so the origin offset is lost), reports
+raster (nearest-filtered, so the origin offset is lost; at `d` = 1 that raster is the
+whole surface, so it is first nearest-subsampled by the smallest integer factor that
+fits the overlay limits), reports
 `grid_frame_oversized` in the UI stats and warns once on stderr instead of exiting.
 `NativeUi::ime_position` returns points in a grid scene, and `take_input` keeps the
 device facts of the last paint. Exact ×`d` on large surfaces and the mobile hosts stay

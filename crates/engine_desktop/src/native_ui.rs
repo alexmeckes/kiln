@@ -53,7 +53,9 @@ pub struct NativeUiOverlay<'a> {
     pub size: [u32; 2],
     pub rgba: std::borrow::Cow<'a, [u8]>,
     /// A grid frame whose surface exceeds the expansion budget: `rgba` is the
-    /// unexpanded UI-viewport raster, which the overlay stretches (nearest).
+    /// unexpanded UI-viewport raster, which the overlay stretches (nearest). When
+    /// that raster itself exceeds the overlay limits (`d` = 1), it is
+    /// nearest-subsampled by the smallest integer factor that fits them.
     pub oversized: bool,
 }
 
@@ -72,7 +74,11 @@ impl NativeUiFrame {
             return unexpanded(false);
         };
         if surface.contains(&0) || surface_oversized(surface) {
-            return unexpanded(true);
+            return if surface_oversized([self.width, self.height]) {
+                self.subsampled()
+            } else {
+                unexpanded(true)
+            };
         }
         let mut rgba = vec![0; surface[0] as usize * surface[1] as usize * 4];
         for y in 0..self.height {
@@ -95,6 +101,27 @@ impl NativeUiFrame {
             size: surface,
             rgba: rgba.into(),
             oversized: false,
+        }
+    }
+
+    /// The UI raster nearest-subsampled by the smallest integer factor that fits
+    /// the overlay limits, for a grid surface where `d` = 1 leaves it oversized.
+    fn subsampled(&self) -> NativeUiOverlay<'_> {
+        let factor = (1..)
+            .find(|f| !surface_oversized([self.width.div_ceil(*f), self.height.div_ceil(*f)]))
+            .unwrap_or(1);
+        let size = [self.width.div_ceil(factor), self.height.div_ceil(factor)];
+        let mut rgba = Vec::with_capacity(size[0] as usize * size[1] as usize * 4);
+        for y in 0..size[1] {
+            for x in 0..size[0] {
+                let source = (((y * factor) * self.width + x * factor) * 4) as usize;
+                rgba.extend_from_slice(&self.rgba[source..source + 4]);
+            }
+        }
+        NativeUiOverlay {
+            size,
+            rgba: rgba.into(),
+            oversized: true,
         }
     }
 
