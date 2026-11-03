@@ -534,7 +534,7 @@ fn own_statuses(kind: RequestKind) -> &'static [&'static str] {
         PersistenceFlush => &["committed", "failed"],
         CloudUpload => &["committed", "conflict", "failed"],
         CloudDownload => &["completed", "conflict", "failed"],
-        TrackingAuthorize | NotificationsAuthorize => &["completed"],
+        TrackingAuthorize | NotificationsAuthorize | ReviewRequest => &["completed"],
         _ => &["completed", "failed"],
     }
 }

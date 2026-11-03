@@ -246,8 +246,7 @@ impl PlatformManifest {
             match (&entry.ty, &entry.default) {
                 (ConfigType::Bool, ConfigValue::Bool(_)) => {}
                 (ConfigType::Int { min, max }, ConfigValue::Int(value)) => {
-                    let limit = MAX_INT as i64;
-                    if min > max || min.abs() > limit || max.abs() > limit {
+                    if min > max || min.unsigned_abs() > MAX_INT || max.unsigned_abs() > MAX_INT {
                         return bad("Int bounds must satisfy min <= max within +-(2^53-1)");
                     }
                     if value < min || value > max {

@@ -75,7 +75,9 @@ pub struct Elapsed {
 
 /// `(utc_ms + offset_min * 60_000).div_euclid(86_400_000)`.
 pub fn local_day(utc_ms: u64, offset_min: i32) -> i64 {
-    (utc_ms as i64 + i64::from(offset_min) * 60_000).div_euclid(MS_PER_DAY)
+    // i128 holds any `u64` plus any offset, and the quotient (below 2^38 days) fits `i64`.
+    let local_ms = i128::from(utc_ms) + i128::from(offset_min) * 60_000;
+    local_ms.div_euclid(i128::from(MS_PER_DAY)) as i64
 }
 
 /// The sample extrapolated to `tick`, clamped to 2^53-1: a wire-legal sample at the top of
