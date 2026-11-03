@@ -23,6 +23,8 @@ mod decal_receivers;
 mod decals;
 #[cfg(not(target_arch = "wasm32"))]
 pub use capture::{CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE};
+#[cfg(not(target_arch = "wasm32"))]
+pub use outline::OutlinePrepass;
 #[path = "renderer_bursts.rs"]
 mod bursts;
 #[path = "renderer_compose.rs"]
@@ -381,6 +383,8 @@ impl TransparentDraw<'_> {
 struct ScenePipelines {
     soft_depth: wgpu::RenderPipeline,
     outline_depth: wgpu::RenderPipeline,
+    /// The outline prepass with the extra normal target (crease lines).
+    outline_normals: wgpu::RenderPipeline,
     opaque: wgpu::RenderPipeline,
     blend: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
@@ -417,7 +421,7 @@ struct SceneBuilder {
 }
 impl SceneBuilder {
     /// The render pipelines in one [`ScenePipelines`].
-    const PIPELINES: u32 = 13;
+    const PIPELINES: u32 = 14;
 
     fn build(&self, format: wgpu::TextureFormat) -> ScenePipelines {
         let (device, shader) = (&self.device, &self.shader);
@@ -451,6 +455,13 @@ impl SceneBuilder {
                 material_pipeline_layout,
                 wgpu::TextureFormat::Rgba8Unorm,
                 GeometryPass::Outline,
+            ),
+            outline_normals: geometry_pipeline_mode(
+                device,
+                shader,
+                material_pipeline_layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+                GeometryPass::OutlineNormals,
             ),
             soft_depth: geometry_pipeline_kind(
                 device,
@@ -611,6 +622,9 @@ pub struct SceneRenderer {
     post_pass_count: usize,
     outline_frame: outline::Frame,
     outline_pass_count: usize,
+    /// The edge-test parameters of the last drawn view (the primary view draws last),
+    /// for the native prepass capture.
+    outline_params: Option<outline::Params>,
     /// Whether the last draw's primary camera was orthographic (the pixel receipt's
     /// `ortho_height` exists only then).
     pixel_ortho: bool,
@@ -1276,6 +1290,7 @@ impl SceneRenderer {
             post_pass_count: 0,
             outline_frame: outline::Frame::default(),
             outline_pass_count: 0,
+            outline_params: None,
             pixel_ortho: false,
             view_receipts: Vec::new(),
             presentation_time: 0.,
@@ -1533,7 +1548,15 @@ impl SceneRenderer {
             "receiver_contract":"opted-in sprites and tilemaps; linear base color lit, emission unlit",
             "uniform_bytes":std::mem::size_of::<lighting2d::Uniforms>()
         });
-        value["outlines"] = serde_json::json!({"supported":true,"maximum_owners":outline::MAX_OWNERS,"active_owners":self.outline_frame.count(),"pass_count":self.outline_pass_count,"width_internal_pixels":[1,4],"shape":"outward square/Chebyshev dilation","identity":"exact sorted entity owner and 16-bit instance index; no hashes","source":"opaque/mask 3D geometry; blend styles dormant","instances":"entity, instance and none; burst indices aligned across mesh parts","order":"after opaque before transparency, sprites and post","fog":"outline color is linear unlit; no additional fog","prepass":"RGBA8 packed24 depth plus RGBA8 exact32 identity MRT","extra_target_bytes_per_pixel":4,"style_uniform_bytes_per_view":outline::STYLE_BYTES,"pipeline_preparation":"eager renderer/program admission; no optional targets/style buffers/passes without eligible source","batching":"outlined automatic batches split by owner; explicit instance tables retain buffers across style edits"});
+        let outline_normals = {
+            let cache = self.render_cache.borrow();
+            cache
+                .prepared
+                .iter()
+                .find(|entry| entry.key == cache.active_key)
+                .is_some_and(|active| active.key.outline_normals)
+        };
+        value["outlines"] = serde_json::json!({"supported":true,"maximum_owners":outline::MAX_OWNERS,"active_owners":self.outline_frame.count(),"pass_count":self.outline_pass_count,"width_internal_pixels":[1,4],"shape":"outward square/Chebyshev dilation; cross/square kernel under pixel.outlines","strength":"outline.strength draws DstColor x strength on linear light instead of the flat color","crease":"outline.crease adds linear light on convex interior edges of one owner (1 - dot(n_p, n_q) > pixel.outlines.normal_threshold); pixel mode with pixel.outlines.enabled only","identity":"exact sorted entity owner and 16-bit instance index; no hashes","source":"opaque/mask 3D geometry; blend styles dormant","instances":"entity, instance and none; burst indices aligned across mesh parts","order":"after opaque before transparency, sprites and post","fog":"outline color is linear unlit; no additional fog","prepass":"RGBA8 packed24 depth plus RGBA8 exact32 identity, plus RGBA8 octahedral normal (RG) when crease lines are active; MRT","outline_prepass":"mrt","extra_target_bytes_per_pixel":outline::ID_BYTES_PER_PIXEL + if outline_normals { outline::NORMAL_BYTES_PER_PIXEL } else { 0 },"style_uniform_bytes_per_view":outline::STYLE_BYTES,"pipeline_preparation":"eager renderer/program admission; no optional targets/style buffers/passes without eligible source","batching":"outlined automatic batches split by owner; explicit instance tables retain buffers across style edits"});
         value["toon_shading"] = serde_json::json!({"supported":true,"bands":[2,8],"palette":"sRGB atlas, integer mip-zero fetch; alpha ignored","row":"clamp(base row + row offset + instance palette row, 0, atlas height - 1)","inline":"linear RGB; row selection ignored","lighting":"Lambert luminance directional + bounded local lights with shadows; ambient hemisphere; no image/specular/lightmap contribution","max_fragment_textures":14,"row_variation":"instance lane; no material batch split or static table upload","parts":"GLB material name -> base row for meshes with an authored material","texture_modes":["none","multiply","row_index"],"row_index":"base-color red byte, integer mip-zero fetch from the undecoded view; replaces row and parts","glint":"Blinn light_scale*lum(sun)*max(N.H,0)^shininess*shadow at or above threshold replaces the ramp colour","dither":"boundary slides by (bayer-0.5)*dither times the band width below (down) or above (up; the top boundary uses below), internal 4x4 Bayer grid; at most one band from the plain step","row_clamped":self.toon_row_clamped.get(),"row_clamped_scope":"last view; one per toon-shaded draw or mesh part whose authored row + offset lies past the atlas; dormant PBR/unlit toon settings, instance-lane and texel rows are not counted"});
         value["sprites"] = serde_json::json!({"quad_count":self.sprite_count,"batch_count":self.sprite_batch_count,"maximum_quads":engine_model::MAX_2D_QUADS + engine_features::MAX_WORLD_PARTICLES as usize,"maximum_sprite_tile_quads":engine_model::MAX_2D_QUADS,"maximum_particle_quads":engine_features::MAX_WORLD_PARTICLES,"blend":"straight alpha in linear scene accumulation before shared post","atlas_sampling":"clamp to frame, mip zero; nearest or linear","order":"layer, world Z, UUID, tile index","picking":"sprite rectangle, deformed skin triangles or occupied tile; no alpha mask","compositing":"2D layer after 3D transparent content, before bloom/tone/FXAA"});
         value["sprites"]["visibility"] = serde_json::json!(self.sprite_visibility);
@@ -1613,6 +1636,8 @@ impl SceneRenderer {
                 self.pixel_ortho,
                 active.bytes,
                 &self.pixel_snap().1,
+                active.key.outline_targets,
+                active.key.outline_normals,
             );
         }
         // Counters since the renderer was created: a frame that only edits live
@@ -2908,10 +2933,22 @@ impl SceneRenderer {
         pass: &mut wgpu::RenderPass<'_>,
         batch: &Batch,
         skins: &[SkinBinding],
+        normals: bool,
     ) {
-        pass.set_pipeline(&self.scene_pipelines().outline_depth);
+        let scene = self.scene_pipelines();
+        pass.set_pipeline(if normals {
+            &scene.outline_normals
+        } else {
+            &scene.outline_depth
+        });
         if let Some(id) = &batch.material.program {
-            pass.set_pipeline(&self.programs.borrow().programs[id].surface().outline_depth);
+            let programs = self.programs.borrow();
+            let surface = programs.programs[id].surface();
+            pass.set_pipeline(if normals {
+                &surface.outline_normals
+            } else {
+                &surface.outline_depth
+            });
         }
         pass.set_bind_group(0, &self.camera_group, &[]);
         pass.set_bind_group(1, &self.shadow_group, &[]);
@@ -3094,7 +3131,7 @@ impl SceneRenderer {
     }
     fn validate_environment(&self, entities: &[RenderEntity]) -> Result<(), RenderError> {
         environment::frame(entities).map_err(error)?;
-        outline::requires_targets(entities).map_err(error)?;
+        outline::requirements(entities, false).map_err(error)?;
         for e in entities {
             if e.surface.is_some() && e.gpu_particle_emitter.is_some() {
                 return Err(error("Compute particle surface programs are unsupported"));
@@ -3940,7 +3977,15 @@ impl SceneRenderer {
         entities: &[RenderEntity],
     ) -> Result<post::AllocationKey, String> {
         let mut key = self.allocation_key(config)?;
-        key.outline_targets = outline::requires_targets(entities)?;
+        let outlines = outline::requirements(
+            entities,
+            config
+                .pixel
+                .as_ref()
+                .is_some_and(|pixel| pixel.outlines.enabled),
+        )?;
+        key.outline_targets = outlines.targets;
+        key.outline_normals = outlines.normals;
         Ok(key)
     }
     fn allocation_ready(&self, config: &engine_model::RenderPipeline) -> bool {
@@ -3994,7 +4039,14 @@ impl SceneRenderer {
         let config = self.selected_render_config(entities)?;
         self.validate_accumulation(entities, &config)?;
         self.validate_grade(&config)?;
-        let outlines = outline::requires_targets(entities).map_err(error)?;
+        let outlines = outline::requirements(
+            entities,
+            config
+                .pixel
+                .as_ref()
+                .is_some_and(|pixel| pixel.outlines.enabled),
+        )
+        .map_err(error)?;
         let targets = self.stage_render_pipeline_targets(config, false, outlines)?;
         self.stage_gpu_particles(entities, targets)
     }
@@ -4049,18 +4101,19 @@ impl SceneRenderer {
         config: engine_model::RenderPipeline,
         manual: bool,
     ) -> Result<Admission, RenderError> {
-        self.stage_render_pipeline_targets(config, manual, false)
+        self.stage_render_pipeline_targets(config, manual, Default::default())
     }
     fn stage_render_pipeline_targets(
         &mut self,
         config: engine_model::RenderPipeline,
         manual: bool,
-        outlines: bool,
+        outlines: outline::Requirements,
     ) -> Result<Admission, RenderError> {
         config.validate().map_err(error)?;
         let mut key = self.allocation_key(&config).map_err(error)?;
         self.post_materials(&config.post)?;
-        key.outline_targets = outlines;
+        key.outline_targets = outlines.targets;
+        key.outline_normals = outlines.normals;
         let mut cache = self.render_cache.borrow_mut();
         cache.generation = cache.generation.wrapping_add(1);
         let generation = cache.generation;
@@ -4181,7 +4234,10 @@ impl SceneRenderer {
         let config = self.selected_render_config(entities)?;
         let mut key = self.allocation_key(&config).map_err(error)?;
         let outline_frame = outline::Frame::new(entities).map_err(error)?;
-        key.outline_targets = outline_frame.enabled();
+        let outlines =
+            outline_frame.requirements(config.pixel.as_ref().is_some_and(|p| p.outlines.enabled));
+        key.outline_targets = outlines.targets;
+        key.outline_normals = outlines.normals;
         let prepared = self
             .render_cache
             .borrow()
@@ -5832,7 +5888,20 @@ impl SceneRenderer {
                             store: wgpu::StoreOp::Store,
                         },
                     }),
-                ],
+                    // Crease lines: the facing normal, cleared to the +z octahedral centre.
+                    outlines
+                        .normals
+                        .as_ref()
+                        .map(|view| wgpu::RenderPassColorAttachment {
+                            view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        }),
+                ][..if outlines.normals.is_some() { 3 } else { 2 }],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &target.depth,
                     depth_ops: Some(wgpu::Operations {
@@ -5846,7 +5915,12 @@ impl SceneRenderer {
             self.set_world_viewport(&mut pass, target.size);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             for batch in batches.iter().filter(|batch| !batch.blended) {
-                self.draw_outline_batch(&mut pass, batch, &skin_bindings);
+                self.draw_outline_batch(
+                    &mut pass,
+                    batch,
+                    &skin_bindings,
+                    outlines.normals.is_some(),
+                );
             }
             self.outline_pass_count += 1;
         } else if target.effects.is_some()
@@ -5940,14 +6014,28 @@ impl SceneRenderer {
             }
         }
         if let Some(outlines) = &target.outline {
+            let params = outline::Params::new(
+                self.render_cache
+                    .borrow()
+                    .presentation_config
+                    .pixel
+                    .as_ref()
+                    .map(|pixel| &pixel.outlines),
+                // The raster projection with the viewport it was drawn into.
+                self.view_projection,
+                self.world_viewport(target.size),
+                &self.render_camera,
+            );
             self.post_passes.outline.draw(
                 &self.queue,
                 &mut encoder,
                 outlines,
                 &target.scene,
                 &self.outline_frame,
+                &params,
                 self.active_accumulation,
             );
+            self.outline_params = Some(params);
             self.outline_pass_count += 1;
         }
         self.compute_gpu_particles(&mut encoder, entities, &gpu_visible)?;
@@ -6498,6 +6586,7 @@ enum GeometryPass {
     Shadow,
     Soft,
     Outline,
+    OutlineNormals,
     Oit(oit::Phase),
 }
 fn geometry_pipeline_mode(
@@ -6510,17 +6599,16 @@ fn geometry_pipeline_mode(
     let shadow = mode == GeometryPass::Shadow;
     let blended = mode == GeometryPass::Blend || matches!(mode, GeometryPass::Oit(_));
     let soft = mode == GeometryPass::Soft;
+    // Packed depth, identity and, for crease lines, the octahedral normal.
+    let outline_target = Some(wgpu::ColorTargetState {
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    });
     let outline_targets = [
-        Some(wgpu::ColorTargetState {
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
-        }),
-        Some(wgpu::ColorTargetState {
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
-        }),
+        outline_target.clone(),
+        outline_target.clone(),
+        outline_target,
     ];
     let targets = [Some(wgpu::ColorTargetState {
         format,
@@ -6572,6 +6660,8 @@ fn geometry_pipeline_mode(
                 "_engine_fragment_reveal"
             } else if mode == GeometryPass::Outline {
                 "_engine_fragment_outline_depth"
+            } else if mode == GeometryPass::OutlineNormals {
+                "_engine_fragment_outline_normal_depth"
             } else if soft {
                 "_engine_fragment_soft_depth"
             } else {
@@ -6579,6 +6669,8 @@ fn geometry_pipeline_mode(
             }),
             compilation_options: Default::default(),
             targets: if mode == GeometryPass::Outline {
+                &outline_targets[..2]
+            } else if mode == GeometryPass::OutlineNormals {
                 &outline_targets
             } else if shadow {
                 &[]

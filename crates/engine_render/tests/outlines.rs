@@ -474,3 +474,70 @@ fn palette_exact_pixel_scene_outlines_equal_the_srgb_bytes_with_and_without_hdr(
         "hdr auto must give the same bytes as the sRGB scene"
     );
 }
+
+/// The strength style multiplies the linear scene colour (`DstColor x Src`) in every
+/// accumulation format: `Rgba8Unorm`, `Rgba16Float` and the palette-exact `Rgba8UnormSrgb`.
+/// A strength of 1 leaves the frame untouched and 0 draws black.
+#[test]
+fn strength_multiplies_the_scene_colour_in_every_accumulation_format() {
+    fn srgb(linear: f64) -> u8 {
+        let c = linear.clamp(0., 1.);
+        let encoded = if c <= 0.0031308 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1. / 2.4) - 0.055
+        };
+        (encoded * 255.).round() as u8
+    }
+    for (name, hdr, pixel, format) in [
+        ("ldr", "off", false, "rgba8unorm"),
+        ("hdr", "required", false, "rgba16float"),
+        ("srgb", "off", true, "rgba8unorm_srgb"),
+    ] {
+        let renderer =
+            pollster::block_on(SceneRenderer::create_native_offscreen([192, 192])).unwrap();
+        let mut lab = Lab {
+            renderer,
+            reports: Vec::new(),
+        };
+        lab.renderer.set_grid(false);
+        lab.renderer.set_gizmos(false);
+        let scene = |strength: Option<f64>| {
+            let mut scene = fixture();
+            let c = components(&mut scene);
+            if let Some(strength) = strength {
+                c["engine.material@1"]["outline"] = json!({"strength": strength, "width": 1});
+            }
+            let pipeline = &mut c["engine.render_pipeline@1"];
+            pipeline["hdr"] = json!(hdr);
+            pipeline["environment"]["clear_color"] = json!([0.8, 0.8, 0.8]);
+            if pixel {
+                pipeline.as_object_mut().unwrap().remove("resolution");
+                pipeline["pixel"] = json!({"pixel_world_size":0.0625,"min_internal":[64,64],"max_internal":[64,64]});
+            }
+            scene
+        };
+        let (plain, caps) = lab.draw(&format!("{name}-plain"), scene(None), false);
+        assert_eq!(caps["tone"]["accumulation"], format);
+        let (unit, _) = lab.draw(&format!("{name}-unit"), scene(Some(1.)), false);
+        assert_eq!(unit.rgba, plain.rgba, "{name}: strength 1 draws nothing");
+        for strength in [0.5, 0.] {
+            let (frame, _) = lab.draw(&format!("{name}-{strength}"), scene(Some(strength)), false);
+            let differing: Vec<_> = (0..frame.rgba.len() / 4)
+                .filter(|at| frame.rgba[at * 4..at * 4 + 3] != plain.rgba[at * 4..at * 4 + 3])
+                .collect();
+            assert!(!differing.is_empty(), "{name} strength {strength}: no edge");
+            for at in differing {
+                let dst = &plain.rgba[at * 4..at * 4 + 3];
+                for (channel, byte) in dst.iter().enumerate() {
+                    let want = srgb(f64::from(linear(*byte)) * strength);
+                    let got = frame.rgba[at * 4 + channel];
+                    assert!(
+                        want.abs_diff(got) <= if pixel { 1 } else { 3 },
+                        "{name} strength {strength} pixel {at}: {got} for {want}"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -1,5 +1,5 @@
 //! Native bounded GPU readback; no surface, window or simulation dependency.
-use super::SceneRenderer;
+use super::{SceneRenderer, outline};
 use crate::{RenderError, error};
 use sha2::{Digest, Sha256};
 use std::{io::Cursor, sync::mpsc, time::Duration};
@@ -112,6 +112,64 @@ impl SceneRenderer {
             return Err(error("The internal image exists only in pixel mode"));
         }
         self.read_texture(active.primary.tone.texture(), active.primary.size)
+    }
+    /// Read back the opaque outline prepass of the last draw (packed depth, identities
+    /// and, when the scene allocated them, the octahedral normals) with the CPU
+    /// reference of the edge tests. Native only.
+    #[doc(hidden)]
+    pub fn capture_outline_prepass(&self) -> Result<outline::OutlinePrepass, RenderError> {
+        if let Some(message) = self.lost_message() {
+            return Err(error(message));
+        }
+        if !self.offscreen_ready {
+            return Err(error("Draw an admitted scene before capturing"));
+        }
+        let cache = self.render_cache.borrow();
+        let active = cache
+            .prepared
+            .iter()
+            .find(|entry| entry.key == cache.active_key)
+            .ok_or_else(|| error("No drawn render targets to capture"))?;
+        let (targets, params, table) = active
+            .primary
+            .outline
+            .as_ref()
+            .zip(self.outline_params)
+            .zip(self.outline_frame.table())
+            .map(|((targets, params), table)| (targets, params, table))
+            .ok_or_else(|| error("The last draw has no outline prepass"))?;
+        let size = active.primary.size;
+        let read =
+            |texture: &wgpu::Texture| Ok::<_, RenderError>(self.read_texture(texture, size)?.rgba);
+        let depth = read(active.primary.soft_depth.texture())?;
+        let ids = read(targets.ids.texture())?;
+        let normals = match &targets.normals {
+            Some(view) => read(view.texture())?
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|texel| [texel[0], texel[1]])
+                .collect(),
+            None => Vec::new(),
+        };
+        Ok(outline::OutlinePrepass {
+            size,
+            depth: depth
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|t| u32::from_be_bytes([0, t[0], t[1], t[2]]))
+                .collect(),
+            ids: ids
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|t| u32::from_be_bytes(*t))
+                .collect(),
+            normals,
+            styles: table.to_vec(),
+            params,
+        })
     }
     fn read_texture(
         &self,

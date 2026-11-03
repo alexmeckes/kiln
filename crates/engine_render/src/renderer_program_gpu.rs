@@ -31,6 +31,7 @@ pub(super) struct SurfacePipelines {
     pub shadow: wgpu::RenderPipeline,
     pub soft_depth: wgpu::RenderPipeline,
     pub outline_depth: wgpu::RenderPipeline,
+    pub outline_normals: wgpu::RenderPipeline,
 }
 impl Program {
     pub fn surface(&self) -> &SurfacePipelines {
@@ -183,6 +184,13 @@ pub(super) fn prepare(
             &layout,
             wgpu::TextureFormat::Rgba8Unorm,
             super::GeometryPass::Outline,
+        ),
+        outline_normals: super::geometry_pipeline_mode(
+            device,
+            &shader,
+            &layout,
+            wgpu::TextureFormat::Rgba8Unorm,
+            super::GeometryPass::OutlineNormals,
         ),
         oit: hdr.then(|| super::oit::Pair {
             accumulation: super::geometry_pipeline_mode(

@@ -10,7 +10,14 @@ fn valid(value: &Value) -> bool {
 }
 #[test]
 fn outline_bounds_precede_narrowing_and_unknown_fields_are_rejected() {
-    for style in [json!({}), json!({"color":[0,0.5,1],"width":4}), Value::Null] {
+    for style in [
+        json!({}),
+        json!({"color":[0,0.5,1],"width":4}),
+        json!({"strength":0.42,"crease":1}),
+        json!({"strength":0,"width":2}),
+        json!({"strength":null,"crease":0.25}),
+        Value::Null,
+    ] {
         assert!(valid(&material(style)));
     }
     for style in [
@@ -23,6 +30,12 @@ fn outline_bounds_precede_narrowing_and_unknown_fields_are_rejected() {
         json!({"width":1.5}),
         json!({"width":null}),
         json!({"width":true}),
+        json!({"strength":1.00000000001}),
+        json!({"strength":-0.00000000001}),
+        json!({"strength":"0.5"}),
+        json!({"crease":1.00000000001}),
+        json!({"crease":-0.5}),
+        json!({"crease":null}),
         json!({"unexpected":1}),
         json!([]),
         json!(true),
@@ -37,15 +50,15 @@ fn outline_bounds_precede_narrowing_and_unknown_fields_are_rejected() {
     assert!(
         MaterialOutline {
             color: [f32::NAN, 0., 0.],
-            width: 1
+            ..Default::default()
         }
         .validate()
         .is_err()
     );
     assert!(
         MaterialOutline {
-            color: [0.; 3],
-            width: 0
+            width: 0,
+            ..Default::default()
         }
         .validate()
         .is_err()
@@ -57,8 +70,12 @@ fn defaults_are_explicit_and_legacy_material_features_omit_outline() {
     assert_eq!(style, MaterialOutline::default());
     assert_eq!(
         serde_json::to_value(style).unwrap(),
-        json!({"color":[0.,0.,0.],"width":1})
+        json!({"color":[0.,0.,0.],"width":1}),
+        "absent strength and zero crease keep the prior serialized shape"
     );
+    let folded: MaterialOutline =
+        serde_json::from_value(json!({"strength":0.5,"crease":0.25})).unwrap();
+    assert_eq!((folded.strength, folded.crease), (Some(0.5), 0.25));
     assert!(
         serde_json::to_value(MaterialFeatures::default())
             .unwrap()
