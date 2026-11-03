@@ -656,6 +656,41 @@ fn v1_bytes_unchanged_without_sections() {
             .remove("resolution")
             .is_some()
     );
+    // Later additive render metadata (post effects, PX-7 LUT, PX-6a pixel mode) and their
+    // declared asset edges were absent from the pinned catalog. Descriptions that only grew
+    // to document those additions are restored to their pinned text.
+    let pipeline = &mut legacy_catalog["components"]["engine.render_pipeline@1"];
+    for (path, field) in [
+        ("/fields/post", "effects"),
+        ("/fields/post", "lut"),
+        ("/fields", "pixel"),
+    ] {
+        assert!(
+            pipeline
+                .pointer_mut(path)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(field)
+                .is_some()
+        );
+    }
+    let edges = pipeline["asset_references"].as_array_mut().unwrap();
+    assert_eq!(edges.len(), 3);
+    edges.retain(|edge| edge["path"][0]["name"] != "post");
+    assert!(edges.is_empty());
+    for (pointer, pinned) in [
+        (
+            "/components/engine.render_pipeline@1/fields/views",
+            "up to4 {id:ASCII identifier,size:[16..2048,16..2048],camera:{target,yaw,pitch,distance,ortho_height,projection,fov_y,near,far},rect:normalized xywh,order:+/-1024 default0,opacity:0..1 default1}",
+        ),
+        (
+            "/components/engine.surface@1/description",
+            "Portable authored material asset with typed scalar/vec2/vec3/vec4 overrides. Optional bounded vertex hooks support static meshes/primitives; fragments also support sprites/tiles. Program-specific names and types validate with the immutable asset. Simulation and collision remain unchanged.",
+        ),
+    ] {
+        *legacy_catalog.pointer_mut(pointer).unwrap() = json!(pinned);
+    }
     // The dormant palette edge is additive metadata, not saved gameplay state.
     let references = legacy_catalog["components"]["engine.material@1"]["asset_references"]
         .as_array_mut()
