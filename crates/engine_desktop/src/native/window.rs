@@ -284,7 +284,7 @@ struct Player {
     surface_available: bool,
     // The pixel receipt feeding the UI grid device facts. The renderer has a fit only
     // after a frame was drawn with the current pipeline and surface, so it is read
-    // again after the first draw following creation, a resize, a scene swap, a
+    // again after the first drawn frame following creation, a resize, a scene swap, a
     // pipeline prepare or a renderer replacement, not every frame.
     pixel_fit: Option<PixelFit>,
     pixel_fit_stale: bool,
@@ -1149,12 +1149,19 @@ impl Player {
             )?;
             self.pixel_fit_stale = true;
         }
+        let presented = self.renderer.frame_count();
         let result = self.renderer.draw_entities_with_trails(
             &sample.entities,
             &engine_features::extract_particles(engine.world())?,
             &engine_features::extract_trails(engine.world())?,
         );
-        if result.is_ok() && std::mem::take(&mut self.pixel_fit_stale) {
+        if pixel_fit_refresh_due(
+            self.pixel_fit_stale,
+            result.is_ok(),
+            presented,
+            self.renderer.frame_count(),
+        ) {
+            self.pixel_fit_stale = false;
             self.pixel_fit = renderer_pixel_fit(&self.renderer);
         }
         if result.is_err()
@@ -1179,6 +1186,14 @@ fn ui_device(window: &Window, fit: Option<PixelFit>) -> engine_features::UiLayou
         [surface.width.max(1), surface.height.max(1)],
         window.scale_factor() as f32,
     )
+}
+
+/// Whether a draw refreshes a stale pixel receipt. The renderer returns `Ok` without
+/// drawing when the surface is outdated, timed out or occluded, and records the
+/// active pipeline the receipt reads only on a drawn frame, so the fit is re-read
+/// only once `frame_count` advanced. A skipped draw keeps the flag for the next one.
+fn pixel_fit_refresh_due(stale: bool, ok: bool, frames_before: u32, frames_after: u32) -> bool {
+    stale && ok && frames_after != frames_before
 }
 
 /// The renderer's current pixel receipt. It has a fit only after a frame was drawn
@@ -1992,6 +2007,22 @@ pub(super) fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_skipped_draw_keeps_the_pixel_receipt_stale_until_a_frame_is_drawn() {
+        use super::pixel_fit_refresh_due;
+
+        // An occluded, outdated or timed-out surface returns Ok without a frame:
+        // the receipt still lacks the new pipeline and surface, so it is not read.
+        assert!(!pixel_fit_refresh_due(true, true, 0, 0));
+        assert!(!pixel_fit_refresh_due(true, true, 7, 7));
+        // The first drawn frame after the event refreshes it, across a wrap too.
+        assert!(pixel_fit_refresh_due(true, true, 0, 1));
+        assert!(pixel_fit_refresh_due(true, true, u32::MAX, 0));
+        // A failed draw or a fresh receipt never re-reads.
+        assert!(!pixel_fit_refresh_due(true, false, 0, 1));
+        assert!(!pixel_fit_refresh_due(false, true, 0, 1));
+    }
+
     #[test]
     fn escape_resumes_a_paused_modal_but_keeps_running_modal_routing() {
         use super::{EscapePriority, escape_priority};
