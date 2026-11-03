@@ -30,9 +30,10 @@
 //!   lengths without scanning text. Manifest key membership and the owner cross-check
 //!   run in `validate_world`, as sorted merges against the index carried by the contract
 //!   extension. Membership is checked for transient state (request parameters, ads
-//!   availability, plan channels, user properties) and for both remote-config snapshots;
-//!   durable collections (entitlements, inbox, ledger) are not, so a build that drops a
-//!   product still loads saves (its entries stay inert; `seed` has no manifest, EI-365).
+//!   availability, plan channels, user properties) only; durable data (entitlements,
+//!   inbox, ledger and both remote-config snapshots) is not, so a build that drops a
+//!   product, config key or experiment still loads saves (its entries stay inert: `seed`
+//!   has no manifest, EI-365, and config reads look up declared keys only, EI-369).
 //! * **`synced_boundary`.** `PlatformOwners.synced_boundary` is the boundary at which step 1
 //!   last ran against the companion; admission sets it to `PlatformState.boundary` at
 //!   every boundary. A companion whose value differs is unsynced: it was created by world

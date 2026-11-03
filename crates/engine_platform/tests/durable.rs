@@ -598,3 +598,92 @@ fn capture_prepare_seed_roundtrip() {
     assert!(validate(1, &serde_json::to_value(broken).unwrap()).is_err());
     assert!(validate(2, section_value(&save)).is_err());
 }
+
+/// EI-369: a save holding remote-config keys and an experiment that a game update dropped
+/// still loads. The stale entries stay in the snapshots (durable data is never rewritten
+/// by a build) but are inert: reads look up declared keys only.
+#[test]
+fn save_loads_after_update_drops_config_key_and_experiment() {
+    let manifest = fixture_manifest();
+    let mut engine = started(manifest.clone());
+    let snapshot = |revision: &str, values: Value, experiments: Value| {
+        HostMessage::RemoteConfigSnapshot(RemoteConfigSnapshot {
+            revision: revision.into(),
+            fetched_utc_ms: 1_790_000_000_000,
+            source: ConfigSource::Network,
+            values: serde_json::from_value(values).unwrap(),
+            experiments: serde_json::from_value(experiments).unwrap(),
+        })
+    };
+    send(
+        &mut engine,
+        SESSION,
+        &snapshot(
+            "rev1",
+            json!({"reward_mult": 3, "show_tips": false}),
+            json!({"offer_layout": "b"}),
+        ),
+    );
+    assert!(probe::probe(
+        &mut engine,
+        engine_platform::api::activate_staged_config
+    ));
+    send(
+        &mut engine,
+        SESSION,
+        &snapshot(
+            "rev2",
+            json!({"reward_mult": 5, "theme": "dark"}),
+            json!({"offer_layout": "c"}),
+        ),
+    );
+    let old = platform(&engine).facts.remote_config.clone();
+    assert!(
+        old.active
+            .as_ref()
+            .unwrap()
+            .values
+            .contains_key("reward_mult")
+    );
+    assert!(
+        old.staged
+            .as_ref()
+            .unwrap()
+            .experiments
+            .contains_key("offer_layout")
+    );
+    let save = save(&engine);
+
+    // The update drops the key `reward_mult` and the experiment `offer_layout`.
+    let mut updated = manifest;
+    updated.remote_config.retain(|key| key.key != "reward_mult");
+    updated.experiments.clear();
+    let mut fresh = restored(updated, &save);
+    engine_platform::state::validate_world(fresh.world()).expect("the world validates");
+    assert_eq!(platform(&fresh).facts.remote_config, old);
+
+    let reads = |engine: &mut Engine| {
+        probe::probe(engine, |world| {
+            let config = engine_platform::api::config(world).unwrap();
+            (
+                config.int("reward_mult"),
+                config.bool("show_tips"),
+                config.text("theme").map(String::from),
+                engine_platform::api::experiment(world, "offer_layout").to_string(),
+            )
+        })
+    };
+    assert_eq!(
+        reads(&mut fresh),
+        (None, Some(false), Some("light".into()), String::new())
+    );
+    // The staged snapshot from the old build activates; its declared values apply.
+    assert!(probe::probe(
+        &mut fresh,
+        engine_platform::api::activate_staged_config
+    ));
+    assert_eq!(
+        reads(&mut fresh),
+        (None, Some(true), Some("dark".into()), String::new())
+    );
+}

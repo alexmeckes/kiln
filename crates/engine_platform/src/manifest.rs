@@ -535,8 +535,6 @@ fn envelope_size(kind: &str, data: Value) -> usize {
 pub struct ManifestIndex {
     pub products: Vec<String>,
     pub placements: Vec<String>,
-    pub config_keys: Vec<String>,
-    pub experiments: Vec<String>,
     pub user_properties: Vec<String>,
     pub channels: Vec<String>,
     pub urls: Vec<String>,
@@ -551,8 +549,6 @@ impl ManifestIndex {
         Self {
             products: sorted(manifest.products.iter().map(|p| &p.key)),
             placements: sorted(manifest.placements.iter().map(|p| &p.key)),
-            config_keys: sorted(manifest.remote_config.iter().map(|k| &k.key)),
-            experiments: sorted(manifest.experiments.iter().map(|e| &e.key)),
             user_properties: sorted(manifest.user_properties.iter().map(|p| &p.name)),
             channels: sorted(manifest.notification_channels.iter().map(|c| &c.key)),
             urls: sorted(manifest.urls.iter().map(|u| &u.0)),
