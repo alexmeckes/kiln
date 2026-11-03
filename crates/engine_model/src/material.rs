@@ -2,6 +2,7 @@
 use crate::{ComponentRegistry, Diagnostic};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -27,13 +28,44 @@ impl MaterialShading {
         *self == Self::Pbr
     }
 }
-/// Whether palette RGB is multiplied by the existing base-color path.
+/// How the base-color path meets the palette. `RowIndex` reads the base-color
+/// texture's red byte as the atlas row; it is palette-exact, unlike `Multiply`.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ToonTextureMode {
     #[default]
     None,
     Multiply,
+    RowIndex,
+}
+
+/// Most GLB material names a toon material can map to rows.
+pub const MAX_TOON_PARTS: usize = 16;
+/// Longest GLB material name, in bytes, that a toon material can map.
+pub const MAX_TOON_PART_NAME_BYTES: usize = 64;
+
+/// Highlight that replaces the ramp colour where the Blinn term reaches `threshold`.
+/// `color` is linear RGB, like inline bands.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ToonGlint {
+    pub threshold: f32,
+    pub color: [f32; 3],
+    pub shininess: f32,
+}
+impl ToonGlint {
+    fn validate(&self) -> Result<(), String> {
+        if !(self.threshold.is_finite() && self.threshold > 0. && self.threshold <= 64.)
+            || self.color.iter().any(|v| !bounded(*v, 0., 1.))
+            || !bounded(self.shininess, 1., 1024.)
+        {
+            return Err("Toon glint requires threshold in (0,64], linear RGB in [0,1] and shininess in [1,1024]".into());
+        }
+        Ok(())
+    }
+}
+fn is_zero(value: &f32) -> bool {
+    *value == 0.
 }
 
 /// Bounded stepped-light palette. Inline bands are linear RGB; atlas RGB is sRGB.
@@ -55,6 +87,15 @@ pub struct ToonShading {
     pub ambient_scale: f32,
     #[serde(default)]
     pub texture_mode: ToonTextureMode,
+    /// GLB material name to atlas row; the row replaces `row` for a matching primitive.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: BTreeMap<String, u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glint: Option<ToonGlint>,
+    /// Fraction of each band's width, below its upper boundary, dithered on the
+    /// internal 4x4 Bayer grid.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dither: f32,
 }
 fn toon_light_scale() -> f32 {
     0.8 / std::f32::consts::PI
@@ -79,6 +120,24 @@ impl ToonShading {
             return Err(
                 "Toon rows require 0..255 and finite light/ambient scales in [0,16]".into(),
             );
+        }
+        if self.parts.len() > MAX_TOON_PARTS
+            || self.parts.iter().any(|(name, row)| {
+                !(1..=MAX_TOON_PART_NAME_BYTES).contains(&name.len()) || *row > 255
+            })
+        {
+            return Err(format!(
+                "Toon parts allow at most {MAX_TOON_PARTS} GLB material names of 1..{MAX_TOON_PART_NAME_BYTES} bytes mapped to rows 0..255"
+            ));
+        }
+        if !bounded(self.dither, 0., 1.) {
+            return Err("Toon dither requires a finite value in [0,1]".into());
+        }
+        if let Some(glint) = &self.glint {
+            glint.validate()?;
+        }
+        if self.texture_mode == ToonTextureMode::RowIndex && self.palette.is_none() {
+            return Err("Toon row_index texture mode requires a palette atlas".into());
         }
         match (&self.bands, &self.palette) {
             (Some(bands), None) if bands.len() == self.thresholds.len()
@@ -403,6 +462,22 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
                 && ["light_scale", "ambient_scale"]
                     .iter()
                     .all(|k| v.get(*k).is_none_or(|x| number_in(x, 0., 16.)))
+                && v.get("dither").is_none_or(|x| number_in(x, 0., 1.))
+                && v.get("glint").filter(|x| !x.is_null()).is_none_or(|x| {
+                    x.as_object().is_some_and(|glint| {
+                        glint.get("threshold").is_some_and(|x| {
+                            number_in(x, 0., 64.) && x.as_f64().is_some_and(|v| v > 0.)
+                        }) && glint
+                            .get("shininess")
+                            .is_some_and(|x| number_in(x, 1., 1024.))
+                            && glint
+                                .get("color")
+                                .and_then(|x| x.as_array())
+                                .is_some_and(|rgb| {
+                                    rgb.len() == 3 && rgb.iter().all(|x| number_in(x, 0., 1.))
+                                })
+                    })
+                })
                 && v.get("bands").filter(|x| !x.is_null()).is_none_or(|x| {
                     x.as_array().is_some_and(|bands| {
                         bands.iter().all(|band| {
@@ -522,7 +597,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
         "description":"UV0/UV1 metallic-roughness material with independent UV transforms and ambient occlusion. Color/emissive textures are sRGB, normal/MR are linear. MR uses green roughness and blue metallic. Blended surfaces have geometric picking and no shadow casting.",
         "fields": {
             "shading":{"enum":["pbr","unlit","toon"],"default":"pbr","description":"Unlit uses linear base color plus emission, ignoring lights, shadows, lightmaps and ambient occlusion. Alpha/depth/picking, fog and post-processing remain unchanged."},
-            "toon":{"type":"object_or_null","optional":true,"description":"Required for toon shading; validated even while dormant. Exactly one of bands (linear RGB) or palette (sRGB texture atlas). Atlas width equals threshold count and height is 1..256; row selection clamps row + instance palette row + row_offset to atlas height.","fields":{"thresholds":{"type":"number_array","min_length":2,"max_length":8,"minimum":0,"maximum":64,"first":0,"strictly_increasing":true},"bands":{"type":"array_or_null","description":"2..8 linear RGB triplets in [0,1], matching thresholds"},"palette":{"type":"string_or_null","format":"sha256"},"row":{"type":"integer","minimum":0,"maximum":255,"default":0},"row_offset":{"type":"integer","minimum":0,"maximum":255,"default":0},"light_scale":{"type":"number","minimum":0,"maximum":16,"default":toon_light_scale()},"ambient_scale":{"type":"number","minimum":0,"maximum":16,"default":1},"texture_mode":{"enum":["none","multiply"],"default":"none"}}},
+            "toon":{"type":"object_or_null","optional":true,"description":"Required for toon shading; validated even while dormant. Exactly one of bands (linear RGB) or palette (sRGB texture atlas). Atlas width equals threshold count and height is 1..256; row selection clamps row + instance palette row + row_offset to atlas height.","fields":{"thresholds":{"type":"number_array","min_length":2,"max_length":8,"minimum":0,"maximum":64,"first":0,"strictly_increasing":true},"bands":{"type":"array_or_null","description":"2..8 linear RGB triplets in [0,1], matching thresholds"},"palette":{"type":"string_or_null","format":"sha256"},"row":{"type":"integer","minimum":0,"maximum":255,"default":0},"row_offset":{"type":"integer","minimum":0,"maximum":255,"default":0},"light_scale":{"type":"number","minimum":0,"maximum":16,"default":toon_light_scale()},"ambient_scale":{"type":"number","minimum":0,"maximum":16,"default":1},"texture_mode":{"enum":["none","multiply","row_index"],"default":"none","description":"multiply tints the ramp colour by the base color; row_index (palette atlas only) takes the row from the base-color texture's red byte per texel, replacing row and parts."},"parts":{"type":"object","optional":true,"max_properties":16,"description":"GLB material name (1..64 bytes) to atlas row 0..255 for a mesh with an authored material; replaces row on a matching primitive. Omitted when empty.","additional_properties":{"type":"integer","minimum":0,"maximum":255}},"glint":{"type":"object_or_null","optional":true,"description":"Blinn highlight light_scale*lum(sun)*max(N.H,0)^shininess*shadow; at or above threshold the linear RGB color replaces the ramp colour.","fields":{"threshold":{"type":"number","exclusive_minimum":0,"maximum":64},"color":{"type":"number_array","length":3,"minimum":0,"maximum":1},"shininess":{"type":"number","minimum":1,"maximum":1024}}},"dither":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Fraction of each band's width below its upper boundary dithered on the internal 4x4 Bayer grid; 0 disables."}}},
             "outline":{"type":"object_or_null","optional":true,"description":"Optional silhouette style; null/omitted disables. Opaque/mask sources only; blend retains dormant style. RGB is linear; width is each view's internal pixels. Renderer admits at most 512 active eligible outlined entity/style owners, including offscreen sources; inactive/blend/nonmesh/outline_ids:none sources do not count.","fields":{"color":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[0,0,0]},"width":{"type":"integer","minimum":1,"maximum":4,"default":1}}},
             "color":{"type":"number_array","length":3,"minimum":0,"maximum":1},
             "roughness":{"type":"number","minimum":0,"maximum":1},
