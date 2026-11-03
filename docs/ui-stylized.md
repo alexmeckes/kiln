@@ -532,6 +532,23 @@ facts: `{"surface": [1170, 2532], "scale": 3, "pixel_k": 4}` per case (copy `k`
 from the integer-fit table); a grid scene without them fails verification
 explicitly.
 
+The desktop window and the browser player pass the renderer's pixel receipt
+(`capabilities_json().pixel`): when `active`, `pixel_k` is the receipt's `k` and
+`align` its `origin`, otherwise `pixel_k` is null and `align` `[0, 0]`. The receipt has
+a fit only after a frame was drawn with the current pipeline and surface, so each host
+reads it once after the first frame following creation, a resize, a scene swap or a
+pipeline prepare, never per frame. The browser receipt counts `k` and `origin` in canvas
+backing-store pixels, so the grid uses it only while the backing store equals the UI
+device surface (layer size × `devicePixelRatio`) and otherwise keeps the scale fallback. A desktop surface above 4096 px per side or 8 Mi
+pixels is not expanded ×`d` on the CPU: the window uploads the unexpanded UI-viewport
+raster (nearest-filtered, so the origin offset is lost; at `d` = 1 that raster is the
+whole surface, so it is first nearest-subsampled by the smallest integer factor that
+fits the overlay limits), reports
+`grid_frame_oversized` in the UI stats and warns once on stderr instead of exiting.
+`NativeUi::ime_position` returns points in a grid scene, and `take_input` keeps the
+device facts of the last paint. Exact ×`d` on large surfaces and the mobile hosts stay
+with [mobile hosts](mobile-hosts.md).
+
 This amends one line of [mobile hosts](mobile-hosts.md#device-scale-ui-rasterization)
 ("layout stays in logical points"): grid scenes lay out in UI pixels, and browser,
 desktop and mobile layout stay identical because every host passes the same

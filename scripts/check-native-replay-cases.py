@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check replay report selection; stub bindings exercise transport, not simulation."""
+import ast
 import importlib.util
 import json
 from pathlib import Path
@@ -60,6 +61,17 @@ class ReplayCases(unittest.TestCase):
             with self.subTest(cases=cases), self.assertRaises(AssertionError):
                 proof.compare_wasm(self.output, cases)
         self.assertFalse((self.output / 'check-parity.mjs').exists())
+
+    def test_ui_vfx_declares_only_the_cases_it_replays(self):
+        # check-ui-vfx.py scripts one native session and one relaunch; it never writes
+        # modal.json, drag.json or collection.json, so the default five-case set would
+        # always fail with ENOENT (EI-343).
+        tree = ast.parse(Path(__file__).with_name('check-ui-vfx.py').read_text())
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                 and getattr(node.func, 'attr', '') == 'compare_wasm']
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([ast.literal_eval(arg) for arg in calls[0].args[1:]],
+                         [('native.json', 'relaunch.json')])
 
 
 if __name__ == '__main__':

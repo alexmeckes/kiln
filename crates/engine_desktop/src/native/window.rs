@@ -3,7 +3,7 @@ use crate::{
     Result, SaveStore, VerifiedPackage,
     native_audio::{NativeAudio, PreparedAudio},
     native_input::NativeInput,
-    native_ui::NativeUi,
+    native_ui::{NativeUi, PixelFit},
 };
 use engine_core::Engine;
 use engine_render::SceneRenderer;
@@ -154,6 +154,12 @@ enum Operation {
     Resize {
         width: u32,
         height: u32,
+        /// Pins the render surface to exactly these physical pixels for the rest of
+        /// the script, whatever size the OS gives the window. A proof uses it when a
+        /// fit-table surface is taller than the display's visible frame; the report's
+        /// `window` block records the window's own size next to the surface.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<[u32; 2]>,
     },
 }
 
@@ -215,16 +221,9 @@ fn prepare_devices(
     let previous_camera = renderer.camera_json();
     let drawing = (|| {
         renderer.set_ui_views(frame.layout.view_surfaces(device.scale)?)?;
-        renderer.set_ui_overlay_nearest(frame.bitmap_text);
-        if frame.layout.grid.is_some() {
-            renderer.set_ui_overlay(
-                device.surface[0],
-                device.surface[1],
-                &frame.surface_rgba(device.surface)?,
-            )?;
-        } else {
-            renderer.set_ui_overlay(frame.width, frame.height, &frame.rgba)?;
-        }
+        let overlay = frame.surface_overlay(device.surface);
+        renderer.set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
+        renderer.set_ui_overlay(overlay.size[0], overlay.size[1], &overlay.rgba)?;
         renderer.set_scene_camera(
             engine.presentation_ref(),
             engine_features::follow_camera_view(engine.world())?,
@@ -289,6 +288,14 @@ struct Player {
     focused: bool,
     visible: bool,
     surface_available: bool,
+    // The pixel receipt feeding the UI grid device facts. The renderer has a fit only
+    // after a frame was drawn with the current pipeline and surface, so it is read
+    // again after the first drawn frame following creation, a resize, a scene swap, a
+    // pipeline prepare or a renderer replacement, not every frame.
+    pixel_fit: Option<PixelFit>,
+    pixel_fit_stale: bool,
+    // A scripted resize's pinned render surface (physical pixels); window resizes keep it.
+    pinned_surface: Option<[u32; 2]>,
     // Factories may omit kernel player controls. Like the standalone browser,
     // those applications pause the host loop without adding save authority.
     host_paused: bool,
@@ -628,7 +635,7 @@ impl Player {
             return Ok(());
         }
         let pending = self.pending.take().unwrap();
-        let device = ui_device(&self.window);
+        let device = ui_device(&self.window, self.pinned_surface, self.pixel_fit);
         let result = admission.and_then(|_| match &pending {
             PendingAdmission::World(candidate) => prepare_devices(
                 &mut self.renderer,
@@ -756,6 +763,7 @@ impl Player {
         self.presentation.snap(self.runtime.engine());
         self.presentation_alpha = 1.;
         self.ui = devices.ui;
+        self.pixel_fit_stale = true;
         self.audio.reset()?;
         self.audio.commit(devices.audio)?;
         self.reset_capture();
@@ -1050,6 +1058,7 @@ impl Player {
         self.renderer.resize(width, height)?;
         self.renderer
             .set_logical_size([self.size[0] as f32, self.size[1] as f32])?;
+        self.pixel_fit_stale = true;
         // Window systems may repeat their initial size after input has begun.
         // Only a real logical viewport change invalidates pointer/key capture.
         if changed {
@@ -1063,16 +1072,13 @@ impl Player {
             return Err("GPU recovery limit reached (3 losses per launch)".into());
         }
         self.device_recoveries += 1;
-        let physical = self.window.inner_size();
+        let physical = window_surface(&self.window, self.pinned_surface);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance
             .create_surface(self.window.clone())
             .map_err(|e| e.to_string())?;
-        let mut candidate = pollster::block_on(SceneRenderer::create_native(
-            instance,
-            surface,
-            [physical.width.max(1), physical.height.max(1)],
-        ))?;
+        let mut candidate =
+            pollster::block_on(SceneRenderer::create_native(instance, surface, physical))?;
         candidate.set_grid(false);
         candidate.set_gizmos(false);
         candidate.set_camera(&self.renderer.camera_json())?;
@@ -1086,6 +1092,7 @@ impl Player {
         }
         // No runtime, input, audio, UI capture or save object is replaced.
         self.renderer = candidate;
+        self.pixel_fit_stale = true;
         self.recovery_clock_reset = true;
         Ok(())
     }
@@ -1109,7 +1116,7 @@ impl Player {
         let camera = self.presentation.camera(engine, self.presentation_alpha)?;
         self.renderer.set_scene_camera(&sample.entities, camera);
         let projections = world_ui_projections(&self.renderer, engine, sample.matrices.as_ref())?;
-        let device = ui_device(&self.window);
+        let device = ui_device(&self.window, self.pinned_surface, self.pixel_fit);
         self.ui.set_device(Some(device.clone()));
         let frame = self.ui.render_with_projected_images(
             engine.world(),
@@ -1120,17 +1127,11 @@ impl Player {
         )?;
         self.renderer
             .set_ui_views(frame.layout.view_surfaces(self.scale as f32)?)?;
-        self.renderer.set_ui_overlay_nearest(frame.bitmap_text);
-        if frame.layout.grid.is_some() {
-            self.renderer.set_ui_overlay(
-                device.surface[0],
-                device.surface[1],
-                &frame.surface_rgba(device.surface)?,
-            )?;
-        } else {
-            self.renderer
-                .set_ui_overlay(frame.width, frame.height, &frame.rgba)?;
-        }
+        let overlay = frame.surface_overlay(device.surface);
+        self.renderer
+            .set_ui_overlay_nearest(frame.bitmap_text || overlay.oversized);
+        self.renderer
+            .set_ui_overlay(overlay.size[0], overlay.size[1], &overlay.rgba)?;
         self.input.set_keyboard_captured(self.ui.input_captured());
         self.renderer.set_presentation_tick(
             engine.tick().saturating_sub(1),
@@ -1151,12 +1152,23 @@ impl Player {
                 self.renderer
                     .prepare_scene_render_pipeline(engine.presentation_ref())?,
             )?;
+            self.pixel_fit_stale = true;
         }
+        let presented = self.renderer.frame_count();
         let result = self.renderer.draw_entities_with_trails(
             &sample.entities,
             &engine_features::extract_particles(engine.world())?,
             &engine_features::extract_trails(engine.world())?,
         );
+        if pixel_fit_refresh_due(
+            self.pixel_fit_stale,
+            result.is_ok(),
+            presented,
+            self.renderer.frame_count(),
+        ) {
+            self.pixel_fit_stale = false;
+            self.pixel_fit = renderer_pixel_fit(&self.renderer);
+        }
         if result.is_err()
             && matches!(
                 self.renderer.status(),
@@ -1170,14 +1182,41 @@ impl Player {
     }
 }
 
-fn ui_device(window: &Window) -> engine_features::UiLayoutDevice {
-    let surface = window.inner_size();
-    engine_features::UiLayoutDevice {
-        surface: [surface.width.max(1), surface.height.max(1)],
-        scale: window.scale_factor() as f32,
-        pixel_k: None,
-        align: [0, 0],
-    }
+/// Device facts for grid scenes: the render surface (the window's, or a scripted pinned
+/// one) and scale, and the cached pixel receipt (`Player::pixel_fit`), never parsed per
+/// frame.
+fn ui_device(
+    window: &Window,
+    pinned: Option<[u32; 2]>,
+    fit: Option<PixelFit>,
+) -> engine_features::UiLayoutDevice {
+    PixelFit::device(
+        fit,
+        window_surface(window, pinned),
+        window.scale_factor() as f32,
+    )
+}
+
+/// The render surface in physical pixels: a scripted pinned surface, else the window's.
+fn window_surface(window: &Window, pinned: Option<[u32; 2]>) -> [u32; 2] {
+    pinned.unwrap_or_else(|| {
+        let size = window.inner_size();
+        [size.width.max(1), size.height.max(1)]
+    })
+}
+
+/// Whether a draw refreshes a stale pixel receipt. The renderer returns `Ok` without
+/// drawing when the surface is outdated, timed out or occluded, and records the
+/// active pipeline the receipt reads only on a drawn frame, so the fit is re-read
+/// only once `frame_count` advanced. A skipped draw keeps the flag for the next one.
+fn pixel_fit_refresh_due(stale: bool, ok: bool, frames_before: u32, frames_after: u32) -> bool {
+    stale && ok && frames_after != frames_before
+}
+
+/// The renderer's current pixel receipt. It has a fit only after a frame was drawn
+/// with the current pipeline and surface.
+fn renderer_pixel_fit(renderer: &SceneRenderer) -> Option<PixelFit> {
+    PixelFit::from_capabilities(&serde_json::from_str(&renderer.capabilities_json()).ok()?)
 }
 
 fn logical_size(width: u32, height: u32, scale: f64) -> Result<[u32; 2]> {
@@ -1327,7 +1366,11 @@ impl HostLoop {
             WindowEvent::Focused(focused) => self.focus(focused)?,
             WindowEvent::Resized(size) => {
                 self.player.scale = window.scale_factor();
-                self.player.resize(size.width, size.height)?;
+                let [width, height] = self
+                    .player
+                    .pinned_surface
+                    .unwrap_or([size.width, size.height]);
+                self.player.resize(width, height)?;
                 self.update_visibility(window, Instant::now())?;
             }
             WindowEvent::ScaleFactorChanged {
@@ -1335,8 +1378,11 @@ impl HostLoop {
                 new_inner_size,
             } => {
                 self.player.scale = scale_factor;
-                self.player
-                    .resize(new_inner_size.width, new_inner_size.height)?;
+                let [width, height] = self
+                    .player
+                    .pinned_surface
+                    .unwrap_or([new_inner_size.width, new_inner_size.height]);
+                self.player.resize(width, height)?;
                 self.update_visibility(window, Instant::now())?;
             }
             WindowEvent::ReceivedImeText(text) => {
@@ -1531,7 +1577,11 @@ impl HostLoop {
                 Ok(())
             }
             Operation::Step => self.player.step(true),
-            Operation::Resize { width, height } => {
+            Operation::Resize {
+                width,
+                height,
+                surface,
+            } => {
                 if width == 0
                     || height == 0
                     || width > MAX_LOGICAL_WINDOW_SIDE
@@ -1539,11 +1589,16 @@ impl HostLoop {
                 {
                     return Err("Script resize exceeds native logical window bounds".into());
                 }
+                if surface.is_some_and(|surface| surface.contains(&0)) {
+                    return Err("Script resize pins an empty surface".into());
+                }
                 window.set_inner_size(tao::dpi::LogicalSize::new(width, height));
-                self.player.resize(
+                self.player.pinned_surface = surface;
+                let [width, height] = surface.unwrap_or([
                     (f64::from(width) * self.player.scale).round() as u32,
                     (f64::from(height) * self.player.scale).round() as u32,
-                )
+                ]);
+                self.player.resize(width, height)
             }
             operation => self.player.control(&operation, true),
         }
@@ -1706,6 +1761,7 @@ impl HostLoop {
                 "rejected_save_controls":self.player.rejected_save_controls, "last_save_error":self.player.last_save_error,
                 "max_backlog_seconds":self.max_backlog_seconds,
                 "pointer_locked":self.player.pointer_locked,
+                "window":window_report(&self.player),
                 "pointer_lock_acquisitions":self.pointer_lock_acquisitions,
                 "pointer_lock_releases":self.pointer_lock_releases,
                 "resources":self.player.resources.ledger.status(),
@@ -1732,6 +1788,24 @@ impl HostLoop {
         }
         i32::from(failure.is_some())
     }
+}
+
+/// The window the OS gave next to the render surface it presents, so a proof can tell a
+/// window the display constrained from the surface it asked for.
+fn window_report(player: &Player) -> Value {
+    let inner = player.window.inner_size();
+    let mapping = serde_json::from_str::<Value>(&player.renderer.viewport_mapping_json())
+        .unwrap_or(Value::Null);
+    json!({
+        "inner_px":[inner.width, inner.height],
+        "scale":player.window.scale_factor(),
+        "surface_px":mapping["surface"],
+        "pinned_surface":player.pinned_surface,
+        "monitor":player.window.current_monitor().map(|monitor| {
+            let size = monitor.size();
+            json!({"size_px":[size.width, size.height], "scale":monitor.scale_factor()})
+        }),
+    })
 }
 
 fn window_title(app_name: &str, paused: bool, error: Option<&str>) -> String {
@@ -1870,13 +1944,14 @@ pub(super) fn run(
         runtime.engine().presentation_ref(),
         engine_features::follow_camera_view(runtime.engine().world())?,
     );
+    let initial_pixel_fit = renderer_pixel_fit(&renderer);
     let devices = prepare_devices(
         &mut renderer,
         &audio,
         &resources.ui_images,
         runtime.engine(),
         size,
-        ui_device(&window),
+        ui_device(&window, None, initial_pixel_fit),
         runtime.paused(),
     )?;
     let capture_trace = script.is_some() || options.report.is_some();
@@ -1913,6 +1988,9 @@ pub(super) fn run(
         focused: true,
         visible: true,
         surface_available: true,
+        pixel_fit: initial_pixel_fit,
+        pixel_fit_stale: true,
+        pinned_surface: None,
         host_paused: false,
         trace: Vec::new(),
         capture_trace,
@@ -1982,6 +2060,43 @@ pub(super) fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_skipped_draw_keeps_the_pixel_receipt_stale_until_a_frame_is_drawn() {
+        use super::pixel_fit_refresh_due;
+
+        // An occluded, outdated or timed-out surface returns Ok without a frame:
+        // the receipt still lacks the new pipeline and surface, so it is not read.
+        assert!(!pixel_fit_refresh_due(true, true, 0, 0));
+        assert!(!pixel_fit_refresh_due(true, true, 7, 7));
+        // The first drawn frame after the event refreshes it, across a wrap too.
+        assert!(pixel_fit_refresh_due(true, true, 0, 1));
+        assert!(pixel_fit_refresh_due(true, true, u32::MAX, 0));
+        // A failed draw or a fresh receipt never re-reads.
+        assert!(!pixel_fit_refresh_due(true, false, 0, 1));
+        assert!(!pixel_fit_refresh_due(false, true, 0, 1));
+    }
+
+    #[test]
+    fn a_scripted_resize_may_pin_the_surface_and_keeps_its_trace_shape_without_one() {
+        use super::Operation;
+
+        let plain = r#"{"op":"resize","width":540,"height":960}"#;
+        let operation: Operation = serde_json::from_str(plain).unwrap();
+        assert!(matches!(operation, Operation::Resize { surface: None, .. }));
+        assert_eq!(serde_json::to_string(&operation).unwrap(), plain);
+        let pinned: Operation = serde_json::from_str(
+            r#"{"op":"resize","width":540,"height":960,"surface":[1080,1920]}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            pinned,
+            Operation::Resize {
+                surface: Some([1080, 1920]),
+                ..
+            }
+        ));
+    }
+
     #[test]
     fn escape_resumes_a_paused_modal_but_keeps_running_modal_routing() {
         use super::{EscapePriority, escape_priority};

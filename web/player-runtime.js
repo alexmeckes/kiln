@@ -946,6 +946,20 @@ export async function admitPreparedScene({
   return true;
 }
 
+/**
+ * The renderer's pixel receipt as the UI grid's device facts (`GameHostUi.deviceFacts`).
+ * `null` without pixel mode, where a grid scene keeps its scale fallback. The receipt
+ * has a fit only after a frame was drawn with the current pipeline and surface. Its `k`
+ * and `origin` are in the canvas backing-store pixels, so the facts carry that `surface`
+ * and the grid uses them only while it equals the UI device surface.
+ */
+export function pixelDeviceFacts(renderer, canvas) {
+  const pixel = JSON.parse(renderer.capabilities_json()).pixel;
+  return pixel?.active
+    ? { pixel_k: pixel.k, align: pixel.origin, surface: [canvas.width, canvas.height] }
+    : null;
+}
+
 export function resizeRenderer(canvas, renderer, pixelRatio = Math.min(devicePixelRatio || 1, 2)) {
   const bounds = canvas.getBoundingClientRect();
   const maximum = JSON.parse(renderer.capabilities_json()).max_texture_dimension || 8192;

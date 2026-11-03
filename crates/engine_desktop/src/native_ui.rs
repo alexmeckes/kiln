@@ -41,19 +41,44 @@ pub struct NativeUiFrame {
     pub layout: UiLayoutReport,
 }
 
+/// A grid frame above this surface is not expanded on the CPU.
+fn surface_oversized(surface: [u32; 2]) -> bool {
+    surface[0] > MAX_DIMENSION
+        || surface[1] > MAX_DIMENSION
+        || u64::from(surface[0]) * u64::from(surface[1]) > MAX_PIXELS as u64
+}
+
+/// The raster a host uploads for a device surface and its size.
+pub struct NativeUiOverlay<'a> {
+    pub size: [u32; 2],
+    pub rgba: std::borrow::Cow<'a, [u8]>,
+    /// A grid frame whose surface exceeds the expansion budget: `rgba` is the
+    /// unexpanded UI-viewport raster, which the overlay stretches (nearest). When
+    /// that raster itself exceeds the overlay limits (`d` = 1), it is
+    /// nearest-subsampled by the smallest integer factor that fits them.
+    pub oversized: bool,
+}
+
 impl NativeUiFrame {
     /// Expand an integer UI raster into its safe-area device surface. The unused
     /// final pixels remain transparent; stretching would destroy the UI grid.
-    pub fn surface_rgba(&self, surface: [u32; 2]) -> Result<Vec<u8>, String> {
-        let Some(grid) = &self.layout.grid else {
-            return Ok(self.rgba.clone());
+    /// Above 4096 px per side or 8 Mi pixels the UI raster stays unexpanded (exact
+    /// ×`d` there is the GPU draw of the mobile host).
+    pub fn surface_overlay(&self, surface: [u32; 2]) -> NativeUiOverlay<'_> {
+        let unexpanded = |oversized| NativeUiOverlay {
+            size: [self.width, self.height],
+            rgba: std::borrow::Cow::Borrowed(&self.rgba),
+            oversized,
         };
-        if surface.contains(&0)
-            || surface[0] > 4096
-            || surface[1] > 4096
-            || u64::from(surface[0]) * u64::from(surface[1]) > 8 * 1024 * 1024
-        {
-            return Err("Native UI surface exceeds overlay budget".into());
+        let Some(grid) = &self.layout.grid else {
+            return unexpanded(false);
+        };
+        if surface.contains(&0) || surface_oversized(surface) {
+            return if surface_oversized([self.width, self.height]) {
+                self.subsampled()
+            } else {
+                unexpanded(true)
+            };
         }
         let mut rgba = vec![0; surface[0] as usize * surface[1] as usize * 4];
         for y in 0..self.height {
@@ -72,7 +97,81 @@ impl NativeUiFrame {
                 }
             }
         }
-        Ok(rgba)
+        NativeUiOverlay {
+            size: surface,
+            rgba: rgba.into(),
+            oversized: false,
+        }
+    }
+
+    /// The UI raster nearest-subsampled by the smallest integer factor that fits
+    /// the overlay limits, for a grid surface where `d` = 1 leaves it oversized.
+    fn subsampled(&self) -> NativeUiOverlay<'_> {
+        let factor = (1..)
+            .find(|f| !surface_oversized([self.width.div_ceil(*f), self.height.div_ceil(*f)]))
+            .unwrap_or(1);
+        let size = [self.width.div_ceil(factor), self.height.div_ceil(factor)];
+        let mut rgba = Vec::with_capacity(size[0] as usize * size[1] as usize * 4);
+        for y in 0..size[1] {
+            for x in 0..size[0] {
+                let source = (((y * factor) * self.width + x * factor) * 4) as usize;
+                rgba.extend_from_slice(&self.rgba[source..source + 4]);
+            }
+        }
+        NativeUiOverlay {
+            size,
+            rgba: rgba.into(),
+            oversized: true,
+        }
+    }
+
+    /// The surface-sized raster for hosts that cannot upload an unexpanded one.
+    pub fn surface_rgba(&self, surface: [u32; 2]) -> Result<Vec<u8>, String> {
+        let overlay = self.surface_overlay(surface);
+        if overlay.oversized {
+            return Err("Native UI surface exceeds overlay budget".into());
+        }
+        Ok(overlay.rgba.into_owned())
+    }
+}
+
+/// The renderer's pixel receipt (`capabilities_json()["pixel"]`): the integer fit
+/// `k` and `origin`, the surface pixel of the visible world image's top-left corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PixelFit {
+    pub k: u32,
+    pub origin: [i32; 2],
+}
+
+impl PixelFit {
+    /// `None` without pixel mode, or before a frame was drawn with the current
+    /// pipeline and surface (the receipt has no fit until then).
+    pub fn from_capabilities(capabilities: &serde_json::Value) -> Option<Self> {
+        let pixel = &capabilities["pixel"];
+        if pixel["active"] != true {
+            return None;
+        }
+        let axis = |index: usize| i32::try_from(pixel["origin"][index].as_i64()?).ok();
+        Some(Self {
+            k: u32::try_from(pixel["k"].as_u64()?).ok()?,
+            origin: [axis(0)?, axis(1)?],
+        })
+    }
+
+    /// Device facts for a grid scene. With pixel mode the UI area is the whole
+    /// surface, so `align` (the world-pixel grid origin relative to it) is the
+    /// receipt's origin; without it the grid keeps its scale fallback.
+    pub fn device(
+        fit: Option<Self>,
+        surface: [u32; 2],
+        scale: f32,
+    ) -> engine_features::UiLayoutDevice {
+        engine_features::UiLayoutDevice {
+            surface,
+            scale,
+            pixel_k: fit.map(|fit| fit.k),
+            align: fit.map_or([0, 0], |fit| fit.origin),
+        }
     }
 }
 
@@ -102,6 +201,8 @@ pub enum TouchPhase {
 pub struct NativeUi {
     device: Option<engine_features::UiLayoutDevice>,
     bitmap_text_nonintegral: usize,
+    grid_frame_oversized: bool,
+    oversized_warned: bool,
     released: BTreeMap<String, u64>,
     nodes: BTreeMap<String, Node>,
     widgets: widgets::Widgets,
@@ -135,7 +236,15 @@ impl Default for NativeUi {
 impl NativeUi {
     /// Device-only raster diagnostics. These never enter the shared layout/save.
     pub fn stats(&self) -> serde_json::Value {
-        serde_json::json!({"bitmap_text_nonintegral":self.bitmap_text_nonintegral})
+        let grid = self.frame.layout.grid.as_ref();
+        serde_json::json!({
+            "bitmap_text_nonintegral":self.bitmap_text_nonintegral,
+            "grid_frame_oversized":self.grid_frame_oversized,
+            // What the last paint resolved: the window capture proof compares these
+            // with the renderer's pixel receipt.
+            "grid":grid.map(|g| serde_json::json!({"divisor":g.divisor,"origin":g.origin,"viewport":g.viewport})),
+            "device":self.device.as_ref().map(|d| serde_json::json!({"surface":d.surface,"scale":d.scale,"pixel_k":d.pixel_k,"align":d.align})),
+        })
     }
     pub fn set_device(&mut self, device: Option<engine_features::UiLayoutDevice>) {
         self.device = device;
@@ -159,6 +268,8 @@ impl NativeUi {
         Self {
             device: None,
             bitmap_text_nonintegral: 0,
+            grid_frame_oversized: false,
+            oversized_warned: false,
             released: BTreeMap::new(),
             nodes: BTreeMap::new(),
             widgets: widgets::Widgets::default(),
@@ -439,6 +550,17 @@ impl NativeUi {
         } else {
             0
         };
+        self.grid_frame_oversized = report.grid.is_some()
+            && self
+                .device
+                .as_ref()
+                .is_some_and(|d| surface_oversized(d.surface));
+        if self.grid_frame_oversized && !std::mem::replace(&mut self.oversized_warned, true) {
+            eprintln!(
+                "Native UI: the device surface exceeds the {MAX_DIMENSION} px / 8 Mi pixel \
+                 expansion budget; the grid UI is drawn unexpanded and stretched"
+            );
+        }
         let mut nodes = BTreeMap::new();
         // Reserve the bounded caption before admitting authored glyphs, so
         // starting a drag cannot push a previously admitted overlay over budget.
@@ -1488,10 +1610,15 @@ impl NativeUi {
         let node = self.nodes.get(self.focused.as_ref()?)?;
         let (cursor, _) = node.selection?;
         let caret = caret_position(&node.text, cursor).ok()?;
-        Some([
+        let point = [
             node.resolved.rect[0] + caret[0],
             node.resolved.rect[1] + caret[1] + caret[2],
-        ])
+        ];
+        // Hosts take points; a grid scene's rects are UI pixels at `(x·d + o) / scale`.
+        let scale = self.device.as_ref().map_or(1., |d| d.scale);
+        Some(self.frame.layout.grid.as_ref().map_or(point, |g| {
+            std::array::from_fn(|i| (point[i] * g.divisor as f32 + g.origin[i] as f32) / scale)
+        }))
     }
     pub fn text_focused(&self) -> bool {
         self.focused
@@ -1699,7 +1826,7 @@ impl NativeUi {
         let mut layout = engine_features::resolve_world_ui_layout_projected(
             world,
             &UiLayoutRequest {
-                device: None,
+                device: self.device.clone(),
                 viewport: self.frame.layout.viewport,
                 scroll: self
                     .scroll
@@ -2921,3 +3048,7 @@ mod popup_tests;
 #[cfg(test)]
 #[path = "native_ui_collection_tests.rs"]
 mod collection_tests;
+
+#[cfg(test)]
+#[path = "native_ui_grid_tests.rs"]
+mod grid_tests;

@@ -536,7 +536,10 @@ WebGPU/WebGL execution. Export includes both optional network modules together.
   UI grids: `engine_features/src/{ui_visual,ui_motion,ui_bitmap_font,ui_grid}.rs`;
   [contract](ui-stylized.md), `ui_stylized` tests and shared runtime example;
   `scripts/check-ui-stylized{,-browser,-host}.mjs` for exact reports, device
-  painting, capture-preserving price updates and form editing.
+  painting, capture-preserving price updates and form editing. Grid host wiring (pixel
+  receipt, oversized fallback): `PixelFit` in `engine_desktop/src/native_ui.rs`,
+  `native_ui_grid_tests.rs`, `web/player-runtime.js` `pixelDeviceFacts` and
+  `scripts/check-pixel-receipt-host.mjs`.
 - Native guarded widget drafts: `engine_desktop/src/native_ui_widgets.rs`;
   painting `native_ui.rs`; native-feature tests/Clippy and the UI/VFX check.
 - Browser immutable bitmap admission: `web/game-host-ui-images.js`;

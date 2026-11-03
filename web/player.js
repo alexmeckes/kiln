@@ -16,6 +16,7 @@ import {
   verifyWorldIdentity,
   loadRenderAssets,
   readBounded,
+  pixelDeviceFacts,
   resizeRenderer,
   PresentationClock,
   BrowserProfiler,
@@ -72,6 +73,10 @@ const host = new GameHost(canvas, document.getElementById('game-ui'), {
 });
 host.audioEnabled = shell === 'ship'; // dev unlocks sound from its button, ship on the first tap
 let simulation, renderer, wasm, scene, manifest, WasmSimulation, WasmResourceLedger;
+// The grid UI follows the renderer's pixel receipt, which has a fit only after a frame was
+// drawn with the current pipeline and surface: read it again after the first frame following
+// boot, a resize, a scene swap, a pipeline prepare or a renderer replacement.
+let pixelReceiptStale = true;
 // Every tick goes through the recorder. The dev panel replaces this when boot() mounts it.
 let playtest = { recorder: new PlaytestRecorder(), presented() {} };
 const playtestOptions = {
@@ -363,6 +368,7 @@ function installSimulation({ candidate, restored }) {
     throw error;
   }
   simulation = candidate;
+  pixelReceiptStale = true;
   snapshot = restored;
   tick = restored.tick;
   faulted = false;
@@ -510,6 +516,7 @@ async function recoverPlayerRenderer(retained = [], token = { isCurrent: () => t
         if (!token.isCurrent() || simulation !== owner)
           throw new DOMException('Superseded GPU recovery', 'AbortError');
         renderer = candidate;
+        pixelReceiptStale = true;
         oldRenderer.free();
       },
     });
@@ -660,6 +667,7 @@ function draw(now) {
       loadRenderAssets(renderer, owner, undefined, token)
         .then(() => {
           if (!token.isCurrent() || simulation !== owner) return;
+          pixelReceiptStale = true;
           loadingAssets = false;
           resetClock('assets', true);
           updateControls();
@@ -696,6 +704,10 @@ function draw(now) {
       if (renderer.draw_interpolated) renderer.draw_interpolated(simulation, alpha);
       else renderer.draw(simulation);
       playtest.presented();
+      if (pixelReceiptStale) {
+        pixelReceiptStale = false;
+        host.ui.deviceFacts = pixelDeviceFacts(renderer, canvas);
+      }
       frame.submissions++;
       frame.render_submit_ms = performance.now() - renderStart;
       if (!marks.first_frame_submitted) {
@@ -773,6 +785,7 @@ new ResizeObserver(() => {
   // The ship chrome sizes the backing store itself, at full device resolution.
   if (renderer && !chrome) {
     resizeRenderer(canvas, renderer);
+    pixelReceiptStale = true;
     if (simulation) renderer.set_scene_camera?.(simulation);
   }
 }).observe(canvas);
@@ -904,6 +917,7 @@ function shipApi() {
         canvas.width = width;
         canvas.height = height;
         renderer.resize(width, height);
+        pixelReceiptStale = true;
         if (simulation) renderer.set_scene_camera?.(simulation);
       },
     },
