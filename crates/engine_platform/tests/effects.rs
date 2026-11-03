@@ -250,6 +250,31 @@ fn analytics_schema_enforced() {
             false,
         ),
         (
+            "Number upper edge",
+            event("kitchen_sink", json!({"ratio": max as f64})),
+            true,
+        ),
+        (
+            "Number lower edge",
+            event("kitchen_sink", json!({"ratio": -(max as f64)})),
+            true,
+        ),
+        (
+            "Number u64::MAX",
+            event("kitchen_sink", json!({"ratio": u64::MAX})),
+            false,
+        ),
+        (
+            "Number 1e300",
+            event("kitchen_sink", json!({"ratio": 1e300})),
+            false,
+        ),
+        (
+            "Number -1e300",
+            event("kitchen_sink", json!({"ratio": -1e300})),
+            false,
+        ),
+        (
             "Number as text",
             event("kitchen_sink", json!({"ratio": "1.5"})),
             false,

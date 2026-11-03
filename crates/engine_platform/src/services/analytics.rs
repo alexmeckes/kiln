@@ -16,7 +16,9 @@ fn param_fits(ty: &ParamType, value: &Value) -> bool {
         (ParamType::Int, Value::Number(number)) => number
             .as_i64()
             .is_some_and(|value| value.unsigned_abs() <= MAX_INT),
-        (ParamType::Number, Value::Number(number)) => number.as_f64().is_some_and(f64::is_finite),
+        (ParamType::Number, Value::Number(number)) => number
+            .as_f64()
+            .is_some_and(|value| value.is_finite() && value.abs() <= MAX_INT as f64),
         (ParamType::Enum(values), Value::String(text)) => values.contains(text),
         (ParamType::Text { max }, Value::String(text)) => text_ok_chars(text, usize::from(*max)),
         (ParamType::Big, Value::String(text)) => {
