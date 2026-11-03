@@ -324,7 +324,7 @@ fn post_domain_rejects_writes_wrong_signatures_and_excessive_reads() {
     for source in [
         "fn post_effect(input: PostInput) -> f32 { return 1.; }".to_string(),
         "fn post_effect(input: PostInput) -> vec4<f32> { textureStore(output,vec2<i32>(0),input.color); return input.color; }".to_string(),
-        format!("fn post_effect(input: PostInput) -> vec4<f32> {{ return {}; }}", vec!["screen_color(input.uv)";8].join(" + ")),
+        format!("fn post_effect(input: PostInput) -> vec4<f32> {{ return {}; }}", ["screen_color(input.uv)"; 8].join(" + ")),
     ] {
         let mut value = document(&source);
         value["domain"] = json!("post");
