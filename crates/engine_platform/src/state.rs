@@ -924,7 +924,7 @@ fn declared_one(key: &str, declared: &[String]) -> bool {
 ///   availability placements, plan channels, user property names, and the keys and
 ///   experiments of both remote-config snapshots. Durable collections (entitlements,
 ///   inbox, ledger) are not checked here: a build that drops a product must still load
-///   its players' saves, so PS-3's section seed reconciles them.
+///   its players' saves; its entries stay inert (the section `seed` has no manifest, EI-365).
 pub fn validate_world(world: &EngineWorld) -> Result<(), String> {
     let state = world
         .resource::<PlatformState>()

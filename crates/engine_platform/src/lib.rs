@@ -32,7 +32,7 @@
 //!   extension. Membership is checked for transient state (request parameters, ads
 //!   availability, plan channels, user properties) and for both remote-config snapshots;
 //!   durable collections (entitlements, inbox, ledger) are not, so a build that drops a
-//!   product still loads saves (PS-3's `seed` reconciles them).
+//!   product still loads saves (its entries stay inert; `seed` has no manifest, EI-365).
 //! * **`synced_boundary`.** `PlatformOwners.synced_boundary` is the boundary at which step 1
 //!   last ran against the companion; admission sets it to `PlatformState.boundary` at
 //!   every boundary. A companion whose value differs is unsynced: it was created by world

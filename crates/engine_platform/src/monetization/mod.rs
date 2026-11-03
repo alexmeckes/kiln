@@ -1,8 +1,8 @@
-//! STUB, handed to PS-3: ads and purchases semantics.
+//! Ads and purchases semantics.
 //!
-//! PS-2a dispatches to exactly these functions. PS-3 replaces the bodies and may add files
-//! under `monetization/`, but must keep every signature. Stub bodies are total and never
-//! panic; what a stub stores keeps both validators passing for any decodable message.
+//! PS-2a dispatches to exactly these functions. Bodies are total and never panic; what
+//! they store keeps both validators passing for any decodable message. The entitlement
+//! table lives in [`entitlements`].
 //!
 //! Function list:
 //!
@@ -12,14 +12,16 @@
 //!   `purchases.restore`, `purchases.refresh_catalog`, including `InboxFull`)
 //! * desired state: [`check_ad_preload`], [`check_ads_request_configuration`]
 //! * reads: [`entitled`], [`product`]
-use crate::state::{AvailabilityEntry, Ctx, Entitlement, PlatformError, PlatformState};
+pub(crate) mod entitlements;
+
+use crate::state::{AvailabilityEntry, Ctx, MAX_INBOX, PlatformError, PlatformState};
 use crate::wire::{
     AdFormat, AdsAvailability, AdsRequestConfiguration, AdsRevenue, CatalogProduct, EntState,
     PlatformRequest, PurchasesCatalog, PurchasesEntitlements, ReceiptCode,
 };
 
-/// `ads.availability`: upserted by `(format, placement)`. The stub drops undeclared
-/// placements (receipt `unknown_placement`).
+/// `ads.availability`: upserted by `(format, placement)`. Undeclared placements are dropped
+/// (receipt `unknown_placement`).
 pub fn apply_ads_availability(ctx: &mut Ctx, data: AdsAvailability) {
     if !ctx
         .manifest
@@ -55,41 +57,64 @@ pub fn apply_ads_revenue(ctx: &mut Ctx, data: AdsRevenue) {
 pub fn apply_purchases_catalog(ctx: &mut Ctx, data: PurchasesCatalog) {
     ctx.state.facts.catalog = Some(data);
 }
-/// `purchases.entitlements`: the stub replaces the table for a complete snapshot and
-/// upserts for a partial one (to the 64-item bound). PS-3 merges by `basis_serial`.
+/// `purchases.entitlements`: a `complete` snapshot replaces the table and a partial one
+/// upserts; a provisional entitlement newer than the snapshot's `basis_serial` survives
+/// both (see [`entitlements`]).
 pub fn apply_purchases_entitlements(ctx: &mut Ctx, data: PurchasesEntitlements) {
-    let items = &mut ctx.state.entitlements.items;
-    if data.complete {
-        items.clear();
-    }
-    for item in data.items {
-        if items.len() >= crate::state::MAX_ENTITLEMENTS && !items.contains_key(&item.product) {
-            continue;
-        }
-        items.insert(
-            item.product,
-            Entitlement {
-                state: item.state,
-                provisional_serial: None,
-                as_of_utc_ms: data.as_of_utc_ms,
-                original_transaction_id: item.original_transaction_id,
-                expires_utc_ms: item.expires_utc_ms,
-                ownership: item.ownership,
-            },
-        );
-    }
+    entitlements::apply_snapshot(ctx, data);
 }
 
 /// Parameter check for the monetization request kinds, after the foundation's own shape
-/// and key checks. PS-3 adds format and quantity checks and `InboxFull`. The stub accepts.
-pub fn check_request(_ctx: &Ctx, _request: &PlatformRequest) -> Result<(), PlatformError> {
+/// and key checks. `ads.show` needs a declared placement of the requested format;
+/// `purchases.buy` a quantity within the product's `max_quantity`. Both are refused with
+/// `InboxFull` below two free inbox slots, so a grant they produce always fits.
+pub fn check_request(ctx: &Ctx, request: &PlatformRequest) -> Result<(), PlatformError> {
+    let free = MAX_INBOX.saturating_sub(ctx.state.inbox.items.len());
+    match request {
+        PlatformRequest::AdsShow { format, placement } => {
+            let matches = ctx
+                .manifest
+                .placements
+                .iter()
+                .any(|p| p.key == *placement && p.format == *format);
+            if !matches {
+                return Err(PlatformError::InvalidParameters);
+            }
+            if free < 2 {
+                return Err(PlatformError::InboxFull);
+            }
+        }
+        PlatformRequest::PurchasesBuy { product, quantity } => {
+            let allowed = ctx
+                .manifest
+                .products
+                .iter()
+                .any(|p| p.key == *product && (1..=p.max_quantity).contains(quantity));
+            if !allowed {
+                return Err(PlatformError::InvalidParameters);
+            }
+            if free < 2 {
+                return Err(PlatformError::InboxFull);
+            }
+        }
+        _ => {}
+    }
     Ok(())
 }
-/// Check of a desired `ads.preload` set. The stub accepts.
-pub fn check_ad_preload(_ctx: &Ctx, _formats: &[AdFormat]) -> Result<(), PlatformError> {
-    Ok(())
+/// Check of a desired `ads.preload` set: every format needs a declared placement, since
+/// `ads.show` could never present it.
+pub fn check_ad_preload(ctx: &Ctx, formats: &[AdFormat]) -> Result<(), PlatformError> {
+    if formats
+        .iter()
+        .all(|format| ctx.manifest.placements.iter().any(|p| p.format == *format))
+    {
+        Ok(())
+    } else {
+        Err(PlatformError::UnknownKey)
+    }
 }
-/// Check of a desired `ads.request_configuration`. The stub accepts.
+/// Check of a desired `ads.request_configuration`. Every value of the closed rating and
+/// age-treatment sets is acceptable; the host applies the result in full.
 pub fn check_ads_request_configuration(
     _ctx: &Ctx,
     _configuration: &AdsRequestConfiguration,

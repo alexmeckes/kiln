@@ -3,7 +3,7 @@
 //! `#[path = "support/probe.rs"] mod probe;` beside `mod support;`.
 #![allow(dead_code)]
 use crate::support;
-use engine_core::{Engine, EngineWorld, InputMessage, SystemDescriptor};
+use engine_core::{Engine, EngineBuilder, EngineWorld, InputMessage, SystemDescriptor};
 use engine_platform::manifest::PlatformManifest;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -15,6 +15,13 @@ thread_local! {
 
 /// The fixture game with the probe system added.
 pub fn engine(manifest: PlatformManifest) -> Engine {
+    builder(manifest)
+        .build(support::scene(), 1)
+        .expect("engine")
+}
+
+/// The builder of [`engine`], for tests that build from seeds.
+pub fn builder(manifest: PlatformManifest) -> EngineBuilder {
     let mut builder = support::builder(manifest);
     builder
         .register_action("probe", "Run the pending probe", 0., 1.)
@@ -29,7 +36,7 @@ pub fn engine(manifest: PlatformManifest) -> Engine {
             Ok(())
         })
         .expect("probe system");
-    builder.build(support::scene(), 1).expect("engine")
+    builder
 }
 
 /// Step once with `messages`; the probe runs in that step's systems, after the platform
