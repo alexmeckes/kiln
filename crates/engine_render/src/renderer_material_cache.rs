@@ -12,6 +12,8 @@ pub(super) struct Resources {
     environment_texture: TextureKey,
     lightmap_texture: TextureKey,
     toon_palette: TextureKey,
+    /// The colour map is bound through its undecoded view for `row_index`.
+    toon_row_index: bool,
 }
 impl From<&MaterialKey> for Resources {
     fn from(key: &MaterialKey) -> Self {
@@ -23,6 +25,8 @@ impl From<&MaterialKey> for Resources {
             environment_texture: key.environment_texture.clone(),
             lightmap_texture: key.lightmap_texture.clone(),
             toon_palette: key.toon_palette.clone(),
+            toon_row_index: f32::from_bits(key.toon_parameters[super::toon::TEXTURE_MODE_LANE])
+                > 1.5,
         }
     }
 }
@@ -52,7 +56,7 @@ mod tests {
         changed.environment_parameters[2] = 3;
         changed.toon_parameters[3] = 4;
         assert!(Resources::from(&base) == Resources::from(&changed));
-        let mutations: [fn(&mut MaterialKey); 7] = [
+        let mutations: [fn(&mut MaterialKey); 8] = [
             |k| k.textures[0] = TextureKey::External("a".repeat(64)),
             |k| k.program = Some("b".repeat(64)),
             |k| k.program_textures[0] = TextureKey::External("c".repeat(64)),
@@ -60,6 +64,7 @@ mod tests {
             |k| k.environment_texture = TextureKey::External("d".repeat(64)),
             |k| k.lightmap_texture = TextureKey::External("e".repeat(64)),
             |k| k.toon_palette = TextureKey::External("f".repeat(64)),
+            |k| k.toon_parameters[super::super::toon::TEXTURE_MODE_LANE] = 2f32.to_bits(),
         ];
         for change in mutations {
             let mut key = base.clone();

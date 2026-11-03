@@ -333,6 +333,7 @@ impl MeshWork {
                 emissive_texture: p.emissive_texture,
                 occlusion_texture: p.occlusion_texture,
                 features: p.features,
+                material_name: p.material_name,
                 has_uv: p.has_uv,
                 has_uv1: p.has_uv1,
             });
