@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 import sys
 import zlib
 from build_storage import require_build_space
@@ -113,15 +114,29 @@ GRID_FIXTURE = ROOT / 'scripts/fixtures/ui-grid-window.scene.json'
 GRID_ATLAS = ROOT / 'scripts/fixtures/ui-stylized-atlas.png'
 # Fit-table surfaces (test-assets/pixel-art/fit/fit-table.json) with k = 2, 3 and 4.
 GRID_SURFACES = ([750, 1334], [828, 1792], [1080, 1920])
+# The desktop window cases: the same rows plus the k = 3 row 720 x 1600, whose 800 pt tall
+# window fits a 14-inch MacBook's visible frame. A row taller than the visible frame (every
+# k = 4 row needs 1920 px, 960 pt at scale 2) pins the window's render surface to the exact
+# fit-table size; a row beyond the GPU's surface limit is BLOCKED with the display size.
+GRID_WINDOW_SURFACES = ([750, 1334], [720, 1600], [828, 1792], [1080, 1920])
 # The pixel-measured label is the one 'A' (3 x 5 font pixels, 10 of them set, bitmap scale 2)
 # of grid_scene() in crates/engine_desktop/src/native_ui_grid_tests.rs, drawn on the real
 # offscreen renderer. The window fixture's 'AAA' label is not pixel-measured: the window step
 # compares its resolved grid/device with the receipt.
 GRID_GLYPH = (3, 5, 10, 2)
 
-def grid_rows():
+def grid_rows(surfaces=GRID_SURFACES):
     table = read(ROOT / 'test-assets/pixel-art/fit/fit-table.json')['rows']
-    return [next(row for row in table if row['surface'] == surface) for surface in GRID_SURFACES]
+    return [next(row for row in table if row['surface'] == surface) for surface in surfaces]
+
+def display_frames():
+    """The main display's frame and visible frame (menu bar and Dock excluded), in points."""
+    script = ('ObjC.import("AppKit"); var s = $.NSScreen.mainScreen, f = s.frame, v = s.visibleFrame;'
+              'JSON.stringify({frame_pt: [f.size.width, f.size.height],'
+              'visible_frame_pt: [v.origin.x, v.origin.y, v.size.width, v.size.height], scale: s.backingScaleFactor})')
+    result = subprocess.run(['osascript', '-l', 'JavaScript', '-e', script], capture_output=True, text=True, timeout=30)
+    check(result.returncode == 0, f'NSScreen visibleFrame could not be read: {result.stderr.strip()}')
+    return json.loads(result.stdout)
 
 def font_blocks(path, k):
     """Measure the composed label: every font pixel is one scale x k block, nothing else is white."""
@@ -187,28 +202,54 @@ def grid_resources(output, resources):
     write(grid / 'desktop.json', config)
     return grid, config
 
-def check_grid_window(output, artifacts, resources, rows):
+def check_grid_window(output, artifacts, resources):
     """The desktop window paints the grid fixture at k = 2, 3, 4 with the receipt's k and origin.
 
     A window surface cannot be read back, so the proof compares what the window resolved
     (ui_stats grid and device) with the renderer's pixel receipt in the same report; the
-    composed pixels are measured by check_grid_captures."""
+    composed pixels are measured by check_grid_captures. Each case first asks for a window of
+    the fit-table size. When the display's visible frame constrains that window, the case runs
+    again with the window's render surface pinned to the exact fit-table size (the swapchain
+    the window presents), and the report keeps the window size the OS gave next to it."""
+    rows = grid_rows(GRID_WINDOW_SURFACES)
+    display = display_frames()
     grid, config = grid_resources(output, resources)
     common = [artifacts.native, '--resources', grid, '--data-dir', output / 'grid-saves']
     run(output, [*common, '--verify'], 'grid-verify')
     probe = helper.run_player(output, common, [{'op': 'step'}] * 3, 'grid-scale', 'grid-scale-script.json')
     scale = probe['ui_stats']['device']['scale']
+    display['monitor'] = probe['window']['monitor']
+    max_side = probe['renderer']['max_texture_dimension']
     sizes = [[round(side / scale) for side in row['surface']] for row in rows]
     config.update(width=sizes[0][0], height=sizes[0][1])
     write(grid / 'desktop.json', config)
     cases = []
     for row, (width, height) in zip(rows, sizes):
-        tape = [{'op': 'step'}] * 2 + [{'op': 'resize', 'width': width, 'height': height}] + [{'op': 'step'}] * 5
-        name = f"grid-window-k{row['k']}"
-        native = helper.run_player(output, common, tape, name, f'{name}-script.json')
+        name = f"grid-window-k{row['k']}-{row['surface'][0]}x{row['surface'][1]}"
+        resize = {'op': 'resize', 'width': width, 'height': height}
+        def play(case, operation):
+            tape = [{'op': 'step'}] * 2 + [operation] + [{'op': 'step'}] * 5
+            return helper.run_player(output, common, tape, case, f'{case}-script.json')
+        native = play(name, resize)
+        window, mode, constrained = native['window'], 'window', None
+        if window['inner_px'] != row['surface']:
+            constrained = window['inner_px']
+            check(all(got <= want for got, want in zip(constrained, row['surface'])),
+                  f"{name}: the window surface {constrained} is not the fit-table surface {row['surface']} "
+                  f'and the display did not constrain it (display {display})')
+            if max(row['surface']) > max_side:
+                cases.append({'k': row['k'], 'surface': row['surface'], 'status': 'BLOCKED',
+                              'reason': f'the window got {constrained} px and the GPU surface limit is {max_side} px',
+                              'display': display})
+                continue
+            name, mode = f'{name}-pinned', 'pinned_surface'
+            native = play(name, {**resize, 'surface': row['surface']})
+            window = native['window']
+            check(window['pinned_surface'] == row['surface'], f'{name}: the host did not pin the surface: {window}')
         pixel, stats = native['renderer']['pixel'], native['ui_stats']
-        check(stats['device']['surface'] == row['surface'],
-              f"{name}: the window surface {stats['device']['surface']} is not the fit-table surface {row['surface']}")
+        check(window['surface_px'] == row['surface'] and stats['device']['surface'] == row['surface'],
+              f"{name}: the window surface {window['surface_px']} (UI device {stats['device']['surface']}) "
+              f"is not the fit-table surface {row['surface']}")
         check(pixel['active'] and pixel['k'] == row['k'] and pixel['origin'] == row['origin'],
               f'{name}: the receipt differs from the fit table: {pixel}')
         check(stats['device']['pixel_k'] == pixel['k'] and stats['device']['align'] == pixel['origin']
@@ -216,8 +257,13 @@ def check_grid_window(output, artifacts, resources, rows):
         check(all((stats['grid']['origin'][axis] - pixel['origin'][axis]) % pixel['k'] == 0 for axis in (0, 1)),
               f'{name}: the UI pixel grid is off the world pixel grid: {stats}')
         check(stats['grid_frame_oversized'] is False, f'{name}: unexpected oversized fallback')
-        cases.append({'k': pixel['k'], 'surface': row['surface'], 'origin': pixel['origin'], 'grid': stats['grid']})
-    return cases
+        cases.append({'k': pixel['k'], 'surface': row['surface'], 'origin': pixel['origin'], 'grid': stats['grid'],
+                      'status': 'passed', 'mode': mode, 'window_px': window['inner_px'],
+                      'constrained_window_px': constrained})
+    ran = {case['k'] for case in cases if case['status'] == 'passed'}
+    check({2, 3, 4} <= ran, f'BLOCKED grid_window_display: no window case ran for k = {sorted({2, 3, 4} - ran)} '
+                            f'on display {display}: {cases}')
+    return {'display': display, 'cases': cases}
 
 def click(x, y):
     return [{'op': 'pointer', 'x': x, 'y': y}, {'op': 'button', 'down': True}, {'op': 'button', 'down': False}]
@@ -276,7 +322,7 @@ def execute(output, args, report):
         entities = native['final']['snapshot']['scene']['entities']
         values = [entities[uid(i)]['components']['engine.ui_widget_state@1']['value'] for i in range(1, 6)]
         check(values == [{'kind': 'text', 'value': 'Pilot Café'}, {'kind': 'toggle', 'value': True}, {'kind': 'number', 'value': 0.5}, {'kind': 'selection', 'value': 'b'}, {'kind': 'selections', 'value': ['a']}], values)
-        report['grid']['window'] = check_grid_window(output, artifacts, resources, rows)
+        report['grid']['window'] = check_grid_window(output, artifacts, resources)
         report['native'] = {'passed': True, 'presented_frames': native['presented_frames'], 'relaunch_frames': relaunch['presented_frames'], 'values': values, 'audio': audio_stats, 'parity': helper.compare_wasm(output)}
     report.update(passed=True, build_ran=not args.skip_build, native_scope='not_run' if args.headless else 'scripted macOS input/UI/audio/save and exact Wasm replay', browser=read(output / 'browser/report.json'))
 

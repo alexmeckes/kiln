@@ -959,7 +959,12 @@ Mac, local browser/GPU/audio access and 12 GiB free build headroom.
 At fit-table surfaces with k = 2, 3 and 4 it also measures the font-pixel blocks of the
 grid label in `native_ui_grid_tests.rs`, composed on the real offscreen renderer with its
 receipt, and, with the window, checks the UI grid fixture's
-(`fixtures/ui-grid-window.scene.json`) resolved grid and device against the window's receipt.
+(`fixtures/ui-grid-window.scene.json`) resolved grid and device against the window's receipt
+at four fit-table surfaces (k = 2, 3, 3, 4). A case whose window the display's visible frame
+(NSScreen) constrains reruns with the window's render surface pinned to the exact fit-table
+size, and the report (`grid.window`) keeps the window size the OS gave, the display frames and
+the mode of each case. A case beyond the GPU surface limit is BLOCKED with the display size,
+and the step fails unless k = 2, 3 and 4 each ran.
 `--headless` omits native device execution; `--skip-build` requires current
 artifacts. Optional `--tick-p95-ms`, `--draw-p95-ms`, `--frame-p95-ms` fail
 when either density/backend exceeds the selected budget. Evidence includes
