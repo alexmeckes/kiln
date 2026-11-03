@@ -1607,6 +1607,7 @@ impl SceneRenderer {
                 live.pixel.as_ref(),
                 self.pixel_ortho,
                 active.bytes,
+                &self.pixel_snap().1,
             );
         }
         // Counters since the renderer was created: a frame that only edits live
@@ -1663,24 +1664,36 @@ impl SceneRenderer {
             .effective_camera()
             .project_points_json(self.aspect(), json)
             .map_err(error)?;
-        if self.primary_resolution().viewport == [0, 0, self.config.width, self.config.height] {
+        let pixel = self.pixel_state();
+        if pixel.is_none()
+            && self.primary_resolution().viewport == [0, 0, self.config.width, self.config.height]
+        {
             return Ok(projected);
         }
         let mut points: serde_json::Value = serde_json::from_str(&projected).map_err(error)?;
         let [x, y, width, height] = self.primary_resolution().viewport;
+        let compose = self.primary_compensation();
         for point in points
             .as_array_mut()
             .ok_or_else(|| error("Invalid projected point array"))?
         {
             if let Some(values) = point.as_array_mut() {
-                values[0] = serde_json::json!(
-                    (x as f64 + values[0].as_f64().unwrap() * width as f64)
-                        / self.config.width as f64
-                );
-                values[1] = serde_json::json!(
-                    (y as f64 + values[1].as_f64().unwrap() * height as f64)
-                        / self.config.height as f64
-                );
+                let (px, py) = (values[0].as_f64().unwrap(), values[1].as_f64().unwrap());
+                let [sx, sy] = if let Some((_, fit)) = &pixel {
+                    // The target frame, including overscan, to the displayed surface.
+                    fit.surface_coordinate(
+                        [self.config.width, self.config.height],
+                        [px, py],
+                        compose,
+                    )
+                } else {
+                    [
+                        (x as f64 + px * width as f64) / self.config.width as f64,
+                        (y as f64 + py * height as f64) / self.config.height as f64,
+                    ]
+                };
+                values[0] = serde_json::json!(sx);
+                values[1] = serde_json::json!(sy);
             }
         }
         Ok(points.to_string())
@@ -3468,9 +3481,58 @@ impl SceneRenderer {
         value["crop_offset_internal"] = serde_json::json!(self.primary_compensation());
         value["camera_snap"] =
             serde_json::to_value(self.camera_snap().1).expect("camera snap serializes");
+        if let Some((_, fit)) = self.pixel_state() {
+            // Additive: the resolution fields above keep their meaning. `internal` is
+            // the visible image and `origin` its top-left surface pixel, floored; a
+            // sharp-bilinear fit's exact origin is (surface - internal * scale) / 2. A
+            // tap maps to internal texels (surface - exact origin) / scale +
+            // crop_offset_internal, plus `overscan` for target texels.
+            value["pixel"] = serde_json::json!({
+                "k": fit.k, "internal": fit.internal, "overscan": fit.overscan,
+                "origin": fit.origin, "residual": self.pixel_snap().1.residual,
+                "fit": fit.fit.as_str(), "scale": fit.scale, "snap": self.pixel_snap().1.state,
+            });
+        }
         value.to_string()
     }
+    /// The authored pixel block and this surface's fit; None outside pixel mode.
+    fn pixel_state(&self) -> Option<(engine_model::PixelSettings, pixel::PixelFit)> {
+        let cache = self.render_cache.borrow();
+        let settings = cache.presentation_config.pixel.as_ref()?;
+        let fit = pixel::fit([self.config.width, self.config.height], settings);
+        Some((settings.clone(), fit))
+    }
+    /// The primary camera as the pixel compose displays it: the target-sized
+    /// projection snapped to the pixel lattice. Public queries read the live camera;
+    /// during a draw the projection height is already the target's.
+    fn pixel_snap(&self) -> (Camera, camera_snap::PixelSnap) {
+        let Some((settings, fit)) = self.pixel_state() else {
+            return (
+                self.camera,
+                camera_snap::PixelSnap {
+                    state: "off",
+                    residual: [0.; 2],
+                },
+            );
+        };
+        let mut camera = self.camera;
+        if self.snapping_primary && !camera.perspective {
+            camera.ortho_height = (fit.target()[1] as f64 * settings.pixel_world_size) as f32;
+        }
+        let enabled = self.snapping_primary && settings.snap_camera;
+        camera_snap::resolve_pixel(&camera, settings.pixel_world_size, enabled)
+    }
     fn camera_snap(&self) -> (Camera, camera_snap::Receipt) {
+        if let Some((settings, _)) = self.pixel_state() {
+            let (effective, snap) = self.pixel_snap();
+            let receipt = camera_snap::Receipt::pixel(
+                &self.camera,
+                &effective,
+                &snap,
+                settings.pixel_world_size,
+            );
+            return (effective, receipt);
+        }
         let cache = self.render_cache.borrow();
         let settings = cache.presentation_config.resolution.as_ref();
         let enabled = self.snapping_primary && settings.is_some_and(|r| r.snap_camera);
@@ -3483,6 +3545,13 @@ impl SceneRenderer {
         camera_snap::resolve_presentation(&self.camera, height, enabled, compensate)
     }
     fn primary_compensation(&self) -> [f32; 2] {
+        if let Some((settings, _)) = self.pixel_state() {
+            return if settings.subpixel_compensation {
+                self.pixel_snap().1.compose_offset()
+            } else {
+                [0.; 2]
+            };
+        }
         let cache = self.render_cache.borrow();
         let enabled = cache
             .presentation_config
@@ -3502,6 +3571,9 @@ impl SceneRenderer {
         if self.drawing_views {
             return self.render_camera;
         }
+        if self.pixel_state().is_some() {
+            return self.pixel_snap().0;
+        }
         let enabled = self
             .render_cache
             .borrow()
@@ -3519,6 +3591,11 @@ impl SceneRenderer {
         // derive live so synchronous policy admission cannot leave stale input.
         if self.drawing_views {
             return self.render_camera;
+        }
+        // Pixel compose displays the snapped raster shifted by the compensation, and
+        // `primary_coordinate` carries that shift, so rays use the raster camera.
+        if self.pixel_state().is_some() {
+            return self.pixel_snap().0;
         }
         let enabled = self.snapping_primary
             && self
@@ -3541,6 +3618,9 @@ impl SceneRenderer {
         camera_snap::resolve(&self.camera, self.primary_resolution().internal[1], true).0
     }
     fn primary_resolution(&self) -> engine_model::ResolvedResolution {
+        if let Some((settings, fit)) = self.pixel_state() {
+            return fit.resolved([self.config.width, self.config.height], &settings);
+        }
         let cache = self.render_cache.borrow();
         post::resolved(
             &cache.presentation_config,
@@ -3549,6 +3629,14 @@ impl SceneRenderer {
     }
     // Canvas input includes letterbox bars. Those pixels never address world geometry.
     fn primary_coordinate(&self, nx: f32, ny: f32) -> Option<[f32; 2]> {
+        // Pixel mode answers in the primary target's frame (see `effective_camera`).
+        if let Some((_, fit)) = self.pixel_state() {
+            return fit.target_coordinate(
+                [self.config.width, self.config.height],
+                [nx, ny],
+                self.primary_compensation(),
+            );
+        }
         post::primary_coordinate(
             [self.config.width, self.config.height],
             self.primary_resolution().viewport,
@@ -3570,6 +3658,8 @@ impl SceneRenderer {
             } else {
                 self.active_view_size
             }
+        } else if self.pixel_state().is_some() {
+            self.primary_resolution().target
         } else {
             self.primary_resolution().internal
         };
@@ -4272,6 +4362,7 @@ impl SceneRenderer {
                     fit: &pixel::fit(surface, pixel),
                     primary: &prepared.primary.tone,
                     over: linear_view.as_ref().unwrap_or(&view),
+                    compensation: self.primary_compensation(),
                 },
                 &view,
                 surface,
@@ -4319,7 +4410,8 @@ impl SceneRenderer {
         self.render_camera = self.camera_snap().0;
         if self.drawing_views && self.snapping_primary && !self.camera.perspective {
             let resolved = self.primary_resolution();
-            if resolved.overscan > 0 {
+            // Pixel mode sets the overscanned projection height itself.
+            if resolved.overscan > 0 && self.pixel_state().is_none() {
                 self.render_camera = camera_snap::padded_camera(
                     self.render_camera,
                     resolved.internal,
@@ -4343,7 +4435,7 @@ impl SceneRenderer {
         if self.camera.perspective {
             (self.effective_camera().eye().distance(origin) * 0.13).max(0.05)
         } else {
-            self.camera.ortho_height * 0.14
+            self.pixel_snap().0.ortho_height * 0.14
         }
     }
     fn prepare_terrain(&mut self, entities: &[RenderEntity]) -> Result<(), RenderError> {

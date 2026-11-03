@@ -1035,8 +1035,10 @@ use the Android/iOS player and exact replay checks above for host regressions.
 example (a primitives-only fixture, `test-assets/pixel-art/`, on the native
 offscreen renderer) and `runtime_rendering`. With `--baseline-ref` it adds a
 detached worktree at REF (sibling `<worktree>-base`, or `--base-worktree PATH`; the script removes only a worktree it added, and fails without touching an existing path), runs the
-same examples there against this worktree's `target`, and requires an identical
-`pixel_sha256` for every case present at both. One `PASS`/`FAIL` line per case,
+same examples there with their own `target/pixel-base` (a target directory shared with
+HEAD lets cargo reuse one side's workspace artifacts for the other), and requires an
+identical `pixel_sha256` for every case present at both. `--self-test` reproduces that
+on a scratch workspace and fails if either side sees the other's library. One `PASS`/`FAIL` line per case,
 assertion and comparison; exit 1 on any failure; goldens are never re-baselined.
 The example alone is `cargo run -p engine_render --features native --example
 pixel_presentation --locked -- NEW_DIRECTORY [--case PREFIX] [--palette FILE.json]

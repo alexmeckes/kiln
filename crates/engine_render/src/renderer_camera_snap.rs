@@ -1,7 +1,7 @@
 //! Presentation-only orthographic camera quantization. Always derive from the
 //! unsnapped camera so repeated draws cannot accumulate rounding error.
 use super::camera::Camera;
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -96,6 +96,93 @@ pub(super) fn compensation(camera: &Camera, height: u32, enabled: bool) -> [f32;
     let up = right.cross(forward).normalize();
     let offset = Vec3::from_array(receipt.offset);
     [-offset.dot(right) / step, offset.dot(up) / step]
+}
+
+/// Pixel mode's snap state: the receipt string and the residual `r = (a - round(a),
+/// b - round(b))` in internal texels, zero unless the camera is snapped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PixelSnap {
+    pub state: &'static str,
+    pub residual: [f64; 2],
+}
+impl PixelSnap {
+    /// Source-image texel offset of compose, the same convention as `compensation`:
+    /// X follows camera right, Y has a top-left origin.
+    pub fn compose_offset(&self) -> [f32; 2] {
+        [self.residual[0] as f32, -self.residual[1] as f32]
+    }
+}
+
+/// The camera's right and up vectors in f64, from the same yaw and pitch the f32
+/// `Camera::eye` uses.
+fn basis(yaw: f32, pitch: f32) -> (DVec3, DVec3) {
+    let (yaw, pitch) = (f64::from(yaw), f64::from(pitch));
+    let back = DVec3::new(
+        yaw.sin() * pitch.cos(),
+        pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    );
+    let forward = -back;
+    let right = forward.cross(DVec3::Y).normalize();
+    (right, right.cross(forward).normalize())
+}
+
+/// The frozen pixel-mode snap (`docs/pixel-presentation.md`, "Snapped camera"): the
+/// target moves within the view plane onto the lattice of `step` metres anchored at
+/// the world origin. Returns `t'` and the residual `r`, with `t = t' + r.x·s·R + r.y·s·U`.
+pub(super) fn snap_pixel(target: DVec3, right: DVec3, up: DVec3, step: f64) -> (DVec3, [f64; 2]) {
+    let (a, b) = (target.dot(right) / step, target.dot(up) / step);
+    let (da, db) = (a.round() - a, b.round() - b);
+    (target + right * (da * step) + up * (db * step), [-da, -db])
+}
+
+/// Pixel-mode counterpart of `resolve_presentation`, derived from the unsnapped
+/// camera on every call. Only the final camera narrows to f32. As in `resolve`, a
+/// disabled flag wins over the projection: a perspective camera is `off` when snapping
+/// is disabled and `unsupported_perspective` (not snapped) when it is enabled.
+pub(super) fn resolve_pixel(camera: &Camera, step: f64, enabled: bool) -> (Camera, PixelSnap) {
+    if !enabled || camera.perspective {
+        let state = if enabled {
+            "unsupported_perspective"
+        } else {
+            "off"
+        };
+        return (
+            *camera,
+            PixelSnap {
+                state,
+                residual: [0.; 2],
+            },
+        );
+    }
+    let (right, up) = basis(camera.yaw, camera.pitch);
+    let (target, residual) = snap_pixel(camera.target.as_dvec3(), right, up, step);
+    let mut snapped = *camera;
+    snapped.target = target.as_vec3();
+    (
+        snapped,
+        PixelSnap {
+            state: "snapped",
+            residual,
+        },
+    )
+}
+impl Receipt {
+    /// The `viewport_mapping_json` `camera_snap` entry for pixel mode.
+    pub fn pixel(source: &Camera, effective: &Camera, snap: &PixelSnap, step: f64) -> Self {
+        let applied = snap.state == "snapped";
+        Self {
+            enabled: snap.state != "off",
+            applied,
+            reason: match snap.state {
+                "snapped" => "orthographic",
+                "off" => "disabled",
+                _ => "unsupported_projection",
+            },
+            world_step: applied.then_some(step as f32),
+            offset: (effective.target - source.target).to_array(),
+        }
+    }
 }
 pub(super) fn padded_camera(mut camera: Camera, visible: [u32; 2], target: [u32; 2]) -> Camera {
     if !camera.perspective && target != visible {
@@ -240,5 +327,84 @@ mod tests {
         assert!(!receipt.applied);
         assert_eq!(receipt.reason, "unsupported_projection");
         assert_eq!(unchanged.json(), perspective.json());
+    }
+    #[test]
+    fn pixel_snap_reconstructs_the_target_with_the_residual_in_f64() {
+        // A fixed-seed xorshift keeps the targets reproducible without a dependency.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut worst: f64 = 0.;
+        for _ in 0..10_000 {
+            let yaw = (next() * 2. - 1.) * std::f64::consts::PI;
+            let pitch = (next() * 2. - 1.) * 1.54;
+            let step = 0.0001 + next() * 0.5;
+            let target = DVec3::new(next() - 0.5, next() - 0.5, next() - 0.5) * 2000.;
+            let (right, up) = basis(yaw as f32, pitch as f32);
+            let (snapped, r) = snap_pixel(target, right, up, step);
+            assert!(r.iter().all(|v| v.abs() <= 0.5), "{r:?}");
+            let rebuilt = snapped + right * (r[0] * step) + up * (r[1] * step);
+            worst = worst.max((target - rebuilt).abs().max_element());
+            // The snapped target sits on the lattice and depth is untouched.
+            let (a, b) = (snapped.dot(right) / step, snapped.dot(up) / step);
+            assert!((a - a.round()).abs() < 1e-6 && (b - b.round()).abs() < 1e-6);
+            let forward = right.cross(up);
+            assert!((snapped - target).dot(forward).abs() < 1e-9 * (1. + step));
+        }
+        eprintln!("largest reconstruction error {worst:e}");
+        assert!(worst <= 1e-9, "largest reconstruction error {worst}");
+    }
+    #[test]
+    fn pixel_snap_leaves_perspective_and_disabled_cameras_alone() {
+        let ortho = Camera {
+            perspective: false,
+            target: Vec3::new(0.3, 0.2, -0.1),
+            ..Camera::default()
+        };
+        let (snapped, snap) = resolve_pixel(&ortho, 0.0260417, true);
+        assert_eq!(snap.state, "snapped");
+        assert!(snap.residual.iter().all(|v| v.abs() <= 0.5));
+        assert_ne!(snapped.target, ortho.target);
+        let (off, snap) = resolve_pixel(&ortho, 0.0260417, false);
+        assert_eq!(
+            (off.target, snap.state, snap.residual),
+            (ortho.target, "off", [0.; 2])
+        );
+        let perspective = Camera {
+            perspective: true,
+            ..ortho
+        };
+        let (same, snap) = resolve_pixel(&perspective, 0.0260417, true);
+        assert_eq!(
+            (same.target, snap.state),
+            (perspective.target, "unsupported_perspective")
+        );
+        let receipt = serde_json::to_value(Receipt::pixel(&perspective, &same, &snap, 0.0260417));
+        assert_eq!(
+            receipt.unwrap(),
+            serde_json::json!({"enabled": true, "applied": false, "reason": "unsupported_projection",
+                "world_step": null, "offset": [0., 0., 0.]})
+        );
+        // A disabled flag wins over the projection, as in main's `resolve`: the
+        // mapping's camera_snap and the capabilities receipt both read "off".
+        let (same, snap) = resolve_pixel(&perspective, 0.0260417, false);
+        assert_eq!(
+            (same.target, snap.state, snap.residual),
+            (perspective.target, "off", [0.; 2])
+        );
+        let receipt = serde_json::to_value(Receipt::pixel(&perspective, &same, &snap, 0.0260417));
+        assert_eq!(
+            receipt.unwrap(),
+            serde_json::json!({"enabled": false, "applied": false, "reason": "disabled",
+                "world_step": null, "offset": [0., 0., 0.]})
+        );
+        assert_eq!(
+            serde_json::to_value(resolve(&perspective, 48, false).1).unwrap()["reason"],
+            "disabled"
+        );
     }
 }

@@ -32,6 +32,10 @@ try {
         '--quiet',
         '-p',
         'engine_runtime',
+        // web/pkg ships the default engine_web features, which include the bundled arena
+        // and so a different catalog fingerprint than a bare engine_runtime build.
+        '--features',
+        'bundled-arena',
         '--example',
         'camera_composition_proof',
       ],

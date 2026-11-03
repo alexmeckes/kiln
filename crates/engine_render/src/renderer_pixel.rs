@@ -3,7 +3,8 @@
 //! (`docs/pixel-presentation.md`, "Integer fit"); nothing here is saved or compared
 //! between native and Wasm. Compose reads the fit (`renderer_compose.rs`) and
 //! allocation reads the internal size (`renderer_post.rs`).
-use engine_model::{PixelFallback, PixelSettings};
+use super::camera_snap::PixelSnap;
+use engine_model::{PixelFallback, PixelSettings, ResolutionFilter, ResolvedResolution};
 use serde_json::{Value, json};
 
 /// How the internal image meets the surface.
@@ -134,6 +135,81 @@ impl PixelFit {
             self.origin.map(f64::from)
         }
     }
+
+    /// Size of the primary target: the visible image plus overscan on every edge.
+    pub fn target(&self) -> [u32; 2] {
+        self.internal.map(|side| side + 2 * self.overscan)
+    }
+
+    /// The fit as the resolution block's `ResolvedResolution`, which
+    /// `viewport_mapping_json()` serves in both modes. `viewport` is the part of the
+    /// visible image on the surface; with a cropping fit it is the whole surface.
+    pub fn resolved(&self, surface: [u32; 2], settings: &PixelSettings) -> ResolvedResolution {
+        let origin = self.exact_origin(surface);
+        let rect = std::array::from_fn::<_, 4, _>(|i| {
+            let axis = i % 2;
+            let low = origin[axis].max(0.);
+            let high = (origin[axis] + f64::from(self.internal[axis]) * self.scale[axis])
+                .min(f64::from(surface[axis]));
+            if i < 2 {
+                low.floor() as u32
+            } else {
+                (high.ceil() - low.floor()).max(0.) as u32
+            }
+        });
+        ResolvedResolution {
+            internal: self.internal,
+            target: self.target(),
+            overscan: self.overscan,
+            viewport: rect,
+            filter: if self.sharp {
+                ResolutionFilter::Linear
+            } else {
+                ResolutionFilter::Nearest
+            },
+            backdrop: settings.backdrop,
+            integer_fallback: self.fit == FitKind::BelowMinimum,
+        }
+    }
+
+    /// Texel position in the primary target (overscan included) that the surface point
+    /// `point` (normalized, top-left origin) displays, given the compose offset `c`;
+    /// normalized by the target size. None for the bars and outside the surface.
+    pub fn target_coordinate(
+        &self,
+        surface: [u32; 2],
+        point: [f32; 2],
+        c: [f32; 2],
+    ) -> Option<[f32; 2]> {
+        let origin = self.exact_origin(surface);
+        let target = self.target();
+        let mut result = [0.; 2];
+        for axis in 0..2 {
+            let pixel = f64::from(point[axis]) * f64::from(surface[axis]);
+            let image = (pixel - origin[axis]) / self.scale[axis];
+            if !pixel.is_finite()
+                || !(0. ..f64::from(surface[axis])).contains(&pixel)
+                || !(0. ..f64::from(self.internal[axis])).contains(&image)
+            {
+                return None;
+            }
+            let texel = image + f64::from(self.overscan) + f64::from(c[axis]);
+            result[axis] = (texel / f64::from(target[axis])) as f32;
+        }
+        Some(result)
+    }
+
+    /// The inverse of `target_coordinate`: normalized surface position of a
+    /// normalized target position.
+    pub fn surface_coordinate(&self, surface: [u32; 2], point: [f64; 2], c: [f32; 2]) -> [f64; 2] {
+        let origin = self.exact_origin(surface);
+        let target = self.target();
+        std::array::from_fn(|axis| {
+            let texel = point[axis] * f64::from(target[axis]);
+            let image = texel - f64::from(self.overscan) - f64::from(c[axis]);
+            (origin[axis] + image * self.scale[axis]) / f64::from(surface[axis])
+        })
+    }
 }
 
 /// `capabilities_json()["pixel"]`. `ortho_height` is the visible world height of an
@@ -143,11 +219,12 @@ pub(super) fn receipt(
     settings: Option<&PixelSettings>,
     ortho: bool,
     target_bytes: u64,
+    snap: &PixelSnap,
 ) -> Value {
     let Some(settings) = settings else {
         return json!({
             "active": false, "k": null, "internal": null, "origin": null, "overscan": null,
-            "fit": null, "ortho_height": null, "target_bytes": null, "snap": null, "outlines": null
+            "fit": null, "ortho_height": null, "target_bytes": null, "snap": null, "residual": null, "outlines": null
         });
     };
     let fit = fit(surface, settings);
@@ -162,7 +239,8 @@ pub(super) fn receipt(
         "filter": if fit.sharp { "sharp_bilinear" } else { "nearest" },
         "ortho_height": ortho.then(|| f64::from(fit.internal[1]) * settings.pixel_world_size),
         "target_bytes": target_bytes,
-        "snap": "pending_px6b",
+        "snap": snap.state,
+        "residual": snap.residual,
         "outlines": "pending_px9",
     })
 }
@@ -323,6 +401,43 @@ mod tests {
         assert!(!unclamped.sharp && unclamped.fit == FitKind::Integer);
     }
 
+    /// A tap addresses the texel the compose displays under it, shifted by the
+    /// compensation, and the bars address nothing.
+    #[test]
+    fn pixel_fit_coordinates_follow_the_displayed_texels_and_invert() {
+        let settings = settings(|_| {});
+        let surface = [1080, 1920];
+        let fit = fit(surface, &settings);
+        let target = fit.target();
+        assert_eq!(target, [272, 482]);
+        // Surface pixel 0 shows visible texel 0, which is target texel 1 (overscan).
+        let first = fit
+            .target_coordinate(surface, [0.5 / 1080., 0.5 / 1920.], [0.; 2])
+            .unwrap();
+        assert!((f64::from(first[0]) * 272. - 1.125).abs() < 1e-4);
+        let shifted = fit
+            .target_coordinate(surface, [0.5 / 1080., 0.5 / 1920.], [0.5, -0.25])
+            .unwrap();
+        assert!((f64::from(shifted[1]) * 482. - (1. + 0.125 - 0.25)).abs() < 1e-4);
+        let back = fit.surface_coordinate(surface, first.map(f64::from), [0.; 2]);
+        assert!((back[0] * 1080. - 0.5).abs() < 1e-3 && (back[1] * 1920. - 0.5).abs() < 1e-3);
+        assert!(fit.target_coordinate(surface, [1., 0.5], [0.; 2]).is_none());
+        // 1920x1080 clamps to 420x540 at k = 2 with 540-pixel bars.
+        let wide = super::fit([1920, 1080], &settings);
+        let bar = wide.target_coordinate([1920, 1080], [539.5 / 1920., 0.5], [0.; 2]);
+        let inside = wide.target_coordinate([1920, 1080], [540.5 / 1920., 0.5], [0.; 2]);
+        let far = wide.target_coordinate([1920, 1080], [1380.5 / 1920., 0.5], [0.; 2]);
+        assert!(bar.is_none() && far.is_none() && inside.is_some());
+        let resolved = wide.resolved([1920, 1080], &settings);
+        assert_eq!(
+            (resolved.viewport, resolved.internal, resolved.target),
+            ([540, 0, 840, 1080], [420, 540], [422, 542])
+        );
+        // A cropping fit covers the whole surface.
+        let crop = super::fit([1000, 1800], &settings).resolved([1000, 1800], &settings);
+        assert_eq!(crop.viewport, [0, 0, 1000, 1800]);
+    }
+
     #[test]
     fn pixel_fit_target_includes_overscan_and_follows_the_surface() {
         for overscan in 0..=4 {
@@ -346,7 +461,11 @@ mod tests {
     #[test]
     fn pixel_receipt_reports_the_fit_and_the_world_height() {
         let settings = settings(|_| {});
-        let active = receipt([1080, 1920], Some(&settings), true, 123);
+        let snap = PixelSnap {
+            state: "snapped",
+            residual: [0.25, -0.5],
+        };
+        let active = receipt([1080, 1920], Some(&settings), true, 123, &snap);
         assert_eq!(active["active"], true);
         assert_eq!(active["k"], 4);
         assert_eq!(active["internal"], json!([270, 480]));
@@ -355,13 +474,32 @@ mod tests {
         assert_eq!(active["fit"], "integer");
         assert_eq!(active["filter"], "nearest");
         assert_eq!(active["target_bytes"], 123);
-        assert_eq!(active["snap"], "pending_px6b");
+        assert_eq!(active["snap"], "snapped");
+        assert_eq!(active["residual"], json!([0.25, -0.5]));
         assert_eq!(active["outlines"], "pending_px9");
         assert!((active["ortho_height"].as_f64().unwrap() - 480. * 0.0260417).abs() < 1e-12);
-        assert!(receipt([1080, 1920], Some(&settings), false, 0)["ortho_height"].is_null());
-        let off = receipt([1080, 1920], None, true, 0);
+        assert!(receipt([1080, 1920], Some(&settings), false, 0, &snap)["ortho_height"].is_null());
+        let off = receipt([1080, 1920], None, true, 0, &snap);
         assert_eq!(off["active"], false);
         assert!(off["k"].is_null());
+    }
+
+    /// A disabled `snap_camera` reads `off` in the capabilities receipt even for a
+    /// perspective camera, the same precedence as the viewport mapping.
+    #[test]
+    fn pixel_receipt_reads_off_when_snap_camera_is_false_on_a_perspective_camera() {
+        let settings = settings(|v| {
+            v["snap_camera"] = json!(false);
+            v["subpixel_compensation"] = json!(false);
+        });
+        let camera = super::super::camera::Camera {
+            perspective: true,
+            ..Default::default()
+        };
+        let (_, snap) = super::super::camera_snap::resolve_pixel(&camera, 0.0260417, false);
+        let receipt = receipt([1080, 1920], Some(&settings), false, 0, &snap);
+        assert_eq!(receipt["snap"], "off");
+        assert_eq!(receipt["residual"], json!([0., 0.]));
     }
 
     fn view_bytes(surface: [u32; 2], hdr: bool, views: Value) -> u64 {

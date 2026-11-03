@@ -3,14 +3,18 @@
 
   scripts/check-pixel-presentation.py --output NEW_DIR [--baseline-ref REF]
       [--base-worktree PATH] [--case PREFIX] [--palette FILE] [--skip-build]
+  scripts/check-pixel-presentation.py --self-test
 
 Runs the `pixel_presentation` example (primitives-only fixture, native offscreen
 renderer, Metal on macOS) and `runtime_rendering` at HEAD. With --baseline-ref it
 adds a detached worktree at REF (default: sibling `<worktree>-base`), runs the same
-examples there with CARGO_TARGET_DIR set to this worktree's `target` (the third-party
-dependencies are not built twice) and requires an identical `pixel_sha256` for every
-case present at both. The base worktree is removed in `finally`. Goldens are never
-re-baselined: nothing here writes an expected hash.
+examples there with CARGO_TARGET_DIR set to `target/pixel-base` in this worktree and
+requires an identical `pixel_sha256` for every case present at both. The base build
+never shares HEAD's target directory: cargo names workspace artifacts by their path
+relative to the workspace root and judges them fresh by mtime, so a base build in a
+shared directory leaves artifacts that the next HEAD build reuses unchanged (EI-306).
+`target/pixel-base` persists, so third-party dependencies are built there once.
+The base worktree is removed in `finally`. Goldens are never re-baselined: nothing here writes an expected hash.
 
 Layout: NEW_DIR/native/ (pixel example), NEW_DIR/runtime-native/, and with
 --baseline-ref NEW_DIR/base-native/ and NEW_DIR/base-runtime-native/, plus
@@ -19,8 +23,8 @@ comparison; exit 1 on any failure. Wrap the run in the GPU render lock when anot
 may share the GPU. Python 3.9 standard library only.
 
 --skip-build runs the HEAD binaries already at target/debug/examples/ instead of
-`cargo run`; the base worktree is always built, and that build replaces those binaries,
-so use --skip-build only after a run without --baseline-ref.
+`cargo run`. --self-test builds a two-commit scratch workspace the same way (HEAD,
+base, HEAD again) and fails if the second HEAD build reuses the base artifacts.
 """
 import argparse
 import json
@@ -28,6 +32,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,10 +50,7 @@ def cargo(*arguments):
 
 
 def build_binary(name, cwd, env, log):
-    """Build one example and return the path of the executable cargo reports.
-
-    The executable inside target/debug/examples/deps is named by package path, so the
-    HEAD and base builds of one example never overwrite each other there."""
+    """Build one example and return the path of the executable cargo reports."""
     command = cargo('build', '--example', name) + ['--message-format=json-render-diagnostics']
     with open(log, 'wb') as errors:
         result = subprocess.run(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=errors)
@@ -64,6 +66,49 @@ def build_binary(name, cwd, env, log):
             if message['target']['name'] == name:
                 executable = message['executable']
     return executable
+
+
+def base_target(root):
+    """The base side's CARGO_TARGET_DIR: never the directory the HEAD build uses (EI-306)."""
+    return root / 'target' / 'pixel-base'
+
+
+def self_test():
+    """HEAD build, base build in a sibling worktree, HEAD build again, on a scratch
+    workspace; the last build must still see HEAD's library. Returns the failure count."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch) / 'head'
+        (root / 'probe' / 'src').mkdir(parents=True)
+        (root / 'probe' / 'examples').mkdir()
+        shutil.copy(ROOT / 'rust-toolchain.toml', root)  # the pinned toolchain; rustup has no default
+        (root / 'Cargo.toml').write_text('[workspace]\nmembers = ["probe"]\nresolver = "2"\n')
+        (root / 'probe' / 'Cargo.toml').write_text('[package]\nname = "probe"\nversion = "0.0.0"\nedition = "2021"\n')
+        (root / 'probe' / 'examples' / 'side.rs').write_text('fn main() { print!("{}", probe::SIDE); }\n')
+        lib = root / 'probe' / 'src' / 'lib.rs'
+        git = ['git', '-c', 'user.name=self-test', '-c', 'user.email=self-test@invalid', '-c', 'commit.gpgsign=false']
+        env = {k: v for k, v in os.environ.items() if k != 'CARGO_TARGET_DIR'}
+
+        def run(command, cwd, run_env=env):
+            subprocess.run(command, cwd=cwd, env=run_env, check=True, capture_output=True)
+
+        def side(cwd, run_env):
+            run(['cargo', 'build', '--offline', '--example', 'side'], cwd, run_env)
+            target = Path(run_env.get('CARGO_TARGET_DIR', cwd / 'target'))
+            return subprocess.run([str(target / 'debug' / 'examples' / 'side')], env=run_env, check=True,
+                                  capture_output=True, text=True).stdout
+
+        run(['git', 'init', '-q'], root)
+        lib.write_text('pub const SIDE: &str = "base";\n')
+        run([*git, 'add', '-A'], root)
+        run([*git, 'commit', '-qm', 'base'], root)
+        lib.write_text('pub const SIDE: &str = "head";\n')
+        run([*git, 'commit', '-qam', 'head'], root)
+        base = Path(scratch) / 'head-base'
+        run(['git', 'worktree', 'add', '-q', '--detach', str(base), 'HEAD~1'], root)
+        seen = [side(root, env), side(base, dict(env, CARGO_TARGET_DIR=str(base_target(root)))), side(root, env)]
+    ok = seen == ['head', 'base', 'head']
+    say('PASS' if ok else 'FAIL', f'self-test: HEAD, base, HEAD builds saw {seen}')
+    return 0 if ok else 1
 
 
 def run_example(name, binary, arguments, cwd, env, log):
@@ -150,13 +195,18 @@ def compare(head, base, ref):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('--output', required=True, help='fresh output directory')
+    parser.add_argument('--output', help='fresh output directory (required unless --self-test)')
     parser.add_argument('--baseline-ref', help='git ref whose examples must render identical pixels')
     parser.add_argument('--base-worktree', help='path for the detached base worktree (default: <worktree>-base)')
     parser.add_argument('--case', help='run only pixel cases whose name starts with this prefix')
     parser.add_argument('--palette', help='JSON colour list for the palette cases')
     parser.add_argument('--skip-build', action='store_true', help='run the built HEAD binaries without cargo')
+    parser.add_argument('--self-test', action='store_true', help='check that the base build cannot leak into HEAD')
     options = parser.parse_args()
+    if options.self_test:
+        return self_test()
+    if not options.output:
+        parser.error('--output is required')
     out = Path(options.output).resolve()
     if out.exists():
         print(f'Output {out} already exists; pass a fresh directory', file=sys.stderr)
@@ -192,7 +242,7 @@ def main():
                     failures += 1
                 else:
                     base_path = path
-                    base_env = dict(env, CARGO_TARGET_DIR=str(ROOT / 'target'))
+                    base_env = dict(env, CARGO_TARGET_DIR=str(base_target(ROOT)))
                     has_pixel = (base_path / PIXEL_SOURCE).is_file()
                     count, base = run_side('base-', f'[{options.baseline_ref}] ', base_path, base_env, out, logs,
                                            arguments, False, has_pixel)
