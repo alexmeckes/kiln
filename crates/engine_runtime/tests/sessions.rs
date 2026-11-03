@@ -1142,6 +1142,21 @@ fn wall_clock_does_not_step_back_across_legacy_travel() {
 
     travel(&mut session);
     assert_eq!(session.active_scene(), LEVEL);
+    // EI-348: before the destination's first platform boundary (where destination startup
+    // systems and a host reading the view run) the tick restarted at 0 while the sample is
+    // still anchored to the source tick. Reads must already continue from the source time.
+    let world = session.active().engine().world();
+    assert!(world.tick() < source_tick, "the destination tick restarted");
+    let early = api::now(world).unwrap();
+    assert!(
+        early.utc_ms >= before.utc_ms && early.monotonic_ms >= before.monotonic_ms,
+        "now never steps back before the destination's first boundary: {early:?} < {before:?}"
+    );
+    assert_eq!(api::stamp(world), Some(early.stamp()));
+    let early_elapsed = api::elapsed_since(world, &stamp).unwrap();
+    assert_eq!(early_elapsed.backwards_ms, 0);
+    assert!(early_elapsed.ms < 1_000, "{early_elapsed:?}");
+
     session.step(InputState::default()).unwrap();
     let world = session.active().engine().world();
     assert!(world.tick() < source_tick, "the destination tick restarted");

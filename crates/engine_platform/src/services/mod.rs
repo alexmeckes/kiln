@@ -92,7 +92,9 @@ pub fn apply_cloud_status(ctx: &mut Ctx, data: CloudStatus) {
 }
 
 /// Parameter check for the services' request kinds, after the foundation's own shape and
-/// key checks. The stub accepts.
+/// key checks. The stub accepts. It does not see the request's owner: `api::request` itself
+/// refuses `share.image` without an owner entity (the camera or UI root to capture), so
+/// PS-2b's `share.image` check covers `target` and sizes only.
 pub fn check_request(_ctx: &Ctx, _request: &PlatformRequest) -> Result<(), PlatformError> {
     Ok(())
 }

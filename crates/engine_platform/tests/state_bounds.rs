@@ -1036,7 +1036,11 @@ fn string_and_order_bounds_enforced() {
             ..plan_entry(0)
         }]
     });
-    fails(&|s| s.desired.user_properties = BTreeMap::from([("a".into(), "x".repeat(37))]));
+    // 36 characters of up to four bytes; the character bound is checked at the API.
+    fails(&|s| s.desired.user_properties = BTreeMap::from([("a".into(), "x".repeat(145))]));
+    let mut state = PlatformState::default();
+    state.desired.user_properties = BTreeMap::from([("a".into(), "\u{1f600}".repeat(36))]);
+    assert!(state.validate().is_ok());
     fails(&|s| {
         s.entitlements.items = BTreeMap::from([(
             "p".into(),

@@ -69,7 +69,9 @@
 //!   (non-shared-clock) world travel restarts the destination tick at 0, so at a world's
 //!   first boundary (the unsynced companion above) the sample is extrapolated to the last
 //!   tick observed (`clock.last_tick`) and `at_tick` becomes the new world's tick:
-//!   `now` never steps back across travel.
+//!   `now` never steps back across travel. Until that boundary the API reads extrapolate to
+//!   `last_tick` as well (`clock::read_tick`: the companion is unsynced), so destination
+//!   startup systems and a host reading the view see the same time.
 //! * **Capabilities.** A service the session does not list is unavailable with reason
 //!   `platform`; an unavailable one without a reason reports `platform`.
 //! * **Session start** also clears the session-scoped facts the next attach delivers again

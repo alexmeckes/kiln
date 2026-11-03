@@ -18,7 +18,7 @@ use crate::state::{
 };
 use crate::wire::{
     AdFormat, AdsRequestConfiguration, Effect, Outcome, PlanEntry, PlatformRequest, Service,
-    UnsupportedReason, key_ok, text_ok,
+    UnsupportedReason, key_ok, text_ok_chars,
 };
 use crate::{ledger, monetization, services};
 use engine_core::{EngineWorld, deferred_commands::EntityLifetime};
@@ -105,10 +105,12 @@ fn state_of(world: &EngineWorld) -> Option<&PlatformState> {
 
 /// Make a request. `owner` ties the request to an entity of the running world: the record
 /// is dropped when that entity is destroyed, and abandoned (`owner_left_scene`) when the
-/// world is left. For `share.image` the owner entity is the camera or UI root to capture.
+/// world is left. For `share.image` the owner entity is the camera or UI root to capture,
+/// so the foundation refuses a `share.image` without one (`InvalidParameters`): the frozen
+/// `services::check_request` stub never sees the owner, and PS-2b needs no edit here.
 ///
-/// Checks, in order: parameter shape and manifest keys (`InvalidParameters`,
-/// `UnknownKey`), the per-service stub check, concurrency, then the 32-record bound.
+/// Checks, in order: parameter shape, the `share.image` owner and manifest keys
+/// (`InvalidParameters`, `UnknownKey`), the per-service stub check, concurrency, then the 32-record bound.
 pub fn request(
     world: &mut EngineWorld,
     request: PlatformRequest,
@@ -118,6 +120,9 @@ pub fn request(
         request
             .validate_shape()
             .map_err(|_| PlatformError::InvalidParameters)?;
+        if matches!(request, PlatformRequest::ShareImage { .. }) && owner.is_none() {
+            return Err(PlatformError::InvalidParameters);
+        }
         check_keys(ctx, &request)?;
         match request.kind().service() {
             Some(Service::Ads | Service::Purchases) => monetization::check_request(ctx, &request)?,
@@ -301,7 +306,7 @@ pub fn set_user_properties(
             if !ctx.manifest.user_properties.iter().any(|p| &p.name == name) {
                 return Err(PlatformError::UnknownKey);
             }
-            if !text_ok(value, 36) {
+            if !text_ok_chars(value, 36) {
                 return Err(PlatformError::SchemaViolation);
             }
         }
@@ -380,16 +385,26 @@ pub fn capabilities(world: &EngineWorld, service: Service) -> Capability {
 
 // -------------------------------------------------------------------- clock
 
+/// The tick clock reads extrapolate to: the world's tick, or before the first platform
+/// boundary of a world reached by travel, the last tick of the previous world.
+fn clock_tick(world: &EngineWorld) -> Option<u64> {
+    Some(clock::read_tick(
+        state_of(world)?,
+        world.resource::<PlatformOwners>(),
+        world.tick(),
+    ))
+}
+
 /// The latest clock sample extrapolated to the world's tick; `None` without a sample.
 pub fn now(world: &EngineWorld) -> Option<WallNow> {
-    clock::now(state_of(world)?, world.tick())
+    clock::now(state_of(world)?, clock_tick(world)?)
 }
 pub fn stamp(world: &EngineWorld) -> Option<WallStamp> {
-    clock::stamp(state_of(world)?, world.tick())
+    clock::stamp(state_of(world)?, clock_tick(world)?)
 }
 /// Time since `since`, by the contract's monotonic/wall rules.
 pub fn elapsed_since(world: &EngineWorld, since: &WallStamp) -> Option<Elapsed> {
-    clock::elapsed_since(state_of(world)?, world.tick(), since)
+    clock::elapsed_since(state_of(world)?, clock_tick(world)?, since)
 }
 /// `(utc_ms + offset_min * 60_000).div_euclid(86_400_000)`.
 pub fn local_day(utc_ms: u64, offset_min: i32) -> i64 {

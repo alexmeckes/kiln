@@ -708,7 +708,8 @@ impl PlatformState {
         )?;
         for (name, value) in &desired.user_properties {
             bound("user property name", name.len(), 24)?;
-            bound("user property value", value.len(), 36)?;
+            // 36 characters of up to four bytes.
+            bound("user property value", value.len(), 144)?;
         }
         if desired.ad_preload.len() > 3 || desired.ad_preload.windows(2).any(|w| w[0] >= w[1]) {
             return Err("ad_preload is a sorted set of formats".into());

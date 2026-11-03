@@ -288,3 +288,95 @@ fn expired_owner_drops_the_record_and_a_late_result_is_an_orphan() {
     );
     assert_eq!(last_receipt(&engine).unwrap().code, ReceiptCode::Orphan);
 }
+
+/// What the probe system saw when it called the API.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct Probed(Vec<String>);
+
+fn share_probe(world: &mut engine_core::EngineWorld) -> Vec<String> {
+    use engine_platform::api;
+    let share = || PlatformRequest::ShareImage {
+        target: ShareTarget::Camera,
+        width_px: 64,
+        height_px: 64,
+        text: None,
+        url: None,
+    };
+    let owner = world.entity_lifetime(OWNER).unwrap();
+    let unowned = api::request(world, share(), None);
+    let owned = api::request(world, share(), Some(&owner));
+    vec![format!("{unowned:?}"), format!("{owned:?}")]
+}
+fn props_probe(world: &mut engine_core::EngineWorld) -> Vec<String> {
+    use engine_platform::api;
+    let set = |world: &mut engine_core::EngineWorld, value: String| {
+        api::set_user_properties(world, [("nick".to_string(), value)].into())
+    };
+    vec![
+        format!("{:?}", set(world, "\u{e9}".repeat(36))),
+        format!("{:?}", set(world, "\u{e9}".repeat(37))),
+    ]
+}
+
+/// A fixture engine with one extra system that runs a probe on its action.
+fn probe_engine(manifest: engine_platform::manifest::PlatformManifest) -> engine_core::Engine {
+    use engine_core::SystemDescriptor;
+    let mut builder = builder(manifest);
+    for action in ["probe_share", "probe_props"] {
+        builder
+            .register_action(action, "Run a probe", 0., 1.)
+            .unwrap();
+    }
+    builder
+        .register_resource("test.probed@1", Probed::default(), |_| Ok(()))
+        .unwrap();
+    builder
+        .add_system(SystemDescriptor::new("test.probe"), |world, tick| {
+            let seen = if tick.input.action("probe_share") > 0. {
+                share_probe(world)
+            } else if tick.input.action("probe_props") > 0. {
+                props_probe(world)
+            } else {
+                return Ok(());
+            };
+            world.resource_mut::<Probed>().ok_or("probed")?.0 = seen;
+            Ok(())
+        })
+        .unwrap();
+    builder.build(scene(), 1).unwrap()
+}
+fn probed(engine: &engine_core::Engine) -> Vec<String> {
+    engine.world().resource::<Probed>().unwrap().0.clone()
+}
+
+/// The contract puts the share.image camera or UI-root reference in the request's owner,
+/// so a share request without one is refused in the foundation.
+#[test]
+fn share_image_needs_an_owner_entity() {
+    let mut engine = probe_engine(fixture_manifest());
+    open_session(&mut engine);
+    step(&mut engine, vec![], &["probe_share"]);
+    let seen = probed(&engine);
+    assert_eq!(seen[0], "Err(InvalidParameters)");
+    assert!(seen[1].starts_with("Ok("), "{}", seen[1]);
+    assert_eq!(platform(&engine).requests.records.len(), 1);
+    assert!(record(&engine, 1).unwrap().owned);
+}
+
+/// EI-349: user property values are bounded at 36 characters, not 36 bytes.
+#[test]
+fn user_property_values_are_bounded_in_characters() {
+    use engine_platform::manifest::{PropertyDecl, PropertyType};
+    let mut manifest = fixture_manifest();
+    manifest.user_properties = vec![PropertyDecl {
+        name: "nick".into(),
+        ty: PropertyType::Text { max: 36 },
+    }];
+    let mut engine = probe_engine(manifest);
+    open_session(&mut engine);
+    step(&mut engine, vec![], &["probe_props"]);
+    assert_eq!(probed(&engine), ["Ok(())", "Err(SchemaViolation)"]);
+    // 36 two-byte characters were accepted and the platform state still validates.
+    assert_eq!(platform(&engine).desired.user_properties["nick"].len(), 72);
+    assert!(platform(&engine).validate().is_ok());
+}

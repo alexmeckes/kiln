@@ -3,7 +3,7 @@
 //! No authoritative system reads a clock. The host sends `clock.sample`; the latest sample
 //! is extrapolated by `(tick - at_tick) * 1000 / 60` in integer math (D6, I1). Only a
 //! `trust: network` sample raises `trusted_high_water_utc_ms`.
-use crate::state::{Ctx, PlatformState};
+use crate::state::{Ctx, PlatformOwners, PlatformState};
 use crate::wire::{ClockSample, MAX_INT, Trust};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -148,6 +148,18 @@ pub fn elapsed_since(state: &PlatformState, tick: u64, since: &WallStamp) -> Opt
         since,
         &current,
     ))
+}
+
+/// The tick API reads extrapolate to. After world travel the destination's owners companion
+/// is unsynced with the session resource until the destination's first platform boundary,
+/// where [`rebase`] runs. Until then the destination tick (0 after legacy travel) is not
+/// comparable with the sample's `at_tick`, so reads stay at the last tick the previous world
+/// observed, exactly where `rebase` will continue from: `now` never steps back across travel.
+pub(crate) fn read_tick(state: &PlatformState, owners: Option<&PlatformOwners>, tick: u64) -> u64 {
+    match owners {
+        Some(owners) if !owners.synced_with(state.boundary) => state.facts.clock.last_tick,
+        _ => tick,
+    }
 }
 
 /// A world's first boundary: the sample runs to the last tick the previous world observed,
