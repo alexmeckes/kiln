@@ -484,6 +484,24 @@ mod tests {
         assert!(off["k"].is_null());
     }
 
+    /// A disabled `snap_camera` reads `off` in the capabilities receipt even for a
+    /// perspective camera, the same precedence as the viewport mapping.
+    #[test]
+    fn pixel_receipt_reads_off_when_snap_camera_is_false_on_a_perspective_camera() {
+        let settings = settings(|v| {
+            v["snap_camera"] = json!(false);
+            v["subpixel_compensation"] = json!(false);
+        });
+        let camera = super::super::camera::Camera {
+            perspective: true,
+            ..Default::default()
+        };
+        let (_, snap) = super::super::camera_snap::resolve_pixel(&camera, 0.0260417, false);
+        let receipt = receipt([1080, 1920], Some(&settings), false, 0, &snap);
+        assert_eq!(receipt["snap"], "off");
+        assert_eq!(receipt["residual"], json!([0., 0.]));
+    }
+
     fn view_bytes(surface: [u32; 2], hdr: bool, views: Value) -> u64 {
         let config = RenderPipeline::parse_value(json!({
             "hdr": if hdr { "required" } else { "off" },

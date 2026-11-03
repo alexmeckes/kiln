@@ -406,17 +406,5 @@ mod tests {
             serde_json::to_value(resolve(&perspective, 48, false).1).unwrap()["reason"],
             "disabled"
         );
-        let settings: engine_model::PixelSettings = serde_json::from_value(serde_json::json!({
-            "pixel_world_size": 0.0260417, "min_internal": [240, 480], "max_internal": [420, 760],
-            "snap_camera": false, "subpixel_compensation": false
-        }))
-        .unwrap();
-        settings.validate().unwrap();
-        let capabilities =
-            super::super::pixel::receipt([1080, 1920], Some(&settings), false, 0, &snap);
-        assert_eq!(
-            (&capabilities["snap"], &capabilities["residual"]),
-            (&serde_json::json!("off"), &serde_json::json!([0., 0.]))
-        );
     }
 }
