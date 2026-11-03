@@ -8,8 +8,8 @@
 //!
 //! The foundation guards what the validators rely on (counts, shapes, manifest keys,
 //! concurrency, the table bound, the effect budget and the revision rule) before
-//! delegating the per-service semantics to the stubs, so a stub can never make a state the
-//! validators refuse.
+//! delegating the per-service semantics to the stubs. Per-value checks that need the
+//! manifest schema (analytics params, user property values) are the stubs' job.
 use crate::clock::{self, Elapsed, WallNow, WallStamp};
 use crate::manifest::PlatformManifest;
 use crate::state::{

@@ -361,8 +361,9 @@ fn text_bounds() -> Vec<TextBound> {
             },
         },
         TextBound {
+            // 256 characters of up to four bytes (MAX_CONFIG_TEXT_CHARS).
             name: "config text value",
-            max: 256,
+            max: 1024,
             set: |s, t| with_snapshot(s, |c| drop(c.values.insert("k".into(), json!(t)))),
         },
         TextBound {

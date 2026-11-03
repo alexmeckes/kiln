@@ -15,9 +15,9 @@ use crate::manifest::{PlatformManifest, ProductKind};
 use crate::services;
 use crate::wire::{
     AdFormat, AdsRequestConfiguration, AdsRevenue, ClockSample, CloudStatus, ConsentStatus, Effect,
-    EntState, Fire, HostEnvironment, HostUpdate, MAX_INT, NotifAuth, Outcome, Ownership, PlanEntry,
-    PlatformRequest, PurchasesCatalog, ReceiptCode, RemoteConfigSnapshot, RequestKind, Revocation,
-    SessionInfo, TxState,
+    EntState, Fire, HostEnvironment, HostUpdate, MAX_CONFIG_TEXT_CHARS, MAX_INT, NotifAuth,
+    Outcome, Ownership, PlanEntry, PlatformRequest, PurchasesCatalog, ReceiptCode,
+    RemoteConfigSnapshot, RequestKind, Revocation, SessionInfo, TxState,
 };
 use engine_core::{EngineWorld, deferred_commands::EntityLifetime};
 use serde::{Deserialize, Serialize};
@@ -559,7 +559,8 @@ fn check_snapshot(snapshot: &RemoteConfigSnapshot) -> Result<(), String> {
     for (key, value) in &snapshot.values {
         bound("config key", key.len(), 48)?;
         if let Value::String(text) = value {
-            bound("config text value", text.len(), 256)?;
+            // MAX_CONFIG_TEXT_CHARS characters of up to four bytes.
+            bound("config text value", text.len(), 4 * MAX_CONFIG_TEXT_CHARS)?;
         }
     }
     for (key, variant) in &snapshot.experiments {

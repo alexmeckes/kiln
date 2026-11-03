@@ -16,6 +16,14 @@ pub const PROTOCOL_VERSION: u8 = 1;
 /// 2^53 - 1: the bound of every wire and state integer.
 pub const MAX_INT: u64 = 9_007_199_254_740_991;
 pub const MAX_ENVELOPE_BYTES: usize = 16 * 1024;
+/// Remote-config text is bounded in characters: a manifest `Text` key declares at most this
+/// many, and admission drops snapshot string values longer than this. The validator checks
+/// the byte equivalent, `4 *` this.
+pub const MAX_CONFIG_TEXT_CHARS: usize = 256;
+/// A remote-config string within [`MAX_CONFIG_TEXT_CHARS`] characters.
+pub fn config_text_fits(text: &str) -> bool {
+    text.chars().nth(MAX_CONFIG_TEXT_CHARS).is_none()
+}
 
 macro_rules! wire_enum {
     ($(#[$meta:meta])* $vis:vis enum $name:ident { $($(#[$vmeta:meta])* $variant:ident),+ $(,)? }) => {
@@ -1221,7 +1229,7 @@ fn decode_data(kind: HostKind, data: &Value) -> Result<HostMessage, &'static str
         HostKind::ClockSample => {
             let d: ClockSample = parse(data)?;
             ensure(safe(d.utc_ms) && safe(d.monotonic_ms), "clock value")?;
-            ensure(d.utc_offset_min.abs() <= 840, "utc_offset_min")?;
+            ensure((-840..=840).contains(&d.utc_offset_min), "utc_offset_min")?;
             HostMessage::ClockSample(d)
         }
         HostKind::LifecycleResumed => {

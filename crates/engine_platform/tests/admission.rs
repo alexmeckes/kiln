@@ -200,3 +200,64 @@ fn pending_with_an_unavailable_service_is_unsupported_with_its_reason() {
     assert!(record(&engine, 2).unwrap().pending());
     assert!(record(&engine, 3).unwrap().pending());
 }
+
+#[test]
+fn config_text_is_bounded_in_characters_without_faulting() {
+    // EI-321: a string value over 256 characters is dropped with a receipt, and 256
+    // four-byte characters (1,024 bytes) stay within the validator's bound.
+    let mut manifest = fixture_manifest();
+    manifest
+        .remote_config
+        .push(engine_platform::manifest::ConfigKey {
+            key: "motd".into(),
+            ty: engine_platform::manifest::ConfigType::Text {
+                max_len: 256,
+                allowed: None,
+            },
+            default: engine_platform::manifest::ConfigValue::Text("hi".into()),
+        });
+    let mut engine = engine(manifest);
+    open_session(&mut engine);
+    let snapshot = |revision: &str, text: String| RemoteConfigSnapshot {
+        revision: revision.into(),
+        fetched_utc_ms: 1,
+        source: ConfigSource::Network,
+        values: BTreeMap::from([
+            ("motd".to_string(), json!(text)),
+            ("reward_mult".to_string(), json!(4)),
+        ]),
+        experiments: BTreeMap::new(),
+    };
+    let staged_motd = |engine: &engine_core::Engine| {
+        let staged = platform(engine)
+            .facts
+            .remote_config
+            .staged
+            .as_ref()
+            .unwrap();
+        assert_eq!(staged.values.get("reward_mult"), Some(&json!(4)));
+        staged.values.get("motd").cloned()
+    };
+
+    send(
+        &mut engine,
+        SESSION,
+        &HostMessage::RemoteConfigSnapshot(snapshot("r1", "x".repeat(300))),
+    );
+    assert_eq!(staged_motd(&engine), None);
+    let receipt = last_receipt(&engine).unwrap();
+    assert_eq!(
+        (receipt.kind.as_str(), receipt.code),
+        ("remote_config.snapshot", ReceiptCode::ConfigInvalid)
+    );
+
+    let wide = "\u{1F600}".repeat(256);
+    assert_eq!(wide.len(), 1024);
+    send(
+        &mut engine,
+        SESSION,
+        &HostMessage::RemoteConfigSnapshot(snapshot("r2", wide.clone())),
+    );
+    assert_eq!(staged_motd(&engine), Some(json!(wide)));
+    step(&mut engine, vec![], &[]);
+}

@@ -78,11 +78,14 @@ pub fn local_day(utc_ms: u64, offset_min: i32) -> i64 {
     (utc_ms as i64 + i64::from(offset_min) * 60_000).div_euclid(MS_PER_DAY)
 }
 
+/// The sample extrapolated to `tick`, clamped to 2^53-1: a wire-legal sample at the top of
+/// the integer domain never extrapolates past it (I9, I13), so `now`, stamps, `last_seen`, the
+/// away baseline and a rebased sample stay valid.
 fn advance(sample: &ClockSample, at_tick: u64, tick: u64) -> (u64, u64) {
     let ms = tick.saturating_sub(at_tick).saturating_mul(1000) / TICKS_PER_SECOND;
     (
-        sample.utc_ms.saturating_add(ms),
-        sample.monotonic_ms.saturating_add(ms),
+        sample.utc_ms.saturating_add(ms).min(MAX_INT),
+        sample.monotonic_ms.saturating_add(ms).min(MAX_INT),
     )
 }
 
@@ -154,9 +157,7 @@ pub fn elapsed_since(state: &PlatformState, tick: u64, since: &WallStamp) -> Opt
 pub(crate) fn rebase(ctx: &mut Ctx) {
     let clock = &mut ctx.state.facts.clock;
     if let Some(sample) = clock.sample.as_mut() {
-        let (utc_ms, monotonic_ms) = advance(sample, clock.at_tick, clock.last_tick);
-        sample.utc_ms = utc_ms.min(MAX_INT);
-        sample.monotonic_ms = monotonic_ms.min(MAX_INT);
+        (sample.utc_ms, sample.monotonic_ms) = advance(sample, clock.at_tick, clock.last_tick);
         clock.at_tick = ctx.tick;
     }
 }

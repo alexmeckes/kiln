@@ -25,6 +25,7 @@ use crate::state::{Ctx, OpenedNotification, PlatformError, PlatformState, Receip
 use crate::wire::{
     CloudStatus, ConsentStatus, Effect, HostEnvironment, HostUpdate, NotificationsOpened,
     NotificationsStatus, PlanEntry, PlatformRequest, ReceiptCode, RemoteConfigSnapshot,
+    config_text_fits,
 };
 use std::collections::BTreeMap;
 
@@ -55,9 +56,10 @@ pub fn apply_notifications_opened(ctx: &mut Ctx, data: NotificationsOpened) {
     });
 }
 /// `remote_config.snapshot`: stored as the staged snapshot. The stub drops values and
-/// experiments the manifest does not declare (receipt `config_invalid`) and validates no
-/// types: PS-2b validates each value against its key, keeps defaults for invalid ones and
-/// decides between staging and activation.
+/// experiments the manifest does not declare, and string values over
+/// [`MAX_CONFIG_TEXT_CHARS`](crate::wire::MAX_CONFIG_TEXT_CHARS) characters (no declared
+/// key can hold one), each with receipt `config_invalid`. It validates no types: PS-2b validates each value against its key,
+/// keeps defaults for invalid ones and decides between staging and activation.
 pub fn apply_remote_config_snapshot(ctx: &mut Ctx, mut data: RemoteConfigSnapshot) {
     let manifest = ctx.manifest;
     let before = data.values.len() + data.experiments.len();
@@ -70,6 +72,16 @@ pub fn apply_remote_config_snapshot(ctx: &mut Ctx, mut data: RemoteConfigSnapsho
             "remote_config.snapshot",
             ReceiptCode::ConfigInvalid,
             "undeclared keys dropped",
+        );
+    }
+    let before = data.values.len();
+    data.values
+        .retain(|_, value| value.as_str().is_none_or(config_text_fits));
+    if data.values.len() != before {
+        ctx.push_receipt(
+            "remote_config.snapshot",
+            ReceiptCode::ConfigInvalid,
+            "text values over 256 characters dropped",
         );
     }
     ctx.state.facts.remote_config.staged = Some(data);

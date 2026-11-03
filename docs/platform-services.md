@@ -702,7 +702,7 @@ The mock speaks the same port events as the real providers, so the driver's mapp
 | Notification plan / user properties | 16 / 16 |
 | Receipts ring / receipt analytics events | 32 / 1 per code and 16 per session |
 | Manifest | 64 products (quantity ≤ 10), 32 placements, 128 config keys (worst-case snapshot ≤ 16 KiB), 16 experiments × 2..=8 variants, 64 analytics events × 25 params, 16 user properties, 8 channels, 8 urls |
-| Strings | key 48 (analytics names 40, user properties 24), simulation transaction ids and store product ids 128, raw host store transaction ids 4,096, display price 32, title 96/128, body 384, share text 280, config text 256, reason and receipt detail 128, `persistence.flush` reason 32, version strings 32, locale 35, URLs 512 |
+| Strings | key 48 (analytics names 40, user properties 24), simulation transaction ids and store product ids 128, raw host store transaction ids 4,096, display price 32, title 96/128, body 384, share text 280, config text 256 characters, reason and receipt detail 128, `persistence.flush` reason 32, version strings 32, locale 35, URLs 512 |
 | Bindings | 32 test device ids per channel (≤ 64 B), `play_license_key` ≤ 1 KiB, `purchase_option_id` ≤ 128 B, `att.usage` and `att.markdown_usage` ≤ 1 KiB each, `consent.sheet_text` ≤ 4 KiB, `app_store_id` ≤ 16 B of digits, minimum fetch interval ≥ 3,600 s on `panel`/`internal`/`store` (default 43,200 s) |
 | Integers | Every wire and state integer ≤ 2^53−1; `utc_offset_min` ±840; `seq` ≥ 1 |
 | Clock | Samples at session start, resume, discontinuities and at least every 60 s while stepping; backwards detection at 10 minutes below the trusted high-water mark |

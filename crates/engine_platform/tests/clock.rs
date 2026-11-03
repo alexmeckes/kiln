@@ -200,3 +200,78 @@ fn elapsed_since_a_stored_stamp_and_the_local_day() {
     assert_eq!(api::local_day(0, 840), 0);
     assert_eq!(api::local_day(day, -1), 0);
 }
+
+#[test]
+fn extreme_utc_offsets_are_receipts_never_faults() {
+    // EI-319: `abs()` overflowed for i32::MIN inside decode.
+    let mut engine = engine(fixture_manifest());
+    open_session(&mut engine);
+    for utc_offset_min in [i32::MIN, i32::MAX, -841, 841] {
+        let before = platform(&engine).receipts.ring.len();
+        send(
+            &mut engine,
+            SESSION,
+            &HostMessage::ClockSample(ClockSample {
+                utc_ms: 1_000,
+                utc_offset_min,
+                monotonic_ms: 1_000,
+                boot: Some(BOOT_A),
+                trust: Trust::Device,
+            }),
+        );
+        assert!(
+            platform(&engine).facts.clock.sample.is_none(),
+            "{utc_offset_min}"
+        );
+        assert!(
+            platform(&engine).receipts.ring.len() > before,
+            "{utc_offset_min}"
+        );
+        assert_eq!(last_receipt(&engine).unwrap().kind, "clock.sample");
+    }
+}
+
+#[test]
+fn a_sample_at_the_integer_limit_never_extrapolates_past_it() {
+    // EI-320: ticks after a 2^53-1 sample, then a resume and a new session, must keep now,
+    // stamps and the away baseline within 2^53-1 instead of faulting the validator.
+    let mut engine = engine(fixture_manifest());
+    open_session(&mut engine);
+    send(
+        &mut engine,
+        SESSION,
+        &sample(MAX_INT, MAX_INT, BOOT_A, Trust::Network),
+    );
+    for _ in 0..30 {
+        step(&mut engine, vec![], &[]);
+    }
+    let now = api::now(engine.world()).unwrap();
+    assert_eq!((now.utc_ms, now.monotonic_ms), (MAX_INT, MAX_INT));
+    send(
+        &mut engine,
+        SESSION,
+        &HostMessage::Resumed(LifecycleResumed {
+            from_notification: None,
+        }),
+    );
+    let baseline = platform(&engine).facts.clock.baseline.unwrap();
+    assert_eq!((baseline.utc_ms, baseline.monotonic_ms), (MAX_INT, MAX_INT));
+    send(
+        &mut engine,
+        SESSION,
+        &sample(MAX_INT, MAX_INT, BOOT_A, Trust::Network),
+    );
+    for _ in 0..30 {
+        step(&mut engine, vec![], &[]);
+    }
+    send(
+        &mut engine,
+        Uuid::from_u128(0x5e55_1014),
+        &HostMessage::Session(session_info(INSTANCE, &[])),
+    );
+    let baseline = platform(&engine).facts.clock.baseline.unwrap();
+    assert!(baseline.utc_ms <= MAX_INT && baseline.monotonic_ms <= MAX_INT);
+    for _ in 0..30 {
+        step(&mut engine, vec![], &[]);
+    }
+}

@@ -3,7 +3,8 @@
 //! The manifest registers as the `engine.platform_manifest@1` extension, so it is part of
 //! catalog identity. Store product ids and ad unit ids are host bindings, never here.
 use crate::wire::{
-    AdFormat, Envelope, MAX_ENVELOPE_BYTES, MAX_INT, key_ok, text_ok, text_ok_chars,
+    AdFormat, Envelope, MAX_CONFIG_TEXT_CHARS, MAX_ENVELOPE_BYTES, MAX_INT, key_ok, text_ok,
+    text_ok_chars,
 };
 use engine_numeric::BigNum;
 use serde::{Deserialize, Serialize};
@@ -268,7 +269,9 @@ impl PlatformManifest {
                     }
                 }
                 (ConfigType::Text { max_len, allowed }, ConfigValue::Text(value)) => {
-                    if !(1..=256).contains(max_len) || !text_ok_chars(value, *max_len as usize) {
+                    if !(1..=MAX_CONFIG_TEXT_CHARS).contains(&usize::from(*max_len))
+                        || !text_ok_chars(value, *max_len as usize)
+                    {
                         return bad("Text max_len must be 1..=256 and the default must fit it");
                     }
                     if let Some(allowed) = allowed {
@@ -366,6 +369,10 @@ impl PlatformManifest {
         Ok(())
     }
 
+    /// Over the declared value space: each key's longest value of its type (a `Text` key's
+    /// longest allowed value, or `max_len` four-byte characters) and each experiment's
+    /// longest declared variant. A host value outside that space is invalid for its key, so
+    /// it never needs to fit.
     fn worst_config_snapshot(&self) -> usize {
         let mut values = serde_json::Map::new();
         for entry in &self.remote_config {
