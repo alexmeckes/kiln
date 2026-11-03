@@ -13,10 +13,10 @@ pub(super) const SHADING_LANE: usize = 9;
 
 /// Whether the material binds its colour map through the undecoded view for `row_index`.
 /// Only a toon-shaded material reads the red byte as a row; dormant toon settings on a
-/// PBR or unlit material keep the decoded sRGB view.
-pub(super) fn row_index_view(key: &super::MaterialKey) -> bool {
-    f32::from_bits(key.parameters[SHADING_LANE]) > 1.5
-        && f32::from_bits(key.toon_parameters[TEXTURE_MODE_LANE]) > 1.5
+/// PBR or unlit material keep the decoded sRGB view. Takes the material key's lanes, not
+/// the key, so the standalone test build (which mounts this file without the key) compiles.
+pub(super) fn row_index_view(parameters: &[u32; 52], toon: &[u32; PARAMETER_COUNT]) -> bool {
+    f32::from_bits(parameters[SHADING_LANE]) > 1.5 && f32::from_bits(toon[TEXTURE_MODE_LANE]) > 1.5
 }
 
 #[cfg(test)]
@@ -268,22 +268,19 @@ mod tests {
     #[test]
     fn only_toon_shading_binds_the_undecoded_colour_view() {
         use engine_model::MaterialShading;
-        let key = |shading, mode: f32| {
+        let view = |shading, mode: f32| {
             let values = super::super::material::Values {
                 shading,
                 ..Default::default()
             };
-            let mut key = super::super::MaterialKey::new(
-                std::array::from_fn(|_| super::super::TextureKey::White),
-                values.parameters(false),
-            );
-            key.toon_parameters[TEXTURE_MODE_LANE] = mode.to_bits();
-            key
+            let mut toon = [0; PARAMETER_COUNT];
+            toon[TEXTURE_MODE_LANE] = mode.to_bits();
+            row_index_view(&values.parameters(false), &toon)
         };
-        assert!(row_index_view(&key(MaterialShading::Toon, 2.)));
-        assert!(!row_index_view(&key(MaterialShading::Toon, 1.)));
-        assert!(!row_index_view(&key(MaterialShading::Pbr, 2.)));
-        assert!(!row_index_view(&key(MaterialShading::Unlit, 2.)));
+        assert!(view(MaterialShading::Toon, 2.));
+        assert!(!view(MaterialShading::Toon, 1.));
+        assert!(!view(MaterialShading::Pbr, 2.));
+        assert!(!view(MaterialShading::Unlit, 2.));
     }
     #[test]
     fn glint_wins_at_or_above_its_threshold() {

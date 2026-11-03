@@ -25,7 +25,7 @@ impl From<&MaterialKey> for Resources {
             environment_texture: key.environment_texture.clone(),
             lightmap_texture: key.lightmap_texture.clone(),
             toon_palette: key.toon_palette.clone(),
-            toon_row_index: super::toon::row_index_view(key),
+            toon_row_index: super::toon::row_index_view(&key.parameters, &key.toon_parameters),
         }
     }
 }

@@ -3029,7 +3029,8 @@ impl SceneRenderer {
                 let map = self.texture_maps(&key.textures[index]);
                 // Toon row_index reads the colour map's red byte as an integer, so it
                 // needs the undecoded view.
-                let row_index = index == 0 && toon::row_index_view(&key);
+                let row_index =
+                    index == 0 && toon::row_index_view(&key.parameters, &key.toon_parameters);
                 (
                     if index == 1 || index == 2 || index == 4 || row_index {
                         &map.linear
