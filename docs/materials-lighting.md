@@ -147,7 +147,12 @@ Fields default independently to those shown. Direction points toward the sun and
 is normalized by the renderer; its finite components lie in -1..1 and its length
 must be at least 0.001. Light and ambient RGB are linear 0..100. Fog RGB is linear
 0..1; clear RGB is sRGB 0..1. Fog density is 0..1, exposure is 0.01..20 and multiplies
-`post.exposure`. `shadows` controls directional and local shadow sampling. These
+`post.exposure`. `shadows` controls directional and local shadow sampling. An optional
+`shadow` block `{"bounds":{"center":[0,0,0],"radius":9},"map_size":1024,"snap":true}`
+fixes the directional light box (centre within ±10,000 m, radius 0.1..1000 m, `map_size`
+512, 1024 or 2048, `snap` default true) instead of refitting it to the scene each frame; see
+[pixel presentation stability](pixel-presentation.md#stability). Shadow maps are created by the
+first frame that needs them (`capabilities_json().shadows`). These
 settings affect every authored view. Omitting `environment` preserves the host's
 editor settings; removing an authored owner cannot leak its settings into another
 scene. Settings are presentation data and do not alter simulation lighting queries.

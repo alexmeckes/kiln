@@ -83,6 +83,8 @@ mod program_gpu;
 mod program_shader;
 #[path = "renderer_soft_particles.rs"]
 mod soft_particles;
+#[path = "renderer_stability.rs"]
+mod stability;
 #[path = "renderer_status.rs"]
 mod status;
 #[path = "renderer_toon.rs"]
@@ -634,8 +636,16 @@ pub struct SceneRenderer {
     camera_layout: wgpu::BindGroupLayout,
     camera_group: wgpu::BindGroup,
     shadow_group: wgpu::BindGroup,
+    /// A 1x1 depth texture cleared to 1.0 until the first frame that needs the
+    /// real directional map or local atlas (`stability::ensure_shadow_targets`).
     shadow_depth: wgpu::TextureView,
     local_shadow_depth: wgpu::TextureView,
+    shadow_sampler: wgpu::Sampler,
+    shadow_alloc: stability::ShadowAlloc,
+    /// The authored shadow box of the draw in progress; None is today's refit.
+    shadow_settings: Option<engine_model::ShadowSettings>,
+    snap_receipt: stability::SnapReceipt,
+    dither_skipped: usize,
     local_shadow_faces: usize,
     mesh_instance_count: usize,
     mesh_batch_count: usize,
@@ -920,19 +930,19 @@ impl SceneRenderer {
         let shadow_size = 2048.min(max_dimension);
         let shadow_depth = texture_view(
             &device,
-            shadow_size,
-            shadow_size,
+            1,
+            1,
             wgpu::TextureFormat::Depth32Float,
             true,
-            "Directional shadow map",
+            "Directional shadow placeholder",
         );
         let local_shadow_depth = texture_view(
             &device,
-            shadow_size,
-            shadow_size,
+            1,
+            1,
             wgpu::TextureFormat::Depth32Float,
             true,
-            "Local point/spot shadow atlas",
+            "Local shadow atlas placeholder",
         );
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("PCF shadow comparison"),
@@ -1300,6 +1310,11 @@ impl SceneRenderer {
             shadow_group,
             shadow_depth,
             local_shadow_depth,
+            shadow_sampler,
+            shadow_alloc: stability::ShadowAlloc::default(),
+            shadow_settings: None,
+            snap_receipt: stability::SnapReceipt::default(),
+            dither_skipped: 0,
             local_shadow_faces: 0,
             mesh_instance_count: 0,
             mesh_batch_count: 0,
@@ -1465,6 +1480,12 @@ impl SceneRenderer {
             .sum::<usize>()
             .into();
         value["shadow_enabled"] = self.shadows.into();
+        value["shadows"] = self.shadow_receipt();
+        value["stability"] = {
+            let mut receipt = self.snap_receipt.json();
+            receipt["dither_fade_skipped"] = self.dither_skipped.into();
+            receipt
+        };
         value["local_shadows"] = serde_json::json!({"supported":true,"max_faces":local_shadows::MAX_FACES,"active_faces":self.local_shadow_faces,"point_faces":6,"spot_faces":1,"rect_faces":4,"rect_samples":4,"atlas_size":self.shadow_size,"face_size":self.shadow_size / local_shadows::ATLAS_COLUMNS,"filter":"four-tap comparison PCF; clamped per-face","caster_alpha":"opaque and mask only"});
         value["environment_lighting"] = serde_json::json!({"draws":self.environment_receipts,"max_probes":8,"diffuse":"nine image-derived SH coefficients","reflection":"16 GGX importance samples with mip filtering","probes":"static sphere selected at owner origin by priority/distance/UUID","lightmaps":"explicit sRGB irradiance replaces diffuse ambient"});
         value["effects_expansion"] = serde_json::json!({"decal_input_triangles":self.effects_receipts[0],"receiver_lookup_entity_visits":self.decal_receiver_visits,"decal_output_triangles":self.effects_receipts[1],"mesh_particle_triangles":self.effects_receipts[2],"soft_depth":"opaque prepass, view-space metres","decals":"explicit receiver clipping, read-only"});
@@ -1645,7 +1666,7 @@ impl SceneRenderer {
         value["render_targets"] = serde_json::json!({
             "target_allocations": cache.allocations,
             "pipeline_prepares": self.pipeline_prepares,
-            "allocation_bytes": cache.allocation_bytes,
+            "allocation_bytes": cache.allocation_bytes + self.shadow_alloc.total_bytes(),
         });
         let programs = self.programs.borrow();
         value["material_programs"] = serde_json::json!({
@@ -1909,6 +1930,7 @@ impl SceneRenderer {
         entities: &[RenderEntity],
         id: &str,
     ) -> Result<String, RenderError> {
+        let entities = self.snapped_for_queries(entities);
         let entity = entities
             .iter()
             .find(|e| e.id == id)
@@ -2589,7 +2611,9 @@ impl SceneRenderer {
             return String::new();
         };
         let (origin, direction) = self.effective_camera().ray(self.aspect(), nx, ny);
-        self.pick_ray(entities, origin, direction, self.raster_observer_camera())
+        // Picking sees the geometry the primary view draws, pixel snap included.
+        let entities = self.snapped_for_queries(entities);
+        self.pick_ray(&entities, origin, direction, self.raster_observer_camera())
     }
     /// Normalized top-left coordinates within a named view, independently of
     /// its optional screen overlay. Producer filtering and LOD match that view.
@@ -3910,7 +3934,12 @@ impl SceneRenderer {
             config,
             [self.config.width, self.config.height],
             post::hdr_enabled(config, self.hdr_supported)?,
-            self.shadow_size,
+            self.directional_shadow_size(
+                config
+                    .environment
+                    .as_ref()
+                    .and_then(|environment| environment.shadow.as_ref()),
+            ),
         );
         // Custom post targets are linear8/float; do not silently lose palette
         // precision when combining that path with the explicit sRGB scene.
@@ -4318,6 +4347,7 @@ impl SceneRenderer {
             self.exposure = environment.exposure as f32;
             self.fog_density = environment.fog_density as f32;
             self.shadows = environment.shadows;
+            self.shadow_settings = environment.shadow;
         }
         self.active_view_size = prepared.primary.size;
         self.update_camera();
@@ -4378,7 +4408,18 @@ impl SceneRenderer {
                     |pixel| pixel.overscan,
                 );
             }
-            self.draw_view(entities, particles, trails, &prepared.primary, &config.post)?;
+            // Pixel snap applies to the orthographic primary view only; the other
+            // views draw the simulation's positions.
+            let snap_view = self.snap_view(config.pixel.as_ref());
+            let (primary_entities, snap) = stability::snap_entities(entities, snap_view.as_ref());
+            self.snap_receipt = snap;
+            self.draw_view(
+                &primary_entities,
+                particles,
+                trails,
+                &prepared.primary,
+                &config.post,
+            )?;
             Ok(())
         })();
         (
@@ -4391,6 +4432,7 @@ impl SceneRenderer {
             self.fog_density,
             self.shadows,
         ) = host_environment;
+        self.shadow_settings = None;
         self.drawing_views = false;
         self.snapping_primary = true;
         self.camera = primary_camera;
@@ -5243,6 +5285,7 @@ impl SceneRenderer {
         self.morph_vertices = 0;
         let mut morph_buffers = BTreeMap::new();
         self.lod_culled = 0;
+        self.dither_skipped = 0;
         self.mesh_lod_receipts.clear();
         self.terrain_receipts.clear();
         self.environment_receipts.begin_view();
@@ -5258,6 +5301,16 @@ impl SceneRenderer {
         #[cfg(feature = "allocation-tracing")]
         work.stage(2);
         for (e, fade) in selected_meshes.iter().filter(|(e, _)| e.active) {
+            // engine.dither_fade@1 drives the same lane as mesh LOD (the two are
+            // never combined on one entity).
+            let fade = match stability::lane(e) {
+                stability::Lane::Unset => fade,
+                stability::Lane::Value(lane) => lane,
+                stability::Lane::Skip => {
+                    self.dither_skipped += 1;
+                    continue;
+                }
+            };
             if e.mesh_lod.is_some() {
                 self.mesh_lod_receipts
                     .push(serde_json::json!({"entity":e.id,"asset":e.mesh_id,"fade":fade}));
@@ -5463,6 +5516,7 @@ impl SceneRenderer {
                     ));
                 }
                 let mut instance = Instance::new(e, e.color, e.roughness, e.metallic);
+                instance.normal[0][3] = fade;
                 if let Some(terrain) = &e.terrain {
                     let distance = self
                         .effective_camera()
@@ -5692,21 +5746,36 @@ impl SceneRenderer {
             self.queue
                 .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(instances));
         }
-        let (min, max) = self.scene_bounds(entities);
-        let center = (min + max) * 0.5;
-        let radius = ((max - min).length() * 0.5).max(2.);
-        let light_eye = center + self.light_direction * (radius * 2. + 10.);
-        let light_up = if self.light_direction.y.abs() > 0.98 {
-            Vec3::Z
+        // An authored box is fixed in the world; without one the box refits to the
+        // scene every frame.
+        let light_projection = if let Some(shadow) = &self.shadow_settings {
+            stability::authored_projection(shadow, self.light_direction)
         } else {
-            Vec3::Y
-        };
-        let light_projection =
+            let (min, max) = self.scene_bounds(entities);
+            let center = (min + max) * 0.5;
+            let radius = ((max - min).length() * 0.5).max(2.);
+            let light_eye = center + self.light_direction * (radius * 2. + 10.);
+            let light_up = if self.light_direction.y.abs() > 0.98 {
+                Vec3::Z
+            } else {
+                Vec3::Y
+            };
             Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, radius * 4. + 20.)
-                * Mat4::look_at_rh(light_eye, center, light_up);
+                * Mat4::look_at_rh(light_eye, center, light_up)
+        };
         let (mut lights, light_count) = lighting::extract(entities).map_err(error)?;
         let local_plan = local_shadows::plan(entities, &mut lights).map_err(error)?;
         self.local_shadow_faces = if self.shadows { local_plan.faces } else { 0 };
+        // The shadow maps exist from the first frame that samples them.
+        let directional_size = self.directional_shadow_size(self.shadow_settings.as_ref());
+        let casters = batches
+            .iter()
+            .any(|batch| !batch.blended && batch.casts_shadow);
+        self.ensure_shadow_targets(
+            (self.shadows && casters).then_some(directional_size),
+            self.local_shadow_faces > 0,
+        );
+        self.note_shadow_frame(self.shadow_settings.is_some(), directional_size);
         self.light_count = light_count;
         let uniforms = Uniforms {
             lights_info: [light_count as f32, 0., self.presentation_time, 0.],
@@ -5720,7 +5789,7 @@ impl SceneRenderer {
             ambient_exposure: self.ambient.extend(self.exposure).to_array(),
             fog_color_density: self.fog_color.extend(self.fog_density).to_array(),
             settings: [
-                1. / self.shadow_size as f32,
+                1. / directional_size as f32,
                 0., // All scene blending happens in the sRGB offscreen target's linear space.
                 if self.shadows { 1. } else { 0. },
                 1. / self.shadow_size as f32,

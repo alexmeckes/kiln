@@ -351,3 +351,84 @@ fn instance_authored_bounds_unknown_fields_and_burst_inputs_are_rejected() {
         assert!(EngineBuilder::new().build(source, 17).is_err(), "{field}");
     }
 }
+
+const SNAP_ROOT: &str = "e1000000-0000-4000-8000-0000000000a1";
+const SNAP_WHEEL: &str = "e1000000-0000-4000-8000-0000000000a2";
+
+fn snap_scene() -> Scene {
+    let transform = json!({"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]});
+    let part = |label: &str, parent: Option<&str>, snap: serde_json::Value| EntityDef {
+        label: label.into(),
+        parent: parent.map(Into::into),
+        components: BTreeMap::from([
+            ("engine.transform3d@1".into(), transform.clone()),
+            (
+                "engine.shape@1".into(),
+                json!({"kind":"box","color":[1,1,1]}),
+            ),
+            ("engine.pixel_snap@1".into(), snap),
+            ("engine.dither_fade@1".into(), json!({"fade":-0.5})),
+        ]),
+    };
+    Scene {
+        schema_version: 1,
+        id: "e1000000-0000-4000-8000-0000000000a0".into(),
+        label: "Snap group".into(),
+        entities: BTreeMap::from([
+            (SNAP_ROOT.into(), part("Cart", None, json!({}))),
+            (
+                SNAP_WHEEL.into(),
+                part("Wheel", None, json!({"group":SNAP_ROOT})),
+            ),
+        ]),
+    }
+}
+
+#[test]
+fn stability_components_present_and_survive_group_root_deletion() {
+    let engine = EngineBuilder::new().build(snap_scene(), 3).unwrap();
+    let presentation = engine.presentation();
+    let wheel = presentation.iter().find(|e| e.id == SNAP_WHEEL).unwrap();
+    assert_eq!(
+        wheel
+            .pixel_snap
+            .as_ref()
+            .unwrap()
+            .group
+            .unwrap()
+            .to_string(),
+        SNAP_ROOT
+    );
+    assert_eq!(wheel.dither_fade.unwrap().fade, -0.5);
+
+    // A member outside the root's subtree survives the root's deletion; the group
+    // reference is retained history: checked deletion of the root keeps
+    // `group` unchanged (the candidate is validated on publication) and the checkpoint restores.
+    let edited = engine
+        .edited_candidate(|world| {
+            world.apply_entity_batch(engine_core::EntityBatch {
+                despawn: [SNAP_ROOT.into()].into(),
+                ..Default::default()
+            })?;
+            Ok(())
+        })
+        .unwrap();
+    let remaining = edited.presentation();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(
+        remaining[0]
+            .pixel_snap
+            .as_ref()
+            .unwrap()
+            .group
+            .unwrap()
+            .to_string(),
+        SNAP_ROOT
+    );
+    let checkpoint = edited.checkpoint().unwrap();
+    let restored = EngineBuilder::new()
+        .restore_checkpoint(snap_scene(), checkpoint.clone())
+        .unwrap();
+    assert_eq!(restored.checkpoint().unwrap(), checkpoint);
+    assert_eq!(restored.presentation(), remaining);
+}

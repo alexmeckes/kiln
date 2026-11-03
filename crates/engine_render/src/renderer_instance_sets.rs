@@ -41,7 +41,8 @@ fn instance_buffer_key(e: &RenderEntity, set: &engine_model::instances::Instance
         e.color_texture,
         buffer_features,
         e.surface,
-        set.shadows
+        set.shadows,
+        e.dither_fade
     ])
     .to_string()
 }
@@ -165,6 +166,12 @@ impl SceneRenderer {
                 continue;
             };
             set.validate().map_err(error)?;
+            // The fade lane is baked into the immutable records (and the buffer key).
+            let fade = match stability::lane(e) {
+                stability::Lane::Unset => 0.,
+                stability::Lane::Value(lane) => lane,
+                stability::Lane::Skip => continue,
+            };
             sets += 1;
             if sets > 32 {
                 return Err(error("At most 32 instance sets per scene"));
@@ -254,6 +261,7 @@ impl SceneRenderer {
                         }
                         let mut value = Instance::with_model(model, color, roughness, metallic);
                         value.color[3] = features.opacity;
+                        value.normal[0][3] = fade;
                         value.material[3] += if features.double_sided { 1. } else { 0. };
                         value.normal[1][3] = if set.shadows == InstanceShadows::None {
                             1.
