@@ -2,13 +2,15 @@
 
 Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Design drafted 2026-10-26, frozen 2026-10-26. Explicit instance sets and analytic
 bursts are implemented; see [their executable contract](instance-rendering.md).
-The `render_pipeline.pixel` block and full outline design below remain planned; the toon schema is implemented on `engine.material@1` (see below).
-[Material silhouettes](material-outlines.md) implement a separate bounded color/width
-contract; they do not implement the crease or strength-multiplier schema below.
+The `render_pipeline.pixel` block, the toon schema and the outline passes below are implemented
+on `engine.material@1` and `render_pipeline.pixel.outlines` (see below).
+[Material silhouettes](material-outlines.md) implement the bounded color/width contract and
+the folded remainder of the outline design: the `DstColor x strength` silhouette, the crease
+pass and the `pixel.outlines` parameters.
 [Material toon ramps](toon-materials.md) implement a smaller independent contract
 on `engine.material@1`. The rest of the frozen `engine.toon_shading@1` schema (part rows,
 `row_index`, glint, dither) is folded into `engine.material@1.toon` and implemented there;
-outline strength remains planned.
+its `outline` is folded into `engine.material@1.outline` (register amendment below).
 [Independent world resolution](render-resolution.md),
 [compensated orthographic scrolling](render-resolution.md#compensated-scrolling-and-overscan),
 and [unlit materials with ACES bypass](unlit-materials.md) are implemented as
@@ -240,6 +242,7 @@ Bounds:
 - With outlines enabled, the packed-depth prepass gains a second `Rgba8Unorm` target: an octahedral view normal (RG), the silhouette strength class (B) and an 8-bit id hash per entity or per instance (A). Two neighbours whose ids hash alike (1 in 256) draw no silhouette between them; that is accepted. Multiple render targets are the default: WebGL2 guarantees at least four draw buffers and no depth-texture sampling is needed. The renderer falls back to two single-target prepasses only if the multiple-target pipeline fails validation on an adapter, and reports `outline_prepass: mrt | two_pass` in capabilities.
 - A full-screen silhouette pass at internal resolution with the configured kernel marks pixel `p` as an edge when some neighbour `n` has `viewDepth(n) − viewDepth(p) > depth_threshold + depth_slope·viewDepth(p)` and a different id. It outputs `strength(p)` with a `DstColor × Src` blend and never reads scene colour.
 - An optional additive crease pass marks `1 − dot(n_p, n_q) > normal_threshold` with a convexity test.
+- **As implemented** (register amendment approved 2026-11-02, [material outlines](material-outlines.md#strength-crease-and-pixel-parameters)): the silhouette is main's outward dilation, so the roles are mirrored: the nearer source pixel `n` paints the farther destination `p` when `viewDepth(p) − viewDepth(n) > depth_threshold + depth_slope·viewDepth(n)`, with the id compared exactly (no 8-bit hash), and the strength is the owner's, applied to the pixels beside the edge. The prepass normal is the facing world normal (octahedral RG; dot products do not depend on the space), the id stays the exact 32-bit identity target, and the strength class is read from the style table by owner. The crease marks convex edges between pixels of one identity, on both sides, and needs `pixel.outlines.enabled`. The multiple-render-target path is the only one built (`outline_prepass: "mrt"`).
 - Order: after the lit opaque pass, before OIT, transparency and XY sprites. Instances can outline individually; sprites (baked outlines), particles and transparent surfaces do not.
 
 ## Stability
@@ -304,7 +307,7 @@ Remove the per-frame entity clone; put receipts behind a diagnostics flag; pool 
 | `render_pipeline.pixel` (fit, overscan, snap, outlines, `pixel_rect` views) | `engine_model` schema; `engine_render` (`renderer_pixel.rs`) | A | none | `engine_model` bound tests; fit table, snap reconstruction and residual range in `engine_render` unit tests; component route; renderer route |
 | `render_pipeline.post.tone_mapping`, `post.lut` | `engine_model`; `engine_render` tone module | A | `post.lut.texture`, `post.lut.blend_to` (texture, optional) | bound tests; 48 unlit colours byte-exact; identity LUT identical; ACES goldens unchanged; renderer route |
 | `render_pipeline.environment.shadow` | `engine_model`; `engine_render` | A | none | bound tests; shadows shift exactly with the image; renderer route |
-| `engine.toon_shading@1` (**folded into `engine.material@1.toon`**: the fields `parts`, `texture_mode: "row_index"`, `glint` and `dither` are on that component's `toon` object, see [toon materials](toon-materials.md); no second component is registered; `mode` is `shading`, `#rrggbb` `bands` stay linear `bands`, and `outline` is PX-9) | `engine_model` (`material.rs`); `engine_render` (`renderer_toon.rs`); material names in `engine_assets` | A | `palette` (texture, optional) | CPU band-selection reference; lit sphere pixel set equals the ramp colours; component and renderer routes |
+| `engine.toon_shading@1` (**folded into `engine.material@1.toon`**: the fields `parts`, `texture_mode: "row_index"`, `glint` and `dither` are on that component's `toon` object, see [toon materials](toon-materials.md); no second component is registered; `mode` is `shading`, `#rrggbb` `bands` stay linear `bands`, and `outline` is **folded into `engine.material@1.outline`**: `outline.silhouette` is `outline.strength` (optional 0 to 1, a `DstColor x strength` multiplier of the linear scene colour instead of the flat `color`; 1 draws nothing, absent keeps main's flat colour), `outline.crease` is `outline.crease` (0 to 1, default 0, additive linear level), and `outline.ids` is the existing `engine.instance_set@1.outline_ids`; see [material outlines](material-outlines.md#strength-crease-and-pixel-parameters)) | `engine_model` (`material.rs`); `engine_render` (`renderer_toon.rs`); material names in `engine_assets` | A | `palette` (texture, optional) | CPU band-selection reference; lit sphere pixel set equals the ramp colours; component and renderer routes |
 | `engine.pixel_snap@1` | `engine_model`; `engine_render` | A | `group` entity reference, declared with `retain_entity_references_on_delete: true`: deleting the group root leaves the field unchanged and members draw unsnapped while the root is missing ([entity lifecycle](entity-lifecycle.md#explicit-reference-cleanup)) | sub-texel motion moves in whole texels; component route with a deleted-root case; renderer route |
 | `engine.dither_fade@1` | `engine_model`; `engine_render` | A | none | coverage 0, 50 and 100% within ±1/16; complementary crossfade covers once; `mesh_lod` combination rejected; component and renderer routes |
 | `engine.sprite@1` fields (`orientation`, `pixel_scale`, `depth`, `alpha`, `outline_ids`) | `engine_model` (`presentation2d.rs`); `engine_render`; `engine_cli` `engine sprites` | A | existing atlas texture | 16×24 frame covers exactly 16×24 internal pixels at any residual; existing sprite goldens unchanged; component and renderer routes; CLI preparation tests |

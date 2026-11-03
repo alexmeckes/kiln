@@ -375,14 +375,15 @@ fn _engine_packed_depth(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
     return _engine_packed_depth(input,front);
 }
 struct _engine_OutlineDepth { @location(0) depth: vec4<f32>, @location(1) identity: vec4<f32> };
-@fragment fn _engine_fragment_outline_depth(input: _engine_VertexOutput, @builtin(front_facing) front: bool) -> _engine_OutlineDepth {
-    let depth=_engine_packed_depth(input,front);
+fn _engine_outline_identity(input: _engine_VertexOutput) -> vec4<f32> {
     let policy=u32(_engine_surface.occlusion.z);
     let owner=policy%1024u;
     let serial=select(0u,(u32(input.instance_metadata.y)-u32(_engine_surface.occlusion.w))&65535u,policy>=1024u);
     let id=select(0u,(owner<<16u)|serial,owner>0u);
-    let encoded=vec4<f32>(f32((id>>24u)&255u),f32((id>>16u)&255u),f32((id>>8u)&255u),f32(id&255u))/255.;
-    return _engine_OutlineDepth(depth,encoded);
+    return vec4<f32>(f32((id>>24u)&255u),f32((id>>16u)&255u),f32((id>>8u)&255u),f32(id&255u))/255.;
+}
+@fragment fn _engine_fragment_outline_depth(input: _engine_VertexOutput, @builtin(front_facing) front: bool) -> _engine_OutlineDepth {
+    return _engine_OutlineDepth(_engine_packed_depth(input,front),_engine_outline_identity(input));
 }
 
 

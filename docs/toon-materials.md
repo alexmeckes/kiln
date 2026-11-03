@@ -122,8 +122,9 @@ Exact saves still require compatible catalogs, simulation and initial content.
 
 This is the bounded material ramp primitive plus the folded remainder of the frozen
 [toon schema](pixel-presentation.md): part rows, the row-index texture mode, glint and
-band dither. Outline strength, `#rrggbb` bands, a separate `mode` (use `shading`) and new
-GLB extensions are not part of it. Sprites and particle billboard paths retain their own
+band dither. Outline strength and crease live on `engine.material@1.outline`
+([material outlines](material-outlines.md#strength-crease-and-pixel-parameters)); `#rrggbb` bands, a separate
+`mode` (use `shading`) and new GLB extensions are not part of it. Sprites and particle billboard paths retain their own
 shading.
 
 Use [tone bypass](unlit-materials.md) with neutral exposure/adjustments when

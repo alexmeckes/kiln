@@ -67,6 +67,8 @@ pub(super) struct AllocationKey {
     pub transparency: TransparencyMode,
     /// Scene requires silhouette IDs and style tables.
     pub outline_targets: bool,
+    /// Scene also requires the octahedral normal target of the crease lines.
+    pub outline_normals: bool,
     pub custom_effects: bool,
     pub shadow_map_size: u32,
     /// Each secondary view's id and size, in declaration order.
@@ -108,6 +110,7 @@ impl AllocationKey {
             },
             transparency: config.transparency,
             outline_targets: false,
+            outline_normals: false,
             custom_effects: !config.post.effects.is_empty(),
             shadow_map_size,
             views: config
@@ -148,7 +151,7 @@ impl AllocationKey {
         bool,
         Accumulation,
         u8,
-        bool,
+        (bool, bool),
         bool,
         u32,
         &[(String, [u32; 2])],
@@ -170,7 +173,7 @@ impl AllocationKey {
             self.hdr,
             self.accumulation,
             transparency,
-            self.outline_targets,
+            (self.outline_targets, self.outline_normals),
             self.custom_effects,
             self.shadow_map_size,
             &self.views,
@@ -327,7 +330,11 @@ pub(super) fn validate_allocation(key: &AllocationKey, max_dimension: u32) -> Re
             bytes += 16;
         }
         if key.outline_targets {
-            bytes += u64::from(dimensions[0]) * u64::from(dimensions[1]) * 4 + outline::STYLE_BYTES;
+            let pixels = u64::from(dimensions[0]) * u64::from(dimensions[1]);
+            bytes += pixels * outline::ID_BYTES_PER_PIXEL + outline::STYLE_BYTES;
+            if key.outline_normals {
+                bytes += pixels * outline::NORMAL_BYTES_PER_PIXEL;
+            }
         }
         if key.transparency == TransparencyMode::Weighted {
             bytes += u64::from(dimensions[0]) * u64::from(dimensions[1]) * 12;
@@ -376,7 +383,7 @@ fn target(
     size: [u32; 2],
     accumulation: Accumulation,
     weighted: bool,
-    outlines: bool,
+    outlines: Option<bool>,
     effects: bool,
 ) -> Target {
     // Bloom needs float targets, so only the scene follows the accumulation format.
@@ -409,7 +416,7 @@ fn target(
         size,
         oit: weighted.then(|| super::oit::Targets::new(device, size)),
         depth: texture(device, size, wgpu::TextureFormat::Depth24Plus, "View depth"),
-        outline: outlines.then(|| passes.outline.target(device, size, &soft_depth)),
+        outline: outlines.map(|normals| passes.outline.target(device, size, &soft_depth, normals)),
         soft_depth,
         post: passes.tone.bind(
             device,
@@ -443,7 +450,7 @@ pub(super) fn prepare(
         key.target,
         key.accumulation,
         weighted,
-        key.outline_targets,
+        key.outline_targets.then_some(key.outline_normals),
         key.custom_effects,
     );
     let views: Vec<Target> = key
@@ -456,7 +463,7 @@ pub(super) fn prepare(
                 *size,
                 key.accumulation,
                 weighted,
-                key.outline_targets,
+                key.outline_targets.then_some(key.outline_normals),
                 key.custom_effects,
             )
         })
@@ -536,6 +543,23 @@ pub(super) fn fullscreen_pipeline(
     format: wgpu::TextureFormat,
     blend: bool,
 ) -> wgpu::RenderPipeline {
+    fullscreen_pipeline_blend(
+        device,
+        layout,
+        shader,
+        entry,
+        format,
+        blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+    )
+}
+pub(super) fn fullscreen_pipeline_blend(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    entry: &str,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(entry),
         layout: Some(layout),
@@ -551,7 +575,7 @@ pub(super) fn fullscreen_pipeline(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                blend,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),

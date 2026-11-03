@@ -44,16 +44,31 @@ const fail = (message) => {
 const nativeText = run(
   'cargo',
   [
-    'run', '--locked', '--quiet', '--release', '-p', 'engine_platform',
-    '--example', 'admission_parity', '--', String(options.steps),
+    'run',
+    '--locked',
+    '--quiet',
+    '--release',
+    '-p',
+    'engine_platform',
+    '--example',
+    'admission_parity',
+    '--',
+    String(options.steps),
   ],
   true,
 );
 
 // ------------------------------------------------------------------ wasm run
 run('cargo', [
-  'build', '--locked', '--release', '-p', 'engine_platform',
-  '--example', 'admission_parity_wasm', '--target', 'wasm32-unknown-unknown',
+  'build',
+  '--locked',
+  '--release',
+  '-p',
+  'engine_platform',
+  '--example',
+  'admission_parity_wasm',
+  '--target',
+  'wasm32-unknown-unknown',
 ]);
 const { instance } = await WebAssembly.instantiate(readFileSync(resolve(root, wasmPath)), {});
 const wasm = instance.exports;
@@ -80,12 +95,19 @@ if (!identical) {
 // -------------------------------------------- 2. the lanes ran and exercised state
 const document = JSON.parse(nativeText);
 const lanes = document.lanes.map((lane) => {
-  if (lane.steps !== options.steps) fail(`seed ${lane.seed} ran ${lane.steps} of ${options.steps} steps`);
+  if (lane.steps !== options.steps)
+    fail(`seed ${lane.seed} ran ${lane.steps} of ${options.steps} steps`);
   if (lane.errors.length) fail(`seed ${lane.seed} step errors: ${lane.errors.join('; ')}`);
   const distinct = new Set(lane.hashes).size;
-  if (distinct < options.steps / 4) fail(`seed ${lane.seed} reached only ${distinct} distinct states`);
+  if (distinct < options.steps / 4)
+    fail(`seed ${lane.seed} reached only ${distinct} distinct states`);
   if (!/^[0-9a-f]{64}$/.test(lane.checkpoint)) fail(`seed ${lane.seed} has no checkpoint`);
-  return { seed: lane.seed, steps: lane.steps, distinct_states: distinct, checkpoint: lane.checkpoint };
+  return {
+    seed: lane.seed,
+    steps: lane.steps,
+    distinct_states: distinct,
+    checkpoint: lane.checkpoint,
+  };
 });
 
 const report = {

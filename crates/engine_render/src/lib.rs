@@ -27,7 +27,7 @@ fn error(message: impl ToString) -> String {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
-pub use renderer::{CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE};
+pub use renderer::{CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE, OutlinePrepass};
 
 #[cfg(feature = "allocation-tracing")]
 pub mod allocation_probe;

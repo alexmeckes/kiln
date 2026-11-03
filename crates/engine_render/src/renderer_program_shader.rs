@@ -18,7 +18,7 @@ pub(super) const COMPOSE: &str = concat!(
 /// WGSL appended to the mesh shader after `arena.wgsl`, so a presentation
 /// feature (toon shading, outlines) joins it by adding one `include_str!` here
 /// instead of editing `arena.wgsl`.
-const PRESENTATION_MODULES: &[&str] = &[];
+const PRESENTATION_MODULES: &[&str] = &[include_str!("outline_prepass.wgsl")];
 pub(super) fn default_program() -> String {
     engine_assets::MaterialProgram {
         domain: engine_assets::ProgramDomain::Surface,

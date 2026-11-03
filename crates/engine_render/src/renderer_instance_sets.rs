@@ -515,6 +515,7 @@ mod tests {
         entity.material_features.as_mut().unwrap().outline = Some(engine_model::MaterialOutline {
             color: [1., 0., 1.],
             width: 4,
+            ..Default::default()
         });
         assert_eq!(
             original,

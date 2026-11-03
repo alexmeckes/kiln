@@ -171,7 +171,8 @@ fn outline_style_projects_and_restores_without_changing_default_material_bytes()
         presentation[0].material_features.as_ref().unwrap().outline,
         Some(engine_model::MaterialOutline {
             color: [0.25, 0.5, 0.75],
-            width: 3
+            width: 3,
+            ..Default::default()
         })
     );
     let checkpoint = engine.checkpoint().unwrap();

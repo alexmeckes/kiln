@@ -214,24 +214,38 @@ impl MaterialTextureTransforms {
 
 /// Optional silhouette style. RGB is linear; width is measured in internal
 /// view pixels. Blended surfaces retain the style but are not sources.
+/// `strength` (the frozen toon schema's `outline.silhouette`) replaces the flat
+/// `color` with a `DstColor x strength` multiplier on linear light; `crease` is the
+/// additive linear level of interior crease lines (pixel mode with
+/// `render_pipeline.pixel.outlines.enabled`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct MaterialOutline {
     pub color: [f32; 3],
     pub width: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f32>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub crease: f32,
 }
 impl Default for MaterialOutline {
     fn default() -> Self {
         Self {
             color: [0.; 3],
             width: 1,
+            strength: None,
+            crease: 0.,
         }
     }
 }
 impl MaterialOutline {
     pub fn validate(&self) -> Result<(), String> {
-        if self.color.iter().any(|v| !bounded(*v, 0., 1.)) || !(1..=4).contains(&self.width) {
-            return Err("Outline requires finite linear RGB in [0,1] and integer width in [1,4] internal pixels".into());
+        if self.color.iter().any(|v| !bounded(*v, 0., 1.))
+            || !(1..=4).contains(&self.width)
+            || self.strength.is_some_and(|v| !bounded(v, 0., 1.))
+            || !bounded(self.crease, 0., 1.)
+        {
+            return Err("Outline requires finite linear RGB in [0,1], integer width in [1,4] internal pixels, and strength and crease in [0,1]".into());
         }
         Ok(())
     }
@@ -513,7 +527,10 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
                 value
                     .as_array()
                     .is_some_and(|rgb| rgb.len() == 3 && rgb.iter().all(|v| number_in(v, 0., 1.)))
-            })
+            }) && fields
+                .get("strength")
+                .is_none_or(|v| v.is_null() || number_in(v, 0., 1.))
+                && fields.get("crease").is_none_or(|v| number_in(v, 0., 1.))
         });
         let result = serde_json::from_value::<MaterialOutline>(value.clone())
             .map_err(|e| e.to_string())
@@ -523,7 +540,7 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
                 "invalid_outline",
                 format!("{path}/outline"),
                 result.err().unwrap_or_else(|| {
-                    "Outline authored RGB must remain in [0,1] before f32 conversion".into()
+                    "Outline authored RGB, strength and crease must remain in [0,1] before f32 conversion".into()
                 }),
             ));
         }
@@ -598,7 +615,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
         "fields": {
             "shading":{"enum":["pbr","unlit","toon"],"default":"pbr","description":"Unlit uses linear base color plus emission, ignoring lights, shadows, lightmaps and ambient occlusion. Alpha/depth/picking, fog and post-processing remain unchanged."},
             "toon":{"type":"object_or_null","optional":true,"description":"Required for toon shading; validated even while dormant. Exactly one of bands (linear RGB) or palette (sRGB texture atlas). Atlas width equals threshold count and height is 1..256; row selection clamps row + instance palette row + row_offset to atlas height.","fields":{"thresholds":{"type":"number_array","min_length":2,"max_length":8,"minimum":0,"maximum":64,"first":0,"strictly_increasing":true},"bands":{"type":"array_or_null","description":"2..8 linear RGB triplets in [0,1], matching thresholds"},"palette":{"type":"string_or_null","format":"sha256"},"row":{"type":"integer","minimum":0,"maximum":255,"default":0},"row_offset":{"type":"integer","minimum":0,"maximum":255,"default":0},"light_scale":{"type":"number","minimum":0,"maximum":16,"default":toon_light_scale()},"ambient_scale":{"type":"number","minimum":0,"maximum":16,"default":1},"texture_mode":{"enum":["none","multiply","row_index"],"default":"none","description":"multiply tints the ramp colour by the base color; row_index (palette atlas only) takes the row from the base-color texture's red byte per texel, replacing row and parts."},"parts":{"type":"object","optional":true,"max_properties":16,"description":"GLB material name (1..64 bytes) to atlas row 0..255 for a mesh with an authored material; replaces row on a matching primitive. Omitted when empty.","additional_properties":{"type":"integer","minimum":0,"maximum":255}},"glint":{"type":"object_or_null","optional":true,"description":"Blinn highlight light_scale*lum(sun)*max(N.H,0)^shininess*shadow; at or above threshold the linear RGB color replaces the ramp colour.","fields":{"threshold":{"type":"number","exclusive_minimum":0,"maximum":64},"color":{"type":"number_array","length":3,"minimum":0,"maximum":1},"shininess":{"type":"number","minimum":1,"maximum":1024}}},"dither":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Fraction of each band's width below its upper boundary dithered on the internal 4x4 Bayer grid; 0 disables."}}},
-            "outline":{"type":"object_or_null","optional":true,"description":"Optional silhouette style; null/omitted disables. Opaque/mask sources only; blend retains dormant style. RGB is linear; width is each view's internal pixels. Renderer admits at most 512 active eligible outlined entity/style owners, including offscreen sources; inactive/blend/nonmesh/outline_ids:none sources do not count.","fields":{"color":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[0,0,0]},"width":{"type":"integer","minimum":1,"maximum":4,"default":1}}},
+            "outline":{"type":"object_or_null","optional":true,"description":"Optional silhouette style; null/omitted disables. Opaque/mask sources only; blend retains dormant style. RGB is linear; width is each view's internal pixels; strength (when present) replaces color. Renderer admits at most 512 active eligible outlined entity/style owners, including offscreen sources; inactive/blend/nonmesh/outline_ids:none sources do not count.","fields":{"color":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[0,0,0]},"width":{"type":"integer","minimum":1,"maximum":4,"default":1},"strength":{"type":"number_or_null","optional":true,"minimum":0,"maximum":1,"description":"Replaces the flat color: edge pixels are the scene linear color times strength (DstColor x Src blend; 0 black, 1 unchanged). Absent keeps the flat color."},"crease":{"type":"number","minimum":0,"maximum":1,"default":0,"description":"Additive linear level of interior crease lines on convex edges between pixels of one owner. Applies only in pixel mode with render_pipeline.pixel.outlines.enabled; 0 draws none."}}},
             "color":{"type":"number_array","length":3,"minimum":0,"maximum":1},
             "roughness":{"type":"number","minimum":0,"maximum":1},
             "metallic":{"type":"number","minimum":0,"maximum":1},

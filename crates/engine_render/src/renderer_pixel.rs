@@ -4,7 +4,9 @@
 //! between native and Wasm. Compose reads the fit (`renderer_compose.rs`) and
 //! allocation reads the internal size (`renderer_post.rs`).
 use super::camera_snap::PixelSnap;
-use engine_model::{PixelFallback, PixelSettings, ResolutionFilter, ResolvedResolution};
+use engine_model::{
+    OutlineKernel, PixelFallback, PixelSettings, ResolutionFilter, ResolvedResolution,
+};
 use serde_json::{Value, json};
 
 /// How the internal image meets the surface.
@@ -220,6 +222,8 @@ pub(super) fn receipt(
     ortho: bool,
     target_bytes: u64,
     snap: &PixelSnap,
+    outline_prepass: bool,
+    outline_crease: bool,
 ) -> Value {
     let Some(settings) = settings else {
         return json!({
@@ -241,7 +245,17 @@ pub(super) fn receipt(
         "target_bytes": target_bytes,
         "snap": snap.state,
         "residual": snap.residual,
-        "outlines": "pending_px9",
+        "outlines": {
+            "enabled": settings.outlines.enabled,
+            // The prepass exists while an outlined owner is in the scene; adapters always
+            // take the multiple-render-target path (WebGL2 guarantees four draw buffers).
+            "prepass": outline_prepass.then_some("mrt"),
+            "kernel": match settings.outlines.kernel {
+                OutlineKernel::Cross => "cross",
+                OutlineKernel::Square => "square",
+            },
+            "crease": outline_crease,
+        },
     })
 }
 
@@ -460,12 +474,21 @@ mod tests {
 
     #[test]
     fn pixel_receipt_reports_the_fit_and_the_world_height() {
+        let outlined = settings(|v| v["outlines"] = json!({"enabled": true, "kernel": "square"}));
         let settings = settings(|_| {});
         let snap = PixelSnap {
             state: "snapped",
             residual: [0.25, -0.5],
         };
-        let active = receipt([1080, 1920], Some(&settings), true, 123, &snap);
+        let active = receipt(
+            [1080, 1920],
+            Some(&settings),
+            true,
+            123,
+            &snap,
+            false,
+            false,
+        );
         assert_eq!(active["active"], true);
         assert_eq!(active["k"], 4);
         assert_eq!(active["internal"], json!([270, 480]));
@@ -476,10 +499,21 @@ mod tests {
         assert_eq!(active["target_bytes"], 123);
         assert_eq!(active["snap"], "snapped");
         assert_eq!(active["residual"], json!([0.25, -0.5]));
-        assert_eq!(active["outlines"], "pending_px9");
+        assert_eq!(
+            active["outlines"],
+            json!({"enabled": false, "prepass": null, "kernel": "cross", "crease": false}),
+            "defaults report the disabled pass and no allocated prepass"
+        );
+        assert_eq!(
+            receipt([1080, 1920], Some(&outlined), true, 0, &snap, true, true)["outlines"],
+            json!({"enabled": true, "prepass": "mrt", "kernel": "square", "crease": true})
+        );
         assert!((active["ortho_height"].as_f64().unwrap() - 480. * 0.0260417).abs() < 1e-12);
-        assert!(receipt([1080, 1920], Some(&settings), false, 0, &snap)["ortho_height"].is_null());
-        let off = receipt([1080, 1920], None, true, 0, &snap);
+        assert!(
+            receipt([1080, 1920], Some(&settings), false, 0, &snap, false, false)["ortho_height"]
+                .is_null()
+        );
+        let off = receipt([1080, 1920], None, true, 0, &snap, false, false);
         assert_eq!(off["active"], false);
         assert!(off["k"].is_null());
     }
@@ -497,7 +531,7 @@ mod tests {
             ..Default::default()
         };
         let (_, snap) = super::super::camera_snap::resolve_pixel(&camera, 0.0260417, false);
-        let receipt = receipt([1080, 1920], Some(&settings), false, 0, &snap);
+        let receipt = receipt([1080, 1920], Some(&settings), false, 0, &snap, false, false);
         assert_eq!(receipt["snap"], "off");
         assert_eq!(receipt["residual"], json!([0., 0.]));
     }
