@@ -1071,6 +1071,18 @@ example `scripts/check-pixel-presentation.py --case palette/unlit48 --palette FI
 LUT strips are texture assets: the example admits them with `Ctx::import_texture`
 (sha256 ids) and `fixture.json` carries their bytes for the browser check.
 
+The `stability/` cases render 1080×1920 pixel-mode scenes with an axis-aligned or the
+pan sweep's camera: a pixel-snapped cart (a root with two wheels in its `group`) driven
+0.1 texel per tick must repeat or shift one whole internal texel per frame without its
+wheels separating; the pan sweep under `environment.shadow` (1024 map, `snap`) must do
+the same including every shadow edge pixel, while the same sweep without the block, with
+a box moving off screen that makes the refit follow it, must not; flat quads at `fade`
+0, 0.5, 1 and -1 and the A/B pair at 0.25 and -0.75 must cover exactly 100%, 50%, 0%,
+nothing and once, and the pair's shadow must equal an opaque quad's; the shadow maps
+must stay unallocated until a frame needs them. The browser mirror reads the composed
+surface instead of the internal image. The deleted-root case is in
+`crates/engine_core/tests/render_extensions.rs`.
+
 ### Native desktop audio DSP
 
 `python3 scripts/check-native-audio-dsp.py --output NEW_DIRECTORY` reuses SDK

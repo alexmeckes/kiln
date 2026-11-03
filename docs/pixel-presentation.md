@@ -4,6 +4,9 @@ Status: **frozen v1, signed off by the developer on 2026-10-27 (U-04)**. Design 
 bursts are implemented; see [their executable contract](instance-rendering.md).
 The `render_pipeline.pixel` block, the toon schema and the outline passes below are implemented
 on `engine.material@1` and `render_pipeline.pixel.outlines` (see below).
+Stability is implemented: `engine.pixel_snap@1`, `engine.dither_fade@1` and
+`render_pipeline.environment.shadow` with lazily allocated shadow maps (see
+[Stability](#stability)).
 [Material silhouettes](material-outlines.md) implement the bounded color/width contract and
 the folded remainder of the outline design: the `DstColor x strength` silhouette, the crease
 pass and the `pixel.outlines` parameters.

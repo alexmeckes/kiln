@@ -61,6 +61,7 @@ mod pixel_mode;
 mod render_lut;
 mod render_pipeline;
 mod render_resolution;
+mod stability;
 pub use render_resolution::{
     RenderResolution, ResolutionFilter, ResolutionFit, ResolvedResolution,
 };
@@ -79,6 +80,10 @@ pub use render_pipeline::{
     BloomSettings, EnvironmentSettings, HdrMode, MAX_RENDER_VIEW_PIXELS, MAX_RENDER_VIEWS,
     MAX_SURFACE_PARAMETERS, PostProcessSettings, RenderPipeline, RenderView, RenderViewCamera,
     SurfaceDefinition, TransparencyMode, ViewProjection,
+};
+pub use stability::{
+    DITHER_FADE, DitherFade, PIXEL_SNAP, PixelSnap, SHADOW_CENTER_LIMIT, SHADOW_MAP_SIZES,
+    SHADOW_RADIUS_RANGE, ShadowBounds, ShadowSettings,
 };
 pub use view_texture::{VIEW_TEXTURE, ViewTexture};
 mod validation;
@@ -1132,6 +1137,7 @@ pub fn builtin_registry() -> ComponentRegistry {
     instances::register(&mut registry);
     render_detail::register(&mut registry);
     render_detail::register_mesh_lod(&mut registry);
+    stability::register(&mut registry);
     terrain::register(&mut registry);
     environment::register(&mut registry);
     decals::register(&mut registry);

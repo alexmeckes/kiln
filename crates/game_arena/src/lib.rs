@@ -270,6 +270,8 @@ impl ArenaSimulation {
                     morph_weights: None,
                     lod: None,
                     mesh_lod: None,
+                    pixel_snap: None,
+                    dither_fade: None,
                     roughness: 0.65,
                     metallic: 0.0,
                     material_override: false,

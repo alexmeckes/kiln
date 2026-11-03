@@ -7,6 +7,7 @@ mod fit;
 mod outline;
 mod palette;
 mod snap;
+mod stability;
 mod toon;
 
 pub fn all() -> Vec<Case> {
@@ -15,6 +16,7 @@ pub fn all() -> Vec<Case> {
     cases.extend(outline::cases());
     cases.extend(palette::cases());
     cases.extend(snap::cases());
+    cases.extend(stability::cases());
     cases.extend(toon::cases());
     cases
 }

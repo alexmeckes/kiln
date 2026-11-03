@@ -116,6 +116,14 @@ pub use sprite_skin2d::{
 pub struct Lod(pub engine_model::LodDefinition);
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct MeshLod(pub engine_model::MeshLodDefinition);
+/// Presentation-only draw-time snap to the pixel grid; see `engine_model::PixelSnap`.
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+pub struct PixelSnap(pub engine_model::PixelSnap);
+/// Presentation-only dither fade on the Bayer lane; see `engine_model::DitherFade`.
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+pub struct DitherFade(pub engine_model::DitherFade);
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(transparent)]
 pub struct Terrain(pub engine_model::TerrainDefinition);
@@ -276,6 +284,10 @@ pub struct RenderEntity {
     pub lod: Option<engine_model::LodDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_lod: Option<engine_model::MeshLodDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixel_snap: Option<engine_model::PixelSnap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dither_fade: Option<engine_model::DitherFade>,
     /// Exact composed column-major matrix; TRS fields are inspection conveniences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_matrix: Option<[[f32; 4]; 4]>,
@@ -603,6 +615,10 @@ impl EngineBuilder {
             .unwrap();
         out.bind_component::<Lod>("engine.lod@1").unwrap();
         out.bind_component::<MeshLod>("engine.mesh_lod@1").unwrap();
+        out.bind_component::<PixelSnap>(engine_model::PIXEL_SNAP)
+            .unwrap();
+        out.bind_component::<DitherFade>(engine_model::DITHER_FADE)
+            .unwrap();
         out.bind_component::<instances::InstanceSet>(engine_model::instances::INSTANCE_SET)
             .unwrap();
         out.bind_component::<instances::InstanceBurst>(engine_model::instances::INSTANCE_BURST)
@@ -1977,6 +1993,8 @@ impl EngineWorld {
                     light2d_occluder: entity.get::<Light2dOccluder>().map(|v| v.0.clone()),
                     lod: entity.get::<Lod>().map(|lod| lod.0.clone()),
                     mesh_lod: entity.get::<MeshLod>().map(|lod| lod.0.clone()),
+                    pixel_snap: entity.get::<PixelSnap>().map(|v| v.0.clone()),
+                    dither_fade: entity.get::<DitherFade>().map(|v| v.0),
                     world_matrix: Some(matrix.to_cols_array_2d()),
                     sprite: entity.get::<Sprite>().cloned(),
                     tilemap: entity.get::<Tilemap>().cloned(),
