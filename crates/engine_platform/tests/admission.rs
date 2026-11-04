@@ -22,6 +22,28 @@ fn twice_run_admission_is_identical() {
     assert_ne!(lanes::run(7, 300).hashes, lanes::run(8, 300).hashes);
 }
 
+/// EI-370: the parity lanes must admit transactions, or the durable-section digest that
+/// native and Wasm compare covers no ledger record, finish queue or revocation.
+#[test]
+fn parity_lanes_grant_transactions() {
+    let runs: Vec<_> = lanes::PARITY_SEEDS
+        .iter()
+        .map(|seed| lanes::run(*seed, lanes::PARITY_STEPS).ledger)
+        .collect();
+    let count = |ledger: &serde_json::Value, state: &str| ledger[state].as_u64().unwrap();
+    for ledger in &runs {
+        let granted =
+            count(ledger, "granted") + count(ledger, "finished") + count(ledger, "revoked");
+        assert!(granted > 0, "a lane granted no transaction: {ledger}");
+    }
+    for state in ["finished", "revoked"] {
+        assert!(
+            runs.iter().any(|ledger| count(ledger, state) > 0),
+            "no {state} entry"
+        );
+    }
+}
+
 #[test]
 fn session_installs_and_upserts_mark() {
     let mut engine = engine(fixture_manifest());

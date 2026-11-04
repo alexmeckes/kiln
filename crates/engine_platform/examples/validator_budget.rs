@@ -262,6 +262,17 @@ fn main() {
     let state = full_state(&manifest);
     state.validate().expect("the full state is valid");
     let mut builder = EngineBuilder::new();
+    // A monetized game registers a progress contract (`platform_progress_contract_required`).
+    builder
+        .register_resource(
+            lanes::PROGRESS_RESOURCE,
+            lanes::FixtureProgress::default(),
+            |_| Ok(()),
+        )
+        .expect("progress resource");
+    builder
+        .register_progress(lanes::progress_contract())
+        .expect("progress contract");
     engine_platform::install(&mut builder, manifest.clone()).expect("install");
     let initial = BTreeMap::from([(
         engine_platform::STATE_RESOURCE.to_owned(),

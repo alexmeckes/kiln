@@ -921,10 +921,11 @@ fn declared_one(key: &str, declared: &[String]) -> bool {
 ///   except while the companion is not synced with the session resource (world travel or
 ///   a restored world archive: `synced_boundary` differs from the state's boundary);
 /// * transient references name declared manifest keys: request parameters, ads
-///   availability placements, plan channels, user property names, and the keys and
-///   experiments of both remote-config snapshots. Durable collections (entitlements,
-///   inbox, ledger) are not checked here: a build that drops a product must still load
-///   its players' saves, so PS-3's section seed reconciles them.
+///   availability placements, plan channels and user property names. Durable data
+///   (entitlements, inbox, ledger and both remote-config snapshots) is not checked here:
+///   a build that drops a product, a config key or an experiment must still load its
+///   players' saves; their entries stay inert (the section `seed` has no manifest,
+///   EI-365; config reads look up declared keys only, EI-369).
 pub fn validate_world(world: &EngineWorld) -> Result<(), String> {
     let state = world
         .resource::<PlatformState>()
@@ -984,20 +985,6 @@ pub fn validate_world(world: &EngineWorld) -> Result<(), String> {
                 "ads availability names undeclared placement {}",
                 entry.placement
             ));
-        }
-    }
-    for snapshot in [
-        &state.facts.remote_config.active,
-        &state.facts.remote_config.staged,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if !all_declared(snapshot.values.keys(), &index.config_keys) {
-            return Err("remote config snapshot holds an undeclared key".into());
-        }
-        if !all_declared(snapshot.experiments.keys(), &index.experiments) {
-            return Err("remote config snapshot holds an undeclared experiment".into());
         }
     }
     if !all_declared(state.desired.user_properties.keys(), &index.user_properties) {

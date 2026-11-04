@@ -190,12 +190,9 @@ fn travel(session: &mut WorldSession) {
     session.activate_pending().unwrap();
 }
 
-fn progress_builder(identity: char) -> EngineBuilder {
+/// Registers the session-test progress contract (the score) on `builder`.
+fn register_test_progress(builder: &mut EngineBuilder) {
     use engine_core::progress::{ProgressContract, ProgressResources};
-    let mut builder = builder();
-    builder
-        .set_application_identity(&identity.to_string().repeat(64))
-        .unwrap();
     builder
         .register_progress(
             ProgressContract::new(
@@ -224,6 +221,14 @@ fn progress_builder(identity: char) -> EngineBuilder {
             .unwrap(),
         )
         .unwrap();
+}
+
+fn progress_builder(identity: char) -> EngineBuilder {
+    let mut builder = builder();
+    builder
+        .set_application_identity(&identity.to_string().repeat(64))
+        .unwrap();
+    register_test_progress(&mut builder);
     builder
 }
 
@@ -862,6 +867,9 @@ fn platform_builder() -> EngineBuilder {
     builder
         .register_resource("test.platform_seen@1", PlatformSeen::default(), |_| Ok(()))
         .unwrap();
+    // The manifest declares a rewarded placement, so the game must register a
+    // ProgressContract (platform_progress_contract_required).
+    register_test_progress(&mut builder);
     engine_platform::install(
         &mut builder,
         PlatformManifest {

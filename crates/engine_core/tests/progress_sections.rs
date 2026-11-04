@@ -698,16 +698,38 @@ fn v1_bytes_unchanged_without_sections() {
     let count = references.len();
     references.retain(|reference| reference["path"][0]["name"] != "toon");
     assert_eq!(references.len(), count - 1);
-    for name in ["engine.instance_set@1", "engine.instance_burst@1"] {
-        legacy_catalog["components"]
-            .as_object_mut()
-            .unwrap()
-            .remove(name);
+    // PX-10 stability metadata: two presentation components, their scene validator and the
+    // authored stable shadow box (the environment description grew to document it).
+    for name in [
+        "engine.instance_set@1",
+        "engine.instance_burst@1",
+        "engine.pixel_snap@1",
+        "engine.dither_fade@1",
+    ] {
+        assert!(
+            legacy_catalog["components"]
+                .as_object_mut()
+                .unwrap()
+                .remove(name)
+                .is_some()
+        );
     }
-    legacy_catalog["scene_validators"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|v| v != "engine.instances.scene_limits@1");
+    let environment =
+        legacy_catalog["components"]["engine.render_pipeline@1"]["fields"]["environment"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    let (head, tail) = environment.split_once(",shadow:optional {").unwrap();
+    let (_, tail) = tail
+        .split_once("per-frame scene refit and the 2048 map")
+        .unwrap();
+    legacy_catalog["components"]["engine.render_pipeline@1"]["fields"]["environment"] =
+        json!(format!("{head}{tail}"));
+    let validators = legacy_catalog["scene_validators"].as_array_mut().unwrap();
+    let count = validators.len();
+    validators
+        .retain(|v| v != "engine.instances.scene_limits@1" && v != "engine.dither_fade.mesh_lod@1");
+    assert_eq!(validators.len(), count - 2);
     assert_eq!(
         engine_core::canonical_hash(&legacy_catalog).unwrap(),
         golden_capture.provenance.catalog_hash

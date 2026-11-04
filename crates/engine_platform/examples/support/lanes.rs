@@ -13,8 +13,9 @@
 //! Everything here is integer-only and driven by `RandomStream`, so native and Wasm
 //! generate the same lanes.
 #![allow(dead_code)]
+use engine_core::progress::{ProgressContract, ProgressResources};
 use engine_core::{
-    Engine, EngineBuilder, InputMessage, InputState, SystemDescriptor, canonical_hash,
+    Engine, EngineBuilder, EngineWorld, InputMessage, InputState, SystemDescriptor, canonical_hash,
     host_channels::HOST_ENTITY, random::RandomStream,
 };
 use engine_model::{EntityDef, Scene};
@@ -283,6 +284,47 @@ pub struct Driver {
     pub log: Vec<String>,
 }
 
+/// The game's own durable progress in the fixture: a monetized game must register a
+/// `ProgressContract` (`platform_progress_contract_required`), and its capture is what
+/// carries the platform section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixtureProgress {
+    pub coins: u32,
+}
+pub const PROGRESS_RESOURCE: &str = "fixture.progress@1";
+
+fn validate_progress(value: &FixtureProgress) -> Result<(), String> {
+    if value.coins <= 1_000_000 {
+        Ok(())
+    } else {
+        Err("coins out of range".into())
+    }
+}
+fn capture_progress(world: &EngineWorld) -> Result<FixtureProgress, String> {
+    world
+        .resource::<FixtureProgress>()
+        .cloned()
+        .ok_or_else(|| "fixture progress is not registered".into())
+}
+fn resume_progress(value: &FixtureProgress) -> Result<ProgressResources, String> {
+    let mut resources = ProgressResources::new();
+    resources.insert(PROGRESS_RESOURCE, value.clone())?;
+    Ok(resources)
+}
+/// The fixture's progress contract.
+pub fn progress_contract() -> ProgressContract {
+    ProgressContract::new::<FixtureProgress>(
+        "games.platform-fixture",
+        1,
+        json!({"type": "object", "version": 1}),
+        validate_progress,
+        capture_progress,
+        resume_progress,
+    )
+    .expect("fixture progress contract")
+}
+
 pub fn scene() -> Scene {
     Scene {
         schema_version: 1,
@@ -318,6 +360,16 @@ pub fn builder(manifest: PlatformManifest) -> EngineBuilder {
     builder
         .register_resource("fixture.platform_driver@1", Driver::default(), |_| Ok(()))
         .expect("driver resource");
+    builder
+        .register_resource(
+            PROGRESS_RESOURCE,
+            FixtureProgress::default(),
+            validate_progress,
+        )
+        .expect("progress resource");
+    builder
+        .register_progress(progress_contract())
+        .expect("progress contract");
     engine_platform::install(&mut builder, manifest).expect("install");
     builder
         .add_system(
@@ -709,8 +761,12 @@ struct Generator {
     session: Uuid,
     instance: Uuid,
     boot_ms: u64,
-    ad_seq: u64,
-    tx_seq: u64,
+    /// The instance's grant seq: ads rewards and transactions count up from one shared,
+    /// contiguous counter, so both kinds are admitted in order (an out-of-order seq would
+    /// defer every later grant of the instance).
+    grant_seq: u64,
+    /// Transactions sent so far; ids are `tx-1..=tx-{tx_count}`.
+    tx_count: u64,
     next_request: u64,
     /// Results scheduled for later steps: (due step, request id, outcome).
     results: Vec<(usize, u64, Outcome)>,
@@ -720,6 +776,14 @@ impl Generator {
     fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
         let at = below(&mut self.rng, items.len() as u32) as usize;
         &items[at]
+    }
+
+    /// The id of a transaction sent earlier (`tx-1` before any was sent).
+    fn sent_tx(&mut self) -> String {
+        format!(
+            "tx-{}",
+            1 + below(&mut self.rng, self.tx_count.max(1) as u32)
+        )
     }
 
     fn valid(&mut self, step: usize) -> (HostMessage, Option<(Uuid, u64)>, Uuid) {
@@ -854,19 +918,20 @@ impl Generator {
                 remote: None,
             }),
             16 => {
-                self.ad_seq += 1;
+                self.grant_seq += 1;
                 return (
                     HostMessage::AdsReward(AdsReward {
                         request: None,
                         placement: (*self.pick(&placements)).into(),
                     }),
-                    Some((self.instance, self.ad_seq)),
+                    Some((self.instance, self.grant_seq)),
                     session,
                 );
             }
             17 => {
-                self.tx_seq += 1;
-                let n = self.tx_seq;
+                self.grant_seq += 1;
+                self.tx_count += 1;
+                let n = self.tx_count;
                 return (
                     HostMessage::PurchasesTransaction(PurchasesTransaction {
                         request: None,
@@ -885,16 +950,16 @@ impl Generator {
                             revoked_percent_milli: None,
                         },
                     }),
-                    Some((self.instance, 1_000 + n)),
+                    Some((self.instance, self.grant_seq)),
                     session,
                 );
             }
             18 => HostMessage::PurchasesFinished(PurchasesFinished {
-                transaction_id: "tx-1".into(),
+                transaction_id: self.sent_tx(),
                 status: *self.pick(FinishStatus::ALL),
             }),
             19 => HostMessage::PurchasesRevoked(PurchasesRevoked {
-                transaction_id: "tx-1".into(),
+                transaction_id: self.sent_tx(),
                 revoked_utc_ms: 1_790_000_000_000,
                 revocation: Some(Revocation::Refund),
                 revoked_percent_milli: None,
@@ -919,8 +984,8 @@ pub fn generate(seed: u64, steps: usize) -> Vec<InputState> {
         session,
         instance,
         boot_ms: 0,
-        ad_seq: 0,
-        tx_seq: 0,
+        grant_seq: 0,
+        tx_count: 0,
         next_request: 1,
         results: Vec::new(),
     };
@@ -1034,11 +1099,39 @@ pub fn generate(seed: u64, steps: usize) -> Vec<InputState> {
     lane
 }
 
-/// One lane run: the per-step state hashes, step errors and the final checkpoint checksum.
+/// One lane run: the per-step state hashes, step errors, the final checkpoint checksum,
+/// the digest of the engine sections of a final `capture_progress` and the final ledger's
+/// coverage counts.
 pub struct Run {
     pub hashes: Vec<String>,
     pub errors: Vec<String>,
     pub checkpoint: String,
+    pub progress: String,
+    pub ledger: Value,
+}
+
+/// What the final ledger holds, so the parity check can require that the lanes admitted
+/// transactions (the durable digest then covers ledger records and the finish queue).
+fn ledger_coverage(state: &PlatformState) -> Value {
+    let ledger = &state.ledger;
+    let count = |wanted: TxState| {
+        ledger
+            .transactions
+            .values()
+            .filter(|record| record.state == wanted)
+            .count()
+    };
+    json!({
+        "admission_serial": ledger.admission_serial,
+        "transactions": ledger.transactions.len(),
+        "granted": count(TxState::Granted),
+        "finished": count(TxState::Finished),
+        "revoked": count(TxState::Revoked),
+        "withheld": count(TxState::Withheld),
+        "unknown": count(TxState::Unknown),
+        "finish_queue": ledger.finish_queue.len(),
+        "entitlements": state.entitlements.items.len(),
+    })
 }
 
 pub fn run(seed: u64, steps: usize) -> Run {
@@ -1062,10 +1155,21 @@ pub fn run(seed: u64, steps: usize) -> Run {
             canonical_hash(&(checkpoint.tick, checkpoint.seed, checkpoint.resources)).ok()
         })
         .unwrap_or_default();
+    // The durable section bytes must agree between native and Wasm too: hash the engine
+    // sections of a progress capture taken at the lane's last tick.
+    let progress = match engine.capture_progress("parity") {
+        Ok(save) => canonical_hash(&save.engine).unwrap_or_default(),
+        Err(error) => {
+            errors.push(format!("capture_progress: {}", error.code));
+            String::new()
+        }
+    };
     Run {
         hashes,
         errors,
         checkpoint,
+        progress,
+        ledger: ledger_coverage(state(&engine)),
     }
 }
 
@@ -1081,6 +1185,8 @@ pub fn document(steps: usize) -> String {
                 "errors": run.errors,
                 "hashes": run.hashes,
                 "checkpoint": run.checkpoint,
+                "progress": run.progress,
+                "ledger": run.ledger,
             })
         })
         .collect();

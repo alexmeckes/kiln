@@ -1,6 +1,8 @@
 // Native and Wasm execution of platform admission must agree bit for bit: the same
 // seeded lanes (valid envelopes of every host kind mixed with garbage) give the same
-// per-step canonical hash of `engine.platform@1` and the same final checkpoint hash (tick, seed, resources).
+// per-step canonical hash of `engine.platform@1`, the same final checkpoint hash (tick, seed, resources)
+// and the same digest of the durable section bytes of a final `capture_progress`. Every
+// lane must grant transactions, so that digest covers ledger records and the finish queue.
 // Run from the worktree root:
 //   node crates/engine_platform/examples/verify_admission.mjs [--steps N] [--report P]
 // The Wasm example is a raw cdylib needing no imports (no wasm-bindgen), following
@@ -88,6 +90,7 @@ if (!identical) {
     const at = lane.hashes.findIndex((hash, step) => hash !== twin?.hashes[step]);
     if (at >= 0) fail(`seed ${lane.seed} differs at step ${at}`);
     else if (lane.checkpoint !== twin?.checkpoint) fail(`seed ${lane.seed} checkpoint differs`);
+    else if (lane.progress !== twin?.progress) fail(`seed ${lane.seed} durable section differs`);
   });
   fail('native and Wasm documents are not byte-identical');
 }
@@ -102,13 +105,25 @@ const lanes = document.lanes.map((lane) => {
   if (distinct < options.steps / 4)
     fail(`seed ${lane.seed} reached only ${distinct} distinct states`);
   if (!/^[0-9a-f]{64}$/.test(lane.checkpoint)) fail(`seed ${lane.seed} has no checkpoint`);
+  if (!/^[0-9a-f]{64}$/.test(lane.progress))
+    fail(`seed ${lane.seed} has no durable section digest`);
+  // The durable digest must cover ledger records: every lane grants transactions.
+  const ledger = lane.ledger ?? {};
+  const granted = (ledger.granted ?? 0) + (ledger.finished ?? 0) + (ledger.revoked ?? 0);
+  if (granted === 0) fail(`seed ${lane.seed} granted no purchases.transaction`);
   return {
     seed: lane.seed,
     steps: lane.steps,
     distinct_states: distinct,
     checkpoint: lane.checkpoint,
+    progress: lane.progress,
+    ledger,
   };
 });
+// Across the lanes, purchases.finished and purchases.revoked act on granted entries.
+for (const state of ['finished', 'revoked']) {
+  if (!lanes.some((lane) => lane.ledger[state] > 0)) fail(`no lane holds a ${state} transaction`);
+}
 
 const report = {
   steps: options.steps,
