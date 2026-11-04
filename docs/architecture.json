@@ -166,6 +166,8 @@
         "engine_features",
         "engine_legacy",
         "engine_model",
+        "engine_platform",
+        "engine_platform_host",
         "engine_render",
         "engine_runtime"
       ],

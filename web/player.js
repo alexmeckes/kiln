@@ -870,6 +870,8 @@ new ResizeObserver(() => {
     }),
     // Ship shell: the platform slice's test hook (status, event ids, effect log), or null.
     platform: () => platform?.hook() ?? null,
+    // The tape of a ?record=1 session: every input frame, platform messages included.
+    recording: () => (playtest.recorder.tape ? playtest.recorder.capture('telemetry') : null),
     setProfiling: (enabled) => {
       profiler.setEnabled(enabled);
       simulation?.set_profiling?.(profiler.enabled);

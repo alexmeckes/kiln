@@ -859,6 +859,8 @@ fn player_payloads(web: &Path, shell: WebShell) -> Result<Vec<(String, PathBuf)>
             ("ship/ship.js", "ship/ship.js"),
             ("ship/ship.css", "ship/ship.css"),
             ("ship/persistence.js", "ship/persistence.js"),
+            ("ship/platform-slice.js", "ship/platform-slice.js"),
+            ("ship/analytics-uploader.js", "ship/analytics-uploader.js"),
         ],
     };
     [
@@ -1445,6 +1447,8 @@ mod payload_tests {
             "ship/ship.js",
             "ship/ship.css",
             "ship/persistence.js",
+            "ship/platform-slice.js",
+            "ship/analytics-uploader.js",
         ]);
         for file in sources {
             let path = web.join(file);
@@ -1462,7 +1466,13 @@ mod payload_tests {
         // through.
         expected_dev.retain(|name| !DEV_ONLY_PAYLOADS.contains(name));
         let network = expected_dev.split_off(expected_dev.len() - 2);
-        expected_dev.extend(["ship/ship.js", "ship/ship.css", "ship/persistence.js"]);
+        expected_dev.extend([
+            "ship/ship.js",
+            "ship/ship.css",
+            "ship/persistence.js",
+            "ship/platform-slice.js",
+            "ship/analytics-uploader.js",
+        ]);
         expected_dev.extend(network);
         assert_eq!(destinations(web, WebShell::Ship), expected_dev);
 

@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "id": "50000000-0000-4000-8000-0000000000ff",
+  "label": "Platform fixture",
+  "entities": {
+    "50000000-0000-4000-8000-000000000001": {
+      "label": "Camera",
+      "parent": null,
+      "components": {
+        "engine.camera2d@1": {
+          "height": 8,
+          "minimum_width": 8,
+          "viewport_insets": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    },
+    "50000000-0000-4000-8000-000000000002": {
+      "label": "Marker",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3,
+            3,
+            1
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.2,
+            0.7,
+            0.8
+          ]
+        }
+      }
+    },
+    "50000000-0000-4000-8000-000000000003": {
+      "label": "Input bindings",
+      "parent": null,
+      "components": {
+        "engine.input_map@1": {
+          "bindings": [
+            {
+              "kind": "keyboard",
+              "code": "KeyE",
+              "action": "emit_anyway",
+              "value": 1.0
+            },
+            {
+              "kind": "keyboard",
+              "code": "KeyP",
+              "action": "pause",
+              "value": 1.0
+            },
+            {
+              "kind": "keyboard",
+              "code": "Escape",
+              "action": "pause",
+              "value": 1.0
+            }
+          ]
+        }
+      }
+    }
+  }
+}

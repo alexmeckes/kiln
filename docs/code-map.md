@@ -311,6 +311,7 @@ Browser changes also use `npm run format:check` and `npm run test:host` after
 | Engine Lab content | Current Engine Lab build, then `node scripts/check-engine-lab.mjs`; targeted terrain/platform/mechanisms helpers are listed above |
 | Browser hosts and recovery | `node scripts/check-game-host.mjs`, `node scripts/check-game-host-view.mjs`, `node scripts/check-world-host.mjs`, `node scripts/check-editor-recovery.mjs`, `node scripts/check-character-authoring.mjs` or `node scripts/check-player.mjs`, according to the changed surface |
 | Renderer target | `cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings`, shader tests and real browser checks on affected GPU backends |
+| Change the web platform slice, consent sheet or analytics upload | `crates/engine_web/src/platform.rs`, `web/ship/{platform-slice,analytics-uploader}.js`, `GameHost.input` `platformBatch` in `web/game-host.js`, shared driver `crates/engine_platform_host` | `cargo test -p engine_web platform`, `node scripts/check-ship-telemetry-host.mjs`, `node scripts/check-ship-telemetry.mjs --project examples/platform-fixture`; [web shipping](web-shipping.md#platform), [platform services](platform-services.md) |
 
 ## Discover and build deliberately
 

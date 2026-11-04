@@ -647,5 +647,11 @@ export async function createShipPlatform({
     log(`platform.json is not JSON: ${error?.message ?? error}`);
     return null;
   }
-  return PlatformSlice.create({ HostClass, bindings, manifest, appId, log, env });
+  // A file the driver rejects must not stop the game.
+  try {
+    return await PlatformSlice.create({ HostClass, bindings, manifest, appId, log, env });
+  } catch (error) {
+    log(`platform services are off: ${error?.message ?? error}`);
+    return null;
+  }
 }

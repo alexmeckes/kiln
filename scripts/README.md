@@ -1387,3 +1387,12 @@ cold saves and selected full snapshots; plan-change counts and stationary-wait
 assertions check repeated planning. Uses the SDK target, requires 12 GiB free
 and evidence within budget, retains compressed reports/bindings, and calls
 `finish_proof` in `finally`. No game, private cache or device access.
+
+For the [web platform slice](../docs/web-shipping.md#platform), `node scripts/check-ship-telemetry-host.mjs`
+(part of `npm run test:host`) needs only node: the D9 lane order, the slice around a fake
+driver and the uploader on a fake clock. `node scripts/check-ship-telemetry.mjs --project
+examples/platform-fixture --web WEB --output NEW_DIR` exports the fixture with `--shell ship`
+and drives Chromium against a local fixture endpoint (facts replay, queue reload and offline,
+consent off, a 48 h tape). It needs `target/debug/engine`, a current `web/pkg`, Playwright's
+Chromium and 12 GiB free; the fixture project's build cache is the runner's to remove with
+`finish_proof`.

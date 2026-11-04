@@ -1203,3 +1203,15 @@ requests and intervening clears across owners. Isolated sequence preview advance
 selected GPU targets only; saved continuation never reissues effects. See
 [GPU controls](gpu-particles.md#behavior-and-sequence-controls) and the
 [recorded acceptance](gpu-controls-acceptance.json).
+
+## Web platform host slice
+
+The ship shell runs the shared `PlatformHost` driver in Wasm when its export carries
+`platform.json` (`WasmPlatformHost`): session, clock, lifecycle and environment facts
+reach the simulation as recorded messages in the platform reservation of the input lane,
+the browser serves `consent.gather` and `consent.privacy_options` with a first-party
+sheet (EI-031), and `analytics.event` effects reach a consent-gated, batched,
+IndexedDB-queued HTTPS uploader. It is a minimal slice: ads, ATT, purchases and
+notifications are unsupported in the browser, the Studio mock panel and neutral steps
+while paused are planned, and only a local fixture endpoint has been exercised. See
+[web shipping](web-shipping.md#platform).
