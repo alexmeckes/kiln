@@ -16,6 +16,10 @@
 //! effects, desired state, catalog, availability, clock sample, session, boundary) as of
 //! boundary 0.
 //!
+//! **No request ids.** Request ids are runtime-scoped (a new process numbers them from 1
+//! again), so a held grant is captured with its `request` reference cleared: a grant from a
+//! previous process reaches the inbox with no `request` reference.
+//!
 //! The seeded resource must not hide a manifest change: `seed` has no manifest, and the
 //! world validator deliberately skips durable collections, so a build that drops a product
 //! still loads the entitlements, inbox items and ledger entries saved for it. They stay
@@ -25,7 +29,9 @@
 use crate::STATE_RESOURCE;
 use crate::clock::{self, WallStamp};
 use crate::manifest::PlatformManifest;
-use crate::state::{Entitlements, Inbox, Ledger, PlatformOwners, PlatformState, RemoteConfigFacts};
+use crate::state::{
+    Entitlements, Grant, Inbox, InboxItem, Ledger, PlatformOwners, PlatformState, RemoteConfigFacts,
+};
 use crate::wire::{AdFormat, ConsentStatus, NotifAuth, TxState};
 use engine_core::progress::{DurableSection, MAX_SECTION_BYTES};
 use engine_core::{EngineBuilder, EngineWorld};
@@ -107,12 +113,21 @@ fn require_progress_contract(world: &EngineWorld) -> Result<(), String> {
     Ok(())
 }
 
-/// The section of a platform state as of `tick` (for `last_seen`).
+/// The section of a platform state as of `tick` (for `last_seen`). Held grants lose their
+/// `request` reference, which names a record of this runtime only.
 pub fn section_of(state: &PlatformState, tick: u64) -> Section {
+    let mut inbox = state.inbox.clone();
+    for entry in &mut inbox.items {
+        if let InboxItem::Grant(Grant::AdReward { request, .. } | Grant::Purchase { request, .. }) =
+            &mut entry.item
+        {
+            *request = None;
+        }
+    }
     Section {
         ledger: state.ledger.clone(),
         entitlements: state.entitlements.clone(),
-        inbox: state.inbox.clone(),
+        inbox,
         consent: state.facts.consent,
         remote_config: state.facts.remote_config.clone(),
         clock: ClockSection {

@@ -636,7 +636,7 @@ fn cw17_previous_process_reward_granted_without_request() {
 
     // Within one runtime the same holds: the new session interrupts the old request, and a
     // reward that names it is granted with the reference dropped.
-    let mut engine = started(manifest);
+    let mut engine = started(manifest.clone());
     let id = show(&mut engine);
     send(
         &mut engine,
@@ -650,5 +650,34 @@ fn cw17_previous_process_reward_granted_without_request() {
     );
     assert_eq!(codes(&receipts), [ReceiptCode::RequestReferenceDropped]);
     assert_eq!(grants_taken(&credit(&mut engine)), 1);
+    assert_eq!(coins(&engine), 10);
+
+    // A reward the old process admitted against its request and still held uncollected at
+    // capture also arrives without the reference: the new process numbers its requests
+    // from 1 again, so the old id would name the new process's first request.
+    let mut engine = started(manifest.clone());
+    let id = show(&mut engine);
+    deliver(
+        &mut engine,
+        vec![reward_at(INSTANCE, 1, "feast", Some(id.0))],
+    );
+    assert_eq!(
+        platform(&engine).inbox.items[0].item,
+        InboxItem::Grant(engine_platform::state::Grant::AdReward {
+            placement: "feast".into(),
+            request: Some(id.0)
+        })
+    );
+    let last_save = save(&engine);
+    drop(engine);
+    let mut engine = relaunch(&manifest, &last_save);
+    assert_eq!(show(&mut engine), id);
+    assert_eq!(
+        credit(&mut engine),
+        [InboxItem::Grant(engine_platform::state::Grant::AdReward {
+            placement: "feast".into(),
+            request: None
+        })]
+    );
     assert_eq!(coins(&engine), 10);
 }
