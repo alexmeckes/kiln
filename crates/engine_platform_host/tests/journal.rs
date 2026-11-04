@@ -63,6 +63,79 @@ fn j01_second_reward_for_same_show_dropped() {
     assert!(log.contains("never dispatched"), "{log}");
 }
 
+/// The `request` field of every `ads.reward` the steps carried.
+fn carried_reward_requests(rig: &Rig) -> Vec<Option<u64>> {
+    rig.carried
+        .iter()
+        .filter_map(|m| match &m.message {
+            HostMessage::AdsReward(reward) => Some(reward.request),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn j01_late_reward_after_reattach_granted_once_without_request() {
+    let mut rig = Rig::attached(Platform::Ios);
+    let (id, unit) = started_show(&mut rig);
+    rig.script.queue(ev::presented(id));
+    rig.script.queue(ev::dismissed(id));
+    rig.tick();
+    // The same process attaches again (a runtime replacement or an exact restore) before
+    // the reward arrives: this process still dispatched that show.
+    rig.start();
+    rig.script.queue(ev::reward(id, &unit));
+    rig.tick();
+    let journal = rig.journal_json().expect("the reward is journaled");
+    assert_eq!(journal["entries"].as_array().unwrap().len(), 1);
+    let log = rig.host.host_log().join("\n");
+    assert!(!log.contains("never dispatched"), "{log}");
+    rig.host
+        .journal_persisted(rig.pending_write.take().unwrap());
+    rig.ticks(3);
+    assert_eq!(rig.carried_rewards(), [1]);
+    assert_eq!(
+        carried_reward_requests(&rig),
+        [None],
+        "no request reference"
+    );
+    rig.step(&["drain"]).unwrap();
+    assert_eq!(rig.coins(), 10, "granted once");
+    // The previous session's result never travels into the new one.
+    assert!(
+        !rig.carried.iter().any(|m| matches!(
+            &m.message,
+            HostMessage::RequestResult { request, outcome: Outcome::Closed { .. } } if *request == id
+        )),
+        "no closed result for the previous session's show"
+    );
+}
+
+#[test]
+fn j01_new_request_reusing_a_previous_show_id_wins() {
+    let mut rig = Rig::attached(Platform::Ios);
+    let (old, unit) = started_show(&mut rig);
+    rig.script.queue(ev::presented(old));
+    rig.script.queue(ev::dismissed(old));
+    rig.tick();
+    // A fresh world restarts the request serial, so its first request reuses the id.
+    rig.engine = engine(false);
+    rig.start();
+    rig.step(&["buy_pack"]).unwrap();
+    let id = rig.script.dispatches().last().unwrap().id;
+    assert_eq!(id, old, "the fixture reuses the id");
+    let log = rig.host.host_log().join("\n");
+    assert!(log.contains(&format!("retired show {id}")), "{log}");
+    // The new request's result reaches the new world.
+    rig.script.queue(ev::result(id, Outcome::Cancelled));
+    rig.ticks(2);
+    assert_eq!(result_of(&rig, id), Some(Outcome::Cancelled));
+    // A reward naming the retired show is no longer one this process dispatched.
+    rig.script.queue(ev::reward(id, &unit));
+    rig.tick();
+    assert!(rig.journal_json().is_none(), "nothing journaled");
+}
+
 #[test]
 fn j02_inject_above_mark_in_order() {
     let mut first = Rig::attached(Platform::Ios);

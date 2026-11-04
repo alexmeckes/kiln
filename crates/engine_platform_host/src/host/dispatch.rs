@@ -73,6 +73,7 @@ impl PlatformHost {
     ) -> Disposition {
         let kind = record.kind();
         let id = record.id;
+        self.retire_previous_show(id);
         // A service the session reports unavailable is resolved by the world at its next
         // boundary; the provider never sees the request.
         if let Some(service) = kind.service() {

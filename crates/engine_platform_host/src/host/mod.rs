@@ -203,8 +203,9 @@ enum ShowPhase {
     Active,
     ResultQueued,
 }
-/// One dispatched `ads.show`, kept after its result so a repeated reward callback for the
-/// same show id is recognized (J1).
+/// One dispatched `ads.show`, kept after its result, and across a re-attach, so a repeated
+/// reward callback for the same show id is recognized and a late one is granted (J1, J7).
+/// A show of a previous session is retired when this session dispatches its id again.
 struct Show {
     placement: String,
     session: Uuid,
@@ -518,7 +519,9 @@ impl PlatformHost {
         let session = self.derive_session();
         self.session = Some(session);
         self.outbox.clear();
-        self.shows.clear();
+        // Shows survive the attach: this process dispatched them, so a late reward is
+        // still journaled once (J1, J7), without a `request` reference (cw17). Their
+        // results belonged to the previous session and are never queued.
         self.dispatched.clear();
         self.handled.clear();
         self.seen_stores.clear();

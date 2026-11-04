@@ -171,11 +171,20 @@ impl PlatformHost {
     /// Resolve a dispatched request with `outcome` (a `request.result` fact).
     pub(super) fn finish_request(&mut self, id: u64, outcome: Outcome, after_seq: Option<u64>) {
         self.dispatched.remove(&id);
+        let session = self.session;
         let tag = if let Some(show) = self.shows.get_mut(&id) {
             if show.phase == ShowPhase::ResultQueued {
                 return;
             }
             show.phase = ShowPhase::ResultQueued;
+            if Some(show.session) != session {
+                // The previous session's request was interrupted at the attach (cw09);
+                // results are session-fenced, so this one travels nowhere.
+                self.note(format!(
+                    "show {id} of a previous session ended; its result is not delivered"
+                ));
+                return;
+            }
             Tag::ShowResult(id)
         } else {
             Tag::Plain
@@ -375,6 +384,37 @@ impl PlatformHost {
                 break;
             };
             self.shows.remove(&oldest);
+        }
+        // A previous session's show that never ends has no watchdog; drop the excess.
+        while self.shows.len() > MAX_SHOWS {
+            let session = self.session;
+            let Some(stale) = self
+                .shows
+                .iter()
+                .find(|(_, show)| Some(show.session) != session)
+                .map(|(id, _)| *id)
+            else {
+                break;
+            };
+            self.shows.remove(&stale);
+            self.note(format!("forgot show {stale} of a previous session"));
+        }
+    }
+
+    /// Request ids come from the world's checkpointed serial, so a new or restored world
+    /// can reuse the id of a previous session's show: the new request wins, and a later
+    /// provider event for that id belongs to it.
+    pub(super) fn retire_previous_show(&mut self, id: u64) {
+        let session = self.session;
+        if self
+            .shows
+            .get(&id)
+            .is_some_and(|show| Some(show.session) != session)
+        {
+            self.shows.remove(&id);
+            self.note(format!(
+                "retired show {id} of a previous session: this session's request {id} reuses its id"
+            ));
         }
     }
 
