@@ -28,8 +28,40 @@ pub fn build_v2() -> EngineBuilder {
     builder
 }
 
+/// Both builds with `consent.gather_on_launch`: every attach dispatches the driver's own
+/// gather (an id from `INTERNAL_REQUEST_BASE`), which the mock answers with its consent
+/// section alone (EI-436).
+pub fn build_v1_gathering() -> EngineBuilder {
+    support::fixture_builder(true)
+}
+pub fn build_v2_gathering() -> EngineBuilder {
+    let mut builder = support::fixture_builder(true);
+    builder
+        .register_action("v2_probe", "Added by the update", 0., 1.)
+        .expect("v2 action");
+    builder
+}
+
 pub fn life(policy: MockPolicy) -> DeviceLife {
     DeviceLife::new(vec![build_v1, build_v2], support::scene(), policy).expect("device")
+}
+/// A device whose game gathers consent at every launch.
+pub fn life_gathering(policy: MockPolicy) -> DeviceLife {
+    DeviceLife::new(
+        vec![build_v1_gathering, build_v2_gathering],
+        support::scene(),
+        policy,
+    )
+    .expect("device")
+}
+/// The property's device for `seed`: `policy_for(seed)`, and a game that gathers consent at
+/// launch in a quarter of the seeds.
+pub fn life_for(seed: u64) -> DeviceLife {
+    if seed % 4 == 1 {
+        life_gathering(policy_for(seed))
+    } else {
+        life(policy_for(seed))
+    }
 }
 
 pub fn press(tick: u64, action: &str) -> (u64, LifeEvent) {

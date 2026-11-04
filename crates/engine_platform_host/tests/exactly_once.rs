@@ -2,7 +2,8 @@
 //! game factory, under seeded schedules of the things a device does to a process.
 //!
 //! Each case is `DeviceLife::seeded_schedule(seed, TICKS)` on a device configured by `policy_for(seed)`
-//! (seeds `0..cases`, `ENGINE_PLATFORM_CASES`, default 1,000). A case interleaves provider
+//! (seeds `0..cases`, `ENGINE_PLATFORM_CASES`, default 1,000); in a quarter of the seeds the
+//! game gathers consent at every launch (`life_for`). A case interleaves provider
 //! callbacks, steps, durable commits (exact and progress writes separately), process kills
 //! at every journal window, rollbacks to the current and previous progress slot, app updates
 //! that invalidate the exact slot, store redeliveries, out-of-order callbacks, a full inbox
@@ -30,7 +31,7 @@ fn cases() -> u64 {
 type Schedule = Vec<(u64, LifeEvent)>;
 
 fn run_case(seed: u64, schedule: &Schedule) -> Result<LifeReport, String> {
-    life(policy_for(seed))
+    life_for(seed)
         .run(schedule, TICKS)
         .map_err(|error| format!("error: {error}"))
 }
@@ -136,7 +137,7 @@ fn assert_clean(tag: Option<&str>) {
         );
         let minimal = shrink(*seed, DeviceLife::seeded_schedule(*seed, TICKS));
         panic!(
-            "{} of {} cases broke {}; first: seed {seed}: {violations:#?}\nminimal schedule for seed {seed} (policy_for({seed}), {TICKS} ticks): {minimal:#?}",
+            "{} of {} cases broke {}; first: seed {seed}: {violations:#?}\nminimal schedule for seed {seed} (life_for({seed}), {TICKS} ticks): {minimal:#?}",
             broken.len(),
             all_cases().len(),
             tag.unwrap_or("a harness rule"),
@@ -321,10 +322,11 @@ fn unsafe_remote_config_does_not_stall_the_lane() {
         .remote_config
         .values
         .insert("boost_cap".to_owned(), serde_json::json!("2e12"));
-    policy
-        .remote_config
-        .values
-        .insert("engine_min_build".to_owned(), serde_json::json!(1e300));
+    // 2^53 + 1: an integer the port carries, a build `host.update` could never.
+    policy.remote_config.values.insert(
+        "engine_min_build".to_owned(),
+        serde_json::json!(9_007_199_254_740_993_u64),
+    );
     let mut device = life(policy);
     let schedule = vec![
         press(30, "fetch_config"),
@@ -341,6 +343,10 @@ fn unsafe_remote_config_does_not_stall_the_lane() {
     );
     let log = device.host().expect("process").host().host_log().join("\n");
     assert!(log.contains("dropped remote config reward_mult"), "{log}");
+    assert!(
+        log.contains("dropped remote config engine_min_build: above 2^53 - 1"),
+        "{log}"
+    );
     assert!(
         fixture(&device).results.iter().any(|(_, outcome)| matches!(
             outcome,
@@ -370,4 +376,88 @@ fn rollback_to_a_slot_whose_commit_was_lost_keeps_later_grants() {
     let report = run_case(2796, &schedule).expect("run");
     assert!(report.violations.is_empty(), "{:#?}", report.violations);
     assert!(report.restores.contains(&Restore::Progress(0)));
+}
+
+/// EI-436: a game that gathers consent at launch. The driver's own gather carries an id from
+/// `INTERNAL_REQUEST_BASE`, above any port integer, so the mock answers it with its consent
+/// section alone (`error` set when the form fails) and never with a `request.result` the
+/// port refuses. For every outcome the gather ends at once, `host.ready` arrives well before
+/// the 10 s consent timeout, and the run across a kill and a relaunch stays clean.
+#[test]
+fn launch_gather_is_answered_by_the_consent_section() {
+    use engine_platform_host::mock::ConsentOutcome;
+    for outcome in [
+        ConsentOutcome::Obtained,
+        ConsentOutcome::Denied,
+        ConsentOutcome::NotRequired,
+        ConsentOutcome::Error,
+    ] {
+        let mut policy = policy();
+        policy.consent.regime = engine_platform::wire::Regime::Gdpr;
+        policy.consent.outcome = outcome;
+        policy.consent.purposes = vec![1, 3, 4, 7, 9, 10];
+        policy.consent.google_vendor = true;
+        let mut device = life_gathering(policy);
+        device.advance(&[], 30).expect("advance");
+        let world = device.engine().expect("process").world();
+        assert!(
+            engine_platform::api::session_ready(world),
+            "{outcome:?}: host.ready within 0.5 s of attach"
+        );
+        let schedule = vec![
+            press(40, "ask_feast"),
+            at(120, LifeEvent::Kill),
+            press(160, "ask_feast"),
+            press(260, "drain"),
+        ];
+        let report = device.run(&schedule, 300).expect("run");
+        assert!(
+            report.violations.is_empty(),
+            "{outcome:?}: {:#?}",
+            report.violations
+        );
+        assert!(
+            device
+                .host()
+                .expect("process")
+                .handle()
+                .rejected()
+                .is_empty(),
+            "{outcome:?}"
+        );
+        assert_eq!(report.launches, 2, "{outcome:?}");
+    }
+}
+
+/// EI-437: the provider polls at the frame's own tick. A scripted event lands in the frame of
+/// the tick it names, and an event scheduled for the tick a kill happens at is delivered once,
+/// by the new process, not also by the one that died the frame before.
+#[test]
+fn scripted_events_land_on_their_tick_once_across_a_kill() {
+    use engine_platform_host::mock::{RawEvent, ScriptedEvent};
+    let mut policy = policy();
+    for at in [50, 120] {
+        policy.script.push(ScriptedEvent {
+            at,
+            event: RawEvent {
+                kind: "notifications.opened".to_owned(),
+                data: serde_json::json!({"key": "daily"}),
+            },
+        });
+    }
+    let mut device = life(policy).with_trace();
+    let report = device.run(&[at(120, LifeEvent::Kill)], 200).expect("run");
+    assert!(report.violations.is_empty(), "{:#?}", report.violations);
+    let opened: Vec<(u64, u64)> = device
+        .trace()
+        .iter()
+        .filter(|carried| {
+            matches!(
+                carried.message.message,
+                engine_platform::wire::HostMessage::NotificationsOpened(_)
+            )
+        })
+        .map(|carried| (carried.tick, carried.launch))
+        .collect();
+    assert_eq!(opened, vec![(50, 1), (120, 2)]);
 }

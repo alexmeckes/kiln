@@ -633,7 +633,13 @@ impl Core {
             }
             Some(RequestKind::ConsentGather) => {
                 let info = self.consent_info(port::ConsentTrigger::Form);
-                if self.policy.consent.outcome == ConsentOutcome::Error {
+                if id > engine_platform::wire::MAX_INT {
+                    // The driver's own launch gather (`INTERNAL_REQUEST_BASE`): its id is not
+                    // a port integer, so no `request.result` can carry it (EI-421). The answer
+                    // is the consent section alone, `error` set when the form failed; the
+                    // driver ends the gather on `consent.info{trigger: form}`.
+                    self.emit(1, ProviderEvent::ConsentInfo(Box::new(info)));
+                } else if self.policy.consent.outcome == ConsentOutcome::Error {
                     self.result(
                         1,
                         id,
@@ -913,7 +919,9 @@ impl PlatformProvider for MockProvider {
                 }
             }
         }
-        // Without bindings the mock's own units serve every placement the game asks for.
+        // Preload loads only the units `begin_session` bound: without bindings it answers
+        // nothing (no `ads.loaded`, no `ads.load_failed`). A show answers for the unit id its
+        // request carries.
         let att = core.policy.consent.att;
         if att != AttStatus::Unsupported {
             core.emit(

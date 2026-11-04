@@ -297,14 +297,17 @@ impl MockHost {
 
     /// First half of a frame: the timeline's facts, then `before_step` on `game`'s input.
     pub fn prepare(&mut self, engine: &Engine, game: InputState) -> Result<Prepared, MockError> {
+        // The provider polls and answers at the frame's own tick, so a scripted event, an
+        // unsolicited purchase, `deliver_at` and every latency land on the tick they name,
+        // as the lifecycle steps do (EI-437). The device moves to the next frame only after.
         let tick = self.device.tick;
-        self.device.tick += 1;
         self.sync_clock();
         self.timeline(engine, tick)?;
         let host_ms = self.host_ms(tick);
         let base = game.messages.len();
         let mut input = game;
         self.host.before_step(engine.world(), &mut input, host_ms)?;
+        self.device.tick += 1;
         Ok(Prepared {
             tick,
             host_ms,
