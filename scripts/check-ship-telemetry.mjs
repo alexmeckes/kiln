@@ -552,6 +552,7 @@ const CASES = [
       }));
       await answer(session, 'accept');
       await sleep(5000);
+      const requestsBefore = ctx.endpoint.state.requests;
       await session.context.setOffline(true);
       await sleep(10000);
       await hook(session, 'flush');
@@ -567,9 +568,9 @@ const CASES = [
       );
       record(
         row,
-        'a failed offline send is counted',
-        offline.uploader.failed >= 1,
-        offline.uploader.failed,
+        'an offline page makes no request',
+        ctx.endpoint.state.requests === requestsBefore,
+        ctx.endpoint.state.requests,
       );
       await sleep(8000);
       record(row, 'no retry loop while offline', ctx.endpoint.state.received.size === received);
