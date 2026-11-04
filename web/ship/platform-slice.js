@@ -295,6 +295,7 @@ export class PlatformSlice {
     this.lastEnvironment = null;
     this.journalWriting = false;
     this.eventIds = [];
+    this.effectBaseline = 0;
     this.cost = { before_ms: 0, after_ms: 0, steps: 0 };
     this.counts = { clock_samples: 0, resumes: 0, environment: 0, sheets: 0, effects: 0 };
 
@@ -475,12 +476,24 @@ export class PlatformSlice {
       );
       this.attaches++;
       this.simulation = simulation;
+      this.effectBaseline = this.highestRetainedSerial();
       // Effect serials restart with a new simulation: a second attach in this page load
       // gets its own boot suffix so event ids stay unique.
       this.eventBoot = this.attaches === 1 ? this.bootId : `${this.bootId}.${this.attaches}`;
       this.route(this.host.pump(simulation, hostMs));
       this.persist();
     }, undefined);
+  }
+
+  // The newest effect serial the restored world already held at attach: effects the
+  // simulation emits after it are this attach's own (the telemetry check counts from here).
+  highestRetainedSerial() {
+    try {
+      const entries = JSON.parse(this.host.effect_log_json(this.simulation));
+      return entries.reduce((highest, entry) => Math.max(highest, entry.serial), 0);
+    } catch {
+      return 0;
+    }
   }
 
   // The platform batch for this step: the messages the lane carries after the actions and
@@ -598,6 +611,7 @@ export class PlatformSlice {
       install_id: this.installId,
       boot: this.bootId,
       attaches: this.attaches,
+      effect_baseline: this.effectBaseline,
       analytics_allowed: this.analyticsAllowed(),
       sheet_visible: this.sheet.visible(),
       sheet_mode: this.sheet.mode,

@@ -292,11 +292,17 @@ async function load(session, first = false) {
   else await page.reload({ waitUntil: 'domcontentloaded' });
   for (let turn = 0; turn < 600; turn++) {
     const ready = await page
-      .evaluate(
-        () =>
-          window.enginePlayer &&
-          Promise.race([window.enginePlayer.ready.then(() => true), Promise.resolve(false)]),
-      )
+      .evaluate(() => {
+        // A promise cannot be polled; latch its settlement into a flag the next turn reads.
+        if (!window.enginePlayer) return false;
+        if (window.__telemetryReady === undefined) {
+          window.__telemetryReady = false;
+          window.enginePlayer.ready.then(() => {
+            window.__telemetryReady = true;
+          });
+        }
+        return window.__telemetryReady;
+      })
       .catch(() => false);
     if (ready) return;
     await advance(session, 100);
@@ -347,6 +353,17 @@ async function answer(session, choice) {
   if (session.clock) await hook(session, 'answerSheet', choice);
   else await session.page.click(`#consent-${choice}`);
   await until(session, async () => !(await sheetVisible(session)), 'the sheet to close');
+}
+
+// The game listens for keys on window. The consent sheet takes focus and stops keyboard events
+// at its own root (a modal), so a Playwright key press while it is open, or just after it
+// closed with focus still on its button, never reaches the game. Dispatching on window
+// reaches the game in every sheet state, which is what the consent gate check needs.
+function holdKey(session, code, down) {
+  return session.page.evaluate(
+    ([key, type]) => window.dispatchEvent(new KeyboardEvent(type, { code: key, bubbles: true })),
+    [code, down ? 'keydown' : 'keyup'],
+  );
 }
 
 async function setHidden(session, hidden) {
@@ -441,11 +458,21 @@ const CASES = [
         count('host.session'),
       );
       record(row, 'host.ready was recorded', count('host.ready') === 1);
+      // The driver reports consent.status once, when the launch gather resolves (the sheet
+      // answer), and again only when the status changes: an unchanged one is not repeated.
+      const statuses = tape.actions.flatMap((frame) =>
+        (frame.messages ?? [])
+          .filter(
+            (message) =>
+              message.channel === 'engine.platform@1' && message.payload.kind === 'consent.status',
+          )
+          .map((message) => message.payload.data),
+      );
       record(
         row,
-        'consent.status was recorded',
-        count('consent.status') >= 2,
-        count('consent.status'),
+        'consent.status was recorded once, with analytics allowed',
+        statuses.length === 1 && statuses[0].analytics === 'allowed',
+        statuses,
       );
       record(
         row,
@@ -613,9 +640,9 @@ const CASES = [
         await until(session, () => sheetVisible(session), 'the launch sheet');
         if (mode === 'declined') await answer(session, 'decline');
         // The game emits a heartbeat on every tick while KeyE is held, whatever the facet says.
-        await session.page.keyboard.down('KeyE');
+        await holdKey(session, 'KeyE', true);
         await advance(session, 120000);
-        await session.page.keyboard.up('KeyE');
+        await holdKey(session, 'KeyE', false);
         const state = await status(session);
         const log = await hook(session, 'effectLog');
         const emitted = log.filter((entry) => entry.effect.effect === 'analytics.event').length;
@@ -665,11 +692,10 @@ const CASES = [
         if (hour === 0) await answer(session, 'accept');
         const first = await status(session);
         sessionsSeen.push(first.boot);
-        // Entries the restored world still holds belong to the previous page load.
-        const baseline = Math.max(
-          0,
-          ...(await hook(session, 'effectLog')).map((entry) => entry.serial),
-        );
+        // Entries the restored world held at attach belong to the previous page load. The
+        // slice records that serial at attach: reading the log here would also skip events
+        // emitted between the player becoming ready and this point.
+        const baseline = first.effect_baseline;
         for (let second = 0; second < 20; second++) {
           await advance(session, 1000);
           // The world keeps 128 effects: read them before they roll off.

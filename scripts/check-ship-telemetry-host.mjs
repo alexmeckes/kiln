@@ -587,7 +587,7 @@ class FakeHostClass {
     this.persisted.push(version);
   }
   effect_log_json() {
-    return '[]';
+    return JSON.stringify(this.effectLog ?? []);
   }
   host_log_json() {
     return '[]';
@@ -774,6 +774,23 @@ async function sliceRig({ stored, bindings = {}, journal } = {}) {
   slice.attach({ id: 'sim-2' });
   assert.deepEqual(host.attached[1].launch, { cold: false, previous_exit: 'unknown' });
   log('Clock samples at attach, on resume and every 60 s; one boot per page load');
+}
+
+{
+  // The effect serial the restored world already held is recorded at attach, before any
+  // step: the telemetry check counts a page load's own events from it, so an event emitted
+  // between ready and the check's first read is not missed.
+  const { slice, host } = await sliceRig();
+  assert.equal(slice.status().effect_baseline, 0, 'no attach, no baseline');
+  host.effectLog = [
+    { serial: 380, tick: 1, effect: {} },
+    { serial: 381, tick: 2, effect: {} },
+  ];
+  slice.attach({ id: 'restored' });
+  host.effectLog.push({ serial: 382, tick: 3, effect: {} });
+  assert.equal(slice.status().effect_baseline, 381);
+  assert.equal(slice.hook().effectLog().at(-1).serial, 382);
+  log('The restored effect serial is recorded at attach');
 }
 
 {
