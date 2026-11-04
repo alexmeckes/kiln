@@ -1,0 +1,19 @@
+[package]
+name = "engine_platform_host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Host side of the platform services layer: the shared exactly-once driver, the provider port, bindings and consent mapping"
+
+# Linked by hosts (desktop, web, CLI, mobile shells), never by a game factory (D1, I12).
+[dependencies]
+engine_core.workspace = true
+engine_model.workspace = true
+engine_numeric.workspace = true
+engine_platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+base64 = "0.22.1"
