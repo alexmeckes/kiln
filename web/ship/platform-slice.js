@@ -632,6 +632,8 @@ export class PlatformSlice {
       hostLog: () => JSON.parse(this.host.host_log_json()),
       requestLog: () => JSON.parse(this.host.request_log_json()),
       flush: () => this.uploader.flush(),
+      // The ids of the queue as stored: an event is in it once its write completed.
+      storedEventIds: () => this.store.allEvents().then((records) => records.map((r) => r.id)),
       answerSheet: (choice) => this.sheet.choose(choice),
     };
   }

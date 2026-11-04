@@ -311,7 +311,7 @@ strictest, so a file without `profile` and `channel` is a store build.
 cannot open falls back to memory: the install id and queue then last one page load.
 
 **Test hooks.** `window.enginePlayer.platform()` returns `{status, eventIds, effectLog,
-hostLog, requestLog, flush, answerSheet}` (null in the dev shell and without
+hostLog, requestLog, flush, storedEventIds, answerSheet}` (null in the dev shell and without
 `platform.json`); `window.enginePlayer.recording()` returns the tape of a `?record=1` session,
 which starts the recorder before the first step.
 

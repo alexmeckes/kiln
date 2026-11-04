@@ -675,18 +675,67 @@ const CASES = [
     id: 'two_day_tape',
     async body(row, ctx) {
       const hours = [0, 6, 12, 18, 24, 30, 36, 42, 48];
+      // The reload at this hour runs its clock jump with KeyE held: the frame that jump fires
+      // steps the simulation and emits before the page goes away, every run.
+      const HELD_JUMP = 24;
       const expected = new Set();
       const forwarded = new Set();
+      const rolledOver = [];
+      let heldJumpEmitted = 0;
+      const steppedAfterRead = [];
       const session = (ctx.session = await openSession(ctx.browser, ctx.server, {
         endpoint: ctx.endpoint.url,
         clock: '2026-11-03T08:00:00Z',
       }));
+      // One page load's reads of the effect log. The world keeps 128 effects, and every clock
+      // movement can step the simulation (a visible page steps in the frame a fastForward
+      // fires), so a read follows each one, the last right before the reload.
+      let page = null;
+      const harvest = async () => {
+        const state = await status(session);
+        const suffix = state.attaches > 1 ? `.${state.attaches}` : '';
+        const log = await hook(session, 'effectLog');
+        if (log.length >= 128 && log[0].serial > page.seen + 1)
+          rolledOver.push({ boot: state.boot, seen: page.seen, oldest: log[0].serial });
+        let added = 0;
+        for (const entry of log) {
+          if (entry.serial <= page.seen) continue;
+          page.seen = entry.serial;
+          if (entry.effect.effect !== 'analytics.event') continue;
+          const id = `${state.install_id}-${state.boot}${suffix}-${entry.serial}`;
+          expected.add(id);
+          page.ids.push(id);
+          added++;
+        }
+        for (const id of await hook(session, 'eventIds')) forwarded.add(id);
+        return added;
+      };
       let previousHour = 0;
       const sessionsSeen = [];
       for (const hour of hours) {
         if (hour > 0) {
+          if (hour === HELD_JUMP) await holdKey(session, 'KeyE', true);
           await session.context.clock.fastForward((hour - previousHour) * 3600 * 1000);
           previousHour = hour;
+          const added = await harvest();
+          if (hour === HELD_JUMP) {
+            heldJumpEmitted = added;
+            await holdKey(session, 'KeyE', false);
+          }
+          // Events the last frames emitted are in the stored queue (or already delivered)
+          // before the reload, so the check does not race the IndexedDB write. The wait is in
+          // real time: moving the fake clock would step the simulation again after the read.
+          const deadline = Date.now() + 30000;
+          for (;;) {
+            const stored = new Set(await hook(session, 'storedEventIds'));
+            if (page.ids.every((id) => stored.has(id) || ctx.endpoint.state.received.has(id)))
+              break;
+            if (Date.now() > deadline)
+              throw new Error('Timed out waiting for the queue to be stored before the reload');
+            await sleep(50);
+          }
+          // Nothing stepped since the read: a second one finds no new entry.
+          if ((await harvest()) > 0) steppedAfterRead.push(hour);
           await load(session);
         }
         if (hour === 0) await answer(session, 'accept');
@@ -695,21 +744,16 @@ const CASES = [
         // Entries the restored world held at attach belong to the previous page load. The
         // slice records that serial at attach: reading the log here would also skip events
         // emitted between the player becoming ready and this point.
-        const baseline = first.effect_baseline;
+        page = { seen: first.effect_baseline, ids: [] };
         for (let second = 0; second < 20; second++) {
           await advance(session, 1000);
-          // The world keeps 128 effects: read them before they roll off.
-          const state = await status(session);
-          const suffix = state.attaches > 1 ? `.${state.attaches}` : '';
-          for (const entry of await hook(session, 'effectLog'))
-            if (entry.serial > baseline && entry.effect.effect === 'analytics.event')
-              expected.add(`${state.install_id}-${state.boot}${suffix}-${entry.serial}`);
+          await harvest();
           if (second === 9) {
             // A clock jump inside the session: the host reports it, nothing else changes.
             await session.context.clock.fastForward(30 * 60 * 1000);
+            await harvest();
           }
         }
-        for (const id of await hook(session, 'eventIds')) forwarded.add(id);
         await setHidden(session, true);
         await until(
           session,
@@ -717,6 +761,7 @@ const CASES = [
           'the queue to empty',
           90000,
         );
+        await harvest();
         await setHidden(session, false);
       }
       const received = ctx.endpoint.state.received;
@@ -748,6 +793,24 @@ const CASES = [
         unexpected.slice(0, 5),
       );
       record(row, 'each id arrived exactly once', repeated.length === 0, repeated.slice(0, 5));
+      record(
+        row,
+        'the effect log never rolled past an unread entry',
+        rolledOver.length === 0,
+        rolledOver.slice(0, 5),
+      );
+      record(
+        row,
+        'nothing stepped between the last read and a reload',
+        steppedAfterRead.length === 0,
+        steppedAfterRead,
+      );
+      record(
+        row,
+        'the clock jump before a reload stepped and its events were counted',
+        heldJumpEmitted > 0,
+        heldJumpEmitted,
+      );
       record(
         row,
         'the host forwarded exactly what the simulation emitted',

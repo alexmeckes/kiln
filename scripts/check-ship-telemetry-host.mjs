@@ -812,6 +812,8 @@ async function sliceRig({ stored, bindings = {}, journal } = {}) {
     `${install}-${slice.bootId}-1`,
     `${install}-${slice.bootId}-2`,
   ]);
+  // The test hook reads the queue as stored: the telemetry check waits on it before a reload.
+  assert.deepEqual((await slice.hook().storedEventIds()).sort(), slice.hook().eventIds().sort());
   await clock.advance(5 * 60_000);
   assert.equal(network.requests.length, 0, 'the driver has not allowed analytics');
 
