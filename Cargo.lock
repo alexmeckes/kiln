@@ -1403,6 +1403,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_platform_host"
+version = "0.1.0"
+dependencies = [
+ "engine_core",
+ "engine_model",
+ "engine_numeric",
+ "engine_platform",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
+]
+
+[[package]]
 name = "engine_render"
 version = "0.1.0"
 dependencies = [

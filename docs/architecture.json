@@ -30,6 +30,17 @@
         "engine_model"
       ]
     },
+    "engine_platform_host": {
+      "role": "host",
+      "normal": [
+        "engine_core",
+        "engine_model",
+        "engine_numeric",
+        "engine_platform"
+      ],
+      "build": [],
+      "dev": []
+    },
     "engine_core": {
       "role": "kernel",
       "normal": [
