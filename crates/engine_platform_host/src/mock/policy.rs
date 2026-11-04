@@ -6,7 +6,9 @@
 //! that completes every purchase.
 use super::MockError;
 use crate::port;
-use engine_platform::wire::{AdFormat, AttStatus, EntState, NotifAuth, Platform, Regime, Trust};
+use engine_platform::wire::{
+    AdFormat, AttStatus, EntState, MAX_INT, NotifAuth, Platform, Regime, Trust,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -14,6 +16,10 @@ use uuid::Uuid;
 
 const MAX_POLICY_BYTES: usize = 1024 * 1024;
 const MAX_LATENCY_TICKS: u32 = 1_000_000;
+/// The device has been up this long when the host timeline starts (`monotonic_ms` at tick 0).
+pub const BOOT_UPTIME_MS: u64 = 5_000;
+/// The most the start of the wall clock, the boot uptime and the time away may add up to.
+pub const MAX_CLOCK_MS: u64 = MAX_INT / 2;
 
 /// The mock device. `deny_unknown_fields` everywhere, so a misspelled key is an error.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,8 +87,34 @@ impl MockPolicy {
         if self.clock.utc_offset_min.unsigned_abs() > 840 {
             return bad("clock.utc_offset_min is outside +-840".to_owned());
         }
-        if self.clock.start_utc_ms > engine_platform::wire::MAX_INT {
-            return bad("clock.start_utc_ms is above 2^53 - 1".to_owned());
+        // Every clock value the mock emits (`utc_ms`, `monotonic_ms`, `purchased_utc_ms`,
+        // `fetched_utc_ms`, `as_of_utc_ms`) is the start, the 5 s of uptime and the time away
+        // plus the run's ticks. Bounding the first three at half the port's integer range
+        // leaves the other half for the ticks, so no sample leaves +-(2^53 - 1) (EI-439).
+        let mut clock = self.clock.start_utc_ms.checked_add(BOOT_UPTIME_MS);
+        for step in &self.lifecycle {
+            clock = clock.and_then(|ms| ms.checked_add(step.away_ms));
+        }
+        if clock.is_none_or(|ms| ms > MAX_CLOCK_MS) {
+            return bad(format!(
+                "clock.start_utc_ms + {BOOT_UPTIME_MS} + the sum of lifecycle[].away_ms is above {MAX_CLOCK_MS}"
+            ));
+        }
+        for entry in &self.purchases.catalog {
+            if entry.price_micros > MAX_INT {
+                return bad(format!(
+                    "purchases.catalog {:?} price_micros is above 2^53 - 1",
+                    entry.product
+                ));
+            }
+        }
+        for entry in &self.purchases.entitlements {
+            if entry.expires_utc_ms.is_some_and(|ms| ms > MAX_INT) {
+                return bad(format!(
+                    "purchases.entitlements {:?} expires_utc_ms is above 2^53 - 1",
+                    entry.product
+                ));
+            }
         }
         for (format, ad) in &self.ads {
             if ad.latency_ticks > MAX_LATENCY_TICKS {
@@ -99,11 +131,6 @@ impl MockPolicy {
         for purpose in &self.consent.purposes {
             if !(1..=24).contains(purpose) {
                 return bad(format!("consent.purposes holds {purpose}, outside 1..=24"));
-            }
-        }
-        for step in &self.lifecycle {
-            if step.away_ms > engine_platform::wire::MAX_INT / 4 {
-                return bad("lifecycle.away_ms is too large".to_owned());
             }
         }
         for (index, scripted) in self.script.iter().enumerate() {
@@ -411,5 +438,43 @@ mod tests {
         ] {
             assert!(MockPolicy::from_json(bad.as_bytes()).is_err(), "{bad}");
         }
+    }
+
+    /// EI-439: each away jump is in range, but their sum is not; nor is a price above the
+    /// port's integer range.
+    #[test]
+    fn a_policy_whose_clock_or_prices_leave_the_port_range_is_refused() {
+        let step = |at: u64, away_ms: u64| LifecycleStep {
+            at,
+            away_ms,
+            opened_notification: None,
+        };
+        let mut policy = MockPolicy::default();
+        let room = MAX_CLOCK_MS - policy.clock.start_utc_ms - BOOT_UPTIME_MS;
+        policy.lifecycle = vec![step(10, room / 2), step(20, room - room / 2)];
+        policy.validate().expect("exactly at the bound");
+        policy.lifecycle.push(step(30, 1));
+        assert!(matches!(policy.validate(), Err(MockError::Policy(_))));
+        // Five steps of a quarter of the range each: none is large, the sum overflows the
+        // clock past 2^53; u64::MAX steps overflow the sum itself.
+        policy.lifecycle = (0..5).map(|at| step(at, MAX_INT / 4)).collect();
+        assert!(policy.validate().is_err());
+        policy.lifecycle = vec![step(1, u64::MAX), step(2, u64::MAX)];
+        assert!(policy.validate().is_err());
+        let json = format!(
+            r#"{{"lifecycle":[{{"at":1,"away_ms":{}}},{{"at":2,"away_ms":{}}}]}}"#,
+            MAX_INT / 3,
+            MAX_INT / 3
+        );
+        assert!(MockPolicy::from_json(json.as_bytes()).is_err());
+        let price = format!(
+            r#"{{"purchases":{{"catalog":[{{"product":"p","display_price":"x","currency":"USD","price_micros":{}}}]}}}}"#,
+            MAX_INT + 1
+        );
+        assert!(MockPolicy::from_json(price.as_bytes()).is_err());
+        // An unvalidated policy cannot reach the provider either.
+        let mut purposes = MockPolicy::default();
+        purposes.consent.purposes = vec![0];
+        assert!(super::super::MockProvider::new(purposes).is_err());
     }
 }

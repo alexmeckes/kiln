@@ -19,7 +19,9 @@
 //!   the exact slot when the installed build matches and the checkpoint admits, otherwise
 //!   from the newest restorable progress slot, otherwise from a fresh world.
 //! * The mock store keeps unfinished transactions across kills and redelivers them at the
-//!   next attach (and on [`LifeEvent::Redeliver`]) until finished.
+//!   next attach (and on [`LifeEvent::Redeliver`]) until finished. An ask-to-buy purchase
+//!   (`BuyOutcome::Pending`) is held as an approval, which also survives kills, and becomes
+//!   a transaction only at the first poll at or after its approval tick (EI-441).
 //!
 //! **What it checks** (`LifeReport.violations`): no reward `(instance, seq)` and no
 //! transaction is granted twice in one timeline (I5); every request the driver resolves is
@@ -175,6 +177,8 @@ struct Observer {
     ticks: u64,
     quiet_frames: u64,
     transcript: Sha256,
+    /// How many of the running provider's refused events are already reported.
+    rejected_reported: usize,
 }
 impl Observer {
     /// Record a broken invariant. `tag` names it (`I3`, `I5`, `I6`, `liveness`, `step`).
@@ -463,6 +467,9 @@ impl DeviceLife {
     fn kill(&mut self) {
         self.pending = None;
         if let Some(process) = self.process.take() {
+            // What the process sent its provider since the last check (an attach's finishes
+            // when it dies before its first frame) is checked before it is gone.
+            self.check_provider(&process.host, process.host.tick());
             self.dead = Some(process.host.into_device());
         }
     }
@@ -478,6 +485,7 @@ impl DeviceLife {
             pref,
         );
         self.obs.restores.push(restore);
+        self.obs.rejected_reported = 0;
         self.lineage = lineage;
         // The new timeline did not start from the exact slot, so the slot belongs to a
         // history this world no longer has: a later restore of it would travel back past
@@ -680,6 +688,9 @@ impl DeviceLife {
             .filter_map(|message| engine_platform::wire::decode(message).ok())
             .collect();
         let pre = Pre::read(&engine, instance, &lane);
+        // The calls of the attach and of `before_step` are checked before a kill can end the
+        // frame: a finish issued there must follow a durable save too (I6).
+        self.check_provider(&host, tick);
 
         if matches!(kill, KillPoint::BeforePersist) {
             host.lose_journal_write();
@@ -737,21 +748,13 @@ impl DeviceLife {
             }
         }
         host.persist_journal();
-        if let Some(rejected) = host.handle().rejected().first() {
-            self.obs.violate(
-                tick,
-                "mock",
-                format!("the mock built an event the port refuses: {rejected}"),
-            );
-        }
 
         // The save that was captured at the start of the tick ends here.
         let mut died = !ok;
         if ok && let Some(pending) = self.pending.take() {
             died = self.finish_save(&mut host, pending);
         }
-        self.check_finishes(&host, tick);
-        host.handle().take_calls();
+        self.check_provider(&host, tick);
         if died {
             self.process = Some(Process { engine, host });
             return self.kill_and_relaunch(Pref::Normal);
@@ -927,6 +930,22 @@ impl DeviceLife {
         }
     }
 
+    /// The provider's side of the oracles, over the calls since the last check, which it
+    /// then forgets: no event the mock built was refused by the port, and I6.
+    fn check_provider(&mut self, host: &MockHost, tick: u64) {
+        let rejected = host.handle().rejected();
+        if let Some(first) = rejected.get(self.obs.rejected_reported) {
+            self.obs.violate(
+                tick,
+                "mock",
+                format!("the mock built an event the port refuses: {first}"),
+            );
+        }
+        self.obs.rejected_reported = rejected.len();
+        self.check_finishes(host, tick);
+        host.handle().take_calls();
+    }
+
     /// I6: every finish the driver sent to the store follows a durable save that listed it.
     fn check_finishes(&mut self, host: &MockHost, tick: u64) {
         for call in host.handle().calls() {
@@ -1052,6 +1071,12 @@ impl DeviceLife {
         }
         if process.host.handle().undelivered() > 0 {
             out.push(("liveness", "provider events are still due".to_owned()));
+        }
+        if !self.store().approvals().is_empty() {
+            out.push((
+                "liveness",
+                "an ask-to-buy purchase is still waiting for approval".to_owned(),
+            ));
         }
         out
     }

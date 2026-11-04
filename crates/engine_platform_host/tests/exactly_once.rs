@@ -461,3 +461,86 @@ fn scripted_events_land_on_their_tick_once_across_a_kill() {
         .collect();
     assert_eq!(opened, vec![(50, 1), (120, 2)]);
 }
+
+/// EI-441: an ask-to-buy purchase is no store transaction until it is approved. A kill before
+/// the approval (and so the next attach's `refresh{unfinished}`), a `Redeliver` and a
+/// `purchases.restore` report nothing early; the approval grants exactly once.
+#[test]
+fn ask_to_buy_grants_only_at_its_approval_across_a_kill() {
+    let mut policy = policy();
+    policy
+        .purchases
+        .outcomes
+        .insert("coin_pack".to_owned(), BuyOutcome::Pending);
+    let mut device = life(policy);
+    let schedule = vec![
+        at(3, LifeEvent::ProgressSave),
+        press(10, "buy_pack"),
+        at(60, LifeEvent::Kill),
+        at(80, LifeEvent::Redeliver),
+        press(90, "restore"),
+        press(120, "drain"),
+        at(130, LifeEvent::ProgressSave),
+    ];
+    device.advance(&schedule, 150).expect("advance");
+    let approvals = device.store().approvals();
+    assert_eq!(approvals.len(), 1, "the approval survived the kill");
+    let approve_at = approvals[0].approve_at;
+    assert!(
+        approve_at > 300,
+        "approved 300 ticks after the pending result"
+    );
+    // Up to the frame before the approval tick: no transaction, no grant.
+    device
+        .advance(&[], approve_at - device.tick())
+        .expect("up to the approval");
+    assert_eq!(device.tick(), approve_at);
+    assert!(device.store().unfinished().is_empty());
+    assert!(device.store().finished().is_empty());
+    assert!(state(&device).ledger.transactions.is_empty());
+    let early = device.report();
+    assert!(early.grants_per_transaction.is_empty(), "{early:?}");
+    assert!(early.violations.is_empty(), "{:#?}", early.violations);
+    assert_eq!(coins(&device), 0);
+    // The approval tick's poll creates the transaction; the settle grants and finishes it.
+    let report = device.run(&[], 1).expect("settle");
+    assert!(report.violations.is_empty(), "{:#?}", report.violations);
+    assert_eq!(
+        report.grants_per_transaction,
+        [("mock-tx-1".to_owned(), 1)].into_iter().collect()
+    );
+    assert_eq!(report.finishes, ["mock-tx-1"]);
+    assert!(device.store().approvals().is_empty());
+    assert_eq!(coins(&device), 100);
+}
+
+/// EI-439: an away jump that would take the mock's clock past half the port's integer range
+/// is refused before anything happens, by `MockHost::away` and so by `LifeEvent::Away`.
+#[test]
+fn an_away_jump_past_the_clock_range_is_refused() {
+    use engine_platform::wire::MAX_INT;
+    use engine_platform_host::bindings::{Bindings, Channel};
+    use engine_platform_host::mock::{MAX_CLOCK_MS, MockError, MockHost};
+    let engine = support::engine(false);
+    let mut host = MockHost::new(policy(), Bindings::default(), Channel::Lab).expect("host");
+    host.attach(&engine, support::launch()).expect("attach");
+    host.away(&engine, MAX_INT / 4, None).expect("in range");
+    let utc_ms = host.utc_ms(host.tick());
+    let away_ms = host.device().away_ms;
+    for jump in [MAX_INT / 4, u64::MAX] {
+        assert!(
+            matches!(host.away(&engine, jump, None), Err(MockError::Clock(_))),
+            "{jump}"
+        );
+        assert_eq!(host.device().away_ms, away_ms, "{jump}");
+        assert_eq!(host.utc_ms(host.tick()), utc_ms, "{jump}");
+    }
+    assert!(utc_ms <= MAX_CLOCK_MS);
+
+    let mut device = life(policy());
+    device.advance(&[], 5).expect("advance");
+    let error = device
+        .advance(&[at(5, LifeEvent::Away { ms: u64::MAX })], 1)
+        .expect_err("refused");
+    assert!(matches!(error, MockError::Clock(_)), "{error}");
+}

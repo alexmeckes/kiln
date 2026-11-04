@@ -9,7 +9,8 @@
 //!   owns the provider): it reads the calls the driver made, advances the mock's clock and
 //!   queues events.
 //! * [`MockStore`] is the app store. It outlives a process, so an unfinished transaction is
-//!   redelivered after a kill, and a finish reaches it only at the provider's next poll.
+//!   redelivered after a kill, and a finish reaches it only at the provider's next poll. An
+//!   ask-to-buy approval waits in it too, and becomes a transaction only when it is due.
 //! * [`MockHost`] runs the real [`PlatformHost`](crate::PlatformHost) in `Mock` mode around an
 //!   engine with in-memory journal and progress storage; [`drive`] steps it. [`DeviceLife`]
 //!   adds process kills, rollbacks, app updates, redeliveries and save cadence.
@@ -59,6 +60,8 @@ pub enum MockError {
     Engine(String),
     /// A step returned `Err` (the run ends, as on mobile).
     Step { tick: u64, error: String },
+    /// An away jump would take the mock's clock out of the port's integer range.
+    Clock(String),
 }
 impl std::fmt::Display for MockError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -70,6 +73,7 @@ impl std::fmt::Display for MockError {
             MockError::Host(error) => write!(f, "{error}"),
             MockError::Engine(why) => write!(f, "engine: {why}"),
             MockError::Step { tick, error } => write!(f, "step failed at tick {tick}: {error}"),
+            MockError::Clock(why) => write!(f, "mock clock: {why}"),
         }
     }
 }
@@ -100,6 +104,18 @@ struct StoreState {
     owned: BTreeMap<String, String>,
     /// Indexes of `deliver_unsolicited` the store has recorded.
     fired: BTreeSet<usize>,
+    /// Ask-to-buy purchases waiting for approval, oldest first. Nothing is charged yet:
+    /// the transaction exists only once the approval tick is reached.
+    approvals: Vec<PendingApproval>,
+}
+
+/// An ask-to-buy purchase the store holds until it is approved (`BuyOutcome::Pending`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingApproval {
+    /// The first host tick at which the approval is granted.
+    pub approve_at: u64,
+    pub store_product: String,
+    pub quantity: u8,
 }
 
 /// The app store: it keeps what the player bought across the app's deaths.
@@ -170,6 +186,22 @@ impl MockStore {
     }
     fn mark_fired(&self, index: usize) -> bool {
         self.0.borrow_mut().fired.insert(index)
+    }
+    /// Ask-to-buy purchases not yet approved.
+    pub fn approvals(&self) -> Vec<PendingApproval> {
+        self.0.borrow().approvals.clone()
+    }
+    fn hold_for_approval(&self, approval: PendingApproval) {
+        self.0.borrow_mut().approvals.push(approval);
+    }
+    /// The approvals due at `tick`, removed from the store, oldest first.
+    fn take_approved(&self, tick: u64) -> Vec<PendingApproval> {
+        let mut state = self.0.borrow_mut();
+        let (due, waiting) = std::mem::take(&mut state.approvals)
+            .into_iter()
+            .partition(|approval| approval.approve_at <= tick);
+        state.approvals = waiting;
+        due
     }
 }
 
@@ -491,12 +523,17 @@ impl Core {
             }
             BuyOutcome::Cancelled => self.result(at, id, Outcome::Cancelled),
             BuyOutcome::Pending => {
+                // Ask to buy: nothing is charged and no transaction exists until the approval,
+                // so no redelivery (attach `refresh{unfinished}`, `Redeliver`, `restore`) can
+                // report it early. The store holds the approval across kills; the poll whose
+                // tick reaches it creates the transaction and reports it as
+                // `Transaction.updates` would (docs/platform-services.md, StoreKit 2 `.pending`).
                 self.result(at, id, Outcome::Pending);
-                let store_id = self.store.create(&store_product, quantity, self.utc_ms);
-                if let Some(tx) = self.store.get(&store_id) {
-                    let event = self.transaction_event(None, &store_id, &tx);
-                    self.emit(at + APPROVAL_TICKS, event);
-                }
+                self.store.hold_for_approval(PendingApproval {
+                    approve_at: self.tick + at + APPROVAL_TICKS,
+                    store_product,
+                    quantity,
+                });
             }
             BuyOutcome::PaymentDeclined => self.result(
                 at,
@@ -823,6 +860,15 @@ impl Core {
                 self.emit(0, event);
             }
         }
+        for approval in self.store.take_approved(self.tick) {
+            let store_id =
+                self.store
+                    .create(&approval.store_product, approval.quantity, self.utc_ms);
+            if let Some(tx) = self.store.get(&store_id) {
+                let event = self.transaction_event(None, &store_id, &tx);
+                self.emit(0, event);
+            }
+        }
         if std::mem::take(&mut self.redeliver) {
             self.redeliver_unfinished(0);
         }
@@ -848,18 +894,20 @@ pub struct MockProvider(Rc<RefCell<Core>>);
 pub struct MockHandle(Rc<RefCell<Core>>);
 
 impl MockProvider {
-    /// A provider with its own empty store.
-    pub fn new(policy: MockPolicy) -> (MockProvider, MockHandle) {
+    /// A provider with its own empty store. The policy is validated first.
+    pub fn new(policy: MockPolicy) -> Result<(MockProvider, MockHandle), MockError> {
         Self::with_store(policy, MockStore::new(), 0)
     }
 
     /// A provider around an existing store, born at `launch_tick`: scripted events of an
-    /// earlier tick belong to a process that is gone.
+    /// earlier tick belong to a process that is gone. The policy is validated first, so the
+    /// provider never builds an event from an out-of-range value (EI-439).
     pub fn with_store(
         policy: MockPolicy,
         store: MockStore,
         launch_tick: u64,
-    ) -> (MockProvider, MockHandle) {
+    ) -> Result<(MockProvider, MockHandle), MockError> {
+        policy.validate()?;
         let mut script: Vec<(u64, ProviderEvent)> = policy
             .script
             .iter()
@@ -885,7 +933,7 @@ impl MockProvider {
             reorder_next: false,
             redeliver: false,
         }));
-        (MockProvider(Rc::clone(&core)), MockHandle(core))
+        Ok((MockProvider(Rc::clone(&core)), MockHandle(core)))
     }
 }
 

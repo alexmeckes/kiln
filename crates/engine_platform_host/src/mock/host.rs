@@ -1,6 +1,9 @@
 //! `MockHost` (the real `PlatformHost` in `Mock` mode around a [`MockProvider`], with
 //! in-memory journal and progress storage) and [`drive`].
-use super::{MockCall, MockError, MockHandle, MockPolicy, MockProvider, MockStore};
+use super::{
+    BOOT_UPTIME_MS, MAX_CLOCK_MS, MockCall, MockError, MockHandle, MockPolicy, MockProvider,
+    MockStore,
+};
 use crate::bindings::{Bindings, Channel, Profile};
 use crate::{AppInfo, HostConfig, HostFact, HostMode, LaunchInfo, LoggedRequest, PlatformHost};
 use engine_core::progress::ProgressSave;
@@ -166,7 +169,7 @@ impl MockHost {
             entropy: entropy(&policy, &device),
         };
         let (provider, handle) =
-            MockProvider::with_store(policy.clone(), device.store.clone(), device.tick);
+            MockProvider::with_store(policy.clone(), device.store.clone(), device.tick)?;
         handle.reseed(policy.host.seed ^ device.launches.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let host = PlatformHost::new(cfg, device.storage.journal.clone(), Box::new(provider))?;
         device.launches += 1;
@@ -230,7 +233,7 @@ impl MockHost {
             utc_ms: self.utc_ms(tick),
             utc_offset_min: self.policy.clock.utc_offset_min,
             // The device has been up for 5 s when the timeline starts.
-            monotonic_ms: 5_000 + self.host_ms(tick),
+            monotonic_ms: BOOT_UPTIME_MS + self.host_ms(tick),
             boot: Some(Uuid::from_u128(0xb007)),
             trust: self.policy.clock.trust,
         }
@@ -254,6 +257,11 @@ impl MockHost {
 
     /// The app leaves for `away_ms` and comes back: the lifecycle facts, a clock sample
     /// from the new wall time and `lifecycle.resumed`. Nothing steps meanwhile.
+    ///
+    /// A jump that would take the start of the clock, the boot uptime and the total time
+    /// away past [`MAX_CLOCK_MS`] is refused before anything happens, the same bound
+    /// [`MockPolicy::validate`] puts on the policy's own lifecycle, so the mock's clock never
+    /// leaves the port's integer range (EI-439).
     pub fn away(
         &mut self,
         engine: &Engine,
@@ -261,11 +269,29 @@ impl MockHost {
         opened_notification: Option<String>,
     ) -> Result<(), MockError> {
         let tick = self.device.tick;
+        let total = self
+            .device
+            .away_ms
+            .checked_add(away_ms)
+            .filter(|total| {
+                self.policy
+                    .clock
+                    .start_utc_ms
+                    .checked_add(BOOT_UPTIME_MS)
+                    .and_then(|ms| ms.checked_add(*total))
+                    .is_some_and(|ms| ms <= MAX_CLOCK_MS)
+            })
+            .ok_or_else(|| {
+                MockError::Clock(format!(
+                    "an away jump of {away_ms} ms after {} ms away takes the clock past {MAX_CLOCK_MS}",
+                    self.device.away_ms
+                ))
+            })?;
         self.host
             .host_fact(HostFact::Lifecycle(crate::Lifecycle::Background));
         self.host.suspend(engine.world())?;
         self.host.pump(engine.world(), self.host_ms(tick))?;
-        self.device.away_ms += away_ms;
+        self.device.away_ms = total;
         self.sync_clock();
         self.host
             .host_fact(HostFact::Lifecycle(crate::Lifecycle::Active));

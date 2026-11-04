@@ -144,7 +144,7 @@ fn cw06_saved_before_finish_already_granted() {
     assert_eq!(
         report.finishes,
         [TX1],
-        "finished once, after the redelivery"
+        "finished once: the relaunched driver finishes it from the journal at attach (EI-440)"
     );
     assert_eq!(tx_state(&device, TX1), Some(TxState::Finished));
 }
@@ -236,7 +236,6 @@ fn cw10_replay_has_no_side_effects() {
     let mut host = MockHost::new(policy(), Bindings::default(), Channel::Lab).expect("host");
     host.attach(&live, support::launch()).expect("attach");
     let report = drive(&mut live, &mut host, 120, &frames).expect("drive");
-    assert!(!host.handle().dispatches().is_empty() || !report.dispatched.is_empty());
     assert!(
         report.dispatched.len() >= 2,
         "the live run dispatched the show and the purchase"
@@ -244,7 +243,8 @@ fn cw10_replay_has_no_side_effects() {
     let live_hash = live.snapshot().expect("snapshot").state_hash;
 
     // Replay: the same engine, the tape's input with the recorded platform messages merged in.
-    let (provider, handle) = engine_platform_host::mock::MockProvider::new(policy());
+    let (provider, handle) =
+        engine_platform_host::mock::MockProvider::new(policy()).expect("provider");
     let mut cfg: HostConfig = support::config(Platform::Mock);
     cfg.mode = HostMode::Replay;
     cfg.bindings = Bindings::default();
