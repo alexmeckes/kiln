@@ -134,20 +134,17 @@ fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) ->
     }
 }
 /// With a view, a pivot sprite carries the clip depth of its pivot (the entity's world
-/// translation) and a camera-plane sprite sorts by that depth, back to front, instead
-/// of by a world Z that means nothing for a quad facing the camera.
+/// translation). The painter key stays world Z for every orientation, so drawing and
+/// picking (which assembles without a view) agree on one order.
 fn place_pixel_sprite(quad: &mut Quad<'_>, sprite: &Sprite, world: Mat4, view_projection: Mat4) {
+    if sprite.depth != engine_model::SpriteDepth::Pivot {
+        return;
+    }
     let pivot = view_projection * world.w_axis;
     if pivot.w == 0. || !pivot.is_finite() {
         return;
     }
-    let depth = pivot.z / pivot.w;
-    if sprite.depth == engine_model::SpriteDepth::Pivot {
-        quad.instance.pixel[1] = depth;
-    }
-    if sprite.orientation == engine_model::SpriteOrientation::CameraPlane {
-        quad.depth = -depth;
-    }
+    quad.instance.pixel[1] = pivot.z / pivot.w;
 }
 fn tile_quad<'a>(
     entity: &'a RenderEntity,

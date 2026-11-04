@@ -11,10 +11,12 @@ use engine_model::{SpriteAlpha, SpriteDepth, SpriteOrientation};
 use glam::DVec3;
 use std::borrow::Cow;
 
-/// What the pass needs from the renderer. `view` is present exactly in orthographic
-/// pixel mode, which is where `pixel_scale` and the corner snap apply.
+/// What the pass needs from the renderer. `pixel_world_size` is positive exactly in
+/// pixel mode, which is where `pixel_scale` applies (perspective or orthographic);
+/// `view` is present only in orthographic pixel mode, where the corner snap applies.
 pub(super) struct Context<'a> {
-    pub textures: &'a BTreeMap<String, TextureAsset>,
+    /// A texture's real size in texels, by asset id.
+    pub texture_size: &'a dyn Fn(&str) -> Option<[u32; 2]>,
     pub pixel_world_size: f64,
     pub view: Option<&'a stability::SnapView>,
     /// The primary camera's right and up in f64.
@@ -95,10 +97,10 @@ pub(super) fn resolve<'a>(
         receipt.pivot += usize::from(sprite.depth == SpriteDepth::Pivot);
         let mut size = sprite.size;
         if sprite.pixel_scale
-            && context.view.is_some()
-            && let Some(texture) = context.textures.get(&sprite.texture)
+            && context.pixel_world_size > 0.
+            && let Some(texture) = (context.texture_size)(&sprite.texture)
         {
-            let frame = frame_pixels(sprite.uv_rect, texture.size);
+            let frame = frame_pixels(sprite.uv_rect, texture);
             size = frame.map(|pixels| (f64::from(pixels) * context.pixel_world_size) as f32);
             receipt.pixel_scale += 1;
         }
@@ -141,9 +143,9 @@ pub(super) fn resolve<'a>(
 }
 
 impl SceneRenderer {
-    /// Entities as the primary view draws and picks pixel sprites. `view` is the
-    /// pixel lattice (orthographic pixel mode only); the camera plane follows the
-    /// live primary camera either way.
+    /// Entities as the primary view draws and picks pixel sprites. `pixel_world_size`
+    /// is 0 outside pixel mode; `view` is the pixel lattice (orthographic pixel mode
+    /// only); the camera plane follows the live primary camera either way.
     pub(super) fn with_pixel_sprites<'a>(
         &self,
         entities: Cow<'a, [RenderEntity]>,
@@ -156,8 +158,9 @@ impl SceneRenderer {
         {
             return (entities, Receipt::default());
         }
+        let texture_size = |id: &str| self.textures.get(id).map(|texture| texture.size);
         let context = Context {
-            textures: &self.textures,
+            texture_size: &texture_size,
             pixel_world_size,
             view,
             axes: stability::basis(self.camera.yaw, self.camera.pitch),
@@ -260,6 +263,51 @@ mod tests {
             [15, 23]
         );
         assert_eq!(frame_pixels([0., 0., 1., 1.], [48, 80]), [48, 80]);
+    }
+
+    /// Perspective pixel mode has no lattice (`view` is None) but is still pixel
+    /// mode: `pixel_scale` replaces the authored size with frame × pixel_world_size.
+    #[test]
+    fn pixel_scale_follows_pixel_mode_not_the_orthographic_lattice() {
+        let mut entity: RenderEntity = serde_json::from_value(serde_json::json!({
+            "id": "af000000-0000-4000-8000-0000000000a1", "label": "sprite", "kind": "sprite",
+            "translation": [0.3, 0.7, 2.], "rotation": [0., 0., 0., 1.], "scale": [1., 1., 1.],
+            "color": [1., 1., 1.], "role": "prop", "active": true,
+        }))
+        .unwrap();
+        entity.sprite = Some(Sprite {
+            texture: "atlas".into(),
+            size: [1., 1.],
+            uv_rect: [0., 0., 0.25, 0.375],
+            pixel_scale: true,
+            ..Sprite::default()
+        });
+        let texture_size = |id: &str| (id == "atlas").then_some([64, 64]);
+        let resolved = |pixel_world_size: f64| {
+            let context = Context {
+                texture_size: &texture_size,
+                pixel_world_size,
+                view: None,
+                axes: stability::basis(0., 0.),
+            };
+            let (entities, receipt) = resolve(std::slice::from_ref(&entity), &context);
+            (
+                entities[0].sprite.as_ref().unwrap().size,
+                entities[0].translation,
+                receipt,
+            )
+        };
+
+        let (size, translation, receipt) = resolved(0.25);
+        assert_eq!(size, [4., 6.], "16x24 texels at 0.25 m");
+        assert_eq!(receipt.json()["pixel_scale"], "active");
+        assert_eq!((receipt.pixel_scale, receipt.snapped), (1, 0));
+        assert_eq!(translation, [0.3, 0.7, 2.], "no lattice, no corner snap");
+
+        // Pixel mode off: the authored size stands.
+        let (size, _, receipt) = resolved(0.);
+        assert_eq!(size, [1., 1.]);
+        assert_eq!(receipt.json()["pixel_scale"], "inactive");
     }
 
     #[test]

@@ -165,3 +165,34 @@ fn perspective_and_large_camera_translation_keep_visible_geometry() {
         1
     );
 }
+
+/// A camera-plane sprite keeps the painter key (layer, world Z, UUID): the draw
+/// path, which assembles with a view, and picking, which assembles without one,
+/// order the same quads, including against an XY sprite in the same layer.
+#[test]
+fn camera_plane_sprites_paint_and_pick_in_one_world_z_order() {
+    let mut entities = Vec::new();
+    for (id, at, camera_plane) in [
+        ("near-x", [2., 0., 1.], true),
+        ("xy", [0., 0., 1.5], false),
+        ("far-x", [-2., 0., 2.], true),
+    ] {
+        let mut entity = sprite_entity(id, 0, at[2]);
+        entity.translation = at;
+        if camera_plane {
+            entity.sprite.as_mut().unwrap().orientation =
+                engine_model::SpriteOrientation::CameraPlane;
+        }
+        entities.push(entity);
+    }
+    // Looking down -X, so view depth runs opposite to the authored world-Z order.
+    let view = Mat4::perspective_rh(1.6, 1., 0.1, 100.)
+        * Mat4::look_at_rh(Vec3::new(10., 0., 1.5), Vec3::new(0., 0., 1.5), Vec3::Y);
+    fn order(quads: &[sprites::Quad<'_>]) -> Vec<String> {
+        quads.iter().map(|q| q.entity.to_string()).collect()
+    }
+    let drawn = sprites::visible_quads(&entities, view).unwrap();
+    let picked = sprites::quads(&entities).unwrap();
+    assert_eq!(order(&drawn.quads), ["near-x", "xy", "far-x"]);
+    assert_eq!(order(&drawn.quads), order(&picked));
+}

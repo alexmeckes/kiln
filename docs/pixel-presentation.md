@@ -258,8 +258,8 @@ Bounds:
 
 `engine.sprite@1` gains five fields:
 
-- `orientation`: `xy` (default, today's behaviour) or `camera_plane`: the quad lies in the plane spanned by the primary camera's right and up vectors through the entity's world translation. The entity's rotation is ignored; its scale still multiplies the quad.
-- `pixel_scale`: bool, default false; world size = frame pixels × `pixel_world_size`, where the frame is `round(|uv_rect extent| · texture size)` in each axis. It needs `filter: "nearest"`. In an orthographic pixel-mode view it applies; with pixel mode off (or a perspective primary camera) the sprite draws at its authored `size` and the `pixel_sprites` receipt reports `pixel_scale: inactive`.
+- `orientation`: `xy` (default, today's behaviour) or `camera_plane`: the quad lies in the plane spanned by the primary camera's right and up vectors through the entity's world translation. The entity's rotation is ignored; its scale still multiplies the quad. A blend camera-plane sprite keeps the sprite painter order (layer, world Z, entity UUID).
+- `pixel_scale`: bool, default false; world size = frame pixels × `pixel_world_size`, where the frame is `round(|uv_rect extent| · texture size)` in each axis. It needs `filter: "nearest"`. With pixel mode off the sprite draws at its authored `size` and the `pixel_sprites` receipt reports `pixel_scale: inactive`.
 - `depth`: `quad` (default) or `pivot`, which gives every fragment the clip-space depth of the entity's pivot (its world translation), so a sprite is wholly in front of or behind a prop instead of clipping partially into it. Without a tilt a camera-plane quad already has one depth; `pivot` matters for a tilted quad.
 - `alpha`: `blend` (default, the sorted transparent path) or `cutout` (threshold 0.5), plus `outline_ids` (bool, default true) so a cutout sprite can opt out of the outline id buffer.
 
