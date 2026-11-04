@@ -129,6 +129,11 @@ fn assert_clean(tag: Option<&str>) {
         }
     }
     if let Some((seed, violations)) = broken.first() {
+        let seeds: Vec<u64> = broken.iter().map(|(seed, _)| *seed).collect();
+        eprintln!(
+            "seeds that broke {}: {seeds:?}",
+            tag.unwrap_or("a harness rule")
+        );
         let minimal = shrink(*seed, DeviceLife::seeded_schedule(*seed, TICKS));
         panic!(
             "{} of {} cases broke {}; first: seed {seed}: {violations:#?}\nminimal schedule for seed {seed} (policy_for({seed}), {TICKS} ticks): {minimal:#?}",
@@ -347,4 +352,22 @@ fn unsafe_remote_config_does_not_stall_the_lane() {
         "the fetch resolved: {:?}",
         fixture(&device).results
     );
+}
+
+/// Regression (EI-435, seed 2796 of the 10,000-case run): a progress write killed before its
+/// commit is still a restorable slot, so the restore from it reports the commit and the
+/// journal keeps every grant above its mark. A later save, then the loss of that newer save
+/// (rollback to the previous slot), finds the reward granted between them again.
+#[test]
+fn rollback_to_a_slot_whose_commit_was_lost_keeps_later_grants() {
+    let schedule: Schedule = vec![
+        press(203, "buy_remove"),
+        at(229, LifeEvent::ProgressSaveKilledBeforeCommit),
+        press(234, "ask_feast"),
+        at(259, LifeEvent::ProgressSave),
+        at(351, LifeEvent::RollbackPrevious),
+    ];
+    let report = run_case(2796, &schedule).expect("run");
+    assert!(report.violations.is_empty(), "{:#?}", report.violations);
+    assert!(report.restores.contains(&Restore::Progress(0)));
 }

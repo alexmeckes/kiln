@@ -11,7 +11,10 @@
 //!   [`DeviceLife`] call `committed(slot, &durable_view(world_at_capture))`. An exact save
 //!   never calls it. A progress commit also drops an older exact slot: a host that kept
 //!   one could restore a world older than the journal's compaction floor (logged as an
-//!   engine issue by PS-4b; `docs/platform-services.md` J5 is silent on it).
+//!   engine issue by PS-4b; `docs/platform-services.md` J5 is silent on it). A write that
+//!   completed but whose commit the process never reported stays restorable (cw04); when a
+//!   launch restores from it the commit is reported then, with the view captured with it,
+//!   so the journal retains every grant above its mark for a later rollback to that slot.
 //! * A relaunch builds a new driver from the persisted journal and restores the engine from
 //!   the exact slot when the installed build matches and the checkpoint admits, otherwise
 //!   from the newest restorable progress slot, otherwise from a fresh world.
@@ -438,6 +441,7 @@ impl DeviceLife {
             save,
             generation,
             lineage: Lineage::default(),
+            unreported_commit: None,
         });
         device.storage.exact = None;
         self.adopted_cloud = true;
@@ -501,6 +505,24 @@ impl DeviceLife {
         host.attach(&engine, launch)?;
         for slot in std::mem::take(&mut self.retire_next) {
             host.host_mut().slot_retired(slot);
+        }
+        // A save that landed but was never committed is now the world's own history: report
+        // its commit, so a later rollback to this slot finds every grant above its mark.
+        if let Restore::Progress(slot) = restore
+            && let Some(view) = host.device_mut().storage.slots[usize::from(slot)]
+                .as_mut()
+                .and_then(|saved| saved.unreported_commit.take())
+        {
+            self.obs
+                .committed_finish
+                .extend(view.finish_queue.iter().cloned());
+            if let Err(error) = host.host_mut().committed(slot, &view) {
+                self.obs.violate(
+                    host.tick(),
+                    "I6",
+                    format!("committed refused restored slot {slot}: {error}"),
+                );
+            }
         }
         host.persist_journal();
         self.process = Some(Process { engine, host });
@@ -753,10 +775,12 @@ impl DeviceLife {
         let generation = self.generation;
         let storage = &mut host.device_mut().storage;
         let slot = pick_slot(storage);
+        let committing = mode == SaveMode::Commit;
         storage.slots[slot] = Some(SavedProgress {
             save,
             generation,
             lineage,
+            unreported_commit: (!committing).then(|| view.clone()),
         });
         if storage
             .exact
@@ -765,7 +789,7 @@ impl DeviceLife {
         {
             storage.exact = None;
         }
-        if mode == SaveMode::KilledBeforeCommit {
+        if !committing {
             return true;
         }
         self.obs
