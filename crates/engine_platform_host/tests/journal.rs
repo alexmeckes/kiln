@@ -629,6 +629,77 @@ fn j11_redelivery_after_a_floor_supersedes_and_owned_purchases_report_already_ow
 }
 
 #[test]
+fn j11_redelivery_answered_in_the_floor_frame_still_supersedes() {
+    // EI-408: the attach's unfinished refresh is answered by the first poll, in the same
+    // `before_step` that delivers the floor. The old entry is not "above the mark" once
+    // the queued floor counts, so the redelivery must replace it (J9, cw15).
+    let mut first = Rig::attached(Platform::Ios);
+    first
+        .script
+        .queue(ev::purchase("6101", "com.fixture.coin_pack"));
+    first.pump();
+    first.persist();
+    let mut fresh = Rig::with(
+        config(Platform::Ios),
+        first.saved_journal.clone(),
+        engine(false),
+    );
+    fresh
+        .script
+        .queue(ev::purchase("6101", "com.fixture.coin_pack"));
+    fresh.start();
+    assert!(
+        fresh
+            .carried
+            .iter()
+            .any(|m| m.message.kind() == HostKind::JournalFloor)
+    );
+    fresh.persist();
+    let journal: serde_json::Value =
+        serde_json::from_slice(fresh.saved_journal.as_ref().unwrap()).unwrap();
+    let entries = journal["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0]["seq"], 2,
+        "the redelivery replaced the old entry"
+    );
+    fresh.ticks(2);
+    fresh.step(&["drain"]).unwrap();
+    assert_eq!(fresh.coins(), 100, "redelivered and granted once");
+}
+
+#[test]
+fn j04_refinish_when_only_the_ledger_marks_it_finished() {
+    // EI-409: the journal is gone, the world's ledger shows the id Finished, and the store
+    // still lists it unacknowledged: exactly one finish, once per session.
+    let mut old = Rig::attached(Platform::Android);
+    old.script.queue(ev::purchase("token-9", "remove_wait"));
+    old.pump();
+    old.persist();
+    old.ticks(2);
+    old.step(&["drain"]).unwrap();
+    old.commit(0);
+    old.script.queue(ev::finished("token-9", FinishStatus::Ok));
+    old.ticks(3);
+    assert_eq!(
+        old.view().transaction_state("token-9"),
+        Some(TxState::Finished)
+    );
+    let Rig { engine, .. } = old;
+    let mut rig = Rig::with(config(Platform::Android), None, engine);
+    rig.start();
+    let before = rig.script.finishes().len();
+    rig.script.queue(ev::purchase("token-9", "remove_wait"));
+    rig.script.queue(ev::purchase("token-9", "remove_wait"));
+    rig.ticks(3);
+    assert_eq!(rig.script.finishes().len(), before + 1);
+    assert_eq!(
+        rig.script.finishes().last().unwrap().store_transaction_id,
+        "token-9"
+    );
+}
+
+#[test]
 fn j11_revocation_with_a_full_inbox_is_redelivered_until_applied() {
     // EI-363: `purchases.revoked` with a full inbox changes nothing and records
     // `deferred_capacity`, so the driver keeps redelivering until the ledger shows Revoked.

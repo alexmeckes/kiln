@@ -66,7 +66,6 @@ pub use journal::peek_live_ops;
 /// Request ids the driver issues itself (the launch consent gather) start here, far above
 /// any simulation request id (at most 2^53 - 1).
 pub const INTERNAL_REQUEST_BASE: u64 = 1 << 60;
-const INTERNAL_GATHER: u64 = INTERNAL_REQUEST_BASE;
 const MAX_LOG_LINES: usize = 128;
 const MAX_REQUEST_LOG: usize = 256;
 const MAX_SHOWS: usize = 128;
@@ -279,6 +278,8 @@ pub struct PlatformHost {
     refresh_serial: u64,
     refresh_basis: BTreeMap<u64, u64>,
     internal_serial: u64,
+    /// The id of the launch consent gather this attach dispatched.
+    gather_id: Option<u64>,
 
     seen_stores: BTreeSet<String>,
     refinish: BTreeSet<String>,
@@ -312,6 +313,14 @@ enum LaunchGather {
     Due,
     Running,
     Done,
+}
+
+/// Append to the host log, dropping the oldest line past [`MAX_LOG_LINES`].
+fn push_log(log: &mut Vec<String>, line: String) {
+    if log.len() >= MAX_LOG_LINES {
+        log.remove(0);
+    }
+    log.push(line);
 }
 
 impl PlatformHost {
@@ -367,6 +376,7 @@ impl PlatformHost {
             refresh_serial: 0,
             refresh_basis: BTreeMap::new(),
             internal_serial: 0,
+            gather_id: None,
             seen_stores: BTreeSet::new(),
             refinish: BTreeSet::new(),
             refinished: BTreeSet::new(),
@@ -406,10 +416,7 @@ impl PlatformHost {
     }
 
     pub(crate) fn note(&mut self, line: String) {
-        if self.log.len() >= MAX_LOG_LINES {
-            self.log.remove(0);
-        }
-        self.log.push(line);
+        push_log(&mut self.log, line);
     }
     fn replay(&self) -> bool {
         self.cfg.mode == HostMode::Replay
@@ -960,7 +967,7 @@ impl PlatformHost {
                 Offer::Full => blocked = true,
                 Offer::Never => {
                     let kind = self.outbox[index].msg.kind().name();
-                    self.log.push(format!("dropped an oversize {kind} message"));
+                    self.note(format!("dropped an oversize {kind} message"));
                     self.outbox.remove(index);
                 }
             }

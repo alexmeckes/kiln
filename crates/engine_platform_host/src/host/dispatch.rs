@@ -450,8 +450,10 @@ impl PlatformHost {
         if self.launch_gather == LaunchGather::Due {
             self.launch_gather = LaunchGather::Running;
             self.internal_serial += 1;
+            let id = INTERNAL_REQUEST_BASE + self.internal_serial - 1;
+            self.gather_id = Some(id);
             self.provider.dispatch(&port::OutboundRequest {
-                id: INTERNAL_REQUEST_BASE + self.internal_serial - 1,
+                id,
                 kind: RequestKind::ConsentGather.name().to_owned(),
                 params: Value::Object(Map::new()),
             });
@@ -487,9 +489,11 @@ impl PlatformHost {
             };
             let due = entry.finish_retry_at.is_none_or(|at| host_ms >= at);
             let refinish = self.refinish.contains(store_id);
-            if (entry.finish_allowed && !entry.finished && due) || (entry.finished && refinish) {
-                entry.finish_inflight = !entry.finished;
-                if !entry.finished {
+            // `refinish` is only set for an id the journal or the world's ledger already
+            // marks finished, so it needs no journal entry to say so (J4).
+            if refinish || (entry.finish_allowed && !entry.finished && due) {
+                if !refinish {
+                    entry.finish_inflight = true;
                     entry.finish_retry_at = Some(host_ms + timing::FINISH_RETRY_MS);
                 }
                 sends.push((store_id.clone(), *consume));

@@ -4,7 +4,7 @@
 //! change driver bookkeeping, and never calls a provider method other than `poll`.
 use super::journal::Body;
 use super::timing::{self, AdSlot};
-use super::{INTERNAL_GATHER, LaunchGather, MAX_SHOWS, PlatformHost, Show, ShowPhase, Tag};
+use super::{LaunchGather, MAX_SHOWS, PlatformHost, Show, ShowPhase, Tag};
 use crate::port::{self, ProviderEvent};
 use engine_numeric::BigNum;
 use engine_platform::PlatformView;
@@ -122,7 +122,9 @@ impl PlatformHost {
             }
             ProviderEvent::ConsentFormDismissed(dismissed) => {
                 self.touch(dismissed.id);
-                if dismissed.id == INTERNAL_GATHER && self.launch_gather == LaunchGather::Running {
+                if self.gather_id == Some(dismissed.id)
+                    && self.launch_gather == LaunchGather::Running
+                {
                     self.launch_gather = LaunchGather::Done;
                 }
             }
@@ -189,7 +191,7 @@ impl PlatformHost {
     }
 
     fn on_result(&mut self, view: &PlatformView<'_>, result: port::ResultEvent) {
-        if result.id == INTERNAL_GATHER {
+        if self.gather_id == Some(result.id) {
             if self.launch_gather == LaunchGather::Running {
                 self.launch_gather = LaunchGather::Done;
             }
@@ -342,10 +344,13 @@ impl PlatformHost {
                 && now.saturating_sub(cleared) >= timing::MISSING_DISMISS_MS
             {
                 show.dismissed_ms = Some(now);
-                self.log.push(format!(
-                    "synthesized ads.dismissed {id}: none arrived {} ms after surface_cleared",
-                    timing::MISSING_DISMISS_MS
-                ));
+                super::push_log(
+                    &mut self.log,
+                    format!(
+                        "synthesized ads.dismissed {id}: none arrived {} ms after surface_cleared",
+                        timing::MISSING_DISMISS_MS
+                    ),
+                );
             }
             let Some(dismissed) = show.dismissed_ms else {
                 continue;
@@ -428,7 +433,11 @@ impl PlatformHost {
             })
         });
         let first = self.seen_stores.insert(store_id.clone());
-        let mark = view.mark(&self.instance).unwrap_or(0);
+        // J2's threshold: above the world's mark and any floor the driver has queued.
+        let mark = view
+            .mark(&self.instance)
+            .unwrap_or(0)
+            .max(self.pending_floor.unwrap_or(0));
         let world = view.transaction_state(&tx_id);
         let existing = self.journal.find_store(&store_id);
         let finished = world == Some(TxState::Finished)
