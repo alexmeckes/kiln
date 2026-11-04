@@ -14,12 +14,15 @@
 //! * [`consent`]: UMP/TCF/GPP/ATT to consent facets and Firebase consent types.
 //! * [`host`]: [`PlatformHost`], [`PlatformProvider`], the journal, the lane budget and
 //!   the driver timing.
+//! * [`mock`]: the deterministic stand-in for the device: `MockProvider`, `MockHost`,
+//!   `mock::drive` and `DeviceLife`.
 //!
 //! A game factory never links this crate; only `engine_desktop`, `engine_web` and
-//! `engine_cli` do. The mock provider (`mock`) is added by PS-4b.
+//! `engine_cli` do.
 pub mod bindings;
 pub mod consent;
 pub mod host;
+pub mod mock;
 pub mod port;
 
 pub use host::provider::{Capabilities, PlatformProvider};
