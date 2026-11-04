@@ -447,7 +447,9 @@ fn resume_coins(value: &Coins) -> Result<ProgressResources, String> {
     Ok(resources)
 }
 
-pub const ACTIONS: [&str; 14] = [
+pub const ACTIONS: [&str; 16] = [
+    "boom",
+    "hold",
     "ask_feast",
     "ask_bonus",
     "buy_pack",
@@ -612,19 +614,24 @@ fn game_system(world: &mut EngineWorld, input: &InputState) -> Result<(), String
         )
         .map_err(|e| format!("{e:?}"))?;
     }
+    if pressed("boom") {
+        return Err("boom".into());
+    }
     // Take every resolved request the game asked for.
     let mut ids = world
         .resource::<Fixture>()
         .map_or_else(Vec::new, |f| f.asked.clone());
     ids.append(&mut asked);
     let mut results = Vec::new();
-    ids.retain(|id| match api::take_result(world, RequestId(*id)) {
-        Some(outcome) => {
-            results.push((*id, outcome));
-            false
-        }
-        None => true,
-    });
+    if !pressed("hold") {
+        ids.retain(|id| match api::take_result(world, RequestId(*id)) {
+            Some(outcome) => {
+                results.push((*id, outcome));
+                false
+            }
+            None => true,
+        });
+    }
     let mut log = Vec::new();
     let mut coins = 0;
     if pressed("drain") {
@@ -727,6 +734,10 @@ pub struct Rig {
     /// The journal bytes of the last write the rig persisted.
     pub saved_journal: Option<Vec<u8>>,
     pub steps_ok: u64,
+    /// The version of a write taken with `journal_json` and not yet confirmed.
+    pub pending_write: Option<u64>,
+    /// Every platform message any step carried, in order.
+    pub carried: Vec<Decoded>,
 }
 
 impl Rig {
@@ -744,6 +755,8 @@ impl Rig {
             lane: Vec::new(),
             saved_journal: journal,
             steps_ok: 0,
+            pending_write: None,
+            carried: Vec::new(),
         }
     }
     /// A host with a clock sample and environment already reported, attached.
@@ -752,8 +765,14 @@ impl Rig {
         rig.start();
         rig
     }
-    /// Report the host-core facts, attach, then step until the queue drains.
+    /// Report the host-core facts, answer the consent update, attach, then step until the
+    /// queue drains.
     pub fn start(&mut self) {
+        self.script
+            .queue(ProviderEvent::ConsentInfo(Box::new(ev::consent_info(
+                ConsentState::NotRequired,
+                true,
+            ))));
         self.host
             .host_fact(HostFact::Clock(clock(1_790_000_000_000, 5_000)));
         self.host.host_fact(HostFact::Environment(HostEnvironment {
@@ -781,9 +800,11 @@ impl Rig {
             .before_step(self.engine.world(), &mut input, self.ms)
             .map_err(|e| e.to_string())?;
         self.lane = input.messages.clone();
+        let lane_decoded = self.lane_messages();
         match self.engine.step(input) {
             Ok(()) => {
                 self.steps_ok += 1;
+                self.carried.extend(lane_decoded);
                 self.host
                     .after_step(self.engine.world(), self.ms)
                     .map_err(|e| e.to_string())
@@ -805,6 +826,18 @@ impl Rig {
     /// Advance the host clock without stepping.
     pub fn wait(&mut self, ms: u64) {
         self.ms += ms;
+    }
+    /// `pump` at the current clock plus 16 ms.
+    pub fn pump(&mut self) {
+        self.ms += 16;
+        self.host.pump(self.engine.world(), self.ms).expect("pump");
+    }
+    /// The journal image the driver would write now, decoded.
+    pub fn journal_json(&mut self) -> Option<Value> {
+        let write = self.host.take_journal_write()?;
+        let value = serde_json::from_slice(&write.bytes).expect("journal json");
+        self.pending_write = Some(write.version);
+        Some(value)
     }
     /// Step until two consecutive steps carry no platform message.
     pub fn settle(&mut self) {
@@ -849,6 +882,14 @@ impl Rig {
             .map(|m| engine_platform::wire::decode(m).expect("lane decodes"))
             .collect()
     }
+    /// The seqs of every ad reward any successful step carried.
+    pub fn carried_rewards(&self) -> Vec<u64> {
+        self.carried
+            .iter()
+            .filter(|m| m.message.kind() == HostKind::AdsReward)
+            .filter_map(|m| m.seq)
+            .collect()
+    }
     pub fn fixture(&self) -> &Fixture {
         self.engine.world().resource::<Fixture>().expect("fixture")
     }
@@ -874,4 +915,67 @@ impl Rig {
         let view = self.durable();
         self.host.committed(slot, &view).expect("committed");
     }
+}
+
+/// One complete rewarded show: asked, presented, rewarded, dismissed; the reward is
+/// persisted and granted, and the game drains it. Returns the show's request id.
+pub fn earn_reward(rig: &mut Rig) -> u64 {
+    rig.step(&["ask_feast"]).unwrap();
+    let id = rig.script.dispatches().last().expect("dispatch").id;
+    let unit = rig.script.dispatches().last().unwrap().params["unit_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    rig.script.queue(ev::presented(id));
+    rig.script.queue(ev::reward(id, &unit));
+    rig.script.queue(ev::dismissed(id));
+    rig.tick();
+    rig.persist();
+    rig.tick();
+    rig.step(&["drain"]).unwrap();
+    rig.tick();
+    id
+}
+
+/// A fresh fixture engine whose ledger holds a mark of `mark` for `instance`, made the way
+/// a restored save would carry it: a session start, then a floor.
+pub fn engine_with_mark(instance: Uuid, mark: u64) -> Engine {
+    let mut engine = engine(false);
+    let session = Uuid::from_u128(0xfeed);
+    let input = |m: Vec<InputMessage>| InputState {
+        actions: BTreeMap::new(),
+        messages: m,
+    };
+    let info = SessionInfo {
+        instance,
+        platform: Platform::Mock,
+        app_version: "1".into(),
+        build: 1,
+        os: "os".into(),
+        device_class: DeviceClass::Phone,
+        locale: "en".into(),
+        test_mode: false,
+        capabilities: BTreeMap::new(),
+        launch: Launch {
+            cold: true,
+            from_notification: None,
+            previous_exit: PreviousExit::Clean,
+            adopted_cloud: None,
+        },
+    };
+    engine
+        .step(input(vec![
+            HostMessage::Session(info).to_input_message(session, None),
+        ]))
+        .expect("session");
+    engine
+        .step(input(vec![
+            HostMessage::JournalFloor(JournalFloor {
+                instance,
+                seq: mark,
+            })
+            .to_input_message(session, None),
+        ]))
+        .expect("floor");
+    engine
 }

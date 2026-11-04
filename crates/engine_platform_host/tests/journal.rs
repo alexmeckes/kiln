@@ -1,0 +1,657 @@
+//! The host journal rules J1 to J12 (`docs/platform-services.md`, "Host journal rules").
+mod support;
+use engine_platform::durable::DurableView;
+use engine_platform::state::PlatformState;
+use engine_platform::wire::*;
+use engine_platform_host::port::{self, ProviderEvent};
+use engine_platform_host::{HostFact, Lifecycle, peek_live_ops};
+use serde_json::json;
+use std::collections::BTreeMap;
+use support::*;
+
+/// The `ads.reward` grants a lane carries.
+fn rewards(rig: &Rig) -> Vec<u64> {
+    rig.lane_messages()
+        .into_iter()
+        .filter(|m| m.message.kind() == HostKind::AdsReward)
+        .filter_map(|m| m.seq)
+        .collect()
+}
+
+fn started_show(rig: &mut Rig) -> (u64, String) {
+    rig.step(&["ask_feast"]).unwrap();
+    let dispatch = rig.script.dispatches().last().cloned().expect("dispatch");
+    (
+        dispatch.id,
+        dispatch.params["unit_id"].as_str().unwrap().to_owned(),
+    )
+}
+
+#[test]
+fn j01_inject_only_after_persist() {
+    let mut rig = Rig::attached(Platform::Ios);
+    let (id, unit) = started_show(&mut rig);
+    rig.script.queue(ev::reward(id, &unit));
+    rig.tick();
+    // Journaled, not persisted: nothing is injected, however many steps pass.
+    rig.ticks(3);
+    assert!(rewards(&rig).is_empty());
+    let write = rig.host.take_journal_write().expect("a write is offered");
+    // Written but not confirmed: still nothing.
+    rig.tick();
+    assert!(rewards(&rig).is_empty());
+    rig.host.journal_persisted(write.version);
+    rig.tick();
+    assert_eq!(rewards(&rig), [1]);
+    rig.tick();
+    assert!(rewards(&rig).is_empty(), "granted once");
+}
+
+#[test]
+fn j01_second_reward_for_same_show_dropped() {
+    let mut rig = Rig::attached(Platform::Ios);
+    let (id, unit) = started_show(&mut rig);
+    rig.script.queue(ev::reward(id, &unit));
+    rig.script.queue(ev::reward(id, &unit));
+    rig.script.queue(ev::reward(id + 100, &unit));
+    rig.tick();
+    let journal = rig.journal_json().expect("write");
+    assert_eq!(journal["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(journal["next_seq"], 2);
+    let log = rig.host.host_log().join("\n");
+    assert!(log.contains("repeated ads.reward"), "{log}");
+    assert!(log.contains("never dispatched"), "{log}");
+}
+
+#[test]
+fn j02_inject_above_mark_in_order() {
+    let mut first = Rig::attached(Platform::Ios);
+    for _ in 0..3 {
+        earn_reward(&mut first);
+    }
+    let journal = first.saved_journal.clone().expect("journal");
+    // A world that already holds seq 1 gets 2 and 3, in order, within the lane budget.
+    let instance = first.host.instance();
+    let mut rig = Rig::with(
+        config(Platform::Ios),
+        Some(journal),
+        engine_with_mark(instance, 1),
+    );
+    rig.start();
+    assert_eq!(rig.carried_rewards(), [2, 3]);
+    rig.step(&["drain"]).unwrap();
+    assert_eq!(rig.coins(), 20);
+}
+
+#[test]
+fn j03_commit_on_progress_write_only() {
+    let mut rig = Rig::attached(Platform::Android);
+    rig.script.queue(ev::purchase("token-1", "coin_pack"));
+    rig.pump();
+    rig.persist();
+    rig.ticks(2);
+    rig.step(&["drain"]).unwrap();
+    assert_eq!(rig.coins(), 100);
+    // Granted in the world, but nothing durable: no finish, however long it takes.
+    rig.wait(120_000);
+    rig.ticks(3);
+    assert!(rig.script.finishes().is_empty());
+    // A progress write whose view does not list the id finishes nothing either.
+    rig.host.committed(0, &DurableView::default()).unwrap();
+    assert!(rig.script.finishes().is_empty());
+    // Slots are 0 to 3.
+    assert!(rig.host.committed(4, &DurableView::default()).is_err());
+    // The durable progress save lists it: the store token is finished, consumed.
+    rig.commit(0);
+    assert_eq!(
+        rig.script.finishes(),
+        [port::Finish {
+            store_transaction_id: "token-1".into(),
+            consume: true
+        }]
+    );
+}
+
+#[test]
+fn j04_finish_retry_and_reinject() {
+    let mut rig = Rig::attached(Platform::Android);
+    rig.script.queue(ev::purchase("token-2", "remove_wait"));
+    rig.pump();
+    rig.persist();
+    rig.ticks(2);
+    rig.step(&["drain"]).unwrap();
+    rig.commit(0);
+    let at = rig.ms;
+    assert_eq!(rig.script.finishes().len(), 1);
+    assert!(
+        !rig.script.finishes()[0].consume,
+        "a non-consumable is acknowledged"
+    );
+    // Unanswered: no retry before 60 s, one after.
+    rig.ms = at + 59_000;
+    rig.tick();
+    assert_eq!(rig.script.finishes().len(), 1);
+    rig.ms = at + 60_100;
+    rig.tick();
+    assert_eq!(rig.script.finishes().len(), 2);
+    // Play's ITEM_NOT_OWNED is a failed finish: retried 60 s after the failure.
+    rig.script
+        .queue(ev::finish_failed("token-2", "ITEM_NOT_OWNED"));
+    rig.tick();
+    let failed_at = rig.ms;
+    rig.ms = failed_at + 30_000;
+    rig.tick();
+    assert_eq!(rig.script.finishes().len(), 2);
+    rig.ms = failed_at + 60_100;
+    rig.tick();
+    assert_eq!(rig.script.finishes().len(), 3);
+    // The store answers: the entry is finished and `purchases.finished` is injected until
+    // the ledger shows the id Finished. A faulted step carries it again.
+    rig.script
+        .queue(ev::finished("token-2", FinishStatus::UnknownTransaction));
+    rig.pump();
+    let mut carried = Vec::new();
+    assert!(rig.step(&["bogus"]).is_err());
+    carried.push(rig.lane_kinds());
+    rig.tick();
+    carried.push(rig.lane_kinds());
+    rig.tick();
+    carried.push(rig.lane_kinds());
+    assert_eq!(
+        carried,
+        [
+            vec!["purchases.finished"],
+            vec!["purchases.finished"],
+            Vec::<&str>::new()
+        ]
+    );
+    assert_eq!(
+        rig.view().transaction_state("token-2"),
+        Some(TxState::Finished)
+    );
+    // The store still lists it unacknowledged (a stale Play cache): finished once more,
+    // once per session.
+    let before = rig.script.finishes().len();
+    rig.script.queue(ev::purchase("token-2", "remove_wait"));
+    rig.script.queue(ev::purchase("token-2", "remove_wait"));
+    rig.tick();
+    rig.tick();
+    assert_eq!(rig.script.finishes().len(), before + 1);
+    rig.attach();
+    rig.script.queue(ev::purchase("token-2", "remove_wait"));
+    rig.settle();
+    assert_eq!(
+        rig.script.finishes().len(),
+        before + 2,
+        "again in a later session"
+    );
+}
+
+#[test]
+fn j05_compact_below_every_slot() {
+    let mut rig = Rig::attached(Platform::Ios);
+    for _ in 0..3 {
+        earn_reward(&mut rig);
+    }
+    let seqs = |rig: &mut Rig| -> Vec<u64> {
+        rig.host.slot_retired(3);
+        let journal = rig.journal_json().expect("write");
+        journal["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["seq"].as_u64().unwrap())
+            .collect()
+    };
+    let instance = rig.host.instance();
+    let view = move |mark: u64| DurableView {
+        instance_marks: BTreeMap::from([(instance, mark)]),
+        ..DurableView::default()
+    };
+    rig.host.committed(0, &view(3)).unwrap();
+    // Only slot 0 is retained: everything it covers compacts.
+    assert!(seqs(&mut rig).is_empty());
+    // Three more, then two slots with different marks.
+    for _ in 0..3 {
+        earn_reward(&mut rig);
+    }
+    rig.host.committed(1, &view(4)).unwrap();
+    rig.host.committed(0, &view(6)).unwrap();
+    assert_eq!(
+        seqs(&mut rig),
+        [5, 6],
+        "nothing above the older slot's mark compacts"
+    );
+    rig.host.slot_retired(1);
+    assert!(seqs(&mut rig).is_empty());
+}
+
+#[test]
+fn j06_backlog_soft_and_hard_bounds() {
+    let mut rig = Rig::attached(Platform::Ios);
+    // 512 unfinished store transactions journaled (and not yet persisted, so none is
+    // injected): the soft bound.
+    for i in 0..512 {
+        rig.script
+            .queue(ev::purchase(&format!("t{i}"), "com.fixture.coin_pack"));
+    }
+    rig.pump();
+    rig.script.clear();
+    rig.step(&["ask_feast"]).unwrap();
+    rig.step(&["buy_pack"]).unwrap();
+    rig.ticks(2);
+    assert!(
+        rig.script.dispatches().is_empty(),
+        "no request is dispatched at the soft bound"
+    );
+    let outcomes: Vec<_> = rig
+        .fixture()
+        .results
+        .iter()
+        .map(|(_, o)| o.clone())
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            Outcome::Failed {
+                reason: FailReason::Backlog
+            },
+            Outcome::Failed {
+                reason: FailReason::Backlog
+            }
+        ]
+    );
+    // An ad reward is always journaled, even at the soft bound.
+    // The hard bound: 640 entries; later store callbacks are dropped, unjournaled.
+    for i in 512..700 {
+        rig.script
+            .queue(ev::purchase(&format!("t{i}"), "com.fixture.coin_pack"));
+    }
+    rig.pump();
+    let journal = rig.journal_json().expect("write");
+    assert_eq!(journal["entries"].as_array().unwrap().len(), 640);
+    assert_eq!(journal["next_seq"], 641);
+    assert!(rig.host.host_log().join("\n").contains("hard bound"));
+}
+
+fn result_of(rig: &Rig, id: u64) -> Option<Outcome> {
+    rig.fixture()
+        .results
+        .iter()
+        .find(|(request, _)| *request == id)
+        .map(|(_, outcome)| outcome.clone())
+}
+
+fn receipts(rig: &Rig) -> Vec<ReceiptCode> {
+    rig.engine
+        .world()
+        .resource::<PlatformState>()
+        .unwrap()
+        .receipts
+        .ring
+        .iter()
+        .map(|r| r.code)
+        .collect()
+}
+
+#[test]
+fn j07_reward_hold_and_late_reward() {
+    let mut rig = Rig::attached(Platform::Ios);
+    // No reward: `closed{rewarded: false}` only 2,000 ms after dismissal.
+    let (id, unit) = started_show(&mut rig);
+    rig.script.queue(ev::presented(id));
+    rig.script.queue(ev::dismissed(id));
+    rig.tick();
+    let dismissed = rig.ms;
+    rig.ms = dismissed + 1_900;
+    rig.step(&["hold"]).unwrap();
+    rig.step(&["hold"]).unwrap();
+    assert!(rig.lane_kinds().is_empty());
+    rig.ms = dismissed + 2_000;
+    rig.step(&["hold"]).unwrap();
+    assert_eq!(rig.lane_kinds(), ["request.result"]);
+    rig.step(&["hold"]).unwrap();
+    // The world keeps the record: the game has not taken the result yet.
+    let closed = rig
+        .view()
+        .requests()
+        .find(|r| r.id == id)
+        .map(|r| r.state.clone());
+    assert_eq!(
+        closed,
+        Some(engine_platform::state::RequestState::Done {
+            outcome: Outcome::Closed { rewarded: false }
+        })
+    );
+    // The reward arrives after the terminal result: still granted, as a late reward.
+    rig.script.queue(ev::reward(id, &unit));
+    rig.step(&["hold"]).unwrap();
+    rig.persist();
+    rig.step(&["hold"]).unwrap();
+    rig.tick();
+    assert_eq!(rig.carried_rewards(), [1]);
+    assert!(receipts(&rig).contains(&ReceiptCode::LateReward));
+
+    // A reward during the hold: grant first, then `closed{rewarded: true}`, in one step.
+    let (id, unit) = started_show(&mut rig);
+    rig.script.queue(ev::presented(id));
+    rig.script.queue(ev::dismissed(id));
+    rig.tick();
+    let dismissed = rig.ms;
+    rig.ms = dismissed + 1_000;
+    rig.script.queue(ev::reward(id, &unit));
+    rig.tick();
+    assert_eq!(
+        result_of(&rig, id),
+        None,
+        "not before the grant is persisted"
+    );
+    rig.persist();
+    rig.tick();
+    let order: Vec<_> = rig
+        .lane_messages()
+        .into_iter()
+        .map(|m| match m.message {
+            HostMessage::AdsReward(_) => "reward".to_owned(),
+            HostMessage::RequestResult { outcome, .. } => format!("{outcome:?}"),
+            other => other.kind().name().to_owned(),
+        })
+        .collect();
+    assert_eq!(order, ["reward", "Closed { rewarded: true }"]);
+}
+
+#[test]
+fn j07_missing_dismiss_resolves_after_foreground() {
+    let mut rig = Rig::attached(Platform::Ios);
+    let (id, unit) = started_show(&mut rig);
+    rig.script.queue(ev::presented(id));
+    rig.script.queue(ev::reward(id, &unit));
+    rig.tick();
+    // The ad is on screen: the host is OBSCURED until the surface clears.
+    rig.script.queue(ev::surface_cleared(id));
+    rig.tick();
+    let cleared = rig.ms;
+    rig.persist();
+    rig.ms = cleared + 4_900;
+    rig.ticks(2);
+    assert_eq!(result_of(&rig, id), None, "5,000 ms have not passed");
+    rig.ms = cleared + 5_000;
+    rig.ticks(3);
+    assert_eq!(
+        result_of(&rig, id),
+        Some(Outcome::Closed { rewarded: true })
+    );
+    assert!(
+        rig.host
+            .host_log()
+            .join("\n")
+            .contains("synthesized ads.dismissed")
+    );
+    // A real dismissal that arrives later is dropped.
+    rig.script.queue(ev::dismissed(id));
+    rig.tick();
+    assert!(
+        rig.host
+            .host_log()
+            .join("\n")
+            .contains("late ads.dismissed")
+    );
+}
+
+#[test]
+fn j08_faulted_step_dispatches_nothing() {
+    let mut rig = Rig::attached(Platform::Ios);
+    rig.script.clear();
+    // The engine faults inside the step that asked for an ad and emitted an event.
+    assert!(rig.step(&["ask_feast", "event_level", "boom"]).is_err());
+    assert!(rig.script.dispatches().is_empty());
+    assert!(rig.script.effects().is_empty());
+    // A host that reports a fault never has the step dispatched, even if it calls
+    // `after_step` anyway; the work is still pending in the world, so the next good step
+    // dispatches it once.
+    let mut rig = Rig::attached(Platform::Ios);
+    rig.script.clear();
+    rig.step(&["ask_feast", "event_level"]).unwrap();
+    let dispatched = rig.script.dispatches().len();
+    assert_eq!(dispatched, 1);
+    rig.ms += 16;
+    let mut input = engine_core::InputState::default();
+    input.actions.insert("buy_pack".into(), 1.);
+    rig.host
+        .before_step(rig.engine.world(), &mut input, rig.ms)
+        .unwrap();
+    rig.engine.step(input).unwrap();
+    rig.host.step_failed();
+    rig.host.after_step(rig.engine.world(), rig.ms).unwrap();
+    assert_eq!(rig.script.dispatches().len(), dispatched);
+    rig.tick();
+    assert_eq!(rig.script.dispatches().len(), dispatched + 1);
+}
+
+#[test]
+fn j09_fresh_world_and_gap_floors() {
+    let mut first = Rig::attached(Platform::Ios);
+    for _ in 0..8 {
+        earn_reward(&mut first);
+    }
+    let instance = first.host.instance();
+    // A recovery restart from no save: floor at the journal head, nothing carried over.
+    let mut fresh = Rig::with(
+        config(Platform::Ios),
+        first.saved_journal.clone(),
+        engine(false),
+    );
+    fresh.start();
+    let floors: Vec<_> = fresh
+        .carried
+        .iter()
+        .filter_map(|m| match &m.message {
+            HostMessage::JournalFloor(f) => Some((f.instance, f.seq)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(floors, [(instance, 8)]);
+    assert!(fresh.carried_rewards().is_empty());
+    assert_eq!(fresh.view().mark(&instance), Some(8));
+
+    // A gap left by compaction: the journal no longer holds 1 to 6; a world at mark 3
+    // would stall on seq 7 without the floor.
+    first
+        .host
+        .committed(
+            0,
+            &DurableView {
+                instance_marks: BTreeMap::from([(instance, 6)]),
+                ..DurableView::default()
+            },
+        )
+        .unwrap();
+    first.persist();
+    let mut gap = Rig::with(
+        config(Platform::Ios),
+        first.saved_journal.clone(),
+        engine_with_mark(instance, 3),
+    );
+    gap.start();
+    let floors: Vec<_> = gap
+        .carried
+        .iter()
+        .filter_map(|m| match &m.message {
+            HostMessage::JournalFloor(f) => Some(f.seq),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(floors, [6]);
+    assert_eq!(gap.carried_rewards(), [7, 8]);
+    gap.step(&["drain"]).unwrap();
+    assert_eq!(gap.coins(), 20);
+}
+
+#[test]
+fn j10_requeue_until_boundary_advances() {
+    let mut rig = Rig::attached(Platform::Ios);
+    let sample = clock(1_790_000_100_000, 105_000);
+    rig.host.host_fact(HostFact::Clock(sample));
+    // A step that returns Err before admission: the fact is carried again.
+    assert!(rig.step(&["bogus"]).is_err());
+    assert_eq!(rig.lane_kinds(), ["clock.sample"]);
+    assert!(rig.step(&["bogus"]).is_err());
+    assert_eq!(rig.lane_kinds(), ["clock.sample"]);
+    rig.tick();
+    assert_eq!(rig.lane_kinds(), ["clock.sample"]);
+    rig.tick();
+    assert!(
+        rig.lane_kinds().is_empty(),
+        "delivered once the boundary advanced"
+    );
+    // A request result is held the same way.
+    let (id, _) = started_show(&mut rig);
+    rig.script.queue(ev::result(
+        id,
+        Outcome::Failed {
+            reason: FailReason::NoFill,
+        },
+    ));
+    assert!(rig.step(&["bogus"]).is_err());
+    assert_eq!(rig.lane_kinds(), ["request.result"]);
+    rig.tick();
+    rig.tick();
+    assert_eq!(
+        result_of(&rig, id),
+        Some(Outcome::Failed {
+            reason: FailReason::NoFill
+        })
+    );
+}
+
+#[test]
+fn j11_store_dedupe_by_id() {
+    let mut rig = Rig::attached(Platform::Ios);
+    // One callback per id per session, however many times the store repeats it.
+    rig.script
+        .queue(ev::purchase("5001", "com.fixture.coin_pack"));
+    rig.script
+        .queue(ev::purchase("5001", "com.fixture.coin_pack"));
+    rig.pump();
+    let journal = rig.journal_json().expect("write");
+    assert_eq!(journal["entries"].as_array().unwrap().len(), 1);
+    rig.host
+        .journal_persisted(rig.pending_write.take().unwrap());
+    rig.ticks(2);
+    rig.step(&["drain"]).unwrap();
+    assert_eq!(rig.coins(), 100);
+    // A later session: the ledger holds it, so the redelivery creates no entry.
+    rig.attach();
+    rig.script
+        .queue(ev::purchase("5001", "com.fixture.coin_pack"));
+    rig.settle();
+    assert!(
+        rig.journal_json()
+            .is_none_or(|j| j["entries"].as_array().unwrap().len() == 1)
+    );
+    assert_eq!(
+        rig.carried
+            .iter()
+            .filter(|m| m.message.kind() == HostKind::PurchasesTransaction)
+            .count(),
+        1
+    );
+    // A revocation of what the ledger holds is `purchases.revoked`, not a grant.
+    let mut revoked = ev::transaction("5001", "com.fixture.coin_pack");
+    revoked.revoked_utc_ms = Some(1_790_000_500_000);
+    rig.attach();
+    rig.script
+        .queue(ProviderEvent::PurchasesTransaction(revoked));
+    rig.settle();
+    rig.step(&["drain"]).unwrap();
+    assert!(
+        rig.carried
+            .iter()
+            .any(|m| m.message.kind() == HostKind::PurchasesRevoked)
+    );
+    assert!(rig.fixture().log.contains(&"revoked:5001".to_owned()));
+    assert_eq!(
+        rig.carried
+            .iter()
+            .filter(|m| m.message.kind() == HostKind::PurchasesTransaction)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn j12_live_ops_read_before_sdk() {
+    let mut rig = Rig::attached(Platform::Ios);
+    assert_eq!(
+        peek_live_ops(rig.saved_journal.as_deref()),
+        Default::default()
+    );
+    rig.script
+        .queue(ProviderEvent::RemoteConfigValues(port::RemoteValues {
+            refresh_id: None,
+            source: ConfigSource::Network,
+            fetched_utc_ms: 1_790_000_000_000,
+            values: BTreeMap::from([
+                ("engine_min_build".to_owned(), json!(100)),
+                ("engine_recommended_build".to_owned(), json!(120)),
+                ("engine_service_ads_enabled".to_owned(), json!(false)),
+                ("reward_mult".to_owned(), json!(3)),
+            ]),
+        }));
+    rig.pump();
+    rig.persist();
+    // A new process: the values are known before any SDK would start.
+    let journal = rig.saved_journal.clone().unwrap();
+    let ops = peek_live_ops(Some(&journal));
+    assert_eq!(ops.min_build, Some(100));
+    assert_eq!(ops.recommended_build, Some(120));
+    assert!(ops.disabled.contains(&Service::Ads));
+    assert_eq!(peek_live_ops(Some(b"not a journal")), Default::default());
+    let mut next = Rig::with(config(Platform::Ios), Some(journal), engine(false));
+    assert_eq!(next.host.live_ops(), &ops);
+    next.start();
+    // The disabled service is reported unavailable and not enabled for the SDK; the update
+    // is required (this build is 42).
+    let session = next.carried.iter().find_map(|m| match &m.message {
+        HostMessage::Session(info) => Some(info.clone()),
+        _ => None,
+    });
+    let info = session.expect("session");
+    assert_eq!(
+        info.capabilities[&Service::Ads],
+        CapabilityInfo {
+            available: false,
+            reason: Some(UnsupportedReason::RemoteDisabled)
+        }
+    );
+    assert!(info.capabilities[&Service::Purchases].available);
+    let begin = next.script.calls().into_iter().find_map(|c| match c {
+        Call::BeginSession(b) => Some(b),
+        _ => None,
+    });
+    assert!(!begin.unwrap().services[&Service::Ads].enabled);
+    let update = next.carried.iter().find_map(|m| match &m.message {
+        HostMessage::Update(u) => Some(*u),
+        _ => None,
+    });
+    assert_eq!(
+        update,
+        Some(HostUpdate {
+            required: true,
+            recommended: true,
+            min_build: 100,
+            recommended_build: 120
+        })
+    );
+    // A request for the disabled service is never dispatched.
+    next.script.clear();
+    next.step(&["ask_feast"]).unwrap();
+    assert!(next.script.dispatches().is_empty());
+    next.ticks(2);
+    assert_eq!(
+        next.fixture().results.last().map(|(_, o)| o.clone()),
+        Some(Outcome::Unsupported {
+            reason: UnsupportedReason::RemoteDisabled
+        })
+    );
+}
