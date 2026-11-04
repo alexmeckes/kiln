@@ -12,12 +12,23 @@ const OUTLINE = [255, 255, 0];
 const TOLERANCE = 2;
 const close = (a, b) => a.every((value, i) => Math.abs(value - b[i]) <= TOLERANCE);
 const isClear = (colour) => colour[0] === 0 && colour[1] === 0 && colour[2] === 0;
+const hexBytes = (hex) => Uint8Array.from(hex.match(/../g), (byte) => parseInt(byte, 16));
+// Admit the atlas the native case recorded under `sprites`, as ctx.import_texture does there.
+const withAtlas = (run) => (ctx) => {
+  const { id, hex } = ctx.data['texture:sprites'];
+  ctx.renderer.import_texture(id, hexBytes(hex));
+  return run(ctx);
+};
 const draw = async (ctx, label = '') => {
   await ctx.prepareAndDraw();
   return ctx.capture(label);
 };
 const verdict = (name, failures, detail) =>
-  assertion(name, failures.length === 0, failures.length === 0 ? detail : failures.slice(0, 4).join('; '));
+  assertion(
+    name,
+    failures.length === 0,
+    failures.length === 0 ? detail : failures.slice(0, 4).join('; '),
+  );
 
 // Bounding box [x0, y0, x1, y1] and count of the composed pixels `wanted` accepts.
 function find(image, wanted) {
@@ -28,7 +39,12 @@ function find(image, wanted) {
       if (wanted(rgb(image, x, y))) {
         count++;
         bounds = bounds
-          ? [Math.min(bounds[0], x), Math.min(bounds[1], y), Math.max(bounds[2], x), Math.max(bounds[3], y)]
+          ? [
+              Math.min(bounds[0], x),
+              Math.min(bounds[1], y),
+              Math.max(bounds[2], x),
+              Math.max(bounds[3], y),
+            ]
           : [x, y, x, y];
       }
   return { bounds, count };
@@ -68,13 +84,20 @@ async function exact(ctx, size) {
     }
   const receipt = ctx.capabilities().pixel_sprites;
   return [
-    verdict('the frame covers exactly its internal pixels', failures, `${SWEEP * SWEEP} camera positions`),
+    verdict(
+      'the frame covers exactly its internal pixels',
+      failures,
+      `${SWEEP * SWEEP} camera positions`,
+    ),
     verdict('the composed image keeps whole k-pixel blocks', blocks, `${SWEEP * SWEEP} images`),
     verdict('the frame stays exact as the pivot sweeps a texel', pivots, `${SWEEP * SWEEP} pivots`),
     assertion(
       'the receipt counts one snapped camera-plane cutout pixel sprite',
-      receipt.sprites === 1 && receipt.camera_plane === 1 && receipt.cutout === 1 &&
-        receipt.pixel_scale === 'active' && receipt.snapped === 1,
+      receipt.sprites === 1 &&
+        receipt.camera_plane === 1 &&
+        receipt.cutout === 1 &&
+        receipt.pixel_scale === 'active' &&
+        receipt.snapped === 1,
       JSON.stringify(receipt),
     ),
   ];
@@ -86,11 +109,11 @@ const magentaCount = async (ctx, label) => {
 };
 
 export const cases = {
-  'pixel_sprites/exact_16x24': (ctx) => exact(ctx, [16, 24]),
-  'pixel_sprites/exact_15x23': (ctx) => exact(ctx, [15, 23]),
+  'pixel_sprites/exact_16x24': withAtlas((ctx) => exact(ctx, [16, 24])),
+  'pixel_sprites/exact_15x23': withAtlas((ctx) => exact(ctx, [15, 23])),
 
   // A camera-plane sprite has one depth; a tilted one spans both sides of the wall's face.
-  'pixel_sprites/occlusion_pivot': async (ctx) => {
+  'pixel_sprites/occlusion_pivot': withAtlas(async (ctx) => {
     ctx.setCamera('face_on');
     const alone = await magentaCount(ctx, 'plane:alone');
     const behind = await magentaCount(ctx, 'plane:behind');
@@ -110,12 +133,16 @@ export const cases = {
         alone === 384 && behind === 384 && front === 0,
         `alone ${alone}, wall behind ${behind}, wall in front ${front}`,
       ),
-      verdict('a tilted sprite follows quad and pivot depth as native does', failures, JSON.stringify(ctx.data.tilt_counts)),
+      verdict(
+        'a tilted sprite follows quad and pivot depth as native does',
+        failures,
+        JSON.stringify(ctx.data.tilt_counts),
+      ),
     ];
-  },
+  }),
 
   // The outline is the one-pixel square-kernel ring around the 14 × 22 opaque texels.
-  'pixel_sprites/cutout_outline': async (ctx) => {
+  'pixel_sprites/cutout_outline': withAtlas(async (ctx) => {
     ctx.setCamera('outline');
     await ctx.setScene('on');
     const on = await draw(ctx);
@@ -131,16 +158,20 @@ export const cases = {
         if (!(a[0] === b[0] && a[1] === b[1] && a[2] === b[2]) && !close(a, OUTLINE)) differing++;
       }
     return [
-      assertion("a cutout sprite's outline is the 76-pixel ring of its alpha", ring === 76, `${ring} outline pixels`),
+      assertion(
+        "a cutout sprite's outline is the 76-pixel ring of its alpha",
+        ring === 76,
+        `${ring} outline pixels`,
+      ),
       assertion(
         'outline_ids false draws no outline and changes nothing else',
         leaked === 0 && differing === 0,
         `${leaked} outline pixels, ${differing} pixels differ`,
       ),
     ];
-  },
+  }),
 
-  'pixel_sprites/pick_rect': async (ctx) => {
+  'pixel_sprites/pick_rect': withAtlas(async (ctx) => {
     const target = 'e9100000-0000-4000-8000-000000000001';
     const failures = [];
     let probes = 0;
@@ -157,20 +188,46 @@ export const cases = {
         const half = K / 2;
         const cx = Math.floor((x0 + x1) / 2);
         const cy = Math.floor((y0 + y1) / 2);
-        const inside = [[cx, cy], [x0 + half, y0 + half], [x1 - half, y0 + half], [x0 + half, y1 - half], [x1 - half, y1 - half]];
-        const outside = [[x0 - half - 1, cy], [x1 + half + 1, cy], [cx, y0 - half - 1], [cx, y1 + half + 1]];
-        for (const [points, hit] of [[inside, true], [outside, false]])
+        const inside = [
+          [cx, cy],
+          [x0 + half, y0 + half],
+          [x1 - half, y0 + half],
+          [x0 + half, y1 - half],
+          [x1 - half, y1 - half],
+        ];
+        const outside = [
+          [x0 - half - 1, cy],
+          [x1 + half + 1, cy],
+          [cx, y0 - half - 1],
+          [cx, y1 + half + 1],
+        ];
+        for (const [points, hit] of [
+          [inside, true],
+          [outside, false],
+        ])
           for (const [x, y] of points) {
             probes++;
-            const picked = ctx.renderer.pick(ctx.simulation, (x + 0.5) / ctx.surface[0], (y + 0.5) / ctx.surface[1]);
+            const picked = ctx.renderer.pick(
+              ctx.simulation,
+              (x + 0.5) / ctx.surface[0],
+              (y + 0.5) / ctx.surface[1],
+            );
             if ((picked === target) !== hit)
-              failures.push(`residual (${rx},${ry}) pixel (${x},${y}): picked '${picked}', hit expected ${hit}`);
+              failures.push(
+                `residual (${rx},${ry}) pixel (${x},${y}): picked '${picked}', hit expected ${hit}`,
+              );
           }
       }
-    return [verdict('the drawn rectangle picks inside and not just outside', failures, `9 residuals, ${probes} picks`)];
-  },
+    return [
+      verdict(
+        'the drawn rectangle picks inside and not just outside',
+        failures,
+        `9 residuals, ${probes} picks`,
+      ),
+    ];
+  }),
 
-  'pixel_sprites/default_unchanged': async (ctx) => {
+  'pixel_sprites/default_unchanged': withAtlas(async (ctx) => {
     ctx.setCamera('default');
     const plain = await draw(ctx);
     const receipt = ctx.capabilities().pixel_sprites;
@@ -179,12 +236,16 @@ export const cases = {
     let same = plain.width === explicit.width && plain.height === explicit.height;
     for (let i = 0; same && i < plain.data.length; i++) same = plain.data[i] === explicit.data[i];
     return [
-      assertion('a sprite with every default spelled out draws the same pixels', same, 'default and explicit-default'),
+      assertion(
+        'a sprite with every default spelled out draws the same pixels',
+        same,
+        'default and explicit-default',
+      ),
       assertion(
         'default sprites are not pixel sprites',
         receipt.sprites === 0 && receipt.snapped === 0 && receipt.pixel_scale === 'inactive',
         JSON.stringify(receipt),
       ),
     ];
-  },
+  }),
 };

@@ -8,4 +8,12 @@ import { cases as snap } from './snap.mjs';
 import { cases as stability } from './stability.mjs';
 import { cases as toon } from './toon.mjs';
 
-export const cases = { ...fit, ...outline, ...palette, ...pixelSprites, ...snap, ...stability, ...toon };
+export const cases = {
+  ...fit,
+  ...outline,
+  ...palette,
+  ...pixelSprites,
+  ...snap,
+  ...stability,
+  ...toon,
+};

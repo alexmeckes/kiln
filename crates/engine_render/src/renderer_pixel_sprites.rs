@@ -243,6 +243,13 @@ mod tests {
         stability::SnapView::new(&camera, 0.25).unwrap()
     }
 
+    /// scripts/check-sprite-culling-browser.mjs asserts `instance_upload_bytes` as quads
+    /// times this stride; a change to `Instance` has to update both.
+    #[test]
+    fn sprite_instance_stride_matches_the_browser_culling_check() {
+        assert_eq!(std::mem::size_of::<sprites::Instance>(), 160);
+    }
+
     #[test]
     fn frame_pixels_come_from_uv_rect_and_texture_size() {
         assert_eq!(frame_pixels([0., 0., 0.25, 0.375], [64, 64]), [16, 24]);
