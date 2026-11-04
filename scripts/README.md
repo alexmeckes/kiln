@@ -1024,7 +1024,9 @@ bytes, PNGs and a report. Serve those current inputs with
 `python3 scripts/serve-render-capabilities.py --port PORT --runtime-rendering-dir NEW_DIRECTORY`
 after rebuilding the matching CLI and web package. Run
 `node scripts/check-runtime-rendering.mjs http://127.0.0.1:PORT/runtime-rendering.html NEW_BROWSER_DIRECTORY`
-for WebGPU execution and WebGL2 portable execution/compute rejection. See
+for WebGPU execution and WebGL2 portable execution/compute rejection. If the
+page never reports (default 120 s, `RUNTIME_RENDERING_TIMEOUT_MS`), the failure
+lists the requests still pending and the last fixture case. See
 [verification scope](../docs/runtime-rendering-verification.md); CPU tests alone
 are not device evidence. The shared UI cases check nested geometric masks,
 camera viewports and picking, real browser clicks, resize, runtime replacement,
