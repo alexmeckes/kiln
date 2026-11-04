@@ -91,7 +91,10 @@ pub mod validation_helpers;
 use validation_helpers::{check_number, parse_component};
 #[cfg(test)]
 mod validation_equivalence;
-pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap, validate_sprite_geometry};
+pub use presentation2d::{
+    Camera2d, MAX_2D_QUADS, Sprite, SpriteAlpha, SpriteDepth, SpriteOrientation, Tilemap,
+    validate_sprite_geometry,
+};
 pub use validation::{RuntimeValidationValues, ValidationContext};
 
 pub const TRANSFORM: &str = "engine.transform3d@1";

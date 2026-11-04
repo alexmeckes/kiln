@@ -16,6 +16,8 @@ struct _engine_SpriteInput {
     @location(4) uv_rect: vec4<f32>, @location(5) tint: vec4<f32>,
     @location(6) lighting: vec4<f32>,
     @location(7) triangle_uv01: vec4<f32>, @location(8) triangle_uv2: vec4<f32>,
+    // Pixel sprites: pivot flag, pivot clip-space z, cutout flag, outline owner.
+    @location(9) pixel: vec4<f32>,
 };
 struct _engine_SpriteOutput {
     @builtin(position) clip: vec4<f32>,
@@ -24,6 +26,7 @@ struct _engine_SpriteOutput {
     @location(3) world: vec3<f32>,
     @location(4) normal: vec3<f32>,
     @location(5) @interpolate(flat) lighting: vec4<f32>,
+    @location(6) @interpolate(flat) pixel: vec4<f32>,
 };
 struct _engine_Light2d {
     position_radius: vec4<f32>,
@@ -100,6 +103,12 @@ fn _engine_illumination2d(point: vec2<f32>, receiver: vec4<f32>, normal: vec3<f3
     let model = mat4x4<f32>(input.model0,input.model1,input.model2,input.model3);
     var output: _engine_SpriteOutput;
     output.clip = _engine_camera.view_projection * model * vec4(p,0.,1.);
+    // Pivot depth: every fragment takes the entity pivot's clip depth, so the sprite
+    // is wholly in front of or behind whatever the pivot is.
+    if input.pixel.x > 0.5 {
+        output.clip.z = input.pixel.y * output.clip.w;
+    }
+    output.pixel = input.pixel;
     output.uv = mix(input.uv_rect.xy,input.uv_rect.zw,vec2(p.x,1.-p.y));
     if input.triangle_uv2.z > 0. {
         output.uv = input.triangle_uv01.xy + p.x*(input.triangle_uv01.zw-input.triangle_uv01.xy) + p.y*(input.triangle_uv2.xy-input.triangle_uv01.xy);
@@ -144,3 +153,52 @@ fn _engine_shade_sprite(input:_engine_SpriteOutput) -> vec4<f32> {
 @fragment fn _engine_sprite_fragment(input:_engine_SpriteOutput) -> @location(0) vec4<f32> { return _engine_shade_sprite(input); }
 @fragment fn _engine_sprite_oit(input:_engine_SpriteOutput) -> @location(0) vec4<f32> { return _engine_oit(_engine_shade_sprite(input),input.clip.z).accumulation; }
 @fragment fn _engine_sprite_reveal(input:_engine_SpriteOutput) -> @location(0) vec4<f32> { return _engine_oit(_engine_shade_sprite(input),input.clip.z).revealage; }
+
+// Cutout sprites draw in the opaque pass with depth write: alpha below 0.5 is
+// discarded and the rest is fully opaque.
+@fragment fn _engine_sprite_cutout(input:_engine_SpriteOutput) -> @location(0) vec4<f32> {
+    let color = _engine_shade_sprite(input);
+    if color.a < 0.5 { discard; }
+    return vec4(color.rgb,1.);
+}
+// The outline prepass cannot sample the soft-depth target it renders into, so it
+// shares only the atlas sample: the frame-clamped texel alpha times the tint.
+fn _engine_sprite_cutout_alpha(input:_engine_SpriteOutput) -> f32 {
+    let texel = 0.5 / vec2<f32>(textureDimensions(_engine_atlas,0));
+    let frame_min = min(input.uv_rect.xy,input.uv_rect.zw);
+    let frame_max = max(input.uv_rect.xy,input.uv_rect.zw);
+    let inset = min(texel,(frame_max-frame_min)*0.5);
+    let uv = clamp(input.uv,frame_min+inset,frame_max-inset);
+    return textureSampleLevel(_engine_atlas,_engine_atlas_sampler,uv,0.).a * input.tint.a;
+}
+fn _engine_sprite_packed_depth(input:_engine_SpriteOutput) -> vec4<f32> {
+    if _engine_sprite_cutout_alpha(input) < 0.5 { discard; }
+    let packed = u32(clamp(input.clip.z,0.,1.)*16777215.);
+    return vec4<f32>(f32((packed>>16u)&255u),f32((packed>>8u)&255u),f32(packed&255u),255.)/255.;
+}
+// The owner index is the instance's outline identity, the same `owner << 16` the
+// mesh prepass writes with a zero serial.
+fn _engine_sprite_outline_identity(input:_engine_SpriteOutput) -> vec4<f32> {
+    let id = u32(input.pixel.w)<<16u;
+    return vec4<f32>(f32((id>>24u)&255u),f32((id>>16u)&255u),f32((id>>8u)&255u),f32(id&255u))/255.;
+}
+struct _engine_SpriteOutline {
+    @location(0) depth: vec4<f32>,
+    @location(1) identity: vec4<f32>,
+};
+struct _engine_SpriteOutlineNormal {
+    @location(0) depth: vec4<f32>,
+    @location(1) identity: vec4<f32>,
+    @location(2) normal: vec4<f32>,
+};
+@fragment fn _engine_sprite_cutout_outline(input:_engine_SpriteOutput) -> _engine_SpriteOutline {
+    return _engine_SpriteOutline(_engine_sprite_packed_depth(input),_engine_sprite_outline_identity(input));
+}
+@fragment fn _engine_sprite_cutout_outline_normal(input:_engine_SpriteOutput, @builtin(front_facing) front: bool) -> _engine_SpriteOutlineNormal {
+    let depth = _engine_sprite_packed_depth(input);
+    let normal = select(-input.normal,input.normal,front);
+    let p = normal.xy / (abs(normal.x) + abs(normal.y) + abs(normal.z));
+    let folded = (vec2<f32>(1.) - abs(p.yx)) * select(vec2<f32>(-1.), vec2<f32>(1.), p >= vec2<f32>(0.));
+    let encoded = select(folded, p, normal.z >= 0.) * 0.5 + vec2<f32>(0.5);
+    return _engine_SpriteOutlineNormal(depth,_engine_sprite_outline_identity(input),vec4<f32>(encoded,0.,1.));
+}

@@ -15,6 +15,9 @@ pub(super) struct Instance {
     pub lighting: [f32; 4],
     pub triangle_uv01: [f32; 4],
     pub triangle_uv2: [f32; 4],
+    /// Pixel sprites: pivot flag, pivot clip-space z, cutout flag and outline owner.
+    /// Every path other than a pixel sprite writes zeros.
+    pub pixel: [f32; 4],
 }
 
 pub(super) struct Quad<'a> {
@@ -79,6 +82,17 @@ fn receiver(entity: &RenderEntity, layer: i32) -> [f32; 4] {
         })
 }
 
+/// The pixel-sprite lane: pivot flag, pivot clip z (filled once a view is known),
+/// cutout flag and outline owner (filled once the outline frame is known).
+fn pixel_lane(sprite: &Sprite) -> [f32; 4] {
+    [
+        f32::from(sprite.depth == engine_model::SpriteDepth::Pivot),
+        0.,
+        f32::from(sprite.alpha == engine_model::SpriteAlpha::Cutout),
+        0.,
+    ]
+}
+
 fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) -> Quad<'a> {
     let min = Vec3::new(
         -sprite.anchor[0] * sprite.size[0],
@@ -115,7 +129,24 @@ fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) ->
             lighting: receiver(entity, sprite.layer),
             triangle_uv01: [0.; 4],
             triangle_uv2: [0.; 4],
+            pixel: pixel_lane(sprite),
         },
+    }
+}
+/// With a view, a pivot sprite carries the clip depth of its pivot (the entity's world
+/// translation) and a camera-plane sprite sorts by that depth, back to front, instead
+/// of by a world Z that means nothing for a quad facing the camera.
+fn place_pixel_sprite(quad: &mut Quad<'_>, sprite: &Sprite, world: Mat4, view_projection: Mat4) {
+    let pivot = view_projection * world.w_axis;
+    if pivot.w == 0. || !pivot.is_finite() {
+        return;
+    }
+    let depth = pivot.z / pivot.w;
+    if sprite.depth == engine_model::SpriteDepth::Pivot {
+        quad.instance.pixel[1] = depth;
+    }
+    if sprite.orientation == engine_model::SpriteOrientation::CameraPlane {
+        quad.depth = -depth;
     }
 }
 fn tile_quad<'a>(
@@ -160,6 +191,7 @@ fn tile_quad<'a>(
             lighting: receiver(entity, map.layer),
             triangle_uv01: [0.; 4],
             triangle_uv2: [0.; 4],
+            pixel: [0.; 4],
         },
     }
 }
@@ -371,11 +403,16 @@ fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<
                         quad.instance.uv_rect = sprite.uv_rect;
                         quad.instance.triangle_uv01 = [uv[0][0], uv[0][1], uv[1][0], uv[1][1]];
                         quad.instance.triangle_uv2 = [uv[2][0], uv[2][1], 1., 0.];
+                        // Weighted triangles keep the blend path: pixel fields do not apply.
+                        quad.instance.pixel = [0.; 4];
                         result.push(quad);
                     }
                     continue;
                 }
-                let quad = sprite_quad(entity, sprite, world);
+                let mut quad = sprite_quad(entity, sprite, world);
+                if let Some(view) = view_projection {
+                    place_pixel_sprite(&mut quad, sprite, world, view);
+                }
                 statistics.tested_quads += 1;
                 if view_projection.is_none_or(|view| {
                     ClipTransform::new(view, Mat4::from_cols_array_2d(&quad.instance.model))

@@ -28,7 +28,7 @@ impl SnapView {
 /// The camera's right and up vectors in f64. `camera_snap::basis` is private to
 /// PX-6b's module, which this package must not edit, so the same three lines live
 /// here; the test below pins both to one lattice.
-fn basis(yaw: f32, pitch: f32) -> (DVec3, DVec3) {
+pub(super) fn basis(yaw: f32, pitch: f32) -> (DVec3, DVec3) {
     let (yaw, pitch) = (f64::from(yaw), f64::from(pitch));
     let back = DVec3::new(
         yaw.sin() * pitch.cos(),
@@ -225,7 +225,14 @@ impl SceneRenderer {
         entities: &'a [RenderEntity],
     ) -> Cow<'a, [RenderEntity]> {
         let pixel = self.pixel_state().map(|(settings, _)| settings);
-        snap_entities(entities, self.snap_view(pixel.as_ref()).as_ref()).0
+        let view = self.snap_view(pixel.as_ref());
+        let snapped = snap_entities(entities, view.as_ref()).0;
+        self.with_pixel_sprites(
+            snapped,
+            view.as_ref(),
+            pixel.map_or(0., |p| p.pixel_world_size),
+        )
+        .0
     }
 
     /// Allocate what this frame needs and rebind. Sizes only ever grow a texture

@@ -164,6 +164,20 @@ impl Ctx {
             rgba: frame.rgba,
         })
     }
+    /// Write `image` beside the captures as `<case>-<label>.png` (contact sheets).
+    pub fn save_png(&self, label: &str, image: &Image) -> Result<(), String> {
+        let path = self
+            .output
+            .join(format!("{}-{label}.png", self.name.replace('/', "-")));
+        image::save_buffer(
+            path,
+            &image.rgba,
+            image.width,
+            image.height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|e| e.to_string())
+    }
     pub fn capabilities(&self) -> Value {
         serde_json::from_str(&self.renderer.capabilities_json()).expect("capabilities are JSON")
     }

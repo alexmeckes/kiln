@@ -90,6 +90,7 @@ mod tests {
                     lighting: [0.; 4],
                     triangle_uv01: [0.; 4],
                     triangle_uv2: [0.; 4],
+                    pixel: [0.; 4],
                 },
             },
         }

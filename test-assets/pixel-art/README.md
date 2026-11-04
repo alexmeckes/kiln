@@ -21,6 +21,13 @@ content, no hand-made art. Nothing from a game enters the engine through here.
   assert structure (uniform blocks, exact bars, byte-identical re-renders) rather
   than a recorded image.
 
+## `sprites/`
+
+`sprites.png` is a 64×64 RGBA atlas written by `make_sprites.py` (four frames: a 16×24 and a
+15×23 frame whose texels are all distinct, a 16×24 frame with a one-texel transparent
+border, and a solid magenta 16×24 frame). The `pixel_sprites/` cases decode it for their
+expected texels.
+
 ## `fit/`
 
 `fit/fit-table.json` is the contract's integer-fit table

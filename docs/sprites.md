@@ -81,6 +81,19 @@ sprite animation so a runtime frame cannot silently override the prepared UVs.
 Use the named-frame animation preview below for animated sprites; frame UVs use
 the same explicit left/top/right/bottom convention.
 
+## Pixel sprites in 3D
+
+For pixel-art sprites placed in a 3D pixel-mode scene, `engine.sprite@1` takes
+`orientation` (`xy` or `camera_plane`), `pixel_scale`, `depth` (`quad` or `pivot`),
+`alpha` (`blend` or `cutout`) and `outline_ids`; every field defaults to today's
+behaviour and is omitted from the serialized component at its default. `prepare`
+accepts `"pixel_scale": true`: the candidate gets the field and keeps `size`
+as given, because the renderer derives the world size from the frame's pixels and
+`pixel_world_size`. `pixel_scale` with `filter: "linear"` is rejected, as is
+`camera_plane` on an entity with `engine.light2d_receiver@1`. The rendering rules
+(corner snap, pivot depth, cutout pass, outlines) are in
+[pixel presentation](pixel-presentation.md#pixel-sprites-in-3d).
+
 ## Runtime contract
 
 `engine.sprite_animation_state@1` stores source hash, selected clip, integer

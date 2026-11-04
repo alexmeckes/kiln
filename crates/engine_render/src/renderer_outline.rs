@@ -51,6 +51,9 @@ fn eligible_style(entity: &RenderEntity) -> Result<Option<&engine_model::Materia
         || entity.terrain.is_some()
         || entity.instance_set.is_some()
         || entity.instance_burst.is_some()
+        || entity.sprite.as_ref().is_some_and(|sprite| {
+            sprite.alpha == engine_model::SpriteAlpha::Cutout && sprite.outline_ids
+        })
         || ["box", "sphere", "capsule", "cylinder", "ring"].contains(&entity.kind.as_str());
     let imported = entity.mesh_id.is_some()
         || entity.instance_set.is_some()
@@ -161,6 +164,10 @@ impl Frame {
             result.creases += usize::from(style.crease > 0.);
         }
         Ok(result)
+    }
+    /// The 1-based owner index of an outlined entity, as written to the id target.
+    pub fn owner(&self, id: &str) -> Option<u32> {
+        self.owners.get(id).copied()
     }
     pub fn enabled(&self) -> bool {
         !self.owners.is_empty()

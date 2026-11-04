@@ -432,3 +432,46 @@ fn stability_components_present_and_survive_group_root_deletion() {
     assert_eq!(restored.checkpoint().unwrap(), checkpoint);
     assert_eq!(restored.presentation(), remaining);
 }
+
+#[test]
+fn pixel_sprite_fields_validate_present_and_checkpoint_identically() {
+    let sprite = json!({
+        "texture": "a".repeat(64), "orientation": "camera_plane", "pixel_scale": true,
+        "depth": "pivot", "alpha": "cutout", "outline_ids": false
+    });
+    let scene = Scene {
+        schema_version: 1,
+        id: "e1000000-0000-4000-8000-0000000000b0".into(),
+        label: "Pixel sprite".into(),
+        entities: BTreeMap::from([(
+            "e1000000-0000-4000-8000-0000000000b1".into(),
+            EntityDef {
+                label: "Sprite".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!({"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}),
+                    ),
+                    ("engine.sprite@1".into(), sprite),
+                ]),
+            },
+        )]),
+    };
+    assert!(scene.validate().is_empty(), "{:?}", scene.validate());
+    let engine = EngineBuilder::new().build(scene.clone(), 5).unwrap();
+    let presented = engine.presentation()[0].sprite.clone().unwrap();
+    assert_eq!(
+        presented.orientation,
+        engine_model::SpriteOrientation::CameraPlane
+    );
+    assert_eq!(presented.depth, engine_model::SpriteDepth::Pivot);
+    assert_eq!(presented.alpha, engine_model::SpriteAlpha::Cutout);
+    assert!(presented.pixel_scale && !presented.outline_ids);
+    let checkpoint = engine.checkpoint().unwrap();
+    let restored = EngineBuilder::new()
+        .restore_checkpoint(scene, checkpoint.clone())
+        .unwrap();
+    assert_eq!(restored.checkpoint().unwrap(), checkpoint);
+    assert_eq!(restored.presentation(), engine.presentation());
+}
