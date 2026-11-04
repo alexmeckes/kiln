@@ -283,6 +283,8 @@ pub struct PlatformHost {
     seen_stores: BTreeSet<String>,
     refinish: BTreeSet<String>,
     refinished: BTreeSet<String>,
+    /// Store revocations of ids the ledger holds, resent until it shows `Revoked`.
+    revocations: BTreeMap<String, engine_platform::wire::PurchasesRevoked>,
     last_update: Option<HostUpdate>,
 
     consent_info: Option<ConsentInfo>,
@@ -368,6 +370,7 @@ impl PlatformHost {
             seen_stores: BTreeSet::new(),
             refinish: BTreeSet::new(),
             refinished: BTreeSet::new(),
+            revocations: BTreeMap::new(),
             last_update: None,
             consent_info: None,
             att,
@@ -514,6 +517,7 @@ impl PlatformHost {
         self.seen_stores.clear();
         self.refinish.clear();
         self.refinished.clear();
+        self.revocations.clear();
         self.refresh_basis.clear();
         self.pending_floor = None;
         self.ready_queued = false;

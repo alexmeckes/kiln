@@ -629,6 +629,49 @@ fn j11_redelivery_after_a_floor_supersedes_and_owned_purchases_report_already_ow
 }
 
 #[test]
+fn j11_revocation_with_a_full_inbox_is_redelivered_until_applied() {
+    // EI-363: `purchases.revoked` with a full inbox changes nothing and records
+    // `deferred_capacity`, so the driver keeps redelivering until the ledger shows Revoked.
+    let mut rig = Rig::attached(Platform::Ios);
+    for i in 1..=62 {
+        rig.script
+            .queue(ev::purchase(&format!("e{i}"), "com.fixture.coin_pack"));
+    }
+    rig.script
+        .queue(ev::purchase("r1", "com.fixture.remove_wait"));
+    rig.pump();
+    rig.persist();
+    rig.ticks(16);
+    assert_eq!(
+        rig.view().inbox_free(),
+        0,
+        "62 grants and a grant with its entitlement"
+    );
+    let revoked_messages = |rig: &Rig| {
+        rig.carried
+            .iter()
+            .filter(|m| m.message.kind() == HostKind::PurchasesRevoked)
+            .count()
+    };
+    let mut revoked = ev::transaction("e1", "com.fixture.coin_pack");
+    revoked.revoked_utc_ms = Some(1_790_000_500_000);
+    rig.script
+        .queue(ProviderEvent::PurchasesTransaction(revoked));
+    rig.ticks(5);
+    assert_eq!(rig.view().transaction_state("e1"), Some(TxState::Granted));
+    let deferred = revoked_messages(&rig);
+    assert!(deferred >= 3, "redelivered while deferred: {deferred}");
+    assert!(receipts(&rig).contains(&ReceiptCode::DeferredCapacity));
+    // The game drains the inbox: the next delivery applies it, and the redelivery stops.
+    rig.step(&["drain"]).unwrap();
+    rig.ticks(2);
+    assert_eq!(rig.view().transaction_state("e1"), Some(TxState::Revoked));
+    let applied = revoked_messages(&rig);
+    rig.ticks(4);
+    assert_eq!(revoked_messages(&rig), applied);
+}
+
+#[test]
 fn j12_live_ops_read_before_sdk() {
     let mut rig = Rig::attached(Platform::Ios);
     assert_eq!(

@@ -439,10 +439,12 @@ impl PlatformHost {
         if finished && event.revoked_utc_ms.is_none() && self.refinished.insert(store_id.clone()) {
             self.refinish.insert(store_id.clone());
         }
-        if !first {
-            // At most one journal entry per id per session: only host-only fields update.
+        // A revocation updates the entry's host-only fields; for an id the ledger holds as
+        // Granted or Finished it also injects `purchases.revoked` instead of a granting
+        // message, and keeps doing so until the ledger shows Revoked (EI-363: a full inbox
+        // changes nothing, so the redelivery must continue).
+        if let Some(revoked_utc_ms) = event.revoked_utc_ms {
             if let Some(index) = existing
-                && event.revoked_utc_ms.is_some()
                 && let Body::Purchase { transaction, .. } = &mut self.journal.entries[index].body
                 && transaction.revoked_utc_ms.is_none()
             {
@@ -451,21 +453,27 @@ impl PlatformHost {
                 transaction.revoked_percent_milli = event.revoked_percent_milli;
                 self.journal.mark_dirty();
             }
+            if matches!(world, Some(TxState::Granted | TxState::Finished)) {
+                self.revocations.insert(
+                    tx_id.clone(),
+                    PurchasesRevoked {
+                        transaction_id: tx_id,
+                        revoked_utc_ms,
+                        revocation: event.revocation,
+                        revoked_percent_milli: event.revoked_percent_milli,
+                    },
+                );
+                return;
+            }
+            if world == Some(TxState::Revoked) {
+                return;
+            }
+        }
+        if !first {
+            // At most one journal entry per id per session.
             return;
         }
 
-        // A revocation for an id the ledger holds as Granted or Finished.
-        if let Some(revoked_utc_ms) = event.revoked_utc_ms
-            && matches!(world, Some(TxState::Granted | TxState::Finished))
-        {
-            self.queue_fact(HostMessage::PurchasesRevoked(PurchasesRevoked {
-                transaction_id: tx_id,
-                revoked_utc_ms,
-                revocation: event.revocation,
-                revoked_percent_milli: event.revoked_percent_milli,
-            }));
-            return;
-        }
         // The world already holds it: nothing to inject. Keep the store token so a durable
         // save that lists it can finish it.
         if matches!(
@@ -581,6 +589,7 @@ impl PlatformHost {
         let Some(view) = engine_platform::view(w) else {
             return;
         };
+        self.queue_revocations(&view);
         let candidates: Vec<(String, FinishStatus)> = self
             .journal
             .entries
@@ -608,6 +617,27 @@ impl PlatformHost {
                     transaction_id: tx_id,
                     status,
                 }));
+            }
+        }
+    }
+
+    /// Revocations the ledger has not applied yet travel again until it shows `Revoked`.
+    fn queue_revocations(&mut self, view: &PlatformView<'_>) {
+        let pending: Vec<PurchasesRevoked> = self.revocations.values().cloned().collect();
+        for revocation in pending {
+            let id = revocation.transaction_id.clone();
+            if !matches!(
+                view.transaction_state(&id),
+                Some(TxState::Granted | TxState::Finished)
+            ) {
+                self.revocations.remove(&id);
+                continue;
+            }
+            let queued = self.outbox.iter().any(|queued| {
+                matches!(&queued.msg, HostMessage::PurchasesRevoked(r) if r.transaction_id == id)
+            });
+            if !queued {
+                self.queue_fact(HostMessage::PurchasesRevoked(revocation));
             }
         }
     }
