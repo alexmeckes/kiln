@@ -16,10 +16,6 @@
 //!   purpose 3 or 4 denied denies `ad_personalization`).
 use crate::bindings::{Bindings, CrashConsent};
 use crate::port::ConsentInfo;
-use base64::Engine as _;
-use base64::alphabet::URL_SAFE;
-use base64::engine::DecodePaddingMode;
-use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use engine_platform::wire::{
     AdsPolicy, AgeTreatment, AllowDeny, AttStatus, ConsentState, ConsentStatus, Personalized,
     Regime,
@@ -132,26 +128,32 @@ fn google_vendor(vendors: Option<&str>) -> bool {
 
 // ------------------------------------------------------------------ GPP
 
+/// A GPP segment as a bit string. GPP encodes bits six at a time in the web-safe base64
+/// alphabet with no byte alignment (the header `DBABM` is 30 bits), so a byte-oriented
+/// base64 decoder rejects valid strings; each character is decoded on its own.
 struct Bits {
-    bytes: Vec<u8>,
+    sextets: Vec<u8>,
     pos: usize,
 }
 impl Bits {
     fn of(segment: &str) -> Option<Bits> {
-        let engine = GeneralPurpose::new(
-            &URL_SAFE,
-            GeneralPurposeConfig::new()
-                .with_decode_allow_trailing_bits(true)
-                .with_decode_padding_mode(DecodePaddingMode::Indifferent),
-        );
-        Some(Bits {
-            bytes: engine.decode(segment).ok()?,
-            pos: 0,
-        })
+        let sextets = segment
+            .trim_end_matches('=')
+            .bytes()
+            .map(|c| match c {
+                b'A'..=b'Z' => Some(c - b'A'),
+                b'a'..=b'z' => Some(c - b'a' + 26),
+                b'0'..=b'9' => Some(c - b'0' + 52),
+                b'-' => Some(62),
+                b'_' => Some(63),
+                _ => None,
+            })
+            .collect::<Option<Vec<u8>>>()?;
+        Some(Bits { sextets, pos: 0 })
     }
     fn bit(&mut self) -> Option<bool> {
-        let byte = *self.bytes.get(self.pos / 8)?;
-        let bit = byte >> (7 - self.pos % 8) & 1 == 1;
+        let sextet = *self.sextets.get(self.pos / 6)?;
+        let bit = sextet >> (5 - self.pos % 6) & 1 == 1;
         self.pos += 1;
         Some(bit)
     }

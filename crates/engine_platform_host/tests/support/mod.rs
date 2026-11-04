@@ -768,11 +768,12 @@ impl Rig {
     /// Report the host-core facts, answer the consent update, attach, then step until the
     /// queue drains.
     pub fn start(&mut self) {
+        self.start_with(ev::consent_info(ConsentState::NotRequired, true));
+    }
+    /// [`Rig::start`] with `info` as the answer to the attach's consent update.
+    pub fn start_with(&mut self, info: engine_platform_host::port::ConsentInfo) {
         self.script
-            .queue(ProviderEvent::ConsentInfo(Box::new(ev::consent_info(
-                ConsentState::NotRequired,
-                true,
-            ))));
+            .queue(ProviderEvent::ConsentInfo(Box::new(info)));
         self.host
             .host_fact(HostFact::Clock(clock(1_790_000_000_000, 5_000)));
         self.host.host_fact(HostFact::Environment(HostEnvironment {

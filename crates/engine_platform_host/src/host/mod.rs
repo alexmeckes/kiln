@@ -40,6 +40,8 @@ pub mod timing;
 mod dispatch;
 mod events;
 
+pub use events::{config_revision, transaction_id};
+
 use crate::bindings::{AnalyticsProvider, Bindings, Channel, ConsentModeSetting, Profile};
 use crate::consent::{self, ConsentInputs, ConsentMode};
 use crate::port::{self, ConsentInfo};
@@ -426,6 +428,9 @@ impl PlatformHost {
         let Some(session) = self.session else {
             return;
         };
+        if after_seq.is_none() {
+            self.work_hint = true;
+        }
         self.outbox.push(Queued {
             msg,
             session,
