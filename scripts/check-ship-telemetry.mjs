@@ -14,11 +14,17 @@
 //                              arrive once when it answers 200
 //   queue_offline              events queued while the context is offline arrive once when it
 //                              comes back
+//   clock_premise              the check that the fake clock is paused between advances passes
+//                              on the paused clock and fails when the pause is left out
 //   consent_off_sends_nothing  two minutes of play with the sheet declined, and with it never
 //                              answered, while the game emits regardless: no request
 //   two_day_tape               48 h of synthetic play in nine sessions with reloads and clock
 //                              jumps on Playwright's clock: every event the simulation emitted
 //                              reaches the endpoint exactly once
+//
+// The clock cases (consent_off_sends_nothing, two_day_tape) pause the fake clock as they install
+// it, so only advance() and the jumps move time, and each records that a real-time sleep after
+// the first load leaves performance.now() unchanged.
 //
 // The export carries no platform.json yet (PS-6), so the server answers /platform.json itself.
 // Writes the endpoint's received log, a report.json and failure screenshots to --output. Needs
@@ -255,12 +261,16 @@ function record(row, name, passed, detail = null) {
   row.checks.push({ name, passed: Boolean(passed), ...(detail === null ? {} : { detail }) });
 }
 
-// A context and its page. `clock` (an ISO time) puts the context on Playwright's fake clock,
-// which only moves when advance() runs it.
+// A context and its page. `clock` (an ISO time) puts the context on Playwright's fake clock.
+// `install()` alone leaves that clock flowing in real time (Playwright 1.63 resumes it unless a
+// pauseAt is logged), so a real-time sleep would fire frames and step the simulation. Pausing
+// it before the page opens makes runFor and fastForward (advance() and the jumps) the only
+// things that move time, on every load of the context. `pause: false` exists only for the
+// clock_premise case, which shows the premise check catches an unpaused clock.
 async function openSession(
   browser,
   server,
-  { endpoint, regime, clock = null, record: tape = false },
+  { endpoint, regime, clock = null, record: tape = false, pause = true },
 ) {
   const context = await browser.newContext({
     viewport: { width: VIEWPORT.width, height: VIEWPORT.height },
@@ -268,7 +278,10 @@ async function openSession(
     isMobile: true,
     hasTouch: true,
   });
-  if (clock) await context.clock.install({ time: new Date(clock) });
+  if (clock) {
+    await context.clock.install({ time: new Date(clock) });
+    if (pause) await context.clock.pauseAt(new Date(Date.parse(clock) + 1000));
+  }
   server.state.platform = bindings(endpoint, regime);
   const page = await context.newPage();
   page.setDefaultTimeout(timeout);
@@ -282,7 +295,23 @@ async function openSession(
       session.errors.push(`HTTP ${response.status()} ${response.url()}`);
   });
   await load(session, true);
+  if (clock) {
+    // The premise every clock case rests on: with the page loaded, real time alone moves
+    // nothing. A clock flowing in real time shows about 2000 ms here.
+    const before = await session.page.evaluate(() => performance.now());
+    await sleep(2000);
+    const after = await session.page.evaluate(() => performance.now());
+    session.premise = { before, after };
+  }
   return session;
+}
+
+function recordClockPaused(row, session, prefix = '') {
+  const { before, after } = session.premise;
+  record(row, `${prefix}the fake clock is paused between advances`, after === before, {
+    before,
+    after,
+  });
 }
 
 async function load(session, first = false) {
@@ -629,6 +658,34 @@ const CASES = [
     },
   },
   {
+    // The premise check itself: it passes on the paused clock the clock cases use, and fails
+    // when openSession skips the pause, so a clock that flows in real time cannot go unseen.
+    id: 'clock_premise',
+    async body(row, ctx) {
+      for (const pause of [true, false]) {
+        const session = (ctx.session = await openSession(ctx.browser, ctx.server, {
+          endpoint: ctx.endpoint.url,
+          clock: '2026-11-03T08:00:00Z',
+          pause,
+        }));
+        const probe = { checks: [] };
+        recordClockPaused(probe, session);
+        const [premise] = probe.checks;
+        record(
+          row,
+          pause
+            ? 'with the pause, the premise check passes'
+            : 'without the pause, the premise check fails',
+          premise.passed === pause,
+          premise.detail,
+        );
+        record(row, `pause ${pause}: no page errors`, session.errors.length === 0, session.errors);
+        await tidy(session);
+        ctx.session = null;
+      }
+    },
+  },
+  {
     id: 'consent_off_sends_nothing',
     async body(row, ctx) {
       for (const mode of ['declined', 'never_answered']) {
@@ -637,6 +694,7 @@ const CASES = [
           endpoint: ctx.endpoint.url,
           clock: '2026-11-03T08:00:00Z',
         }));
+        recordClockPaused(row, session, `${mode}: `);
         await until(session, () => sheetVisible(session), 'the launch sheet');
         if (mode === 'declined') await answer(session, 'decline');
         // The game emits a heartbeat on every tick while KeyE is held, whatever the facet says.
@@ -687,6 +745,7 @@ const CASES = [
         endpoint: ctx.endpoint.url,
         clock: '2026-11-03T08:00:00Z',
       }));
+      recordClockPaused(row, session);
       // One page load's reads of the effect log. The world keeps 128 effects, and every clock
       // movement can step the simulation (a visible page steps in the frame a fastForward
       // fires), so a read follows each one, the last right before the reload.
@@ -724,7 +783,8 @@ const CASES = [
           }
           // Events the last frames emitted are in the stored queue (or already delivered)
           // before the reload, so the check does not race the IndexedDB write. The wait is in
-          // real time: moving the fake clock would step the simulation again after the read.
+          // real time, which the paused fake clock ignores: moving that clock would step the
+          // simulation again after the read.
           const deadline = Date.now() + 30000;
           for (;;) {
             const stored = new Set(await hook(session, 'storedEventIds'));

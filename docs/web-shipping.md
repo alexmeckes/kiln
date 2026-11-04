@@ -361,8 +361,12 @@ replaces `host.projectWorldPoints` (see Layout), so it must run before the first
 - `node scripts/check-ship-telemetry.mjs --project examples/platform-fixture --web WEB
   --output NEW_DIR [--backend webgl|webgpu] [--cases a,b] [--reuse-export DIR]`: Playwright
   on the exported `examples/platform-fixture` with a local fixture endpoint. Cases:
-  `facts_replay`, `queue_reload`, `queue_offline`, `consent_off_sends_nothing` and
-  `two_day_tape` (Playwright's clock, 48 h in nine sessions). It writes the endpoint's
+  `facts_replay`, `queue_reload`, `queue_offline`, `clock_premise`,
+  `consent_off_sends_nothing` and `two_day_tape` (Playwright's clock, 48 h in nine
+  sessions). The clock cases pause the fake clock as they install it (`clock.install()`
+  alone keeps it flowing in real time), so only `runFor` and `fastForward` step the game,
+  and each records that a 2 s real-time sleep leaves `performance.now()` unchanged;
+  `clock_premise` shows that check fails without the pause. It writes the endpoint's
   received log per case, `report.json` (with the measured per-step cost of the slice) and
   failure screenshots. Needs `target/debug/engine`, `web/pkg`, Chromium and I-3/I-4.
 - `cargo test -p engine_cli --lib -- export project::payload_tests`: both payload
