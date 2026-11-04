@@ -621,7 +621,7 @@ export class GameHost extends AudioDevice {
     this.keysPressed.clear();
     return sample;
   }
-  input(simulation, fallback = { actions: {} }) {
+  input(simulation, fallback = { actions: {} }, { platformBatch = null } = {}) {
     const sample = this.sample(simulation);
     const result = this.mapsPresent
       ? JSON.parse(simulation.map_input(JSON.stringify(sample)))
@@ -638,18 +638,38 @@ export class GameHost extends AudioDevice {
       result.actions[action] = clamp((result.actions[action] || 0) + value, -1, 1);
     this.pulses = {};
     const resetCapture = this.captureResetPending && simulation.has_input_contexts?.();
-    const messages = this.ui.dragMessages();
-    const editBytes = 48 * 1024 - new TextEncoder().encode(JSON.stringify(messages)).byteLength;
-    messages.push(
-      ...this.ui.widgets.messages((resetCapture ? 31 : 32) - messages.length, editBytes),
-    );
-    if (resetCapture) {
-      messages.unshift({
-        channel: 'engine.input_capture_reset@1',
-        entity: '00000000-0000-0000-0000-000000000000',
-        payload: {},
-      });
-    }
+    // D9 lane order: actions, kernel messages (the capture reset), the platform batch, then
+    // the UI adapters into the capacity that remains. Without a platform host (the dev
+    // player) the lane is the one it always was.
+    const kernel = resetCapture
+      ? [
+          {
+            channel: 'engine.input_capture_reset@1',
+            entity: '00000000-0000-0000-0000-000000000000',
+            payload: {},
+          },
+        ]
+      : [];
+    const platform = platformBatch
+      ? platformBatch({ actions: result.actions, messages: kernel })
+      : [];
+    const lead = [...kernel, ...platform];
+    const drag = this.ui.dragMessages();
+    const encodedBytes = (value) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+    const capacity = platformBatch
+      ? Math.min(UI_ADAPTER_MESSAGES, 32 - lead.length)
+      : 32 - lead.length;
+    const budget = platformBatch
+      ? Math.min(
+          UI_ADAPTER_BYTES,
+          ENVELOPE_BYTES - encodedBytes({ actions: result.actions, messages: lead }),
+        )
+      : 48 * 1024;
+    const messages = [
+      ...lead,
+      ...drag,
+      ...this.ui.widgets.messages(capacity - drag.length, budget - encodedBytes(drag)),
+    ];
     this.captureResetPending = false;
     if (messages.length) result.messages = messages;
     return result;
@@ -721,6 +741,12 @@ export class GameHost extends AudioDevice {
   }
 }
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+// With a platform host the lane reserves 8 messages and 16 KiB of payload for it, so the UI
+// adapters (drag, widgets) take at most 23 messages and 40 KiB of what is left (D9).
+const UI_ADAPTER_MESSAGES = 23;
+const UI_ADAPTER_BYTES = 40 * 1024;
+// The kernel's 64 KiB envelope less room for the object around the messages.
+const ENVELOPE_BYTES = 62 * 1024;
 // A save counts as stored only after its transaction completes with strict durability,
 // which asks the browser to flush to disk before oncomplete (a progress write is the
 // platform commit basis, EI-033). ProgressSlots opens its own readwrite transaction

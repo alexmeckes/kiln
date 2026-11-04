@@ -19,6 +19,8 @@ engine_model = { path = "../engine_model" }
 engine_core.workspace = true
 engine_features.workspace = true
 engine_runtime = { path = "../engine_runtime" }
+engine_platform.workspace = true
+engine_platform_host.workspace = true
 serde.workspace = true
 glam.workspace = true
 serde_json.workspace = true

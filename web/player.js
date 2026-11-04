@@ -38,6 +38,9 @@ const shell = document.documentElement.dataset.shell === 'ship' ? 'ship' : 'dev'
 let chrome = null;
 // ship/persistence.js: restore on boot, autosave, quarantine. Ship shell only.
 let persistence = null;
+// ship/platform-slice.js: the shared platform driver, consent sheet and analytics upload.
+// Ship shell only, and only for an export that carries ./platform.json.
+let platform = null;
 const query = new URLSearchParams(location.search);
 const measuring = query.get('measure') === '1';
 const canvas = document.getElementById('canvas');
@@ -368,6 +371,8 @@ function installSimulation({ candidate, restored }) {
     throw error;
   }
   simulation = candidate;
+  // The session starts with the launch facts; the previous simulation's session ends here.
+  platform?.attach(candidate);
   pixelReceiptStale = true;
   snapshot = restored;
   tick = restored.tick;
@@ -587,10 +592,32 @@ function draw(now) {
           observeFixedTick(
             simulation,
             () => {
-              const input = pausedSample ? { actions: {}, messages: [] } : host.input(simulation);
+              const hostMs = Math.floor(performance.now());
+              let input;
+              if (pausedSample) {
+                input = { actions: {}, messages: [] };
+                const batch = platform?.beforeStep(simulation, input, hostMs) ?? [];
+                if (batch.length) input.messages = batch;
+              } else {
+                // D9: the platform batch follows the actions and kernel messages and
+                // precedes the UI adapters.
+                input = host.input(
+                  simulation,
+                  undefined,
+                  platform
+                    ? { platformBatch: (lead) => platform.beforeStep(simulation, lead, hostMs) }
+                    : undefined,
+                );
+              }
               const controls = playerControls();
               if (controls) delete input.actions[controls.pause_action];
-              playtest.recorder.step(simulation, input);
+              try {
+                playtest.recorder.step(simulation, input);
+              } catch (error) {
+                platform?.stepFailed();
+                throw error;
+              }
+              platform?.afterStep(simulation, hostMs);
             },
             () => {
               frame.steps++;
@@ -841,6 +868,8 @@ new ResizeObserver(() => {
       renderer: renderer ? JSON.parse(renderer.capabilities_json()) : null,
       devices: host.deviceState(),
     }),
+    // Ship shell: the platform slice's test hook (status, event ids, effect log), or null.
+    platform: () => platform?.hook() ?? null,
     setProfiling: (enabled) => {
       profiler.setEnabled(enabled);
       simulation?.set_profiling?.(profiler.enabled);
@@ -911,6 +940,10 @@ function shipApi() {
     uiConsumesBack,
     sendBack,
     persistence,
+    // Created after the page mounts, so read when needed.
+    get platform() {
+      return platform;
+    },
     display: {
       limit: () => (renderer ? maximum() : 0),
       apply(width, height) {
@@ -995,9 +1028,21 @@ async function boot() {
   marks.renderer_ready = performance.now();
   if (chrome) chrome.fit();
   else resizeRenderer(canvas, renderer);
+  if (shell === 'ship') {
+    const { createShipPlatform } = await import('./ship/platform-slice.js');
+    platform = await createShipPlatform({
+      HostClass: imported.WasmPlatformHost,
+      manifest,
+      appId: shipAppId(),
+      log: (line) => console.info(`[platform] ${line}`),
+    });
+  }
   // Ship: the best saved game, else a fresh one. Dev: always a fresh one.
   if (persistence) await persistence.restore();
   else await restart();
+  // Test hook: ?record=1 starts the recorder before the first step, so the tape holds every
+  // platform message of the session.
+  if (platform && query.get('record') === '1' && simulation) playtest.recorder.start(simulation);
   marks.assets_ready = performance.now();
   if (pauseButton) {
     pauseButton.disabled = false;
