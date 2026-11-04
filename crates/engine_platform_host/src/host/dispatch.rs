@@ -42,7 +42,7 @@ impl PlatformHost {
         self.refresh_status(&view);
         self.reconcile_changes(&view, host_ms);
         self.lifecycle_refreshes(&view, host_ms);
-        self.launch_gather_tick(&view);
+        self.launch_gather_tick();
         self.finish_tick(host_ms);
         self.update_hint(&view);
         Ok(())
@@ -296,7 +296,7 @@ impl PlatformHost {
     /// Reconcile when the world's desired state, the consent types or the crash setting
     /// changed, or an ad load is due again.
     fn reconcile_changes(&mut self, view: &PlatformView<'_>, host_ms: u64) {
-        let mut force = std::mem::take(&mut self.force_reconcile);
+        let force = std::mem::take(&mut self.force_reconcile);
         // Ad loads: a failed load retries, a stale one reloads (the provider drops an ad
         // older than 55 minutes before it loads another).
         let mut due = std::mem::take(&mut self.preload_resend);
@@ -311,7 +311,6 @@ impl PlatformHost {
             }
         }
         if due {
-            force = force || !view.desired().ad_preload.is_empty();
             self.sent.ad_preload = None;
         }
         self.reconcile(view, force);
@@ -444,17 +443,10 @@ impl PlatformHost {
                 self.send_refresh(view, RefreshWhat::Catalog);
             }
         }
-        if was_background
-            && away >= timing::BACKGROUND_REFRESH_MS
-            && caps(Service::RemoteConfig)
-            && self.remote_config_stale()
-        {
-            self.send_refresh(view, RefreshWhat::RemoteConfig);
-        }
     }
 
     /// The launch consent gather: dispatched once this attach's update has answered.
-    fn launch_gather_tick(&mut self, view: &PlatformView<'_>) {
+    fn launch_gather_tick(&mut self) {
         if self.launch_gather == LaunchGather::Due {
             self.launch_gather = LaunchGather::Running;
             self.internal_serial += 1;
@@ -464,7 +456,6 @@ impl PlatformHost {
                 params: Value::Object(Map::new()),
             });
         }
-        let _ = view;
     }
 
     // --------------------------------------------------------------- finishes

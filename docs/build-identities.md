@@ -203,6 +203,7 @@ When dependency inspection proves the authoring/renderer boundaries independent:
 | Studio-only module/CSS | Reuse | Reuse | Refresh | Compatible if its other guards match | Retained |
 | Rust renderer/shader | Reuse | Compile | Refresh | Compatible if its other guards match | Retained |
 | Native CLI authoring implementation | Compile | Reuse | Refresh | Compatible if its other guards match | Invalidated |
+| Platform host driver (`engine_platform_host`) | Compile | Compile | Refresh | Compatible if its other guards match | Retained |
 | Gameplay, shared runtime schema/validator or physics | Compile | Compile | Refresh | Old simulation identity rejected | Invalidated |
 | Compiler/profile, lockfile or Cargo configuration | Compile | Compile | Refresh | Old simulation identity rejected | Invalidated |
 
@@ -219,6 +220,15 @@ texture/mesh decoding and geometric picking. `engine_web` retains Wasm simulatio
 bindings and the browser-facing `ArenaRenderer` facade. Rendering does not own
 simulation state, step ticks or restore checkpoints. The native player also
 depends on the shared renderer; dependency promotion accounts for that edge.
+
+`engine_platform_host`, the shared platform host driver, is a separate input domain:
+its source hashes into `native`, `wasm` and `source_hash` but never into `simulation`
+or `authoring`, so a driver, port or bindings edit rebuilds the applications and keeps
+exact checkpoints valid. A dependency on it from the CLI and desktop authoring crates,
+`engine_web`, the native and web wrappers or the driver itself does not promote it; a
+dependency from any other package, such as a game crate, compiles the driver into the
+game factory, so the scanner promotes it into `simulation` and records
+`host_dependency:<edge>`. Its `Cargo.toml` stays simulation input like every manifest.
 
 The scanner inspects local Cargo manifests, including inherited workspace,
 target, dev and build dependency declarations. Literal Rust includes and explicit

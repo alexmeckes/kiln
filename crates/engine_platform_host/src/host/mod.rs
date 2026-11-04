@@ -269,7 +269,8 @@ pub struct PlatformHost {
     outbox: Vec<Queued>,
     pending_floor: Option<u64>,
     ready_queued: bool,
-    attach_ms: u64,
+    /// The `host_ms` of the first driver call after the attach (the 10 s consent clock).
+    attach_ms: Option<u64>,
 
     handled: BTreeSet<u64>,
     dispatched: BTreeMap<u64, Dispatched>,
@@ -356,7 +357,7 @@ impl PlatformHost {
             outbox: Vec::new(),
             pending_floor: None,
             ready_queued: false,
-            attach_ms: 0,
+            attach_ms: None,
             handled: BTreeSet::new(),
             dispatched: BTreeMap::new(),
             shows: BTreeMap::new(),
@@ -428,6 +429,10 @@ impl PlatformHost {
         let Some(session) = self.session else {
             return;
         };
+        if self.replay() {
+            // The tape already carries every platform message.
+            return;
+        }
         if after_seq.is_none() {
             self.work_hint = true;
         }
@@ -530,7 +535,7 @@ impl PlatformHost {
         // update answers (the 10 s rule); ATT is re-read by the shell.
         self.consent_info = self.journal.consent.clone();
         self.att = self.initial_att();
-        self.attach_ms = self.last_ms;
+        self.attach_ms = None;
         if self.replay() {
             return Ok(());
         }
@@ -839,6 +844,9 @@ impl PlatformHost {
 
     /// Account time since the previous call and apply a pending resume.
     pub(crate) fn tick_time(&mut self, host_ms: u64) {
+        if self.session.is_some() && self.attach_ms.is_none() {
+            self.attach_ms = Some(host_ms);
+        }
         let delta = host_ms.saturating_sub(self.last_ms);
         if self.skip_accrual {
             self.skip_accrual = false;
@@ -1166,8 +1174,9 @@ impl PlatformHost {
             LaunchGather::WaitingForUpdate | LaunchGather::Due | LaunchGather::Running
         );
         let resolved = self.consent_update_done && !gather_pending;
-        let timed_out =
-            self.last_ms.saturating_sub(self.attach_ms) >= timing::CONSENT_UPDATE_TIMEOUT_MS;
+        let timed_out = self
+            .attach_ms
+            .is_some_and(|at| self.last_ms.saturating_sub(at) >= timing::CONSENT_UPDATE_TIMEOUT_MS);
         if !resolved && !timed_out {
             return;
         }

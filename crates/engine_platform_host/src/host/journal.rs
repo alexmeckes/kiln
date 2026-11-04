@@ -297,9 +297,10 @@ impl Journal {
     }
 
     pub fn find_store(&self, store_id: &str) -> Option<usize> {
+        // The newest entry: a redelivery after a floor supersedes an older one.
         self.entries
             .iter()
-            .position(|entry| entry.store_id() == Some(store_id))
+            .rposition(|entry| entry.store_id() == Some(store_id))
     }
     pub fn find_tx(&self, tx_id: &str) -> Option<usize> {
         self.entries
@@ -343,6 +344,9 @@ impl Journal {
     /// rewards, because the store redelivers them.
     pub fn compact(&mut self) {
         let before = self.entries.len();
+        // A host-only ticket whose store transaction is finished has nothing left to do.
+        self.entries
+            .retain(|entry| !(entry.seq.is_none() && entry.finished));
         if let Some(floor) = self.slots.values().min().copied() {
             self.entries.retain(|entry| {
                 let compactable = entry.committed

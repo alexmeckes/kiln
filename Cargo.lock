@@ -1406,7 +1406,6 @@ dependencies = [
 name = "engine_platform_host"
 version = "0.1.0"
 dependencies = [
- "base64",
  "engine_core",
  "engine_model",
  "engine_numeric",

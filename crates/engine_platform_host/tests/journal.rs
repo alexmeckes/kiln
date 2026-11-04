@@ -4,7 +4,7 @@ use engine_platform::durable::DurableView;
 use engine_platform::state::PlatformState;
 use engine_platform::wire::*;
 use engine_platform_host::port::{self, ProviderEvent};
-use engine_platform_host::{HostFact, Lifecycle, peek_live_ops};
+use engine_platform_host::{HostFact, peek_live_ops};
 use serde_json::json;
 use std::collections::BTreeMap;
 use support::*;
@@ -577,6 +577,55 @@ fn j11_store_dedupe_by_id() {
             .count(),
         1
     );
+}
+
+#[test]
+fn j11_redelivery_after_a_floor_supersedes_and_owned_purchases_report_already_owned() {
+    let mut first = Rig::attached(Platform::Ios);
+    first
+        .script
+        .queue(ev::purchase("6001", "com.fixture.coin_pack"));
+    first.pump();
+    first.persist();
+    // A recovery restart from no save: the floor skips the old entry, the store redelivers
+    // the unfinished transaction, and the new entry replaces the old one.
+    let mut fresh = Rig::with(
+        config(Platform::Ios),
+        first.saved_journal.clone(),
+        engine(false),
+    );
+    fresh.start();
+    assert!(
+        fresh
+            .carried
+            .iter()
+            .any(|m| m.message.kind() == HostKind::JournalFloor)
+    );
+    fresh
+        .script
+        .queue(ev::purchase("6001", "com.fixture.coin_pack"));
+    fresh.pump();
+    fresh.persist();
+    let journal: serde_json::Value =
+        serde_json::from_slice(fresh.saved_journal.as_ref().unwrap()).unwrap();
+    let entries = journal["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["seq"], 2);
+    fresh.ticks(2);
+    fresh.step(&["drain"]).unwrap();
+    assert_eq!(fresh.coins(), 100, "granted once into the new world");
+
+    // The store reports `purchased` for an id the ledger already holds: `already_owned`.
+    fresh.step(&["buy_pack"]).unwrap();
+    let id = fresh.script.dispatches().last().unwrap().id;
+    fresh.script.queue(ev::result(
+        id,
+        Outcome::Purchased {
+            transaction_id: "6001".into(),
+        },
+    ));
+    fresh.ticks(3);
+    assert_eq!(result_of(&fresh, id), Some(Outcome::AlreadyOwned));
 }
 
 #[test]

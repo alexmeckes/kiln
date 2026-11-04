@@ -189,7 +189,6 @@ impl PlatformHost {
     }
 
     fn on_result(&mut self, view: &PlatformView<'_>, result: port::ResultEvent) {
-        let _ = view;
         if result.id == INTERNAL_GATHER {
             if self.launch_gather == LaunchGather::Running {
                 self.launch_gather = LaunchGather::Done;
@@ -205,14 +204,20 @@ impl PlatformHost {
         let mut after_seq = None;
         if let Outcome::Purchased { transaction_id } = &outcome {
             // The provider names the store's id; the simulation sees the D10 id, after the
-            // grant that carries it.
-            after_seq = self
-                .journal
-                .find_store(transaction_id)
-                .and_then(|i| self.journal.entries[i].seq);
-            outcome = Outcome::Purchased {
-                transaction_id: transaction_id_of(transaction_id),
-            };
+            // grant that carries it, or `already_owned` when the ledger holds the id.
+            let id = transaction_id_of(transaction_id);
+            if matches!(
+                view.transaction_state(&id),
+                Some(TxState::Granted | TxState::Finished | TxState::Revoked)
+            ) {
+                outcome = Outcome::AlreadyOwned;
+            } else {
+                after_seq = self
+                    .journal
+                    .find_store(transaction_id)
+                    .and_then(|i| self.journal.entries[i].seq);
+                outcome = Outcome::Purchased { transaction_id: id };
+            }
         }
         if matches!(outcome, Outcome::Closed { .. }) || !outcome_legal(kind, &outcome) {
             self.note(format!(
@@ -504,6 +509,10 @@ impl PlatformHost {
             return;
         }
         let transaction = self.wire_transaction(&event, &tx_id, product);
+        if let Some(older) = existing {
+            // A redelivery after a floor or a re-evaluation supersedes the older entry.
+            self.journal.entries.remove(older);
+        }
         let index = self.journal.add_grant(Body::Purchase {
             store_id,
             transaction,
@@ -625,7 +634,7 @@ impl PlatformHost {
                     .products
                     .iter()
                     .any(|p| p.key == product)
-                    .then(|| EntitlementItem {
+                    .then_some(EntitlementItem {
                         product,
                         state: item.state,
                         original_transaction_id: transaction_id(
@@ -658,7 +667,7 @@ impl PlatformHost {
                     .products
                     .iter()
                     .any(|p| p.key == product)
-                    .then(|| CatalogProduct {
+                    .then_some(CatalogProduct {
                         product,
                         available: item.available,
                         display_price: item.display_price,
@@ -677,12 +686,14 @@ impl PlatformHost {
         self.touch(event.refresh_id.unwrap_or(u64::MAX));
         let manifest = view.manifest();
         // J12: the engine live-ops keys persist in the journal.
-        let mut ops = super::LiveOps::default();
-        ops.min_build = event.values.get(LIVE_OPS_MIN_BUILD).and_then(Value::as_u64);
-        ops.recommended_build = event
-            .values
-            .get(LIVE_OPS_RECOMMENDED_BUILD)
-            .and_then(Value::as_u64);
+        let mut ops = super::LiveOps {
+            min_build: event.values.get(LIVE_OPS_MIN_BUILD).and_then(Value::as_u64),
+            recommended_build: event
+                .values
+                .get(LIVE_OPS_RECOMMENDED_BUILD)
+                .and_then(Value::as_u64),
+            ..super::LiveOps::default()
+        };
         for service in Service::ALL {
             let key = super::journal::service_key(*service);
             let disabled = match event.values.get(&key) {

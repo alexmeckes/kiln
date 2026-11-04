@@ -56,6 +56,10 @@ enum Domain {
     Simulation,
     Authoring,
     Renderer,
+    /// The shared platform host driver (`engine_platform_host`): linked by hosts, never
+    /// by a game factory, so editing it changes the native and Wasm applications and
+    /// nothing a checkpoint depends on (I12).
+    Host,
     Presentation,
     Editor,
 }
@@ -72,6 +76,9 @@ fn domain(key: &str) -> Domain {
     }
     if key.starts_with("sdk/crates/engine_render/") {
         return Domain::Renderer;
+    }
+    if key.starts_with("sdk/crates/engine_platform_host/") {
+        return Domain::Host;
     }
     match key.strip_prefix("sdk/web/") {
         Some("player.css") => Domain::Presentation,
@@ -187,6 +194,7 @@ pub(super) fn observe_sources(
     for value in domains.values_mut() {
         if (*value == Domain::Authoring && promotions.authoring)
             || (*value == Domain::Renderer && promotions.renderer)
+            || (*value == Domain::Host && promotions.host)
         {
             *value = Domain::Simulation;
         }
@@ -231,10 +239,23 @@ impl SourceObservation {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect::<BTreeMap<_, _>>()
         };
+        // Host driver files join the native and Wasm applications and nothing below
+        // them; without any, the identities keep their earlier values.
+        let host = subset(Domain::Host);
+        let with_host = |mut value: Value| {
+            if !host.is_empty() {
+                value["host"] = json!(host);
+            }
+            value
+        };
         let simulation = hash(json!({"context":context,"files":subset(Domain::Simulation)}));
         let authoring = hash(json!({"simulation":simulation,"files":subset(Domain::Authoring)}));
-        let native = hash(json!({"simulation":simulation,"authoring":authoring}));
-        let wasm = hash(json!({"simulation":simulation,"files":subset(Domain::Renderer)}));
+        let native = hash(with_host(
+            json!({"simulation":simulation,"authoring":authoring}),
+        ));
+        let wasm = hash(with_host(
+            json!({"simulation":simulation,"files":subset(Domain::Renderer)}),
+        ));
         let presentation = hash(json!({"wasm":wasm,"files":subset(Domain::Presentation)}));
         let editor = hash(json!({"format_version":FORMAT_VERSION,"files":subset(Domain::Editor)}));
         let source_hash = hash(json!({"context":context,"files":files,"boundary":boundary}));
@@ -486,6 +507,7 @@ fn local_dependency_closure(
 struct Promotions {
     authoring: bool,
     renderer: bool,
+    host: bool,
 }
 
 struct CargoDocument {
@@ -498,6 +520,8 @@ enum PackageRole {
     Common,
     Authoring,
     Renderer,
+    /// `engine_platform_host`.
+    Host,
     Web,
     NativeWrapper,
     WebWrapper,
@@ -509,6 +533,8 @@ fn package_role(directory: &Path, root: &Path, sdk: &Path) -> PackageRole {
         PackageRole::Authoring
     } else if directory == sdk.join("crates/engine_render") {
         PackageRole::Renderer
+    } else if directory == sdk.join("crates/engine_platform_host") {
+        PackageRole::Host
     } else if directory == sdk.join("crates/engine_web") {
         PackageRole::Web
     } else if directory == root.join("app_native") {
@@ -633,6 +659,7 @@ fn inspect_manifests(
                 {
                     "engine_cli" | "engine_desktop" => PackageRole::Authoring,
                     "engine_render" => PackageRole::Renderer,
+                    "engine_platform_host" => PackageRole::Host,
                     "engine_web" => PackageRole::Web,
                     _ => PackageRole::Common,
                 }
@@ -647,7 +674,7 @@ fn inspect_manifests(
     // Follow promotions transitively: once gameplay consumes authoring, an
     // authoring dependency on rendering is now a gameplay dependency too.
     loop {
-        let prior = (result.authoring, result.renderer);
+        let prior = (result.authoring, result.renderer, result.host);
         for (consumer, target, edge) in &edges {
             let consumer = if *consumer == PackageRole::Authoring && result.authoring {
                 PackageRole::Common
@@ -680,6 +707,21 @@ fn inspect_manifests(
                     format!("authoring_dependency:{edge}"),
                 );
             }
+            // Hosts, authoring, the browser bindings and the wrappers link the driver; any
+            // other package (a game crate) compiles it into the game factory.
+            if *target == PackageRole::Host
+                && !matches!(
+                    consumer,
+                    PackageRole::Authoring
+                        | PackageRole::Host
+                        | PackageRole::Web
+                        | PackageRole::NativeWrapper
+                        | PackageRole::WebWrapper
+                )
+            {
+                result.host = true;
+                record(&mut boundary.promotions, format!("host_dependency:{edge}"));
+            }
             if (*target == PackageRole::Renderer
                 && !matches!(
                     consumer,
@@ -698,7 +740,7 @@ fn inspect_manifests(
                 );
             }
         }
-        if prior == (result.authoring, result.renderer) {
+        if prior == (result.authoring, result.renderer, result.host) {
             break;
         }
     }

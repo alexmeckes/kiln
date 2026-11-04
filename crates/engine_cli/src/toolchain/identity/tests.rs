@@ -302,6 +302,101 @@ fn editor_renderer_authoring_and_common_edits_have_distinct_effects() {
 }
 
 #[test]
+fn host_driver_edits_reach_native_and_wasm_but_not_simulation_unless_a_game_links_it() {
+    let fixture = Fixture::new();
+    fixture.engine(
+        "crates/engine_platform_host/Cargo.toml",
+        "[package]\nname='engine_platform_host'\nversion='0.1.0'\n",
+    );
+    fixture.engine("crates/engine_platform_host/src/lib.rs", "pub fn pump() {}");
+    // Authoring and browser-binding crates link the driver; neither promotes it.
+    let host = "host={package='engine_platform_host',path='../engine_platform_host'}\n";
+    fixture.engine(
+        "crates/engine_cli/Cargo.toml",
+        &format!("[package]\nname='engine_cli'\nversion='0.1.0'\n[dependencies]\n{host}"),
+    );
+    fixture.engine(
+        "crates/engine_web/Cargo.toml",
+        &format!("[package]\nname='engine_web'\nversion='0.1.0'\n[dependencies]\nview.workspace=true\n{host}"),
+    );
+    let before = fixture.observe();
+    assert!(before.boundary.fallback_reasons.is_empty());
+    assert!(before.boundary.promotions.is_empty());
+
+    fixture.engine(
+        "crates/engine_platform_host/src/lib.rs",
+        "pub fn pump() { /* journal a reward */ }",
+    );
+    let edited = fixture.observe();
+    assert_eq!(edited.identities.simulation, before.identities.simulation);
+    assert_eq!(edited.identities.authoring, before.identities.authoring);
+    assert_ne!(edited.identities.native, before.identities.native);
+    assert_ne!(edited.identities.wasm, before.identities.wasm);
+    assert_ne!(edited.source_hash, before.source_hash);
+    let plan = rebuild_plan(&previous(&before), &edited);
+    assert_eq!(plan["simulation_compatible"], true);
+    assert_eq!(plan["authoring_compatible"], true);
+    assert_eq!(
+        (plan["native"].clone(), plan["wasm"].clone()),
+        (true.into(), true.into())
+    );
+    assert!(edited.boundary.promotions.is_empty());
+
+    // The driver is not simulation: the other domains still behave as before.
+    fixture.engine(
+        "crates/engine_core/src/lib.rs",
+        "pub fn step() { /* rule */ }",
+    );
+    let common = fixture.observe();
+    assert_ne!(common.identities.simulation, edited.identities.simulation);
+
+    // A game crate that links the driver compiles it into its factory: the driver then
+    // belongs to the simulation identity, and the promotion is recorded.
+    fixture.project(
+        "game/Cargo.toml",
+        "[package]\nname='game'\nversion='0.1.0'\n[dependencies]\nhost={package='engine_platform_host',path='../../sdk/crates/engine_platform_host'}\n",
+    );
+    let linked = fixture.observe();
+    assert_eq!(
+        linked.boundary.promotions,
+        ["host_dependency:project/game:host"]
+    );
+    fixture.engine(
+        "crates/engine_platform_host/src/lib.rs",
+        "pub fn pump() { /* journal two rewards */ }",
+    );
+    let relinked = fixture.observe();
+    assert_ne!(relinked.identities.simulation, linked.identities.simulation);
+
+    // The promotion is transitive like the others: once a game consumes the authoring
+    // crate, that crate's edge to the driver promotes it too.
+    let second = Fixture::new();
+    second.engine(
+        "crates/engine_platform_host/Cargo.toml",
+        "[package]\nname='engine_platform_host'\nversion='0.1.0'\n",
+    );
+    second.engine("crates/engine_platform_host/src/lib.rs", "pub fn pump() {}");
+    second.engine(
+        "crates/engine_cli/Cargo.toml",
+        &format!("[package]\nname='engine_cli'\nversion='0.1.0'\n[dependencies]\n{host}"),
+    );
+    second.project(
+        "game/Cargo.toml",
+        "[package]\nname='game'\nversion='0.1.0'\n[dependencies]\ncli={package='engine_cli',path='../../sdk/crates/engine_cli'}\n",
+    );
+    let chained = second.observe();
+    assert!(
+        chained
+            .boundary
+            .promotions
+            .iter()
+            .any(|entry| entry.starts_with("host_dependency:sdk/crates/engine_cli:")),
+        "{:?}",
+        chained.boundary.promotions
+    );
+}
+
+#[test]
 fn common_alias_target_and_workspace_edges_promote_the_render_boundary() {
     let fixture = Fixture::new();
     fixture.engine("crates/engine_core/Cargo.toml", "[package]\nname='engine_core'\nversion='0.1.0'\n[target.'cfg(windows)'.dev-dependencies]\nview.workspace=true\n");
