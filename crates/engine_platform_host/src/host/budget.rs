@@ -5,7 +5,8 @@
 //! messages and 16 KiB of payload. Payload is measured the way `InputState::validate`
 //! measures it (`serde_json::to_vec` of each payload), and every append is checked with
 //! `validate` itself, so the batch can never make the lane invalid (I11): on mobile a
-//! failed step ends the run.
+//! failed step ends the run. A message that `validate` rejects on its own is `Never`,
+//! never `Full`, so it cannot block the lane.
 use engine_core::{InputMessage, InputState};
 
 /// Platform messages per step, hard cap.
@@ -20,7 +21,8 @@ pub enum Offer {
     Taken,
     /// Does not fit this step; offer it again next step.
     Full,
-    /// Could never fit (over the envelope bound on its own); drop it.
+    /// Could never fit: over the payload bound, or invalid for `InputState::validate`
+    /// on its own (a number outside the JS-safe range, a bad channel or entity); drop it.
     Never,
 }
 
@@ -57,8 +59,18 @@ impl<'a> Lane<'a> {
         }
         self.input.messages.push(message);
         if self.input.validate().is_err() {
-            self.input.messages.pop();
-            return Offer::Full;
+            let message = self.input.messages.pop();
+            // Full only when the rest of the input is what it does not fit beside; a
+            // message that fails on its own would head the outbox forever.
+            let alone = InputState {
+                actions: Default::default(),
+                messages: message.into_iter().collect(),
+            };
+            return if alone.validate().is_err() {
+                Offer::Never
+            } else {
+                Offer::Full
+            };
         }
         self.messages += 1;
         self.bytes += bytes;

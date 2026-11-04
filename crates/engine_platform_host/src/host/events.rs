@@ -764,7 +764,8 @@ impl PlatformHost {
     fn on_remote_values(&mut self, view: &PlatformView<'_>, event: port::RemoteValues) {
         self.touch(event.refresh_id.unwrap_or(u64::MAX));
         let manifest = view.manifest();
-        // J12: the engine live-ops keys persist in the journal.
+        // J12: the engine live-ops keys persist in the journal; a build above 2^53 - 1
+        // could never travel in `host.update`.
         let mut ops = super::LiveOps {
             min_build: event.values.get(LIVE_OPS_MIN_BUILD).and_then(Value::as_u64),
             recommended_build: event
@@ -773,6 +774,9 @@ impl PlatformHost {
                 .and_then(Value::as_u64),
             ..super::LiveOps::default()
         };
+        for key in super::journal::bound_live_ops(&mut ops) {
+            self.note(format!("dropped remote config {key}: above 2^53 - 1"));
+        }
         for service in Service::ALL {
             let key = super::journal::service_key(*service);
             let disabled = match event.values.get(&key) {
@@ -820,6 +824,13 @@ impl PlatformHost {
                     .unwrap_or_else(|| value.clone()),
                 _ => value.clone(),
             };
+            // A number outside the JS-safe range makes the snapshot invalid input.
+            if !port::wire_safe(&value) {
+                self.note(format!(
+                    "dropped remote config {key}: a number outside +-(2^53 - 1)"
+                ));
+                continue;
+            }
             values.insert(key.clone(), value);
         }
         let revision = config_revision(&values);

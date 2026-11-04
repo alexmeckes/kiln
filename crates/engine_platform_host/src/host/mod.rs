@@ -337,15 +337,19 @@ impl PlatformHost {
                 "budget_messages must be 1 to 8".to_owned(),
             ));
         }
-        let journal = journal
+        let mut journal = journal
             .as_deref()
             .and_then(Journal::load)
             .unwrap_or_else(|| {
                 Journal::fresh(uuid::Builder::from_random_bytes(cfg.entropy).into_uuid())
             });
+        let dropped_live_ops = journal::bound_live_ops(&mut journal.live_ops);
+        if !dropped_live_ops.is_empty() {
+            journal.mark_dirty();
+        }
         let instance = journal.instance;
         let att = journal.att.unwrap_or(AttStatus::Unsupported);
-        Ok(Self {
+        let mut host = Self {
             budget: cfg.budget_messages,
             cfg,
             provider,
@@ -398,7 +402,13 @@ impl PlatformHost {
             ad_slots: BTreeMap::new(),
             preload_resend: false,
             pending_paid: Vec::new(),
-        })
+        };
+        for key in dropped_live_ops {
+            host.note(format!(
+                "dropped the journal's live-ops {key}: above 2^53 - 1"
+            ));
+        }
+        Ok(host)
     }
 
     pub fn live_ops(&self) -> &LiveOps {
@@ -970,7 +980,7 @@ impl PlatformHost {
                 Offer::Full => blocked = true,
                 Offer::Never => {
                     let kind = self.outbox[index].msg.kind().name();
-                    self.note(format!("dropped an oversize {kind} message"));
+                    self.note(format!("dropped a {kind} message the lane can never carry"));
                     self.outbox.remove(index);
                 }
             }
@@ -1018,6 +1028,8 @@ impl PlatformHost {
                     }
                     Offer::Full => break,
                     Offer::Never => {
+                        let kind = self.outbox[index].msg.kind().name();
+                        self.note(format!("dropped a {kind} message the lane can never carry"));
                         self.outbox.remove(index);
                     }
                 }

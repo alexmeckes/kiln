@@ -891,3 +891,41 @@ fn j12_live_ops_read_before_sdk() {
         })
     );
 }
+
+/// A journal that persisted `engine_min_build = u64::MAX` (before the remote-config bound)
+/// still lets a re-attach deliver `host.ready` and the journaled grant (EI-414).
+#[test]
+fn j12_unsafe_persisted_live_ops_never_block_a_reattach() {
+    let mut first = Rig::attached(Platform::Ios);
+    earn_reward(&mut first);
+    let (id, unit) = started_show(&mut first);
+    first.script.queue(ev::reward(id, &unit));
+    first.tick();
+    let mut journal = first.journal_json().expect("the reward is journaled");
+    journal["live_ops"]["min_build"] = json!(u64::MAX);
+    let bytes = serde_json::to_vec(&journal).unwrap();
+
+    let engine = std::mem::replace(&mut first.engine, engine(false));
+    let mut next = Rig::with(config(Platform::Ios), Some(bytes.clone()), engine);
+    next.start();
+    assert!(
+        next.carried
+            .iter()
+            .any(|m| m.message.kind() == HostKind::HostReady),
+        "host.ready travels"
+    );
+    assert_eq!(next.carried_rewards(), [2]);
+    next.step(&["drain"]).unwrap();
+    assert_eq!(next.coins(), 20);
+    assert_eq!(next.host.live_ops().min_build, None);
+    assert_eq!(peek_live_ops(Some(&bytes)).min_build, None);
+    let log = next.host.host_log().join("\n");
+    assert!(
+        log.contains("dropped the journal's live-ops engine_min_build"),
+        "{log}"
+    );
+    // The repaired values are written back.
+    let rewritten = next.saved_journal.clone().expect("a write");
+    let rewritten: serde_json::Value = serde_json::from_slice(&rewritten).unwrap();
+    assert!(rewritten["live_ops"]["min_build"].is_null(), "{rewritten}");
+}

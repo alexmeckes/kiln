@@ -307,6 +307,65 @@ fn remote_config_big_values_canonicalized() {
     );
 }
 
+/// A remote-config number outside the JS-safe range, or a live-ops build above 2^53 - 1,
+/// is dropped with a host log line: the snapshot still travels and never blocks the lane
+/// (EI-414).
+#[test]
+fn unsafe_remote_config_numbers_never_block_the_lane() {
+    let values = |entries: [(&str, serde_json::Value); 2]| {
+        ProviderEvent::RemoteConfigValues(port::RemoteValues {
+            refresh_id: None,
+            source: ConfigSource::Network,
+            fetched_utc_ms: 1_790_000_000_000,
+            values: entries
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect(),
+        })
+    };
+    let mut rig = Rig::new(Platform::Ios);
+    rig.script.queue(values([
+        ("reward_mult", json!(1e300)),
+        ("engine_recommended_build", json!(u64::MAX)),
+    ]));
+    rig.start();
+    let carried = |rig: &Rig, kind: HostKind| rig.carried.iter().any(|m| m.message.kind() == kind);
+    assert!(carried(&rig, HostKind::HostReady), "host.ready travels");
+    assert!(carried(&rig, HostKind::RemoteConfigSnapshot));
+    earn_reward(&mut rig);
+    assert_eq!(rig.carried_rewards(), [1]);
+
+    // Later in the same session: an integer one above the safe range.
+    rig.script.queue(values([
+        ("reward_mult", json!(9_007_199_254_740_992u64)),
+        ("engine_min_build", json!(u64::MAX)),
+    ]));
+    rig.tick();
+    earn_reward(&mut rig);
+    assert_eq!(rig.carried_rewards(), [1, 2]);
+    assert_eq!(rig.coins(), 20);
+    assert!(!carried(&rig, HostKind::HostUpdate));
+    assert!(rig.carried.iter().all(|m| match &m.message {
+        HostMessage::RemoteConfigSnapshot(s) => !s.values.contains_key("reward_mult"),
+        _ => true,
+    }));
+    assert_eq!(rig.host.live_ops(), &Default::default());
+    let log = rig.host.host_log().join("\n");
+    assert_eq!(
+        log.matches("dropped remote config reward_mult").count(),
+        2,
+        "{log}"
+    );
+    assert!(
+        log.contains("dropped remote config engine_min_build"),
+        "{log}"
+    );
+    assert!(
+        log.contains("dropped remote config engine_recommended_build"),
+        "{log}"
+    );
+}
+
 #[test]
 fn consent_update_runs_at_every_attach() {
     let mut rig = Rig::attached(Platform::Ios);
@@ -570,7 +629,19 @@ fn notifications_opened_port_kind() {
 fn replay_mode_never_dispatches() {
     let mut cfg = config(Platform::Ios);
     cfg.mode = HostMode::Replay;
-    let mut rig = Rig::with(cfg, None, engine(false));
+    // The tape's first frames: `host.session` (and a floor), then `host.ready`, so the
+    // world is in a session and its requests are live.
+    let mut engine = engine_with_mark(uuid::Uuid::from_u128(0xabc), 1);
+    engine
+        .step(engine_core::InputState {
+            actions: BTreeMap::new(),
+            messages: vec![
+                HostMessage::Ready(Empty {}).to_input_message(uuid::Uuid::from_u128(0xfeed), None),
+            ],
+        })
+        .expect("ready");
+    let mut rig = Rig::with(cfg, None, engine);
+    assert!(rig.view().session().is_some() && rig.view().ready());
     rig.script
         .queue(ev::purchase("7001", "com.fixture.coin_pack"));
     rig.attach();
@@ -585,6 +656,7 @@ fn replay_mode_never_dispatches() {
         rig.step(actions).unwrap();
         assert!(rig.lane.is_empty());
     }
+    assert!(rig.view().requests().next().is_some(), "the world asked");
     rig.host
         .host_fact(HostFact::Lifecycle(Lifecycle::Background));
     rig.host.suspend(rig.engine.world()).unwrap();

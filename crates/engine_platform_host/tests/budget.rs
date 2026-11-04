@@ -165,3 +165,32 @@ fn driver_batches_never_break_the_lane() {
     assert_eq!(input.messages.len(), 32);
     input.validate().unwrap();
 }
+
+#[test]
+fn self_invalid_message_is_never_and_leaves_the_lane_usable() {
+    let session = uuid::Uuid::from_u128(7);
+    let mut input = InputState::default();
+    let mut lane = Lane::new(&mut input, 8);
+    // A payload number outside the JS-safe range fails `InputState::validate` on its own.
+    for bad in [
+        json!(9_007_199_254_740_992u64),
+        json!(1e300),
+        json!([{ "n": -9_007_199_254_740_992i64 }]),
+    ] {
+        let mut message = snapshot_of(session, 0);
+        message.payload["data"]["values"]["cfg_000"] = bad;
+        assert_eq!(lane.offer(message), Offer::Never);
+    }
+    assert_eq!(lane.appended(), 0);
+    assert_eq!(lane.offer(snapshot_of(session, 0)), Offer::Taken);
+    assert_eq!(input.messages.len(), 1);
+    input.validate().unwrap();
+
+    // A valid message the rest of the input leaves no room for is still Full.
+    let mut input = InputState {
+        actions: Default::default(),
+        messages: vec![snapshot_of(session, 0); 32],
+    };
+    let mut lane = Lane::new(&mut input, 8);
+    assert_eq!(lane.offer(snapshot_of(session, 0)), Offer::Full);
+}

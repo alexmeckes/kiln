@@ -509,6 +509,21 @@ impl std::error::Error for PortError {}
 fn safe(value: u64) -> bool {
     value <= MAX_INT
 }
+/// Every number in `value`, recursively, is inside the JS-safe range that
+/// `InputState::validate` admits: no integer above 2^53 - 1 or below -(2^53 - 1), and no
+/// float of magnitude above 2^53 - 1 (`engine_core`'s `validate_wire_numbers`).
+pub(crate) fn wire_safe(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => {
+            !(number.as_u64().is_some_and(|v| v > MAX_INT)
+                || number.as_i64().is_some_and(|v| v < -(MAX_INT as i64))
+                || number.as_f64().is_some_and(|v| v.abs() > MAX_INT as f64))
+        }
+        Value::Array(values) => values.iter().all(wire_safe),
+        Value::Object(values) => values.values().all(wire_safe),
+        _ => true,
+    }
+}
 fn control_free(text: &str) -> bool {
     !text.chars().any(char::is_control)
 }

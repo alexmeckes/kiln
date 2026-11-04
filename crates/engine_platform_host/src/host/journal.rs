@@ -15,7 +15,7 @@
 //! finish timers) is `#[serde(skip)]`.
 use super::{JournalWrite, LiveOps};
 use crate::port::ConsentInfo;
-use engine_platform::wire::{AttStatus, FinishStatus, Service, Transaction, TxState};
+use engine_platform::wire::{AttStatus, FinishStatus, MAX_INT, Service, Transaction, TxState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -155,11 +155,31 @@ fn parse(bytes: &[u8]) -> Option<File> {
 
 /// Parse the live-ops values of a journal without building a driver (J12), for hosts that
 /// start SDK modules before the driver exists. A missing or unreadable journal has none.
+/// A live-ops build above 2^53 - 1 (a journal written before the remote-config bound) is
+/// dropped, as it would be at fetch time: `host.update` could never travel.
 pub fn peek_live_ops(journal: Option<&[u8]>) -> LiveOps {
-    journal
+    let mut ops = journal
         .and_then(parse)
         .map(|file| file.live_ops)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    bound_live_ops(&mut ops);
+    ops
+}
+
+/// Drop every live-ops build above 2^53 - 1 (`host.update` carries it, and
+/// `InputState::validate` rejects it); returns the remote-config keys dropped.
+pub(crate) fn bound_live_ops(ops: &mut LiveOps) -> Vec<&'static str> {
+    let mut dropped = Vec::new();
+    for (key, build) in [
+        ("engine_min_build", &mut ops.min_build),
+        ("engine_recommended_build", &mut ops.recommended_build),
+    ] {
+        if build.is_some_and(|b| b > MAX_INT) {
+            *build = None;
+            dropped.push(key);
+        }
+    }
+    dropped
 }
 
 impl Journal {
