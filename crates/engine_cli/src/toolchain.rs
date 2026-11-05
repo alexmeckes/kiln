@@ -1766,7 +1766,7 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         .unwrap()
         .to_owned()
     };
-    let workspace = "[workspace]\nmembers = [\"game\", \"app_native\", \"app_web\"]\nresolver = \"3\"\n[profile.release]\nopt-level = \"s\"\nlto = \"thin\"\ncodegen-units = 1\n[profile.dev.package.\"*\"]\nopt-level = 1\n";
+    let workspace = include_str!("../templates/workspace.toml");
     let package = |name: &str| {
         format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")
     };
@@ -1798,17 +1798,12 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         sdk_crate("engine_web")
     );
     let mut files = BTreeMap::from([
-        ("README.md", "# Game project\n\nBuild with `engine build --project .`, then author scenes through guarded project operations.\n\nImport source art with `engine asset-import --project . --path sources/asset.png`; use `result.asset_id` in components. `engine sprites --project . --request REQUEST.json` supports guarded pixel-based setup.\n\nAfter edits finish, run `engine verify --project . --output .engine/evidence/acceptance-01` (use a fresh output directory each time). This builds, tests, checks authored/live UI, compares native/Wasm simulation and save continuation, exports, and checks WebGL/WebGPU. Requires Python 3.9+, Node 22+, the SDK npm dependencies and Chromium.\n\nFor development, add `--mode iteration` to run dev build/tests/authored UI/native-Wasm parity/save checks without release export or a browser. Reports mark skipped coverage and `full_acceptance:false`. Full mode remains the default and requires both backends for full acceptance.\n\nOptional `verification.json` selects a project browser hook and UI viewports/explicit allowances. See the SDK's `docs/game-verification.md`, `docs/sprites.md`, and `docs/agent-quickstart.md`. The default browser check proves startup; write a project hook to exercise gameplay.\n".into()),
+        ("README.md", "# Game project\n\nRun `engine feedback --project . --request tests/advance.scenario.json` for the first gameplay assertion. Build the native/Wasm pair with `engine build --project . --profile dev` when you need Studio or cross-runtime verification.\n\nImport source art with `engine asset-import --project . --path sources/asset.png`; use `result.asset_id` in components. `engine sprites --project . --request REQUEST.json` supports guarded pixel-based setup.\n\nAfter edits finish, run `engine verify --project . --output .engine/evidence/acceptance-01` (use a fresh output directory each time). This builds, tests, checks authored/live UI, compares native/Wasm simulation and save continuation, exports, and checks WebGL/WebGPU. Requires Python 3.9+, Node 22+, the SDK npm dependencies and Chromium.\n\nFor development, add `--mode iteration` to run dev build/tests/authored UI/native-Wasm parity/save checks without release export or a browser. Reports mark skipped coverage and `full_acceptance:false`. Full mode remains the default and requires both backends for full acceptance.\n\nOptional `verification.json` selects a project browser hook and UI viewports/explicit allowances. See the SDK's `docs/game-verification.md`, `docs/sprites.md`, and `docs/agent-quickstart.md`. The default browser check proves startup; write a project hook to exercise gameplay.\n".into()),
         ("engine.toml", toml::to_string_pretty(&manifest).unwrap()),
         ("Cargo.toml", workspace.into()),
-        // Seed resolution from the SDK's tested versions. The first build's
-        // metadata phase reconciles the new workspace members while retaining
-        // compatible registry pins; it must not start from today's registry.
-        (
-            "Cargo.lock",
-            String::from_utf8(read_bounded(&sdk.join("Cargo.lock"), 4 * 1024 * 1024)?)
-                .map_err(|error| CliError::new("sdk_lockfile", error.to_string(), json!({})))?,
-        ),
+        // Resolved from the SDK pins for these three workspace members. Native
+        // feedback uses --locked even on the first request.
+        ("Cargo.lock", include_str!("../templates/game.Cargo.lock").into()),
         ("game/Cargo.toml", game),
         ("app_native/Cargo.toml", native),
         ("app_web/Cargo.toml", web),
@@ -1924,7 +1919,7 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         atomic_write_new(&target, text.as_bytes())?;
     }
     Ok(
-        json!({"project":root,"manifest":manifest,"next":"engine build --project <path>","verify":"engine verify --project <path> --output <path>/.engine/evidence/acceptance-01","trusted_code":"Building executes this project's Rust code and Cargo build scripts on this computer"}),
+        json!({"project":root,"manifest":manifest,"next":"engine feedback --project <path> --request <path>/tests/advance.scenario.json","verify":"engine verify --project <path> --output <path>/.engine/evidence/acceptance-01","trusted_code":"Building executes this project's Rust code and Cargo build scripts on this computer"}),
     )
 }
 
@@ -1955,6 +1950,66 @@ mod tests {
                     ]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn scaffold_resolves_the_native_workspace_with_its_original_lockfile() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path().join("game");
+        scaffold(&project).unwrap();
+        let lock = project.join("Cargo.lock");
+        let original = fs::read(&lock).unwrap();
+        let resolved = Process::new("cargo")
+            .arg(prerequisites::rust_selector())
+            .args([
+                "tree",
+                "--locked",
+                "--offline",
+                "-p",
+                "engine_project_native",
+                "--depth",
+                "0",
+            ])
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(
+            resolved.status.success(),
+            "{}",
+            String::from_utf8_lossy(&resolved.stderr)
+        );
+        assert_eq!(fs::read(lock).unwrap(), original);
+    }
+
+    #[test]
+    fn starter_registry_pins_match_the_sdk_lockfile() {
+        fn pins(
+            lock: &toml::Value,
+        ) -> std::collections::BTreeSet<(&str, &str, &str, Option<&str>)> {
+            lock["package"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|package| {
+                    Some((
+                        package["name"].as_str()?,
+                        package["version"].as_str()?,
+                        package.get("source")?.as_str()?,
+                        package.get("checksum").and_then(toml::Value::as_str),
+                    ))
+                })
+                .collect()
+        }
+        let starter: toml::Value =
+            toml::from_str(include_str!("../templates/game.Cargo.lock")).unwrap();
+        let sdk: toml::Value = toml::from_str(include_str!("../../../Cargo.lock")).unwrap();
+        let sdk_pins = pins(&sdk);
+        for pin in pins(&starter) {
+            assert!(
+                sdk_pins.contains(&pin),
+                "Regenerate the starter lockfile from SDK pins: {pin:?}"
+            );
         }
     }
 

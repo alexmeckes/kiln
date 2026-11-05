@@ -1,0 +1,15 @@
+[workspace]
+members = ["game", "app_native", "app_web"]
+resolver = "3"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+
+[profile.dev.package."*"]
+opt-level = 1
+
+# Skip optimization of the authoring CLI on the first native feedback build.
+[profile.dev.package.engine_cli]
+opt-level = 0

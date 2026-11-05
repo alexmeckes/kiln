@@ -168,20 +168,25 @@ rebuild both the native CLI and Wasm, then restart the service.
 
 ## Create an independent game
 
-Build the CLI as above. Paired native/Wasm project builds also require the pinned
-`wasm-bindgen` executable. The web build installs it, or install it without
-building the bundled Studio:
+Build the CLI as above, then create the game in a fresh directory outside this
+checkout. The first gameplay check needs the native Rust toolchain:
+
+```sh
+target/debug/engine new ../my-game --template game
+target/debug/engine feedback --project ../my-game --request ../my-game/tests/advance.scenario.json
+```
+
+For Studio and cross-runtime checks, build the native/Wasm pair. The SDK web
+build installs the pinned `wasm-bindgen` executable. If you started with just
+the CLI, install it first:
 
 ```sh
 cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools
 ```
 
-`engine build` checks it before compilation. `engine doctor --project GAME`
-reports its missing path and installation command without compiling or installing.
-Create the game in a fresh directory outside this checkout:
+`engine doctor --project ../my-game` reports missing prerequisites. To build and test:
 
 ```sh
-target/debug/engine new ../my-game --template game
 target/debug/engine build --project ../my-game --profile dev
 target/debug/engine test --project ../my-game
 ```
