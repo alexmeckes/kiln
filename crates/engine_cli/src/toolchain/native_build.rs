@@ -1,9 +1,9 @@
 //! Private dev-native compilation shared by feedback routes. Never publishes.
 use super::{
-    BuildProfile, BuildSelectionGuard, Manifest, artifact_path,
+    BuildProfile, BuildSelectionGuard, artifact_path,
     cargo::{self, CargoPhase},
     guard_build_selection,
-    identity::{self, BuildInputs},
+    identity::NativeObservation,
     manifest, prerequisites, require_unchanged_inputs,
 };
 use crate::{CliError, project::Project, store::file_digest};
@@ -14,8 +14,7 @@ pub(super) struct PreparedNativeBuild {
     // Serialize the private Cargo artifact through the entire worker invocation.
     pub _selection: BuildSelectionGuard,
     pub root: PathBuf,
-    pub manifest: Manifest,
-    pub inputs: BuildInputs,
+    pub sources: NativeObservation,
     pub native: PathBuf,
     pub executable_hash: String,
     pub cargo_output: Value,
@@ -78,7 +77,8 @@ fn prepare_with_options(
     super::validate_dependency_roots(&root, &manifest, &graph)?;
     let resolution_ms = resolving.elapsed().as_secs_f64() * 1000.;
     let integrity_started = Instant::now();
-    let inputs = identity::observe(&root, &manifest, BuildProfile::Dev)?;
+    let sources = NativeObservation::resolve(&root, &manifest)?;
+    let inputs = &sources.inputs;
     if expected_source.is_some_and(|expected| inputs.source_hash != expected) {
         return Err(CliError::new(
             "build_inputs_changed",
@@ -104,15 +104,14 @@ fn prepare_with_options(
     )?;
     let native_ms = compile_started.elapsed().as_secs_f64() * 1000.;
     let integrity_started = Instant::now();
-    require_unchanged_inputs(&root, &manifest, BuildProfile::Dev, &inputs.source_hash)?;
+    sources.verify()?;
     let native = artifact_path(&root, artifacts.native.clone(), "native")?;
     let executable_hash = file_digest(&native)?;
     integrity_ms += integrity_started.elapsed().as_secs_f64() * 1000.;
     Ok(PreparedNativeBuild {
         _selection: selection,
         root,
-        manifest,
-        inputs,
+        sources,
         native,
         executable_hash,
         cargo_output: serde_json::to_value(artifacts.report.summary())

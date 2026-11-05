@@ -14,6 +14,7 @@ import time
 
 from build_storage import finish_proof, require_build_space
 from evidence_storage import budget
+from workshop_recheck_controls import verify_invalidation
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'examples/workshop-game'
@@ -146,6 +147,8 @@ def main():
     parser.add_argument('--cases', choices=['scene', 'hud', 'rust'], nargs='+', default=['scene', 'hud', 'rust'])
     parser.add_argument('--baseline', action='store_true', help='Measure an older version that can rebuild on content edits')
     parser.add_argument('--keep-build-cache', action='store_true', help='Keep the private cache for an immediate follow-up')
+    parser.add_argument('--check-invalidation', action='store_true',
+                        help='Also mutate Rust and a literal dependency after worker admission')
     args = parser.parse_args()
     out = args.output.resolve()
     project = (args.owned_project or out / 'project').resolve()
@@ -196,6 +199,8 @@ def main():
                 case['target_seconds'] = target
                 case['met_latency_target'] = case['median_seconds'] < target
             restore(project, originals, last_written)
+        if args.check_invalidation:
+            report['invalidation'] = verify_invalidation(args.engine.resolve(), project, out, environment, run_owned)
         report['passed'] = True
     finally:
         try:

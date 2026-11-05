@@ -93,25 +93,23 @@ impl Fixture {
     fn observe(&self) -> BuildInputs {
         self.with(BuildProfile::Dev, BTreeMap::new()).unwrap()
     }
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            format_version: 1,
+            name: "fixture".into(),
+            entry_scene: "scene.json".into(),
+            game_crate: "game".into(),
+            engine_path: self.sdk.clone(),
+            tests: vec![],
+            build: Default::default(),
+        }
+    }
     fn with(
         &self,
         profile: BuildProfile,
         environment: BTreeMap<String, Option<String>>,
     ) -> Result<BuildInputs, CliError> {
-        observe_with_environment(
-            &self.root,
-            &Manifest {
-                format_version: 1,
-                name: "fixture".into(),
-                entry_scene: "scene.json".into(),
-                game_crate: "game".into(),
-                engine_path: self.sdk.clone(),
-                tests: vec![],
-                build: Default::default(),
-            },
-            profile,
-            environment,
-        )
+        observe_with_environment(&self.root, &self.manifest(), profile, environment)
     }
 }
 fn write(path: &Path, source: &str) {
@@ -894,6 +892,72 @@ fn transitive_sdk_path_dependencies_are_added_to_the_observed_source_closure() {
 }
 
 #[test]
+fn native_rechecks_pin_source_bytes_inventory_config_and_external_dependencies() {
+    let fixture = Fixture::new();
+    fixture.project("game/Cargo.toml", "[package]\nname='game'\nversion='0.1'\n[dependencies]\nhelper={path='../../sdk/support/helper'}\n");
+    fixture.engine(
+        "support/helper/Cargo.toml",
+        "[package]\nname='helper'\nversion='0.1'\n",
+    );
+    fixture.engine(
+        "support/helper/src/lib.rs",
+        "include_str!(\"settings.data\");",
+    );
+    fixture.engine("support/helper/src/settings.data", "123");
+    let manifest = fixture.manifest();
+    let observed = NativeObservation::resolve(&fixture.root, &manifest).unwrap();
+    assert_eq!(
+        previous(&observed.inputs),
+        previous(&observe(&fixture.root, &manifest, BuildProfile::Dev).unwrap())
+    );
+    fixture.project("scene.json", "content edited independently");
+    observed.verify().unwrap();
+    let literal = fixture.sdk.join("support/helper/src/settings.data");
+    let modified = fs::metadata(&literal).unwrap().modified().unwrap();
+    fs::write(&literal, "456").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&literal)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    assert_eq!(observed.verify().unwrap_err().code, "build_inputs_changed");
+    fs::write(&literal, "123").unwrap();
+    for path in [
+        fixture.sdk.join("support/helper/src/new.rs"),
+        fixture.root.join(".cargo/config.toml"),
+        fixture.root.join("game/build.rs"),
+    ] {
+        write(&path, "");
+        assert_eq!(
+            observed.verify().unwrap_err().code,
+            "build_inputs_changed",
+            "{}",
+            path.display()
+        );
+        fs::remove_file(path).unwrap();
+    }
+    observed.verify().unwrap();
+    fs::remove_file(literal).unwrap();
+    assert!(observed.verify().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn native_recheck_revalidates_hidden_segments_before_parent_traversal() {
+    let fixture = Fixture::new();
+    fixture.project("game/src/lib.rs", "include_str!(\".jump/../rules.data\");");
+    fixture.project("game/src/rules.data", "fixed");
+    let hidden = fixture.root.join("game/src/.jump");
+    fs::create_dir(&hidden).unwrap();
+    let observed = NativeObservation::resolve(&fixture.root, &fixture.manifest()).unwrap();
+    observed.verify().unwrap();
+    fs::remove_dir(&hidden).unwrap();
+    std::os::unix::fs::symlink(&fixture.sdk, hidden).unwrap();
+    assert_eq!(observed.verify().unwrap_err().code, "source_symlink");
+}
+
+#[test]
 fn regex_quotes_do_not_hide_shared_imports_and_url_suffixes_resolve_source() {
     let fixture = Fixture::new();
     fixture.engine(
@@ -940,9 +1004,20 @@ fn source_observation_benchmark() {
         expected = Some(identity);
         samples.push(seconds);
     }
+    let resolved = NativeObservation::resolve(&root, &manifest).unwrap();
+    assert_eq!(
+        expected.as_ref().unwrap(),
+        &hash(previous(&resolved.inputs))
+    );
+    let mut rechecks = Vec::new();
+    for _ in 0..6 {
+        let started = std::time::Instant::now();
+        resolved.verify().unwrap();
+        rechecks.push(started.elapsed().as_secs_f64());
+    }
     println!(
         "{}",
-        json!({"observation_digest":expected,"samples_seconds":samples})
+        json!({"observation_digest":expected,"samples_seconds":samples,"native_recheck_seconds":rechecks})
     );
 }
 

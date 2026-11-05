@@ -302,7 +302,7 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
             error
         }
     })?;
-    let current = context(project, &build.inputs, &build.executable_hash)?;
+    let current = context(project, &build.sources.inputs, &build.executable_hash)?;
     if let Some(expected) = &original_context
         && serde_json::to_value(expected).map_err(crate::serialization_error)?
             != serde_json::to_value(&current).map_err(crate::serialization_error)?
@@ -313,7 +313,7 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
     let writes = matches!(&request, NativeAuthoringRequest::Apply { .. });
     let worker = WorkerRequest {
         project: build.root.clone(),
-        inputs: build.inputs.clone(),
+        inputs: build.sources.inputs.clone(),
         executable_hash: build.executable_hash.clone(),
         request,
     };
@@ -343,7 +343,7 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
         };
         verify(
             project,
-            &build.inputs,
+            &build.sources.inputs,
             &build.executable_hash,
             &build.native,
         )?;

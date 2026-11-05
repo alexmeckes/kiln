@@ -4,7 +4,10 @@
 mod capture;
 pub use capture::FeedbackCapture;
 
-use super::{BuildProfile, identity::BuildInputs, manifest, require_unchanged_inputs};
+use super::{
+    identity::{BuildInputs, NativeObservation},
+    manifest,
+};
 use crate::{
     CliError,
     project::Project,
@@ -172,8 +175,7 @@ fn run_cases(
         super::native_build::prepare_capture(project)?
     };
     let root = &build.root;
-    let manifest = &build.manifest;
-    let inputs = &build.inputs;
+    let inputs = &build.sources.inputs;
     let native = &build.native;
     let executable_hash = &build.executable_hash;
     let mut integrity_ms = build.integrity_ms;
@@ -197,7 +199,7 @@ fn run_cases(
     )?;
     let worker_roundtrip_ms = execution_started.elapsed().as_secs_f64() * 1000.;
     let integrity_started = Instant::now();
-    require_unchanged_inputs(root, manifest, BuildProfile::Dev, &inputs.source_hash)?;
+    build.sources.verify()?;
     verify_executable(native, executable_hash)?;
     integrity_ms += integrity_started.elapsed().as_secs_f64() * 1000.;
     let mut response = json!({"passed":result["passed"],
@@ -265,33 +267,36 @@ pub(crate) fn worker(
     let project = Project::open(&request.project)?;
     let (_, manifest) = manifest(project.root())?;
     let native = std::env::current_exe().map_err(|cause| CliError::io(project.root(), cause))?;
-    let verify = || {
-        require_unchanged_inputs(
-            project.root(),
-            &manifest,
-            BuildProfile::Dev,
-            &request.inputs.source_hash,
-        )?;
+    let verify_application = || {
         verify_executable(&native, &request.executable_hash)?;
         super::application_identity::validate(
             &super::application_identity::inspect()?,
             &request.inputs.identities,
         )
     };
-    let (prepared, preparation_ms, admission_recheck_ms) = {
+    let (prepared, preparation_ms, admission_recheck_ms, sources) = {
         let _guard = project.observation_guard()?;
-        verify()?;
+        let sources = NativeObservation::resolve(project.root(), &manifest)?;
+        if sources.inputs.source_hash != request.inputs.source_hash {
+            return Err(CliError::new(
+                "build_inputs_changed",
+                "Source changed before worker admission",
+                json!({"before":request.inputs.source_hash,"after":sources.inputs.source_hash}),
+            ));
+        }
+        verify_application()?;
         let preparation_started = Instant::now();
         let prepared = PreparedScenario::observe_batch(
             &project,
             request.cases.iter().map(|case| case.scenario.clone()),
         )?;
         let preparation_ms = preparation_started.elapsed().as_secs_f64() * 1000.;
-        verify()?;
+        sources.verify()?;
+        verify_application()?;
         let recheck_started = Instant::now();
         verify_sources(&project, &prepared)?;
         let recheck_ms = recheck_started.elapsed().as_secs_f64() * 1000.;
-        (prepared, preparation_ms, recheck_ms)
+        (prepared, preparation_ms, recheck_ms, sources)
     };
     let admission_ms = admission_started.elapsed().as_secs_f64() * 1000.;
     // A fresh Simulation/WorldSession is created per case by PreparedScenario.
@@ -306,7 +311,8 @@ pub(crate) fn worker(
     let recheck_started = Instant::now();
     {
         let _guard = project.observation_guard()?;
-        verify()?;
+        sources.verify()?;
+        verify_application()?;
         verify_sources(&project, &prepared)?;
         captures.verify_sources()?;
     }

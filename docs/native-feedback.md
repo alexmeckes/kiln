@@ -56,7 +56,10 @@ python3 scripts/check-workshop-edit-loop.py --output /tmp/workshop-feedback-run
 The check warms each route, then changes its input three times. It checks the
 edited value, save continuation, screenshot receipts, and the identities and
 Cargo compilation counts. The JSON report records individual wall times and
-Cargo commands. It uses one private project cache and removes it after the run.
+Cargo commands. Add `--check-invalidation` to confirm an unchanged worker
+succeeds and that same-size, same-timestamp edits to Rust or a literal dependency
+after startup admission reject the result. The check uses one private project
+cache and removes it after the run.
 
 On one shared Apple M5 Pro, the following medians used the same private cache
 for both revisions. First-time compilation was excluded.
@@ -72,6 +75,22 @@ worker round trip took 2.38 s and the coordinator's integrity checks took 1.27 s
 Across 12 observations per implementation on identical source bytes, source
 inspection fell from 410 ms to 374 ms with the same identity. Warm content
 feedback still exceeds the 1 s assertion and 2 s image targets on this machine.
+
+A follow-up measured command-local dependency resolution on the same Workshop
+edits. The old and new CLIs ran in both orders on one warm project cache. Each
+column pools six timed edits per row, excluding warmups.
+
+| Workshop edit | Full resolution at each check | Reuse resolution within the command |
+| --- | ---: | ---: |
+| Carriage roughness to assertion | 3.27 s | 2.74 s |
+| Focus HUD color to Metal PNG | 3.87 s | 3.06 s |
+| Rust Focus duration to behavior assertion | 4.56 s | 3.92 s |
+
+Host load varied. The first block pair took 3.10 s then 3.22 s for the scene
+edit. In the reversed pair the new CLI took 2.40 s and the old CLI took 3.50 s.
+All corresponding edits produced identical state hashes and HUD pixels.
+On identical source bytes, resolving the graph took 367 ms and rechecking it
+took 112 ms (six samples each).
 
 ## Check a batch with one build
 
@@ -181,6 +200,15 @@ the same pinned toolchain, dev profile, factory identities and private
 `.engine/target` as ordinary builds. Cargo decides dependency reuse; feedback
 never runs a last-good executable after a failed compilation. This route needs
 native Rust prerequisites, not wasm-bindgen or an installed Wasm target.
+
+In a single feedback command, the coordinator and worker each resolve the source
+dependency graph once. Each later check enumerates the current source trees and
+hashes their bytes, including external local crates, literal includes and Cargo
+configuration. It also checks the declared build environment, implicit build
+scripts and the original path segments for symlinks. This lets each process reuse
+its parsing decisions for identical inputs. A changed input invalidates the
+original request even when the edit preserves file size and timestamp. The plan
+expires when the command ends.
 
 A build-selection guard serializes managed builds through execution. The child
 checks the compiled simulation/authoring identities and observes the scenario's
