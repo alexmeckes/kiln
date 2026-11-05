@@ -128,7 +128,7 @@ export class AnalyticsUploader {
   }
 
   // event: { id, session, name, params }. Resolves true once the event is persisted (or, with
-  // unreadable storage, held in memory), false when the queue is full.
+  // unreadable storage, held in memory), false on overflow or withdrawal before persistence.
   accept(event) {
     if (this.ids.has(event.id)) {
       this.counts.duplicates++;
@@ -168,6 +168,7 @@ export class AnalyticsUploader {
   async commit() {
     const writes = this.writes.splice(0);
     this.writing = false;
+    if (!writes.length) return;
     try {
       await this.store.putEvents(writes.map((write) => write.record));
     } catch (error) {
@@ -336,6 +337,9 @@ export class AnalyticsUploader {
   // The player withdrew consent: unsent events are deleted, not held for a later grant.
   async clear() {
     this.generation++;
+    // The store orders transactions already submitted. Cancel this turn's batch before
+    // its microtask can submit a new put after the clear transaction.
+    for (const write of this.writes.splice(0)) write.resolve(false);
     this.queue = [];
     this.ids.clear();
     this.bytes = 0;

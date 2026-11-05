@@ -833,7 +833,6 @@ async function sliceRig({ stored, bindings = {}, journal } = {}) {
   // A later decline is a withdrawal: events waiting in the queue are deleted.
   host.outbox = [effect(3)];
   slice.afterStep(simulation, 30);
-  await turns();
   host.outbox = [
     { type: 'sheet', mode: 'privacy_options', regime: 'gdpr', text: 'Hello', answer: 'accept' },
   ];
@@ -841,6 +840,11 @@ async function sliceRig({ stored, bindings = {}, journal } = {}) {
   slice.sheet.choose('decline');
   await turns();
   assert.equal(slice.status().uploader.queued, 0, 'unsent events are deleted on withdrawal');
+  assert.deepEqual(
+    await slice.hook().storedEventIds(),
+    [],
+    'reload cannot recover withdrawn events',
+  );
   await clock.advance(5 * 60_000);
   assert.equal(network.ids.length, 2, 'and nothing more is sent');
 

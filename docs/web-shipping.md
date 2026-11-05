@@ -369,6 +369,9 @@ replaces `host.projectWorldPoints` (see Layout), so it must run before the first
   `clock_premise` shows that check fails without the pause. It writes the endpoint's
   received log per case, `report.json` (with the measured per-step cost of the slice) and
   failure screenshots. Needs `target/debug/engine`, `web/pkg`, Chromium and I-3/I-4.
+- `node scripts/check-analytics-withdrawal.mjs` exercises the uploader in Chromium with
+  real IndexedDB. It withdraws consent with writes pending, grants consent again, reloads
+  the page, and checks which event IDs reach the endpoint. No game build is required.
 - `cargo test -p engine_cli --lib -- export project::payload_tests`: both payload
   sets, the manifest, and the refusal for non-web targets.
 - `node scripts/check-ship-shell.mjs --export DIR --output NEW_DIR`: Playwright on
