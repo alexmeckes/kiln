@@ -2,6 +2,8 @@
 //! Cargo still owns dependency reuse. Each invocation observes fresh sources and
 //! executes the reported artifact under the ordinary scenario/save contract.
 mod capture;
+#[cfg(target_os = "macos")]
+mod launch;
 pub use capture::FeedbackCapture;
 
 use super::{
@@ -119,6 +121,9 @@ struct WorkerRequest {
     project: PathBuf,
     inputs: BuildInputs,
     executable_hash: String,
+    /// Cargo's authoritative output when a macOS worker launches through a verified link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cargo_executable: Option<PathBuf>,
     cases: Vec<FeedbackCase>,
     batch: bool,
     captures: Vec<FeedbackCapture>,
@@ -179,17 +184,31 @@ fn run_cases(
     let native = &build.native;
     let executable_hash = &build.executable_hash;
     let mut integrity_ms = build.integrity_ms;
+    let launch_started = Instant::now();
+    #[cfg(target_os = "macos")]
+    let slot = launch::slot(native, !captures.is_empty());
+    #[cfg(target_os = "macos")]
+    let link = launch::matches(&slot, executable_hash).then_some(&slot);
+    #[cfg(not(target_os = "macos"))]
+    let link: Option<&PathBuf> = None;
+    let executable = link.unwrap_or(native);
+    // Keep the original pre-launch Cargo-output check when the supervisor checks a link.
+    if link.is_some() {
+        verify_executable(native, executable_hash)?;
+    }
+    integrity_ms += launch_started.elapsed().as_secs_f64() * 1000.;
     let worker = WorkerRequest {
         project: root.clone(),
         inputs: inputs.clone(),
         executable_hash: executable_hash.clone(),
+        cargo_executable: link.map(|_| native.clone()),
         cases,
         batch,
         captures,
     };
     let execution_started = Instant::now();
     let result = crate::debug::process::invoke_json(
-        native,
+        executable,
         executable_hash,
         "feedback-worker",
         &worker,
@@ -201,11 +220,29 @@ fn run_cases(
     let integrity_started = Instant::now();
     build.sources.verify()?;
     verify_executable(native, executable_hash)?;
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(path) = link {
+            verify_executable(path, executable_hash)?;
+        }
+        let attested = result["verified_cargo_sha256"].as_str() == Some(executable_hash);
+        if link.is_some() && !attested {
+            return Err(CliError::new(
+                "feedback_build_changed",
+                "Worker did not verify Cargo output",
+                json!({}),
+            ));
+        }
+        if link.is_none() && attested {
+            launch::remember(native, &slot, executable_hash);
+        }
+    }
     integrity_ms += integrity_started.elapsed().as_secs_f64() * 1000.;
     let mut response = json!({"passed":result["passed"],
         "scope":if batch {"native_feedback_batch"} else {"native_feedback"},"acceptance":false,
         "profile":"dev","source_hash":inputs.source_hash,"identities":inputs.identities,
         "native_sha256":executable_hash,"cargo_output":build.cargo_output,
+        "worker_launch":if link.is_some() {"verified_link"} else {"cargo_artifact"},
         "timings_ms":{"dependency_resolution":build.resolution_ms,"native_cargo":build.native_ms,
             "coordinator_integrity":integrity_ms,"worker_roundtrip":worker_roundtrip_ms,
             "worker":result["timings_ms"],
@@ -267,8 +304,22 @@ pub(crate) fn worker(
     let project = Project::open(&request.project)?;
     let (_, manifest) = manifest(project.root())?;
     let native = std::env::current_exe().map_err(|cause| CliError::io(project.root(), cause))?;
+    let cargo_executable = request.cargo_executable.as_ref();
+    if let Some(path) = cargo_executable
+        && (path.parent() != native.parent()
+            || super::artifact_path(project.root(), Some(path.clone()), "native")? != *path)
+    {
+        return Err(CliError::new(
+            "feedback_build_changed",
+            "Cargo output must be the original project-private sibling of the worker link",
+            json!({}),
+        ));
+    }
     let verify_application = || {
         verify_executable(&native, &request.executable_hash)?;
+        if let Some(path) = cargo_executable {
+            verify_executable(path, &request.executable_hash)?;
+        }
         super::application_identity::validate(
             &super::application_identity::inspect()?,
             &request.inputs.identities,
@@ -318,7 +369,7 @@ pub(crate) fn worker(
     }
     Ok(
         json!({"passed":cases.iter().all(|case| case["result"]["passed"] == true),
-        "cases":cases,"captures":capture_receipts,"renderer_capabilities":captures.capabilities()?,"timings_ms":{"registration":registration_ms,"admission":admission_ms,
+        "verified_cargo_sha256":request.executable_hash,"cases":cases,"captures":capture_receipts,"renderer_capabilities":captures.capabilities()?,"timings_ms":{"registration":registration_ms,"admission":admission_ms,
             "preparation":preparation_ms,"admission_source_recheck":admission_recheck_ms,
             "execution":execution_ms,"source_recheck":recheck_started.elapsed().as_secs_f64()*1000.}}),
     )

@@ -1,11 +1,37 @@
 """Invalidate a feedback worker after admission, using only its disposable game copy."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from threading import Event
+
+
+def replace_executable(project, gate, label, cleanup):
+    launched = Path((gate / 'worker-path').read_text())
+    if launched.name != '.engine-feedback-worker' or not launched.resolve(strict=True).is_relative_to(
+            (project / '.engine/target').resolve(strict=True)):
+        raise RuntimeError(f'Expected a verified Workshop worker link, got {launched}')
+    path = launched.with_name('engine_project') if label == 'cargo-executable' else launched
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError(f'Unexpected Workshop executable: {path}')
+    directory = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=path.parent)))
+    backup = directory / 'original'
+    os.link(path, backup)
+    replacement = directory / 'replacement'
+    marker = b'Workshop invalidation control'
+    replacement.write_bytes(marker)
+    os.replace(replacement, path)
+
+    def restore_executable():
+        if path.is_symlink() or path.read_bytes() != marker:
+            raise RuntimeError(f'Preserving concurrent edit to {path}')
+        os.replace(backup, path)
+
+    cleanup.callback(restore_executable)
 
 
 def verify_invalidation(engine, project, output, environment, run_owned):
@@ -26,6 +52,7 @@ def verify_invalidation(engine, project, output, environment, run_owned):
         hook = '''
         const _: &[u8] = include_bytes!("DEPENDENCY");
         let gate = std::path::PathBuf::from(std::env::var_os("WORKSHOP_RECHECK_GATE").unwrap());
+        std::fs::write(gate.join("worker-path"), std::env::current_exe().unwrap().to_str().unwrap()).unwrap();
         std::fs::write(gate.join("admitted"), b"ready").unwrap();
         while !gate.join("release").exists() {
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -35,7 +62,9 @@ def verify_invalidation(engine, project, output, environment, run_owned):
         expected_source = instrumented
         source.write_bytes(instrumented)
         try:
-            for label in ('unchanged', 'source', 'dependency'):
+            executable_controls = ['cargo-executable', 'launch-link'] if sys.platform == 'darwin' else []
+            labels = ['unchanged', *executable_controls, 'source', 'dependency']
+            for label in labels:
                 gate = output / ('invalidation-' + label)
                 gate.mkdir()
                 stopped = Event()
@@ -47,6 +76,9 @@ def verify_invalidation(engine, project, output, environment, run_owned):
                             continue
                         try:
                             if label == 'unchanged':
+                                return
+                            if label in executable_controls:
+                                replace_executable(project, gate, label, cleanup)
                                 return
                             path = source if label == 'source' else dependency
                             before = instrumented if label == 'source' else b'one'
@@ -62,7 +94,7 @@ def verify_invalidation(engine, project, output, environment, run_owned):
                             (gate / 'release').touch()
                         return
 
-                with ThreadPoolExecutor(max_workers=1) as monitor:
+                with ExitStack() as cleanup, ThreadPoolExecutor(max_workers=1) as monitor:
                     mutation = monitor.submit(edit_after_admission)
                     try:
                         completed = run_owned(command, 5400, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -80,11 +112,12 @@ def verify_invalidation(engine, project, output, environment, run_owned):
                     passed = completed.returncode == 0 and response.get('result', {}).get('passed')
                 else:
                     error = response.get('error', {})
+                    expected_code = 'feedback_build_changed' if label in executable_controls else 'build_inputs_changed'
                     passed = (completed.returncode != 0 and error.get('code') == 'debug_worker_rejected'
-                              and error.get('details', {}).get('code') == 'build_inputs_changed')
+                              and error.get('details', {}).get('code') == expected_code)
                 if not passed:
                     raise RuntimeError(f'Unexpected {label} outcome; inspect {gate}')
-                outcomes[label] = 'passed' if label == 'unchanged' else 'build_inputs_changed'
+                outcomes[label] = 'passed' if label == 'unchanged' else expected_code
                 if label == 'source':
                     if source.read_bytes() != expected_source:
                         raise RuntimeError('Concurrent edit to Workshop source')

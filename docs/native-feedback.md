@@ -56,10 +56,21 @@ python3 scripts/check-workshop-edit-loop.py --output /tmp/workshop-feedback-run
 The check warms each route, then changes its input three times. It checks the
 edited value, save continuation, screenshot receipts, and the identities and
 Cargo compilation counts. The JSON report records individual wall times and
-Cargo commands. Add `--check-invalidation` to confirm an unchanged worker
-succeeds and that same-size, same-timestamp edits to Rust or a literal dependency
-after startup admission reject the result. The check uses one private project
-cache and removes it after the run.
+Cargo commands. Add `--check-invalidation` to change Rust or a literal dependency
+after startup admission while preserving file size and timestamp. On macOS it
+also replaces Cargo's executable and the launch link in separate live runs. Each
+mutation must reject the result. The check restores the inputs and removes its
+private project cache.
+
+To compare coordinator versions on a busy machine, keep a copy of the previous
+CLI and alternate versions on identical edits. Both use the current SDK and
+the same worker binary. The report checks executable, source, state and pixel
+hashes for each pair and records each command's wall time.
+
+```sh
+python3 scripts/check-workshop-edit-loop.py --cases scene hud --samples 5 \
+  --compare-engine /path/to/previous/engine --check-invalidation --output /tmp/workshop-comparison
+```
 
 On one shared Apple M5 Pro, the following medians used the same private cache
 for both revisions. First-time compilation was excluded.
@@ -91,6 +102,18 @@ edit. In the reversed pair the new CLI took 2.40 s and the old CLI took 3.50 s.
 All corresponding edits produced identical state hashes and HUD pixels.
 On identical source bytes, resolving the graph took 367 ms and rechecking it
 took 112 ms (six samples each).
+
+In a subsequent macOS worker trace, serializing the 338 KB request took
+5–7 ms and hashing the 79 MB executable took 34–36 ms. Cargo replaced the
+output file on each of four fresh builds. Writing the request to the first
+worker launched after each build took 1.78–2.42 s. Launching the same file
+again brought the write down to about 3 ms.
+
+With verified links, the Workshop scene edit median fell from 3.13 s to
+2.46 s and the HUD edit to Metal PNG fell from 2.47 s to 1.93 s. Each route
+was faster in all five alternating pairs on the shared Mac. Scene worker
+round trips fell from 1.95 s to 1.16 s. All ten pairs matched state hashes
+and compiled zero Rust artifacts. Each HUD pair also matched pixel hashes.
 
 ## Check a batch with one build
 
@@ -209,6 +232,17 @@ scripts and the original path segments for symlinks. This lets each process reus
 its parsing decisions for identical inputs. A changed input invalidates the
 original request even when the edit preserves file size and timestamp. The plan
 expires when the command ends.
+
+On macOS, a fresh Cargo build can replace its output file with identical bytes.
+The first launch of each replacement can take much longer than a repeat launch.
+Feedback keeps one hard link beside the private Cargo executable for CPU checks
+and one for captures. `result.worker_launch` reports `cargo_artifact` for a
+direct launch or `verified_link` for a matching warm link. Cargo still runs on
+every invocation. In game code, `current_exe()` can report the sibling link's
+name during feedback. The worker and coordinator check both executable paths on
+linked runs. A changed binary must complete a direct run that confirms its
+digest before it can supply a new link. Older workers and filesystems without
+usable hard links use the direct path. Project cache cleanup removes the links.
 
 A build-selection guard serializes managed builds through execution. The child
 checks the compiled simulation/authoring identities and observes the scenario's

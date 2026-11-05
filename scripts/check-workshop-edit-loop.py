@@ -103,6 +103,7 @@ def measure(engine, project, out, kind, index, label, originals, last_written, e
         'seconds': elapsed, 'timings_ms': result['timings_ms'],
         'cargo_commands': cargo_log.read_text().splitlines() if cargo_log.exists() else [],
         'compiled_artifacts': result['cargo_output']['messages']['compiled_artifacts'],
+        'worker_launch': result.get('worker_launch'),
         'cargo_output_bytes': sum(result['cargo_output'][k]['total_bytes'] for k in ('stdout', 'stderr')),
         'worker_launches_completed': int('worker' in result['timings_ms']),
         'authored_bytes_written': len(data), 'request_bytes': request.stat().st_size,
@@ -143,12 +144,14 @@ def main():
     parser.add_argument('--output', type=Path, required=True, help='Fresh evidence directory')
     parser.add_argument('--owned-project', type=Path, help='Reuse a disposable Workshop copy instead of creating one')
     parser.add_argument('--engine', type=Path, default=ROOT / 'target/debug/engine')
+    parser.add_argument('--compare-engine', type=Path,
+                        help='Alternate a previous coordinator on identical scene or HUD edits and worker bytes')
     parser.add_argument('--samples', type=int, choices=range(2, 12), default=3)
     parser.add_argument('--cases', choices=['scene', 'hud', 'rust'], nargs='+', default=['scene', 'hud', 'rust'])
     parser.add_argument('--baseline', action='store_true', help='Measure an older version that can rebuild on content edits')
     parser.add_argument('--keep-build-cache', action='store_true', help='Keep the private cache for an immediate follow-up')
     parser.add_argument('--check-invalidation', action='store_true',
-                        help='Also mutate Rust and a literal dependency after worker admission')
+                        help='Check live invalidation of source, dependency and macOS Cargo executable edits')
     args = parser.parse_args()
     out = args.output.resolve()
     project = (args.owned_project or out / 'project').resolve()
@@ -156,6 +159,9 @@ def main():
             'Use a disposable project outside the source fixture')
     require(not out.is_relative_to(project), 'Keep evidence outside the project')
     require(len(args.cases) == len(set(args.cases)), 'Select each case once')
+    if args.compare_engine:
+        require('rust' not in args.cases and not args.baseline,
+                'Use --compare-engine with --cases scene and/or hud on a single current SDK')
     require_build_space(out.parent)
     out.mkdir(parents=True)
     if not args.owned_project:
@@ -181,19 +187,38 @@ def main():
         for kind in args.cases:
             samples = []
             case = report['cases'][kind] = {'samples': samples}
+            engines = [('current', args.engine.resolve())]
+            if args.compare_engine:
+                engines.append(('previous', args.compare_engine.resolve()))
+                case['previous'] = {'samples': []}
             for index in range(-1, args.samples):
                 # Use the opposite HUD color to sample 0, even for an even sample count.
                 variant = (args.samples | 1) if index < 0 else index
                 label = f'{kind}-warmup' if index < 0 else f'{kind}-{index}'
-                row = measure(args.engine.resolve(), project, out, kind, variant, label, originals,
-                              last_written, environment)
-                if index < 0:
-                    case['warmup'] = row
-                else:
-                    samples.append(row)
-                print(label, round(row['seconds'], 3), flush=True)
+                pair = []
+                order = engines if index % 2 else reversed(engines)
+                for arm, engine in order:
+                    if args.compare_engine:
+                        restore(project, originals, last_written)
+                    name = label if arm == 'current' else f'{label}-previous'
+                    row = measure(engine, project, out, kind, variant, name, originals, last_written, environment)
+                    group = case if arm == 'current' else case['previous']
+                    if index < 0:
+                        group['warmup'] = row
+                    else:
+                        group['samples'].append(row)
+                        pair.append(row)
+                    print(name, round(row['seconds'], 3), flush=True)
+                if len(pair) == 2:
+                    for key in ('native_sha256', 'source_hash', 'simulation', 'state_hash', 'pixel_sha256'):
+                        require(pair[0][key] == pair[1][key], f'{label} coordinators disagree on {key}')
             verify_samples(kind, samples, args.baseline)
             case['median_seconds'] = statistics.median(row['seconds'] for row in samples)
+            if args.compare_engine:
+                previous = case['previous']['samples']
+                verify_samples(kind, previous, False)
+                case['previous']['median_seconds'] = statistics.median(row['seconds'] for row in previous)
+                case['faster_pairs'] = sum(new['seconds'] < old['seconds'] for new, old in zip(samples, previous))
             target = {'scene': 1.0, 'hud': 2.0}.get(kind)
             if target is not None:
                 case['target_seconds'] = target
