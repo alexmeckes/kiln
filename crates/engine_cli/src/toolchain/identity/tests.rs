@@ -680,6 +680,24 @@ fn deferred_javascript_literals_preserve_import_and_regex_decisions() {
 }
 
 #[test]
+fn ordinary_rust_file_can_gain_transitive_non_rust_includes() {
+    let fixture = Fixture::new();
+    let plain = fixture.observe();
+    fixture.project("game/src/lib.rs", "include!(\"generated.data\");");
+    fixture.project("game/src/generated.data", "include_bytes!(\"asset.bin\");");
+    fixture.project("game/src/asset.bin", "one");
+    let included = fixture.observe();
+    assert!(included.files.contains_key("project/game/src/asset.bin"));
+    fixture.project("game/src/asset.bin", "two");
+    assert_ne!(
+        included.identities.simulation,
+        fixture.observe().identities.simulation
+    );
+    fixture.project("game/src/lib.rs", "pub fn game() {}");
+    assert_eq!(plain.source_hash, fixture.observe().source_hash);
+}
+
+#[test]
 fn each_source_observation_rechecks_bytes_inventory_and_include_existence() {
     let fixture = Fixture::new();
     fixture.project(

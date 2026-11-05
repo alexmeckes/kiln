@@ -1,9 +1,8 @@
 //! Process supervision is outside game callbacks, so a tight loop cannot defeat the deadline.
 use super::{error, types::*};
-use crate::{CliError, store::digest};
+use crate::{CliError, store::file_digest};
 use serde_json::{Value, json};
 use std::{
-    fs,
     io::{Read, Write},
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
@@ -111,8 +110,7 @@ pub(crate) fn invoke_json<T: serde::Serialize>(
         ));
     }
     poll_control(&mut control, None, Duration::ZERO)?;
-    let bytes = fs::read(executable).map_err(|e| CliError::io(executable, e))?;
-    if digest(&bytes) != expected_hash {
+    if file_digest(executable)? != expected_hash {
         return Err(error(
             "debug_build_changed",
             "Pinned worker executable changed; start a new session",
@@ -289,7 +287,8 @@ fn reader(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use crate::store::digest;
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     #[test]
     fn shared_worker_protocol_preserves_failed_assertions_and_command_selection() {

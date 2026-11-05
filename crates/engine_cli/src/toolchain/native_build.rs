@@ -6,9 +6,9 @@ use super::{
     identity::{self, BuildInputs},
     manifest, prerequisites, require_unchanged_inputs,
 };
-use crate::{CliError, project::Project, store::digest};
+use crate::{CliError, project::Project, store::file_digest};
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf, process::Command, time::Instant};
+use std::{path::PathBuf, process::Command, time::Instant};
 
 pub(super) struct PreparedNativeBuild {
     // Serialize the private Cargo artifact through the entire worker invocation.
@@ -106,7 +106,7 @@ fn prepare_with_options(
     let integrity_started = Instant::now();
     require_unchanged_inputs(&root, &manifest, BuildProfile::Dev, &inputs.source_hash)?;
     let native = artifact_path(&root, artifacts.native.clone(), "native")?;
-    let executable_hash = digest(&fs::read(&native).map_err(|cause| CliError::io(&native, cause))?);
+    let executable_hash = file_digest(&native)?;
     integrity_ms += integrity_started.elapsed().as_secs_f64() * 1000.;
     Ok(PreparedNativeBuild {
         _selection: selection,

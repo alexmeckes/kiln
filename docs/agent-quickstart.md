@@ -152,6 +152,10 @@ For wiring after a Rust edit, follow [native authoring](native-authoring.md).
 Its explicit route leaves the browser publication unchanged; ordinary discovery
 still requires a current paired build.
 
+When a scene or HUD edit unexpectedly compiles Rust, check for test helpers that
+embed authored JSON. Load that content from disk in tests and inspect the
+[compilation count and edited value](native-feedback.md#keep-scene-and-hud-edits-fast).
+
 Native feedback requires an `engine.toml` game project. For a scene-only fixture,
 use `scenario` for CPU assertions or [scene capture](scene-capture.md) for an
 engine-only visual preview. A manifest requirement is not a reason to create a

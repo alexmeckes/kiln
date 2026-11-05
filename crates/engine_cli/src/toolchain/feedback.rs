@@ -9,11 +9,11 @@ use crate::{
     CliError,
     project::Project,
     scenario::{PreparedScenario, ScenarioRequest},
-    store::digest,
+    store::file_digest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, path::PathBuf, time::Instant};
+use std::{collections::BTreeSet, path::PathBuf, time::Instant};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -222,7 +222,7 @@ fn run_cases(
 }
 
 fn verify_executable(path: &std::path::Path, expected: &str) -> Result<(), CliError> {
-    if digest(&fs::read(path).map_err(|cause| CliError::io(path, cause))?) != expected {
+    if file_digest(path)? != expected {
         return Err(CliError::new(
             "feedback_build_changed",
             "Native feedback executable changed during the check",
@@ -381,6 +381,7 @@ fn execute_cases_observed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn scene_only_feedback_reports_supported_routes_without_building() {

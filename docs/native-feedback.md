@@ -32,6 +32,47 @@ For visual feedback, add [`--captures CAPTURES.json`](native-feedback-capture.md
 to a single request. This opts into the shared native offscreen renderer and UI
 painter at requested input boundaries. Ordinary feedback opens no GPU devices.
 
+## Keep scene and HUD edits fast
+
+Load editable scenes and prefabs as files. A Rust `include_str!` or
+`include_bytes!` makes the referenced content a build input, including when
+the macro is inside a test module. For unit tests, load the file at test
+runtime using a path relative to `env!("CARGO_MANIFEST_DIR")`.
+Keep compile-time includes for data you intend to embed in the binary.
+
+For a warm content-only edit, check `result.cargo_output.messages.compiled_artifacts`.
+It should be zero when the compiled inputs and native feature set stay the same.
+Check the assertion against the new value or compare the requested HUD pixels.
+A fresh executable hash by itself cannot show that the edit took effect.
+
+Run the [Workshop edit check](../scripts/check-workshop-edit-loop.py) on a fresh
+output directory to measure the command from writing the edit through receiving
+the assertion or PNG.
+
+```sh
+python3 scripts/check-workshop-edit-loop.py --output /tmp/workshop-feedback-run
+```
+
+The check warms each route, then changes its input three times. It checks the
+edited value, save continuation, screenshot receipts, and the identities and
+Cargo compilation counts. The JSON report records individual wall times and
+Cargo commands. It uses one private project cache and removes it after the run.
+
+On one shared Apple M5 Pro, the following medians used the same private cache
+for both revisions. First-time compilation was excluded.
+
+| Workshop edit | Before | After | Rust artifacts compiled per edit |
+| --- | ---: | ---: | ---: |
+| Carriage roughness to assertion | 5.79 s | 4.21 s | 2 → 0 |
+| Focus HUD color to 801 × 450 Metal PNG | 6.04 s | 4.43 s | 2 → 0 |
+| Rust Focus duration to behavior assertion | 5.51 s | 5.65 s | 2 → 2 |
+
+For the scene edit, native Cargo fell from 1.49 s to 0.24 s. The remaining
+worker round trip took 2.38 s and the coordinator's integrity checks took 1.27 s.
+Across 12 observations per implementation on identical source bytes, source
+inspection fell from 410 ms to 374 ms with the same identity. Warm content
+feedback still exceeds the 1 s assertion and 2 s image targets on this machine.
+
 ## Check a batch with one build
 
 ```sh

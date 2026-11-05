@@ -163,7 +163,15 @@ pub(super) fn observe_sources(
     let sdk = fs::canonicalize(&manifest.engine_path)
         .map_err(|e| CliError::io(&manifest.engine_path, e))?;
     let mut files = BTreeMap::new();
-    source_files(&root, &root, &mut files, "project", false)?;
+    // Key by content, since a literal include can add or replace a file entry
+    // during closure expansion. Unindexed files always use the full parser.
+    let mut without_directives = BTreeSet::new();
+    let mut inspect = |extension: &str, bytes: &[u8], hash: &str| {
+        if extension == "rs" && !may_have_rust_include(&String::from_utf8_lossy(bytes)) {
+            without_directives.insert(hash.to_owned());
+        }
+    };
+    super::visit_source_files(&root, &root, &mut files, "project", false, &mut inspect)?;
     cargo_config_inputs(&root, &mut files)?;
     for name in [
         "Cargo.toml",
@@ -184,7 +192,14 @@ pub(super) fn observe_sources(
     for name in ["crates", "web"] {
         let directory = sdk.join(name);
         if directory.is_dir() {
-            source_files(&sdk, &directory, &mut files, "sdk", name == "web")?;
+            super::visit_source_files(
+                &sdk,
+                &directory,
+                &mut files,
+                "sdk",
+                name == "web",
+                &mut inspect,
+            )?;
         }
     }
     files = normalize_keys(files);
@@ -203,7 +218,14 @@ pub(super) fn observe_sources(
             *value = Domain::Simulation;
         }
     }
-    include_closure(&root, &sdk, &mut files, &mut domains, &mut boundary)?;
+    include_closure(
+        &root,
+        &sdk,
+        &mut files,
+        &mut domains,
+        &mut boundary,
+        &without_directives,
+    )?;
     promote_shared_web_imports(&root, &sdk, &files, &mut domains, &mut boundary)?;
     if !boundary.fallback_reasons.is_empty() {
         domains
@@ -791,6 +813,7 @@ fn include_closure(
     files: &mut BTreeMap<String, String>,
     domains: &mut BTreeMap<String, Domain>,
     boundary: &mut BoundaryEvidence,
+    without_directives: &BTreeSet<String>,
 ) -> Result<(), CliError> {
     let mut visited = BTreeMap::new();
     let mut included_text = BTreeSet::new();
@@ -809,6 +832,9 @@ fn include_closure(
         for key in pending {
             let selected = domains[&key];
             visited.insert(key.clone(), selected);
+            if without_directives.contains(&files[&key]) {
+                continue;
+            }
             let Some(path) = key_path(&key, root, sdk) else {
                 continue;
             };

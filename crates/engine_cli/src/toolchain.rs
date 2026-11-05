@@ -298,6 +298,18 @@ fn source_files(
     prefix: &str,
     content: bool,
 ) -> Result<(), CliError> {
+    visit_source_files(root, directory, out, prefix, content, &mut |_, _, _| {})
+}
+
+/// Visit the same bytes we hash so identity analysis can avoid reopening sources.
+fn visit_source_files(
+    root: &Path,
+    directory: &Path,
+    out: &mut BTreeMap<String, String>,
+    prefix: &str,
+    content: bool,
+    visit: &mut impl FnMut(&str, &[u8], &str),
+) -> Result<(), CliError> {
     for entry in fs::read_dir(directory).map_err(|e| CliError::io(directory, e))? {
         let entry = entry.map_err(|e| CliError::io(directory, e))?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -322,7 +334,7 @@ fn source_files(
         }
         let path = entry.path();
         if kind.is_dir() {
-            source_files(root, &path, out, prefix, content)?;
+            visit_source_files(root, &path, out, prefix, content, visit)?;
         } else if kind.is_file() {
             let extension = path.extension().and_then(|v| v.to_str()).unwrap_or("");
             if content
@@ -336,12 +348,14 @@ fn source_files(
                         MAX_SOURCE_BYTES
                     },
                 )?;
+                let hash = digest(&bytes);
+                visit(extension, &bytes, &hash);
                 out.insert(
                     format!(
                         "{prefix}/{}",
                         path.strip_prefix(root).unwrap().to_string_lossy()
                     ),
-                    digest(&bytes),
+                    hash,
                 );
                 if out.len() > 10000 {
                     return Err(CliError::new(
