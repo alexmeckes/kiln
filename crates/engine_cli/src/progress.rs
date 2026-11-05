@@ -383,6 +383,7 @@ impl Project {
                     playtest: None,
                     seed: 1,
                     actions: vec![],
+                    platform: None,
                     device_inputs: None,
                     ui_observations: vec![],
                     assertions: vec![Assertion {

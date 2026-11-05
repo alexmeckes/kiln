@@ -1,0 +1,20 @@
+{
+  "path": "scenes/main.scene.json",
+  "seed": 17,
+  "ticks": 60,
+  "checkpoint_at": 40,
+  "platform": {
+    "host": { "seed": 7 },
+    "ads": { "rewarded": { "latency_ticks": 2 } },
+    "script": [
+      { "at": 45, "event": { "kind": "ads.reward", "data": { "id": 1, "unit_id": "mock/bonus" } } }
+    ]
+  },
+  "actions": [
+    { "actions": {}, "hold": 10 },
+    { "actions": { "preload_reward": 1 } },
+    { "actions": {}, "hold": 15 },
+    { "actions": { "request_reward": 1 } }
+  ],
+  "assertions": [{ "path": "/resources/fixture.wallet@1/coins", "op": "eq", "value": 1 }]
+}

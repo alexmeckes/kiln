@@ -146,7 +146,7 @@ pub struct LiveOps {
     pub disabled: BTreeSet<Service>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LoggedRequest {
     pub id: u64,
     pub kind: String,

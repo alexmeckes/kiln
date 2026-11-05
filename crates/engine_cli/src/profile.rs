@@ -48,6 +48,7 @@ fn default_samples() -> usize {
 impl ProfileRequest {
     pub fn validate(&self) -> Result<(), CliError> {
         crate::scenario::validate_request(&self.scenario)?;
+        self.scenario.require_resolved_inputs()?;
         if !self.scenario.ui_observations.is_empty() {
             return Err(CliError::new(
                 "profile_ui_observations",

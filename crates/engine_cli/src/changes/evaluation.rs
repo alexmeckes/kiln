@@ -94,6 +94,7 @@ pub(crate) fn validate_cases(cases: &[EvaluationCase]) -> Result<(), CliError> {
                 "Case names must be unique, printable strings of 1–128 bytes",
             ));
         }
+        case.scenario.require_resolved_inputs()?;
         crate::scenario::validate_request(&case.scenario)?;
         if case.scenario.ticks as usize > crate::debug::types::MAX_TICKS {
             return Err(error(

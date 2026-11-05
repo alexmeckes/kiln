@@ -187,7 +187,17 @@ export function replayCase(Simulation, source, request, native, retain) {
   const resumedObservationCount = observations.filter(
     (observation) => observation.at >= request.checkpoint_at,
   ).length;
-  const tape = expandScenarioInputs(request);
+  let replayRequest = request;
+  if (request.platform != null) {
+    assert.equal(native.platform?.replay_matches, true, 'Native mock and resolved replay differ');
+    replayRequest = native.resolved_request;
+    assert.equal(replayRequest.path, request.path);
+    assert.equal(replayRequest.seed, request.seed ?? 1);
+    assert.equal(replayRequest.ticks, request.ticks);
+    assert.equal(replayRequest.actions.length, request.ticks);
+    assert.equal(replayRequest.checkpoint_at, request.checkpoint_at);
+  }
+  const tape = expandScenarioInputs(replayRequest);
   const simulation = request.playtest?.checkpoint
       ? Simulation.from_checkpoint(source, JSON.stringify(request.playtest.checkpoint))
       : new Simulation(source, request.seed ?? 1),

@@ -153,6 +153,9 @@ impl Report {
             "build" => {
                 json!({"summary":"Build explicitly, then rerun doctor; no bundled fallback was used.","command":["engine","build","--project","PROJECT","--profile","dev"],"guide":"docs/build-identities.md"})
             }
+            "platform_bindings" => {
+                json!({"summary":"Edit the reported field in platform.toml and rerun doctor for web.","guide":"docs/platform-services.md"})
+            }
             "prerequisites" => {
                 json!({"summary":"Install/configure the reported prerequisite for this target, then rerun doctor.","guide":match self.target { crate::export::ExportTarget::Ios=>"docs/ios-exports.md",crate::export::ExportTarget::Android=>"docs/mobile-exports.md", _=>"README.md"}})
             }

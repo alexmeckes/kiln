@@ -207,6 +207,9 @@ pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Resul
             result[name] = value.clone();
         }
     }
+    if let Some(platform) = full.get("platform") {
+        result["platform"] = json!({"state_hash":platform["state_hash"], "replay_matches":platform["replay_matches"]});
+    }
     result["fault"] = compact_fault(&full["fault"])?;
     if result["fault"].get("details_omitted").is_some() || result["fault"].get("omitted").is_some()
     {

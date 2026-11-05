@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 pub(crate) mod device;
 mod numeric;
+mod platform;
 mod preparation;
 mod response;
 mod ui;
@@ -26,6 +27,9 @@ pub struct ScenarioRequest {
     pub seed: u64,
     #[serde(default, deserialize_with = "deserialize_actions")]
     pub actions: Vec<InputState>,
+    /// Seeded mock host. Full responses include the ordinary replayable request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<Box<engine_platform_host::mock::MockPolicy>>,
     /// Complete physical observations, mapped against the live world each tick.
     #[serde(
         default,
@@ -47,6 +51,19 @@ pub struct ScenarioRequest {
     /// Output selection never changes execution, assertions or continuation checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ScenarioResponse>,
+}
+
+impl ScenarioRequest {
+    pub(crate) fn require_resolved_inputs(&self) -> Result<(), CliError> {
+        if self.platform.is_some() {
+            return Err(CliError::new(
+                "unresolved_platform",
+                "Run engine scenario and use its full resolved_request for this operation",
+                json!({}),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Expand compact holds once at admission. Messages are boundary events, so a
@@ -205,6 +222,7 @@ pub(crate) fn validate_request(request: &ScenarioRequest) -> Result<(), CliError
             json!({}),
         ));
     }
+    platform::validate(request)?;
     device::validate_tape(
         request.device_inputs.as_deref(),
         &request.actions,
@@ -387,6 +405,32 @@ impl PreparedScenario {
     }
 
     fn execute_observed(
+        &self,
+        observer: &mut impl FnMut(u32, &ScenarioRuntime) -> Result<(), CliError>,
+    ) -> Result<Value, CliError> {
+        if let Some(policy) = &self.request.platform {
+            let (resolved, mut evidence) = self.resolve_platform(policy)?;
+            let mut result = resolved.execute_inputs(observer)?;
+            let matches = result["state_hash"] == evidence["state_hash"];
+            evidence["replay_matches"] = json!(matches);
+            result["passed"] = json!(result["passed"] == true && matches);
+            result["platform"] = evidence;
+            let tape = serde_json::to_vec(&resolved.request).map_err(crate::serialization_error)?;
+            if tape.len() as u64 > crate::store::MAX_DOCUMENT_BYTES {
+                return Err(CliError::new(
+                    "scenario_platform",
+                    "Resolved request exceeds the 16 MiB CLI input limit",
+                    json!({}),
+                ));
+            }
+            result["resolved_request"] =
+                serde_json::from_slice(&tape).map_err(crate::serialization_error)?;
+            return Ok(result);
+        }
+        self.execute_inputs(observer)
+    }
+
+    fn execute_inputs(
         &self,
         observer: &mut impl FnMut(u32, &ScenarioRuntime) -> Result<(), CliError>,
     ) -> Result<Value, CliError> {
@@ -998,6 +1042,7 @@ pub fn request_schema() -> Value {
             }
         }
     });
+    schema["properties"]["platform"] = json!({"type":"object","description":"Seeded MockPolicy for a single scene (up to 3600 logical frames). Full evidence includes resolved_request for host-free replay. See docs/platform-services.md."});
     let mut assertions = schema["properties"]["assertions"].clone();
     assertions["items"]["properties"]["path"]["description"] = json!(
         "JSON pointer into the complete live UI layout report, e.g. /elements/<uuid>/text/plain_text, /elements/<uuid>/visible, /elements/<uuid>/clip or /elements/<uuid>/interactive"

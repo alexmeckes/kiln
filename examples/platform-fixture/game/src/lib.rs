@@ -9,6 +9,7 @@
 //! `analytics` facet is not `allowed`, so every event the simulation emits is one the host
 //! forwards. Holding `KeyE` (the `emit_anyway` action) emits a `heartbeat` whatever the
 //! facet says: that is how the checks prove the host's own consent gate.
+mod rewards;
 use engine_core::{EngineBuilder, EngineWorld, SystemDescriptor, TickContext};
 use engine_platform::api;
 use engine_platform::manifest::{
@@ -31,6 +32,7 @@ pub fn manifest() -> PlatformManifest {
         ty,
     };
     PlatformManifest {
+        placements: vec![rewards::placement()],
         analytics: vec![
             AnalyticsEvent {
                 name: "heartbeat".into(),
@@ -75,6 +77,7 @@ pub fn build() -> Result<EngineBuilder, String> {
     builder.add_plugin(engine_physics::PhysicsBehaviorPlugin)?;
     builder.add_plugin(engine_physics2d::Physics2dBehaviorPlugin)?;
     builder.register_action("emit_anyway", "Emit a heartbeat whatever the consent facet says", 0., 1.)?;
+    rewards::install(&mut builder)?;
     engine_platform::install(&mut builder, manifest())?;
     builder.add_system(
         SystemDescriptor::new("platform_fixture.emit").writes("engine.platform@1"),
@@ -123,8 +126,8 @@ fn emit(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
 /// Build identity is shared by native and Wasm and participates in checkpoint compatibility.
 pub fn application() -> Result<EngineBuilder, String> {
     let mut builder = build()?;
-    let local_identity = engine_core::canonical_hash(&"platform-fixture-local-v1")?;
-    let local_authoring = engine_core::canonical_hash(&"platform-fixture-authoring-v1")?;
+    let local_identity = engine_core::canonical_hash(&"platform-fixture-local-v2")?;
+    let local_authoring = engine_core::canonical_hash(&"platform-fixture-authoring-v2")?;
     builder.set_application_identity(
         option_env!("ENGINE_PROJECT_BUILD_ID").unwrap_or(&local_identity),
     )?;

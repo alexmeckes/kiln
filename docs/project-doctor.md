@@ -85,3 +85,10 @@ missing declared assets, broken references, native widget restrictions, stale/mi
 builds, bounded reports and matching CLI/MCP/HTTP diagnostics. The HTTP case needs
 permission to bind a local socket. Test fixtures use temporary directories and the
 existing SDK Cargo cache; no project compiler cache or export is created.
+
+For `--target web`, the `platform_bindings` stage checks the optional
+`platform.toml` with the ship export validator. A finding names the file and
+field, for example `/analytics/endpoint`. Coverage is `not_configured` when the
+file is absent. A missing or stale game build still allows source-only checks
+such as HTTPS endpoints and consent sheet settings. A current build also checks
+the selected game's manifest and its declared keys.

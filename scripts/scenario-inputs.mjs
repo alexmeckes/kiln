@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 
 export function expandScenarioInputs(request, { worker = false } = {}) {
+  assert(request.platform == null, 'Replay the resolved_request from engine scenario');
   const device = request.device_inputs != null;
   assert(!device || !request.actions?.length, 'Device inputs replace logical actions');
   assert(!device || !request.playtest, 'Playtests contain logical input');

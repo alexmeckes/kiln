@@ -9,7 +9,7 @@ use crate::{AppInfo, HostConfig, HostFact, HostMode, LaunchInfo, LoggedRequest, 
 use engine_core::progress::ProgressSave;
 use engine_core::{Checkpoint, Engine, InputMessage, InputState};
 use engine_platform::durable::DurableView;
-use engine_platform::state::PlatformState;
+use engine_platform::state::{Desired, Inbox, PlatformState, Requests};
 use engine_platform::wire::{ClockSample, DeviceClass, HostEnvironment};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -239,6 +239,19 @@ impl MockHost {
         }
     }
 
+    /// Start a fresh scenario on a device with no previous exit or notification.
+    pub fn attach_cold(&mut self, engine: &Engine) -> Result<(), MockError> {
+        self.attach(
+            engine,
+            LaunchInfo {
+                cold: true,
+                from_notification: None,
+                previous_exit: engine_platform::wire::PreviousExit::Unknown,
+                adopted_cloud: false,
+            },
+        )
+    }
+
     /// Attach a session to `engine`: the clock and environment facts, then the driver's
     /// attach.
     pub fn attach(&mut self, engine: &Engine, launch: LaunchInfo) -> Result<(), MockError> {
@@ -409,6 +422,44 @@ pub struct DriveReport {
     pub effects: Vec<(u64, Value)>,
     /// Receipts the world pushed, in order.
     pub receipts_seen: Vec<Value>,
+}
+
+/// Sparse post-step observations for scenario evidence. An inbox drained during
+/// gameplay still advances its serial. Only changed sections are copied or encoded.
+#[derive(Default)]
+pub struct BoundaryHistory {
+    requests: Requests,
+    desired: Desired,
+    inbox: Inbox,
+}
+
+impl BoundaryHistory {
+    pub fn changes(&mut self, engine: &Engine) -> serde_json::Map<String, Value> {
+        let mut changes = serde_json::Map::new();
+        if let Some(state) = engine.world().resource::<PlatformState>() {
+            record_change(
+                &mut changes,
+                "requests",
+                &state.requests,
+                &mut self.requests,
+            );
+            record_change(&mut changes, "desired", &state.desired, &mut self.desired);
+            record_change(&mut changes, "inbox", &state.inbox, &mut self.inbox);
+        }
+        changes
+    }
+}
+
+fn record_change<T: Clone + PartialEq + serde::Serialize>(
+    changes: &mut serde_json::Map<String, Value>,
+    name: &str,
+    current: &T,
+    previous: &mut T,
+) {
+    if current != previous {
+        changes.insert(name.to_owned(), serde_json::json!(current));
+        previous.clone_from(current);
+    }
 }
 
 fn new_receipts(engine: &Engine, report: &mut DriveReport) {
