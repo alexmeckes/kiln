@@ -96,7 +96,9 @@ impl Session {
         let current = match &self.artifact {
             Some(pin) if pin.sources.inputs.boundary.fallback_reasons.is_empty() => {
                 let (_, manifest) = manifest(project.root())?;
-                pin.sources.same_sdk(&manifest) && pin.sources.verify().is_ok()
+                pin.sources.same_sdk(&manifest)
+                    && pin.sources.verify().is_ok()
+                    && pin.verify_publication().is_ok()
             }
             _ => false,
         };
@@ -114,7 +116,12 @@ impl Session {
         } else {
             self.artifact = None;
             self.resident = Resident::default();
-            let build = native_build::prepare_with_guard(project, None, guard)?;
+            let build = native_build::prepare_with_guard(
+                project,
+                None,
+                guard,
+                native_build::NativeUse::Feedback,
+            )?;
             (build._selection, build.artifact)
         };
         let result = execute_build(
@@ -132,7 +139,9 @@ impl Session {
         match result {
             Ok(mut result) => {
                 result["scope"] = json!("native_feedback_session");
-                result["build_route"] = json!(if current { "reused" } else { "cargo" });
+                if current {
+                    result["build_route"] = json!("reused");
+                }
                 self.artifact = Some(artifact);
                 Ok(result)
             }

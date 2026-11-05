@@ -135,7 +135,8 @@ def main():
                 report['first_seconds'] = time.perf_counter() - first_started
                 report['first_native_cargo_ms'] = first['timings_ms']['native_cargo']
                 report['first_compiled_artifacts'] = first['cargo_output']['messages']['compiled_artifacts']
-                require(first['passed'] and first['build_route'] == 'cargo', 'First request must build')
+                report['first_build_route'] = first['build_route']
+                require(first['passed'] and first['build_route'] in ('cargo', 'publication'), 'First admission failed')
                 for i in range(12):
                     path, data, scenario = workshop['workload']('scene', i, originals)
                     case = out / 'request.json'

@@ -43,8 +43,8 @@ open. After writing each scene edit, send one JSON line containing a
 ```
 
 Check `ok` and `result.passed` on **each reply**. A failed gameplay assertion
-has `ok: true` and `result.passed: false`. The first request runs the ordinary
-native dev build. A repeat request with verified compiled inputs reports
+has `ok: true` and `result.passed: false`. The first request admits a current
+retained dev publication when eligible, or runs the ordinary native dev build. A repeat request with verified compiled inputs reports
 `build_route: "reused"`, zero Cargo time and `cargo_output: null`. When code,
 the dependency graph or build configuration changes, the next request takes
 the `"cargo"` route. Projects with conservative dependency fallbacks take that
@@ -74,6 +74,27 @@ The first request with an empty project cache took **18 min 52 s**, including
 250 compiled artifacts. A second run with the private cache retained took 12.17 s
 on its first request (two artifacts recompiled), then 0.72 s median per edit
 versus 1.77 s one-shot. Both medians exclude the first request.
+
+### Resume after compiler-cache cleanup
+
+When a game's `.engine/target` is absent, CPU feedback checks its own retained
+dev publication before compiling. The first session request, one-shot feedback
+and batches report `build_route: "publication"`, the `build_id` and zero
+`timings_ms.native_cargo`. Locked Cargo metadata still runs on admission. Later
+requests on the same worker report `"reused"` with the pinned build ID.
+The game's current scene and inputs are read on every request.
+
+Reuse requires an exact source match and a complete, verified dev bundle. A
+missing or damaged bundle, changed build inputs, or conservative dependency
+tracking takes the ordinary Cargo path. A change detected during gameplay
+rejects that request. GPU captures compile their capture-enabled application.
+A brand-new game without a dev publication can use the donor option below.
+
+In one shared-Mac run of Workshop's 30-tick Focus scenario, the first session
+request took 9.89 s, the repeat took 2.64 s and one-shot feedback took 2.82 s.
+All three and the batch matched the published application's complete scenario
+and save continuation. The compiler cache stayed absent throughout. Reproduce
+this on an idle disposable copy using `scripts/check-retained-feedback.py`.
 
 ### Use an existing build to speed up the first request
 
@@ -356,8 +377,8 @@ On macOS, a fresh Cargo build can replace its output file with identical bytes.
 The first launch of each replacement can take much longer than a repeat launch.
 Feedback keeps one hard link beside the private Cargo executable for CPU checks
 and one for captures. `result.worker_launch` reports `cargo_artifact` for a
-direct launch or `verified_link` for a matching warm link. Cargo still runs on
-every invocation. In game code, `current_exe()` can report the sibling link's
+direct Cargo launch, `verified_link` for a matching warm link, or `publication`
+for the retained executable. The publication route runs directly from its bundle. In game code, `current_exe()` can report the sibling link's
 name during feedback. The worker and coordinator check both executable paths on
 linked runs. A changed binary must complete a direct run that confirms its
 digest before it can supply a new link. Older workers and filesystems without

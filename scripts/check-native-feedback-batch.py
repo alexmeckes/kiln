@@ -61,8 +61,9 @@ def summarize_run(body, stderr, *, returncode, seconds, label, batch):
             phases.add(event.get('phase'))
     browser_phases = {'wasm_build', 'package_bindgen', 'bindgen_and_staging'}
     require(
-        'native_build' in phases and not phases.intersection(browser_phases),
-        'Feedback ran a browser build phase',
+        ('native_build' in phases) == (value.get('build_route', 'cargo') == 'cargo')
+        and not phases.intersection(browser_phases),
+        'Unexpected build phase for this feedback route',
     )
     if not label.startswith('warmup'):
         require(

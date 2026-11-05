@@ -175,11 +175,17 @@ fn run_cases(
         ));
     }
     let started = Instant::now();
-    let build = if captures.is_empty() {
-        super::native_build::prepare(project, None)?
+    let purpose = if captures.is_empty() {
+        super::native_build::NativeUse::Feedback
     } else {
-        super::native_build::prepare_capture(project)?
+        super::native_build::NativeUse::Capture
     };
+    let build = super::native_build::prepare_with_guard(
+        project,
+        None,
+        super::guard_build_selection(project.root())?,
+        purpose,
+    )?;
     execute_build(
         &build.artifact,
         cases,
@@ -210,6 +216,7 @@ fn execute_build(
     let slot = launch::slot(native, !captures.is_empty());
     #[cfg(target_os = "macos")]
     let link = match resident.as_ref().and_then(|r| r.path()) {
+        _ if build.publication_id.is_some() => None,
         Some(path) if path == slot && !launch::executable_file(path) => {
             return Err(CliError::new(
                 "feedback_build_changed",
@@ -256,9 +263,16 @@ fn execute_build(
     let worker_roundtrip_ms = execution_started.elapsed().as_secs_f64() * 1000.;
     let integrity_started = Instant::now();
     verify_build_boundary(
-        build.cargo_output.is_null(),
+        build.cargo_output.is_null() || build.publication_id.is_some(),
         || build.sources.verify(),
-        || verify_executables(native, link, executable_hash),
+        || {
+            if build.publication_id.is_some() {
+                // The full publication check includes the exact pinned native payload.
+                build.verify_publication()
+            } else {
+                verify_executables(native, link, executable_hash)
+            }
+        },
     )?;
     #[cfg(target_os = "macos")]
     {
@@ -270,7 +284,11 @@ fn execute_build(
                 json!({}),
             ));
         }
-        if link.is_none() && attested && build.cargo_output.is_object() {
+        if build.publication_id.is_none()
+            && link.is_none()
+            && attested
+            && build.cargo_output.is_object()
+        {
             launch::remember(native, &slot, executable_hash);
         }
     }
@@ -279,11 +297,15 @@ fn execute_build(
         "scope":if batch {"native_feedback_batch"} else {"native_feedback"},"acceptance":false,
         "profile":"dev","source_hash":inputs.source_hash,"identities":inputs.identities,
         "native_sha256":executable_hash,"cargo_output":build.cargo_output,"build_cache_seed":build.build_cache_seed,
-        "worker_launch":if link.is_some() {"verified_link"} else {"cargo_artifact"},
+        "build_route":if build.publication_id.is_some() {"publication"} else {"cargo"},
+        "worker_launch":if build.publication_id.is_some() {"publication"} else if link.is_some() {"verified_link"} else {"cargo_artifact"},
         "timings_ms":{"dependency_resolution":build.resolution_ms,"native_cargo":build.native_ms,
             "coordinator_integrity":integrity_ms,"worker_roundtrip":worker_roundtrip_ms,
             "worker":result["timings_ms"],
             "scenario":execution_started.elapsed().as_secs_f64()*1000.,"total":started.elapsed().as_secs_f64()*1000.}});
+    if let Some(id) = &build.publication_id {
+        response["build_id"] = json!(id);
+    }
     if batch {
         response["cases"] = result["cases"].clone();
         response["case_count"] = json!(worker.cases.len());

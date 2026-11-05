@@ -294,6 +294,7 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
             .as_ref()
             .map(|context| context.source_hash.as_str()),
         selection,
+        super::native_build::NativeUse::Authoring,
     )
     .map_err(|error| {
         if original_context.is_some() && error.code == "build_inputs_changed" {

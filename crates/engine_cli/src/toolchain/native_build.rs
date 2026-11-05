@@ -2,13 +2,16 @@
 use super::{
     BuildProfile, BuildSelectionGuard, artifact_path,
     cargo::{self, CargoPhase},
-    guard_build_selection,
     identity::NativeObservation,
     manifest, prerequisites, require_unchanged_inputs,
 };
 use crate::{CliError, project::Project, store::file_digest};
 use serde_json::{Value, json};
-use std::{path::PathBuf, process::Command, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    time::Instant,
+};
 
 pub(super) struct PreparedNativeBuild {
     // Serialize the private Cargo artifact through the entire worker invocation.
@@ -21,6 +24,7 @@ pub(super) struct NativeArtifact {
     pub sources: NativeObservation,
     pub native: PathBuf,
     pub executable_hash: String,
+    pub publication_id: Option<String>,
     pub cargo_output: Value,
     pub build_cache_seed: Value,
     pub resolution_ms: f64,
@@ -28,31 +32,18 @@ pub(super) struct NativeArtifact {
     pub integrity_ms: f64,
 }
 
-pub(super) fn prepare(
-    project: &Project,
-    expected_source: Option<&str>,
-) -> Result<PreparedNativeBuild, CliError> {
-    let selection = guard_build_selection(project.root())?;
-    prepare_with_guard(project, expected_source, selection)
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum NativeUse {
+    Feedback,
+    Capture,
+    Authoring,
 }
 
 pub(super) fn prepare_with_guard(
     project: &Project,
     expected_source: Option<&str>,
     selection: BuildSelectionGuard,
-) -> Result<PreparedNativeBuild, CliError> {
-    prepare_with_options(project, expected_source, selection, false)
-}
-
-pub(super) fn prepare_capture(project: &Project) -> Result<PreparedNativeBuild, CliError> {
-    prepare_with_options(project, None, guard_build_selection(project.root())?, true)
-}
-
-fn prepare_with_options(
-    project: &Project,
-    expected_source: Option<&str>,
-    selection: BuildSelectionGuard,
-    capture: bool,
+    purpose: NativeUse,
 ) -> Result<PreparedNativeBuild, CliError> {
     let (root, manifest) = manifest(project.root())?;
     // Reject stale observed work before Cargo can compile a newer application.
@@ -81,6 +72,33 @@ fn prepare_with_options(
             json!({"expected":expected_source,"actual":inputs.source_hash}),
         ));
     }
+    // A completed project's compiler cache may have been retired while its
+    // immutable dev bundle is still current. Only CPU feedback uses that binary.
+    let checking = Instant::now();
+    if purpose == NativeUse::Feedback
+        && std::fs::symlink_metadata(super::target_directory(&root))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        && let Some(publication) = published_native(&root, &sources)
+    {
+        sources.verify()?;
+        return Ok(PreparedNativeBuild {
+            _selection: selection,
+            artifact: NativeArtifact {
+                root,
+                sources,
+                native: publication.path,
+                executable_hash: publication.sha256,
+                publication_id: Some(publication.id),
+                cargo_output: serde_json::to_value(cargo::CargoReport::default().summary())
+                    .map_err(crate::serialization_error)?,
+                build_cache_seed: json!({"status":"not_needed","reason":"verified_publication_reused"}),
+                native_ms: 0.,
+                resolution_ms,
+                integrity_ms: integrity_ms + checking.elapsed().as_secs_f64() * 1000.,
+            },
+        });
+    }
+    integrity_ms += checking.elapsed().as_secs_f64() * 1000.;
     let build_cache_seed = super::cache_seed::seed(
         &root,
         &manifest,
@@ -93,7 +111,7 @@ fn prepare_with_options(
     let compile_started = Instant::now();
     let mut diagnostics = Vec::new();
     let mut arguments = vec!["build", "--locked", "-p", "engine_project_native"];
-    if capture {
+    if purpose == NativeUse::Capture {
         arguments.extend(["--features", "engine_cli/native-capture"]);
     }
     let artifacts = cargo::run_cargo(
@@ -123,6 +141,7 @@ fn prepare_with_options(
             sources,
             native,
             executable_hash,
+            publication_id: None,
             cargo_output: serde_json::to_value(artifacts.report.summary())
                 .map_err(crate::serialization_error)?,
             build_cache_seed,
@@ -131,6 +150,58 @@ fn prepare_with_options(
             integrity_ms,
         },
     })
+}
+
+struct PublishedNative {
+    id: String,
+    path: PathBuf,
+    sha256: String,
+}
+
+fn published_native(root: &Path, sources: &NativeObservation) -> Option<PublishedNative> {
+    let status = super::saved_profile_status(root, BuildProfile::Dev);
+    if !sources.inputs.boundary.fallback_reasons.is_empty()
+        || status["status"] != "ready"
+        || status["profile"] != "dev"
+        || status["provenance"]["format_version"] != 2
+        || status["source_hash"] != sources.inputs.source_hash
+    {
+        return None;
+    }
+    let directory = super::verified_build(root, &status).ok()?;
+    let path = directory.join(super::executable_name("engine_project"));
+    if path.canonicalize().ok()? != path {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if path.metadata().ok()?.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    Some(PublishedNative {
+        id: status["build_id"].as_str()?.to_owned(),
+        path,
+        sha256: status["provenance"]["payloads"]["native"]
+            .as_str()?
+            .to_owned(),
+    })
+}
+
+impl NativeArtifact {
+    pub(super) fn verify_publication(&self) -> Result<(), CliError> {
+        if let Some(id) = &self.publication_id
+            && published_native(&self.root, &self.sources).is_none_or(|current| current.id != *id)
+        {
+            return Err(CliError::new(
+                "feedback_build_changed",
+                "The retained development publication changed during feedback",
+                json!({"build_id":id}),
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn locked_dependencies(
