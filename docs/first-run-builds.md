@@ -210,8 +210,62 @@ within each build.
 A larger candidate is the 2D physics dependency chain. Workshop's factory
 installs 3D physics, but both `engine_runtime` and `engine_cli` depend on
 `engine_physics2d`. In the full confirmation build, `engine_physics2d`,
-`rapier2d` and `parry2d` used 111.5 compiler CPU seconds combined. The elapsed
-saving would need a separate experiment.
+`rapier2d` and `parry2d` used 111.5 compiler CPU seconds combined. The next
+experiment measures how much of that cost delays first feedback.
+
+### Measure 3D-only native feedback
+
+Workshop installs 3D physics in its Rust factory. To test the cost of carrying
+the 2D solver into the native worker, the [experimental SDK patch](../scripts/fixtures/workshop-physics3d-only.patch)
+removes both direct dependency edges and the code that calls them. That includes
+2D fallback registration, the controllable-character recipe and its dependent
+recipes, and the physics-backed platformer commands. Workshop's game code,
+scenes and scenarios come from the same fixture for both runs. The candidate
+uses a separately resolved Workshop lockfile; the benchmark builds both offline
+and locked.
+
+With a current native CLI, LLVM's Rust-aware `llvm-nm`, and 12 GiB free:
+
+```sh
+trial=$(mktemp -d)
+for side in full three; do
+  mkdir "$trial/$side"
+  git archive 7db5a0b9 | tar -x -C "$trial/$side"
+done
+git -C "$trial/three" apply "$PWD/scripts/fixtures/workshop-physics3d-only.patch"
+python3 scripts/check-workshop-cold-profile.py --compare physics3d-only \
+  --sdk "$trial/full" --candidate-sdk "$trial/three" --output "$trial/results"
+```
+
+The command times the candidate first. To check whether build order influences
+the result on a busy machine, repeat with `--baseline-first` and a new output
+directory. Each side gets an empty private Cargo target that is retired when its
+checks finish.
+
+The comparison requires compiler invocations for the engine, Rapier and Parry
+3D packages on both sides and for their 2D counterparts only on the baseline.
+It compares every field of Workshop's runtime catalog except the SDK-specific
+application identity, then checks the declared gameplay scenarios, UI
+observations and checkpoint continuations. Each build restores its own saves.
+
+| Cold native build order | First passing feedback, full → 3D-only | Compiler CPU, full → 3D-only | Private target reduction |
+| --- | ---: | ---: | ---: |
+| Full first | 223.6s → 200.8s | 1,098s → 972s | 115 MB |
+| 3D-only first | 219.4s → 205.2s | 1,120s → 993s | 118 MB |
+
+On this Mac, omitting 2D physics saved 14–23 seconds (6–10%) from launching
+feedback to the first passing assertion. Both runs compiled six fewer packages:
+`engine_physics2d`, `rapier2d`, `parry2d`, `spade`, `robust` and
+`allocator-api2`. No replacement packages compiled. All four builds passed
+the same 12 gameplay cases, including nine save continuations. In the
+confirmation pair the full runtime declarations matched, including all 174
+component types and 31 systems. Warm timings varied; these results support a
+cold-build improvement, not a gameplay speedup.
+
+This is evidence for an explicit opt-out on 3D projects. The production SDK
+still includes 2D physics by default. Before shipping an option, wire it through
+both native and Wasm builds and verify that projects using 2D recipes keep their
+authoring commands. This experiment covers native CPU feedback only.
 
 ## First browser submission
 

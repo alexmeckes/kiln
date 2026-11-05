@@ -59,7 +59,13 @@ def inventory(project, scene, nm, run):
                        for name in entity['components'])
     if authored.keys() - set(components):
         raise ValueError('Authored components missing from the application catalog')
-    return {'authored_component_counts': dict(sorted(authored.items())), 'components': components,
+    # A different SDK source intentionally changes build/save identity. Compare
+    # every runtime declaration, including system order, independently of that ID.
+    declarations = dict(schema['runtime_catalog'])
+    del declarations['application_identity']
+    encoded = json.dumps(declarations, sort_keys=True, separators=(',', ':')).encode()
+    return {'runtime_declarations_sha256': hashlib.sha256(encoded).hexdigest(),
+            'authored_component_counts': dict(sorted(authored.items())), 'components': components,
             'systems': sorted(row['name'] for row in schema['runtime_catalog']['systems']),
             'emitted_text_symbols': counts}
 

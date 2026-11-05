@@ -1,0 +1,590 @@
+--- a/crates/engine_runtime/Cargo.toml
++++ b/crates/engine_runtime/Cargo.toml
+@@ -16,5 +16,4 @@
+ engine_features.workspace = true
+ engine_physics.workspace = true
+-engine_physics2d.workspace = true
+ game_arena = { workspace = true, optional = true }
+ serde.workspace = true
+--- a/crates/engine_cli/Cargo.toml
++++ b/crates/engine_cli/Cargo.toml
+@@ -19,5 +19,4 @@
+ engine_assets.workspace = true
+ engine_physics.workspace = true
+-engine_physics2d.workspace = true
+ glam.workspace = true
+ engine_desktop = { workspace = true, default-features = false, features = ["capabilities"] }
+--- a/crates/engine_runtime/src/effects_preview.rs
++++ b/crates/engine_runtime/src/effects_preview.rs
+@@ -29,5 +29,4 @@
+     builder.add_plugin(engine_features::FeaturesPlugin)?;
+     builder.add_plugin(engine_physics::PhysicsPlugin)?;
+-    builder.add_plugin(engine_physics2d::Physics2dPlugin)?;
+     let mut simulation = Simulation::from_builder(builder, scene, seed)?;
+     simulation
+--- a/crates/engine_runtime/src/lib.rs
++++ b/crates/engine_runtime/src/lib.rs
+@@ -12,5 +12,4 @@
+ use engine_model::{ComponentRegistry, Diagnostic, Scene};
+ pub use engine_physics::{NavigationAgent, NavigationAgentState, navigation_agent_foot};
+-pub use engine_physics2d::{NavigationAgent2d, NavigationAgentState2d};
+ pub mod compatibility;
+ pub use compatibility::{InputFrame, Snapshot};
+@@ -20,5 +19,4 @@
+ pub mod presentation;
+ pub mod progress;
+-pub mod recipes;
+ pub mod session;
+ pub const RUNTIME_VERSION: &str = engine_core::CORE_VERSION;
+@@ -77,7 +75,5 @@
+     let mut registry = engine_features::behavior::BehaviorRegistry::builtin();
+     engine_physics::register_navigation_behaviors(&mut registry)?;
+-    engine_physics2d::register_navigation2d_behaviors(&mut registry)?;
+     engine_physics::register_physics_behaviors(&mut registry)?;
+-    engine_physics2d::register_physics2d_behaviors(&mut registry)?;
+     Ok(registry)
+ }
+@@ -91,10 +87,8 @@
+     network::NetworkPlugin.build(&mut builder)?;
+     engine_physics::PhysicsTypesPlugin.build(&mut builder)?;
+-    engine_physics2d::Physics2dTypesPlugin.build(&mut builder)?;
+     gameplay_behavior_registry()?.install(&mut builder)?;
+     engine_features::FeaturesTypesPlugin.build(&mut builder)?;
+     engine_physics::PhysicsRagdollTypesPlugin.build(&mut builder)?;
+     engine_physics::PhysicsBehaviorTypesPlugin.build(&mut builder)?;
+-    engine_physics2d::Physics2dBehaviorTypesPlugin.build(&mut builder)?;
+     compatibility::install_types(&mut builder)?;
+     Ok(builder)
+@@ -172,5 +166,4 @@
+     network::NetworkPlugin.build(&mut builder)?;
+     engine_physics::PhysicsPlugin.build(&mut builder)?;
+-    engine_physics2d::Physics2dPlugin.build(&mut builder)?;
+     gameplay_behavior_registry()?.install(&mut builder)?;
+     engine_features::FeaturesPlugin.build(&mut builder)?;
+@@ -182,8 +175,5 @@
+     engine_physics::PhysicsCharacterEnvironmentPlugin.build(&mut builder)?;
+     engine_physics::PhysicsRagdollPlugin.build(&mut builder)?;
+-    engine_physics2d::Physics2dBehaviorPlugin.build(&mut builder)?;
+     engine_physics::PhysicsNavigationPlugin.build(&mut builder)?;
+-    engine_physics2d::PhysicsNavigation2dPlugin.build(&mut builder)?;
+-    engine_physics2d::PhysicsPlatformerNavigation2dPlugin.build(&mut builder)?;
+     compatibility::install_types(&mut builder)?;
+     Ok(builder.catalog())
+@@ -284,20 +274,4 @@
+             engine_physics::PhysicsPlugin.build(&mut builder)?;
+         }
+-        if needs_perception_physics(engine_features::PerceptionDimension::Xy)
+-            || needs_audio_physics(engine_features::AudioPhysicsDimension::Xy)
+-            || scene.entities.values().any(|entity| {
+-                entity
+-                    .components
+-                    .contains_key(engine_physics2d::RIGID_BODY2D)
+-                    || entity
+-                        .components
+-                        .contains_key(engine_features::CHUNKED_LEVEL_MAP)
+-                    || entity
+-                        .components
+-                        .contains_key(engine_physics2d::NAVIGATION_OBSTACLE2D)
+-            })
+-        {
+-            engine_physics2d::Physics2dPlugin.build(&mut builder)?;
+-        }
+         compatibility::install_for_scene(&mut builder, scene)?;
+         gameplay_behavior_registry()?.install(&mut builder)?;
+@@ -315,10 +289,4 @@
+             engine_physics::PhysicsRagdollPlugin.build(&mut builder)?;
+         }
+-        if builder
+-            .resource_scope(engine_physics2d::PHYSICS2D_STATE)
+-            .is_some()
+-        {
+-            engine_physics2d::Physics2dBehaviorPlugin.build(&mut builder)?;
+-        }
+         if scene
+             .entities
+@@ -327,20 +295,4 @@
+         {
+             engine_physics::PhysicsNavigationPlugin.build(&mut builder)?;
+-        }
+-        if scene.entities.values().any(|entity| {
+-            entity
+-                .components
+-                .contains_key(engine_physics2d::NAVIGATION_AGENT2D)
+-                || entity
+-                    .components
+-                    .contains_key(engine_physics2d::NAVIGATION_OBSTACLE2D)
+-        }) {
+-            engine_physics2d::PhysicsNavigation2dPlugin.build(&mut builder)?;
+-        }
+-        if scene.entities.values().any(|e| {
+-            e.components
+-                .contains_key(engine_physics2d::PLATFORMER_AGENT2D)
+-        }) {
+-            engine_physics2d::PhysicsPlatformerNavigation2dPlugin.build(&mut builder)?;
+         }
+         Ok(builder)
+--- a/crates/engine_runtime/src/session.rs
++++ b/crates/engine_runtime/src/session.rs
+@@ -404,7 +404,4 @@
+                     .build(&mut builder)
+                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+-                engine_physics2d::Physics2dPlugin
+-                    .build(&mut builder)
+-                    .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                 crate::gameplay_behavior_registry()
+                     .and_then(|registry| registry.install(&mut builder))
+@@ -425,7 +422,4 @@
+                     .build(&mut builder)
+                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+-                engine_physics2d::Physics2dBehaviorPlugin
+-                    .build(&mut builder)
+-                    .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                 // A dormant layer may be the first source of navigation agents.
+                 // Choose the optional bridge from the whole pinned bundle so
+@@ -438,29 +432,4 @@
+                 }) {
+                     engine_physics::PhysicsNavigationPlugin
+-                        .build(&mut builder)
+-                        .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+-                }
+-                if bundle.scenes.values().any(|scene| {
+-                    scene.entities.values().any(|entity| {
+-                        entity
+-                            .components
+-                            .contains_key(engine_physics2d::NAVIGATION_AGENT2D)
+-                            || entity
+-                                .components
+-                                .contains_key(engine_physics2d::NAVIGATION_OBSTACLE2D)
+-                    })
+-                }) {
+-                    engine_physics2d::PhysicsNavigation2dPlugin
+-                        .build(&mut builder)
+-                        .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+-                }
+-                if bundle.scenes.values().any(|scene| {
+-                    scene.entities.values().any(|entity| {
+-                        entity
+-                            .components
+-                            .contains_key(engine_physics2d::PLATFORMER_AGENT2D)
+-                    })
+-                }) {
+-                    engine_physics2d::PhysicsPlatformerNavigation2dPlugin
+                         .build(&mut builder)
+                         .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+--- a/crates/engine_cli/src/character.rs
++++ b/crates/engine_cli/src/character.rs
+@@ -12,12 +12,4 @@
+ use std::collections::BTreeMap;
+
+-#[path = "character_controllable.rs"]
+-mod controllable;
+-#[path = "character_game_flow.rs"]
+-mod game_flow;
+-#[path = "character_interaction.rs"]
+-mod interaction;
+-pub use game_flow::GameFlowRecipeOptions;
+-pub use interaction::InteractionRecipeOptions;
+ #[path = "character_ragdoll.rs"]
+ mod ragdoll;
+@@ -29,31 +21,4 @@
+ #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+ pub enum CharacterRequest {
+-    PrepareGameFlow {
+-        scene: String,
+-        document_revision: String,
+-        validation_catalog: String,
+-        options: GameFlowRecipeOptions,
+-    },
+-    ValidateGameFlow {
+-        scene: String,
+-    },
+-    PrepareInteraction {
+-        scene: String,
+-        document_revision: String,
+-        validation_catalog: String,
+-        options: InteractionRecipeOptions,
+-    },
+-    ValidateInteraction {
+-        scene: String,
+-    },
+-    PrepareControllable {
+-        scene: String,
+-        document_revision: String,
+-        validation_catalog: String,
+-        options: engine_runtime::recipes::CharacterRecipeOptions,
+-    },
+-    ValidateControllable {
+-        scene: String,
+-    },
+     FitRagdoll {
+         scene: String,
+@@ -131,16 +96,4 @@
+     schema["oneOf"].as_array_mut().unwrap().push(json!({"type":"object","additionalProperties":false,"required":["operation","asset_id","node","primitive","options"],"properties":{"operation":{"const":"simplify_mesh"},"asset_id":identity,"node":{"type":"integer","minimum":0},"primitive":{"type":"integer","minimum":0},"options":{"type":"object","additionalProperties":false,"required":["target_triangles","max_error"],"properties":{"target_triangles":{"type":"integer","minimum":1,"maximum":4096},"max_error":{"type":"number","minimum":0,"maximum":1000}}}}}));
+     schema["oneOf"].as_array_mut().unwrap().push(json!({"type":"object","additionalProperties":false,"required":["operation","scene","rig","document_revision","validation_catalog"],"properties":{"operation":{"const":"fit_ragdoll"},"scene":{"type":"string"},"rig":{"type":"string","format":"uuid"},"document_revision":{"type":"string"},"validation_catalog":{"type":"string"},"options":{"type":"object","additionalProperties":false,"properties":{"total_mass":{"type":"number","minimum":0.1,"maximum":100000,"default":70},"radius_ratio":{"type":"number","minimum":0.01,"maximum":0.5,"default":0.15},"minimum_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.03},"maximum_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.3},"terminal_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.08},"tails":{"type":"object","maxProperties":32,"additionalProperties":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-10,"maximum":10}}}}}}}));
+-    schema["oneOf"]
+-        .as_array_mut()
+-        .unwrap()
+-        .extend(controllable::request_schemas());
+-    schema["oneOf"]
+-        .as_array_mut()
+-        .unwrap()
+-        .extend(interaction::schemas());
+-    schema["oneOf"]
+-        .as_array_mut()
+-        .unwrap()
+-        .extend(game_flow::schemas());
+     schema
+ }
+@@ -191,10 +144,4 @@
+             &request,
+             CharacterRequest::Retarget { .. }
+-                | CharacterRequest::PrepareGameFlow { .. }
+-                | CharacterRequest::ValidateGameFlow { .. }
+-                | CharacterRequest::PrepareInteraction { .. }
+-                | CharacterRequest::ValidateInteraction { .. }
+-                | CharacterRequest::PrepareControllable { .. }
+-                | CharacterRequest::ValidateControllable { .. }
+                 | CharacterRequest::MapRig { .. }
+                 | CharacterRequest::SimplifyMesh { .. }
+@@ -217,45 +164,4 @@
+         };
+         match request {
+-            CharacterRequest::PrepareGameFlow {
+-                scene,
+-                document_revision,
+-                validation_catalog,
+-                options,
+-            } => game_flow::prepare(
+-                self,
+-                &scene,
+-                &document_revision,
+-                &validation_catalog,
+-                options,
+-            ),
+-            CharacterRequest::ValidateGameFlow { scene } => game_flow::validate(self, &scene),
+-            CharacterRequest::PrepareInteraction {
+-                scene,
+-                document_revision,
+-                validation_catalog,
+-                options,
+-            } => interaction::prepare(
+-                self,
+-                &scene,
+-                &document_revision,
+-                &validation_catalog,
+-                options,
+-            ),
+-            CharacterRequest::ValidateInteraction { scene } => interaction::validate(self, &scene),
+-            CharacterRequest::PrepareControllable {
+-                scene,
+-                document_revision,
+-                validation_catalog,
+-                options,
+-            } => controllable::prepare(
+-                self,
+-                &scene,
+-                &document_revision,
+-                &validation_catalog,
+-                options,
+-            ),
+-            CharacterRequest::ValidateControllable { scene } => {
+-                controllable::validate(self, &scene)
+-            }
+             CharacterRequest::FitRagdoll {
+                 scene,
+--- a/crates/engine_cli/src/discovery/catalog.rs
++++ b/crates/engine_cli/src/discovery/catalog.rs
+@@ -45,23 +45,9 @@
+             &serde_json::to_vec(&authoring).map_err(crate::serialization_error)?,
+         );
+-        let recipes = BTreeMap::from([
+-            (
+-                engine_runtime::recipes::GAME_FLOW_RECIPE.to_owned(),
+-                engine_runtime::recipes::game_flow_recipe_descriptor(&runtime),
+-            ),
+-            (
+-                engine_runtime::recipes::CHARACTER_RECIPE.to_owned(),
+-                engine_runtime::recipes::character_recipe_descriptor(&runtime),
+-            ),
+-            (
+-                engine_runtime::recipes::INTERACTION_RECIPE.to_owned(),
+-                engine_runtime::recipes::interaction_recipe_descriptor(&runtime),
+-            ),
+-        ]);
+         Self::from_values(
+             validation_catalog,
+             runtime,
+             crate::schema::operation_schemas(),
+-            recipes,
++            BTreeMap::new(),
+         )
+     }
+--- a/crates/engine_cli/src/navigation2d.rs
++++ b/crates/engine_cli/src/navigation2d.rs
+@@ -25,25 +25,4 @@
+ #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+ pub enum Navigation2dRequest {
+-    PlatformerPrepare {
+-        scene: String,
+-        graph: String,
+-        document_revision: String,
+-        validation_catalog: String,
+-        recipe: engine_physics2d::PlatformerPrepare2d,
+-    },
+-    PlatformerInspect {
+-        scene: String,
+-        graph: String,
+-    },
+-    PlatformerRoute {
+-        scene: String,
+-        graph: String,
+-        document_revision: String,
+-        validation_catalog: String,
+-        start: String,
+-        goal: String,
+-        radius: f32,
+-        height: f32,
+-    },
+     Inspect {
+         scene: String,
+@@ -74,8 +53,5 @@
+     fn scene(&self) -> &str {
+         match self {
+-            Self::PlatformerPrepare { scene, .. }
+-            | Self::PlatformerInspect { scene, .. }
+-            | Self::PlatformerRoute { scene, .. }
+-            | Self::Inspect { scene, .. }
++            Self::Inspect { scene, .. }
+             | Self::Prepare { scene, .. }
+             | Self::Route { scene, .. } => scene,
+@@ -126,22 +102,4 @@
+ }
+
+-fn observed_platformer(
+-    scene: &engine_model::Scene,
+-    id: &str,
+-) -> Result<engine_physics2d::PlatformerGraph2d, CliError> {
+-    let value = scene
+-        .entities
+-        .get(id)
+-        .and_then(|e| e.components.get(engine_physics2d::PLATFORMER_GRAPH2D))
+-        .ok_or_else(|| {
+-            CliError::new(
+-                "platformer_graph_missing",
+-                "Selected entity lacks a platformer graph",
+-                json!({"entity":id}),
+-            )
+-        })?;
+-    serde_json::from_value(value.clone()).map_err(crate::serialization_error)
+-}
+-
+ impl Project {
+     pub fn navigation2d(&self, request: Navigation2dRequest) -> Result<Value, CliError> {
+@@ -162,96 +120,4 @@
+         );
+         match request {
+-            Navigation2dRequest::PlatformerPrepare {
+-                graph,
+-                document_revision,
+-                validation_catalog,
+-                recipe,
+-                ..
+-            } => {
+-                check_guards(&loaded, &document_revision, &validation_catalog)?;
+-                let original = loaded.model.entities.get(&graph).ok_or_else(|| {
+-                    navigation_error(
+-                        "Platformer preparation requires an existing graph destination entity"
+-                            .into(),
+-                    )
+-                })?;
+-                let prepared = engine_physics2d::prepare_platformer2d(&loaded.model, &recipe)
+-                    .map_err(navigation_error)?;
+-                let value = wire_value(&prepared.graph)?;
+-                let operations = component_change_operations(
+-                    &loaded.document_id,
+-                    &graph,
+-                    engine_physics2d::PLATFORMER_GRAPH2D,
+-                    original
+-                        .components
+-                        .get(engine_physics2d::PLATFORMER_GRAPH2D),
+-                    Some(&value),
+-                )?;
+-                let mut candidate = loaded.model.clone();
+-                candidate
+-                    .entities
+-                    .get_mut(&graph)
+-                    .unwrap()
+-                    .components
+-                    .insert(engine_physics2d::PLATFORMER_GRAPH2D.into(), value);
+-                let registry =
+-                    engine_runtime::application_registry().map_err(crate::runtime_error)?;
+-                let diagnostics = candidate.validate_with_registry(&registry);
+-                if !diagnostics.is_empty() {
+-                    return Err(CliError::new(
+-                        "platformer_candidate_invalid",
+-                        "Complete prepared scene failed admission; existing graph goal references may need explicit updates",
+-                        json!({"diagnostics":diagnostics}),
+-                    ));
+-                }
+-                if serde_json::to_vec(&candidate)
+-                    .map_err(crate::serialization_error)?
+-                    .len()
+-                    > engine_model::MAX_JSON_BYTES
+-                {
+-                    return Err(navigation_error(
+-                        "Prepared scene exceeds persisted byte limit".into(),
+-                    ));
+-                }
+-                {
+-                    let _guard = self.observation_guard()?;
+-                    self.validate_assets(&candidate)?;
+-                }
+-                result["entity"] = json!(graph);
+-                result["preparation"] = wire_value(&prepared)?;
+-                result["operations"] = json!(operations);
+-                result["clearance_authority"] = json!(
+-                    "Conservative fixed-box envelopes and capsule sweeps against authored convex tile polygons for the selected controller; moving bodies remain runtime obstacles. No startup or game callback executed. Publish these exact operations with the original response guards."
+-                );
+-            }
+-            Navigation2dRequest::PlatformerInspect { graph, .. } => {
+-                result["source"] = wire_value(&observed_platformer(&loaded.model, &graph)?)?;
+-                result["entity"] = json!(graph);
+-                result["clearance_authority"] = json!(
+-                    "Explicit station/link graph only; physical landing, carrier support and obstruction are runtime observations."
+-                );
+-            }
+-            Navigation2dRequest::PlatformerRoute {
+-                graph,
+-                document_revision,
+-                validation_catalog,
+-                start,
+-                goal,
+-                radius,
+-                height,
+-                ..
+-            } => {
+-                check_guards(&loaded, &document_revision, &validation_catalog)?;
+-                let source = observed_platformer(&loaded.model, &graph)?;
+-                let route =
+-                    engine_physics2d::route_platformer2d(&source, &start, &goal, radius, height)
+-                        .map_err(navigation_error)?;
+-                result["entity"] = json!(graph);
+-                result["route"] =
+-                    json!({"status":if route.is_some(){"found"}else{"disconnected"},"links":route});
+-                result["clearance_authority"] = json!(
+-                    "Declared link envelopes only. A route is not physical clearance or successful traversal evidence."
+-                );
+-            }
+             Navigation2dRequest::Inspect {
+                 grid,
+@@ -378,7 +244,4 @@
+         "description": "Inspect, prepare or route on explicit world-XY navigation grids without startup or live physics. Rows advance +Y from the minimum corner. Touching blocked cells or the outer edge fails conservative square clearance.",
+         "oneOf": [
+-            {"type":"object","additionalProperties":false,"required":["action","scene","graph","document_revision","validation_catalog","recipe"],"properties":{"action":{"const":"platformer_prepare"},"scene":scene,"graph":{"type":"string","format":"uuid"},"document_revision":document,"validation_catalog":catalog,"recipe":{"type":"object","additionalProperties":false,"required":["actor","speed","max_flight_ticks"],"properties":{"actor":{"type":"string","format":"uuid"},"speed":{"type":"number","minimum":0.01,"maximum":100},"max_flight_ticks":{"type":"integer","minimum":1,"maximum":600}}}}},
+-            {"type":"object","additionalProperties":false,"required":["action","scene","graph"],"properties":{"action":{"const":"platformer_inspect"},"scene":scene,"graph":{"type":"string","format":"uuid"}}},
+-            {"type":"object","additionalProperties":false,"required":["action","scene","graph","document_revision","validation_catalog","start","goal","radius","height"],"properties":{"action":{"const":"platformer_route"},"scene":scene,"graph":{"type":"string","format":"uuid"},"document_revision":document,"validation_catalog":catalog,"start":{"type":"string","format":"uuid"},"goal":{"type":"string","format":"uuid"},"radius":{"type":"number","minimum":0.001,"maximum":100},"height":{"type":"number","minimum":0.002,"maximum":1000}}},
+             {
+                 "type": "object", "additionalProperties": false,
+@@ -405,6 +268,5 @@
+                     },
+                     "query": {"oneOf": [
+-            {"type":"object","additionalProperties":false,"required":["action","scene","graph"],"properties":{"action":{"const":"platformer_inspect"},"scene":scene,"graph":{"type":"string","format":"uuid"}}},
+-            {"type":"object","additionalProperties":false,"required":["action","scene","graph","document_revision","validation_catalog","start","goal","radius","height"],"properties":{"action":{"const":"platformer_route"},"scene":scene,"graph":{"type":"string","format":"uuid"},"document_revision":document,"validation_catalog":catalog,"start":{"type":"string","format":"uuid"},"goal":{"type":"string","format":"uuid"},"radius":{"type":"number","minimum":0.001,"maximum":100},"height":{"type":"number","minimum":0.002,"maximum":1000}}},query, {"type": "null"}]}
++                        query, {"type": "null"}]}
+                 }
+             },
+--- a/examples/workshop-game/Cargo.lock
++++ b/examples/workshop-game/Cargo.lock
+@@ -736,5 +736,4 @@
+  "engine_model",
+  "engine_physics",
+- "engine_physics2d",
+  "engine_platform_host",
+  "engine_runtime",
+@@ -856,21 +855,4 @@
+  "serde",
+  "serde_json",
+-]
+-
+-[[package]]
+-name = "engine_physics2d"
+-version = "0.1.0"
+-dependencies = [
+- "base64",
+- "bevy_ecs",
+- "engine_core",
+- "engine_features",
+- "engine_model",
+- "glam 0.30.10",
+- "postcard",
+- "rapier2d",
+- "serde",
+- "serde_json",
+- "sha2",
+ ]
+
+@@ -951,5 +933,4 @@
+  "engine_model",
+  "engine_physics",
+- "engine_physics2d",
+  "glam 0.30.10",
+  "libm",
+@@ -1881,33 +1862,4 @@
+
+ [[package]]
+-name = "parry2d"
+-version = "0.31.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "fe1ba500175e957aaa27ddc92290ec8ff503d73331365443660816d6302e2a31"
+-dependencies = [
+- "approx",
+- "arrayvec",
+- "bitflags 2.13.2",
+- "downcast-rs",
+- "either",
+- "ena",
+- "foldhash",
+- "glamx",
+- "hashbrown 0.17.1",
+- "indexmap",
+- "log",
+- "num-derive",
+- "num-traits",
+- "ordered-float",
+- "serde",
+- "serde_arrays",
+- "simba",
+- "slab",
+- "smallvec",
+- "spade",
+- "thiserror",
+-]
+-
+-[[package]]
+ name = "parry3d"
+ version = "0.31.1"
+@@ -2045,24 +1997,4 @@
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+-
+-[[package]]
+-name = "rapier2d"
+-version = "0.36.0"
+-dependencies = [
+- "approx",
+- "arrayvec",
+- "bitflags 2.13.2",
+- "glamx",
+- "log",
+- "nalgebra",
+- "num-traits",
+- "parry2d",
+- "profiling",
+- "serde",
+- "simba",
+- "static_assertions",
+- "thiserror",
+- "wide",
+-]
+
+ [[package]]

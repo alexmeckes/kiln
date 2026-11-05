@@ -15,7 +15,8 @@ from workshop_feature_inventory import check_declared_cases, compare_inventories
 
 session = runpy.run_path(str(Path(__file__).with_name('check-workshop-feedback-session.py')))
 workshop, require = session['workshop'], session['require']
-FEATURE_COMPARISONS = {'features-codegen', 'features-opt', 'feature-boundary'}
+SDK_COMPARISONS = {'feature-boundary', 'physics3d-only'}
+FEATURE_COMPARISONS = {'features-codegen', 'features-opt'} | SDK_COMPARISONS
 CLI_OVERRIDE = '\n[profile.dev.package.engine_cli]\nopt-level = 0\n'
 
 
@@ -105,6 +106,11 @@ def probe(engine, sdk, directory, wrapper, label, comparison, nm=None):
     report = {'load_before': os.getloadavg()}
     try:
         workshop['copy_workshop'](project, sdk)
+        if comparison == 'physics3d-only':
+            # The variant removes SDK dependency edges. Use its reviewed fixture
+            # lock before timing; the actual feedback command still builds locked.
+            lock = sdk / 'examples/workshop-game/Cargo.lock'
+            (project / 'Cargo.lock').write_bytes(lock.read_bytes())
         compact_cache = configure_profile(project / 'Cargo.toml', comparison, label == 'candidate')
         env = {**os.environ, 'CARGO_NET_OFFLINE': 'true', 'RUSTC_WRAPPER': str(wrapper),
                'WORKSHOP_COMPILER_LOG': str(directory / 'compiler.jsonl')}
@@ -145,7 +151,7 @@ def probe(engine, sdk, directory, wrapper, label, comparison, nm=None):
                 if comparison in FEATURE_COMPARISONS:
                     scene.write_bytes(originals[workshop['SCENE']])
                     report['completion'] = check_completion(ask, project)
-                if comparison == 'feature-boundary':
+                if comparison in SDK_COMPARISONS:
                     report['declared_cases'] = check_declared_cases(engine, project, workshop['run_owned'], ask)
         scene.write_bytes(originals[workshop['SCENE']])
         incremental = project / '.engine/target/debug/incremental'
@@ -181,14 +187,16 @@ def main():
     parser.add_argument('--engine', type=Path, default=workshop['ROOT'] / 'target/debug/engine')
     parser.add_argument('--compare', choices=('cli-opt', 'dependency-incremental', *sorted(FEATURE_COMPARISONS)), default='cli-opt',
                         help='Compare compiler settings, or compare feature registration and emitted code across two SDKs')
-    parser.add_argument('--candidate-sdk', type=Path, help='Second SDK checkout for --compare feature-boundary')
+    parser.add_argument('--candidate-sdk', type=Path, help='Second SDK checkout for feature-boundary or physics3d-only')
+    parser.add_argument('--baseline-first', action='store_true',
+                        help='Time the baseline first, e.g. to repeat an SDK comparison in the opposite order')
     parser.add_argument('--expect-removed-component', action='append', default=[],
                         help='Expected removed catalog key (repeat for the complete set)')
     args = parser.parse_args()
-    boundary = args.compare == 'feature-boundary'
+    boundary = args.compare in SDK_COMPARISONS
     if boundary != bool(args.candidate_sdk):
-        parser.error('--compare feature-boundary requires --candidate-sdk, which applies only to that comparison')
-    if args.expect_removed_component and not boundary:
+        parser.error('Provide --candidate-sdk only with feature-boundary or physics3d-only')
+    if args.expect_removed_component and args.compare != 'feature-boundary':
         parser.error('--expect-removed-component requires --compare feature-boundary')
     if boundary and args.sdk.resolve() == args.candidate_sdk.resolve():
         parser.error('Use distinct SDK checkouts for the feature-boundary comparison')
@@ -206,7 +214,8 @@ def main():
     out.mkdir()
     wrapper = Path(__file__).with_name('profile-rustc.py').resolve()
     rows = {}
-    labels = ('candidate', 'baseline') if args.compare in ('features-opt', 'feature-boundary') else ('baseline', 'candidate')
+    candidate_first = (boundary or args.compare == 'features-opt') and not args.baseline_first
+    labels = ('candidate', 'baseline') if candidate_first else ('baseline', 'candidate')
     for label in labels:
         sdk = args.candidate_sdk if boundary and label == 'candidate' else args.sdk
         rows[label] = probe(args.engine.resolve(), sdk.resolve(), out / label, wrapper, label, args.compare, nm)
@@ -242,6 +251,18 @@ def main():
         summary['catalog_changes'] = compare_inventories(rows['baseline']['feature_inventory'],
                                                         rows['candidate']['feature_inventory'],
                                                         args.expect_removed_component)
+    if args.compare == 'physics3d-only':
+        before = set(rows['baseline']['package_cpu_seconds'])
+        after = set(rows['candidate']['package_cpu_seconds'])
+        skipped = before - after
+        require({'engine_physics2d', 'rapier2d', 'parry2d'} <= skipped,
+                f'Expected all three 2D physics packages to disappear, saw {sorted(skipped)}')
+        require({'engine_physics', 'rapier3d', 'parry3d'} <= (before & after), 'Missing 3D solver in compiler log')
+        catalogs = [row['feature_inventory']['runtime_declarations_sha256'] for row in rows.values()]
+        require(catalogs[0] == catalogs[1], 'Workshop runtime declarations differ')
+        summary['skipped_packages'] = sorted(skipped)
+        summary['added_packages'] = sorted(after - before)
+        summary['runtime_declarations_sha256'] = catalogs[0]
     print(json.dumps(summary, indent=2))
 
 
