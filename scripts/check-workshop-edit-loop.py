@@ -146,7 +146,7 @@ def main():
     parser.add_argument('--engine', type=Path, default=ROOT / 'target/debug/engine')
     parser.add_argument('--compare-engine', type=Path,
                         help='Alternate a previous coordinator on identical scene or HUD edits and worker bytes')
-    parser.add_argument('--samples', type=int, choices=range(2, 12), default=3)
+    parser.add_argument('--samples', type=int, choices=range(2, 13), default=3)
     parser.add_argument('--cases', choices=['scene', 'hud', 'rust'], nargs='+', default=['scene', 'hud', 'rust'])
     parser.add_argument('--baseline', action='store_true', help='Measure an older version that can rebuild on content edits')
     parser.add_argument('--keep-build-cache', action='store_true', help='Keep the private cache for an immediate follow-up')

@@ -551,6 +551,54 @@ fn source_inventory_lock_environment_profile_and_shared_js_are_guarded() {
 }
 
 #[test]
+fn large_sdk_scan_matches_serial_inventory_and_rejects_changed_bytes() {
+    let fixture = Fixture::new();
+    for index in 0..160 {
+        fixture.engine(
+            &format!("crates/engine_core/src/part_{index}.rs"),
+            &format!("const PART: u32 = {index};"),
+        );
+    }
+    let directory = fixture.sdk.join("crates");
+    let mut expected = BTreeMap::new();
+    let mut plain_rust = BTreeSet::new();
+    super::super::visit_source_files(
+        &fixture.sdk,
+        &directory,
+        &mut expected,
+        "sdk",
+        false,
+        &mut |ext, bytes, hash| {
+            if inventory::has_no_directives(ext, bytes) {
+                plain_rust.insert(hash.to_owned());
+            }
+        },
+    )
+    .unwrap();
+    let mut actual = BTreeMap::new();
+    let mut inspected = BTreeSet::new();
+    inventory::sdk_crates(&fixture.sdk, &directory, &mut actual, Some(&mut inspected)).unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(inspected, plain_rust);
+    let observation = NativeObservation::resolve(&fixture.root, &fixture.manifest()).unwrap();
+    observation.verify().unwrap();
+    fixture.engine(
+        "crates/engine_core/src/part_131.rs",
+        "const PART: u32 = 132;",
+    );
+    assert_eq!(
+        observation.verify().unwrap_err().code,
+        "build_inputs_changed"
+    );
+    let oversized = fixture.sdk.join("crates/engine_core/src/oversized.rs");
+    fs::File::create(oversized)
+        .unwrap()
+        .set_len(MAX_SOURCE_BYTES + 1)
+        .unwrap();
+    assert_eq!(observation.verify().unwrap_err().code, "size_limit");
+}
+
+#[test]
 fn includes_refuse_external_paths_and_symlinks() {
     let fixture = Fixture::new();
     write(&fixture.temporary.path().join("outside.data"), "untracked");
@@ -780,9 +828,8 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
         "{:?}",
         inputs.boundary.fallback_reasons
     );
-    // Mobile hosts now consume the shared desktop runtime. Conservative
-    // dependency promotion must retain these real edges, without accepting
-    // an opaque fallback or silently allowing new cross-domain dependencies.
+    // Mobile hosts consume the desktop runtime. Once authoring is promoted,
+    // its CLI dependency on the platform host also belongs to the closure.
     let mut promotions = inputs.boundary.promotions;
     promotions.sort();
     assert_eq!(
@@ -792,6 +839,7 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
             "authoring_dependency:sdk/crates/engine_cli:engine_desktop",
             "authoring_dependency:sdk/crates/engine_ios:engine_desktop",
             "authoring_dependency:sdk/crates/engine_ios_scene:engine_desktop",
+            "host_dependency:sdk/crates/engine_cli:engine_platform_host",
             "renderer_dependency:sdk/crates/engine_desktop:engine_render",
         ]
     );

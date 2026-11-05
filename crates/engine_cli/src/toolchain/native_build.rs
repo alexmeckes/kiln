@@ -54,30 +54,20 @@ fn prepare_with_options(
     if let Some(expected) = expected_source {
         require_unchanged_inputs(&root, &manifest, BuildProfile::Dev, expected)?;
     }
-    let resolving = Instant::now();
-    let mut command = Command::new("cargo");
-    command
-        .arg(prerequisites::rust_selector())
-        .args(["metadata", "--locked", "--format-version", "1"])
-        .env_remove(super::cache_seed::SOURCE_VARIABLE)
-        .current_dir(&root);
-    manifest.build.apply(&mut command);
-    let metadata = command
-        .output()
-        .map_err(|cause| prerequisites::start_error("cargo_metadata", &command, cause))?;
-    if !metadata.status.success() {
-        return Err(CliError::new(
-            "build_failed",
-            "Cargo could not resolve the locked project",
-            json!({"phase":"dependency_resolution","exit_code":metadata.status.code(),"stderr":super::output::capture_stream(metadata.stderr.as_slice(), 16 * 1024)}),
-        ));
-    }
-    let graph: Value =
-        serde_json::from_slice(&metadata.stdout).map_err(crate::serialization_error)?;
-    super::validate_dependency_roots(&root, &manifest, &graph)?;
-    let resolution_ms = resolving.elapsed().as_secs_f64() * 1000.;
-    let integrity_started = Instant::now();
-    let sources = NativeObservation::resolve(&root, &manifest)?;
+    // These are independent observations of the locked project. Both must
+    // succeed before Cargo receives the identity derived from the source bytes.
+    let (resolution_ms, (sources, mut integrity_ms)) = independent_reads(
+        || {
+            let started = Instant::now();
+            validate_locked_dependencies(&root, &manifest)?;
+            Ok(started.elapsed().as_secs_f64() * 1000.)
+        },
+        || {
+            let started = Instant::now();
+            let sources = NativeObservation::resolve(&root, &manifest)?;
+            Ok((sources, started.elapsed().as_secs_f64() * 1000.))
+        },
+    )?;
     let inputs = &sources.inputs;
     if expected_source.is_some_and(|expected| inputs.source_hash != expected) {
         return Err(CliError::new(
@@ -86,7 +76,6 @@ fn prepare_with_options(
             json!({"expected":expected_source,"actual":inputs.source_hash}),
         ));
     }
-    let mut integrity_ms = integrity_started.elapsed().as_secs_f64() * 1000.;
     let compile_started = Instant::now();
     let mut diagnostics = Vec::new();
     let mut arguments = vec!["build", "--locked", "-p", "engine_project_native"];
@@ -104,9 +93,14 @@ fn prepare_with_options(
     )?;
     let native_ms = compile_started.elapsed().as_secs_f64() * 1000.;
     let integrity_started = Instant::now();
-    sources.verify()?;
-    let native = artifact_path(&root, artifacts.native.clone(), "native")?;
-    let executable_hash = file_digest(&native)?;
+    let ((), (native, executable_hash)) = independent_reads(
+        || sources.verify(),
+        || {
+            let native = artifact_path(&root, artifacts.native.clone(), "native")?;
+            let hash = file_digest(&native)?;
+            Ok((native, hash))
+        },
+    )?;
     integrity_ms += integrity_started.elapsed().as_secs_f64() * 1000.;
     Ok(PreparedNativeBuild {
         _selection: selection,
@@ -119,5 +113,56 @@ fn prepare_with_options(
         resolution_ms,
         native_ms,
         integrity_ms,
+    })
+}
+
+fn validate_locked_dependencies(
+    root: &std::path::Path,
+    manifest: &super::Manifest,
+) -> Result<(), CliError> {
+    let mut command = Command::new("cargo");
+    command
+        .arg(prerequisites::rust_selector())
+        .args(["metadata", "--locked", "--format-version", "1"])
+        .env_remove(super::cache_seed::SOURCE_VARIABLE)
+        .current_dir(root);
+    manifest.build.apply(&mut command);
+    let metadata = command
+        .output()
+        .map_err(|cause| prerequisites::start_error("cargo_metadata", &command, cause))?;
+    if !metadata.status.success() {
+        return Err(CliError::new(
+            "build_failed",
+            "Cargo could not resolve the locked project",
+            json!({"phase":"dependency_resolution","exit_code":metadata.status.code(),"stderr":super::output::capture_stream(metadata.stderr.as_slice(), 16 * 1024)}),
+        ));
+    }
+    let graph: Value =
+        serde_json::from_slice(&metadata.stdout).map_err(crate::serialization_error)?;
+    super::validate_dependency_roots(root, manifest, &graph)
+}
+
+/// Join both observations at the same guard boundary, preserving error priority.
+pub(super) fn independent_reads<A, B: Send>(
+    first: impl FnOnce() -> Result<A, CliError>,
+    second: impl FnOnce() -> Result<B, CliError> + Send,
+) -> Result<(A, B), CliError> {
+    if std::thread::available_parallelism().map_or(true, |n| n.get() == 1) {
+        return Ok((first()?, second()?));
+    }
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .name("build-integrity".into())
+            .spawn_scoped(scope, second)
+            .map_err(|error| CliError::new("source_scan_failed", error.to_string(), json!({})))?;
+        let primary = first();
+        let secondary = worker.join().map_err(|_| {
+            CliError::new(
+                "source_scan_failed",
+                "Build integrity reader panicked",
+                json!({}),
+            )
+        });
+        Ok((primary?, secondary??))
     })
 }

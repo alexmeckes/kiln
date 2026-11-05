@@ -18,6 +18,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+mod inventory;
 mod recheck;
 pub(super) use recheck::NativeObservation;
 use recheck::Resolution;
@@ -170,10 +171,17 @@ pub(super) fn observe_sources(
 fn source_inventory(
     root: &Path,
     sdk: &Path,
-    inspect: &mut impl FnMut(&str, &[u8], &str),
+    mut without_directives: Option<&mut BTreeSet<String>>,
 ) -> Result<BTreeMap<String, String>, CliError> {
     let mut files = BTreeMap::new();
-    super::visit_source_files(root, root, &mut files, "project", false, inspect)?;
+    let mut inspect = |extension: &str, bytes: &[u8], hash: &str| {
+        if let Some(set) = without_directives.as_deref_mut()
+            && inventory::has_no_directives(extension, bytes)
+        {
+            set.insert(hash.to_owned());
+        }
+    };
+    super::visit_source_files(root, root, &mut files, "project", false, &mut inspect)?;
     cargo_config_inputs(root, &mut files)?;
     for name in [
         "Cargo.toml",
@@ -191,11 +199,13 @@ fn source_inventory(
             );
         }
     }
-    for name in ["crates", "web"] {
-        let directory = sdk.join(name);
-        if directory.is_dir() {
-            super::visit_source_files(sdk, &directory, &mut files, "sdk", name == "web", inspect)?;
-        }
+    let web = sdk.join("web");
+    if web.is_dir() {
+        super::visit_source_files(sdk, &web, &mut files, "sdk", true, &mut inspect)?;
+    }
+    let crates = sdk.join("crates");
+    if crates.is_dir() {
+        inventory::sdk_crates(sdk, &crates, &mut files, without_directives)?;
     }
     Ok(normalize_keys(files))
 }
@@ -216,12 +226,7 @@ fn resolve_sources(
     // Key by content, since a literal include can add or replace a file entry
     // during closure expansion. Unindexed files always use the full parser.
     let mut without_directives = BTreeSet::new();
-    let mut inspect = |extension: &str, bytes: &[u8], hash: &str| {
-        if extension == "rs" && !may_have_rust_include(&String::from_utf8_lossy(bytes)) {
-            without_directives.insert(hash.to_owned());
-        }
-    };
-    let mut files = source_inventory(root, sdk, &mut inspect)?;
+    let mut files = source_inventory(root, sdk, Some(&mut without_directives))?;
     let mut boundary = BoundaryEvidence::default();
     local_dependency_closure(root, sdk, &mut files, resolution)?;
     let promotions = inspect_manifests(root, sdk, &files, &mut boundary, resolution)?;

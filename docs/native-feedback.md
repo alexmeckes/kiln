@@ -124,6 +124,25 @@ also avoids registering the whole game a second time. End-to-end scene feedback
 fell from 2.25 s to 2.06 s on the shared Mac, with eight of 12 edits faster.
 Every pair returned the same state hash and compiled zero Rust artifacts.
 
+To isolate the next delay, five instrumented coordinator runs timed the source
+inventory and executable reads separately. The three inventories together took
+406 ms median. File reads accounted for 232 ms, source hashing 61 ms, Rust
+include checks 53 ms, and traversal and bookkeeping 56 ms (separate medians).
+Six executable digests in the coordinator process took 268 ms, including the
+supervisor's pre-launch check.
+
+Concurrent SDK source reads alone took scene feedback from 2.68 s to 2.35 s
+median. After also overlapping independent build checks, a second set of 12
+alternating, matched Workshop edits measured **2.75 s to 1.80 s** on the shared
+Mac. All 12 pairs matched state and executable hashes and compiled zero Rust
+artifacts. All were faster, and 11 finished under two seconds. To repeat the
+current edit measurement and exercise mid-run source and executable replacements:
+
+```sh
+python3 scripts/check-workshop-edit-loop.py --cases scene --samples 12 \
+  --check-invalidation --output /tmp/workshop-integrity-run
+```
+
 ## Check a batch with one build
 
 ```sh
@@ -194,8 +213,14 @@ and ordered `cases`. Each case retains its `id`, `elapsed_ms`, `outcome` and eit
 cases to run; panics and stuck callbacks abort the worker. Overall `passed` is
 true only when every case passes. The CLI exits nonzero otherwise.
 
-`timings_ms` separates dependency resolution, native Cargo, coordinator integrity
-checks and worker round trip. Nested worker timings separate registration,
+`timings_ms` reports dependency resolution, native Cargo, coordinator integrity
+checks and worker round trip. On multicore hosts, the coordinator overlaps Cargo
+metadata validation with its initial source observation. Both finish before
+compilation, so `dependency_resolution` and `coordinator_integrity` can overlap.
+After Cargo exits, the coordinator rechecks the sources while hashing its output.
+When macOS uses a launch link, the worker hashes both executable paths at each
+verification boundary before calling the factory. Use `total` for elapsed time.
+Nested worker timings separate registration,
 admission, execution and source rechecks. `preparation` and
 `admission_source_recheck` are subregions of admission, allowing repeated-source
 work to be measured separately from build/executable integrity checks.

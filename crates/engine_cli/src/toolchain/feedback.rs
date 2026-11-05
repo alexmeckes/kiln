@@ -219,12 +219,9 @@ fn run_cases(
     let worker_roundtrip_ms = execution_started.elapsed().as_secs_f64() * 1000.;
     let integrity_started = Instant::now();
     build.sources.verify()?;
-    verify_executable(native, executable_hash)?;
+    verify_executables(native, link, executable_hash)?;
     #[cfg(target_os = "macos")]
     {
-        if let Some(path) = link {
-            verify_executable(path, executable_hash)?;
-        }
         let attested = result["verified_cargo_sha256"].as_str() == Some(executable_hash);
         if link.is_some() && !attested {
             return Err(CliError::new(
@@ -258,6 +255,22 @@ fn run_cases(
         }
     }
     Ok(response)
+}
+
+fn verify_executables(
+    path: &std::path::Path,
+    sibling: Option<&PathBuf>,
+    expected: &str,
+) -> Result<(), CliError> {
+    if let Some(sibling) = sibling {
+        super::native_build::independent_reads(
+            || verify_executable(path, expected),
+            || verify_executable(sibling, expected),
+        )?;
+        Ok(())
+    } else {
+        verify_executable(path, expected)
+    }
 }
 
 fn verify_executable(path: &std::path::Path, expected: &str) -> Result<(), CliError> {
@@ -317,10 +330,7 @@ pub(crate) fn worker(
     }
     let mut identity_ms = 0.;
     let mut verify_application = || {
-        verify_executable(&native, &request.executable_hash)?;
-        if let Some(path) = cargo_executable {
-            verify_executable(path, &request.executable_hash)?;
-        }
+        verify_executables(&native, cargo_executable, &request.executable_hash)?;
         let started = Instant::now();
         let result = super::application_identity::validate(
             &super::application_identity::inspect()?,

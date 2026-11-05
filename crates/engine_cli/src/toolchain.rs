@@ -310,6 +310,43 @@ fn visit_source_files(
     content: bool,
     visit: &mut impl FnMut(&str, &[u8], &str),
 ) -> Result<(), CliError> {
+    walk_source_files(directory, content, &mut |path, extension| {
+        let maximum = if content {
+            64 * 1024 * 1024
+        } else {
+            MAX_SOURCE_BYTES
+        };
+        let bytes = read_bounded(path, maximum)?;
+        let hash = digest(&bytes);
+        visit(extension, &bytes, &hash);
+        out.insert(source_file_key(root, path, prefix), hash);
+        check_source_count(out.len())
+    })
+}
+
+fn source_file_key(root: &Path, path: &Path, prefix: &str) -> String {
+    format!(
+        "{prefix}/{}",
+        path.strip_prefix(root).unwrap().to_string_lossy()
+    )
+}
+
+fn check_source_count(count: usize) -> Result<(), CliError> {
+    if count > 10_000 {
+        return Err(CliError::new(
+            "file_limit",
+            "Build input scan exceeded 10000 files",
+            json!({}),
+        ));
+    }
+    Ok(())
+}
+
+fn walk_source_files(
+    directory: &Path,
+    content: bool,
+    visit: &mut impl FnMut(&Path, &str) -> Result<(), CliError>,
+) -> Result<(), CliError> {
     for entry in fs::read_dir(directory).map_err(|e| CliError::io(directory, e))? {
         let entry = entry.map_err(|e| CliError::io(directory, e))?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -334,36 +371,13 @@ fn visit_source_files(
         }
         let path = entry.path();
         if kind.is_dir() {
-            visit_source_files(root, &path, out, prefix, content, visit)?;
+            walk_source_files(&path, content, visit)?;
         } else if kind.is_file() {
             let extension = path.extension().and_then(|v| v.to_str()).unwrap_or("");
             if content
                 || ["rs", "toml", "lock", "js", "mjs", "css", "html", "wgsl"].contains(&extension)
             {
-                let bytes = read_bounded(
-                    &path,
-                    if content {
-                        64 * 1024 * 1024
-                    } else {
-                        MAX_SOURCE_BYTES
-                    },
-                )?;
-                let hash = digest(&bytes);
-                visit(extension, &bytes, &hash);
-                out.insert(
-                    format!(
-                        "{prefix}/{}",
-                        path.strip_prefix(root).unwrap().to_string_lossy()
-                    ),
-                    hash,
-                );
-                if out.len() > 10000 {
-                    return Err(CliError::new(
-                        "file_limit",
-                        "Build input scan exceeded 10000 files",
-                        json!({}),
-                    ));
-                }
+                visit(&path, extension)?;
             }
         }
     }

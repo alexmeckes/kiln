@@ -131,7 +131,7 @@ impl NativeObservation {
         for path in &self.paths.checked_segments {
             check_source_segment(path)?;
         }
-        let mut files = source_inventory(&self.root, &self.sdk, &mut |_, _, _| {})?;
+        let mut files = source_inventory(&self.root, &self.sdk, None)?;
         for directory in &self.paths.extra_trees {
             let (base, prefix) = if directory.starts_with(&self.root) {
                 (&self.root, "project")

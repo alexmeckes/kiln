@@ -191,7 +191,11 @@ include/path recognition; JavaScript retains full token history for regex
 disambiguation. A conservative Rust prefilter avoids parsing ordinary `path`
 variables, falling back for comments and character literals near attributes.
 Directory inventories, file reads and hashes remain fresh at every boundary;
-there is no metadata-based or cross-request source cache. The repeatable
+there is no metadata-based or cross-request source cache. For SDK crate trees
+with at least 128 source files, up to four readers hash independent files and
+check Rust include directives concurrently. Each reader holds one bounded file
+payload at a time. Results are merged in traversal order before resolving
+dependencies. The repeatable
 `source_observation_benchmark` compares complete build-input digests as well as
 timings; see [measurement commands](../scripts/README.md#warm-verification-measurements).
 The [source-scan acceptance](source-scan-acceptance.json) records paired digest
@@ -211,8 +215,9 @@ When dependency inspection proves the authoring/renderer boundaries independent:
 
 These are conditional reuse rules, not filename-based promises. The current
 SDK native/mobile host edges promote authoring and renderer code into simulation
-inputs; inspect the returned boundary evidence and rebuild plan for the actual
-project. Shared host JavaScript also remains simulation input because input
+inputs. Once authoring is promoted, the CLI's dependency on the platform host
+driver also promotes that driver. Inspect the returned boundary evidence and
+rebuild plan for the actual project. Shared host JavaScript remains simulation input because input
 handling and lifecycle code can affect gameplay.
 
 ## Boundaries follow dependencies
@@ -223,14 +228,13 @@ bindings and the browser-facing `ArenaRenderer` facade. Rendering does not own
 simulation state, step ticks or restore checkpoints. The native player also
 depends on the shared renderer; dependency promotion accounts for that edge.
 
-`engine_platform_host`, the shared platform host driver, is a separate input domain:
-its source hashes into `native`, `wasm` and `source_hash` but never into `simulation`
-or `authoring`, so a driver, port or bindings edit rebuilds the applications and keeps
-exact checkpoints valid. A dependency on it from the CLI and desktop authoring crates,
-`engine_web`, the native and web wrappers or the driver itself does not promote it; a
-dependency from any other package, such as a game crate, compiles the driver into the
-game factory, so the scanner promotes it into `simulation` and records
-`host_dependency:<edge>`. Its `Cargo.toml` stays simulation input like every manifest.
+`engine_platform_host`, the shared platform host driver, starts in its own input
+domain. Its source contributes to `native`, `wasm` and `source_hash`. A driver edit
+preserves exact checkpoints while its consumers stay within the host, browser
+bindings, wrappers and unpromoted authoring crates. If a game or a promoted
+authoring crate depends on the driver, the scanner includes it in `simulation`
+and records `host_dependency:<edge>`. Its `Cargo.toml` stays simulation input
+like every manifest.
 
 The scanner inspects local Cargo manifests, including inherited workspace,
 target, dev and build dependency declarations. Literal Rust includes and explicit
