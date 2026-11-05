@@ -247,7 +247,10 @@ Before building, check free space and `du -sh target test-results`; require at
 least 12 GiB free. The fixture reuses SDK caches and creates no independent game
 target. Reports, saves and bindings stay in its fresh output directory, with
 proof cleanup in `finally`. Independent native game exports reuse that game's
-`.engine/desktop-target`; bundled native builds reuse SDK `target`. Follow the
+`.engine/desktop-target`; bundled native builds reuse SDK `target`. The
+generated `.engine/native-player` files are rewritten only when their bytes
+change, because Cargo treats a newer `src/main.rs` mtime as a stale player and
+would recompile it on an unchanged relaunch. Follow the
 [storage policy](build-storage.md) when retiring proofs or reaching 8 GiB of SDK
 build output.
 

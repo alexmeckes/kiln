@@ -549,6 +549,16 @@ pub(super) fn native_sdk_inputs(
     Ok(files)
 }
 
+/// Write a generated wrapper file only when its bytes differ. Cargo decides
+/// whether the wrapper's bin target is stale from the mtime of `src/main.rs`,
+/// so replacing identical bytes would recompile the player on every relaunch.
+fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    match fs::read(path) {
+        Ok(current) if current == bytes => Ok(()),
+        _ => crate::store::atomic_write(path, bytes),
+    }
+}
+
 fn generated_inputs(directory: &Path) -> Result<BTreeMap<String, String>, CliError> {
     let mut files = BTreeMap::new();
     for name in ["Cargo.toml", "Cargo.lock", "src/main.rs"] {
@@ -678,8 +688,8 @@ pub(crate) fn build_native_player(
         let manifest = native_wrapper_manifest(project, sdk)?;
         let directory = project.join(".engine/native-player");
         fs::create_dir_all(directory.join("src")).map_err(|e| CliError::io(&directory, e))?;
-        crate::store::atomic_write(&directory.join("Cargo.toml"), manifest.as_bytes())?;
-        crate::store::atomic_write(
+        write_if_changed(&directory.join("Cargo.toml"), manifest.as_bytes())?;
+        write_if_changed(
             &directory.join("src/main.rs"),
             b"fn main() { engine_desktop::native::main_entry(Some(game::application)); }\n",
         )?;
@@ -687,7 +697,7 @@ pub(crate) fn build_native_player(
         // below. Follow Cargo's network/offline policy so a first native export
         // can fetch host dependencies without requiring a separate warmup build.
         let source_lock = read_bounded(&project.join("Cargo.lock"), 4 * 1024 * 1024)?;
-        crate::store::atomic_write(&directory.join("Cargo.lock"), &source_lock)?;
+        write_if_changed(&directory.join("Cargo.lock"), &source_lock)?;
         let mut command = Command::new("cargo");
         command
             .args([
@@ -809,6 +819,28 @@ mod tests {
         );
         assert!(parse_compiler_host("host: ../../invalid").is_err());
         assert!(parse_compiler_host("release: 1.98.1").is_err());
+    }
+
+    #[test]
+    fn generated_wrapper_files_keep_their_mtime_when_the_bytes_are_unchanged() {
+        let directory =
+            std::env::temp_dir().join(format!("engine-wrapper-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("main.rs");
+        write_if_changed(&path, b"fn main() {}\n").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        write_if_changed(&path, b"fn main() {}\n").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), old);
+        write_if_changed(&path, b"fn main() { }\n").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"fn main() { }\n");
+        assert_ne!(fs::metadata(&path).unwrap().modified().unwrap(), old);
+        fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
