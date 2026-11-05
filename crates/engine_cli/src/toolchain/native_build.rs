@@ -22,6 +22,7 @@ pub(super) struct NativeArtifact {
     pub native: PathBuf,
     pub executable_hash: String,
     pub cargo_output: Value,
+    pub build_cache_seed: Value,
     pub resolution_ms: f64,
     pub native_ms: f64,
     pub integrity_ms: f64,
@@ -60,11 +61,11 @@ fn prepare_with_options(
     }
     // These are independent observations of the locked project. Both must
     // succeed before Cargo receives the identity derived from the source bytes.
-    let (resolution_ms, (sources, mut integrity_ms)) = independent_reads(
+    let ((graph, resolution_ms), (sources, mut integrity_ms)) = independent_reads(
         || {
             let started = Instant::now();
-            validate_locked_dependencies(&root, &manifest)?;
-            Ok(started.elapsed().as_secs_f64() * 1000.)
+            let graph = locked_dependencies(&root, &manifest)?;
+            Ok((graph, started.elapsed().as_secs_f64() * 1000.))
         },
         || {
             let started = Instant::now();
@@ -80,6 +81,15 @@ fn prepare_with_options(
             json!({"expected":expected_source,"actual":inputs.source_hash}),
         ));
     }
+    let build_cache_seed = super::cache_seed::seed(
+        &root,
+        &manifest,
+        inputs,
+        BuildProfile::Dev,
+        &graph,
+        super::cache_seed::SeedTargets::Host,
+    );
+    drop(graph);
     let compile_started = Instant::now();
     let mut diagnostics = Vec::new();
     let mut arguments = vec!["build", "--locked", "-p", "engine_project_native"];
@@ -115,6 +125,7 @@ fn prepare_with_options(
             executable_hash,
             cargo_output: serde_json::to_value(artifacts.report.summary())
                 .map_err(crate::serialization_error)?,
+            build_cache_seed,
             resolution_ms,
             native_ms,
             integrity_ms,
@@ -122,10 +133,10 @@ fn prepare_with_options(
     })
 }
 
-fn validate_locked_dependencies(
+fn locked_dependencies(
     root: &std::path::Path,
     manifest: &super::Manifest,
-) -> Result<(), CliError> {
+) -> Result<Value, CliError> {
     let mut command = Command::new("cargo");
     command
         .arg(prerequisites::rust_selector())
@@ -145,7 +156,8 @@ fn validate_locked_dependencies(
     }
     let graph: Value =
         serde_json::from_slice(&metadata.stdout).map_err(crate::serialization_error)?;
-    super::validate_dependency_roots(root, manifest, &graph)
+    super::validate_dependency_roots(root, manifest, &graph)?;
+    Ok(graph)
 }
 
 /// Join both observations at the same guard boundary, preserving error priority.

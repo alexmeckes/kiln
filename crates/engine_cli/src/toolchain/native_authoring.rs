@@ -357,6 +357,7 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
         result["context"] = serde_json::to_value(current).map_err(crate::serialization_error)?;
     }
     result["cargo_output"] = build.cargo_output.clone();
+    result["build_cache_seed"] = build.build_cache_seed.clone();
     result["timings_ms"] = json!({"dependency_resolution":build.resolution_ms,"native_cargo":build.native_ms,"coordinator_integrity":build.integrity_ms,"worker_roundtrip":worker_ms,"total":started.elapsed().as_secs_f64()*1000.});
     Ok(result)
 }

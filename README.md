@@ -335,8 +335,8 @@ checks assertions and requested save continuation, leaves the selected paired
 build unchanged and reports `acceptance:false`. Add `--batch` with a
 [named batch request](docs/native-feedback.md#check-a-batch-with-one-build) to share
 one build and immutable source preparation while creating a fresh runtime per
-case. Sources are rechecked before returning; there is no persistent worker or
-cross-invocation preparation cache.
+case. Each batch rechecks its sources before returning. For a project's first
+native build, you can [reuse host dependencies from a compatible dev project](docs/native-feedback.md#use-an-existing-build-to-speed-up-the-first-request).
 Add [`--captures CAPTURES.json`](docs/native-feedback-capture.md) to a single
 feedback request for native GPU screenshots at chosen input boundaries, without
 packaging or building Wasm. Ordinary feedback remains CPU-only.

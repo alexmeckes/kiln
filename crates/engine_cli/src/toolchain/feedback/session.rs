@@ -108,6 +108,8 @@ impl Session {
             pin.native_ms = 0.;
             pin.integrity_ms = started.elapsed().as_secs_f64() * 1000.;
             pin.cargo_output = Value::Null;
+            pin.build_cache_seed =
+                json!({"status":"not_needed","reason":"verified_session_reused"});
             (guard, pin)
         } else {
             self.artifact = None;

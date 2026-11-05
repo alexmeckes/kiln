@@ -278,7 +278,7 @@ fn execute_build(
     let mut response = json!({"passed":result["passed"],
         "scope":if batch {"native_feedback_batch"} else {"native_feedback"},"acceptance":false,
         "profile":"dev","source_hash":inputs.source_hash,"identities":inputs.identities,
-        "native_sha256":executable_hash,"cargo_output":build.cargo_output,
+        "native_sha256":executable_hash,"cargo_output":build.cargo_output,"build_cache_seed":build.build_cache_seed,
         "worker_launch":if link.is_some() {"verified_link"} else {"cargo_artifact"},
         "timings_ms":{"dependency_resolution":build.resolution_ms,"native_cargo":build.native_ms,
             "coordinator_integrity":integrity_ms,"worker_roundtrip":worker_roundtrip_ms,

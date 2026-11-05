@@ -24,19 +24,43 @@ const MAX_DEPTH: usize = 32;
 const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub(super) const SOURCE_VARIABLE: &str = "ENGINE_BUILD_CACHE_SOURCE";
 
+#[derive(Clone, Copy)]
+pub(super) enum SeedTargets {
+    Host,
+    HostAndWasm,
+}
+
+impl SeedTargets {
+    fn roots(self) -> &'static [&'static str] {
+        match self {
+            Self::Host => &[""],
+            Self::HostAndWasm => &["", "wasm32-unknown-unknown"],
+        }
+    }
+}
+
 pub(super) fn seed(
     root: &Path,
     manifest: &Manifest,
     inputs: &identity::BuildInputs,
     profile: BuildProfile,
     graph: &Value,
+    targets: SeedTargets,
 ) -> Value {
     let Some(source) = std::env::var_os(SOURCE_VARIABLE) else {
         return json!({"status":"not_requested"});
     };
     let started = Instant::now();
     let _progress = super::PhaseProgress::start("build_cache_seed");
-    let result = seed_from(root, manifest, inputs, profile, graph, Path::new(&source));
+    let result = seed_from(
+        root,
+        manifest,
+        inputs,
+        profile,
+        graph,
+        targets,
+        Path::new(&source),
+    );
     let mut receipt = match result {
         Ok(receipt) => receipt,
         Err(error) => json!({"status":"skipped","reason":error.code,"details":error.details}),
@@ -90,6 +114,7 @@ fn seed_from(
     inputs: &identity::BuildInputs,
     profile: BuildProfile,
     graph: &Value,
+    targets: SeedTargets,
     source: &Path,
 ) -> Result<Value, CliError> {
     // The destination build lock is held by the caller. Never wait for another
@@ -147,9 +172,9 @@ fn seed_from(
         "release"
     };
     let mut plan = CopyPlan::default();
-    for target in [PathBuf::new(), PathBuf::from("wasm32-unknown-unknown")] {
+    for target in targets.roots() {
         for directory in ["deps", "build", ".fingerprint"] {
-            let relative = target.join(profile_directory).join(directory);
+            let relative = Path::new(target).join(profile_directory).join(directory);
             let path = source_target.join(&relative);
             if path
                 .try_exists()
@@ -497,6 +522,7 @@ mod tests {
             &empty,
             BuildProfile::Dev,
             &json!({}),
+            SeedTargets::Host,
             &root,
         )
         .unwrap_err();
@@ -510,6 +536,7 @@ mod tests {
             &empty,
             BuildProfile::Dev,
             &json!({}),
+            SeedTargets::Host,
             source.path(),
         )
         .unwrap_err();
@@ -531,6 +558,7 @@ mod tests {
             &inputs(&[]),
             BuildProfile::Dev,
             &json!({}),
+            SeedTargets::Host,
             source.path(),
         )
         .unwrap_err();
@@ -600,6 +628,7 @@ mod tests {
             &current,
             BuildProfile::Dev,
             &json!({}),
+            SeedTargets::Host,
             source.path(),
         )
         .unwrap_err();
@@ -618,6 +647,7 @@ mod tests {
             &current,
             BuildProfile::Dev,
             &json!({}),
+            SeedTargets::Host,
             source.path(),
         )
         .unwrap_err();

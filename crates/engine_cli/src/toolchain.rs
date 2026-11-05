@@ -843,7 +843,14 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
     );
     let mut diagnostics = Vec::new();
     let build_cache_seed = if compile_native || compile_wasm {
-        cache_seed::seed(&root, &manifest, &inputs, profile, &graph)
+        cache_seed::seed(
+            &root,
+            &manifest,
+            &inputs,
+            profile,
+            &graph,
+            cache_seed::SeedTargets::HostAndWasm,
+        )
     } else {
         json!({"status":"not_needed","reason":"verified_native_and_wasm_reused"})
     };

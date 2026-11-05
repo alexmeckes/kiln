@@ -30,12 +30,12 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def copy_workshop(project):
+def copy_workshop(project, sdk=ROOT):
     shutil.copytree(SOURCE, project, ignore=shutil.ignore_patterns('.engine', 'target', 'exports'))
     for manifest in project.glob('*/Cargo.toml'):
-        manifest.write_text(manifest.read_text().replace('../../../crates/', str(ROOT / 'crates') + '/'))
+        manifest.write_text(manifest.read_text().replace('../../../crates/', str(sdk / 'crates') + '/'))
     manifest = project / 'engine.toml'
-    manifest.write_text(manifest.read_text().replace('engine_path = "../.."', f'engine_path = "{ROOT}"')
+    manifest.write_text(manifest.read_text().replace('engine_path = "../.."', f'engine_path = "{sdk}"')
                         + '\n[build]\njobs = 2\n')
 
 

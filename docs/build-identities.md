@@ -314,7 +314,9 @@ external state and raw concurrent Cargo activity remain caller-controlled.
 The destination build lock is already held. The donor lock is acquired without
 waiting, so reciprocal hints cannot deadlock. Selected host/Wasm profile
 `deps`, `build` and `.fingerprint` slices are copied into temporary private
-storage, with cached file modification times preserved. No authored source
+storage, with cached file modification times preserved. Native feedback and
+native authoring select only the host profile slices. Full project builds select
+both host and Wasm slices. No authored source
 timestamps change. Symlinks, mounted subtrees, incomplete copies and exceeded
 storage limits reject the seed; temporary files are removed before ordinary
 Cargo compilation continues. Cargo still revalidates copied fingerprints.

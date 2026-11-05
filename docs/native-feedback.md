@@ -75,6 +75,44 @@ The first request with an empty project cache took **18 min 52 s**, including
 on its first request (two artifacts recompiled), then 0.72 s median per edit
 versus 1.77 s one-shot. Both medians exclude the first request.
 
+### Use an existing build to speed up the first request
+
+If another trusted project has a current dev publication and still has its
+compiler cache, pass its project directory when starting feedback:
+
+```sh
+ENGINE_BUILD_CACHE_SOURCE=/absolute/compatible-project \
+  engine feedback-session --project /absolute/game
+```
+
+With an absent destination target, the first request can copy compatible host
+dependencies into the game's private cache. Cargo compiles the game's own
+packages and checks the copied fingerprints. This also works for one-shot
+feedback and native authoring. Read `result.build_cache_seed` for admission,
+copied bytes/files, or the reason the hint was skipped. A warm session request
+reports `not_needed`. An unavailable donor falls back to the ordinary build.
+
+Both projects must use the same SDK and compatible Cargo manifests, lockfiles
+and build configuration. The [seed admission rules](build-identities.md#optional-private-dependency-seeding)
+also cover donor freshness, locks, compiler identity and storage limits.
+
+To reproduce the comparison, run the following with the pinned Wasm toolchain
+installed. The fixture measures matching native first requests on two disposable
+Workshop copies. It prepares the dev donor separately, changes the game rules
+between the donor and recipient, checks save continuation, and cleans both caches.
+
+```sh
+python3 scripts/check-workshop-feedback-seed.py --output /tmp/workshop-feedback-seed
+```
+
+In one matched Workshop run on a shared Mac, the first request took **1,066.32 s
+cold** (250 compiled artifacts) and **14.86 s with a compatible donor** (2
+compiled, 248 fresh). The latter includes 3.65 s for admission and copying
+1.01 GiB across 2,005 files. Both paths ran the edited rules and returned the
+same scenario result and save continuation. Preparing the donor's dev
+publication from its warm native cache took a separate 718.69 s. The benefit
+applies when a compatible donor already exists.
+
 ## Keep scene and HUD edits fast
 
 Load editable scenes and prefabs as files. A Rust `include_str!` or
