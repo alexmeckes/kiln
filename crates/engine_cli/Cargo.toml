@@ -14,6 +14,7 @@ default = ["bundled-arena"]
 native-capture = ["engine_desktop/capture"]
 
 [dependencies]
+engine_platform_host.workspace = true
 engine_legacy.workspace = true
 engine_assets.workspace = true
 engine_physics.workspace = true

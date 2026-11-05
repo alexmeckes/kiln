@@ -632,6 +632,14 @@ impl Project {
             .map(|world| serde_json::to_vec(&world.bundle))
             .transpose()
             .map_err(crate::serialization_error)?;
+        let platform = match shell {
+            WebShell::Ship => crate::export::web_platform::payload(
+                &self.root,
+                &runtime_catalog,
+                application_build.as_ref(),
+            )?,
+            WebShell::Dev => None,
+        };
         let mut export_bytes = loaded.bytes.len();
         if let Some(bytes) = &world_bytes {
             account_export_bytes(&mut export_bytes, bytes.len())?;
@@ -651,6 +659,13 @@ impl Project {
         fs::create_dir(&staging).map_err(|e| CliError::io(&staging, e))?;
         let build = (|| {
             let mut payloads = Vec::new();
+            if let Some(bytes) = platform {
+                account_export_bytes(&mut export_bytes, bytes.len())?;
+                atomic_write_new(&staging.join("platform.json"), &bytes)?;
+                payloads.push(
+                    json!({"path":"platform.json","sha256":digest(&bytes),"bytes":bytes.len()}),
+                );
+            }
             for (name, file) in &files {
                 let bytes = read_bounded(
                     file,

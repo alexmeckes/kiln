@@ -927,3 +927,18 @@ fn source_observation_benchmark() {
         json!({"observation_digest":expected,"samples_seconds":samples})
     );
 }
+
+#[test]
+fn web_bindings_change_the_package_without_invalidating_game_saves() {
+    let fixture = Fixture::new();
+    let before = fixture.observe();
+    fixture.project("platform.toml", "[consent]\nsheet_regime='gdpr'\n");
+    let after = fixture.observe();
+    assert_ne!(before.source_hash, after.source_hash);
+    assert_eq!(before.identities.simulation, after.identities.simulation);
+    assert_eq!(before.identities.wasm, after.identities.wasm);
+    assert_ne!(
+        before.identities.presentation,
+        after.identities.presentation
+    );
+}

@@ -506,25 +506,49 @@ fn refresh_status_from_inputs(
     Ok(value)
 }
 
+fn published_inputs(root: &Path, build: &Value) -> Option<identity::BuildInputs> {
+    let id = build["build_id"]
+        .as_str()
+        .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let bytes = read_bounded(
+        &root.join(".engine/builds").join(id).join("inputs.json"),
+        MAX_SOURCE_BYTES,
+    )
+    .ok()?;
+    if build["provenance"]["input_hash"].as_str() != Some(&digest(&bytes)) {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub(crate) fn verify_web_binding_input(
+    root: &Path,
+    build: &Value,
+    bytes: Option<&[u8]>,
+) -> Result<(), CliError> {
+    let inputs = published_inputs(root, build).ok_or_else(|| {
+        CliError::new(
+            "invalid_build",
+            "Cannot verify web bindings against the release input index",
+            json!({"build_id":build["build_id"]}),
+        )
+    })?;
+    if inputs.files.get("project/platform.toml") != bytes.map(digest).as_ref() {
+        return Err(CliError::new(
+            "build_inputs_changed",
+            "Platform bindings changed during export; retry export",
+            json!({"path":"platform.toml"}),
+        ));
+    }
+    Ok(())
+}
+
 fn input_changes(
     root: &Path,
     previous: &Value,
     current: &identity::BuildInputs,
 ) -> Result<Value, CliError> {
-    let old = previous["build_id"]
-        .as_str()
-        .filter(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .and_then(|id| {
-            let bytes = read_bounded(
-                &root.join(".engine/builds").join(id).join("inputs.json"),
-                MAX_SOURCE_BYTES,
-            )
-            .ok()?;
-            if previous["provenance"]["input_hash"].as_str() != Some(&digest(&bytes)) {
-                return None;
-            }
-            serde_json::from_slice::<identity::BuildInputs>(&bytes).ok()
-        });
+    let old = published_inputs(root, previous);
     let empty = BTreeMap::new();
     let before = old.as_ref().map(|inputs| &inputs.files).unwrap_or(&empty);
     let files = input_difference(before, &current.files, "path");

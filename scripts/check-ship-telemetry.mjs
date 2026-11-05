@@ -26,7 +26,7 @@
 // it, so only advance() and the jumps move time, and each records that a real-time sleep after
 // the first load leaves performance.now() unchanged.
 //
-// The export carries no platform.json yet (PS-6), so the server answers /platform.json itself.
+// The server reads the exported platform.json and routes its analytics endpoint to the local receiver.
 // Writes the endpoint's received log, a report.json and failure screenshots to --output. Needs
 // target/debug/engine, web/pkg, Playwright's Chromium and the I-3/I-4 installs. The fake
 // clock, queue and consent logic are covered without a browser by check-ship-telemetry-host.mjs
@@ -75,7 +75,12 @@ const report = {
 
 // The export, plus a /platform.json the test sets per case.
 async function exportServer(root) {
-  const state = { root: await realpath(root), platform: null };
+  const packaged = JSON.parse(await readFile(join(root, 'platform.json'), 'utf8'));
+  assert.equal(packaged.channel, 'store');
+  assert.equal(packaged.profile, 'release');
+  assert.equal(packaged.analytics.provider, 'first_party');
+  assert.equal(packaged.consent.sheet_regime, 'gdpr');
+  const state = { root: await realpath(root), packaged, platform: null };
   const server = createServer(async (request, response) => {
     try {
       const pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
@@ -248,15 +253,6 @@ async function exportFixture() {
 
 // -------------------------------------------------------------------- page helpers
 
-function bindings(endpoint, regime = 'gdpr') {
-  return {
-    profile: 'dev',
-    channel: 'lab',
-    analytics: { provider: 'first_party', consent_mode: 'basic', endpoint },
-    consent: { sheet_regime: regime, sheet_text: SHEET_TEXT },
-  };
-}
-
 function record(row, name, passed, detail = null) {
   row.checks.push({ name, passed: Boolean(passed), ...(detail === null ? {} : { detail }) });
 }
@@ -270,19 +266,30 @@ function record(row, name, passed, detail = null) {
 async function openSession(
   browser,
   server,
-  { endpoint, regime, clock = null, record: tape = false, pause = true },
+  { endpoint, regime, clock = null, record: tape = false, pause = true, sharedContext },
 ) {
-  const context = await browser.newContext({
-    viewport: { width: VIEWPORT.width, height: VIEWPORT.height },
-    deviceScaleFactor: VIEWPORT.dpr,
-    isMobile: true,
-    hasTouch: true,
-  });
+  const context =
+    sharedContext ??
+    (await browser.newContext({
+      viewport: { width: VIEWPORT.width, height: VIEWPORT.height },
+      deviceScaleFactor: VIEWPORT.dpr,
+      isMobile: true,
+      hasTouch: true,
+    }));
   if (clock) {
     await context.clock.install({ time: new Date(clock) });
     if (pause) await context.clock.pauseAt(new Date(Date.parse(clock) + 1000));
   }
-  server.state.platform = bindings(endpoint, regime);
+  const packaged = server.state.packaged;
+  server.state.platform = endpoint
+    ? {
+        ...packaged,
+        profile: 'dev',
+        channel: 'lab',
+        analytics: { ...packaged.analytics, endpoint },
+        consent: { ...packaged.consent, sheet_regime: regime ?? packaged.consent.sheet_regime },
+      }
+    : null;
   const page = await context.newPage();
   page.setDefaultTimeout(timeout);
   const session = { context, page, clock: Boolean(clock), errors: [], tape, server };
@@ -451,6 +458,56 @@ async function replayTape(exportDirectory, tape) {
 // ------------------------------------------------------------------------- the cases
 
 const CASES = [
+  {
+    id: 'packaged_two_tab_consent',
+    async body(row, ctx) {
+      // Omit overrides so both players boot from the actual release platform.json.
+      const sender = (ctx.session = await openSession(ctx.browser, ctx.server, {}));
+      await sender.context.route(ctx.server.state.packaged.analytics.endpoint, async (route) => {
+        const response = await route.fetch({ url: ctx.endpoint.url });
+        await route.fulfill({ response });
+      });
+      const other = await openSession(ctx.browser, ctx.server, { sharedContext: sender.context });
+      await until(other, () => sheetVisible(other), 'the second launch sheet');
+      await answer(sender, 'accept');
+      await until(
+        sender,
+        async () => (await hook(sender, 'storedEventIds')).length > 0,
+        'a persisted event',
+      );
+      await hook(sender, 'flush');
+      assert(ctx.endpoint.state.received.size > 0, 'the packaged endpoint received a real effect');
+      await until(
+        sender,
+        async () => (await hook(sender, 'storedEventIds')).length > 0,
+        'another unsent event',
+      );
+      await answer(other, 'decline');
+      await until(
+        other,
+        async () => (await hook(other, 'storedEventIds')).length === 0,
+        'durable withdrawal',
+      );
+      const delivered = ctx.endpoint.state.requests;
+      await hook(sender, 'flush');
+      record(
+        row,
+        'the stale player cannot send after withdrawal',
+        ctx.endpoint.state.requests === delivered,
+      );
+      record(
+        row,
+        'the peer observes the expired consent',
+        !(await status(sender)).analytics_allowed,
+      );
+      await load(sender);
+      record(
+        row,
+        'reload reads the denied answer',
+        !(await status(sender)).analytics_allowed && !(await sheetVisible(sender)),
+      );
+    },
+  },
   {
     id: 'facts_replay',
     async body(row, ctx) {

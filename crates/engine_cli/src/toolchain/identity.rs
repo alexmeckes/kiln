@@ -67,6 +67,10 @@ enum Domain {
 /// These modules are only imported by Studio today. Shared player/device/save
 /// code stays in simulation, including progress-panel.js (the player uses it).
 fn domain(key: &str) -> Domain {
+    // Export reads these host bindings. Only an explicit code include promotes them.
+    if key == "project/platform.toml" {
+        return Domain::Presentation;
+    }
     let name = key.rsplit('/').next().unwrap_or(key);
     if name.ends_with(".toml") || name.ends_with(".lock") || key.starts_with("cargo_config/") {
         return Domain::Simulation;

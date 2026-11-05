@@ -1217,6 +1217,7 @@ dependencies = [
  "engine_model",
  "engine_physics",
  "engine_physics2d",
+ "engine_platform_host",
  "engine_runtime",
  "form_urlencoded",
  "fs2",

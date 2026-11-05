@@ -736,6 +736,7 @@ dependencies = [
  "engine_model",
  "engine_physics",
  "engine_physics2d",
+ "engine_platform_host",
  "engine_runtime",
  "form_urlencoded",
  "fs2",
@@ -870,6 +871,32 @@ dependencies = [
  "rapier2d",
  "serde",
  "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "engine_platform"
+version = "0.1.0"
+dependencies = [
+ "engine_core",
+ "engine_numeric",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "engine_platform_host"
+version = "0.1.0"
+dependencies = [
+ "engine_core",
+ "engine_model",
+ "engine_numeric",
+ "engine_platform",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
 ]
 
 [[package]]
@@ -940,6 +967,8 @@ dependencies = [
  "engine_features",
  "engine_legacy",
  "engine_model",
+ "engine_platform",
+ "engine_platform_host",
  "engine_render",
  "engine_runtime",
  "glam 0.30.10",

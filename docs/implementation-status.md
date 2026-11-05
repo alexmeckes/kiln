@@ -1206,7 +1206,7 @@ selected GPU targets only; saved continuation never reissues effects. See
 
 ## Web platform host slice
 
-The ship shell runs the shared `PlatformHost` driver in Wasm when its export carries
+Web ship export validates an optional project `platform.toml` against the selected game and packages its browser settings. The ship shell runs the shared `PlatformHost` driver in Wasm when its export carries
 `platform.json` (`WasmPlatformHost`): session, clock, lifecycle and environment facts
 reach the simulation as recorded messages in the platform reservation of the input lane,
 the browser serves `consent.gather` and `consent.privacy_options` with a first-party
