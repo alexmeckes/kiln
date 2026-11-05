@@ -3,8 +3,7 @@
 //!
 //! WEB-6 drives it in a ship export to check the platform slice end to end: facts reach
 //! the simulation as recorded messages, and every `analytics.event` the game emits reaches
-//! the local fixture endpoint exactly once. PS-8 reuses it. It has no placement, product,
-//! `platform.toml` or release configuration; PS-5 and MH-09a add those.
+//! the local fixture endpoint exactly once. PS-8 reuses the same fixture. The project supplies web settings in `platform.toml`.
 //!
 //! The emitting system follows the contract's advice that games avoid emitting while the
 //! `analytics` facet is not `allowed`, so every event the simulation emits is one the host

@@ -215,8 +215,11 @@ decides.
 **Bindings.** `platform.json` is the web subset of `platform.toml` in the driver's
 `Bindings` model, with two extra top-level keys: `profile` (`dev` or `release`) and
 `channel` (`lab`, `panel`, `internal` or `store`). Either key defaults to the strictest
-value (`release`, `store`). PS-6 will package the file; until then a test writes it next to
-`index.html`. The slice reads `analytics.endpoint`, `consent.sheet_text`,
+value (`release`, `store`). For a ship export, place an optional `platform.toml` at the project root.
+The exporter validates it against the selected game's platform manifest, writes the web
+settings to `platform.json` beside `index.html`, and records the file's hash in the export
+manifest. Ship exports use `release` and `store`. See the
+[fixture bindings](../examples/platform-fixture/platform.toml) for a minimal example. The slice reads `analytics.endpoint`, `consent.sheet_text`,
 `consent.sheet_regime` and `consent.analytics_purposes`. The optional keys `app_version` and
 `build` of `export-manifest.json` fill `host.session` (the exporter does not write them yet:
 `0.0.0` and `0`).
@@ -281,7 +284,10 @@ The first attach with no stored answer reports `required` (`gdpr`, `us_state`) w
 purposes, or `not_required` (`none`); under `gdpr` the launch gather then shows the sheet and
 analytics stays denied until it is answered. The rule rebuilds the encoding from the current
 bindings, so a build that changes the regime still reads an old answer. A decline that closes
-the gate after it was open is a withdrawal: the uploader deletes its unsent events.
+the analytics gate records the answer, clears the shared queue, and changes a withdrawal
+token in one IndexedDB transaction. Each tab checks its token before writing events or
+starting an upload. Reload other open tabs to pick up a later grant. A request that
+already started can finish. Uploads require working IndexedDB.
 
 **Analytics upload.** `analytics.event` effects reach the provider only while the driver's
 `analytics` facet is `allowed` (`consent_mode: basic` semantics). The provider hands them to
@@ -361,6 +367,7 @@ replaces `host.projectWorldPoints` (see Layout), so it must run before the first
 - `node scripts/check-ship-telemetry.mjs --project examples/platform-fixture --web WEB
   --output NEW_DIR [--backend webgl|webgpu] [--cases a,b] [--reuse-export DIR]`: Playwright
   on the exported `examples/platform-fixture` with a local fixture endpoint. Cases:
+  `packaged_two_tab_consent` (actual release settings and two players),
   `facts_replay`, `queue_reload`, `queue_offline`, `clock_premise`,
   `consent_off_sends_nothing` and `two_day_tape` (Playwright's clock, 48 h in nine
   sessions). The clock cases pause the fake clock as they install it (`clock.install()`
@@ -369,6 +376,9 @@ replaces `host.projectWorldPoints` (see Layout), so it must run before the first
   `clock_premise` shows that check fails without the pause. It writes the endpoint's
   received log per case, `report.json` (with the measured per-step cost of the slice) and
   failure screenshots. Needs `target/debug/engine`, `web/pkg`, Chromium and I-3/I-4.
+- `node scripts/check-analytics-withdrawal.mjs` exercises the uploader in Chromium with
+  real IndexedDB. It withdraws consent with writes pending, grants consent again, reloads
+  the page, and checks delivery both after reload and from a second open tab. No game build is required.
 - `cargo test -p engine_cli --lib -- export project::payload_tests`: both payload
   sets, the manifest, and the refusal for non-web targets.
 - `node scripts/check-ship-shell.mjs --export DIR --output NEW_DIR`: Playwright on

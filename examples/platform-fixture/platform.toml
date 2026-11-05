@@ -1,0 +1,8 @@
+[analytics]
+provider = "first_party"
+consent_mode = "basic"
+endpoint = "https://telemetry.example.invalid/events"
+
+[consent]
+sheet_regime = "gdpr"
+sheet_text = "The fixture counts anonymous sessions. Accept to help."

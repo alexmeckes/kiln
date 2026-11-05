@@ -20,6 +20,7 @@ use uuid::Uuid;
 mod android;
 mod ios;
 mod native_check;
+pub(crate) mod web_platform;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -834,6 +835,61 @@ mod tests {
             "invalid_export_options"
         );
         assert!(!output.exists());
+    }
+
+    #[test]
+    fn ship_export_validates_and_packages_web_bindings() {
+        let (_directory, project, web) = fixture();
+        let source = include_str!("../../../examples/platform-fixture/platform.toml");
+        let path = project.root().join("platform.toml");
+        let output = project.root().join("exports/ship");
+        let export = || {
+            project.export_with_options(
+                "scene.json",
+                &web,
+                &output,
+                ExportOptions {
+                    shell: WebShell::Ship,
+                    ..ExportOptions::default()
+                },
+            )
+        };
+        fs::write(&path, source).unwrap();
+        assert_eq!(export().unwrap_err().code, "invalid_platform_bindings");
+        assert!(!output.exists());
+        engine_runtime::install_application(|| {
+            let mut builder = engine_core::EngineBuilder::new();
+            builder.register_extension("engine.platform_manifest@1", json!({
+                "products":[],"placements":[],"remote_config":[],"config_activation":"explicit",
+                "experiments":[],"analytics":[],"user_properties":[],"notification_channels":[],
+                "urls":[],"purchases_require_verification":false,"consent":{"gather_on_launch":true}
+            }), ())?;
+            Ok(builder)
+        })
+        .unwrap();
+        fs::write(&path, source.replace("https://", "http://")).unwrap();
+        let error = export().unwrap_err();
+        assert_eq!(error.details["issues"][0]["path"], "analytics.endpoint");
+        assert!(!output.exists());
+        fs::write(&path, format!("play_license_key = 'mobile-only'\n{source}")).unwrap();
+        let result = export().unwrap();
+        let bytes = fs::read(output.join("platform.json")).unwrap();
+        let config: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            config["analytics"]["endpoint"],
+            "https://telemetry.example.invalid/events"
+        );
+        assert_eq!(config["consent"]["sheet_regime"], "gdpr");
+        assert_eq!(config["channel"], "store");
+        assert!(config.get("play_license_key").is_none());
+        assert!(
+            result["manifest"]["payloads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["path"] == "platform.json"
+                    && row["sha256"] == crate::store::digest(&bytes))
+        );
     }
 
     #[test]

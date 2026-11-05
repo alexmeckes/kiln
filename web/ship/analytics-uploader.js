@@ -128,8 +128,9 @@ export class AnalyticsUploader {
   }
 
   // event: { id, session, name, params }. Resolves true once the event is persisted (or, with
-  // unreadable storage, held in memory), false when the queue is full.
+  // unreadable storage, held in memory), false on overflow or withdrawal before persistence.
   accept(event) {
+    if (this.store.consentExpired) return Promise.resolve(false);
     if (this.ids.has(event.id)) {
       this.counts.duplicates++;
       return Promise.resolve(true);
@@ -168,18 +169,26 @@ export class AnalyticsUploader {
   async commit() {
     const writes = this.writes.splice(0);
     this.writing = false;
+    if (!writes.length) return;
     try {
       await this.store.putEvents(writes.map((write) => write.record));
     } catch (error) {
       this.counts.persist_failures++;
       this.log(`analytics queue not persisted: ${error?.message ?? error}`);
     }
-    for (const write of writes) write.resolve(true);
+    if (this.store.consentExpired) this.discardPending();
+    for (const write of writes) write.resolve(!this.store.consentExpired);
   }
 
   // Whether a flush could run now.
   ready() {
-    return this.check.ok && this.isAllowed() && this.isOnline() && Boolean(this.fetch);
+    return (
+      this.check.ok &&
+      !this.store.consentExpired &&
+      this.isAllowed() &&
+      this.isOnline() &&
+      Boolean(this.fetch)
+    );
   }
 
   // Arms the 30 s timer while there is something to send and nothing to wait for; a full
@@ -269,17 +278,23 @@ export class AnalyticsUploader {
     const abort = typeof AbortController === 'function' ? new AbortController() : null;
     const timeout = abort ? this.setTimer(() => abort.abort(), REQUEST_TIMEOUT_MS) : null;
     try {
-      const response = await this.fetch(this.check.url, {
-        method: 'POST',
-        // A simple request: no preflight, so the endpoint needs only a CORS response header.
-        headers: { 'content-type': 'text/plain;charset=UTF-8' },
-        body: payload,
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-        cache: 'no-store',
-        keepalive,
-        signal: abort?.signal,
+      const response = await this.store.startUpload(() => {
+        if (generation !== this.generation || !this.ready()) return;
+        return this.fetch(this.check.url, {
+          method: 'POST',
+          headers: { 'content-type': 'text/plain;charset=UTF-8' },
+          body: payload,
+          credentials: 'omit',
+          referrerPolicy: 'no-referrer',
+          cache: 'no-store',
+          keepalive,
+          signal: abort?.signal,
+        });
       });
+      if (!response) {
+        if (this.store.consentExpired) this.discardPending();
+        return false;
+      }
       status = response.status;
       if (response.ok) {
         const answer = await response.json();
@@ -334,14 +349,21 @@ export class AnalyticsUploader {
   }
 
   // The player withdrew consent: unsent events are deleted, not held for a later grant.
-  async clear() {
+  discardPending() {
     this.generation++;
+    // The store orders transactions already submitted. Cancel this turn's batch before
+    // its microtask can submit a new put after the clear transaction.
+    for (const write of this.writes.splice(0)) write.resolve(false);
     this.queue = [];
     this.ids.clear();
     this.bytes = 0;
     for (const id of [this.timer, this.retryTimer]) if (id !== null) this.clearTimer(id);
     this.timer = this.retryTimer = null;
     this.failures = 0;
+  }
+
+  async clear() {
+    this.discardPending();
     try {
       await this.store.clearEvents();
     } catch (error) {

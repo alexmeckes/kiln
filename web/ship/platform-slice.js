@@ -90,8 +90,56 @@ export class PlatformStore {
       t.objectStore('kv').put(value, key);
     });
   }
+  async readConsent() {
+    const [answer, withdrawal] = await this.run('kv', 'readonly', (t) => {
+      const kv = t.objectStore('kv');
+      return [kv.get('consent'), kv.get('withdrawal')];
+    });
+    this.withdrawal = withdrawal.result;
+    return answer.result;
+  }
+
+  // Reads and writes of the queue share the same transaction order as a withdrawal.
+  // A tab retains the generation of the consent answer it actually loaded.
+  runWithConsent(stores, mode, work) {
+    const expected = this.withdrawal;
+    return this.run(stores, mode, (transaction) => {
+      const request = transaction.objectStore('kv').get('withdrawal');
+      request.onsuccess = () => {
+        if (expected !== this.withdrawal) return; // Superseded in this tab.
+        if (request.result === expected) work(transaction);
+        else this.consentExpired = true;
+      };
+    });
+  }
+
+  saveConsent(answer, withdraw) {
+    if (!withdraw) {
+      return this.runWithConsent('kv', 'readwrite', (t) =>
+        t.objectStore('kv').put(answer, 'consent'),
+      );
+    }
+    const withdrawal = randomUuid();
+    this.withdrawal = withdrawal;
+    return this.run(['kv', 'queue'], 'readwrite', (t) => {
+      t.objectStore('kv').put(answer, 'consent');
+      t.objectStore('kv').put(withdrawal, 'withdrawal');
+      t.objectStore('queue').clear();
+    });
+  }
+
+  // Start the request while the matching consent read transaction still owns its lock.
+  // A competing withdrawal either precedes the check or follows an already-started send.
+  async startUpload(send) {
+    let response;
+    await this.runWithConsent('kv', 'readonly', () => {
+      response = send();
+      response?.catch(() => {}); // Observe network failure until the transaction completes.
+    });
+    return response;
+  }
   putEvents(records) {
-    return this.run('queue', 'readwrite', (t) => {
+    return this.runWithConsent(['kv', 'queue'], 'readwrite', (t) => {
       const store = t.objectStore('queue');
       for (const record of records) store.put(record);
     });
@@ -123,6 +171,16 @@ export class MemoryPlatformStore {
   }
   async put(key, value) {
     this.kv.set(key, value);
+  }
+  readConsent() {
+    return this.get('consent');
+  }
+  async saveConsent(answer, withdraw) {
+    await this.put('consent', answer);
+    if (withdraw) await this.clearEvents();
+  }
+  startUpload(send) {
+    return send();
   }
   async putEvents(records) {
     for (const record of records) this.queue.set(record.id, record);
@@ -363,7 +421,7 @@ export class PlatformSlice {
       }
       const bytes = await store.get('journal');
       journal = bytes ? new Uint8Array(bytes) : undefined;
-      const stored = await store.get('consent');
+      const stored = await store.readConsent();
       consent = typeof stored === 'string' ? JSON.parse(stored) : undefined;
     } catch (error) {
       options.log?.(`platform storage failed: ${error?.message ?? error}`);
@@ -390,7 +448,12 @@ export class PlatformSlice {
 
   analyticsAllowed() {
     try {
-      return this.usable && this.host.analytics_allowed();
+      return (
+        this.usable &&
+        this.storage === 'indexeddb' &&
+        !this.store.consentExpired &&
+        this.host.analytics_allowed()
+      );
     } catch {
       return false;
     }
@@ -571,12 +634,6 @@ export class PlatformSlice {
   // Journal images and the consent answer go to IndexedDB; the driver is told only after
   // the transaction completed (J1).
   persist() {
-    const answer = this.host.take_consent_write();
-    if (answer) {
-      this.store.put('consent', answer).catch((error) => {
-        this.log(`consent answer not stored: ${error?.message ?? error}`);
-      });
-    }
     if (this.journalWriting) return;
     const bytes = this.host.take_journal_write();
     if (!bytes) return;
@@ -593,11 +650,18 @@ export class PlatformSlice {
   // withdrawal: unsent events are deleted.
   sheetChoice(choice) {
     this.guard(() => {
-      const was = this.analyticsAllowed();
       this.host.sheet_answer(choice);
+      const answer = this.host.take_consent_write();
+      if (answer) {
+        const withdraw = choice === 'decline' && !this.host.analytics_allowed();
+        if (withdraw) this.uploader.discardPending();
+        this.store.saveConsent(answer, withdraw).catch((error) => {
+          this.storage = 'unavailable';
+          this.log(`consent answer not stored: ${error?.message ?? error}`);
+        });
+      }
       this.persist();
-      if (was && !this.analyticsAllowed()) this.uploader.clear();
-      else this.uploader.consentChanged();
+      this.uploader.consentChanged();
     });
   }
 
