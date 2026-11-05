@@ -671,13 +671,22 @@ impl Project {
             .map(|world| serde_json::to_vec(&world.bundle))
             .transpose()
             .map_err(crate::serialization_error)?;
-        let platform = match shell {
-            WebShell::Ship => crate::export::web_platform::payload(
+        // Only the shipping browser shell consumes platform settings; the dev
+        // player and native play read none.
+        let platform = match runtime {
+            ExportRuntime::Web {
+                shell: WebShell::Ship,
+                ..
+            } => crate::export::web_platform::payload(
                 &self.root,
                 &runtime_catalog,
-                application_build.as_ref(),
+                application_build,
             )?,
-            WebShell::Dev => None,
+            ExportRuntime::Web {
+                shell: WebShell::Dev,
+                ..
+            }
+            | ExportRuntime::Native => None,
         };
         let mut export_bytes = loaded.bytes.len();
         if let Some(bytes) = &world_bytes {

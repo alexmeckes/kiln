@@ -160,7 +160,8 @@ mod tests {
     use crate::toolchain::fingerprint;
 
     /// A manifest project whose scene, credits and one world-less layout the
-    /// worker stages; the SDK is empty because the arm never compiles.
+    /// worker stages, plus web platform bindings it ignores; the SDK is empty
+    /// because the arm never compiles.
     fn fixture(directory: &Path) -> PathBuf {
         let root = directory.join("project");
         let sdk = directory.join("sdk");
@@ -181,6 +182,9 @@ mod tests {
         .unwrap();
         fs::write(root.join("game.rs"), "fn main() {}").unwrap();
         fs::write(root.join("CREDITS.md"), "Fixture attribution").unwrap();
+        // Web-only bindings the native content arm must neither admit nor stage;
+        // they are invalid, so reading them would refuse the play.
+        fs::write(root.join("platform.toml"), "not = [valid").unwrap();
         root
     }
 
