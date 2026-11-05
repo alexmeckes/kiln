@@ -302,6 +302,7 @@ pub fn run(project: &Project, request: NativeAuthoringRequest) -> Result<Value, 
             error
         }
     })?;
+    let build = &build.artifact;
     let current = context(project, &build.sources.inputs, &build.executable_hash)?;
     if let Some(expected) = &original_context
         && serde_json::to_value(expected).map_err(crate::serialization_error)?

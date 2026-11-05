@@ -357,6 +357,7 @@ Choose the smallest tool that answers the question:
 | Question | Tool |
 | --- | --- |
 | Did an authored edit validate? | [Doctor](docs/project-doctor.md), source inspection and the operation's diagnostics |
+| Am I tuning a scene over several edits? | [Feedback session](docs/native-feedback.md#check-successive-scene-edits) uses one supervised worker and rereads the scene on each request |
 | Did a gameplay Rust edit work? | [Native feedback](docs/native-feedback.md), or a named batch for several checks |
 | Can I wire a new Rust contract before building Wasm? | [Native authoring](docs/native-authoring.md): discovery, validated source inspection, guarded apply and UI layout batches |
 | Did gameplay produce the expected state? | [Compact scenarios](docs/scenario-feedback.md) or [isolated debugger experiments](docs/debugger.md) |

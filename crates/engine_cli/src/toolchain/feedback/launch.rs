@@ -19,10 +19,13 @@ pub(super) fn slot(native: &Path, capture: bool) -> PathBuf {
     })
 }
 
-pub(super) fn matches(slot: &Path, expected: &str) -> bool {
+pub(super) fn executable_file(slot: &Path) -> bool {
     fs::symlink_metadata(slot)
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        && file_digest(slot).ok().as_deref() == Some(expected)
+}
+
+pub(super) fn matches(slot: &Path, expected: &str) -> bool {
+    executable_file(slot) && file_digest(slot).ok().as_deref() == Some(expected)
 }
 
 /// A direct launch must attest Cargo-output verification before we install its

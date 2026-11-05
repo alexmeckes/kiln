@@ -440,6 +440,16 @@ pub enum Command {
         #[arg(long)]
         timeout_ms: Option<u64>,
     },
+    /// Check successive scene edits. Send one feedback request per stdin line; close stdin to finish.
+    FeedbackSession {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    #[command(hide = true)]
+    FeedbackSessionWorker {
+        #[arg(long)]
+        parent_watch: bool,
+    },
     #[command(hide = true)]
     FeedbackWorker {
         #[arg(long)]
@@ -801,11 +811,14 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 timeout_ms: timeout_ms.unwrap_or(10_000),
             })
         }
-        Command::FeedbackWorker { .. } => Err(CliError::new(
-            "feedback_protocol",
-            "Feedback workers require a supervised parent-watch channel",
-            json!({}),
-        )),
+        Command::FeedbackSession { project } => toolchain::feedback::session::run(&project),
+        Command::FeedbackSessionWorker { .. } | Command::FeedbackWorker { .. } => {
+            Err(CliError::new(
+                "feedback_protocol",
+                "Feedback workers require a supervised parent-watch channel",
+                json!({}),
+            ))
+        }
         Command::Profile { project, request } => {
             let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(|error| {

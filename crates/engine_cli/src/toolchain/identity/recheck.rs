@@ -112,6 +112,10 @@ impl NativeObservation {
         })
     }
 
+    pub(in crate::toolchain) fn same_sdk(&self, manifest: &Manifest) -> bool {
+        manifest.engine_path == self.sdk
+    }
+
     pub(in crate::toolchain) fn verify(&self) -> Result<(), CliError> {
         let mut env = environment(BuildProfile::Dev);
         self.inputs.build_settings.normalize(&mut env);

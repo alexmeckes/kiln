@@ -13,6 +13,10 @@ use std::{path::PathBuf, process::Command, time::Instant};
 pub(super) struct PreparedNativeBuild {
     // Serialize the private Cargo artifact through the entire worker invocation.
     pub _selection: BuildSelectionGuard,
+    pub artifact: NativeArtifact,
+}
+
+pub(super) struct NativeArtifact {
     pub root: PathBuf,
     pub sources: NativeObservation,
     pub native: PathBuf,
@@ -104,15 +108,17 @@ fn prepare_with_options(
     integrity_ms += integrity_started.elapsed().as_secs_f64() * 1000.;
     Ok(PreparedNativeBuild {
         _selection: selection,
-        root,
-        sources,
-        native,
-        executable_hash,
-        cargo_output: serde_json::to_value(artifacts.report.summary())
-            .map_err(crate::serialization_error)?,
-        resolution_ms,
-        native_ms,
-        integrity_ms,
+        artifact: NativeArtifact {
+            root,
+            sources,
+            native,
+            executable_hash,
+            cargo_output: serde_json::to_value(artifacts.report.summary())
+                .map_err(crate::serialization_error)?,
+            resolution_ms,
+            native_ms,
+            integrity_ms,
+        },
     })
 }
 

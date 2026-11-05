@@ -139,6 +139,7 @@ constitute acceptance evidence. See [launch cost, saves and options](../README.m
 | Do several scenarios still work? | `feedback --project "$PROJECT" --batch --request BATCH.json` | One build/worker, immutable preparation reuse and fresh runtime state per case |
 | Does gameplay produce the expected UI? | `feedback` with scenario `ui_observations` | Live bound text, geometry and interaction assertions at chosen boundaries; save continuation when requested |
 | What does an engine-only scene fixture look like? | [Guarded scene capture](scene-capture.md) | One browser frame with shared player UI and complete native/Wasm state checks; no game manifest, build or export |
+| How do I check each successive scene edit? | [`feedback-session --project ROOT`](native-feedback.md#check-successive-scene-edits) | Send one scenario per edit over stdin and read its assertion and save result |
 | What does that running state look like? | [`feedback --captures CAPTURES.json`](native-feedback-capture.md) | Native GPU frames at input boundaries; no export or Wasm build |
 | Do native and Wasm agree? | `verify --project "$PROJECT" --mode iteration --output NEW_DIRECTORY` | Paired build, declared tests, authored UI and exact state/save parity |
 | Does the actual player work? | `verify --project "$PROJECT" --target web --output NEW_DIRECTORY` | Full web packaging and device checks; use `--target macos` separately on a Mac |

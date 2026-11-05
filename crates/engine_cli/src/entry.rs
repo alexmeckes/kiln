@@ -62,7 +62,12 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
                     | Command::Profile { .. }
                     | Command::Verify(_)
             );
-            protocol_stdout = matches!(&cli.command, Command::Mcp { .. });
+            protocol_stdout = matches!(
+                &cli.command,
+                Command::Mcp { .. }
+                    | Command::FeedbackSession { .. }
+                    | Command::FeedbackSessionWorker { .. }
+            );
             execute_with_application(cli, factory)
         }
         Err(error)
@@ -139,9 +144,16 @@ pub(crate) fn execute_with_application(
             | Command::Verify(_)
             | Command::TestSuite { .. }
             | Command::Feedback { .. }
+            | Command::FeedbackSession { .. }
             | Command::NativeAuthoring { .. }
     ) {
         return execute(cli);
+    }
+    if matches!(
+        &cli.command,
+        Command::FeedbackSessionWorker { parent_watch: true }
+    ) {
+        return crate::toolchain::feedback::session::worker(factory);
     }
     if matches!(&cli.command, Command::FeedbackWorker { parent_watch: true }) {
         return crate::toolchain::feedback::worker(factory);

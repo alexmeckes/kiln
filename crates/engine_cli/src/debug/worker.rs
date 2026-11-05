@@ -58,7 +58,7 @@ pub(crate) fn read_parent_watched_input() -> Result<Vec<u8>, CliError> {
     Ok(bytes)
 }
 
-fn read_parent_watched_frame(input: &mut impl Read) -> Result<Vec<u8>, CliError> {
+pub(crate) fn read_parent_watched_frame(input: &mut impl Read) -> Result<Vec<u8>, CliError> {
     let mut header = [0u8; 8];
     input
         .read_exact(&mut header)

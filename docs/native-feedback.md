@@ -32,6 +32,49 @@ For visual feedback, add [`--captures CAPTURES.json`](native-feedback-capture.md
 to a single request. This opts into the shared native offscreen renderer and UI
 painter at requested input boundaries. Ordinary feedback opens no GPU devices.
 
+## Check successive scene edits
+
+Start `engine feedback-session --project ROOT` and keep its stdin and stdout pipes
+open. After writing each scene edit, send one JSON line containing a
+`FeedbackRequest`. Read one reply before making the next edit. For example:
+
+```json
+{"scenario":{"path":"scenes/main.scene.json","ticks":1,"checkpoint_at":0,"assertions":[{"path":"/tick","op":"eq","value":1}],"response":{"mode":"compact","paths":["/tick"]}},"timeout_ms":10000}
+```
+
+Check `ok` and `result.passed` on **each reply**. A failed gameplay assertion
+has `ok: true` and `result.passed: false`. The first request runs the ordinary
+native dev build. A repeat request with verified compiled inputs reports
+`build_route: "reused"`, zero Cargo time and `cargo_output: null`. When code,
+the dependency graph or build configuration changes, the next request takes
+the `"cargo"` route. Projects with conservative dependency fallbacks take that
+route on every request. Failed compilation returns an error.
+
+Each request reads the current scene and its dependencies, starts a fresh
+simulation, and performs the usual assertion and checkpoint continuation checks.
+The coordinator and worker each recheck their own build inputs. A change detected
+during execution rejects the result. The worker has a per-request deadline and
+dies when the coordinator disappears. Trusted game code can retain Rust globals
+in that process. Use the one-shot command for games that need fresh process
+globals on every edit, and for GPU captures.
+
+Close stdin to finish. The session also exits after 64 requests or two minutes
+waiting for the next line. It releases the build lock between requests and uses
+the project's existing native build cache. To measure first-request time and 12
+matched repeat edits on a disposable Workshop copy, run:
+
+```sh
+python3 scripts/check-workshop-feedback-session.py --check-invalidation --output /tmp/workshop-session-proof
+```
+
+On a shared Mac, 12 matched Workshop edits took **0.82 s median** through a
+warm session and **2.08 s** through one-shot feedback. Each pair alternated
+which route ran first and produced identical state and checkpoint continuation.
+The first request with an empty project cache took **18 min 52 s**, including
+250 compiled artifacts. A second run with the private cache retained took 12.17 s
+on its first request (two artifacts recompiled), then 0.72 s median per edit
+versus 1.77 s one-shot. Both medians exclude the first request.
+
 ## Keep scene and HUD edits fast
 
 Load editable scenes and prefabs as files. A Rust `include_str!` or

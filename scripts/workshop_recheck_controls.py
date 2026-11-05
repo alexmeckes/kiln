@@ -34,7 +34,7 @@ def replace_executable(project, gate, label, cleanup):
     cleanup.callback(restore_executable)
 
 
-def verify_invalidation(engine, project, output, environment, run_owned):
+def verify_invalidation(engine, project, output, environment, run_owned, *, check_timeout=False):
     source = project / 'game/src/lib.rs'
     original = source.read_bytes()
     start = b'fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {'
@@ -52,10 +52,12 @@ def verify_invalidation(engine, project, output, environment, run_owned):
         hook = '''
         const _: &[u8] = include_bytes!("DEPENDENCY");
         let gate = std::path::PathBuf::from(std::env::var_os("WORKSHOP_RECHECK_GATE").unwrap());
-        std::fs::write(gate.join("worker-path"), std::env::current_exe().unwrap().to_str().unwrap()).unwrap();
-        std::fs::write(gate.join("admitted"), b"ready").unwrap();
-        while !gate.join("release").exists() {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        if !gate.join("warming").exists() {
+            std::fs::write(gate.join("worker-path"), std::env::current_exe().unwrap().to_str().unwrap()).unwrap();
+            std::fs::write(gate.join("admitted"), b"ready").unwrap();
+            while !gate.join("release").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
         }
 '''.replace('DEPENDENCY', dependency.relative_to(source.parent).as_posix()).encode()
         instrumented = original.replace(start, start + hook)
@@ -64,6 +66,8 @@ def verify_invalidation(engine, project, output, environment, run_owned):
         try:
             executable_controls = ['cargo-executable', 'launch-link'] if sys.platform == 'darwin' else []
             labels = ['unchanged', *executable_controls, 'source', 'dependency']
+            if check_timeout:
+                labels.append('timeout')
             for label in labels:
                 gate = output / ('invalidation-' + label)
                 gate.mkdir()
@@ -74,6 +78,8 @@ def verify_invalidation(engine, project, output, environment, run_owned):
                     while not stopped.wait(.02):
                         if not (gate / 'admitted').exists():
                             continue
+                        if label == 'timeout':
+                            return  # Keep startup blocked until the supervisor kills this worker.
                         try:
                             if label == 'unchanged':
                                 return
@@ -110,6 +116,9 @@ def verify_invalidation(engine, project, output, environment, run_owned):
                     raise RuntimeError(f'{label} never reached Workshop startup; inspect {gate}')
                 if label == 'unchanged':
                     passed = completed.returncode == 0 and response.get('result', {}).get('passed')
+                elif label == 'timeout':
+                    expected_code = 'debug_timeout'
+                    passed = completed.returncode != 0 and response.get('error', {}).get('code') == expected_code
                 else:
                     error = response.get('error', {})
                     expected_code = 'feedback_build_changed' if label in executable_controls else 'build_inputs_changed'
