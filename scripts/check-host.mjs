@@ -59,6 +59,7 @@ const hostChecks = [
   'check-progress-admission.mjs',
   'check-ship-shell-host.mjs',
   'check-ship-persistence-host.mjs',
+  'check-ship-telemetry-host.mjs',
   'check-pixel-receipt-host.mjs',
 ];
 

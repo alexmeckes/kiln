@@ -1,0 +1,194 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 60,
+  "seed": 17,
+  "actions": [
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/tick",
+      "op": "eq",
+      "value": 60
+    }
+  ]
+}

@@ -14,11 +14,13 @@ mod navigation;
 mod network;
 mod network_view;
 mod particles;
+mod platform;
 mod presentation;
 mod profile;
 mod progress;
 mod resource_loading;
 mod visual_preview;
+pub use platform::WasmPlatformHost;
 pub use resource_loading::WasmResourceLedger;
 
 #[cfg(target_arch = "wasm32")]

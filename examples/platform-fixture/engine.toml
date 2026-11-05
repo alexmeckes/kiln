@@ -1,0 +1,6 @@
+format_version = 1
+name = "Platform Fixture"
+entry_scene = "scenes/main.scene.json"
+game_crate = "game"
+engine_path = "../.."
+tests = ["tests/launch.scenario.json"]
