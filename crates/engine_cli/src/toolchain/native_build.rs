@@ -63,16 +63,21 @@ pub(super) fn prepare_profile(
     profile: BuildProfile,
     selection: BuildSelectionGuard,
 ) -> Result<PreparedNativeBuild, CliError> {
-    prepare_with_options(
-        project,
-        None,
-        selection,
-        Options {
-            profile,
-            capture: false,
-            phases: true,
-        },
-    )
+    prepare_with_options(project, None, selection, Options::play(profile))
+}
+
+fn metadata_command(root: &std::path::Path, manifest: &Manifest, locked: bool) -> Command {
+    let mut command = Command::new("cargo");
+    command
+        .arg(prerequisites::rust_selector())
+        .args(["metadata", "--format-version", "1"])
+        .env_remove(super::cache_seed::SOURCE_VARIABLE)
+        .current_dir(root);
+    if locked {
+        command.arg("--locked");
+    }
+    manifest.build.apply(&mut command);
+    command
 }
 
 struct Options {
@@ -81,14 +86,29 @@ struct Options {
     /// Emit `dependency_resolution` and `source_observation` progress. Feedback
     /// has never reported them; its stderr stays as it was.
     phases: bool,
+    /// Resolve with `--locked`. Feedback runs after a build has reconciled the
+    /// scaffold's seeded lock. Native play can be a fresh game's first build,
+    /// so it reconciles like `production_build` and the lock enters the source
+    /// hash observed right after.
+    locked: bool,
 }
 
 impl Options {
+    fn play(profile: BuildProfile) -> Self {
+        Self {
+            profile,
+            capture: false,
+            phases: true,
+            locked: false,
+        }
+    }
+
     fn feedback(capture: bool) -> Self {
         Self {
             profile: BuildProfile::Dev,
             capture,
             phases: false,
+            locked: true,
         }
     }
 }
@@ -103,6 +123,7 @@ fn prepare_with_options(
         profile,
         capture,
         phases,
+        locked,
     } = options;
     let phase = |name: &'static str| phases.then(|| PhaseProgress::start(name));
     let (root, manifest) = manifest(project.root())?;
@@ -112,13 +133,7 @@ fn prepare_with_options(
     }
     let resolving = Instant::now();
     let resolution = phase("dependency_resolution");
-    let mut command = Command::new("cargo");
-    command
-        .arg(prerequisites::rust_selector())
-        .args(["metadata", "--locked", "--format-version", "1"])
-        .env_remove(super::cache_seed::SOURCE_VARIABLE)
-        .current_dir(&root);
-    manifest.build.apply(&mut command);
+    let mut command = metadata_command(&root, &manifest, locked);
     let metadata = command
         .output()
         .map_err(|cause| prerequisites::start_error("cargo_metadata", &command, cause))?;
@@ -180,4 +195,41 @@ fn prepare_with_options(
         native_ms,
         integrity_ms,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arguments(command: &Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// A fresh scaffold's seeded SDK lock lists packages its workspace does not
+    /// use, so `cargo metadata --locked` cannot start the first native play.
+    /// Feedback runs after a build reconciled it and keeps `--locked`.
+    #[test]
+    fn only_native_play_reconciles_the_seeded_lock() {
+        let manifest = Manifest {
+            format_version: 1,
+            name: "test".into(),
+            entry_scene: "scene.json".into(),
+            game_crate: "game".into(),
+            engine_path: PathBuf::from("sdk"),
+            tests: Vec::new(),
+            build: Default::default(),
+        };
+        let root = std::path::Path::new(".");
+        let play = Options::play(BuildProfile::Release).locked;
+        assert!(!play);
+        assert!(!arguments(&metadata_command(root, &manifest, play)).contains(&"--locked".into()));
+        let feedback = Options::feedback(false).locked;
+        assert!(feedback);
+        assert!(
+            arguments(&metadata_command(root, &manifest, feedback)).contains(&"--locked".into())
+        );
+    }
 }

@@ -50,8 +50,9 @@ with the profile, source hash and identities in the package manifest. Release
 play shares the worker and player caches of `engine build` and `engine export
 --backend native` (`.engine/target/release`, `.engine/desktop-target/<host>/release`);
 dev play shares the dev worker cache (`.engine/target/debug`) and builds its player
-under `.engine/desktop-target/<host>/debug`. Native/Wasm parity stays with
-`engine export` and the parity scenarios.
+under `.engine/desktop-target/<host>/debug`. A fresh game's first play reconciles the
+scaffold's seeded `Cargo.lock` the way `engine build` does, so it needs no earlier
+build. Native/Wasm parity stays with `engine export` and the parity scenarios.
 
 Packages use the same portable layouts as WebView exports: a macOS `.app` or a
 Windows directory containing `engine-game.exe`, `desktop.json` and `player/`.
