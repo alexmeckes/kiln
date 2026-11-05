@@ -139,7 +139,6 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
     }
     command
         .current_dir(&directory)
-        .env("CARGO_TARGET_DIR", &target)
         .env(
             "ENGINE_PROJECT_BUILD_ID",
             release["identities"]["simulation"].as_str().unwrap_or(""),
@@ -163,6 +162,7 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
                     .as_deref(),
             ),
         );
+    super::cargo::target_dir(&mut command, &target);
     settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
