@@ -315,15 +315,19 @@ pub(crate) fn worker(
             json!({}),
         ));
     }
-    let verify_application = || {
+    let mut identity_ms = 0.;
+    let mut verify_application = || {
         verify_executable(&native, &request.executable_hash)?;
         if let Some(path) = cargo_executable {
             verify_executable(path, &request.executable_hash)?;
         }
-        super::application_identity::validate(
+        let started = Instant::now();
+        let result = super::application_identity::validate(
             &super::application_identity::inspect()?,
             &request.inputs.identities,
-        )
+        );
+        identity_ms += started.elapsed().as_secs_f64() * 1000.;
+        result
     };
     let (prepared, preparation_ms, admission_recheck_ms, sources) = {
         let _guard = project.observation_guard()?;
@@ -370,7 +374,7 @@ pub(crate) fn worker(
     Ok(
         json!({"passed":cases.iter().all(|case| case["result"]["passed"] == true),
         "verified_cargo_sha256":request.executable_hash,"cases":cases,"captures":capture_receipts,"renderer_capabilities":captures.capabilities()?,"timings_ms":{"registration":registration_ms,"admission":admission_ms,
-            "preparation":preparation_ms,"admission_source_recheck":admission_recheck_ms,
+            "preparation":preparation_ms,"admission_source_recheck":admission_recheck_ms,"application_identity":identity_ms,
             "execution":execution_ms,"source_recheck":recheck_started.elapsed().as_secs_f64()*1000.}}),
     )
 }

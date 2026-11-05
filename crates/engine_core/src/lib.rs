@@ -522,6 +522,13 @@ struct RegisteredSystem {
     run: system_access::SystemRunner,
 }
 
+/// Source identities explicitly bound by the selected application factory.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct CompiledApplicationIdentities {
+    pub simulation: Option<String>,
+    pub authoring: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct EngineBuilder {
     registry: Registry,
@@ -844,6 +851,10 @@ impl EngineBuilder {
             .insert(TypeId::of::<T>(), name.into());
         Ok(self)
     }
+    /// Registered logical action names in the same order as the action catalog.
+    pub fn action_names(&self) -> impl Iterator<Item = &str> {
+        self.registry.actions.keys().map(String::as_str)
+    }
     /// Register a logical input action. Missing actions read as zero.
     pub fn register_action(
         &mut self,
@@ -996,6 +1007,13 @@ impl EngineBuilder {
         }
         self.authoring_identity = Some(identity.to_owned());
         Ok(self)
+    }
+    /// Read both bound identities from this factory invocation without exporting its catalogs.
+    pub fn into_compiled_identities(self) -> CompiledApplicationIdentities {
+        CompiledApplicationIdentities {
+            simulation: self.registry.application_identity,
+            authoring: self.authoring_identity,
+        }
     }
     /// Registered authored schemas and the optional compiled authoring identity.
     /// Direct legacy builders retain their original catalog when no identity is set.

@@ -8,12 +8,8 @@ use std::{
 };
 
 pub(super) fn inspect() -> Result<Value, CliError> {
-    let runtime = engine_runtime::application_catalog().map_err(crate::runtime_error)?;
-    let authoring =
-        engine_runtime::application_authoring_catalog().map_err(crate::runtime_error)?;
-    Ok(
-        json!({"simulation":runtime["application_identity"], "authoring":authoring["authoring_identity"]}),
-    )
+    let identities = engine_runtime::application_identities().map_err(crate::runtime_error)?;
+    serde_json::to_value(identities).map_err(crate::serialization_error)
 }
 
 pub(super) fn verify(root: &Path, native: &Path, expected: &Identities) -> Result<(), CliError> {

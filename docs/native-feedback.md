@@ -115,6 +115,15 @@ was faster in all five alternating pairs on the shared Mac. Scene worker
 round trips fell from 1.95 s to 1.16 s. All ten pairs matched state hashes
 and compiled zero Rust artifacts. Each HUD pair also matched pixel hashes.
 
+A later Workshop run isolated the factory identity check by alternating both
+implementations in the same worker binary on 12 matched scene edits. The three
+checks together fell from 257 ms to 116 ms (medians). Across nine pairs of
+standalone probes, one check fell from 81 ms to 36 ms. Constructing the old
+catalogs took only 7 ms per probe. Reading both IDs from one factory registration
+also avoids registering the whole game a second time. End-to-end scene feedback
+fell from 2.25 s to 2.06 s on the shared Mac, with eight of 12 edits faster.
+Every pair returned the same state hash and compiled zero Rust artifacts.
+
 ## Check a batch with one build
 
 ```sh
@@ -189,7 +198,11 @@ true only when every case passes. The CLI exits nonzero otherwise.
 checks and worker round trip. Nested worker timings separate registration,
 admission, execution and source rechecks. `preparation` and
 `admission_source_recheck` are subregions of admission, allowing repeated-source
-work to be measured separately from build/executable integrity checks. Worker
+work to be measured separately from build/executable integrity checks.
+`timings_ms.worker.application_identity` sums the time spent reading and checking
+the factory's simulation and authoring IDs before preparation, after preparation
+and after execution. It overlaps admission and the final recheck and excludes
+executable hashing. Worker
 phases are part of round-trip time, not additive to it. The legacy `scenario`
 region also includes final coordinator rechecks. These timings describe headless feedback, not frame rate.
 

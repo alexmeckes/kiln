@@ -131,8 +131,10 @@ An implicit first build uses the dev profile; explicit `engine build` and export
 retain their release defaults. Later implicit builds preserve the selected profile.
 
 Before publication, a native factory probe with bounded output checks both values against
-the build's observed inputs. It registers the application but runs no gameplay
-startup or ticks. Missing, stale or swapped bindings fail with
+the build's observed inputs. Each probe registers the selected factory once,
+installs its authoring validators and reads both bindings directly from that
+builder. It can run before gameplay startup and uses no catalog serialization.
+Missing, stale or swapped bindings fail with
 `application_identity_mismatch` and an explicit repair, retaining the last good
 publication. Direct legacy builders outside manifest project builds still work.
 

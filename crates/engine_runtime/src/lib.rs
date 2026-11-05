@@ -105,6 +105,11 @@ pub fn application_authoring_catalog() -> Result<serde_json::Value, String> {
     Ok(authoring_builder()?.authoring_catalog())
 }
 
+/// Re-run factory and authoring registration at each verification boundary.
+pub fn application_identities() -> Result<engine_core::CompiledApplicationIdentities, String> {
+    Ok(authoring_builder()?.into_compiled_identities())
+}
+
 fn authoring_builder() -> Result<EngineBuilder, String> {
     // Application-specific identities belong in the small game factory. Embedding
     // a per-build environment value here recompiles the shared runtime and every
@@ -117,12 +122,8 @@ fn authoring_builder() -> Result<EngineBuilder, String> {
         .model_registry()
         .contains(engine_features::behavior::BEHAVIOR)
     {
-        let actions: std::collections::BTreeSet<String> = builder.catalog()["actions"]
-            .as_object()
-            .ok_or("Application action catalog must be an object")?
-            .keys()
-            .cloned()
-            .collect();
+        let actions: std::collections::BTreeSet<String> =
+            builder.action_names().map(str::to_owned).collect();
         let identity = engine_core::canonical_hash(&actions)?;
         builder.model_registry_mut().register_scene_validator(
             &format!("engine.behavior.input_actions@1:{identity}"),
@@ -453,6 +454,57 @@ impl Simulation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiled_identities_come_from_one_fresh_factory_per_probe() {
+        thread_local! { static CALLS: Cell<u32> = const { Cell::new(0) }; }
+        fn factory() -> Result<EngineBuilder, String> {
+            let call = CALLS.get() + 1;
+            CALLS.set(call);
+            let mut builder = EngineBuilder::new();
+            builder.set_application_identity(&format!("{call:064x}"))?;
+            builder.set_authoring_identity(&format!("{:064x}", call + 10))?;
+            Ok(builder)
+        }
+        std::thread::spawn(|| {
+            let unbound = application_identities().unwrap();
+            assert_eq!((unbound.simulation, unbound.authoring), (None, None));
+            install_application(factory).unwrap();
+            for call in 2..=3 {
+                let ids = application_identities().unwrap();
+                assert_eq!(ids.simulation, Some(format!("{call:064x}")));
+                assert_eq!(ids.authoring, Some(format!("{:064x}", call + 10)));
+                assert_eq!(CALLS.get(), call);
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn identity_probe_preserves_authoring_registration_errors() {
+        fn factory() -> Result<EngineBuilder, String> {
+            let mut builder = builtin_type_builder()?;
+            builder.register_action("interact", "", 0., 1.)?;
+            let catalog = builder.catalog();
+            let names: std::collections::BTreeSet<_> =
+                catalog["actions"].as_object().unwrap().keys().collect();
+            let hash = engine_core::canonical_hash(&names)?;
+            builder.model_registry_mut().register_scene_validator(
+                &format!("engine.behavior.input_actions@1:{hash}"),
+                |_| vec![],
+            )?;
+            Ok(builder)
+        }
+        std::thread::spawn(|| {
+            install_application(factory).unwrap();
+            let expected = application_authoring_catalog().unwrap_err();
+            assert!(expected.contains("already exists"));
+            assert_eq!(application_identities().unwrap_err(), expected);
+        })
+        .join()
+        .unwrap();
+    }
     #[test]
     fn custom_application_factory_preserves_types_in_editor_and_binds_saves() {
         #[derive(engine_core::Component, Clone, Serialize, Deserialize)]
