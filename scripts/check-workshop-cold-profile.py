@@ -11,10 +11,11 @@ import time
 
 from build_storage import allocated_bytes, finish_proof, require_build_space
 from evidence_storage import require_evidence_budget
+from workshop_feature_inventory import check_declared_cases, compare_inventories, find_llvm_nm, inventory
 
 session = runpy.run_path(str(Path(__file__).with_name('check-workshop-feedback-session.py')))
 workshop, require = session['workshop'], session['require']
-FEATURE_COMPARISONS = {'features-codegen', 'features-opt'}
+FEATURE_COMPARISONS = {'features-codegen', 'features-opt', 'feature-boundary'}
 CLI_OVERRIDE = '\n[profile.dev.package.engine_cli]\nopt-level = 0\n'
 
 
@@ -97,7 +98,7 @@ def check_completion(ask, project):
             'assertions': state['assertions'], 'fields': state['fields']}
 
 
-def probe(engine, sdk, directory, wrapper, label, comparison):
+def probe(engine, sdk, directory, wrapper, label, comparison, nm=None):
     directory.mkdir()
     require_build_space(directory)
     project = directory / 'project'
@@ -144,6 +145,8 @@ def probe(engine, sdk, directory, wrapper, label, comparison):
                 if comparison in FEATURE_COMPARISONS:
                     scene.write_bytes(originals[workshop['SCENE']])
                     report['completion'] = check_completion(ask, project)
+                if comparison == 'feature-boundary':
+                    report['declared_cases'] = check_declared_cases(engine, project, workshop['run_owned'], ask)
         scene.write_bytes(originals[workshop['SCENE']])
         incremental = project / '.engine/target/debug/incremental'
         report['incremental_bytes'] = allocated_bytes(incremental)
@@ -159,6 +162,8 @@ def probe(engine, sdk, directory, wrapper, label, comparison):
         report.update(warm_seconds=warm, warm_median=statistics.median(warm), observations=evidence,
                       **compiler_summary(directory / 'compiler.jsonl'),
                       target_bytes=allocated_bytes(project / '.engine/target'))
+        if nm:
+            report['feature_inventory'] = inventory(project, scene, nm, workshop['run_owned'])
         if comparison != 'cli-opt':
             report['game_code_edit'] = check_game_code_edit(engine, project, directory, env)
     finally:
@@ -174,19 +179,37 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--sdk', type=Path, default=workshop['ROOT'])
     parser.add_argument('--engine', type=Path, default=workshop['ROOT'] / 'target/debug/engine')
-    parser.add_argument('--compare', choices=('cli-opt', 'dependency-incremental', 'features-codegen', 'features-opt'), default='cli-opt',
-                        help='Compare CLI optimization, dependency caches, or engine_features codegen units or optimization')
+    parser.add_argument('--compare', choices=('cli-opt', 'dependency-incremental', *sorted(FEATURE_COMPARISONS)), default='cli-opt',
+                        help='Compare compiler settings, or compare feature registration and emitted code across two SDKs')
+    parser.add_argument('--candidate-sdk', type=Path, help='Second SDK checkout for --compare feature-boundary')
+    parser.add_argument('--expect-removed-component', action='append', default=[],
+                        help='Expected removed catalog key (repeat for the complete set)')
     args = parser.parse_args()
+    boundary = args.compare == 'feature-boundary'
+    if boundary != bool(args.candidate_sdk):
+        parser.error('--compare feature-boundary requires --candidate-sdk, which applies only to that comparison')
+    if args.expect_removed_component and not boundary:
+        parser.error('--expect-removed-component requires --compare feature-boundary')
+    if boundary and args.sdk.resolve() == args.candidate_sdk.resolve():
+        parser.error('Use distinct SDK checkouts for the feature-boundary comparison')
     out = args.output.resolve()
+    if boundary:
+        for root in (args.sdk.resolve(), args.candidate_sdk.resolve()):
+            if not (root / 'crates/engine_features/Cargo.toml').is_file():
+                parser.error(f'Missing engine_features manifest in SDK {root}')
+            if out.is_relative_to(root / 'crates'):
+                parser.error('Keep proof output outside the SDK crate sources')
+    nm = find_llvm_nm() if boundary else None
     require(os.name == 'posix', 'The timed rustc wrapper requires POSIX')
     require(not out.is_relative_to(workshop['SOURCE']), 'Keep proof output outside the Workshop source fixture')
     require_build_space(out.parent)
     out.mkdir()
     wrapper = Path(__file__).with_name('profile-rustc.py').resolve()
     rows = {}
-    labels = ('candidate', 'baseline') if args.compare == 'features-opt' else ('baseline', 'candidate')
+    labels = ('candidate', 'baseline') if args.compare in ('features-opt', 'feature-boundary') else ('baseline', 'candidate')
     for label in labels:
-        rows[label] = probe(args.engine.resolve(), args.sdk.resolve(), out / label, wrapper, label, args.compare)
+        sdk = args.candidate_sdk if boundary and label == 'candidate' else args.sdk
+        rows[label] = probe(args.engine.resolve(), sdk.resolve(), out / label, wrapper, label, args.compare, nm)
     level_zero = (['opt-level=0'], ['rustc default (0)'])
     expected_baseline = (['opt-level=1'],) if args.compare == 'cli-opt' else level_zero
     require(rows['baseline']['cli_compiler']['optimization'] in expected_baseline
@@ -212,6 +235,13 @@ def main():
             summary[label]['completion_execution_median_ms'] = row['completion']['execution_median_ms']
         if 'game_code_edit' in row:
             summary[label]['game_code_edit'] = row['game_code_edit']
+    if boundary:
+        require(rows['baseline']['declared_cases'] == rows['candidate']['declared_cases'],
+                'Declared scenario assertions, UI observations or continuation results differ')
+        summary['declared_case_count'] = len(rows['baseline']['declared_cases'])
+        summary['catalog_changes'] = compare_inventories(rows['baseline']['feature_inventory'],
+                                                        rows['candidate']['feature_inventory'],
+                                                        args.expect_removed_component)
     print(json.dumps(summary, indent=2))
 
 

@@ -151,6 +151,68 @@ comparison. The starter retains level 1 and the engine's existing dev codegen
 setting. Use `--compare features-codegen` or `--compare features-opt` to repeat
 each pair. Compare within a row: host load varied between runs.
 
+### Test a subsystem boundary on Workshop
+
+`--compare feature-boundary` builds two SDK revisions with identical dev
+settings and fresh private targets. It queries the compiled game for its
+component catalog and system names, inventories the component types authored in
+the entry scene, and counts text symbols in the actual `engine_features` library.
+A demangled symbol that mentions exactly one feature module counts toward that
+module, including generic code instantiated for its types. The report groups
+shared and unattributed symbols separately. Symbol counts help select a
+candidate. The timed rustc calls measure the cost of changing it.
+
+The [behavior tree experiment](../scripts/fixtures/workshop-behavior-tree-off.patch)
+removes the tree registrations, scheduler hooks and restore validation in a
+disposable SDK. It retains the tree source types used by CLI request parsing.
+To repeat it from the engine checkout with a current CLI and `llvm-nm` (included
+in Xcode), use a fresh directory outside the repository:
+
+```sh
+trial=$(mktemp -d)
+for side in full tree-off; do
+  mkdir "$trial/$side"
+  git archive 3ba5f6f0 | tar -x -C "$trial/$side"
+done
+git -C "$trial/tree-off" apply "$PWD/scripts/fixtures/workshop-behavior-tree-off.patch"
+python3 scripts/check-workshop-cold-profile.py --compare feature-boundary \
+  --sdk "$trial/full" --candidate-sdk "$trial/tree-off" \
+  --expect-removed-component engine.behavior_tree@1 \
+  --expect-removed-component engine.behavior_tree_state@1 \
+  --output "$trial/results"
+```
+
+The harness checks the complete set of expected component removals, plays the
+declared scenarios on both SDKs, and compares gameplay assertions, UI observations
+and save continuation outcomes. It also repeats the 1,000-tick completion case,
+eight warm scene edits and a Rust rule edit. Each SDK restores its own saves.
+The existing [save identity rules](build-identities.md) apply when switching SDKs.
+
+On the measured Mac, Workshop's full application registered 174 component types
+and 31 systems. Its entry scene used 19 distinct component types. Of 44,597
+text symbols, 3,845 mentioned only the behavior domain, the largest named
+group. Omitting the behavior-tree runtime dropped that group to 2,863 and
+removed exactly the two expected component registrations. Shared behavior
+scheduling still served state machines and regions.
+
+| Build order | First feedback, full → trees omitted | Feature crate compiler CPU, full → trees omitted |
+| --- | ---: | ---: |
+| Full first | 181.4s → 184.2s | 189.1s → 184.5s |
+| Trees omitted first | 184.5s → 183.2s | 189.4s → 185.0s |
+
+The crate saved around 4.5 CPU seconds in each pair. Whole-request timings
+moved in opposite directions, so the engine keeps behavior trees in the full
+bundle. The confirmation pair matched all 12 declared cases, including nine
+save continuations, on the native host. This experiment changes the catalog;
+it compares equivalent gameplay observations across builds and exact continuations
+within each build.
+
+A larger candidate is the 2D physics dependency chain. Workshop's factory
+installs 3D physics, but both `engine_runtime` and `engine_cli` depend on
+`engine_physics2d`. In the full confirmation build, `engine_physics2d`,
+`rapier2d` and `parry2d` used 111.5 compiler CPU seconds combined. The elapsed
+saving would need a separate experiment.
+
 ## First browser submission
 
 The build harness does not include browser launch in its compiler timing. For
