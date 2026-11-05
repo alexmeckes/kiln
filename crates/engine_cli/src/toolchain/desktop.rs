@@ -105,6 +105,22 @@ pub(crate) fn build_shell(project: &Path, sdk: &Path) -> Result<Value, CliError>
     }))
 }
 
+/// The most bytes the packager reads, hashes and copies for one player
+/// executable. The executable is not a package payload: the payload bounds in
+/// `docs/desktop-exports.md` (128 MiB per file, 256 MiB of player content) apply
+/// to `player/` files only. A release player keeps the 128 MiB read bound. A dev
+/// player is built with `BuildProfile::Dev.environment()` (opt-level 0, 256
+/// codegen units) and keeps its symbol table, so a real game's exceeds that
+/// (Hoardkeeper's is 164 MB); its bound is the 256 MiB package ceiling instead of
+/// stripping symbols, which would remove backtrace names. The profile is not set
+/// through `CARGO_PROFILE_*` here: those variables are identity inputs.
+pub(crate) fn executable_limit(profile: super::BuildProfile) -> u64 {
+    match profile {
+        super::BuildProfile::Release => 128 * 1024 * 1024,
+        super::BuildProfile::Dev => 256 * 1024 * 1024,
+    }
+}
+
 /// An explicit target wins over CARGO_BUILD_TARGET and configured defaults.
 /// Desktop export intentionally builds for this machine; foreign binaries must
 /// never be labeled as a runnable local package.
@@ -757,14 +773,14 @@ pub(crate) fn build_native_player(
             json!({}),
         ));
     }
-    let bytes = read_bounded(&executable, 128 * 1024 * 1024)?;
+    let bytes = read_bounded(&executable, executable_limit(profile))?;
     let sha256 = digest(&bytes);
     let frozen = project.join(".engine/desktop-builds").join(&sha256);
     fs::create_dir_all(&frozen).map_err(|e| CliError::io(&frozen, e))?;
     let path = frozen.join(super::executable_name("engine-native"));
     if !path.exists() {
         crate::store::atomic_write_new(&path, &bytes)?;
-    } else if read_bounded(&path, 128 * 1024 * 1024)? != bytes {
+    } else if read_bounded(&path, executable_limit(profile))? != bytes {
         return Err(CliError::new(
             "native_snapshot_corrupt",
             "Native artifact snapshot differs",
@@ -793,6 +809,15 @@ mod tests {
         );
         assert!(parse_compiler_host("host: ../../invalid").is_err());
         assert!(parse_compiler_host("release: 1.98.1").is_err());
+    }
+
+    #[test]
+    fn dev_player_executable_bound_exceeds_release_and_covers_a_real_dev_game() {
+        use crate::toolchain::BuildProfile;
+        assert_eq!(executable_limit(BuildProfile::Release), 128 * 1024 * 1024);
+        // Hoardkeeper's dev player is 164,062,688 bytes (EI-458).
+        assert!(executable_limit(BuildProfile::Dev) > 164_062_688);
+        assert!(executable_limit(BuildProfile::Dev) <= 256 * 1024 * 1024);
     }
 
     #[test]

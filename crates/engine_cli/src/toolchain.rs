@@ -15,7 +15,7 @@ pub use settings::BuildSettings;
 mod ios;
 pub(crate) use ios::{build_ios_player, package_ios_app};
 mod publication;
-pub(crate) use desktop::{build_native_player, build_shell};
+pub(crate) use desktop::{build_native_player, build_shell, executable_limit};
 mod output;
 mod packaging;
 pub(crate) mod prerequisites;

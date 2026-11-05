@@ -577,7 +577,8 @@ pub(crate) fn package_desktop(
                 shell.clone(),
             )
         })?);
-        let bytes = read_bounded(&source, 128 * 1024 * 1024)?;
+        let profile = serde_json::from_value(shell["profile"].clone()).unwrap_or_default();
+        let bytes = read_bounded(&source, crate::toolchain::executable_limit(profile))?;
         if shell["sha256"] != digest(&bytes) {
             return Err(CliError::new(
                 "desktop_build_changed",

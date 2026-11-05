@@ -54,6 +54,21 @@ under `.engine/desktop-target/<host>/debug`. A fresh game's first play reconcile
 scaffold's seeded `Cargo.lock` the way `engine build` does, so it needs no earlier
 build. Native/Wasm parity stays with `engine export` and the parity scenarios.
 
+The player executable is not a package payload, so the 128 MiB per-file payload
+bound does not apply to it; the packager reads, hashes and copies it under its own
+bound: 128 MiB for a release player and 256 MiB (the package ceiling) for a dev
+player. A dev player is built unoptimised with its symbol table (a real game's is
+over 128 MiB: Hoardkeeper's is 164 MB), and the profile is not changed to shrink it:
+the dev environment already sets `debug = 0`, stripping symbols would remove
+backtrace names, and `CARGO_PROFILE_*` variables are identity inputs, so setting
+them would split the dev identity from `engine feedback`'s.
+
+`engine play --data-dir PATH` resolves a relative PATH against the current directory
+before any build, applying `..` and symbolic links as the filesystem does to the
+existing part of the path. The player creates the missing tail, which may not contain
+`..` (`invalid_play_options`, before building), because the player itself refuses
+`..` and symbolic links in its save directory.
+
 Packages use the same portable layouts as WebView exports: a macOS `.app` or a
 Windows directory containing `engine-game.exe`, `desktop.json` and `player/`.
 Payload files are bounded and hashed before use. Launch the `.app` or executable;

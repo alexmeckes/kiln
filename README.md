@@ -253,7 +253,7 @@ preview stays selected. One generated package lives at `.engine/play/native/pack
 relaunch; concurrent native play sessions for the same project are rejected.
 Saves live outside that package. The default development app ID derives from the
 project's absolute path: use `--app-id com.example.mygame` for a stable identity
-across moves or to match an exported app. `--data-dir PATH` isolates test saves.
+across moves or to match an exported app. `--data-dir PATH` isolates test saves; a relative path (including `..`) resolves against the current directory before the build.
 `--profile` applies only to native play. See [native player bounds](docs/native-player.md). The convenience native launcher
 currently targets macOS; Windows retains the existing native export/open route.
 

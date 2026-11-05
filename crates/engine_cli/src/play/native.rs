@@ -192,6 +192,40 @@ pub(super) fn default_app_id(root: &Path, profile: BuildProfile) -> String {
     }
 }
 
+/// The player refuses `..` and symbolic links in its save directory, and only
+/// after the whole build. Resolve the path against `cwd` here instead, before
+/// any build: the nearest existing ancestor is canonicalised, which applies `..`
+/// and symlinks as the filesystem does, and the not-yet-created remainder (the
+/// player creates it) may not itself contain `.` or `..`.
+pub(super) fn resolve_data_dir(path: &Path, cwd: &Path) -> Result<PathBuf, CliError> {
+    let invalid = |message: &str| {
+        CliError::new(
+            "invalid_play_options",
+            message.to_owned(),
+            json!({"data_dir":path}),
+        )
+    };
+    let absolute = cwd.join(path);
+    let mut existing = absolute.as_path();
+    let mut missing = Vec::new();
+    while !existing.exists() {
+        let name = existing.file_name().ok_or_else(|| {
+            invalid("--data-dir must be an existing directory followed by new names, without `..`")
+        })?;
+        missing.push(name);
+        existing = existing.parent().ok_or_else(|| {
+            invalid("--data-dir must be an existing directory followed by new names, without `..`")
+        })?;
+    }
+    let mut resolved = fs::canonicalize(existing).map_err(|e| CliError::io(existing, e))?;
+    if !resolved.is_dir() {
+        return Err(invalid("--data-dir must be a directory"));
+    }
+    // `file_name` is `None` for `..` and `.`, so those already failed above.
+    resolved.extend(missing.iter().rev());
+    Ok(resolved)
+}
+
 pub(super) fn run(
     root: &Path,
     scene: &str,
@@ -211,6 +245,15 @@ pub(super) fn run(
         }
     };
     let profile = options.profile.unwrap_or_default();
+    let data_dir = options
+        .data_dir
+        .as_deref()
+        .map(|path| {
+            std::env::current_dir()
+                .map_err(|e| CliError::io(Path::new("."), e))
+                .and_then(|cwd| resolve_data_dir(path, &cwd))
+        })
+        .transpose()?;
     let app_id = options
         .app_id
         .clone()
@@ -281,7 +324,7 @@ pub(super) fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
-    if let Some(path) = &options.data_dir {
+    if let Some(path) = &data_dir {
         command.arg("--data-dir").arg(path);
     }
     if let Some(path) = &options.script {

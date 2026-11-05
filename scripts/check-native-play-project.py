@@ -13,6 +13,7 @@ physical input, audible output or human playability.
 import argparse
 import importlib.util
 import json
+import os
 from pathlib import Path
 import platform
 import signal
@@ -159,11 +160,16 @@ def main():
         require(abs(last_counter(edited) - 2 * baseline) < 1e-6, 'Edited counter behavior is not in the report')
 
         # (d) The dev profile: its own caches and default app ID.
-        dev_player, dev = play('dev', SAVE_TAPE, output / 'saves-dev', '--profile', 'dev')
+        # Its save directory is relative and goes through `..` (EI-459): play resolves it before building.
+        relative_saves = Path(os.path.relpath(output, Path.cwd())) / '..' / output.name / 'saves-dev'
+        dev_player, dev = play('dev', SAVE_TAPE, relative_saves, '--profile', 'dev')
         require(dev['build_profile'] == 'dev' and dev['app_id'] == f"{cold['app_id']}.dev", f'Dev launch: {dev}')
         require(abs(last_counter(dev_player) - last_counter(edited)) < 1e-6, 'Dev profile changed gameplay')
         require((engine_dir / 'target/debug').is_dir(), 'No dev worker cache')
-        require(list(engine_dir.glob('desktop-target/*/debug/engine-native')), 'Dev player was not built under debug')
+        dev_players = list(engine_dir.glob('desktop-target/*/debug/engine-native'))
+        require(dev_players, 'Dev player was not built under debug')
+        # EI-458: the dev player keeps symbols; record its size against the 128 MiB release bound.
+        report['dev_player_bytes'] = dev_players[0].stat().st_size
         require(list(engine_dir.glob('desktop-target/*/release/engine-native')), 'Release player cache is missing')
 
         # (f) Export keeps building the release publication with Wasm.

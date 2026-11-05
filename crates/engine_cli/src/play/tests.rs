@@ -242,3 +242,23 @@ fn dev_default_app_id_is_separate_stable_and_valid() {
         crate::export::desktop_config(&project, &options).unwrap();
     }
 }
+
+#[test]
+fn relative_data_dir_with_parent_components_resolves_before_any_build() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(temp.path()).unwrap();
+    fs::create_dir_all(base.join("a/b")).unwrap();
+    // `..` is applied by the filesystem on the existing part; the new tail is kept.
+    let resolved = native::resolve_data_dir(Path::new("../../out/saves"), &base.join("a/b"));
+    assert_eq!(resolved.unwrap(), base.join("out/saves"));
+    let existing = native::resolve_data_dir(Path::new("../b"), &base.join("a/b")).unwrap();
+    assert_eq!(existing, base.join("a/b"));
+    let absolute = native::resolve_data_dir(&base.join("a/x/y"), Path::new("/")).unwrap();
+    assert_eq!(absolute, base.join("a/x/y"));
+    // A `..` below the first missing component cannot be resolved lexically.
+    let error = native::resolve_data_dir(Path::new("new/../x"), &base).unwrap_err();
+    assert_eq!(error.code, "invalid_play_options");
+    fs::write(base.join("file"), b"x").unwrap();
+    let error = native::resolve_data_dir(Path::new("file"), &base).unwrap_err();
+    assert_eq!(error.code, "invalid_play_options");
+}
