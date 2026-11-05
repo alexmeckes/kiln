@@ -105,6 +105,52 @@ into a fresh target and returned the same assertions and observed state.
 The private targets used 3.58 and 3.60 GB and were removed between runs.
 Whole-request timings include other compiler work and changing host load.
 
+### Where the cold native build spends time
+
+On the Workshop fixture, the largest cold compiler costs were `engine_features`
+(237 CPU seconds), `engine_physics` (101s), `engine_physics2d` (75s) and
+`engine_core` (72s). The baseline compiled 250 artifacts with two Cargo jobs.
+CPU time sums work across compiler threads; elapsed time also depends on
+scheduling and overlap between packages.
+
+New game manifests disable incremental compilation for non-workspace dependencies
+in the dev profile. In the matched Workshop run the private target fell from
+3.61 GB to 1.35 GB (63%). First feedback took 266s and 262s respectively, while
+compiler CPU time rose from 1,220s to 1,242s. This setting saves disk.
+A subsequent game Rust edit compiled the game and native wrapper, reused 248
+artifacts and passed a changed-behavior assertion and save continuation.
+
+To adopt the cache setting in an existing game, add `incremental = false` to
+its existing `[profile.dev.package."*"]` table. Leave the game and wrappers as
+workspace members so Cargo still compiles edits to those crates incrementally.
+If you edit an SDK dependency itself, you can opt that package back in.
+[Build storage](build-storage.md#ordinary-development) covers the tradeoff.
+
+Run the comparison against a fixed SDK checkout with a fresh output directory:
+
+```sh
+python3 scripts/check-workshop-cold-profile.py --compare dependency-incremental --output /tmp/workshop-cache-comparison
+```
+
+Each side writes its package CPU ranking, incremental cache sizes and gameplay
+observations to `report.json`. The `compiler.jsonl` next to it records individual
+rustc invocations. The two private targets are built and removed sequentially.
+
+The two feature-crate experiments used the smaller cache on both sides. Each
+ran the authored 1,000-tick Workshop completion scenario three times per build,
+including a restore at tick 450 and the remaining 550 inputs. All builds
+produced matching completion assertions and observed fields.
+
+| Change to `engine_features` in dev | First feedback | Compiler CPU for this crate | Median scenario execution, including restore |
+| --- | ---: | ---: | ---: |
+| 256 → 32 codegen units | 161s → 178s | 187s → 181s | 1.69s → 1.88s |
+| Optimization level 1 → 0 | 201s → 173s | 202s → 33s | 2.60s → 4.42s |
+
+Game-only Rust edits took 4.48s on both sides of the optimization-level
+comparison. The starter retains level 1 and the engine's existing dev codegen
+setting. Use `--compare features-codegen` or `--compare features-opt` to repeat
+each pair. Compare within a row: host load varied between runs.
+
 ## First browser submission
 
 The build harness does not include browser launch in its compiler timing. For

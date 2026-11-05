@@ -28,6 +28,11 @@ iteration` during edits and full verification at acceptance boundaries.
   maintenance: profile cleanup removes active executables, and `--target` does
   not guarantee isolation from host artifacts. Record the paths and measured
   sizes before deletion, and verify the retained CLI afterward.
+- New game workspaces keep incremental state for the game and its host wrappers.
+  Cargo reuses compiled SDK and registry dependencies from the project's private
+  target. Editing a dependency outside the workspace recompiles that crate in
+  full. For frequent edits to SDK Rust code through a game, enable
+  `incremental = true` in a dev package override for that crate.
 - SDK dev/test builds now use line-table debug information with unsplit symbols.
   Backtrace locations remain available; variable/type debugger inspection needs
   an explicit `CARGO_PROFILE_DEV_DEBUG=2` or `CARGO_PROFILE_TEST_DEBUG=2` rebuild.
