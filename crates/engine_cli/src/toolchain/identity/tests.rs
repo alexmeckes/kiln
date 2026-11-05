@@ -773,7 +773,6 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
         promotions,
         [
             "authoring_dependency:sdk/crates/engine_android:engine_desktop",
-            "authoring_dependency:sdk/crates/engine_cli:engine_desktop",
             "authoring_dependency:sdk/crates/engine_ios:engine_desktop",
             "authoring_dependency:sdk/crates/engine_ios_scene:engine_desktop",
             "renderer_dependency:sdk/crates/engine_desktop:engine_render",

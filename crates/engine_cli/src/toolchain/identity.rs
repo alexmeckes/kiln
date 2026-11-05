@@ -519,10 +519,11 @@ struct CargoDocument {
     value: toml::Value,
     role: PackageRole,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum PackageRole {
     Common,
-    Authoring,
+    Cli,
+    Desktop,
     Renderer,
     /// `engine_platform_host`.
     Host,
@@ -531,10 +532,17 @@ enum PackageRole {
     WebWrapper,
 }
 
+impl PackageRole {
+    fn authoring(self) -> bool {
+        matches!(self, Self::Cli | Self::Desktop)
+    }
+}
+
 fn package_role(directory: &Path, root: &Path, sdk: &Path) -> PackageRole {
-    if directory == sdk.join("crates/engine_cli") || directory == sdk.join("crates/engine_desktop")
-    {
-        PackageRole::Authoring
+    if directory == sdk.join("crates/engine_cli") {
+        PackageRole::Cli
+    } else if directory == sdk.join("crates/engine_desktop") {
+        PackageRole::Desktop
     } else if directory == sdk.join("crates/engine_render") {
         PackageRole::Renderer
     } else if directory == sdk.join("crates/engine_platform_host") {
@@ -661,7 +669,8 @@ fn inspect_manifests(
                     .and_then(toml::Value::as_str)
                     .unwrap_or(alias)
                 {
-                    "engine_cli" | "engine_desktop" => PackageRole::Authoring,
+                    "engine_cli" => PackageRole::Cli,
+                    "engine_desktop" => PackageRole::Desktop,
                     "engine_render" => PackageRole::Renderer,
                     "engine_platform_host" => PackageRole::Host,
                     "engine_web" => PackageRole::Web,
@@ -677,16 +686,19 @@ fn inspect_manifests(
     }
     // Follow promotions transitively: once gameplay consumes authoring, an
     // authoring dependency on rendering is now a gameplay dependency too.
+    // Both crates share a content-hash domain, but their outgoing edges differ:
+    // promoting desktop through a mobile adapter must not also follow CLI-only imports.
+    let mut promoted_authoring = BTreeSet::new();
     loop {
-        let prior = (result.authoring, result.renderer, result.host);
+        let prior = (promoted_authoring.len(), result.renderer, result.host);
         for (consumer, target, edge) in &edges {
-            let consumer = if *consumer == PackageRole::Authoring && result.authoring {
+            let consumer = if promoted_authoring.contains(consumer) {
                 PackageRole::Common
             } else {
                 *consumer
             };
             if *target == PackageRole::NativeWrapper {
-                result.authoring = true;
+                promoted_authoring.extend([PackageRole::Cli, PackageRole::Desktop]);
                 record(
                     &mut boundary.promotions,
                     format!("native_wrapper_dependency:{edge}"),
@@ -699,13 +711,9 @@ fn inspect_manifests(
                     format!("web_wrapper_dependency:{edge}"),
                 );
             }
-            if *target == PackageRole::Authoring
-                && !matches!(
-                    consumer,
-                    PackageRole::Authoring | PackageRole::NativeWrapper
-                )
+            if target.authoring() && !consumer.authoring() && consumer != PackageRole::NativeWrapper
             {
-                result.authoring = true;
+                promoted_authoring.insert(*target);
                 record(
                     &mut boundary.promotions,
                     format!("authoring_dependency:{edge}"),
@@ -714,10 +722,10 @@ fn inspect_manifests(
             // Hosts, authoring, the browser bindings and the wrappers link the driver; any
             // other package (a game crate) compiles it into the game factory.
             if *target == PackageRole::Host
+                && !consumer.authoring()
                 && !matches!(
                     consumer,
-                    PackageRole::Authoring
-                        | PackageRole::Host
+                    PackageRole::Host
                         | PackageRole::Web
                         | PackageRole::NativeWrapper
                         | PackageRole::WebWrapper
@@ -726,16 +734,11 @@ fn inspect_manifests(
                 result.host = true;
                 record(&mut boundary.promotions, format!("host_dependency:{edge}"));
             }
-            if (*target == PackageRole::Renderer
-                && !matches!(
-                    consumer,
-                    PackageRole::Authoring | PackageRole::Renderer | PackageRole::Web
-                ))
-                || (*target == PackageRole::Web
-                    && !matches!(
-                        consumer,
-                        PackageRole::Authoring | PackageRole::Web | PackageRole::WebWrapper
-                    ))
+            if !consumer.authoring()
+                && ((*target == PackageRole::Renderer
+                    && !matches!(consumer, PackageRole::Renderer | PackageRole::Web))
+                    || (*target == PackageRole::Web
+                        && !matches!(consumer, PackageRole::Web | PackageRole::WebWrapper)))
             {
                 result.renderer = true;
                 record(
@@ -744,10 +747,11 @@ fn inspect_manifests(
                 );
             }
         }
-        if prior == (result.authoring, result.renderer, result.host) {
+        if prior == (promoted_authoring.len(), result.renderer, result.host) {
             break;
         }
     }
+    result.authoring = !promoted_authoring.is_empty();
     for (_, key) in build_scripts {
         record(
             &mut boundary.fallback_reasons,

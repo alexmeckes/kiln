@@ -230,6 +230,8 @@ dependency from any other package, such as a game crate, compiles the driver int
 game factory, so the scanner promotes it into `simulation` and records
 `host_dependency:<edge>`. Its `Cargo.toml` stays simulation input like every manifest.
 
+The CLI and desktop crate share an authoring hash. The scanner follows each crate’s actual outgoing dependencies when promoting code into simulation. A mobile adapter that consumes desktop therefore does not pull CLI-only platform-driver dependencies into checkpoint identity.
+
 The scanner inspects local Cargo manifests, including inherited workspace,
 target, dev and build dependency declarations. Literal Rust includes and explicit
 module paths are observed and can promote cross-boundary files. Browser references
