@@ -1024,7 +1024,9 @@ bytes, PNGs and a report. Serve those current inputs with
 `python3 scripts/serve-render-capabilities.py --port PORT --runtime-rendering-dir NEW_DIRECTORY`
 after rebuilding the matching CLI and web package. Run
 `node scripts/check-runtime-rendering.mjs http://127.0.0.1:PORT/runtime-rendering.html NEW_BROWSER_DIRECTORY`
-for WebGPU execution and WebGL2 portable execution/compute rejection. See
+for WebGPU execution and WebGL2 portable execution/compute rejection. If the
+page never reports (default 120 s, `RUNTIME_RENDERING_TIMEOUT_MS`), the failure
+lists the requests still pending and the last fixture case. See
 [verification scope](../docs/runtime-rendering-verification.md); CPU tests alone
 are not device evidence. The shared UI cases check nested geometric masks,
 camera viewports and picking, real browser clicks, resize, runtime replacement,
@@ -1071,7 +1073,7 @@ example `scripts/check-pixel-presentation.py --case palette/unlit48 --palette FI
 LUT strips are texture assets: the example admits them with `Ctx::import_texture`
 (sha256 ids) and `fixture.json` carries their bytes for the browser check.
 
-The `stability/` cases render 1080×1920 pixel-mode scenes with an axis-aligned or the
+The `pixel_sprites/` cases render 1080×1920 pixel-mode scenes with the 64×64 atlas `test-assets/pixel-art/sprites/sprites.png`: a 16×24 and a 15×23 camera-plane cutout frame must cover exactly their internal pixels, texels in order, over an 11×11 camera sweep and an 11×11 pivot sweep (corners on the lattice); a wall in front of or behind a pivot sprite hides all or none of its 384 pixels, and a tilted quad is partly hidden with `depth: quad` but wholly shown or hidden with `pivot`; a cutout sprite's outline equals the edge mask of its alpha and `outline_ids: false` draws none; the drawn rectangle picks at nine residuals; default sprites are not pixel sprites. The `stability/` cases render 1080×1920 pixel-mode scenes with an axis-aligned or the
 pan sweep's camera: a pixel-snapped cart (a root with two wheels in its `group`) driven
 0.1 texel per tick must repeat or shift one whole internal texel per frame without its
 wheels separating; the pan sweep under `environment.shadow` (1024 map, `snap`) must do

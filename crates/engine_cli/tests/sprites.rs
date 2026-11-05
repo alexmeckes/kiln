@@ -162,6 +162,36 @@ fn sprite_inspection_does_not_recover_pending_transactions() {
 }
 
 #[test]
+fn prepare_with_pixel_scale_sets_the_field_and_keeps_the_authored_size() {
+    let (directory, project, _) = fixture();
+    let observed = project.inspect("scene.json").unwrap();
+    let source: Value =
+        serde_json::from_slice(&fs::read(directory.path().join("scene.json")).unwrap()).unwrap();
+    let request = |pixel_scale: Value| {
+        json!({"action":"prepare","scene":"scene.json","entity":ACTOR,
+            "texture":source["entities"][ACTOR]["components"]["engine.sprite@1"]["texture"],
+            "pixel_rect":[4,2,8,4],"size":[2,1],"pixel_scale":pixel_scale,
+            "document_revision":observed["document_revision"],
+            "validation_catalog":observed["validation_catalog"]})
+    };
+    let prepared = project
+        .sprites(serde_json::from_value(request(json!(true))).unwrap())
+        .unwrap();
+    let sprite = &prepared["candidate_component"]["engine.sprite@1"];
+    assert_eq!(sprite["pixel_scale"], json!(true));
+    assert_eq!(sprite["size"], json!([2., 1.]));
+    // Off is the default and is not serialized.
+    let prepared = project
+        .sprites(serde_json::from_value(request(json!(false))).unwrap())
+        .unwrap();
+    assert!(
+        prepared["candidate_component"]["engine.sprite@1"]
+            .get("pixel_scale")
+            .is_none()
+    );
+}
+
+#[test]
 fn pixel_setup_preserves_style_and_original_guards_and_publishes_through_apply() {
     let (directory, project, _) = fixture();
     let observed = project.inspect("scene.json").unwrap();

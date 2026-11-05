@@ -21,6 +21,71 @@ pub struct Sprite {
     pub layer: i32,
     #[serde(default = "nearest")]
     pub filter: String,
+    /// Pixel sprites in 3D (docs/pixel-presentation.md). Every field below is omitted
+    /// from the serialized form at its default, so existing scenes keep their bytes.
+    #[serde(default, skip_serializing_if = "SpriteOrientation::is_default")]
+    pub orientation: SpriteOrientation,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pixel_scale: bool,
+    #[serde(default, skip_serializing_if = "SpriteDepth::is_default")]
+    pub depth: SpriteDepth,
+    #[serde(default, skip_serializing_if = "SpriteAlpha::is_default")]
+    pub alpha: SpriteAlpha,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub outline_ids: bool,
+}
+/// Where the quad lies: the entity's local XY plane (today's behaviour) or the plane
+/// spanned by the primary camera's right and up vectors through the entity.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SpriteOrientation {
+    #[default]
+    Xy,
+    CameraPlane,
+}
+/// `Quad` depth-tests every fragment at its own depth; `Pivot` gives every fragment
+/// the depth of the entity's pivot, so a sprite is wholly in front of or behind a prop.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SpriteDepth {
+    #[default]
+    Quad,
+    Pivot,
+}
+/// `Blend` is the sorted transparent path; `Cutout` draws in the opaque pass with
+/// depth write and discards alpha below 0.5.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SpriteAlpha {
+    #[default]
+    Blend,
+    Cutout,
+}
+macro_rules! default_check {
+    ($($name:ident),*) => {$(impl $name {
+        pub fn is_default(&self) -> bool {
+            *self == Self::default()
+        }
+    })*};
+}
+default_check!(SpriteOrientation, SpriteDepth, SpriteAlpha);
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+fn is_true(value: &bool) -> bool {
+    *value
+}
+fn yes() -> bool {
+    true
+}
+impl Sprite {
+    /// Any pixel-sprite field differs from its default.
+    pub fn is_pixel_sprite(&self) -> bool {
+        self.orientation != SpriteOrientation::Xy
+            || self.pixel_scale
+            || self.depth != SpriteDepth::Quad
+            || self.alpha != SpriteAlpha::Blend
+    }
 }
 impl Default for Sprite {
     fn default() -> Self {
@@ -34,6 +99,11 @@ impl Default for Sprite {
             tint: white(),
             layer: 0,
             filter: nearest(),
+            orientation: SpriteOrientation::default(),
+            pixel_scale: false,
+            depth: SpriteDepth::default(),
+            alpha: SpriteAlpha::default(),
+            outline_ids: true,
         }
     }
 }
@@ -119,6 +189,9 @@ fn validate_size(size: &[f32; 2]) -> Result<(), String> {
 impl Sprite {
     pub fn validate(&self) -> Result<(), String> {
         validate_common(&self.texture, &self.tint, self.layer, &self.filter)?;
+        if self.pixel_scale && self.filter == "linear" {
+            return Err("pixel sprites need nearest filtering".into());
+        }
         validate_sprite_geometry(&self.size, &self.anchor, &self.uv_rect)
     }
 }
@@ -202,8 +275,13 @@ pub(super) fn register(registry: &mut crate::ComponentRegistry) {
         json!({"type":"number_array","length":4,"minimum":0,"maximum":1,"default":[0,0,1,1]});
     sprite["flip_x"] = json!({"type":"boolean","default":false});
     sprite["flip_y"] = json!({"type":"boolean","default":false});
+    sprite["orientation"] = json!({"enum":["xy","camera_plane"],"default":"xy"});
+    sprite["pixel_scale"] = json!({"type":"boolean","default":false});
+    sprite["depth"] = json!({"enum":["quad","pivot"],"default":"quad"});
+    sprite["alpha"] = json!({"enum":["blend","cutout"],"default":"blend"});
+    sprite["outline_ids"] = json!({"type":"boolean","default":true});
     registry.register::<Sprite>("engine.sprite@1", json!({
-        "requires":[crate::TRANSFORM], "description":"Transparent XY sprite, unlit unless engine.light2d_receiver@1 is attached. Anchor is measured from bottom-left; UV bounds from image top-left. Painter order: layer, world Z, entity UUID. Nearest by default; linear clamps to atlas frame edges without mip bleeding.", "fields":sprite
+        "requires":[crate::TRANSFORM], "description":"Transparent XY sprite, unlit unless engine.light2d_receiver@1 is attached. Anchor is measured from bottom-left; UV bounds from image top-left. Painter order: layer, world Z, entity UUID. Nearest by default; linear clamps to atlas frame edges without mip bleeding. Pixel sprites in 3D: orientation camera_plane faces the primary camera; pixel_scale (pixel mode only, nearest filtering) sizes the quad to its frame pixels; depth pivot gives every fragment the entity pivot's depth; alpha cutout draws in the opaque pass with depth write (threshold 0.5) and outline_ids false opts out of the outline id buffer. In orthographic pixel mode the quad's corner snaps to the internal grid. camera_plane cannot combine with engine.light2d_receiver@1.", "fields":sprite
     }), Sprite::validate).expect("unique sprite registration");
     let mut tilemap = common;
     tilemap["tile_size"] = json!({"type":"number_array","length":2,"minimum":0.001,"maximum":1000});
@@ -225,6 +303,9 @@ pub(super) fn register(registry: &mut crate::ComponentRegistry) {
             let tilemap = c.get("engine.tilemap@1");
             if (sprite && tilemap.is_some()) || ((sprite || tilemap.is_some()) && (c.contains_key(crate::SHAPE) || c.contains_key("engine.mesh@1"))) {
                 diagnostics.push(crate::Diagnostic::new("conflicting_presentation",format!("/entities/{id}/components"),"An entity can have one presentation geometry: shape, mesh, sprite, or tilemap."));
+            }
+            if sprite && c.contains_key("engine.light2d_receiver@1") && c["engine.sprite@1"]["orientation"].as_str()==Some("camera_plane") {
+                diagnostics.push(crate::Diagnostic::new("sprite_camera_plane_light",format!("/entities/{id}/components"),"A camera_plane sprite cannot be a 2D light receiver; the 2D lighting path assumes the xy orientation."));
             }
             count += usize::from(sprite);
             count += tilemap.and_then(|v| v["tiles"].as_array()).map_or(0, Vec::len);
@@ -261,6 +342,77 @@ mod tests {
         assert!(map.validate().is_err());
         map.tiles = vec![None; 3];
         assert!(map.validate().is_err());
+    }
+
+    #[test]
+    fn pixel_sprite_fields_default_to_todays_bytes_and_validate() {
+        let mut sprite = Sprite {
+            texture: "a".repeat(64),
+            ..Default::default()
+        };
+        // Main's serialization before the pixel fields existed.
+        let today = format!(
+            r#"{{"texture":"{}","size":[1.0,1.0],"anchor":[0.5,0.5],"uv_rect":[0.0,0.0,1.0,1.0],"flip_x":false,"flip_y":false,"tint":[1.0,1.0,1.0,1.0],"layer":0,"filter":"nearest"}}"#,
+            "a".repeat(64)
+        );
+        assert_eq!(serde_json::to_string(&sprite).unwrap(), today);
+        assert_eq!(serde_json::from_str::<Sprite>(&today).unwrap(), sprite);
+        assert!(!sprite.is_pixel_sprite());
+
+        let authored = serde_json::json!({
+            "texture": "a".repeat(64), "orientation": "camera_plane", "pixel_scale": true,
+            "depth": "pivot", "alpha": "cutout", "outline_ids": false
+        });
+        let parsed: Sprite = serde_json::from_value(authored.clone()).unwrap();
+        assert_eq!(parsed.orientation, SpriteOrientation::CameraPlane);
+        assert_eq!(parsed.depth, SpriteDepth::Pivot);
+        assert_eq!(parsed.alpha, SpriteAlpha::Cutout);
+        assert!(parsed.pixel_scale && !parsed.outline_ids && parsed.is_pixel_sprite());
+        assert!(parsed.validate().is_ok());
+        let round: serde_json::Value = serde_json::to_value(&parsed).unwrap();
+        for key in [
+            "orientation",
+            "pixel_scale",
+            "depth",
+            "alpha",
+            "outline_ids",
+        ] {
+            assert_eq!(round[key], authored[key], "{key}");
+        }
+
+        for field in ["orientation", "depth", "alpha"] {
+            let mut bad = authored.clone();
+            bad[field] = "sideways".into();
+            assert!(serde_json::from_value::<Sprite>(bad).is_err(), "{field}");
+        }
+        sprite.pixel_scale = true;
+        assert!(sprite.validate().is_ok());
+        sprite.filter = "linear".into();
+        assert_eq!(
+            sprite.validate(),
+            Err("pixel sprites need nearest filtering".into())
+        );
+    }
+
+    #[test]
+    fn camera_plane_sprite_rejects_a_2d_light_receiver() {
+        let scene = |orientation: &str| -> crate::Scene {
+            serde_json::from_value(serde_json::json!({
+                "schema_version": 1, "id": "e9000000-0000-4000-8000-000000000000", "label": "x",
+                "entities": {"e9000000-0000-4000-8000-000000000001": {
+                    "label": "s", "parent": null, "components": {
+                        "engine.transform3d@1": {"translation": [0,0,0], "rotation": [0,0,0,1], "scale": [1,1,1]},
+                        "engine.sprite@1": {"texture": "a".repeat(64), "orientation": orientation},
+                        "engine.light2d_receiver@1": {}
+                    }}}
+            }))
+            .unwrap()
+        };
+        let codes = |scene: &crate::Scene| -> Vec<String> {
+            scene.validate().into_iter().map(|d| d.code).collect()
+        };
+        assert!(codes(&scene("camera_plane")).contains(&"sprite_camera_plane_light".to_string()));
+        assert!(!codes(&scene("xy")).contains(&"sprite_camera_plane_light".to_string()));
     }
 }
 

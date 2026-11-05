@@ -205,6 +205,7 @@ pub(super) fn fill_frame<'a>(
             instance: sprites::Instance {
                 triangle_uv01: [0.; 4],
                 triangle_uv2: [0.; 4],
+                pixel: [0.; 4],
                 model: model.to_cols_array_2d(),
                 uv_rect: particle.uv_rect,
                 tint: particle.color,

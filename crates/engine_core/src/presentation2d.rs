@@ -1,5 +1,6 @@
 //! Serializable 2D presentation. Sprites use XY local space; tile rows advance down (-Y).
 use crate::Component;
+use engine_model::{SpriteAlpha, SpriteDepth, SpriteOrientation};
 use serde::{Deserialize, Serialize};
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -22,6 +23,26 @@ pub struct Sprite {
     pub layer: i32,
     #[serde(default = "nearest")]
     pub filter: String,
+    /// Pixel sprites in 3D; omitted from the serialized form at their defaults.
+    #[serde(default, skip_serializing_if = "SpriteOrientation::is_default")]
+    pub orientation: SpriteOrientation,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pixel_scale: bool,
+    #[serde(default, skip_serializing_if = "SpriteDepth::is_default")]
+    pub depth: SpriteDepth,
+    #[serde(default, skip_serializing_if = "SpriteAlpha::is_default")]
+    pub alpha: SpriteAlpha,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub outline_ids: bool,
+}
+impl Sprite {
+    /// Any pixel-sprite field differs from its default.
+    pub fn is_pixel_sprite(&self) -> bool {
+        self.orientation != SpriteOrientation::Xy
+            || self.pixel_scale
+            || self.depth != SpriteDepth::Quad
+            || self.alpha != SpriteAlpha::Blend
+    }
 }
 impl Default for Sprite {
     fn default() -> Self {
@@ -35,6 +56,11 @@ impl Default for Sprite {
             tint: white(),
             layer: 0,
             filter: nearest(),
+            orientation: SpriteOrientation::default(),
+            pixel_scale: false,
+            depth: SpriteDepth::default(),
+            alpha: SpriteAlpha::default(),
+            outline_ids: true,
         }
     }
 }
@@ -68,6 +94,15 @@ impl Default for Tilemap {
             filter: nearest(),
         }
     }
+}
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+fn is_true(value: &bool) -> bool {
+    *value
+}
+fn yes() -> bool {
+    true
 }
 fn unit_size() -> [f32; 2] {
     [1.; 2]

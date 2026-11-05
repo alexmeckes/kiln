@@ -43,7 +43,7 @@ pub(super) fn pipeline(
     let attributes = wgpu::vertex_attr_array![
         0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
         3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4,
-        7 => Float32x4, 8 => Float32x4
+        7 => Float32x4, 8 => Float32x4, 9 => Float32x4
     ];
     let regular_targets = [Some(wgpu::ColorTargetState {
         format,
@@ -103,6 +103,96 @@ pub(super) fn pipeline(
             } else {
                 wgpu::CompareFunction::Always
             }),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The three draws of an opaque pixel-sprite batch (`alpha: cutout`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Cutout {
+    /// The lit scene pass: colour with depth write.
+    Color,
+    /// The outline prepass: packed depth and identity.
+    Outline,
+    /// The outline prepass with the crease normal target.
+    OutlineNormals,
+}
+/// Cutout sprites write depth and no blend. The outline variants render into the
+/// soft-depth target, so they cannot bind it, and they need only the atlas: their
+/// layout is the camera and texture groups.
+pub(super) fn cutout_pipeline(
+    device: &wgpu::Device,
+    layouts: Layouts<'_>,
+    kind: Cutout,
+    format: wgpu::TextureFormat,
+    program: &str,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Cutout atlas sprites"),
+        source: wgpu::ShaderSource::Wgsl(super::program_shader::sprite(program).into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Cutout sprite camera and atlas"),
+        bind_group_layouts: &[
+            Some(layouts.camera),
+            Some(layouts.texture),
+            Some(layouts.material),
+            Some(layouts.soft),
+        ][..if kind == Cutout::Color { 4 } else { 2 }],
+        immediate_size: 0,
+    });
+    let attributes = wgpu::vertex_attr_array![
+        0 => Float32x4, 1 => Float32x4, 2 => Float32x4,
+        3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4,
+        7 => Float32x4, 8 => Float32x4, 9 => Float32x4
+    ];
+    let target = |format| {
+        Some(wgpu::ColorTargetState {
+            format,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    };
+    // The prepass targets are always Rgba8Unorm, whatever the scene format.
+    let prepass = [wgpu::TextureFormat::Rgba8Unorm; 3].map(target);
+    let color = [target(format)];
+    let (entry, targets): (_, &[_]) = match kind {
+        Cutout::Color => ("_engine_sprite_cutout", &color),
+        Cutout::Outline => ("_engine_sprite_cutout_outline", &prepass[..2]),
+        Cutout::OutlineNormals => ("_engine_sprite_cutout_outline_normal", &prepass),
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("Opaque cutout sprite batches"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("_engine_sprite_vertex"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Instance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &attributes,
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets,
+        }),
+        primitive: wgpu::PrimitiveState {
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth24Plus,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
             stencil: Default::default(),
             bias: Default::default(),
         }),

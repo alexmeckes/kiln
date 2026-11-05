@@ -80,6 +80,7 @@ pub(super) fn project<'a>(
                         lighting: [0.; 4],
                         triangle_uv01: [uv[0][0], uv[0][1], uv[1][0], uv[1][1]],
                         triangle_uv2: [uv[2][0], uv[2][1], 1., 0.],
+                        pixel: [0.; 4],
                     },
                 },
             });

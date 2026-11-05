@@ -86,7 +86,7 @@ try {
           visibility.emitted_quads,
           { center: 201, pan: 203, perspective: 144, empty: 0, overview: 50157 }[name],
         );
-        assert.equal(result.renderer.sprites.instance_upload_bytes, visibility.emitted_quads * 112);
+        assert.equal(result.renderer.sprites.instance_upload_bytes, visibility.emitted_quads * 160);
       }
       if (previous) {
         const before = previous.runs.find((r) => r.backend === backend && r.name === name);

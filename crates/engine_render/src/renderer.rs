@@ -69,6 +69,8 @@ mod outline;
 mod particles;
 #[path = "renderer_pixel.rs"]
 mod pixel;
+#[path = "renderer_pixel_sprites.rs"]
+mod pixel_sprites;
 #[path = "renderer_post.rs"]
 mod post;
 #[path = "renderer_presentation_clock.rs"]
@@ -394,6 +396,10 @@ struct ScenePipelines {
     additive_particles: wgpu::RenderPipeline,
     sprites: wgpu::RenderPipeline,
     additive_sprites: wgpu::RenderPipeline,
+    /// `alpha: cutout` pixel sprites: the lit pass and the two outline prepass shapes.
+    sprites_cutout: wgpu::RenderPipeline,
+    sprites_cutout_outline: wgpu::RenderPipeline,
+    sprites_cutout_outline_normals: wgpu::RenderPipeline,
     trails: wgpu::RenderPipeline,
     additive_trails: wgpu::RenderPipeline,
     trails_xy: wgpu::RenderPipeline,
@@ -423,7 +429,7 @@ struct SceneBuilder {
 }
 impl SceneBuilder {
     /// The render pipelines in one [`ScenePipelines`].
-    const PIPELINES: u32 = 14;
+    const PIPELINES: u32 = 17;
 
     fn build(&self, format: wgpu::TextureFormat) -> ScenePipelines {
         let (device, shader) = (&self.device, &self.shader);
@@ -448,6 +454,20 @@ impl SceneBuilder {
                     format,
                     program: default_program,
                 },
+            )
+        };
+        let make_cutout = |kind| {
+            sprites_gpu::cutout_pipeline(
+                device,
+                sprites_gpu::Layouts {
+                    camera: camera_layout,
+                    texture: texture_layout,
+                    material: material_layout,
+                    soft: soft_layout,
+                },
+                kind,
+                format,
+                default_program,
             )
         };
         ScenePipelines {
@@ -510,6 +530,9 @@ impl SceneBuilder {
                     program: default_program,
                 },
             ),
+            sprites_cutout: make_cutout(sprites_gpu::Cutout::Color),
+            sprites_cutout_outline: make_cutout(sprites_gpu::Cutout::Outline),
+            sprites_cutout_outline_normals: make_cutout(sprites_gpu::Cutout::OutlineNormals),
             opaque: geometry_pipeline(
                 device,
                 shader,
@@ -645,6 +668,7 @@ pub struct SceneRenderer {
     /// The authored shadow box of the draw in progress; None is today's refit.
     shadow_settings: Option<engine_model::ShadowSettings>,
     snap_receipt: stability::SnapReceipt,
+    pixel_sprite_receipt: pixel_sprites::Receipt,
     dither_skipped: usize,
     local_shadow_faces: usize,
     mesh_instance_count: usize,
@@ -1314,6 +1338,7 @@ impl SceneRenderer {
             shadow_alloc: stability::ShadowAlloc::default(),
             shadow_settings: None,
             snap_receipt: stability::SnapReceipt::default(),
+            pixel_sprite_receipt: pixel_sprites::Receipt::default(),
             dither_skipped: 0,
             local_shadow_faces: 0,
             mesh_instance_count: 0,
@@ -1486,6 +1511,7 @@ impl SceneRenderer {
             receipt["dither_fade_skipped"] = self.dither_skipped.into();
             receipt
         };
+        value["pixel_sprites"] = self.pixel_sprite_receipt.json();
         value["local_shadows"] = serde_json::json!({"supported":true,"max_faces":local_shadows::MAX_FACES,"active_faces":self.local_shadow_faces,"point_faces":6,"spot_faces":1,"rect_faces":4,"rect_samples":4,"atlas_size":self.shadow_size,"face_size":self.shadow_size / local_shadows::ATLAS_COLUMNS,"filter":"four-tap comparison PCF; clamped per-face","caster_alpha":"opaque and mask only"});
         value["environment_lighting"] = serde_json::json!({"draws":self.environment_receipts,"max_probes":8,"diffuse":"nine image-derived SH coefficients","reflection":"16 GGX importance samples with mip filtering","probes":"static sphere selected at owner origin by priority/distance/UUID","lightmaps":"explicit sRGB irradiance replaces diffuse ambient"});
         value["effects_expansion"] = serde_json::json!({"decal_input_triangles":self.effects_receipts[0],"receiver_lookup_entity_visits":self.decal_receiver_visits,"decal_output_triangles":self.effects_receipts[1],"mesh_particle_triangles":self.effects_receipts[2],"soft_depth":"opaque prepass, view-space metres","decals":"explicit receiver clipping, read-only"});
@@ -4413,6 +4439,12 @@ impl SceneRenderer {
             let snap_view = self.snap_view(config.pixel.as_ref());
             let (primary_entities, snap) = stability::snap_entities(entities, snap_view.as_ref());
             self.snap_receipt = snap;
+            let (primary_entities, sprites) = self.with_pixel_sprites(
+                primary_entities,
+                snap_view.as_ref(),
+                config.pixel.as_ref().map_or(0., |p| p.pixel_world_size),
+            );
+            self.pixel_sprite_receipt = sprites;
             self.draw_view(
                 &primary_entities,
                 particles,
@@ -5237,6 +5269,17 @@ impl SceneRenderer {
         self.particle_hidden = particle_frame.hidden;
         sprite_quads.extend(std::mem::take(&mut particle_frame.xy));
         sprites::sort_quads(&mut sprite_quads);
+        // Cutout pixel sprites leave the transparent painter list for the opaque pass.
+        // The stable sort keeps painter order inside each group, and the cutout group
+        // follows the blend group so one instance buffer serves both.
+        let is_cutout = |quad: &sprites::Quad<'_>| quad.instance.pixel[2] > 0.5;
+        if sprite_quads.iter().any(is_cutout) {
+            sprite_quads.sort_by_key(is_cutout);
+        }
+        let blend_count = sprite_quads.partition_point(|quad| !is_cutout(quad));
+        for quad in &mut sprite_quads[blend_count..] {
+            quad.instance.pixel[3] = self.outline_frame.owner(quad.entity).unwrap_or(0) as f32;
+        }
         for quad in sprite_quads
             .iter()
             .chain(particle_frame.billboards.iter().map(|p| &p.quad))
@@ -5247,7 +5290,15 @@ impl SceneRenderer {
                 return Err(error(format!("Quad texture {texture} is not loaded")));
             }
         }
-        let xy_draws = trails::xy_draws(&sprite_quads, &trail_frame.chunks);
+        let xy_draws = trails::xy_draws(&sprite_quads[..blend_count], &trail_frame.chunks);
+        let cutout_batches: Vec<_> = sprites::batches(&sprite_quads[blend_count..])
+            .into_iter()
+            .map(|batch| sprites::QuadBatch {
+                start: batch.start + blend_count as u32,
+                end: batch.end + blend_count as u32,
+                ..batch
+            })
+            .collect();
         let sprite_batches: Vec<_> = xy_draws
             .iter()
             .filter_map(|draw| match draw {
@@ -5716,6 +5767,10 @@ impl SceneRenderer {
                 trails::XyDraw::Trail(batch) => self.sprite_material(batch.surface, None),
             })
             .collect::<Result<_, _>>()?;
+        let cutout_materials: Vec<_> = cutout_batches
+            .iter()
+            .map(|batch| self.sprite_material(batch.surface, batch.normal_texture))
+            .collect::<Result<_, _>>()?;
         let transparent_materials: Vec<_> = transparent_draws
             .iter()
             .map(|draw| match draw {
@@ -5727,6 +5782,7 @@ impl SceneRenderer {
         let mut material_keys: BTreeSet<_> =
             batches.iter().map(|batch| batch.material.clone()).collect();
         material_keys.extend(xy_materials.iter().cloned());
+        material_keys.extend(cutout_materials.iter().cloned());
         material_keys.extend(transparent_materials.iter().cloned());
         let post_materials = self.post_materials(settings)?;
         material_keys.extend(post_materials.iter().cloned());
@@ -5991,6 +6047,7 @@ impl SceneRenderer {
                     outlines.normals.is_some(),
                 );
             }
+            self.draw_cutout_prepass(&mut pass, &cutout_batches, outlines.normals.is_some());
             self.outline_pass_count += 1;
         } else if target.effects.is_some()
             || trail_frame.needs_soft_depth
@@ -6081,6 +6138,7 @@ impl SceneRenderer {
             for batch in batches.iter().filter(|batch| !batch.blended) {
                 self.draw_mesh_batch(&mut pass, batch, &skin_bindings, false, None);
             }
+            self.draw_cutout_color(&mut pass, &cutout_batches, &cutout_materials, &soft_group);
         }
         if let Some(outlines) = &target.outline {
             let params = outline::Params::new(

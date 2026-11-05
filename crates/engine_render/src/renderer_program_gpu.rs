@@ -11,6 +11,7 @@ pub(super) struct ColorPipelines {
     pub blend: wgpu::RenderPipeline,
     pub sprite: wgpu::RenderPipeline,
     pub sprite_additive: wgpu::RenderPipeline,
+    pub sprite_cutout: wgpu::RenderPipeline,
     pub effects: super::effect_programs::Color,
 }
 #[derive(Clone)]
@@ -173,6 +174,18 @@ pub(super) fn prepare(
                 format,
                 program: &compiled.wgsl,
             },
+        ),
+        sprite_cutout: sprites_gpu::cutout_pipeline(
+            device,
+            sprites_gpu::Layouts {
+                camera: layouts.camera,
+                texture: layouts.texture,
+                material: layouts.material,
+                soft: layouts.soft,
+            },
+            sprites_gpu::Cutout::Color,
+            format,
+            &compiled.wgsl,
         ),
     };
     let surface = SurfacePipelines {

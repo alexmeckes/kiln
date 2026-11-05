@@ -10,6 +10,7 @@ const [url, output] = process.argv.slice(2);
 if (!url || !output)
   throw new Error('Usage: node scripts/check-runtime-rendering.mjs URL FRESH_OUTPUT_DIR');
 await mkdir(output); // Refuse to overwrite existing evidence.
+const fixtureTimeout = Number(process.env.RUNTIME_RENDERING_TIMEOUT_MS) || 120000;
 const root = fileURLToPath(new URL('../', import.meta.url));
 const nativeCatalog = JSON.parse(
   execFileSync(resolve(root, 'target/debug/engine'), ['schema'], {
@@ -27,10 +28,38 @@ try {
       consoleMessages.push({ type: message.type(), text: message.text() }),
     );
     page.on('pageerror', (error) => errors.push(String(error)));
+    // Track in-flight requests so a stall names what it was waiting for (EI-419).
+    const pending = new Set();
+    page.on('request', (request) => pending.add(request.url()));
+    page.on('requestfinished', (request) => pending.delete(request.url()));
+    page.on('requestfailed', (request) => pending.delete(request.url()));
     const address = new URL(url);
     address.searchParams.set('backend', backend);
     await page.goto(address.toString());
-    await page.waitForFunction(() => window.fixtureReport !== undefined, {}, { timeout: 120000 });
+    try {
+      await page.waitForFunction(
+        () => window.fixtureReport !== undefined,
+        {},
+        { timeout: fixtureTimeout },
+      );
+    } catch (error) {
+      const state = await Promise.race([
+        page.evaluate(() => ({
+          case: window.fixtureCase ?? null,
+          catalog: window.fixtureCatalog !== undefined,
+          loaded: performance
+            .getEntriesByType('resource')
+            .map((entry) => new URL(entry.name).pathname),
+        })),
+        new Promise((done) => setTimeout(() => done('page unresponsive'), 5000)),
+      ]).catch((evaluateError) => `page evaluate failed: ${evaluateError}`);
+      throw new Error(
+        `${backend}: fixtureReport not set within ${fixtureTimeout} ms. ` +
+          `pending requests: ${JSON.stringify([...pending])}; page: ${JSON.stringify(state)}; ` +
+          `page errors: ${JSON.stringify(errors)}; last console: ${JSON.stringify(consoleMessages.slice(-5))}`,
+        { cause: error },
+      );
+    }
     const report = await page.evaluate(() => window.fixtureReport);
     try {
       if (report.passed) {

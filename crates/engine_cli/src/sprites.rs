@@ -47,6 +47,10 @@ pub enum SpritesRequest {
         size: Option<[f32; 2]>,
         #[serde(default)]
         anchor: Option<[f32; 2]>,
+        /// Size the quad to its frame pixels at the pixel world size. `size` is kept
+        /// as authored: the renderer derives the world size.
+        #[serde(default)]
+        pixel_scale: Option<bool>,
         document_revision: String,
         validation_catalog: String,
     },
@@ -182,6 +186,7 @@ impl Project {
                 pixel_rect,
                 size,
                 anchor,
+                pixel_scale,
                 document_revision,
                 validation_catalog,
                 ..
@@ -249,6 +254,9 @@ impl Project {
                 }
                 if let Some(anchor) = anchor {
                     sprite.anchor = anchor;
+                }
+                if let Some(pixel_scale) = pixel_scale {
+                    sprite.pixel_scale = pixel_scale;
                 }
                 let component = wire_value(&sprite)?;
                 let mut candidate = loaded.model.clone();
@@ -402,6 +410,7 @@ pub fn request_schema() -> Value {
             "pixel_rect":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":0,"maximum":4294967295u32},"description":"Top-left x,y,width,height in pixels; validated against decoded imported texture dimensions"},
             "size":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0.001,"maximum":1000}},
             "anchor":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":0,"maximum":1}},
+            "pixel_scale":{"type":"boolean","description":"Pixel mode only: draw the quad at its frame pixels times pixel_world_size; size stays as authored. Needs nearest filtering."},
             "document_revision":{"type":"string"},"validation_catalog":{"type":"string"}}},
         {"type":"object","additionalProperties":false,"required":["action","scene"],"properties":{
             "action":{"const":"inspect"},"scene":scene,"entity":entity}},

@@ -256,14 +256,16 @@ Bounds:
 
 ## Pixel sprites in 3D
 
-`engine.sprite@1` gains four fields:
+`engine.sprite@1` gains five fields:
 
-- `orientation`: `xy` (default, today's behaviour) or `camera_plane`.
-- `pixel_scale`: bool, default false; world size = frame pixels × `pixel_world_size`. With pixel mode off the sprite draws at its authored size and the receipt reports `pixel_scale: inactive`.
-- `depth`: `quad` (default) or `pivot`, which keeps a constant depth so sprites never clip partially into props.
-- `alpha`: `blend` (default) or `cutout` (threshold 0.5), plus `outline_ids` (bool, default true) so a cutout sprite can opt out of the outline id buffer.
+- `orientation`: `xy` (default, today's behaviour) or `camera_plane`: the quad lies in the plane spanned by the primary camera's right and up vectors through the entity's world translation. The entity's rotation is ignored; its scale still multiplies the quad. A blend camera-plane sprite keeps the sprite painter order (layer, world Z, entity UUID).
+- `pixel_scale`: bool, default false; world size = frame pixels × `pixel_world_size`, where the frame is `round(|uv_rect extent| · texture size)` in each axis. It needs `filter: "nearest"`. With pixel mode off the sprite draws at its authored `size` and the `pixel_sprites` receipt reports `pixel_scale: inactive`.
+- `depth`: `quad` (default) or `pivot`, which gives every fragment the clip-space depth of the entity's pivot (its world translation), so a sprite is wholly in front of or behind a prop instead of clipping partially into it. Without a tilt a camera-plane quad already has one depth; `pivot` matters for a tilted quad.
+- `alpha`: `blend` (default, the sorted transparent path) or `cutout` (threshold 0.5), plus `outline_ids` (bool, default true) so a cutout sprite can opt out of the outline id buffer.
 
-Cutout sprites draw in the opaque pass with depth write. Pivots snap to the grid, so a 16×24 frame covers exactly 16×24 internal pixels at any residual. Fixed-tick sprite clips, rectangle picking and the `engine sprites` preparation operation (extended with `pixel_scale`) keep their contracts ([sprites](sprites.md)).
+Cutout sprites draw in the opaque pass with depth write, after the meshes, and join PX-9's id prepass as one more opaque batch. A cutout sprite is an outline owner when its entity also carries `engine.material@1.outline` and `outline_ids` is true: its alpha silhouette gets the one-pixel outline of that style, and the alpha holes outline like edges. The prepass shades only the atlas sample: it ignores an authored surface program's alpha, and the soft-particle depth pass omits cutout sprites (it includes them only through the outline prepass).
+
+In orthographic pixel mode the quad's min corner (`pivot − anchor · size`, on the view plane) snaps to the internal grid with `snap_delta` and the whole quad moves with it. Snapping the corner, not the pivot, keeps odd frames (15×23) on whole texels, so a 16×24 frame covers exactly 16×24 internal pixels at any residual and its texels sit on pixel centres rather than ties. Pixel sprites apply to the primary view only (named views and the editor draw the authored rectangle). Fixed-tick sprite clips, rectangle picking and the `engine sprites` preparation operation (extended with `pixel_scale`, which leaves `size` as authored) keep their contracts ([sprites](sprites.md)); picking and `entity_bounds_json` use the drawn (resized, camera-plane, snapped) rectangle. `camera_plane` cannot be a 2D light receiver. `capabilities_json()["pixel_sprites"]` reports `sprites`, `camera_plane`, `cutout`, `pivot`, `pixel_scale` (`active` or `inactive`) and `snapped`.
 
 ## Instance sets (`engine.instance_set@1`)
 
