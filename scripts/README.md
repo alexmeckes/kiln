@@ -247,6 +247,15 @@ default native window on an unlocked Mac, including exact save/load and relaunch
 It reuses the bundled scene and SDK cache, retains tapes/reports/saves, and leaves
 one normal play package under `.engine/play/native/package`. It does not establish
 Windows execution or custom-game factory parity.
+`python3 scripts/check-native-play-project.py --output NEW_DIRECTORY` checks native
+play on an independent game (the counter starter) on an unlocked Mac: a cold
+release play with no Wasm build, publication or build status, an unchanged
+relaunch that compiles nothing and restores its save exactly, an edited-source
+relaunch, a `--profile dev` launch with its own caches and app ID, and an
+`engine export` that still builds the release publication with Wasm. It builds a
+cold game (release, native and Wasm) and records each launch's wall time; it
+cleans the fixture's owned build caches in `finally`
+(`--keep-build-cache` retains them).
 
 Browser helpers using `performance-browser.mjs` resolve the pinned Playwright
 version from this checkout by default. For a read-only SDK, install the version

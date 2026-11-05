@@ -558,9 +558,71 @@ pub(super) fn confined_executable(executable: &Path, target: &Path) -> Result<Pa
     Ok(executable)
 }
 
+/// Everything a native player's identity depends on except the Cargo artifacts.
+/// The profile is part of it: a dev and a release player are different builds.
+fn player_digest(
+    sdk: &BTreeMap<String, String>,
+    wrapper: Option<&BTreeMap<String, String>>,
+    expected: Option<&ExpectedBuild>,
+    host: &str,
+    profile: super::BuildProfile,
+) -> Result<String, CliError> {
+    Ok(digest(
+        &serde_json::to_vec(&json!({
+            "sdk":sdk,"wrapper":wrapper,
+            "simulation_identity":expected.map_or("", |e| e.simulation.as_str()),
+            "authoring_identity":expected.map_or("", |e| e.authoring.as_str()),
+            "project_source_hash":expected.map(|e| e.source_hash.as_str()),
+            "target":host,"profile":profile.name(),"features":["native"]
+        }))
+        .map_err(crate::serialization_error)?,
+    ))
+}
+
+/// The application a native player must be compiled against: the source hash
+/// and identities the player's content and worker were admitted with.
+pub(crate) struct ExpectedBuild {
+    pub(crate) profile: super::BuildProfile,
+    pub(crate) source_hash: String,
+    pub(crate) simulation: String,
+    pub(crate) authoring: String,
+}
+
+/// The selected release publication, which export packages. It must be ready
+/// and current: export never compiles a stale application's player.
+fn selected_release(project: &Path) -> Result<ExpectedBuild, CliError> {
+    let observation = super::status(project)?;
+    let release = &observation["retained_profiles"]["release"];
+    let text = |value: &Value| value.as_str().unwrap_or("").to_owned();
+    let expected = ExpectedBuild {
+        profile: super::BuildProfile::Release,
+        source_hash: text(&release["source_hash"]),
+        simulation: text(&release["identities"]["simulation"]),
+        authoring: text(&release["identities"]["authoring"]),
+    };
+    if expected.simulation.is_empty() || release["status"] != "ready" || release["stale"] != false {
+        return Err(CliError::new(
+            "native_identity_missing",
+            "Build the project's release application before native export",
+            json!({}),
+        ));
+    }
+    Ok(expected)
+}
+
 /// Compile one native player against the selected project's same application
 /// factory. The generated wrapper is build input, never authored game content.
-pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, CliError> {
+///
+/// An independent project's player is built for `expected` (play passes its own
+/// worker's build; `None` selects the release publication, as export does) into
+/// the profile's own target directory. A scene-only project has no expectation
+/// and uses the SDK's shared target.
+pub(crate) fn build_native_player(
+    project: &Path,
+    sdk: &Path,
+    profile: super::BuildProfile,
+    expected: Option<&ExpectedBuild>,
+) -> Result<Value, CliError> {
     let sdk_directory = fs::canonicalize(sdk).map_err(|e| CliError::io(sdk, e))?;
     let project_directory = fs::canonicalize(project).map_err(|e| CliError::io(project, e))?;
     let sdk = sdk_directory.as_path();
@@ -582,23 +644,18 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
         .open(&lock_path)
         .map_err(|e| CliError::io(&lock_path, e))?;
     fs2::FileExt::lock_exclusive(&lock).map_err(|e| CliError::io(&lock_path, e))?;
-    let observation = if independent {
-        super::status(project)?
-    } else {
-        Value::Null
+    let selected;
+    let expected = match expected {
+        Some(expected) => Some(expected),
+        None if independent => {
+            selected = selected_release(project)?;
+            Some(&selected)
+        }
+        None => None,
     };
-    let release = &observation["retained_profiles"]["release"];
-    let identity = release["identities"]["simulation"].as_str().unwrap_or("");
-    let authoring_identity = release["identities"]["authoring"].as_str().unwrap_or("");
-    if independent
-        && (identity.is_empty() || release["status"] != "ready" || release["stale"] != false)
-    {
-        return Err(CliError::new(
-            "native_identity_missing",
-            "Build the project's release application before native export",
-            json!({}),
-        ));
-    }
+    debug_assert!(expected.is_none_or(|expected| expected.profile == profile));
+    let identity = expected.map_or("", |expected| expected.simulation.as_str());
+    let authoring_identity = expected.map_or("", |expected| expected.authoring.as_str());
     let settings = super::BuildSettings::for_project(project)?;
     let files = native_sdk_inputs(sdk, settings)?;
     let directory = if independent {
@@ -649,17 +706,18 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
     let wrapper_inputs = independent
         .then(|| generated_inputs(&directory))
         .transpose()?;
-    let before = digest(&serde_json::to_vec(&json!({"sdk":files,"wrapper":wrapper_inputs,"simulation_identity":identity,"authoring_identity":authoring_identity,"project_source_hash":release["source_hash"],"target":host,"profile":"release","features":["native"]})).map_err(crate::serialization_error)?);
+    let before = player_digest(&files, wrapper_inputs.as_ref(), expected, &host, profile)?;
     let mut command = Command::new("cargo");
     command.args([
         crate::toolchain::prerequisites::rust_selector(),
         "build",
         "--locked",
-        "--release",
-        "--bin",
-        "engine-native",
-        "--message-format=json",
     ]);
+    command.args(match profile {
+        super::BuildProfile::Release => ["--release"],
+        super::BuildProfile::Dev => ["--profile=dev"],
+    });
+    command.args(["--bin", "engine-native", "--message-format=json"]);
     if !independent {
         command.args(["-p", "engine_desktop", "--features", "native"]);
     }
@@ -669,7 +727,8 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
         .current_dir(&directory)
         .env("CARGO_TARGET_DIR", &target)
         .env("ENGINE_PROJECT_BUILD_ID", identity)
-        .env("ENGINE_PROJECT_AUTHORING_ID", authoring_identity);
+        .env("ENGINE_PROJECT_AUTHORING_ID", authoring_identity)
+        .envs(profile.environment());
     settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
@@ -684,9 +743,13 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
     let after_files = native_sdk_inputs(sdk, super::BuildSettings::for_project(project)?)?;
     if files != after_files
         || (independent && Some(generated_inputs(&directory)?) != wrapper_inputs)
-        || (independent
-            && super::status(project)?["retained_profiles"]["release"]["current_source_hash"]
-                != release["current_source_hash"])
+        || match expected {
+            Some(expected) => {
+                super::status(project)?["retained_profiles"][profile.name()]["current_source_hash"]
+                    != expected.source_hash
+            }
+            None => false,
+        }
     {
         return Err(CliError::new(
             "build_inputs_changed",
@@ -709,7 +772,7 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
         ));
     }
     Ok(
-        json!({"format_version":1,"executable":path,"sha256":sha256,"bytes":bytes.len(),"source_hash":before,"simulation_identity":identity,"target_os":std::env::consts::OS,"target_arch":std::env::consts::ARCH,"target_triple":host,"toolchain":crate::toolchain::prerequisites::rust_channel(),"profile":"release","features":["native"],"runtime":"native","cargo_target_scope":if independent{"project_private_desktop"}else{"shared_sdk"},"lock_sha256":digest(&read_bounded(&directory.join("Cargo.lock"),4*1024*1024)?),"wrapper_inputs":wrapper_inputs,"cargo_output":artifacts.report.summary(),"diagnostics":diagnostics}),
+        json!({"format_version":1,"executable":path,"sha256":sha256,"bytes":bytes.len(),"source_hash":before,"simulation_identity":identity,"target_os":std::env::consts::OS,"target_arch":std::env::consts::ARCH,"target_triple":host,"toolchain":crate::toolchain::prerequisites::rust_channel(),"profile":profile.name(),"features":["native"],"runtime":"native","cargo_target_scope":if independent{"project_private_desktop"}else{"shared_sdk"},"lock_sha256":digest(&read_bounded(&directory.join("Cargo.lock"),4*1024*1024)?),"wrapper_inputs":wrapper_inputs,"cargo_output":artifacts.report.summary(),"diagnostics":diagnostics}),
     )
 }
 
@@ -730,6 +793,23 @@ mod tests {
         );
         assert!(parse_compiler_host("host: ../../invalid").is_err());
         assert!(parse_compiler_host("release: 1.98.1").is_err());
+    }
+
+    #[test]
+    fn player_digest_separates_dev_and_release_for_the_same_inputs() {
+        use crate::toolchain::BuildProfile;
+        let sdk = BTreeMap::from([("sdk/Cargo.toml".to_owned(), "a".to_owned())]);
+        let expected = |profile| ExpectedBuild {
+            profile,
+            source_hash: "s".into(),
+            simulation: "i".into(),
+            authoring: "a".into(),
+        };
+        let digest_for =
+            |profile| player_digest(&sdk, None, Some(&expected(profile)), "host", profile).unwrap();
+        let release = digest_for(BuildProfile::Release);
+        assert_ne!(release, digest_for(BuildProfile::Dev));
+        assert_eq!(release, digest_for(BuildProfile::Release));
     }
 
     #[test]

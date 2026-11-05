@@ -7,6 +7,7 @@ mod desktop;
 pub mod feedback;
 pub mod native_authoring;
 mod native_build;
+pub(crate) mod native_play;
 pub(crate) use android::{build_android_player, package_android_apk};
 mod identity;
 mod settings;
@@ -1275,6 +1276,56 @@ pub fn dispatch_read_only(
     dispatch_operation(root, operation, args, true)
 }
 
+/// Runs one project operation in an application worker and returns its result.
+/// The worker reads `args` from stdin and answers with a JSON envelope on stdout.
+fn call_application(
+    native: &Path,
+    root: &Path,
+    operation: &str,
+    args: &Value,
+) -> Result<Value, CliError> {
+    let mut child = Process::new(native)
+        .args(["project-operation", "--project"])
+        .arg(root)
+        .args(["--operation", operation])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        // Suite progress belongs to the outer command's stderr observer.
+        .stderr(if operation == "test_scenarios" {
+            Stdio::inherit()
+        } else {
+            Stdio::piped()
+        })
+        .spawn()
+        .map_err(|e| CliError::io(native, e))?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(args).unwrap())
+        .map_err(|e| CliError::new("application_input", e.to_string(), json!({})))?;
+    let result = child
+        .wait_with_output()
+        .map_err(|e| CliError::new("application_wait", e.to_string(), json!({})))?;
+    let envelope: Value = serde_json::from_slice(&result.stdout).map_err(|e| {
+        CliError::new(
+            "application_protocol",
+            e.to_string(),
+            json!({"stderr":String::from_utf8_lossy(&result.stderr)}),
+        )
+    })?;
+    if envelope["ok"] == true {
+        Ok(envelope["result"].clone())
+    } else {
+        let e = &envelope["error"];
+        Err(CliError::new(
+            e["code"].as_str().unwrap_or("application_error"),
+            e["message"].as_str().unwrap_or("Application failed"),
+            e["details"].clone(),
+        ))
+    }
+}
+
 fn dispatch_operation(
     root: &Path,
     operation: &str,
@@ -1323,46 +1374,7 @@ fn dispatch_operation(
         {
             return Ok(None);
         }
-        let mut child = Process::new(&native)
-            .args(["project-operation", "--project"])
-            .arg(root)
-            .args(["--operation", operation])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            // Suite progress belongs to the outer command's stderr observer.
-            .stderr(if operation == "test_scenarios" {
-                Stdio::inherit()
-            } else {
-                Stdio::piped()
-            })
-            .spawn()
-            .map_err(|e| CliError::io(&native, e))?;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(&serde_json::to_vec(&args).unwrap())
-            .map_err(|e| CliError::new("application_input", e.to_string(), json!({})))?;
-        let result = child
-            .wait_with_output()
-            .map_err(|e| CliError::new("application_wait", e.to_string(), json!({})))?;
-        let envelope: Value = serde_json::from_slice(&result.stdout).map_err(|e| {
-            CliError::new(
-                "application_protocol",
-                e.to_string(),
-                json!({"stderr":String::from_utf8_lossy(&result.stderr)}),
-            )
-        })?;
-        if envelope["ok"] == true {
-            Ok(Some(envelope["result"].clone()))
-        } else {
-            let e = &envelope["error"];
-            Err(CliError::new(
-                e["code"].as_str().unwrap_or("application_error"),
-                e["message"].as_str().unwrap_or("Application failed"),
-                e["details"].clone(),
-            ))
-        }
+        call_application(&native, root, operation, &args).map(Some)
     })();
     match result {
         Ok(None) => None,
@@ -1490,6 +1502,7 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         "profile" => {
             project.profile(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
+        "native_play_content" => native_play::execute_content(&project, &args),
         "export" => project.export_with_options(
             text("path")?,
             Path::new(text("web")?),

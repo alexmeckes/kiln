@@ -40,6 +40,19 @@ files and Wasm from the delivered native payload. This staging requirement is
 build tooling, not a runtime browser dependency. Selected development previews
 remain selected, and scene locks are released before compilation.
 
+`engine play` does not use that route for an independent game. It compiles the
+game's native worker (`engine_project_native`) and the player for one profile,
+`--profile release` (default) or `dev`, never the Wasm build or bindgen, and
+publishes nothing under `.engine/builds`. The worker stages the same content
+with the same admission and byte bounds, after re-checking that the source is the
+one it was compiled from, and records `application_build.kind: "native_play"`
+with the profile, source hash and identities in the package manifest. Release
+play shares the worker and player caches of `engine build` and `engine export
+--backend native` (`.engine/target/release`, `.engine/desktop-target/<host>/release`);
+dev play shares the dev worker cache (`.engine/target/debug`) and builds its player
+under `.engine/desktop-target/<host>/debug`. Native/Wasm parity stays with
+`engine export` and the parity scenarios.
+
 Packages use the same portable layouts as WebView exports: a macOS `.app` or a
 Windows directory containing `engine-game.exe`, `desktop.json` and `player/`.
 Payload files are bounded and hashed before use. Launch the `.app` or executable;

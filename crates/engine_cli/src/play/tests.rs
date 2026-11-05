@@ -13,12 +13,25 @@ fn command_defaults_and_explicit_project_entry_selection() {
     assert_eq!(options.port, 4181);
     assert_eq!(options.target, PlayTarget::Native);
     assert!(!options.no_open);
+    // Absent means release: the human playtest of what ships.
+    assert_eq!(options.profile, None);
+    assert_eq!(
+        options.profile.unwrap_or_default(),
+        toolchain::BuildProfile::Release
+    );
+    let cli = Cli::try_parse_from(["engine", "play", "--profile", "dev"]).unwrap();
+    let crate::Command::Play(options) = cli.command else {
+        panic!("Play command")
+    };
+    assert_eq!(options.profile, Some(toolchain::BuildProfile::Dev));
+    assert!(Cli::try_parse_from(["engine", "play", "--profile", "fast"]).is_err());
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let project = sdk.join("examples/workshop-game");
     let (_, manifest) = toolchain::manifest(&project).unwrap();
     let options = PlayOptions {
         project,
         target: PlayTarget::Web,
+        profile: None,
         app_id: None,
         app_name: None,
         data_dir: None,
@@ -42,6 +55,7 @@ fn scene_only_selection_requires_explicit_confined_scene() {
     let mut options = PlayOptions {
         project: temp.path().into(),
         target: PlayTarget::Web,
+        profile: None,
         app_id: None,
         app_name: None,
         data_dir: None,
@@ -182,6 +196,9 @@ fn target_specific_options_reject_before_export() {
         vec!["--no-open"],
         vec!["--port", "0"],
         vec!["--target", "web", "--app-id", "com.example.game"],
+        // Even the default profile is a native-only option: no web build starts.
+        vec!["--target", "web", "--profile", "release"],
+        vec!["--target", "web", "--profile", "dev"],
     ] {
         let mut args = vec![
             "engine",
@@ -199,4 +216,29 @@ fn target_specific_options_reject_before_export() {
         );
     }
     assert!(Cli::try_parse_from(["engine", "play", "--script", "tape.json"]).is_err());
+}
+
+#[test]
+fn dev_default_app_id_is_separate_stable_and_valid() {
+    use toolchain::BuildProfile::{Dev, Release};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("game");
+    let other = temp.path().join("other");
+    let release = native::default_app_id(&root, Release);
+    let dev = native::default_app_id(&root, Dev);
+    assert_ne!(release, dev);
+    assert_eq!(dev, native::default_app_id(&root, Dev));
+    assert_ne!(dev, native::default_app_id(&other, Dev));
+    fs::create_dir(&root).unwrap();
+    let project = Project::open(&root).unwrap();
+    for app_id in [release, dev] {
+        let options = crate::export::ExportOptions {
+            target: crate::export::ExportTarget::Macos,
+            backend: crate::export::DesktopBackend::Native,
+            app_id: Some(app_id),
+            app_name: Some("Game".into()),
+            ..Default::default()
+        };
+        crate::export::desktop_config(&project, &options).unwrap();
+    }
 }

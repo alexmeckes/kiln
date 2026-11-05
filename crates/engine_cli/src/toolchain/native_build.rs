@@ -1,10 +1,13 @@
-//! Private dev-native compilation shared by feedback routes. Never publishes.
+//! Private native compilation of `engine_project_native` shared by feedback
+//! (dev) and native play (either profile). Never publishes.
 use super::{
     BuildProfile, BuildSelectionGuard, Manifest, artifact_path,
     cargo::{self, CargoPhase},
     guard_build_selection,
     identity::{self, BuildInputs},
-    manifest, prerequisites, require_unchanged_inputs,
+    manifest, prerequisites,
+    progress::PhaseProgress,
+    require_unchanged_inputs,
 };
 use crate::{CliError, project::Project, store::digest};
 use serde_json::{Value, json};
@@ -37,25 +40,78 @@ pub(super) fn prepare_with_guard(
     expected_source: Option<&str>,
     selection: BuildSelectionGuard,
 ) -> Result<PreparedNativeBuild, CliError> {
-    prepare_with_options(project, expected_source, selection, false)
+    prepare_with_options(
+        project,
+        expected_source,
+        selection,
+        Options::feedback(false),
+    )
 }
 
 pub(super) fn prepare_capture(project: &Project) -> Result<PreparedNativeBuild, CliError> {
-    prepare_with_options(project, None, guard_build_selection(project.root())?, true)
+    prepare_with_options(
+        project,
+        None,
+        guard_build_selection(project.root())?,
+        Options::feedback(true),
+    )
+}
+
+/// Native play builds the worker for its own profile and reports its phases.
+pub(super) fn prepare_profile(
+    project: &Project,
+    profile: BuildProfile,
+    selection: BuildSelectionGuard,
+) -> Result<PreparedNativeBuild, CliError> {
+    prepare_with_options(
+        project,
+        None,
+        selection,
+        Options {
+            profile,
+            capture: false,
+            phases: true,
+        },
+    )
+}
+
+struct Options {
+    profile: BuildProfile,
+    capture: bool,
+    /// Emit `dependency_resolution` and `source_observation` progress. Feedback
+    /// has never reported them; its stderr stays as it was.
+    phases: bool,
+}
+
+impl Options {
+    fn feedback(capture: bool) -> Self {
+        Self {
+            profile: BuildProfile::Dev,
+            capture,
+            phases: false,
+        }
+    }
 }
 
 fn prepare_with_options(
     project: &Project,
     expected_source: Option<&str>,
     selection: BuildSelectionGuard,
-    capture: bool,
+    options: Options,
 ) -> Result<PreparedNativeBuild, CliError> {
+    let Options {
+        profile,
+        capture,
+        phases,
+    } = options;
+    let phase = |name: &'static str| phases.then(|| PhaseProgress::start(name));
     let (root, manifest) = manifest(project.root())?;
     // Reject stale observed work before Cargo can compile a newer application.
     if let Some(expected) = expected_source {
-        require_unchanged_inputs(&root, &manifest, BuildProfile::Dev, expected)?;
+        require_unchanged_inputs(&root, &manifest, profile, expected)?;
     }
     let resolving = Instant::now();
+    let resolution = phase("dependency_resolution");
     let mut command = Command::new("cargo");
     command
         .arg(prerequisites::rust_selector())
@@ -76,9 +132,12 @@ fn prepare_with_options(
     let graph: Value =
         serde_json::from_slice(&metadata.stdout).map_err(crate::serialization_error)?;
     super::validate_dependency_roots(&root, &manifest, &graph)?;
+    drop(resolution);
     let resolution_ms = resolving.elapsed().as_secs_f64() * 1000.;
     let integrity_started = Instant::now();
-    let inputs = identity::observe(&root, &manifest, BuildProfile::Dev)?;
+    let observation = phase("source_observation");
+    let inputs = identity::observe(&root, &manifest, profile)?;
+    drop(observation);
     if expected_source.is_some_and(|expected| inputs.source_hash != expected) {
         return Err(CliError::new(
             "build_inputs_changed",
@@ -99,12 +158,12 @@ fn prepare_with_options(
         &inputs.identities.simulation,
         &inputs.identities.authoring,
         &mut diagnostics,
-        BuildProfile::Dev,
+        profile,
         CargoPhase::NativeBuild,
     )?;
     let native_ms = compile_started.elapsed().as_secs_f64() * 1000.;
     let integrity_started = Instant::now();
-    require_unchanged_inputs(&root, &manifest, BuildProfile::Dev, &inputs.source_hash)?;
+    require_unchanged_inputs(&root, &manifest, profile, &inputs.source_hash)?;
     let native = artifact_path(&root, artifacts.native.clone(), "native")?;
     let executable_hash = digest(&fs::read(&native).map_err(|cause| CliError::io(&native, cause))?);
     integrity_ms += integrity_started.elapsed().as_secs_f64() * 1000.;

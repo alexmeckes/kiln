@@ -120,7 +120,9 @@ operations. Generated `web/pkg`, `target`, `.engine/builds` and exports are outp
 
 For human playtesting on macOS, use `"$ENGINE" play --project "$PROJECT"` to
 launch the native desktop window. It uses the manifest entry scene, preserves the selected
-dev preview and pins the session's release export. Close the window to finish.
+dev preview and builds only the native game for the release profile, without Wasm
+or a release publication; `--profile dev` is a faster build for iteration. Close the
+window to finish.
 For a scene-only project, supply the chosen scene explicitly, for example
 `"$ENGINE" play --project "$PROJECT" --scene examples/physics.scene.json` in this
 SDK checkout. Native convenience launch currently targets macOS; use the existing

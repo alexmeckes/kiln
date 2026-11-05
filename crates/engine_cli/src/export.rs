@@ -344,14 +344,18 @@ impl Project {
         }
         package_desktop(
             self,
-            relative,
-            web,
             output,
             options.target,
             config,
+            |project, player| project.export_web_payload(relative, web, player),
             |project| {
                 if options.backend == DesktopBackend::Native {
-                    crate::toolchain::build_native_player(project.root(), &sdk)
+                    crate::toolchain::build_native_player(
+                        project.root(),
+                        &sdk,
+                        crate::toolchain::BuildProfile::Release,
+                        None,
+                    )
                 } else {
                     crate::toolchain::build_shell(project.root(), &sdk)
                 }
@@ -415,7 +419,7 @@ fn validate_packaging(options: &ExportOptions) -> Result<(), CliError> {
     Ok(())
 }
 
-fn desktop_config(
+pub(crate) fn desktop_config(
     project: &Project,
     options: &ExportOptions,
 ) -> Result<engine_desktop::DesktopConfig, CliError> {
@@ -515,13 +519,16 @@ fn require_fresh_output(output: &Path) -> Result<(), CliError> {
     }
 }
 
-fn package_desktop(
+/// Packages one desktop player. `stage_payload` admits the content into the
+/// package's `player` directory and returns its export (`manifest`); export
+/// stages the web payload, native play stages content only. The final source
+/// check follows the profile that export's `application_build` names.
+pub(crate) fn package_desktop(
     project: &Project,
-    relative: &str,
-    web: &Path,
     output: &Path,
     target: ExportTarget,
     mut config: engine_desktop::DesktopConfig,
+    stage_payload: impl FnOnce(&Project, &Path) -> Result<Value, CliError>,
     build_shell: impl FnOnce(&Project) -> Result<Value, CliError>,
 ) -> Result<Value, CliError> {
     let parent = output
@@ -555,8 +562,8 @@ fn package_desktop(
         fs::create_dir_all(&resources_path)
             .map_err(|error| CliError::io(&resources_path, error))?;
         let player = resources_path.join("player");
-        let web_export = project.export_web_payload(relative, web, &player)?;
-        // export_web_payload has returned and dropped its authored guard. Cargo
+        let web_export = stage_payload(project, &player)?;
+        // Staging has returned and dropped its authored guard. Cargo
         // runs against this private immutable snapshot, never under scene locks.
         let mut shell = build_shell(project)?;
         if config.backend == engine_desktop::RendererBackend::Native {
@@ -610,7 +617,10 @@ fn package_desktop(
         if let Some(expected) = web_export["manifest"]["application_build"]["source_hash"].as_str()
         {
             let status = crate::toolchain::status(project.root())?;
-            let current = &status["retained_profiles"]["release"]["current_source_hash"];
+            let profile = web_export["manifest"]["application_build"]["profile"]
+                .as_str()
+                .unwrap_or("release");
+            let current = &status["retained_profiles"][profile]["current_source_hash"];
             if current.as_str() != Some(expected) {
                 return Err(CliError::new(
                     "build_inputs_changed",
@@ -1260,7 +1270,7 @@ mod tests {
             let config = desktop_config(&project, &options(target)).unwrap();
             let source = project.root().join("fixture-shell");
             fs::write(&source, "layout fixture; not a native executable").unwrap();
-            let value = package_desktop(&project, "scene.json", &web, &output, target, config, |project| {
+            let value = package_desktop(&project, &output, target, config, |project, player| project.export_web_payload("scene.json", &web, player), |project| {
                 // The compiler callback must not inherit the web export's source
                 // guard. A separate thread can acquire the shared reader lock.
                 let peer = project.clone();
@@ -1353,11 +1363,10 @@ mod tests {
         let config = desktop_config(&project, &options(ExportTarget::Windows)).unwrap();
         let error = package_desktop(
             &project,
-            "scene.json",
-            &web,
             &output,
             ExportTarget::Windows,
             config,
+            |project, player| project.export_web_payload("scene.json", &web, player),
             |_| {
                 Err(CliError::new(
                     "fixture_failure",
