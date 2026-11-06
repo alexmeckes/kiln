@@ -104,6 +104,18 @@ os.execv(os.environ['ENGINE_PROOF_REAL_CARGO'], [os.environ['ENGINE_PROOF_REAL_C
         first.require(result.returncode == 0 and value.get('ok'), f'{label}: see retained result/error')
         return value['result']
 
+    def refused(label, arguments, extra):
+        # A failing command: the engine must exit non-zero with a structured error.
+        env = dict(environment)
+        env.update(extra)
+        command = [str(args.engine.resolve()), *map(str, arguments)]
+        print(label, flush=True)
+        with (output / f'{label}.json').open('w') as stdout, (output / f'{label}.stderr.log').open('w') as stderr:
+            result = first.desktop.run_owned(command, 300, env=env, stdout=stdout, stderr=stderr)
+        value = json.loads((output / f'{label}.json').read_text())
+        first.require(result.returncode != 0 and value.get('ok') is False, f'{label}: expected a refusal')
+        return value['error']
+
     def compile_children(offset=0):
         rows = [json.loads(line) for line in cargo_log.read_text().splitlines()[offset:]]
         return [row for row in rows if any(op in row['arguments'] for op in ['build', 'test'])]
@@ -150,6 +162,24 @@ os.execv(os.environ['ENGINE_PROOF_REAL_CARGO'], [os.environ['ENGINE_PROOF_REAL_C
                       'Repeat invoked a Cargo compilation')
         report['checks'].append({'name': 'caller-job-variants-and-repeat-reuse', 'passed': True,
                                  'repeat_cargo_commands': commands})
+        offset = len(cargo_log.read_text().splitlines())
+        override = call('repeat-build-job-override', ['build', '--project', project, '--profile', 'dev'],
+                        extra={'ENGINE_BUILD_JOBS': '4'})
+        first.require(override['build_reused'] and override['build_id'] == built['build_id']
+                      and override['identities'] == built['identities']
+                      and override['build_settings'] == built['build_settings']
+                      and override['build_settings']['jobs'] == 2,
+                      'ENGINE_BUILD_JOBS changed the build identity or settings')
+        first.require(not compile_children(offset), 'ENGINE_BUILD_JOBS reuse invoked a Cargo compilation')
+        offset = len(cargo_log.read_text().splitlines())
+        for label, value in [('zero', '0'), ('too-many', '65'), ('text', 'abc'), ('empty', '')]:
+            error = refused(f'invalid-build-jobs-{label}', ['build', '--project', project, '--profile', 'dev'],
+                            {'ENGINE_BUILD_JOBS': value})
+            first.require(error['code'] == 'invalid_build_jobs' and error['details'] ==
+                          {'variable': 'ENGINE_BUILD_JOBS', 'actual': value, 'minimum': 1, 'maximum': 64},
+                          f'ENGINE_BUILD_JOBS={value!r} was not refused with invalid_build_jobs')
+        first.require(not compile_children(offset), 'An invalid ENGINE_BUILD_JOBS reached a Cargo compilation')
+        report['checks'].append({'name': 'job-override-keeps-identity-and-rejects-invalid-values', 'passed': True})
         changed_file('source-change', project / 'game/src/lib.rs', lambda text: text + b'\n// freshness probe\n')
         changed_file('dependency-manifest-change', project / 'Cargo.toml', lambda text: text + b'\n# freshness probe\n')
         changed_file('lock-change', project / 'Cargo.lock', lambda text: text + b'\n# freshness probe\n')
@@ -178,6 +208,14 @@ os.execv(os.environ['ENGINE_PROOF_REAL_CARGO'], [os.environ['ENGINE_PROOF_REAL_C
                       'A CARGO_* variable of an engine-managed Cargo child names the project')
         report['checks'].append({'name': 'native-wasm-iteration-and-actual-cargo-settings', 'passed': True,
                                  'compile_and_test_commands': len(compiled)})
+        offset = len(cargo_log.read_text().splitlines())
+        call('job-override-test', ['test', '--project', project], extra={'ENGINE_BUILD_JOBS': '4'})
+        tested = compile_children(offset)
+        first.require(tested and all('build.jobs=4' in row['arguments'] and 'build.jobs=2' not in row['arguments']
+                                     and row['jobs'] == '2' and '--target-dir' in row['arguments']
+                                     and row['target_dir_env'] is None for row in tested),
+                      'ENGINE_BUILD_JOBS child lacks build.jobs=4, the project CARGO_BUILD_JOBS or --target-dir')
+        report['checks'].append({'name': 'job-override-cargo-child', 'passed': True, 'commands': tested})
         report['build_id'] = built['build_id']
         report['passed'] = True
     except Exception as error:

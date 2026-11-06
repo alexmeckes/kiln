@@ -28,7 +28,8 @@ exports, saves, selected builds and authored files were retained.
   sccache 0.19, `engine build --profile dev` of a second scaffolded game hit
   264 of 389 cacheable requests (68 %), none of them `engine_*` crates. `RUSTC_WRAPPER`
   stays an identity input, so the wrapper must be the same in every shell that
-  builds one project.
+  builds one project. `ENGINE_BUILD_JOBS=N` raises one command's Cargo jobs
+  without changing identity (see [stable settings](build-identities.md#stable-project-build-settings)).
 - Keep one warm `.engine/target` per active game. Use `engine verify --mode
 iteration` during edits and full verification at acceptance boundaries.
 - Keep the SDK's `target` while actively developing; inspect its size at task
