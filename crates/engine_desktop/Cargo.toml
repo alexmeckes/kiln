@@ -5,7 +5,8 @@ edition.workspace = true
 publish = false
 
 [features]
-default = ["bundled-arena"]
+physics2d = ["engine_runtime?/physics2d"]
+default = ["physics2d", "bundled-arena"]
 bundled-arena = ["engine_runtime?/bundled-arena"]
 shell = ["dep:wry", "dep:tao"]
 capabilities = ["dep:engine_model", "dep:engine_features", "dep:engine_assets", "dep:ttf-parser"]
@@ -36,7 +37,7 @@ engine_core = { workspace = true, optional = true }
 engine_model = { workspace = true, optional = true }
 engine_features = { workspace = true, optional = true }
 engine_assets = { workspace = true, optional = true }
-engine_runtime = { workspace = true, optional = true }
+engine_runtime = { workspace = true, optional = true, default-features = false }
 engine_render = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 pollster = { version = "=0.4.0", optional = true }

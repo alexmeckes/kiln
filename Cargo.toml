@@ -24,7 +24,7 @@ engine_features = { path = "crates/engine_features" }
 engine_physics = { path = "crates/engine_physics" }
 engine_physics2d = { path = "crates/engine_physics2d" }
 game_arena = { path = "crates/game_arena" }
-engine_runtime = { path = "crates/engine_runtime" }
+engine_runtime = { path = "crates/engine_runtime", default-features = false }
 engine_render = { path = "crates/engine_render", default-features = false }
 engine_desktop = { path = "crates/engine_desktop", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }

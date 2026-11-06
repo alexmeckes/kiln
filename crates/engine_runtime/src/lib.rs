@@ -11,6 +11,7 @@ pub use effects_preview::effects_preview;
 use engine_core::{Engine, EngineBuilder, Plugin};
 use engine_model::{ComponentRegistry, Diagnostic, Scene};
 pub use engine_physics::{NavigationAgent, NavigationAgentState, navigation_agent_foot};
+#[cfg(feature = "physics2d")]
 pub use engine_physics2d::{NavigationAgent2d, NavigationAgentState2d};
 pub mod compatibility;
 pub use compatibility::{InputFrame, Snapshot};
@@ -76,8 +77,10 @@ pub fn application_behavior_registry() -> Result<engine_features::behavior::Beha
 pub fn gameplay_behavior_registry() -> Result<engine_features::behavior::BehaviorRegistry, String> {
     let mut registry = engine_features::behavior::BehaviorRegistry::builtin();
     engine_physics::register_navigation_behaviors(&mut registry)?;
+    #[cfg(feature = "physics2d")]
     engine_physics2d::register_navigation2d_behaviors(&mut registry)?;
     engine_physics::register_physics_behaviors(&mut registry)?;
+    #[cfg(feature = "physics2d")]
     engine_physics2d::register_physics2d_behaviors(&mut registry)?;
     Ok(registry)
 }
@@ -90,11 +93,13 @@ fn builtin_type_builder() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
     network::NetworkPlugin.build(&mut builder)?;
     engine_physics::PhysicsTypesPlugin.build(&mut builder)?;
+    #[cfg(feature = "physics2d")]
     engine_physics2d::Physics2dTypesPlugin.build(&mut builder)?;
     gameplay_behavior_registry()?.install(&mut builder)?;
     engine_features::FeaturesTypesPlugin.build(&mut builder)?;
     engine_physics::PhysicsRagdollTypesPlugin.build(&mut builder)?;
     engine_physics::PhysicsBehaviorTypesPlugin.build(&mut builder)?;
+    #[cfg(feature = "physics2d")]
     engine_physics2d::Physics2dBehaviorTypesPlugin.build(&mut builder)?;
     compatibility::install_types(&mut builder)?;
     Ok(builder)
@@ -171,6 +176,7 @@ pub fn application_catalog() -> Result<serde_json::Value, String> {
     let mut builder = EngineBuilder::new();
     network::NetworkPlugin.build(&mut builder)?;
     engine_physics::PhysicsPlugin.build(&mut builder)?;
+    #[cfg(feature = "physics2d")]
     engine_physics2d::Physics2dPlugin.build(&mut builder)?;
     gameplay_behavior_registry()?.install(&mut builder)?;
     engine_features::FeaturesPlugin.build(&mut builder)?;
@@ -181,9 +187,12 @@ pub fn application_catalog() -> Result<serde_json::Value, String> {
     engine_physics::PhysicsBehaviorPlugin.build(&mut builder)?;
     engine_physics::PhysicsCharacterEnvironmentPlugin.build(&mut builder)?;
     engine_physics::PhysicsRagdollPlugin.build(&mut builder)?;
+    #[cfg(feature = "physics2d")]
     engine_physics2d::Physics2dBehaviorPlugin.build(&mut builder)?;
     engine_physics::PhysicsNavigationPlugin.build(&mut builder)?;
+    #[cfg(feature = "physics2d")]
     engine_physics2d::PhysicsNavigation2dPlugin.build(&mut builder)?;
+    #[cfg(feature = "physics2d")]
     engine_physics2d::PhysicsPlatformerNavigation2dPlugin.build(&mut builder)?;
     compatibility::install_types(&mut builder)?;
     Ok(builder.catalog())
@@ -191,7 +200,24 @@ pub fn application_catalog() -> Result<serde_json::Value, String> {
 pub fn parse_scene(text: &str) -> Result<Scene, Vec<Diagnostic>> {
     let registry = application_registry()
         .map_err(|e| vec![Diagnostic::new("application_registry", "/", e)])?;
-    Scene::from_json_with_registry(text, &registry)
+    #[cfg(feature = "physics2d")]
+    {
+        Scene::from_json_with_registry(text, &registry)
+    }
+    #[cfg(not(feature = "physics2d"))]
+    Scene::from_json_with_registry(text, &registry).map_err(|mut diagnostics| {
+        for diagnostic in &mut diagnostics {
+            if diagnostic.code == "unknown_component"
+                && PHYSICS2D_COMPONENTS
+                    .iter()
+                    .any(|name| diagnostic.path.ends_with(name))
+            {
+                diagnostic.code = "feature_disabled".into();
+                diagnostic.message = "This component requires the physics2d Cargo feature".into();
+            }
+        }
+        diagnostics
+    })
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -283,6 +309,7 @@ impl Simulation {
         {
             engine_physics::PhysicsPlugin.build(&mut builder)?;
         }
+        #[cfg(feature = "physics2d")]
         if needs_perception_physics(engine_features::PerceptionDimension::Xy)
             || needs_audio_physics(engine_features::AudioPhysicsDimension::Xy)
             || scene.entities.values().any(|entity| {
@@ -314,6 +341,7 @@ impl Simulation {
             engine_physics::PhysicsCharacterEnvironmentPlugin.build(&mut builder)?;
             engine_physics::PhysicsRagdollPlugin.build(&mut builder)?;
         }
+        #[cfg(feature = "physics2d")]
         if builder
             .resource_scope(engine_physics2d::PHYSICS2D_STATE)
             .is_some()
@@ -327,6 +355,7 @@ impl Simulation {
         {
             engine_physics::PhysicsNavigationPlugin.build(&mut builder)?;
         }
+        #[cfg(feature = "physics2d")]
         if scene.entities.values().any(|entity| {
             entity
                 .components
@@ -337,6 +366,7 @@ impl Simulation {
         }) {
             engine_physics2d::PhysicsNavigation2dPlugin.build(&mut builder)?;
         }
+        #[cfg(feature = "physics2d")]
         if scene.entities.values().any(|e| {
             e.components
                 .contains_key(engine_physics2d::PLATFORMER_AGENT2D)
@@ -380,6 +410,18 @@ impl Simulation {
 
     /// Compose independent plugins without modifying this facade or engine internals.
     pub fn from_builder(builder: EngineBuilder, scene: Scene, seed: u64) -> Result<Self, String> {
+        #[cfg(not(feature = "physics2d"))]
+        for (id, entity) in &scene.entities {
+            for component in entity.components.keys() {
+                if PHYSICS2D_COMPONENTS.contains(&component.as_str())
+                    && !builder.model_registry().contains(component)
+                {
+                    return Err(format!(
+                        "feature_disabled: /entities/{id}/components/{component} requires the physics2d Cargo feature"
+                    ));
+                }
+            }
+        }
         Ok(Self {
             engine: builder.build(scene, seed)?,
         })
@@ -645,5 +687,119 @@ mod tests {
         player.parent = Some(parent);
         let run = Simulation::preview(scene, 1).unwrap();
         assert!(run.catalog()["systems"].as_array().unwrap().is_empty());
+    }
+}
+
+// Keep this dependency-free so disabled builds can explain unavailable authored
+// contracts. The enabled catalog coverage test guards against missing additions.
+#[cfg(any(test, not(feature = "physics2d")))]
+const PHYSICS2D_COMPONENTS: &[&str] = &[
+    "engine.body_mass2d@1",
+    "engine.body_motion2d@1",
+    "engine.character_controller2d@1",
+    "engine.character_motor2d@1",
+    "engine.character_platform2d@1",
+    "engine.collider2d@1",
+    "engine.collider_occluder2d@1",
+    "engine.controllable_character2d@1",
+    "engine.interactor2d@1",
+    "engine.interaction_target2d@1",
+    "engine.interaction_progress@1",
+    "engine.objective_game_flow2d@1",
+    "engine.navigation_agent2d@1",
+    "engine.navigation_agent_state2d@1",
+    "engine.navigation_carving2d@1",
+    "engine.navigation_crowd2d@1",
+    "engine.navigation_obstacle2d@1",
+    "engine.navigation_ownership2d@1",
+    "engine.navigation_shared_planning2d@1",
+    "engine.physics2d.behavior_interactions@1",
+    "engine.physics2d.settings@1",
+    "engine.physics2d.state@1",
+    "engine.physics_joint2d@1",
+    "engine.physics_joint_state2d@1",
+    "engine.physics_material2d@1",
+    "engine.platformer_agent2d@1",
+    "engine.platformer_graph2d@1",
+    "engine.platformer_state2d@1",
+    "engine.rigid_body2d@1",
+    "engine.tile_collider2d@1",
+    "engine.top_down_controller2d@1",
+    "engine.top_down_motor2d@1",
+];
+
+#[cfg(test)]
+mod physics2d_selection_tests {
+    use super::*;
+
+    #[cfg(feature = "physics2d")]
+    #[test]
+    fn disabled_component_list_covers_physics_catalog() {
+        let mut builder = EngineBuilder::new();
+        let base = builder.model_registry().catalog();
+        engine_physics2d::Physics2dTypesPlugin
+            .build(&mut builder)
+            .unwrap();
+        engine_physics2d::Physics2dBehaviorTypesPlugin
+            .build(&mut builder)
+            .unwrap();
+        for component in builder.model_registry().catalog()["components"]
+            .as_object()
+            .unwrap()
+            .keys()
+        {
+            if base["components"].get(component).is_some() {
+                continue;
+            }
+            assert!(
+                PHYSICS2D_COMPONENTS.contains(&component.as_str()),
+                "missing disabled-feature diagnostic for {component}"
+            );
+        }
+    }
+
+    #[cfg(not(feature = "physics2d"))]
+    #[test]
+    fn disabled_components_and_character_report_feature_requirement() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let scene: Scene = serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "id": "00000000-0000-4000-8000-000000000002", "label": "Physics selection",
+            "entities": {id: {"label": "Body", "parent": null, "components": {"engine.rigid_body2d@1": {}}}}
+        })).unwrap();
+        let registry = application_registry().unwrap();
+        assert!(!registry.contains("engine.rigid_body2d@1"));
+        assert!(registry.contains(engine_features::NAVIGATION_GRID2D));
+        let diagnostics = parse_scene(&serde_json::to_string(&scene).unwrap()).unwrap_err();
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.code == "feature_disabled" && d.path.ends_with("engine.rigid_body2d@1"))
+        );
+        let error = Simulation::from_builder(EngineBuilder::new(), scene.clone(), 1)
+            .err()
+            .unwrap();
+        assert!(error.contains("feature_disabled"));
+        assert!(error.contains(id));
+        // Optional fallback registration does not override an independent
+        // factory that supplies its own component implementation.
+        #[derive(Clone, engine_core::Component, serde::Serialize, serde::Deserialize)]
+        struct RegisteredBody {}
+        let mut custom = EngineBuilder::new();
+        custom
+            .register_component::<RegisteredBody>(
+                "engine.rigid_body2d@1",
+                serde_json::json!({"fields": {}}),
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert!(Simulation::from_builder(custom, scene, 1).is_ok());
+        let error = recipes::ControllableCharacterPlugin
+            .build(&mut EngineBuilder::new())
+            .unwrap_err();
+        assert!(error.contains("physics2d Cargo feature"));
+        assert_eq!(
+            recipes::character_recipe_descriptor(&serde_json::json!({}))["feature_enabled"],
+            false
+        );
     }
 }

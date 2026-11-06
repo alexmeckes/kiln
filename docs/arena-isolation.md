@@ -1,7 +1,7 @@
 # Explicit arena compatibility
 
 Independent games no longer need the bundled arena simulation or its schema.
-`engine_runtime` has no default features. Its optional `bundled-arena` feature
+`engine_runtime` enables `physics2d` by default. Its optional `bundled-arena` feature
 selects the legacy game; the selected application factory remains authoritative
 in either configuration.
 
@@ -39,7 +39,9 @@ engine_runtime = { path = "/sdk/crates/engine_runtime" }
 engine_web = { path = "/sdk/crates/engine_web", default-features = false, features = ["webgpu", "webgl"] }
 ```
 
-`engine new` scaffolding and the checked-in reference games use this arrangement.
+`engine new` scaffolding also disables runtime defaults and lets engine-managed
+builds select `physics2d`. See [physics selection](build-identities.md#omit-2d-physics-from-a-3d-game).
+The checked-in reference games use explicit host defaults.
 Existing authored wrappers require the same explicit edit; building a game does
 not silently rewrite its source manifests. Preserve its game dependency features,
 profiles and patches. Reconcile its lock through the normal project build flow.

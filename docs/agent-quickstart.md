@@ -43,6 +43,9 @@ explicitly when required:
 "$ENGINE" build --project "$PROJECT" --profile dev
 ```
 
+For a 3D-only game, [select `physics2d = false`](build-identities.md#omit-2d-physics-from-a-3d-game)
+and remove the 2D dependency from its factory and wrapper manifests before building.
+
 `project`, ordinary `inspect`, `schema`, `scenario` and `test` may build a missing
 or stale application. `build-status`, `test-suite`, `doctor`, source-only `inspect`,
 `discover` and `query` never build; registry-dependent checks require a current

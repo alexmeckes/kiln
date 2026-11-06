@@ -208,6 +208,22 @@ impl Project {
         if let Some(result) = dispatch {
             return result;
         }
+        #[cfg(not(feature = "physics2d"))]
+        if matches!(
+            &request,
+            CharacterRequest::PrepareGameFlow { .. }
+                | CharacterRequest::ValidateGameFlow { .. }
+                | CharacterRequest::PrepareInteraction { .. }
+                | CharacterRequest::ValidateInteraction { .. }
+                | CharacterRequest::PrepareControllable { .. }
+                | CharacterRequest::ValidateControllable { .. }
+        ) {
+            return Err(CliError::new(
+                "feature_disabled",
+                "Local 2D character recipes require 2D physics. Enable build.physics2d in engine.toml and rebuild the project",
+                json!({"feature":"physics2d", "setting":"build.physics2d"}),
+            ));
+        }
         // Retarget preparation must not recover a pending durable write while
         // reporting a read-only result. Legacy inspect/prepare keep their contract.
         let _guard = if observed {
@@ -863,4 +879,27 @@ pub(crate) fn validate_bindings_with(
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, not(feature = "physics2d")))]
+mod disabled_recipe_tests {
+    use super::*;
+
+    #[test]
+    fn recipe_requests_report_disabled_feature_before_reading_scene() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = Project::open(directory.path()).unwrap();
+        for operation in [
+            "validate_controllable",
+            "validate_interaction",
+            "validate_game_flow",
+        ] {
+            let request =
+                serde_json::from_value(json!({"operation":operation,"scene":"missing.scene.json"}))
+                    .unwrap();
+            let error = project.character(request).unwrap_err();
+            assert_eq!(error.code, "feature_disabled");
+            assert_eq!(error.details["feature"], "physics2d");
+        }
+    }
 }

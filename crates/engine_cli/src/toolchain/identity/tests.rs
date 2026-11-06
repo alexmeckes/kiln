@@ -141,10 +141,25 @@ fn caller_jobs_do_not_change_identity_but_project_jobs_and_compiler_flags_do() {
             .map(|key| (key.clone(), domain(key)))
             .collect(),
         boundary: Default::default(),
-        settings: super::super::BuildSettings { jobs: 3 },
+        settings: super::super::BuildSettings {
+            jobs: 3,
+            ..Default::default()
+        },
     };
     let jobs = sources.with_environment(BuildProfile::Dev, BTreeMap::new());
     assert_ne!(before.identities.simulation, jobs.identities.simulation);
+    sources.settings = super::super::BuildSettings {
+        physics2d: false,
+        ..Default::default()
+    };
+    let physics = sources.with_environment(BuildProfile::Dev, BTreeMap::new());
+    assert_ne!(before.identities.simulation, physics.identities.simulation);
+    assert_ne!(before.identities.native, physics.identities.native);
+    assert_ne!(before.identities.wasm, physics.identities.wasm);
+    assert_ne!(
+        before.configuration["physics2d"],
+        physics.configuration["physics2d"]
+    );
     sources.settings = Default::default();
     let flags = sources.with_environment(
         BuildProfile::Dev,

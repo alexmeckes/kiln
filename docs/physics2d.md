@@ -1,5 +1,8 @@
 # Dedicated 2D physics
 
+Project builds enable 2D physics by default. A 3D-only project can exclude its
+compiler dependencies with the [physics selection setting](build-identities.md#omit-2d-physics-from-a-3d-game).
+
 Install `engine_physics2d::Physics2dPlugin` in a game factory to simulate XY rigid
 bodies. `Physics2dTypesPlugin` registers the same authoring schemas and ownership
 checks without a solver. The system is named `physics2d.step` and uses the engine's

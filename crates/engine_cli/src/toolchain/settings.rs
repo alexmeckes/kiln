@@ -9,11 +9,16 @@ use std::{collections::BTreeMap, path::Path, process::Command};
 #[serde(default, deny_unknown_fields)]
 pub struct BuildSettings {
     pub jobs: u16,
+    /// Retain 2D physics unless a 3D-only project explicitly opts out.
+    pub physics2d: bool,
 }
 
 impl Default for BuildSettings {
     fn default() -> Self {
-        Self { jobs: 2 }
+        Self {
+            jobs: 2,
+            physics2d: true,
+        }
     }
 }
 
@@ -61,15 +66,36 @@ mod tests {
     #[test]
     fn settings_are_bounded_and_override_the_child_environment() {
         assert_eq!(toml::from_str::<BuildSettings>("").unwrap().jobs, 2);
+        assert!(toml::from_str::<BuildSettings>("").unwrap().physics2d);
+        assert!(
+            !toml::from_str::<BuildSettings>("physics2d = false")
+                .unwrap()
+                .physics2d
+        );
+        assert!(toml::from_str::<BuildSettings>("physics2d = 'false'").is_err());
+        assert!(
+            serde_json::from_str::<BuildSettings>(r#"{"jobs":2}"#)
+                .unwrap()
+                .physics2d
+        );
         for jobs in [0, 65, u16::MAX] {
             assert_eq!(
-                BuildSettings { jobs }.validate().unwrap_err().code,
+                BuildSettings {
+                    jobs,
+                    ..Default::default()
+                }
+                .validate()
+                .unwrap_err()
+                .code,
                 "invalid_manifest"
             );
         }
         assert!(toml::from_str::<BuildSettings>("jobs = -1").is_err());
         assert!(toml::from_str::<BuildSettings>("job = 4").is_err());
-        let settings = BuildSettings { jobs: 3 };
+        let settings = BuildSettings {
+            jobs: 3,
+            ..Default::default()
+        };
         settings.validate().unwrap();
         let mut command = Command::new("cargo");
         command.env("CARGO_BUILD_JOBS", "99");

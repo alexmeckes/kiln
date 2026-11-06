@@ -79,8 +79,9 @@ wiring. These are separate from the reusable domain modules they install.
 
 ### Explicit optional compatibility
 
-The generic runtime has no default features or arena registrations. Stock hosts
+The generic runtime enables `physics2d` by default. Stock hosts
 explicitly enable `bundled-arena`; independent wrappers disable host defaults.
+Projects select the optional solver through [physics selection](build-identities.md#omit-2d-physics-from-a-3d-game).
 The optional runtime-to-game edge remains a source-compatibility boundary,
 checked by policy and by resolved production dependency graphs.
 

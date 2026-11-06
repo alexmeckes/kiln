@@ -7,8 +7,9 @@ edition = "2024"
 crate-type = ["cdylib", "rlib"]
 
 [features]
+physics2d = ["engine_runtime/physics2d"]
 bundled-arena = ["engine_runtime/bundled-arena", "engine_legacy/arena-schema"]
-default = ["webgpu", "bundled-arena"]
+default = ["physics2d", "webgpu", "bundled-arena"]
 webgpu = ["engine_render/webgpu"]
 webgl = ["engine_render/webgl"]
 
@@ -18,7 +19,7 @@ engine_assets.workspace = true
 engine_model = { path = "../engine_model" }
 engine_core.workspace = true
 engine_features.workspace = true
-engine_runtime = { path = "../engine_runtime" }
+engine_runtime = { path = "../engine_runtime", default-features = false }
 engine_platform.workspace = true
 engine_platform_host.workspace = true
 serde.workspace = true

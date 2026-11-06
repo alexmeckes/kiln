@@ -282,7 +282,7 @@ impl SourceObservation {
             settings,
         } = self;
         settings.normalize(&mut environment);
-        let context = json!({"execution_policy":1,"format_version":FORMAT_VERSION,"toolchain":crate::toolchain::prerequisites::rust_channel(),"bindgen":BINDGEN_VERSION,"profile":profile,"build_environment":environment,"native_os":std::env::consts::OS,"native_arch":std::env::consts::ARCH});
+        let context = json!({"execution_policy":1,"format_version":FORMAT_VERSION,"toolchain":crate::toolchain::prerequisites::rust_channel(),"bindgen":BINDGEN_VERSION,"profile":profile,"build_environment":environment,"physics2d":settings.physics2d,"native_os":std::env::consts::OS,"native_arch":std::env::consts::ARCH});
         let subset = |selected| {
             files
                 .iter()

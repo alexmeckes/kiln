@@ -27,8 +27,7 @@ fn ios_manifest(native: &str) -> Result<String, CliError> {
                 .map_err(|e| error(e.to_string()))?,
         ]),
     );
-    manifest["dependencies"]["engine_desktop"]["features"] =
-        toml::Value::Array(vec![toml::Value::String("mobile".into())]);
+    desktop::use_mobile_host(&mut manifest)?;
     toml::to_string(&manifest).map_err(|e| error(e.to_string()))
 }
 
@@ -180,7 +179,7 @@ mod tests {
     use super::*;
     #[test]
     fn ios_wrapper_preserves_custom_factory_dependency_and_profile() {
-        let source = "[package]\nname='wrapper'\nversion='0.1.0'\n[[bin]]\nname='engine-native'\npath='src/main.rs'\n[dependencies]\ngame={path='/game', default-features=false,features=['custom']}\nengine_desktop={path='/sdk',features=['native']}\n[profile.release]\nopt-level=2\n[patch.crates-io]\ncustom={path='/patched'}\n[workspace]\nresolver='3'";
+        let source = "[package]\nname='wrapper'\nversion='0.1.0'\n[[bin]]\nname='engine-native'\npath='src/main.rs'\n[dependencies]\ngame={path='/game', default-features=false,features=['custom']}\nengine_desktop={path='/sdk',features=['native','physics2d']}\n[profile.release]\nopt-level=2\n[patch.crates-io]\ncustom={path='/patched'}\n[workspace]\nresolver='3'";
         let original: toml::Value = toml::from_str(source).unwrap();
         let result: toml::Value = toml::from_str(&ios_manifest(source).unwrap()).unwrap();
         assert_eq!(
@@ -194,6 +193,10 @@ mod tests {
         assert_eq!(
             result["dependencies"]["engine_desktop"]["features"][0].as_str(),
             Some("mobile")
+        );
+        assert_eq!(
+            result["dependencies"]["engine_desktop"]["features"][1].as_str(),
+            Some("physics2d")
         );
         assert_ne!(
             IosPlatform::Simulator.triple(),

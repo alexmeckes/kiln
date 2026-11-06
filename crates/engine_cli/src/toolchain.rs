@@ -9,6 +9,7 @@ pub mod native_authoring;
 mod native_build;
 pub(crate) use android::{build_android_player, package_android_apk};
 mod identity;
+mod physics_selection;
 mod settings;
 pub use settings::BuildSettings;
 mod ios;
@@ -761,6 +762,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         .env_remove(cache_seed::SOURCE_VARIABLE)
         .current_dir(&root);
     manifest.build.apply(&mut metadata_command);
+    physics_selection::metadata_features(&manifest, &mut metadata_command)?;
     let metadata = metadata_command
         .output()
         .map_err(|e| prerequisites::start_error("cargo_metadata", &metadata_command, e))?;
@@ -1048,6 +1050,7 @@ fn validate_dependency_roots(
     manifest: &Manifest,
     graph: &Value,
 ) -> Result<(), CliError> {
+    physics_selection::validate_project(root, manifest, graph)?;
     for package in graph["packages"].as_array().into_iter().flatten() {
         if package["source"].is_null() {
             let file = Path::new(package["manifest_path"].as_str().unwrap_or(""));
@@ -1541,7 +1544,7 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
 }
 
 pub fn test_project(root: &Path) -> Result<Value, CliError> {
-    let (root, _) = manifest(root)?;
+    let (root, manifest) = manifest(root)?;
     let build = ensure_current_build(&root)?;
     // Observe the complete declaration before Rust tests: neither source edits
     // nor a new selection may silently replace the suite midway through a run.
@@ -1552,9 +1555,15 @@ pub fn test_project(root: &Path) -> Result<Value, CliError> {
     };
     let mut diagnostics = Vec::new();
     let rust_started = Instant::now();
+    let mut arguments = vec!["test", "--locked", "-p", "game"];
+    if physics_selection::supports_physics2d(&manifest.engine_path, "engine_cli")? {
+        // Select the wrapper too so the game tests see its runtime feature
+        // union, including an enabled physics2d feature from the host.
+        arguments.extend(["-p", "engine_project_native"]);
+    }
     let rust_tests = run_cargo(
         &root,
-        &["test", "--locked", "-p", "game"],
+        &arguments,
         build["identities"]["simulation"].as_str().unwrap(),
         build["identities"]["authoring"].as_str().unwrap(),
         &mut diagnostics,
@@ -1786,13 +1795,13 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         sdk_crate("engine_model")
     );
     let native = format!(
-        "{}[[bin]]\nname = \"engine_project\"\npath = \"src/main.rs\"\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {} }}\nengine_cli = {{ path = {}, default-features = false }}\n",
+        "{}[[bin]]\nname = \"engine_project\"\npath = \"src/main.rs\"\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {}, default-features = false }}\nengine_cli = {{ path = {}, default-features = false }}\n",
         package("engine_project_native"),
         sdk_crate("engine_runtime"),
         sdk_crate("engine_cli")
     );
     let web = format!(
-        "{}[lib]\ncrate-type = [\"cdylib\"]\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {} }}\nengine_web = {{ path = {}, default-features = false, features = [\"webgpu\", \"webgl\"] }}\nwasm-bindgen = \"={BINDGEN_VERSION}\"\n",
+        "{}[lib]\ncrate-type = [\"cdylib\"]\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {}, default-features = false }}\nengine_web = {{ path = {}, default-features = false, features = [\"webgpu\", \"webgl\"] }}\nwasm-bindgen = \"={BINDGEN_VERSION}\"\n",
         package("engine_project_web"),
         sdk_crate("engine_runtime"),
         sdk_crate("engine_web")

@@ -262,10 +262,9 @@ confirmation pair the full runtime declarations matched, including all 174
 component types and 31 systems. Warm timings varied; these results support a
 cold-build improvement, not a gameplay speedup.
 
-This is evidence for an explicit opt-out on 3D projects. The production SDK
-still includes 2D physics by default. Before shipping an option, wire it through
-both native and Wasm builds and verify that projects using 2D recipes keep their
-authoring commands. This experiment covers native CPU feedback only.
+The supported [physics selection setting](build-identities.md#omit-2d-physics-from-a-3d-game)
+now carries this choice through native and Wasm builds. The historical experiment
+above measured native CPU feedback on its pinned SDK revision.
 
 ## First browser submission
 

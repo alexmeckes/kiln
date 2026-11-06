@@ -1,10 +1,18 @@
+#[cfg(feature = "physics2d")]
 use super::*;
+#[cfg(feature = "physics2d")]
 use engine_core::Transform;
-use engine_features::{InputBinding, InputMap, SpriteAnimation, UiElement};
+use engine_features::InputBinding;
+#[cfg(feature = "physics2d")]
+use engine_features::{InputMap, SpriteAnimation, UiElement};
+#[cfg(feature = "physics2d")]
 use engine_model::{Diagnostic, Scene};
+#[cfg(feature = "physics2d")]
 use serde::de::DeserializeOwned;
+#[cfg(feature = "physics2d")]
 use std::collections::BTreeSet;
 
+#[cfg(feature = "physics2d")]
 fn read<T: DeserializeOwned>(
     scene: &Scene,
     id: &str,
@@ -33,6 +41,7 @@ fn read<T: DeserializeOwned>(
 
 /// This validates declared wiring, not arbitrary trusted callback side effects.
 /// It is shared by scene admission and the read-only authoring operation.
+#[cfg(feature = "physics2d")]
 pub fn validate_character_wiring(scene: &Scene, pause_action: &str) -> Vec<Diagnostic> {
     let mut d = Vec::new();
     let actors: Vec<_> = scene

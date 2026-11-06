@@ -215,6 +215,7 @@ fn locked_dependencies(
         .env_remove(super::cache_seed::SOURCE_VARIABLE)
         .current_dir(root);
     manifest.build.apply(&mut command);
+    super::physics_selection::build_features(manifest, CargoPhase::NativeBuild, &mut command)?;
     let metadata = command
         .output()
         .map_err(|cause| prerequisites::start_error("cargo_metadata", &command, cause))?;

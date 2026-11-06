@@ -9,8 +9,9 @@ name = "engine"
 path = "src/main.rs"
 
 [features]
+physics2d = ["dep:engine_physics2d", "engine_runtime/physics2d", "engine_desktop/physics2d"]
 bundled-arena = ["engine_runtime/bundled-arena", "engine_legacy/arena-schema"]
-default = ["bundled-arena"]
+default = ["physics2d", "bundled-arena"]
 native-capture = ["engine_desktop/capture"]
 
 [dependencies]
@@ -18,13 +19,13 @@ engine_platform_host.workspace = true
 engine_legacy.workspace = true
 engine_assets.workspace = true
 engine_physics.workspace = true
-engine_physics2d.workspace = true
+engine_physics2d = { workspace = true, optional = true }
 glam.workspace = true
 engine_desktop = { workspace = true, default-features = false, features = ["capabilities"] }
 engine_core = { path = "../engine_core" }
 engine_features = { path = "../engine_features" }
 engine_model = { path = "../engine_model" }
-engine_runtime = { path = "../engine_runtime" }
+engine_runtime = { path = "../engine_runtime", default-features = false }
 clap.workspace = true
 fs2.workspace = true
 serde.workspace = true

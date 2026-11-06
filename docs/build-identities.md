@@ -30,6 +30,63 @@ Engine-managed builds default to two Cargo jobs. Set the project's limit once in
 jobs = 2
 ```
 
+### Omit 2D physics from a 3D game
+
+The `physics2d` build setting defaults to `true`. A 3D-only game can omit
+the dedicated 2D solver from native feedback, Wasm and exported players.
+
+```toml
+# engine.toml
+[build]
+physics2d = false
+```
+
+Cargo features are additive. Set `default-features = false` on the
+`engine_runtime`, `engine_cli` and `engine_web` dependencies in the native
+and web wrappers. Retain the web renderer features.
+
+```toml
+# app_native/Cargo.toml
+engine_runtime = { path = "/sdk/crates/engine_runtime", default-features = false }
+engine_cli = { path = "/sdk/crates/engine_cli", default-features = false }
+
+# app_web/Cargo.toml
+engine_runtime = { path = "/sdk/crates/engine_runtime", default-features = false }
+engine_web = { path = "/sdk/crates/engine_web", default-features = false, features = ["webgpu", "webgl"] }
+```
+
+The game factory must use only the selected physics dimension. Remove its
+`engine_physics2d` dependency and 2D plugin registrations when converting a
+starter to 3D-only. Keep `engine_physics` and its 3D registrations. Other game
+dependencies can also enable the 2D solver. Before compiling,
+`physics2d_dependency_enabled` reports the enabling dependency chain when the
+setting conflicts with the resolved application graph. Disabled 2D recipe and
+platformer requests report `feature_disabled`.
+
+Engine-managed builds enable the host `physics2d` Cargo feature when the setting
+is true. Direct Cargo callers select this feature explicitly if they disable
+host defaults. The setting appears in `build_settings.physics2d` and contributes
+to simulation, native, Wasm and cache compatibility. Rebuild after changing it.
+Checkpoint restoration requires matching simulation identities.
+
+The Rust test command selects the native wrapper alongside the game so both
+use the selected runtime features. Explicit test-only dependencies can still
+enable their own 2D physics code during Rust tests.
+
+Verify both dimensions with the existing Workshop and Engine Lab fixtures.
+
+```sh
+python3 scripts/check-physics-selection.py --output /tmp/physics-selection-new
+```
+
+The check records actual native/Wasm compiler invocations and compares gameplay
+and save continuations. Workshop also runs iteration UI checks; the Engine Lab
+control runs declared tests and simulation parity, not UI layout acceptance.
+By default, the check retires each private compiler cache before starting the
+next fixture.
+
+### Cargo execution limits
+
 Build, test, discovery/status and export use the same effective setting. The
 caller does not need to export `CARGO_BUILD_JOBS`: unset, different or invalid
 caller values do not change freshness. `build_settings.jobs` reports the effective

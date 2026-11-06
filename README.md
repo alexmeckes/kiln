@@ -212,6 +212,10 @@ Engine commands default to two Cargo jobs. The optional `[build]` table in
 not change freshness. Build status reports the effective setting and named
 file/configuration invalidations. See [build settings](docs/build-identities.md#stable-project-build-settings).
 
+For a 3D-only game, `[build] physics2d = false` can omit the dedicated 2D
+solver from native and Wasm builds. Prepare the wrapper dependencies and game
+factory as described in [physics selection](docs/build-identities.md#omit-2d-physics-from-a-3d-game).
+
 `engine dev` watches code and reloads Studio after a successful build; a failed
 build retains the previous working application and reports compiler diagnostics.
 Use `engine build-status --project ../my-game` to inspect freshness without
