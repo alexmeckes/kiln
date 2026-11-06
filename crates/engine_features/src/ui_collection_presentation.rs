@@ -295,7 +295,7 @@ pub(crate) fn present(
     let bitmap_font = options
         .bitmap
         .as_ref()
-        .map(|b| crate::ui_bitmap_font::read(source, &b.font))
+        .map(|b| crate::ui_bitmap_font::PreparedBitmapFont::read(source, &b.font))
         .transpose()?;
     let mut glyphs = 0usize;
     let mut paint_cell = |cell: &mut UiCollectionCell,
@@ -395,7 +395,7 @@ pub(crate) fn present(
                 continue;
             }
             let report = if let Some(bitmap) = &bitmap_font {
-                measure_bitmap_text(&options, label, paint.color.unwrap(), rect[2], bitmap)?
+                bitmap.measure(&options, label, paint.color.unwrap(), rect[2])?
             } else if let Some((hash, bytes)) = &font {
                 measure_shaped_text(
                     &options,
