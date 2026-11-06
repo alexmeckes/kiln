@@ -155,8 +155,9 @@ impl CargoArtifacts {
 
 /// Give a Cargo child its private target directory as an argument. Compiler
 /// caches such as sccache key on every `CARGO_*` variable rustc inherits but
-/// ignore output paths in arguments, so an environment variable would stop
-/// two projects from sharing compiled SDK and registry crates.
+/// ignore output paths in arguments, so an environment variable would stop any
+/// crate from sharing across projects. Only crates free of target paths share:
+/// `docs/build-storage.md` records the two that remain.
 pub(super) fn target_dir(command: &mut Process, directory: &Path) {
     command
         .arg("--target-dir")

@@ -18,6 +18,17 @@ exports, saves, selected builds and authored files were retained.
   tests and exports. Use `engine.toml` `[build].jobs` (1–64) to change the limit;
   caller `CARGO_BUILD_JOBS` does not invalidate a publication. Direct Cargo commands
   still need their own job limit. See [stable settings](build-identities.md#stable-project-build-settings).
+- Engine-managed Cargo children take their private target as `--target-dir` and
+  no `CARGO_TARGET_DIR` variable, so a `RUSTC_WRAPPER` compiler cache such as
+  sccache can reuse its entries when a project keeps its target path. Between two
+  project directories sharing stops at target paths compiled into artifacts:
+  `serde_core` embeds its `OUT_DIR`, so every crate built against it recompiles,
+  which includes every `engine_*` crate; on macOS a proc-macro records its output
+  path as its install name, so crates that use one directly recompile too. With
+  sccache 0.19, `engine build --profile dev` of a second scaffolded game hit
+  264 of 389 cacheable requests (68 %), none of them `engine_*` crates. `RUSTC_WRAPPER`
+  stays an identity input, so the wrapper must be the same in every shell that
+  builds one project.
 - Keep one warm `.engine/target` per active game. Use `engine verify --mode
 iteration` during edits and full verification at acceptance boundaries.
 - Keep the SDK's `target` while actively developing; inspect its size at task
