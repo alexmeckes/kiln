@@ -61,12 +61,14 @@ fn findings(report: &Value) -> &Vec<Value> {
 }
 /// Findings without live measurements: `build_storage_low` reports the free bytes of the disk
 /// the test runs on, which moves between two doctor calls. The finding, its code, message and
-/// expected minimum stay compared; only that live `actual` is dropped on both sides.
+/// expected minimum stay compared; only the live `actual` (the finding's own field and its copy
+/// in `details`) is dropped on both sides.
 fn stable_findings(report: &Value) -> Value {
     let mut findings = report["findings"].clone();
     for finding in findings.as_array_mut().unwrap() {
         if finding["code"] == "build_storage_low" {
             finding["actual"] = Value::Null;
+            finding["details"]["actual"] = Value::Null;
         }
     }
     findings
