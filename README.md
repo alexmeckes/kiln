@@ -477,6 +477,7 @@ Verification checks native gameplay before building Wasm, so scenario and save f
 
 Resume interrupted verification with `--resume OLD/report.json --output NEW`;
 matching accepted stages are reused after fresh source, tool and artifact checks.
+Identical native scenario results are reused across verification stages; Rust tests and Wasm replay still run.
 See [resume and fixture cache retention](docs/game-verification.md#resume-interrupted-verification).
 
 Run a static target check before building or exporting. It reports missing

@@ -250,6 +250,27 @@ mod tests {
     use super::*;
     use clap::Parser;
 
+    #[test]
+    fn rust_test_scope_is_explicit_and_default_keeps_scenarios() {
+        use crate::{Cli, Command};
+        assert!(matches!(
+            Cli::try_parse_from(["engine", "test"]).unwrap().command,
+            Command::Test {
+                rust_only: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["engine", "test", "--rust-only"])
+                .unwrap()
+                .command,
+            Command::Test {
+                rust_only: true,
+                ..
+            }
+        ));
+    }
+
     fn suite_fixture(count: usize, ticks: u32) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         let tests = (0..count)

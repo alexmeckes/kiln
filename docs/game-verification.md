@@ -117,12 +117,41 @@ batch evidence, including assertions and save-continuation witnesses. This keeps
 large saves from hiding the failed scenario in the command's compact diagnostics.
 
 The gate pins the discovered scenario bytes, preserves assertions, input and
-checkpoint boundaries, and requests compact output. Batches obey the existing
+checkpoint boundaries, and retains full output for reuse. Batches obey the existing
 50-case/100,000-total-tick bounds and at most a 120-second worker deadline.
 Each case gets a fresh runtime. Complete verification still runs Rust tests,
-paired-native scenarios and exact Wasm/save comparisons. The paired dev build
+declared scenarios and exact Wasm/save comparisons. The paired dev build
 uses the same private Cargo cache as native feedback; it should not recompile
 unchanged native artifacts.
+
+### Reuse native scenario evidence
+
+Within a run, the native gate writes a digest-pinned index of its exact requests
+and full batch results. The test and parity stages share one reader that checks
+the original suite revisions, complete authored-file inventory, source identity,
+executable bytes and request. New authored files also invalidate the evidence.
+Only an exact match can replace native execution. Wasm still runs and compares
+complete state, live UI observations and save continuation.
+
+Rust tests run independently through `engine test --rust-only --project GAME`.
+That command explicitly reports `scope: "rust_tests"` and
+`scenario_tests: "not_run"`; the ordinary `engine test` still runs both Rust
+tests and the declared scenario suite. The verifier combines Rust-test evidence
+with the accepted native scenarios, and retains both reports.
+
+A parity request that adds a checkpoint to a scenario without one runs natively
+again: it is a different request. An incompatible native binary also requires
+execution. Missing or modified indexed files, changed suite revisions and bad
+digests are failures, not permission to accept incomplete evidence. Standalone
+test/parity helpers without an evidence index execute their native scenarios.
+`report.json` exposes `native_scenario_work` counts for reuse and execution in
+both stages. Resuming preserves and rechecks the original index and attachments.
+
+In the 12-case Workshop fixture, the former three native passes execute 36 cases.
+Reuse reduces that to 15: the 12-case early gate plus three parity cases that add
+an undeclared checkpoint. Rust tests and all 12 Wasm/save comparisons still run.
+This is an execution-count measurement; busy-host wall times are not a portable
+speed guarantee.
 
 Reproduce the ordering, early-failure and native-compilation-reuse checks on an
 idle, explicitly owned existing fixture:

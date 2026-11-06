@@ -1544,6 +1544,15 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
 }
 
 pub fn test_project(root: &Path) -> Result<Value, CliError> {
+    test_project_scope(root, false)
+}
+
+/// Independent Rust-test evidence for coordinators that already own scenario results.
+pub fn test_rust_project(root: &Path) -> Result<Value, CliError> {
+    test_project_scope(root, true)
+}
+
+fn test_project_scope(root: &Path, rust_only: bool) -> Result<Value, CliError> {
     let (root, manifest) = manifest(root)?;
     let build = ensure_current_build(&root)?;
     // Observe the complete declaration before Rust tests: neither source edits
@@ -1571,6 +1580,26 @@ pub fn test_project(root: &Path) -> Result<Value, CliError> {
         CargoPhase::RustTests,
     )?;
     let rust_seconds = rust_started.elapsed().as_secs_f64();
+    if rust_only {
+        // Rust test callbacks may edit sources or change the selected build.
+        // This scope never substitutes a new suite for the original observation.
+        let _guard = project.observation_guard()?;
+        let current = observe_current_build(&root)?;
+        let current_suite = crate::regression_suite::observe(&root)?;
+        if current["build_id"] != build["build_id"] || current_suite.suite_id != suite.suite_id {
+            return Err(CliError::new(
+                "test_inputs_changed",
+                "Build or declared suite changed during Rust tests",
+                json!({}),
+            ));
+        }
+        return Ok(
+            json!({"passed":true,"scope":"rust_tests","scenario_tests":"not_run",
+            "build_id":build["build_id"],"suite_id":suite.suite_id,"rust_tests":"passed",
+            "rust_test_output":rust_tests.report.summary(),"diagnostics":diagnostics,
+            "test_timings_seconds":{"rust":rust_seconds,"scenarios":0}}),
+        );
+    }
     let scenario_started = Instant::now();
     let _scenarios_progress = PhaseProgress::start("scenarios");
     let args = json!({"build_id":build["build_id"], "suite_id":suite.suite_id});

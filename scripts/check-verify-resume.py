@@ -47,6 +47,8 @@ class ResumeTests(unittest.TestCase):
         atomic_json(self.args.output / 'build.json', {'ok': True, 'result': self.status})
         self.receipts.accepted('build', ['engine', 'build'], self.status)
         atomic_json(self.args.output / 'test.json', {'ok': True, 'result': {'passed': True}})
+        (self.args.output / 'test').mkdir()
+        atomic_json(self.args.output / 'test/report.json', {'passed': True})
         self.receipts.accepted('test', ['engine', 'test'])
         atomic_json(self.args.output / 'report.json', {'passed': False, 'stages': []})
 
@@ -261,7 +263,7 @@ pub=project/'.engine/builds'/('a'*64)
 status={'status':'ready','stale':False,'current_source_hash':'source','source_hash':'source',
         'build_id':'a'*64,'native':str(pub/'native'),'web':str(pub/'web'),'profile':'dev'}
 if command in ('build','build-status'): result=status
-elif command=='test-suite': result={'suite_id':'suite','case_count':1,'cases':[{'path':'case.json','revision':hashlib.sha256((project/'case.json').read_bytes()).hexdigest()}]}
+elif command=='test-suite': result={'suite_id':'suite','manifest_revision':'manifest','case_count':1,'cases':[{'path':'case.json','revision':hashlib.sha256((project/'case.json').read_bytes()).hexdigest()}]}
 elif command=='feedback':
     assert '--batch' in a and '--request' in a
     result={'passed':True,'scope':'native_feedback_batch','acceptance':False,'case_count':1,
@@ -273,7 +275,9 @@ elif command=='ui-checks.mjs':
     print(json.dumps({'viewports':[[1280,720]],'allow':[]}));sys.exit(0)
 else:
     out=Path(a[a.index('--output')+1]);out.mkdir()
-    if command=='verify-ui.mjs':
+    if command=='verify-tests.mjs':
+        result={'passed':True,'build_id':'a'*64,'suite_id':'suite','rust_tests':'passed','tests':[{'path':'case.json','result':{'passed':True}}]}
+    elif command=='verify-ui.mjs':
         result={'passed':True,'policy':{'viewports':[[1280,720]]},'cases':[{'scene':'scene.json','viewport':[1280,720],'passed':True}]}
     elif command=='verify-simulation.mjs':
         if (root/'hang').exists(): time.sleep(30)
@@ -297,7 +301,7 @@ print(json.dumps({'ok':True,'result':result}))
             self.assertEqual(report['reused_stages'], ['native-feedback','build','test','ui'])
             calls = (root/'calls').read_text().splitlines()
             self.assertEqual(calls.count('build'), 1)
-            self.assertEqual(calls.count('test'), 1)
+            self.assertEqual(calls.count('verify-tests.mjs'), 1)
             self.assertEqual(calls.count('feedback'), 1)
             self.assertEqual(calls.count('verify-ui.mjs'), 1)
             self.assertEqual(calls.count('verify-simulation.mjs'), 2)

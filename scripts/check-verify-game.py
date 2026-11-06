@@ -39,11 +39,6 @@ class FakeRunner(workflow.Runner):
             return {"suite_id": "changed" if self.fault == "suite_edit" and stage == "suite-after-build" else "suite", "case_count": 0 if self.fault == "empty_suite" else len(self.paths), "cases": [{"path": p} for p in self.paths]}
         if stage == "discovery":
             return {"manifest": {"entry_scene": "scene.json", "tests": self.paths}, "scenes": [{"path":"scene.json"}]}
-        if stage == "test":
-            if self.fault == "source_edit":
-                (self.args.project / "test.json").write_text('{"changed":true}')
-            return {"passed": self.fault != "assertion", "build_id": "other" if self.fault == "test_build" else "dev",
-                    "rust_tests": "passed", "tests": [{"path": path, "result": {"passed": self.fault != "assertion"}} for path in (self.paths[:-1] if self.fault == "test_incomplete" else self.paths)]}
         if stage == "before-simulation" and self.fault == "sdk_edit":
             status["stale"] = True
         if stage == "export":
@@ -59,12 +54,23 @@ class FakeRunner(workflow.Runner):
 
     def command(self, name, command, **kwargs):
         self.calls.append(name)
+        self.stage = name
+        if name == "test":
+            if self.fault == "source_edit":
+                (self.args.project / "test.json").write_text('{"changed":true}')
+            output = self.args.output / "test"
+            output.mkdir(exist_ok=True)
+            (output / "report.json").write_text(json.dumps({"passed": self.fault != "assertion", "suite_id": "suite",
+                "build_id": "other" if self.fault == "test_build" else "dev", "rust_tests": "passed",
+                "tests": [{"path": p, "result": {"passed": self.fault != "assertion"}} for p in
+                          (self.paths[:-1] if self.fault == "test_incomplete" else self.paths)]}))
+            return
         if name == "native-feedback":
             output = self.args.output / "native-feedback"
             output.mkdir(exist_ok=True)
             if self.fault == "native_early":
                 raise workflow.Failure("native_feedback_failed", "Native assertion failed")
-            (output / "report.json").write_text(json.dumps({"passed": True, "acceptance": False,
+            (output / "report.json").write_text(json.dumps({"passed": True, "acceptance": False, "evidence_sha256": "a" * 64,
                 "source_hash": "changed" if self.fault == "native_sdk" else "source",
                 "suite_id": "suite", "case_count": len(self.paths), "cases": [{"path": p, "outcome": "passed",
                     "result": {"passed": self.fault != "native_result"}} for p in

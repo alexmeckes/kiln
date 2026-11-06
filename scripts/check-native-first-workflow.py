@@ -98,6 +98,17 @@ def main():
         report.update(accepted_seconds=seconds, first_passing_gameplay_seconds=passed['first_gameplay_result_seconds'],
                       scenario_count=passed['scenario_count'], paired_native_cargo=native_cargo,
                       build_work=passed.get('build_work'))
+        work = passed['native_scenario_work']
+        count = len(suite['cases'])
+        with_saves = sum(json.loads((project / row['path']).read_text()).get('checkpoint_at') is not None
+                         for row in suite['cases'])
+        require(work['declared_tests'] == {'native_reused': count, 'native_executed': 0},
+                'Declared tests repeated accepted native scenarios')
+        require(work['parity'] == {'native_reused': with_saves, 'native_executed': count - with_saves},
+                'Parity must reuse exact requests and execute missing save boundaries')
+        report['native_scenario_work'] = work
+        report['native_executions'] = count + work['declared_tests']['native_executed'] + work['parity']['native_executed']
+        report['previous_native_executions'] = 3 * count
         require(not (project / '.engine/target').exists(), 'Successful owned verification left its compiler cache')
         code, resumed, seconds = run('resumed', 'accepted')
         require(code == 0 and resumed['passed'] and resumed['reused_stages'] ==

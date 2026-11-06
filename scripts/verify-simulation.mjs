@@ -6,6 +6,7 @@ import { resolve, relative, isAbsolute, join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { loadNativeEvidence } from './native-verification-evidence.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const progress = (event) => console.error(JSON.stringify({ engine_progress: true, ...event }));
@@ -263,7 +264,7 @@ export function replayCase(Simulation, source, request, native, retain) {
     for (const candidate of restored) candidate.free();
   }
 }
-function confined(root, path) {
+export function confined(root, path) {
   const full = realpathSync(resolve(root, path)),
     rel = relative(root, full);
   assert(
@@ -331,6 +332,16 @@ async function main() {
     bindings.initSync({ module: wasm });
     report.native_sha256 = sha(readFileSync(native));
     report.wasm_sha256 = sha(wasm);
+    const evidence = loadNativeEvidence({
+      project,
+      path: options.get('native-evidence'),
+      digest: options.get('native-evidence-sha256'),
+      build,
+      suite,
+      nativeSha256: report.native_sha256,
+    });
+    report.native_reused = 0;
+    report.native_executed = 0;
     const timeout = Number(options.get('timeout-ms') ?? 120000);
     assert(Number.isInteger(timeout) && timeout >= 1 && timeout <= 3600000, 'Invalid timeout');
     let continued = 0;
@@ -397,11 +408,27 @@ async function main() {
         }
         phase('native');
         const nativeStarted = performance.now();
-        const observed = command(
-          native,
-          ['scenario', '--project', project, '--request', join(output, prefix + '-request.json')],
-          prefix + '-native',
-        );
+        const found = evidence.find(item, request);
+        const observed = found
+          ? found.result
+          : command(
+              native,
+              [
+                'scenario',
+                '--project',
+                project,
+                '--request',
+                join(output, prefix + '-request.json'),
+              ],
+              prefix + '-native',
+            );
+        row.native_reused = !!found;
+        if (found) {
+          row.native_evidence = found.evidence;
+          report.native_reused++;
+        } else {
+          report.native_executed++;
+        }
         row.native_seconds = (performance.now() - nativeStarted) / 1000;
         phase('scene');
         let source;
@@ -457,6 +484,7 @@ async function main() {
       continued > 0,
       'At least one scenario must continue for an input frame after its checkpoint',
     );
+    evidence.verifySources();
     report.passed = true;
   } catch (error) {
     report.error = String(error);

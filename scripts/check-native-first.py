@@ -30,7 +30,7 @@ class NativeGateTests(unittest.TestCase):
             path.write_bytes(raw)
             suite = {'case_count': 1, 'cases': [{'path': 'case.json', 'revision': hashlib.sha256(raw).hexdigest()}]}
             cases, pins = gate.prepare(project, suite)
-            self.assertEqual(cases[0]['scenario'], {**original, 'response': {'mode': 'compact'}})
+            self.assertEqual(cases[0]['scenario'], {**original, 'response': {'mode': 'full'}})
             gate.recheck(project, pins)
             path.write_bytes(raw + b' ')
             with self.assertRaises(gate.InvalidFeedback):

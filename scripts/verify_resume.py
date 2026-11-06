@@ -238,7 +238,7 @@ class Receipts:
             self.state['build'] = build_guard(value, self.args.project)
         output = self.args.output
         files = {name + '.json': digest(output / (name + '.json'))}
-        if name in ('native-feedback', 'ui', 'simulation'):
+        if name in ('native-feedback', 'test', 'ui', 'simulation'):
             files.update({name + '/' + p: h for p, h in tree(output / name).items()})
         self.state['stages'][name] = {'command': self.normalize(command, output), 'files': files}
         self.save()
@@ -281,7 +281,7 @@ class Receipts:
         for relative, expected in files.items():
             path = Path(relative)
             if path.is_absolute() or '..' in path.parts or not (relative == name + '.json' or
-                    (name in ('native-feedback', 'ui', 'simulation') and relative.startswith(name + '/'))):
+                    (name in ('native-feedback', 'test', 'ui', 'simulation') and relative.startswith(name + '/'))):
                 raise ResumeError('Receipt path is outside its stage')
             source = self.old_output / path
             if any(p.is_symlink() for p in [source, *source.parents] if p != self.old_output.parent):

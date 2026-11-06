@@ -387,6 +387,9 @@ pub enum Command {
     Test {
         #[arg(long, default_value = ".")]
         project: PathBuf,
+        /// Run Rust tests only; scenario evidence is not produced by this scope.
+        #[arg(long)]
+        rust_only: bool,
     },
     #[command(hide = true)]
     ProjectOperation {
@@ -954,7 +957,13 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::BuildStatus { project } => toolchain::status(&project),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Play(options) => play::run(options),
-        Command::Test { project } => toolchain::test_project(&project),
+        Command::Test { project, rust_only } => {
+            if rust_only {
+                toolchain::test_rust_project(&project)
+            } else {
+                toolchain::test_project(&project)
+            }
+        }
         Command::ProjectOperation { project, operation } => {
             toolchain::execute_bridge(&project, &operation)
         }
