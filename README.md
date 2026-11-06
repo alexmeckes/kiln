@@ -473,6 +473,9 @@ UI checks and native/Wasm save parity. `--mode iteration` skips exports and devi
 Authored UI checks use [bounded batch inspection](docs/ui.md#batch-authored-observations)
 to share scene admission across viewports while retaining every diagnostic and source guard.
 See [target selection and coverage](docs/game-verification.md#target-selection).
+Resume interrupted verification with `--resume OLD/report.json --output NEW`;
+matching accepted stages are reused after fresh source, tool and artifact checks.
+See [resume and fixture cache retention](docs/game-verification.md#resume-interrupted-verification).
 
 Run a static target check before building or exporting. It reports missing
 assets, source errors and prerequisites without compiling or starting gameplay:

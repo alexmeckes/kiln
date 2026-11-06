@@ -22,6 +22,10 @@ class FakeRunner(workflow.Runner):
         self.calls, self.fault = [], fault
         self.paths = ["test.json"]
 
+    def initialize_receipts(self):
+        # These workflow-order tests stub commands; resume has real-process tests.
+        pass
+
     def engine(self, stage, *command):
         self.calls.append(stage)
         self.stage = stage

@@ -83,8 +83,8 @@ process lifetime; only the final result establishes success.
 The report retains the development rebuild plan, actual artifact actions,
 compilation/staging timings and Cargo's fresh/compiled artifact counts. Rust test
 and scenario timings are separate. A `compiled` build action means Cargo ran;
-zero compiled artifacts means Cargo reused its outputs. Tests still execute on
-every verification. An unchanged verified bundle skips native/Wasm Cargo entirely.
+zero compiled artifacts means Cargo reused its outputs. Tests execute on
+every fresh verification; explicit resume can reuse a matching accepted result. An unchanged verified bundle skips native/Wasm Cargo entirely.
 Warm reuse clears the old publication's Cargo capture metadata so earlier compiler
 work cannot be mistaken for work done in the current attempt.
 
@@ -99,6 +99,70 @@ reused; full mode also runs export and browser checks.
 Individual scenario calls support [compact selected feedback](scenario-feedback.md).
 Verification always requests full snapshots and saves for exact parity, regardless
 of the response preference in a declared scenario.
+
+## Resume interrupted verification
+
+```sh
+engine verify --project GAME --mode iteration --output /tmp/check-1
+engine verify --project GAME --mode iteration \
+  --resume /tmp/check-1/report.json --output /tmp/check-2
+```
+
+Each attempt uses a **new** output directory. Keep the original report and its
+adjacent `.verify-session.json` and stage evidence. The runner writes these
+records atomically at stage boundaries and records a stage as reusable only after
+its semantic checks pass. A successful process exit alone is insufficient.
+
+Resume rechecks the original authored-file inventory, current SDK/project source
+identity, selected native/Wasm publication bytes, verifier sources, selected
+executables, environment (excluding shell bookkeeping) and target/mode/UI policy. Changed inputs,
+missing/corrupt evidence, or a possibly live previous child reject resume before
+reusing that evidence. Start a fresh verification after changing source; resume
+never replaces original guards with newer observations to claim an old result.
+
+Matching completed `build`, `test`, `ui` and `simulation` stages can be reused.
+An incomplete stage runs again, along with its downstream stages. Discovery,
+diagnostics and freshness checks always run. Full mode performs export and device
+checks again. Reports expose `reused_stages` and each reused row's original
+location; reused test timings are labeled as historical. Reuse is local evidence
+integrity checking for trusted projects, not an authenticated remote attestation.
+
+### Bounded cache retention for disposable fixtures
+
+Normal verification never deletes a game's development cache. Explicit fixture
+owners can opt into cleanup:
+
+```sh
+engine verify --project /tmp/my-fixture --mode iteration \
+  --owned-fixture --cache-retention-hours 2 --output /tmp/fixture-check-1
+```
+
+`--owned-fixture` refuses SDK/Git checkouts. It cleans that project's generated
+compiler cache on success, preserving publications, reports, authored files and
+saves. Its teardown uses the POSIX offline cleaner and requires `flock` and `lsof`;
+normal verification and evidence reuse do not require that cleanup mode.
+Failure retains the cache under a lease for 0.1–24 hours (default one hour),
+measured from the original attempt; resume does not extend the deadline. Use the
+same options when resuming. An expired lease rejects resume and makes the cache
+eligible for the ordinary explicit offline cleaner:
+
+```sh
+python3 scripts/clean-build-artifacts.py --project /tmp/my-fixture
+python3 scripts/clean-build-artifacts.py --project /tmp/my-fixture --apply
+```
+
+A fresh owned-fixture attempt after an edit can use the retained compiler cache,
+but inherits its original deadline and cannot extend it. Stage evidence still
+requires matching original guards and is never adopted by a fresh run.
+
+Expiry does not launch a background deletion process. Verification and maintenance
+share a lock; a live verifier prevents cleanup. Unexpired leases protect compiler
+caches even if a disposable proof's `finally` block invokes the cleaner.
+
+Fixture helpers can use `verify_resume.copy_authored_fixture`: it checks the full
+source tree and required manifests before copying, preserves authored prefabs and
+configuration, and excludes generated caches. Command stages also reject a path
+that would overwrite one of their file inputs with stdout/stderr.
 
 ## Choose the smallest useful feedback loop
 

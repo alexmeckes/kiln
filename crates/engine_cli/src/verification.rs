@@ -78,6 +78,15 @@ pub struct VerifyArgs {
     /// Fresh directory outside the project or inside .engine/evidence.
     #[arg(long)]
     pub output: PathBuf,
+    /// Previous report.json to resume; --output must still name a fresh directory.
+    #[arg(long)]
+    pub resume: Option<PathBuf>,
+    /// Own this disposable fixture's cache: clean on success, retain briefly after failure.
+    #[arg(long)]
+    pub owned_fixture: bool,
+    /// Retention from the original owned-fixture attempt, between 0.1 and 24 hours.
+    #[arg(long, default_value_t = 1.0)]
+    pub cache_retention_hours: f64,
     /// Iteration checks dev builds/tests/UI/parity/saves; full also exports and runs the target player.
     #[arg(long, value_enum, default_value = "full")]
     pub mode: VerifyMode,
@@ -109,6 +118,9 @@ pub fn capabilities() -> Value {
     json!({
         "command":"engine verify --project ROOT --target TARGET --output ROOT/.engine/evidence/NEW",
         "config":"verification.json",
+        "resume":"--resume PRIOR/report.json --output NEW; original sources, tools and build must still match",
+        "reusable_stages":["build","test","ui","simulation"],
+        "fixture_cache":"--owned-fixture; cleanup on success, bounded failure retention via --cache-retention-hours (0.1..24)",
         "default_mode":"full",
         "default_target":"web",
         "targets":{
@@ -151,6 +163,13 @@ pub fn run(args: VerifyArgs) -> Result<Value, CliError> {
             json!({"target":args.target.as_str(),"backend":backend}),
         ));
     }
+    if !(0.1..=24.0).contains(&args.cache_retention_hours) {
+        return Err(CliError::new(
+            "invalid_verification_options",
+            "Cache retention must be between 0.1 and 24 hours",
+            json!({}),
+        ));
+    }
     let (root, manifest) = toolchain::manifest(&args.project)?;
     let script = manifest.engine_path.join("scripts/verify-game.py");
     if !script.is_file() {
@@ -182,6 +201,18 @@ pub fn run(args: VerifyArgs) -> Result<Value, CliError> {
         .arg(args.timeout.to_string())
         .arg("--browser-timeout")
         .arg(args.browser_timeout.to_string());
+    if let Some(path) = args.resume {
+        command.arg("--resume").arg(path);
+    }
+    if args.owned_fixture {
+        command.arg("--owned-fixture");
+    }
+    // Preserve default verification against SDKs predating resume support.
+    if args.owned_fixture || args.cache_retention_hours != 1.0 {
+        command
+            .arg("--cache-retention-hours")
+            .arg(args.cache_retention_hours.to_string());
+    }
     if let Some(path) = args.config {
         command.arg("--config").arg(path);
     }
@@ -351,6 +382,45 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn resume_and_fixture_retention_are_explicit_options() {
+        let crate::Command::Verify(args) = crate::Cli::try_parse_from([
+            "engine",
+            "verify",
+            "--output",
+            "new",
+            "--resume",
+            "old/report.json",
+            "--owned-fixture",
+            "--cache-retention-hours",
+            "2",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("Wrong command")
+        };
+        assert_eq!(args.resume, Some(PathBuf::from("old/report.json")));
+        assert!(args.owned_fixture);
+        assert_eq!(args.cache_retention_hours, 2.0);
+        for invalid in ["0", "25", "NaN"] {
+            let crate::Command::Verify(args) = crate::Cli::try_parse_from([
+                "engine",
+                "verify",
+                "--output",
+                "new",
+                "--cache-retention-hours",
+                invalid,
+            ])
+            .unwrap()
+            .command
+            else {
+                panic!("Wrong command")
+            };
+            assert_eq!(run(args).unwrap_err().code, "invalid_verification_options");
+        }
     }
 
     #[test]

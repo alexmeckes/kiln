@@ -73,6 +73,13 @@ assumes the project is disposable. Other proof owners must adopt the same teardo
 when retaining a generated project; helpers that remove their whole temporary
 project already dispose of its cache.
 
+For disposable fixtures, [`engine verify --owned-fixture`](game-verification.md#resume-interrupted-verification)
+cleans compiler caches after success and retains them after interruption for a
+bounded interval (one hour by default, at most 24 hours from the original attempt).
+Offline maintenance respects this lease. Expiry makes caches eligible for the
+next cleanup; it does not run a background deletion process. Ordinary verification
+never opts an actively developed project into this policy.
+
 ## Offline maintenance command
 
 Stop project services, debugger/evaluation workers and Cargo first. Inspect:
@@ -88,7 +95,7 @@ It preserves every ID referenced by build-status files, plus the newest two
 publications per dev/release profile. `--keep-cache` prunes publications only;
 `--keep-builds N` changes the recent-history count (minimum one).
 
-The tool acquires nonblocking build, desktop-build and project locks, checks open
+The tool acquires nonblocking verification, build, desktop-build and project locks, checks open
 files/current directories with `lsof`, and recomputes its plan under those locks.
 Applying requires POSIX `flock` and `lsof`. Missing process inspection, in-use
 artifacts, symlinked roots, mounted cache directories, malformed status or invalid

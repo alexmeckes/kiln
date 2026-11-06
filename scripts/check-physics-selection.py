@@ -17,6 +17,7 @@ import sys
 import time
 
 from build_storage import finish_proof, require_build_space
+from verify_resume import copy_authored_fixture
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -38,18 +39,7 @@ def copy_fixture(project, source, *, disabled):
     declared = json.loads(re.search(r'^tests\s*=\s*(\[.*\])$', manifest_text, re.M)[1])
     if disabled:
         workshop.require_workshop_suite(declared)
-    project.mkdir()
-    for name in (*first.SOURCE_NAMES, 'prefabs', 'content', 'tools', 'verification.json'):
-        path = source / name
-        if not path.exists():
-            continue
-        workshop.require(not path.is_symlink(), f'Refusing symlink source: {path}')
-        if path.is_dir():
-            workshop.require(not any(item.is_symlink() for item in path.rglob('*')),
-                             f'Refusing symlink in source: {path}')
-            shutil.copytree(path, project / name, ignore=shutil.ignore_patterns('target', '.engine'))
-        else:
-            shutil.copy2(path, project / name)
+    copy_authored_fixture(source, project)
     config = project / 'engine.toml'
     text = config.read_text()
     workshop.require('[build]' not in text, 'Expected Workshop without a build override')
