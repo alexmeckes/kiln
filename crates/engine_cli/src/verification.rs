@@ -119,7 +119,7 @@ pub fn capabilities() -> Value {
         "command":"engine verify --project ROOT --target TARGET --output ROOT/.engine/evidence/NEW",
         "config":"verification.json",
         "resume":"--resume PRIOR/report.json --output NEW; original sources, tools and build must still match",
-        "reusable_stages":["build","test","ui","simulation"],
+        "reusable_stages":["native-feedback","build","test","ui","simulation"],
         "fixture_cache":"--owned-fixture; cleanup on success, bounded failure retention via --cache-retention-hours (0.1..24)",
         "default_mode":"full",
         "default_target":"web",

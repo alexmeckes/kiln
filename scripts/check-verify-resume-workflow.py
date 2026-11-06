@@ -88,15 +88,15 @@ os.execv({node!r}, [{node!r}, *sys.argv[1:]])
         initial = json.loads((first / 'report.json').read_text())
         require(not initial['passed'], 'Interrupted report claimed success')
         receipts = json.loads((first / '.verify-session.json').read_text())
-        require(set(receipts['stages']) == {'build', 'test', 'ui'}, 'Wrong completed-stage frontier')
+        require(set(receipts['stages']) == {'native-feedback', 'build', 'test', 'ui'}, 'Wrong completed-stage frontier')
         require((project / '.engine/target').exists(), 'Interrupted fixture cache was discarded')
         blocker.unlink()
         code, resumed = run('resumed', first)
         require(code == 0 and resumed['passed'], 'Resume failed; inspect retained reports')
-        require(resumed['reused_stages'] == ['build', 'test', 'ui'], 'Completed stages repeated')
+        require(resumed['reused_stages'] == ['native-feedback', 'build', 'test', 'ui'], 'Completed stages repeated')
         require(not (project / '.engine/target').exists(), 'Successful owned run left its compiler cache')
         code, replayed = run('replayed', output / 'resumed')
-        require(code == 0 and replayed['passed'] and replayed['reused_stages'] == ['build', 'test', 'ui', 'simulation'],
+        require(code == 0 and replayed['passed'] and replayed['reused_stages'] == ['native-feedback', 'build', 'test', 'ui', 'simulation'],
                 'Completed simulation evidence was not reused')
         source = project / 'game/src/lib.rs'
         original = source.read_bytes()

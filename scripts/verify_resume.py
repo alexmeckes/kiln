@@ -10,7 +10,7 @@ import sys
 import time
 
 VERSION = 1
-REUSABLE = ('build', 'test', 'ui', 'simulation')
+REUSABLE = ('native-feedback', 'build', 'test', 'ui', 'simulation')
 MAX_FILES = 10000
 MAX_BYTES = 512 * 1024 * 1024
 LEASE = 'verification-cache-lease.json'
@@ -238,7 +238,7 @@ class Receipts:
             self.state['build'] = build_guard(value, self.args.project)
         output = self.args.output
         files = {name + '.json': digest(output / (name + '.json'))}
-        if name in ('ui', 'simulation'):
+        if name in ('native-feedback', 'ui', 'simulation'):
             files.update({name + '/' + p: h for p, h in tree(output / name).items()})
         self.state['stages'][name] = {'command': self.normalize(command, output), 'files': files}
         self.save()
@@ -251,7 +251,7 @@ class Receipts:
             if skip:
                 skip = False
                 continue
-            if argument == '--timeout-ms':
+            if argument in ('--timeout-ms', '--timeout'):
                 skip = True
                 continue
             normalized.append('$OUTPUT/' + argument[len(prefix):] if argument.startswith(prefix) else argument)
@@ -259,6 +259,11 @@ class Receipts:
 
     def reuse(self, name, command):
         if name not in REUSABLE or not self.previous or not self.eligible:
+            return False
+        if name == 'native-feedback' and not self.previous.get('build'):
+            # A partial native attempt has no complete paired-artifact witness.
+            # Re-run the cheap gate, allowing Cargo to reuse its private cache.
+            self.eligible = False
             return False
         receipt = self.previous.get('stages', {}).get(name)
         if not receipt:
@@ -276,7 +281,7 @@ class Receipts:
         for relative, expected in files.items():
             path = Path(relative)
             if path.is_absolute() or '..' in path.parts or not (relative == name + '.json' or
-                    (name in ('ui', 'simulation') and relative.startswith(name + '/'))):
+                    (name in ('native-feedback', 'ui', 'simulation') and relative.startswith(name + '/'))):
                 raise ResumeError('Receipt path is outside its stage')
             source = self.old_output / path
             if any(p.is_symlink() for p in [source, *source.parents] if p != self.old_output.parent):

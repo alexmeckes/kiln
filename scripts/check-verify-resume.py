@@ -76,6 +76,14 @@ class ResumeTests(unittest.TestCase):
         with self.assertRaisesRegex(ResumeError, 'sources'):
             self.resumed()
 
+    def test_partial_native_gate_requires_a_completed_build_witness(self):
+        self.receipts.state.pop('build')
+        self.receipts.state['stages']['native-feedback'] = {'command': ['native'], 'files': {}}
+        self.receipts.save()
+        resumed = self.resumed()
+        resumed.observe(self.status)
+        self.assertFalse(resumed.reuse('native-feedback', ['native']))
+
     def test_verifier_change_rejected(self):
         (self.sdk / 'scripts/verify-game.py').write_text('new verifier')
         with self.assertRaisesRegex(ResumeError, 'tools'):
@@ -234,6 +242,7 @@ class ProcessWorkflowTests(unittest.TestCase):
             project = root / 'project'
             project.mkdir()
             (project / 'source.rs').write_text('original')
+            (project / 'case.json').write_text('{"path":"scene.json","ticks":1}')
             publication = project / '.engine/builds' / ('a' * 64)
             (publication / 'web/pkg').mkdir(parents=True)
             (publication / 'native').write_text('native bytes')
@@ -241,7 +250,7 @@ class ProcessWorkflowTests(unittest.TestCase):
             (root / 'hang').touch()
             tool = root / 'fake-tool'
             tool.write_text('#!' + sys.executable + '\n' + r"""
-import json,sys,time
+import json,sys,time,hashlib
 from pathlib import Path
 root=Path(__file__).parent
 project=root/'project'
@@ -252,7 +261,11 @@ pub=project/'.engine/builds'/('a'*64)
 status={'status':'ready','stale':False,'current_source_hash':'source','source_hash':'source',
         'build_id':'a'*64,'native':str(pub/'native'),'web':str(pub/'web'),'profile':'dev'}
 if command in ('build','build-status'): result=status
-elif command=='test-suite': result={'suite_id':'suite','case_count':1,'cases':[{'path':'case.json'}]}
+elif command=='test-suite': result={'suite_id':'suite','case_count':1,'cases':[{'path':'case.json','revision':hashlib.sha256((project/'case.json').read_bytes()).hexdigest()}]}
+elif command=='feedback':
+    assert '--batch' in a and '--request' in a
+    result={'passed':True,'scope':'native_feedback_batch','acceptance':False,'case_count':1,
+            'source_hash':'source','native_sha256':'native','cases':[{'id':'0','outcome':'passed','result':{'passed':True}}]}
 elif command=='doctor': result={'passed':True,'findings':[]}
 elif command=='project': result={'manifest':{'entry_scene':'scene.json','tests':['case.json']},'scenes':[{'path':'scene.json'}]}
 elif command=='test': result={'passed':True,'build_id':'a'*64,'suite_id':'suite','rust_tests':'passed','tests':[{'path':'case.json','result':{'passed':True}}]}
@@ -281,17 +294,18 @@ print(json.dumps({'ok':True,'result':result}))
                                             '--output',str(root/'second')], capture_output=True, timeout=20)
             self.assertEqual(second.returncode, 0, second.stderr.decode() + second.stdout.decode())
             report = json.loads((root/'second/report.json').read_text())
-            self.assertEqual(report['reused_stages'], ['build','test','ui'])
+            self.assertEqual(report['reused_stages'], ['native-feedback','build','test','ui'])
             calls = (root/'calls').read_text().splitlines()
             self.assertEqual(calls.count('build'), 1)
             self.assertEqual(calls.count('test'), 1)
+            self.assertEqual(calls.count('feedback'), 1)
             self.assertEqual(calls.count('verify-ui.mjs'), 1)
             self.assertEqual(calls.count('verify-simulation.mjs'), 2)
             third = subprocess.run(base + ['--timeout','5','--resume',str(root/'second/report.json'),
                                            '--output',str(root/'third')], capture_output=True, timeout=20)
             self.assertEqual(third.returncode, 0, third.stderr.decode() + third.stdout.decode())
             self.assertEqual(json.loads((root/'third/report.json').read_text())['reused_stages'],
-                             ['build','test','ui','simulation'])
+                             ['native-feedback','build','test','ui','simulation'])
 
 
 if __name__ == '__main__':

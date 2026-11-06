@@ -189,6 +189,8 @@ class Runner:
             "development_build", "declared_tests", "authored_ui", "simulation_parity_and_saves",
             "release_export", "browser", "final_freshness")}
         coverage["project_diagnostics"] = "not_completed"
+        coverage["native_gameplay"] = "not_completed"
+        self.started = time.monotonic()
         if args.target == "macos":
             coverage.pop("browser")
             coverage.update(package_integrity="not_completed", native_runtime_and_saves="not_completed")
@@ -221,6 +223,8 @@ class Runner:
             "passed", "mode", "target", "backend", "full_acceptance", "coverage", "browser_backend", "findings",
             "reused_stages", "resume_from")} | {
                 "report": str(self.args.output / "report.json"),
+                "first_gameplay_result_seconds": self.report.get("first_gameplay_result_seconds"),
+                "native_feedback_report": self.report.get("native_feedback_report"),
                 "export": self.report.get("export"), "error": self.report.get("error")}
 
     def initialize_receipts(self):
@@ -292,7 +296,7 @@ class Runner:
                 except ProcessLookupError:
                     pass
                 try:
-                    process.wait(timeout=5)
+                    process.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     process.kill() if os.name != "posix" else os.killpg(process.pid, signal.SIGKILL)
                     process.wait()
@@ -349,10 +353,13 @@ class Runner:
                 raise Failure("release_changed", "Exported release is no longer the current retained release")
 
     def record_failure(self, evidence):
+        if self.stage == "native-feedback":
+            self.report["first_gameplay_result_seconds"] = round(time.monotonic() - self.started, 3)
         self.report["passed"] = False
         self.report["full_acceptance"] = False
         self.report["error"] = {"stage": self.stage, **evidence}
         coverage_key = {"browser": "browser", "ui": "authored_ui",
+                        "native-feedback": "native_gameplay",
                         "simulation": "simulation_parity_and_saves"}.get(self.stage)
         if coverage_key in self.report["coverage"]:
             self.report["coverage"][coverage_key] = "failed"
@@ -392,7 +399,32 @@ class Runner:
             raise Failure("empty_suite", "Declare at least one meaningful scenario in engine.toml tests")
         self.report["suite_id"] = suite["suite_id"]
         self.report["scenario_count"] = suite["case_count"]
+        native_sources = inventory(args.project)
+        native_output = args.output / "native-feedback"
+        self.report["native_feedback_report"] = str(native_output / "report.json")
+        self.command("native-feedback", [sys.executable, ROOT / "scripts/verify-native-feedback.py",
+                     "--project", args.project, "--engine", args.engine,
+                     "--suite", args.output / "suite.json", "--output", native_output,
+                     "--timeout", str(args.timeout)], envelope=False)
+        native = json.loads((native_output / "report.json").read_text())
+        if (native.get("passed") is not True or native.get("acceptance") is not False
+                or native.get("suite_id") != suite["suite_id"]
+                or native.get("case_count") != suite["case_count"]
+                or [c.get("path") for c in native.get("cases", [])] != [c["path"] for c in suite["cases"]]
+                or not all(c.get("outcome") == "passed" and c.get("result", {}).get("passed") is True
+                           for c in native.get("cases", []))):
+            raise Failure("native_feedback_evidence_invalid", "Native feedback must cover the complete original suite")
+        require_same(native_sources, inventory(args.project))
+        if status.get("current_source_hash") and native.get("source_hash") != status["current_source_hash"]:
+            raise Failure("build_changed", "SDK/project inputs changed during native feedback")
+        if self.engine("suite-after-native", "test-suite")["suite_id"] != suite["suite_id"]:
+            raise Failure("suite_changed", "Declared tests changed during native feedback")
+        self.report["first_gameplay_result_seconds"] = round(time.monotonic() - self.started, 3)
+        self.report["coverage"]["native_gameplay"] = "passed"
+        self.accepted("native-feedback")
         build = self.engine("build", "build", "--profile", "dev")
+        if native.get("source_hash") and build.get("source_hash") != native["source_hash"]:
+            raise Failure("build_changed", "Paired build differs from the native feedback inputs")
         if self.receipts and self.report["stages"][-1].get("reused"):
             build = dict(build, build_reused=True, cargo_output=None,
                          successful_build_timings_ms=None,

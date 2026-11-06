@@ -25,6 +25,7 @@ For the development loop, use an explicit iteration run:
 
 | Check | `iteration` | `full` (default) |
 | --- | --- | --- |
+| Early native scenario and save checks | Required first | Required first |
 | Matching development native/Wasm build | Required | Required |
 | Target-aware doctor diagnostics | Required | Required |
 | Rust tests and declared scenarios | Required | Required |
@@ -84,7 +85,9 @@ The report retains the development rebuild plan, actual artifact actions,
 compilation/staging timings and Cargo's fresh/compiled artifact counts. Rust test
 and scenario timings are separate. A `compiled` build action means Cargo ran;
 zero compiled artifacts means Cargo reused its outputs. Tests execute on
-every fresh verification; explicit resume can reuse a matching accepted result. An unchanged verified bundle skips native/Wasm Cargo entirely.
+every fresh verification; explicit resume can reuse a matching accepted result.
+An unchanged verified bundle skips the paired build's native/Wasm Cargo work;
+the early gate uses the native feedback route and reports its own compilation counts.
 Warm reuse clears the old publication's Cargo capture metadata so earlier compiler
 work cannot be mistaken for work done in the current attempt.
 
@@ -97,8 +100,42 @@ edits still run validation, scenarios and parity even when compiled artifacts ar
 reused; full mode also runs export and browser checks.
 
 Individual scenario calls support [compact selected feedback](scenario-feedback.md).
-Verification always requests full snapshots and saves for exact parity, regardless
+The parity stage always requests full snapshots and saves, regardless
 of the response preference in a declared scenario.
+
+## Native gameplay first
+
+Both iteration and full verification run the declared scenarios through the
+existing CPU-only native feedback API **before** requesting a paired build.
+An assertion, startup or save-continuation failure stops the run at
+`native-feedback`; Wasm compilation, UI checks and export have not started.
+The report exposes `first_gameplay_result_seconds` and `native_feedback_report`.
+This measures the completed native gate, including preparation and compilation,
+not first frame latency. It is not full acceptance.
+The gate report keeps bounded case summaries; each case links to its complete
+batch evidence, including assertions and save-continuation witnesses. This keeps
+large saves from hiding the failed scenario in the command's compact diagnostics.
+
+The gate pins the discovered scenario bytes, preserves assertions, input and
+checkpoint boundaries, and requests compact output. Batches obey the existing
+50-case/100,000-total-tick bounds and at most a 120-second worker deadline.
+Each case gets a fresh runtime. Complete verification still runs Rust tests,
+paired-native scenarios and exact Wasm/save comparisons. The paired dev build
+uses the same private Cargo cache as native feedback; it should not recompile
+unchanged native artifacts.
+
+Reproduce the ordering, early-failure and native-compilation-reuse checks on an
+idle, explicitly owned existing fixture:
+
+```sh
+python3 scripts/check-native-first-workflow.py \
+  --project /tmp/owned-workshop --owned-project --output /tmp/native-first-proof
+```
+
+The helper temporarily adds a failing assertion, restores the original bytes,
+runs full iteration and resume checks, and cleans its owned compiler cache.
+Reports retain timings and compilation counts; busy-host elapsed times are not
+portable performance guarantees.
 
 ## Resume interrupted verification
 
@@ -120,7 +157,9 @@ missing/corrupt evidence, or a possibly live previous child reject resume before
 reusing that evidence. Start a fresh verification after changing source; resume
 never replaces original guards with newer observations to claim an old result.
 
-Matching completed `build`, `test`, `ui` and `simulation` stages can be reused.
+Matching completed `native-feedback`, `build`, `test`, `ui` and `simulation` stages can be reused.
+Native feedback is reusable only after a paired build has also been accepted;
+otherwise it reruns using the retained native compiler cache.
 An incomplete stage runs again, along with its downstream stages. Discovery,
 diagnostics and freshness checks always run. Full mode performs export and device
 checks again. Reports expose `reused_stages` and each reused row's original
