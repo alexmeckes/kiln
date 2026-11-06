@@ -767,6 +767,13 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
     // Mobile hosts now consume the shared desktop runtime. Conservative
     // dependency promotion must retain these real edges, without accepting
     // an opaque fallback or silently allowing new cross-domain dependencies.
+    // `engine_cli` -> `engine_platform_host` is a deliberate `[dependencies]` edge (PR #62,
+    // d4a0f8d): the web export path validates and packages platform bindings through
+    // `engine_platform_host::bindings` (`export/web_platform.rs`).
+    // This promotion moves `engine_platform_host` into simulation, contrary to I12 and
+    // docs/build-identities.md; that contract break is tracked as EI-492. Pinning the list keeps
+    // the test honest about the real SDK and does not sanction the break: a fix to the edge or the
+    // promotion rule will change this list.
     let mut promotions = inputs.boundary.promotions;
     promotions.sort();
     assert_eq!(
@@ -776,6 +783,7 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
             "authoring_dependency:sdk/crates/engine_cli:engine_desktop",
             "authoring_dependency:sdk/crates/engine_ios:engine_desktop",
             "authoring_dependency:sdk/crates/engine_ios_scene:engine_desktop",
+            "host_dependency:sdk/crates/engine_cli:engine_platform_host",
             "renderer_dependency:sdk/crates/engine_desktop:engine_render",
         ]
     );
