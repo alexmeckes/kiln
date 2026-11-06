@@ -1,5 +1,6 @@
 //! Shared CSS-pixel layout. This is a presentation query over immutable UI data:
 //! no simulation step, resource write, or browser dependency.
+use crate::ui_bitmap_font::PreparedBitmapFont;
 use crate::ui_source::UiSource;
 use crate::{
     UI, UI_CONTROL, UI_STATE, UI_TEXT, UiControl, UiElement, UiKind, UiState, UiText, UiTextReport,
@@ -14,6 +15,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
 };
 
 pub const UI_LAYOUT: &str = "engine.ui_layout@1";
@@ -272,7 +274,7 @@ pub fn validate_ui_layout(layout: &UiLayout) -> Result<(), String> {
 #[derive(Clone)]
 struct Node<'a> {
     motion: [f32; 2],
-    bitmap_font: Option<crate::UiBitmapFont>,
+    bitmap_font: Option<Rc<PreparedBitmapFont<'a>>>,
     id: String,
     progress: Option<crate::UiProgress>,
     world_anchor: Option<crate::UiWorldAnchor>,
@@ -310,6 +312,8 @@ impl<'a> Tree<'a> {
         crate::ui_popup::validate_source(source)?;
         let mut nodes = BTreeMap::new();
         let mut fonts = BTreeMap::new();
+        let mut themes = crate::ui_visual::UiThemes::new();
+        let mut bitmap_fonts: BTreeMap<String, Rc<PreparedBitmapFont<'a>>> = BTreeMap::new();
         let mut image_sizes = BTreeMap::new();
         let mut image_bytes = 0u64;
         let mut shaped_labels = 0;
@@ -334,7 +338,8 @@ impl<'a> Tree<'a> {
                 .map_err(|e| format!("UI layout {id}: {e}"))?;
             let has_layout = layout.is_some();
             let mut layout = layout.unwrap_or_else(|| Cow::Owned(UiLayout::default()));
-            let mut visual = crate::ui_visual::resolve_style(source, &id, &mut ui, &mut layout)?;
+            let mut visual =
+                crate::ui_visual::resolve_style(source, &id, &mut ui, &mut layout, &mut themes)?;
             let preview = overrides.get(id.as_ref());
             if let Some(patch) = preview {
                 patch.apply(ui.to_mut(), layout.to_mut())?;
@@ -454,12 +459,17 @@ impl<'a> Tree<'a> {
                 plain_text.clone_from(text);
             }
             let text = source.component::<UiText>(&id, UI_TEXT)?;
-            let bitmap_font = text
-                .as_ref()
-                .and_then(|t| t.bitmap.as_ref())
-                .map(|b| crate::ui_bitmap_font::read(source, &b.font))
-                .transpose()?;
-            if let Some(font) = &bitmap_font {
+            let bitmap_font = match text.as_ref().and_then(|t| t.bitmap.as_ref()) {
+                Some(b) => {
+                    if !bitmap_fonts.contains_key(&b.font) {
+                        let prepared = PreparedBitmapFont::read(source, &b.font)?;
+                        bitmap_fonts.insert(b.font.clone(), Rc::new(prepared));
+                    }
+                    Some(bitmap_fonts[&b.font].clone())
+                }
+                None => None,
+            };
+            if let Some(font) = bitmap_font.as_deref().map(PreparedBitmapFont::font) {
                 if let Some(size) = image_sizes.insert(font.texture.clone(), font.size) {
                     if size != font.size {
                         return Err("Conflicting bitmap atlas dimensions".into());
@@ -528,7 +538,7 @@ impl<'a> Tree<'a> {
                         ui.color,
                         MAX_SIZE,
                         font.as_ref(),
-                        bitmap_font.as_ref(),
+                        bitmap_font.as_deref(),
                     )
                     .map(|r| [r.unwrapped_width, r.size[1]])
                 })
@@ -875,10 +885,10 @@ fn measure_text(
     color: [f32; 4],
     width: f32,
     font: Option<&(String, std::sync::Arc<Vec<u8>>)>,
-    bitmap_font: Option<&crate::UiBitmapFont>,
+    bitmap_font: Option<&PreparedBitmapFont<'_>>,
 ) -> Result<crate::UiTextReport, String> {
     if let Some(bitmap) = bitmap_font {
-        crate::measure_bitmap_text(text, plain, color, width, bitmap)
+        bitmap.measure_size(text, plain, color, width)
     } else if let Some((hash, bytes)) = font {
         crate::measure_shaped_text(text, plain, size, color, width, bytes, hash)
     } else {
@@ -916,7 +926,7 @@ fn height_at_width(
                     node.ui.color,
                     inner_width,
                     node.font.as_ref(),
-                    node.bitmap_font.as_ref(),
+                    node.bitmap_font.as_deref(),
                 )
                 .map(|report| report.size[1])
             })
@@ -1182,15 +1192,20 @@ fn geometry(
         .text
         .as_ref()
         .map(|text| {
-            measure_text(
+            let mut report = measure_text(
                 text,
                 &node.plain_text,
                 node.ui.font_size,
                 node.ui.color,
                 inner[2].clamp(0., MAX_SIZE),
                 node.font.as_ref(),
-                node.bitmap_font.as_ref(),
-            )
+                node.bitmap_font.as_deref(),
+            )?;
+            // Only reports that leave the tree carry the font hash.
+            if let Some(font) = &node.bitmap_font {
+                report.font = font.label()?;
+            }
+            Ok::<_, String>(report)
         })
         .transpose()?;
     let mut extent = text.as_ref().map_or(inner, |text| {
@@ -1997,5 +2012,54 @@ mod intrinsic_tests {
         assert_eq!(tree.heights.borrow().len(), MAX_UI_DEPTH);
         assert_eq!(height_at_width(&tree, root, 500., 100., false).unwrap(), 0.);
         assert_eq!(tree.heights.borrow().len(), MAX_UI_DEPTH);
+    }
+
+    #[test]
+    fn shared_bitmap_font_is_read_once_per_tree() {
+        let id = |i| format!("82000000-0000-4000-8000-{i:012x}");
+        let font = json!({"name":"Fixture","texture":"a".repeat(64),"size":[8,8],"line_height":8,"baseline":7,"glyphs":[{"char":" ","source":[0,0,0,0],"offset":[0,0],"advance":2},{"char":"?","source":[0,0,2,3],"offset":[0,-3],"advance":3},{"char":"A","source":[2,0,3,4],"offset":[0,-4],"advance":4}],"fallback":"?","license":"Fixture authored for engine tests"});
+        let mut scene = Scene {
+            schema_version: 1,
+            id: id(0),
+            label: "shared bitmap font".into(),
+            entities: BTreeMap::new(),
+        };
+        let entity = |label: &str, components: Vec<(&str, serde_json::Value)>| EntityDef {
+            label: label.into(),
+            parent: None,
+            components: components
+                .into_iter()
+                .map(|(name, value)| (name.to_string(), value))
+                .collect(),
+        };
+        scene.entities.insert(
+            id(1),
+            entity("font one", vec![(crate::UI_BITMAP_FONT, font.clone())]),
+        );
+        scene.entities.insert(
+            id(2),
+            entity("font two", vec![(crate::UI_BITMAP_FONT, font)]),
+        );
+        for (node, font) in [(10, 1), (11, 1), (12, 2)] {
+            scene.entities.insert(
+                id(node),
+                entity(
+                    "text",
+                    vec![
+                        (UI, json!({"kind":"text","text":"AA"})),
+                        (UI_TEXT, json!({"bitmap":{"font":id(font)},"wrap":"none"})),
+                    ],
+                ),
+            );
+        }
+        let tree = Tree::read(UiSource::Scene(&scene)).unwrap();
+        let font_of = |i| tree.nodes[&id(i)].bitmap_font.as_ref().unwrap();
+        assert!(Rc::ptr_eq(font_of(10), font_of(11)));
+        assert!(!Rc::ptr_eq(font_of(10), font_of(12)));
+        assert!(
+            [10, 11, 12]
+                .iter()
+                .all(|i| font_of(*i).hash.get().is_none())
+        );
     }
 }
