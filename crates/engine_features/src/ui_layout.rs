@@ -312,6 +312,7 @@ impl<'a> Tree<'a> {
         crate::ui_popup::validate_source(source)?;
         let mut nodes = BTreeMap::new();
         let mut fonts = BTreeMap::new();
+        let mut themes = crate::ui_visual::UiThemes::new();
         let mut bitmap_fonts: BTreeMap<String, Rc<PreparedBitmapFont<'a>>> = BTreeMap::new();
         let mut image_sizes = BTreeMap::new();
         let mut image_bytes = 0u64;
@@ -337,7 +338,8 @@ impl<'a> Tree<'a> {
                 .map_err(|e| format!("UI layout {id}: {e}"))?;
             let has_layout = layout.is_some();
             let mut layout = layout.unwrap_or_else(|| Cow::Owned(UiLayout::default()));
-            let mut visual = crate::ui_visual::resolve_style(source, &id, &mut ui, &mut layout)?;
+            let mut visual =
+                crate::ui_visual::resolve_style(source, &id, &mut ui, &mut layout, &mut themes)?;
             let preview = overrides.get(id.as_ref());
             if let Some(patch) = preview {
                 patch.apply(ui.to_mut(), layout.to_mut())?;

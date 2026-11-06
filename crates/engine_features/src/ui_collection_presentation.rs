@@ -265,7 +265,13 @@ pub(crate) fn present(
         .component::<UiElement>(id, UI)?
         .ok_or("Collection UI missing")?;
     let mut layout = Cow::Owned(UiLayout::default());
-    let visual = crate::ui_visual::resolve_style(source, id, &mut ui, &mut layout)?;
+    let visual = crate::ui_visual::resolve_style(
+        source,
+        id,
+        &mut ui,
+        &mut layout,
+        &mut crate::ui_visual::UiThemes::new(),
+    )?;
     let mut options = source
         .component::<UiText>(id, UI_TEXT)?
         .map(Cow::into_owned)
