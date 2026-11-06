@@ -770,6 +770,10 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
     // `engine_cli` -> `engine_platform_host` is a deliberate `[dependencies]` edge (PR #62,
     // d4a0f8d): the web export path validates and packages platform bindings through
     // `engine_platform_host::bindings` (`export/web_platform.rs`).
+    // This promotion moves `engine_platform_host` into simulation, contrary to I12 and
+    // docs/build-identities.md; that contract break is tracked as EI-492. Pinning the list keeps
+    // the test honest about the real SDK and does not sanction the break: a fix to the edge or the
+    // promotion rule will change this list.
     let mut promotions = inputs.boundary.promotions;
     promotions.sort();
     assert_eq!(

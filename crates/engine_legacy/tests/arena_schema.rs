@@ -66,6 +66,21 @@ fn hierarchy_rejects_missing_parent_self_cycle_and_longer_cycle() {
 }
 
 #[test]
+fn dual_simulation_authority_is_rejected_by_the_arena_physics_authoring_schema() {
+    // The `engine.body@1` + `engine.rigid_body@1` conflict moved here from the bare
+    // `engine_model` default registry in 1bd7b58 (EI-463); engine_physics covers the
+    // PhysicsPlugin builder route.
+    let mut scene = sample_scene();
+    let player = player_mut(&mut scene);
+    player.components.insert(
+        "engine.rigid_body@1".into(),
+        json!({"kind":"dynamic","mass":1,"restitution":0,"friction":0.5,"gravity_scale":1,"velocity":[0,0,0]}),
+    );
+    assert!(player.components.contains_key("engine.body@1"));
+    assert!(has_code(&scene, "physics_authority_conflict"));
+}
+
+#[test]
 fn rejects_unknown_components_fields_and_fractional_tick_counts() {
     let original = sample_scene();
     let mut scene = original.clone();

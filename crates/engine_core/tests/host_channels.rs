@@ -84,8 +84,9 @@ fn run_tape(mut e: Engine) -> (String, String, u32) {
     // component, field or description. This oracle is about the tape's behaviour, so it takes
     // the engine's real checkpoint and replaces only `catalog_hash`, and the checksum
     // derived from it, by the historical catalog identity. Scene, resources, events, tick, seed
-    // and engine identity stay real, so a kernel, checkpoint or save-layout change still moves
-    // the pinned digests, and no additive catalog change can.
+    // and engine identity stay real, so a change to the tape's behaviour, the checkpoint layout or
+    // the engine identity still moves the pinned digests, and no additive catalog change can.
+    // The digests do not cover the catalog itself; catalog content is checked elsewhere.
     cp.catalog_hash = MAIN_CATALOG_HASH.into();
     cp.checksum = canonical_hash(&(
         &cp.format,
