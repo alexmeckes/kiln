@@ -22,9 +22,9 @@ class Simulation {
     this.n = 0;
     this.tick = 0;
   }
-  action_step(_, input) {
-    this.n += JSON.parse(input).actions.move ?? 0;
-    this.tick++;
+  action_step(ticks, input) {
+    this.n += ticks * (JSON.parse(input).actions.move ?? 0);
+    this.tick += ticks;
   }
   state_json() {
     return JSON.stringify({ tick: this.tick, resources: { n: this.n } });

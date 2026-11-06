@@ -166,6 +166,52 @@ runs full iteration and resume checks, and cleans its owned compiler cache.
 Reports retain timings and compilation counts; busy-host elapsed times are not
 portable performance guarantees.
 
+## Batched Wasm replay
+
+The parity stage groups identical logical scene inputs into calls of at most
+3,600 input frames. It stops before checkpoints, declared UI observations and
+playtest pause changes. Message-bearing frames remain individual calls, so
+held input never duplicates a message. Device-input scenarios, world sessions
+and playtests with per-frame hashes remain single-frame: input mapping,
+transition admission and hash observations must consult each live runtime.
+Checkpoint-started playtests also retain single-frame admission because their
+initial tick can be near the engine tick limit, including while paused.
+
+This reduces JS/Wasm calls without skipping simulation ticks or presentation
+updates. Both restored runtimes still receive every remaining input frame;
+complete native/Wasm state, serialized saves and repeated read-only UI queries
+use the same comparisons. `replay_work` records calls, input-frame coverage
+(including restored runtimes), bytes sent, preparation time and inclusive Wasm
+step time. Step time includes simulation and presentation; it does not isolate
+boundary overhead. Other replay time includes construction, saves and assertions.
+
+For diagnosis, `scripts/verify-simulation.mjs` accepts
+`--replay-mode single|batched` (default `batched`). Compare both modes using a
+current retained paired build and suite on an idle, explicitly owned fixture:
+
+```sh
+node scripts/check-replay-batches.mjs
+python3 scripts/check-replay-batching.py \
+  --project /tmp/owned-workshop --owned-project \
+  --build /tmp/accepted/build.json --suite /tmp/accepted/suite.json \
+  --native-evidence /tmp/accepted/native-feedback/evidence.json \
+  --output /tmp/replay-comparison --pairs 3
+```
+
+The comparison alternates run order, requires identical complete saves and
+semantic results across all cases, and requires fewer calls with equal input
+coverage. Timing is informational on a busy host. It compiles nothing, reuses
+only guarded native evidence and cleans the owned fixture's disposable build
+cache in `finally`. Never point it at an actively developed game.
+
+The 12-case Workshop comparison reduced calls from 6,931 to 4,911 while
+preserving all 6,931 input frames across the original and restored runtimes.
+The four logical-input cases used 50 calls instead of 2,070; eight device-input
+cases retained per-frame mapping. Complete saves, UI observations and final
+states matched. Alternating busy-host runs did not establish a consistent
+elapsed-time speedup: inclusive runtime stepping dominated. Treat this as a
+reduction in boundary work, not a measured end-to-end latency improvement.
+
 ## Resume interrupted verification
 
 ```sh

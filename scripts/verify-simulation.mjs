@@ -7,6 +7,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { loadNativeEvidence } from './native-verification-evidence.mjs';
+import { planReplayBatches } from './replay-batches.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const progress = (event) => console.error(JSON.stringify({ engine_progress: true, ...event }));
@@ -38,8 +39,8 @@ export function same(expected, actual, label, retain = () => {}) {
     throw new Error(`${label}: exact snapshot mismatch at ${path}`);
   }
 }
-function step(simulation, input, session) {
-  simulation.action_step(1, JSON.stringify(input));
+function step(simulation, ticks, json, session) {
+  simulation.action_step(ticks, json);
   if (session) {
     const status = JSON.parse(simulation.session_status_json());
     assert.notEqual(status.phase, 'failed', JSON.stringify(status));
@@ -180,7 +181,7 @@ function observeUi(simulation, observation, expected, session, label, retain) {
     else same(first, layout, `${label}-repeat`, retain);
   }
 }
-export function replayCase(Simulation, source, request, native, retain) {
+export function replayCase(Simulation, source, request, native, retain, { mode = 'batched' } = {}) {
   assert.equal(native.passed, true, 'Native assertions or continuation failed');
   assert.equal(native.continuation?.passed, true, 'Native continuation proof is missing or failed');
   assert.equal(native.continuation.checkpoint_at, request.checkpoint_at);
@@ -188,13 +189,25 @@ export function replayCase(Simulation, source, request, native, retain) {
   const resumedObservationCount = observations.filter(
     (observation) => observation.at >= request.checkpoint_at,
   ).length;
+  const prepareStarted = performance.now();
   const tape = expandScenarioInputs(request);
+  const plan = planReplayBatches(request, tape, mode);
+  const work = {
+    mode,
+    fallback: plan.fallback,
+    action_step_calls: 0,
+    input_frames: 0, // Includes both restored runtimes after the checkpoint.
+    serialized_input_bytes: 0,
+    prepare_seconds: (performance.now() - prepareStarted) / 1000,
+    step_seconds: 0, // Inclusive Wasm simulation + presentation, not boundary overhead alone.
+  };
   const simulation = request.playtest?.checkpoint
       ? Simulation.from_checkpoint(source, JSON.stringify(request.playtest.checkpoint))
       : new Simulation(source, request.seed ?? 1),
     restored = [];
   try {
-    for (let frame = 0; frame <= request.ticks; frame++) {
+    let batchIndex = 0;
+    for (let frame = 0; frame <= request.ticks;) {
       for (const pause of request.playtest?.pauses ?? []) {
         if (pause.at === frame)
           for (const owner of [simulation, ...restored]) owner.set_player_paused(pause.paused);
@@ -226,8 +239,21 @@ export function replayCase(Simulation, source, request, native, retain) {
           );
       }
       if (frame === request.ticks) break;
-      for (const owner of [simulation, ...restored])
-        step(owner, scenarioInputAt(owner, tape, frame), request.mode === 'session');
+      const batch = plan.batches[batchIndex++];
+      assert.equal(batch.frame, frame);
+      for (const owner of [simulation, ...restored]) {
+        const prepareStarted = performance.now();
+        // Device inputs must be mapped separately against each live runtime.
+        const json = batch.json ?? JSON.stringify(scenarioInputAt(owner, tape, frame));
+        work.serialized_input_bytes += Buffer.byteLength(json);
+        work.prepare_seconds += (performance.now() - prepareStarted) / 1000;
+        const stepStarted = performance.now();
+        step(owner, batch.ticks, json, request.mode === 'session');
+        work.step_seconds += (performance.now() - stepStarted) / 1000;
+        work.action_step_calls++;
+        work.input_frames += batch.ticks;
+      }
+      frame += batch.ticks;
     }
     const actual = state(simulation);
     same(native.snapshot, actual, 'native-wasm-final', retain);
@@ -241,6 +267,7 @@ export function replayCase(Simulation, source, request, native, retain) {
       same(actual, state(candidate), `continuation-${i}-final`, retain);
     return {
       passed: true,
+      replay_work: work,
       checkpoint_at: request.checkpoint_at,
       continued_input_frames: request.ticks - request.checkpoint_at,
       exact_native_wasm: true,
@@ -294,6 +321,8 @@ async function main() {
   }
   for (const key of ['project', 'build', 'suite', 'output'])
     assert(options.has(key), 'Missing --' + key);
+  const mode = options.get('replay-mode') ?? 'batched';
+  assert(['single', 'batched'].includes(mode), 'Invalid replay mode');
   const project = realpathSync(options.get('project')),
     output = resolve(options.get('output'));
   mkdirSync(output); // A new evidence directory is mandatory.
@@ -454,8 +483,13 @@ async function main() {
         const replayStarted = performance.now();
         Object.assign(
           row,
-          replayCase(bindings.WasmSimulation, source, request, observed, (name, value) =>
-            retain(prefix + '-' + name, value),
+          replayCase(
+            bindings.WasmSimulation,
+            source,
+            request,
+            observed,
+            (name, value) => retain(prefix + '-' + name, value),
+            { mode },
           ),
         );
         row.replay_seconds = (performance.now() - replayStarted) / 1000;
