@@ -41,7 +41,8 @@ aapt2 and bundletool into `~/.gradle`), and discards the result. Set `JAVA_HOME`
 app build scripts are only `.tmpl` files until rendered, so no plugin is applied and nothing is cached.
 
 After that, `engine export --package aab` runs `gradlew --no-daemon --offline` and downloads nothing. The
-`internal` channel resolves the same artifacts as `lab`, so one warm-up covers both. Keep `versions.toml`
+`internal` channel resolves the same artifacts as `lab` (the template turns off `checkReleaseBuilds`, so
+AGP's lintVital tasks, which would fetch `lint-gradle` from Google Maven, never run), so one warm-up covers both. Keep `versions.toml`
 and the wrapper properties on the same Gradle version; a change of any pin needs the warm-up again.
 Local state in this folder (`.gradle/`, `build/`, `local.properties`, dotfiles) is ignored by the export
 and by the template identity.

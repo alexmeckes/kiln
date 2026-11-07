@@ -36,6 +36,13 @@ android {
         noCompress ''
     }
 
+    // lintVital would resolve com.android.tools.lint:lint-gradle from Google Maven inside
+    // bundleInternal. The warm-up builds only the lab variant and never caches it, so the
+    // offline internal export would fail. The host is a few dozen lines of Java.
+    lint {
+        checkReleaseBuilds false
+    }
+
     signingConfigs {
         // The upload key is read from the environment only; nothing is written to a file.
         internal {

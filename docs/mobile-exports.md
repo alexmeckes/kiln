@@ -97,7 +97,9 @@ certificate's SHA-256. No secret value reaches a file, argument, log or manifest
 Prerequisites beyond the development route: JDK 17 at `JAVA_HOME`, build-tools 36.1.0 and
 platform `android-36`, the template's Gradle wrapper and a warm `~/.gradle` cache. Gradle
 runs `--offline`, so fill the cache once with `engine android-gradle-warmup` (one online lab
-build of the rendered template; `./gradlew help` in `hosts/native-android` does not, because
+build of the rendered template; the `internal` channel needs nothing more, because the template
+sets `lint { checkReleaseBuilds false }` and so never runs the lintVital tasks that would fetch
+`lint-gradle`; `./gradlew help` in `hosts/native-android` does not, because
 its build scripts are templates; see the template README for the approved setup). Run the export
 inside the caller's build slot: Gradle is one of its processes.
 

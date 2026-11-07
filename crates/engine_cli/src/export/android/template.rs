@@ -437,6 +437,11 @@ mod tests {
         let build = String::from_utf8_lossy(file(&rendered, "app/build.gradle")).into_owned();
         assert!(build.contains("targetSdk 36") && build.contains("minSdk 26"));
         assert!(build.contains("useLegacyPackaging = false"));
+        // lintVital must not run in bundleInternal: its lint-gradle artifact is never warmed.
+        assert!(build.contains("checkReleaseBuilds false"));
+        let internal = render(&template_dir(), &params(ReleaseChannel::Internal)).unwrap();
+        let build = String::from_utf8_lossy(file(&internal, "app/build.gradle")).into_owned();
+        assert!(build.contains("checkReleaseBuilds false"));
     }
 
     #[test]
