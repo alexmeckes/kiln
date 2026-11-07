@@ -221,6 +221,7 @@ fn package_template(
             channel,
             &project.root().join(".engine/android-debug.keystore"),
             &staging.join("gradle.log"),
+            true,
         )?;
         gradle::clean(&tree)?;
         fs::remove_file(staging.join("gradle.log")).map_err(|e| CliError::io(staging, e))?;
@@ -243,6 +244,48 @@ fn package_template(
         }
         publish(staging, output, manifest)
     })
+}
+
+/// The one online Gradle build: renders the template, builds its lab bundle and
+/// universal APK once with network access, and discards the result. It fills the
+/// `~/.gradle` cache (AGP, its Maven artifacts and the task-time tools) that
+/// `engine export --package aab` then reads with `--offline`.
+pub(super) fn warm_gradle_cache(sdk: &Path) -> Result<Value, CliError> {
+    let params = template::Params {
+        app_id: "com.engine.cachewarmup".into(),
+        app_name: "Cache Warmup".into(),
+        marketing_version: "0.0.0".into(),
+        build: 1,
+        channel: ReleaseChannel::Lab,
+        orientation: None,
+    };
+    let rendered = template::render(&sdk.join("hosts/native-android"), &params)?;
+    let missing = template::missing_wrapper(&rendered);
+    if !missing.is_empty() {
+        return Err(CliError::new(
+            "gradle_wrapper_missing",
+            "The Gradle wrapper of hosts/native-android is not generated",
+            json!({"missing":missing}),
+        ));
+    }
+    stage(
+        &std::env::temp_dir().join("engine-gradle-warmup"),
+        |staging| {
+            let tree = staging.join("project");
+            template::write(&rendered, &tree)?;
+            gradle::run(
+                &tree,
+                ReleaseChannel::Lab,
+                &staging.join("lab.keystore"),
+                &staging.join("gradle.log"),
+                false,
+            )?;
+            let versions = &rendered.versions;
+            Ok(
+                json!({"warmed":true,"gradle":versions.gradle,"agp":versions.agp,"tasks":["bundleLab","packageLabUniversalApk"]}),
+            )
+        },
+    )
 }
 
 #[cfg(test)]

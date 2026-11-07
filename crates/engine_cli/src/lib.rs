@@ -95,6 +95,9 @@ pub enum Command {
         #[arg(long, value_enum)]
         expect_channel: Option<export::ReleaseChannel>,
     },
+    /// One online Gradle build of the Android template that fills `~/.gradle` for the
+    /// offline `engine export --package aab` (developer-approved setup I-7).
+    AndroidGradleWarmup,
     /// Observe every declared regression scenario without building or running gameplay.
     TestSuite {
         #[arg(long, default_value = ".")]
@@ -536,6 +539,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             package,
             expect_channel,
         } => verify_package::verify(&package, expect_channel),
+        Command::AndroidGradleWarmup => export::android_gradle_warmup(),
         Command::Doctor { project, options } => project::Project::open(&project)?.doctor(options),
         Command::TestSuite { project } => project::Project::open(&project)?.verification_suite(),
         Command::Change { project, request } => {

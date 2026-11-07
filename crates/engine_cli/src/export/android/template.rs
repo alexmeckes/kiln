@@ -173,9 +173,22 @@ fn render_text(
     Ok(out)
 }
 
+/// Local state that Gradle, an IDE or the OS leaves in a checkout (`.gradle/`,
+/// `build/`, `local.properties`, `.DS_Store`, `.idea/`). It is neither copied into a
+/// rendered project nor part of the template identity, so a checkout that ran the
+/// one-time setup records the same `template.sha256` as a clean one. The template's
+/// own files (the wrapper included) are never dotfiles.
+fn is_local_state(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.starts_with('.') || name == "build" || name == "local.properties"
+}
+
 fn collect(root: &Path, directory: &Path, found: &mut Vec<PathBuf>) -> Result<(), CliError> {
     for entry in fs::read_dir(directory).map_err(|e| CliError::io(directory, e))? {
         let entry = entry.map_err(|e| CliError::io(directory, e))?;
+        if is_local_state(&entry.file_name()) {
+            continue;
+        }
         let path = entry.path();
         let kind = entry.file_type().map_err(|e| CliError::io(&path, e))?;
         if kind.is_dir() {
@@ -359,6 +372,36 @@ mod tests {
                 .all(|(k, v)| v.bytes == again.files[k].bytes)
         );
         assert!(!lab.files.contains_key(Path::new("versions.toml")));
+    }
+
+    #[test]
+    fn local_gradle_state_is_not_copied_or_hashed() {
+        let clean = render(&template_dir(), &params(ReleaseChannel::Lab)).unwrap();
+        // A checkout that ran the one-time setup: copy the template, then add the
+        // state Gradle, an IDE and the OS leave behind.
+        let copy = tempfile::tempdir().unwrap();
+        let mut found = Vec::new();
+        collect(&template_dir(), &template_dir(), &mut found).unwrap();
+        for relative in found {
+            let target = copy.path().join(&relative);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(template_dir().join(&relative), target).unwrap();
+        }
+        for state in [
+            ".gradle/8.13/checksums/checksums.lock",
+            "app/build/outputs/bundle/lab/app-lab.aab",
+            "build/tmp/x",
+            "local.properties",
+            ".DS_Store",
+            "app/.DS_Store",
+        ] {
+            let path = copy.path().join(state);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"local state").unwrap();
+        }
+        let polluted = render(copy.path(), &params(ReleaseChannel::Lab)).unwrap();
+        assert_eq!(clean.template_sha256, polluted.template_sha256);
+        assert!(clean.files.keys().eq(polluted.files.keys()));
     }
 
     #[test]

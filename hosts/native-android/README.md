@@ -29,12 +29,22 @@ and, after the build, removes the `build/` and `.gradle/` directories.
 cd hosts/native-android
 gradle wrapper --gradle-version 8.13 --distribution-type bin \
   --gradle-distribution-sha256-sum "$(curl -fsSL https://services.gradle.org/distributions/gradle-8.13-bin.zip.sha256)"
-./gradlew --no-daemon help
+cd ../..
+cargo run -p engine_cli -- android-gradle-warmup
 ```
 
-Exports run `gradlew --no-daemon --offline`, so the AGP and Maven artifacts must already be in
-`~/.gradle` (`./gradlew --no-daemon :app:dependencies` downloads them once). Keep `versions.toml` and
-the wrapper properties on the same Gradle version.
+`gradle wrapper` needs a Gradle install once (`brew install gradle`). `android-gradle-warmup` renders this
+template into a temporary project, runs its wrapper **online** for `bundleLab` and `packageLabUniversalApk`
+(which downloads the Gradle distribution, the Android Gradle Plugin and the task-time tools such as
+aapt2 and bundletool into `~/.gradle`), and discards the result. Set `JAVA_HOME` (JDK 17) and
+`ANDROID_HOME` first. Running `./gradlew help` or `:app:dependencies` here would not do this: the root and
+app build scripts are only `.tmpl` files until rendered, so no plugin is applied and nothing is cached.
+
+After that, `engine export --package aab` runs `gradlew --no-daemon --offline` and downloads nothing. The
+`internal` channel resolves the same artifacts as `lab`, so one warm-up covers both. Keep `versions.toml`
+and the wrapper properties on the same Gradle version; a change of any pin needs the warm-up again.
+Local state in this folder (`.gradle/`, `build/`, `local.properties`, dotfiles) is ignored by the export
+and by the template identity.
 
 ## Insets
 

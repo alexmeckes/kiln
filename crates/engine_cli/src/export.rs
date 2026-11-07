@@ -241,6 +241,13 @@ pub fn options_schema() -> Value {
     }})
 }
 
+/// `engine android-gradle-warmup`: the one online build that fills the Gradle cache.
+pub fn android_gradle_warmup() -> Result<Value, CliError> {
+    let sdk = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .map_err(|error| CliError::io(Path::new(env!("CARGO_MANIFEST_DIR")), error))?;
+    android::warm_gradle_cache(&sdk)
+}
+
 pub(crate) fn mcp_properties(path: Value) -> Value {
     let mut properties = options_schema()["properties"].clone();
     properties["path"] = path.clone();

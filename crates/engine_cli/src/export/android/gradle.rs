@@ -1,7 +1,8 @@
 //! Runs the rendered project's Gradle wrapper and collects its outputs.
 //!
-//! Gradle is offline and daemon-free: a build never downloads, and the caller's
-//! heavy-lock slot covers the whole export. Secrets stay in the environment; the
+//! Gradle is offline and daemon-free: an export never downloads (only the one-time
+//! `warm_cache` build is online), and the caller's heavy-lock slot covers the whole
+//! export. Secrets stay in the environment; the
 //! signing script reads them with `System.getenv`.
 use super::super::ReleaseChannel;
 use crate::CliError;
@@ -121,14 +122,30 @@ fn tail(path: &Path, bytes: u64) -> String {
     String::from_utf8_lossy(&text).into_owned()
 }
 
+/// Where AGP writes the outputs of `variant` under `app/build/outputs`: the bundle,
+/// and for lab the universal APK, which `package<Variant>UniversalApk` registers as
+/// `SingleArtifact.APK_FROM_BUNDLE` (`apk_from_bundle/<variant>/<project>-<variant>-universal.apk`).
+fn output_paths(built: &Path, channel: ReleaseChannel, variant: &str) -> Outputs {
+    Outputs {
+        bundle: built.join(format!("bundle/{variant}/app-{variant}.aab")),
+        apk: (channel == ReleaseChannel::Lab).then(|| {
+            built.join(format!(
+                "apk_from_bundle/{variant}/app-{variant}-universal.apk"
+            ))
+        }),
+    }
+}
+
 /// Builds the bundle (and, on lab, its universal APK) of the rendered `project`.
 /// Gradle's output goes to `log`; the project's `build/` and `.gradle/` stay under
-/// `project` for the caller to remove.
+/// `project` for the caller to remove. An export runs `--offline`; only the
+/// one-time cache warm-up passes `offline: false`.
 pub(super) fn run(
     project: &Path,
     channel: ReleaseChannel,
     lab_keystore: &Path,
     log: &Path,
+    offline: bool,
 ) -> Result<Outputs, CliError> {
     let (variant, tasks): (&str, &[&str]) = match channel {
         ReleaseChannel::Lab => ("lab", &[":app:bundleLab", ":app:packageLabUniversalApk"]),
@@ -143,8 +160,11 @@ pub(super) fn run(
     let sdk = std::env::var_os("ANDROID_HOME")
         .ok_or_else(|| error("Set ANDROID_HOME to the Android SDK", json!({})))?;
     let mut command = Command::new(project.join("gradlew"));
+    command.args(["--no-daemon", "--console=plain"]);
+    if offline {
+        command.arg("--offline");
+    }
     command
-        .args(["--no-daemon", "--offline", "--console=plain"])
         .args(tasks)
         .current_dir(project)
         .env("ANDROID_HOME", sdk);
@@ -170,14 +190,8 @@ pub(super) fn run(
             json!({"exit_code":status.code(),"tasks":tasks,"log_tail":tail(log, 6000)}),
         ));
     }
-    let built = project.join("app/build/outputs");
-    let bundle = built.join(format!("bundle/{variant}/app-{variant}.aab"));
-    let apk = (channel == ReleaseChannel::Lab).then(|| {
-        built.join(format!(
-            "universal_apk/{variant}/app-{variant}-universal.apk"
-        ))
-    });
-    for expected in std::iter::once(&bundle).chain(apk.as_ref()) {
+    let outputs = output_paths(&project.join("app/build/outputs"), channel, variant);
+    for expected in std::iter::once(&outputs.bundle).chain(outputs.apk.as_ref()) {
         if !expected.is_file() {
             return Err(error(
                 "Gradle produced no output at the expected path",
@@ -185,7 +199,7 @@ pub(super) fn run(
             ));
         }
     }
-    Ok(Outputs { bundle, apk })
+    Ok(outputs)
 }
 
 /// Removes the build directories Gradle created inside the rendered project.
@@ -202,6 +216,23 @@ pub(super) fn clean(project: &Path) -> Result<(), CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outputs_are_where_agp_writes_them() {
+        let built = Path::new("app/build/outputs");
+        let lab = output_paths(built, ReleaseChannel::Lab, "lab");
+        assert_eq!(lab.bundle, built.join("bundle/lab/app-lab.aab"));
+        assert_eq!(
+            lab.apk.unwrap(),
+            built.join("apk_from_bundle/lab/app-lab-universal.apk")
+        );
+        let internal = output_paths(built, ReleaseChannel::Internal, "internal");
+        assert_eq!(
+            internal.bundle,
+            built.join("bundle/internal/app-internal.aab")
+        );
+        assert!(internal.apk.is_none());
+    }
 
     #[test]
     fn internal_signing_names_the_first_missing_variable_only() {
