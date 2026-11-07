@@ -138,8 +138,8 @@ The build number is never part of simulation or checkpoint identity; updates car
 
 ## Android packaging
 
-- **Template** `hosts/native-android/`: Gradle project with pinned AGP, Gradle and Kotlin. Version 0 subclasses `NativeActivity` with `hasCode=true` around today's winit entry, so Kotlin bridges and inset reporting exist immediately; the [mobile hosts](mobile-hosts.md) shell then replaces the activity with `EngineActivity` and the JNI ABI. The Rust cdylib ships in `jniLibs/arm64-v8a/`; verified content ships as uncompressed assets.
-- **Variants per channel:** `lab` (development-signed, not debuggable, `lab` feature on, reports to external app storage pullable by `adb pull`, Firebase Test Lab `TEST_LOOP` filter) and `internal`/`store` (upload-key signed, lab compiled out).
+- **Template** `hosts/native-android/`: Gradle project with pinned AGP and Gradle (Kotlin arrives with the `EngineActivity` swap). Version 0 is Java only: an `Application` subclass around today's `NativeActivity` with `hasCode=true` and the winit entry, so the Java side and inset reporting exist immediately; the [mobile hosts](mobile-hosts.md) shell then replaces the activity with `EngineActivity` and the JNI ABI. The Rust cdylib ships in `jniLibs/arm64-v8a/`; verified content ships as uncompressed assets.
+- **Variants per channel:** `lab` (development-signed, debuggable in v0 so the check scripts can `run-as` it (REL-5 adds the non-debuggable variant), `lab` feature on, reports to external app storage pullable by `adb pull`, Firebase Test Lab `TEST_LOOP` filter) and `internal`/`store` (upload-key signed, lab compiled out).
 - **Outputs:** `bundleRelease` produces the AAB; `bundletool build-apks --mode=universal` produces the lab APK from the same bundle.
 - **Native libraries** are stored uncompressed and 16 KB page-aligned; the Rust link adds `-Wl,-z,max-page-size=16384` explicitly.
 - **Manifest:** `targetSdk 36`, `minSdk 26`, `appCategory="game"`, configured orientation, the large-screen compatibility property while API 37 allows it, `uses-feature` Vulkan 1.1, merged permissions compared against an allowlist in `release.toml`.

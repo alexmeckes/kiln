@@ -1,0 +1,11 @@
+# Pins of the Android host template (`native-android@0`). `engine export` reads this file,
+# renders the values into the Gradle project and records them in `export-manifest.json`.
+# AGP 8.13.0 is the oldest AGP whose compatibility table lists API 36.1; it needs Gradle 8.13.
+gradle = "8.13"
+agp = "8.13.0"
+compile_sdk = 36
+target_sdk = 36
+min_sdk = 26
+build_tools = "36.1.0"
+ndk = "29.0.14206865"
+jdk = "17"

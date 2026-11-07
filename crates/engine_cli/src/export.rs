@@ -119,6 +119,53 @@ impl IosPlatform {
     }
 }
 
+/// Host packaging route of an export. `Dev` is the development packager; the
+/// others render the engine host templates. `App`, `Archive` and `Ipa` are iOS
+/// kinds and `Aab` is Android's; a kind on the wrong target is refused.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageKind {
+    #[default]
+    Dev,
+    App,
+    Archive,
+    Ipa,
+    Aab,
+}
+
+/// Release channel of a template package. v0 serves `Lab` and `Internal`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseChannel {
+    #[default]
+    Lab,
+    Panel,
+    Internal,
+    Store,
+}
+
+impl PackageKind {
+    fn is_dev(&self) -> bool {
+        *self == Self::Dev
+    }
+}
+impl ReleaseChannel {
+    fn is_lab(&self) -> bool {
+        *self == Self::Lab
+    }
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Lab => "lab",
+            Self::Panel => "panel",
+            Self::Internal => "internal",
+            Self::Store => "store",
+        }
+    }
+}
+
+/// Largest store build number (Android `versionCode`, iOS `CFBundleVersion`).
+const MAX_BUILD_NUMBER: u64 = 2_100_000_000;
+
 /// Transport-independent export settings. Omitted settings preserve web exports.
 #[derive(Clone, Debug, Default, Args, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -132,6 +179,21 @@ pub struct ExportOptions {
     /// iOS destination: simulator (default) or unsigned arm64 device app.
     #[arg(long, value_enum)]
     pub ios_platform: Option<IosPlatform>,
+    /// Host packaging route: `dev` (default) is the development packager; the
+    /// others render the engine host templates (`hosts/native-ios`, `hosts/native-android`).
+    #[arg(long, value_enum, default_value = "dev")]
+    #[serde(skip_serializing_if = "PackageKind::is_dev")]
+    pub package: PackageKind,
+    /// Release channel of a template package. `lab` carries lab-only modules and
+    /// development signing; `internal` uses store signing from named secrets.
+    #[arg(long, value_enum, default_value = "lab")]
+    #[serde(skip_serializing_if = "ReleaseChannel::is_lab")]
+    pub channel: ReleaseChannel,
+    /// Store build number of a template package (iOS `CFBundleVersion`, Android
+    /// `versionCode`), 1 to 2,100,000,000; planned by `engine-release plan` (REL-3).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_number: Option<u64>,
     #[arg(long)]
     pub app_name: Option<String>,
     /// Stable reverse-DNS identity for packaged saves, for example com.example.game.
@@ -167,6 +229,9 @@ pub fn options_schema() -> Value {
         "target":{"type":"string","enum":["web","macos","windows","android","ios"],"default":"web"},
         "shell":{"type":"string","enum":["dev","ship"],"default":"dev","description":"Web only. ship writes the shipping player: no development navigation, playtest or progress panels."},
         "ios_platform":{"type":"string","enum":["simulator","device"],"description":"iOS only; defaults to simulator. Device app is unsigned."},
+        "package":{"type":"string","enum":["dev","app","archive","ipa","aab"],"default":"dev","description":"Host packaging route. dev is the development packager; aab renders the Android Gradle template (android only)."},
+        "channel":{"type":"string","enum":["lab","panel","internal","store"],"default":"lab","description":"Release channel of a template package; v0 serves lab and internal."},
+        "build_number":{"type":"integer","minimum":1,"maximum":2100000000,"description":"Store build number of a template package (Android versionCode). Refused on --package dev; default 1."},
         "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
         "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for packaged apps: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
         "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},
@@ -174,6 +239,13 @@ pub fn options_schema() -> Value {
         "width":{"type":"integer","minimum":320,"maximum":8192,"default":1280},
         "height":{"type":"integer","minimum":240,"maximum":8192,"default":720}
     }})
+}
+
+/// `engine android-gradle-warmup`: the one online build that fills the Gradle cache.
+pub fn android_gradle_warmup() -> Result<Value, CliError> {
+    let sdk = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .map_err(|error| CliError::io(Path::new(env!("CARGO_MANIFEST_DIR")), error))?;
+    android::warm_gradle_cache(&sdk)
 }
 
 pub(crate) fn mcp_properties(path: Value) -> Value {
@@ -217,6 +289,8 @@ impl Project {
                 json!({}),
             ));
         }
+
+        validate_packaging(&options)?;
 
         require_fresh_output(output)?;
         let desktop = if options.target == ExportTarget::Web {
@@ -266,7 +340,7 @@ impl Project {
         }
         if options.target == ExportTarget::Android {
             android::validate_id(&config.app_id)?;
-            return android::package(self, relative, web, output, config, &sdk);
+            return android::package(self, relative, web, output, config, &sdk, &options);
         }
         package_desktop(
             self,
@@ -284,6 +358,61 @@ impl Project {
             },
         )
     }
+}
+
+/// Cheap rejection of packaging flags on targets that cannot honour them, before
+/// any build starts. Later packages add kinds; none renames these.
+fn validate_packaging(options: &ExportOptions) -> Result<(), CliError> {
+    let served = match (options.package, options.target) {
+        (PackageKind::Dev, _) => true,
+        (PackageKind::Aab, ExportTarget::Android) => true,
+        (PackageKind::App | PackageKind::Archive | PackageKind::Ipa, ExportTarget::Ios) => {
+            return Err(CliError::new(
+                "package_unsupported",
+                "iOS template packaging is not available in this engine build",
+                json!({"package":options.package,"target":options.target}),
+            ));
+        }
+        _ => false,
+    };
+    if !served {
+        return Err(CliError::new(
+            "package_unsupported",
+            "This packaging route does not exist for the export target",
+            json!({"package":options.package,"target":options.target}),
+        ));
+    }
+    if options.package.is_dev() {
+        if options.build_number.is_some() || !options.channel.is_lab() {
+            return Err(CliError::new(
+                "invalid_export_options",
+                "--channel and --build-number require a template --package",
+                json!({"package":options.package}),
+            ));
+        }
+        return Ok(());
+    }
+    if !matches!(
+        options.channel,
+        ReleaseChannel::Lab | ReleaseChannel::Internal
+    ) {
+        return Err(CliError::new(
+            "channel_unsupported",
+            "Template packages serve the lab and internal channels",
+            json!({"channel":options.channel}),
+        ));
+    }
+    if options
+        .build_number
+        .is_some_and(|n| !(1..=MAX_BUILD_NUMBER).contains(&n))
+    {
+        return Err(CliError::new(
+            "invalid_export_options",
+            "--build-number must be 1 to 2100000000",
+            json!({"build_number":options.build_number}),
+        ));
+    }
+    Ok(())
 }
 
 fn desktop_config(
@@ -1023,6 +1152,72 @@ mod tests {
         assert!(!output.exists());
         assert!(!project.root().join(".engine/ios-player").exists());
         assert!(!project.root().join(".engine/desktop-target").exists());
+    }
+
+    #[test]
+    fn packaging_flags_are_refused_on_the_wrong_target_before_any_build() {
+        let code = |options: ExportOptions| validate_packaging(&options).unwrap_err().code;
+        let with = |target, package, channel, build_number| ExportOptions {
+            target,
+            package,
+            channel,
+            build_number,
+            ..ExportOptions::default()
+        };
+        let lab = ReleaseChannel::Lab;
+        assert!(
+            validate_packaging(&with(ExportTarget::Android, PackageKind::Aab, lab, Some(7)))
+                .is_ok()
+        );
+        assert!(
+            validate_packaging(&with(ExportTarget::Android, PackageKind::Dev, lab, None)).is_ok()
+        );
+        for package in [PackageKind::Aab, PackageKind::App] {
+            assert_eq!(
+                code(with(ExportTarget::Web, package, lab, None)),
+                "package_unsupported"
+            );
+        }
+        for package in [PackageKind::Aab, PackageKind::Ipa] {
+            assert_eq!(
+                code(with(ExportTarget::Ios, package, lab, None)),
+                "package_unsupported"
+            );
+        }
+        assert_eq!(
+            code(with(ExportTarget::Android, PackageKind::Archive, lab, None)),
+            "package_unsupported"
+        );
+        for channel in [ReleaseChannel::Panel, ReleaseChannel::Store] {
+            assert_eq!(
+                code(with(ExportTarget::Android, PackageKind::Aab, channel, None)),
+                "channel_unsupported"
+            );
+        }
+        assert_eq!(
+            code(with(ExportTarget::Android, PackageKind::Dev, lab, Some(2))),
+            "invalid_export_options"
+        );
+        assert_eq!(
+            code(with(ExportTarget::Android, PackageKind::Aab, lab, Some(0))),
+            "invalid_export_options"
+        );
+        assert_eq!(
+            code(with(
+                ExportTarget::Android,
+                PackageKind::Aab,
+                lab,
+                Some(MAX_BUILD_NUMBER + 1)
+            )),
+            "invalid_export_options"
+        );
+        // Defaults keep a development request's bytes.
+        assert_eq!(
+            serde_json::to_value(ExportOptions::default())
+                .unwrap()
+                .get("package"),
+            None
+        );
     }
 
     #[test]

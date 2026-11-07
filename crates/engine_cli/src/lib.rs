@@ -45,6 +45,7 @@ pub mod trails;
 pub mod transaction;
 pub mod ui;
 pub mod verification;
+pub mod verify_package;
 pub mod world;
 
 use clap::{Parser, Subcommand};
@@ -85,6 +86,18 @@ pub enum Command {
     },
     /// Verify a web or native macOS project; full mode exports and checks its player.
     Verify(verification::VerifyArgs),
+    /// Statically check an exported mobile package; exits 1 when any check fails.
+    VerifyPackage {
+        /// The export output directory (holds `export-manifest.json`).
+        #[arg(long)]
+        package: PathBuf,
+        /// Fail unless the package was built for this channel (lab or internal).
+        #[arg(long, value_enum)]
+        expect_channel: Option<export::ReleaseChannel>,
+    },
+    /// One online Gradle build of the Android template that fills `~/.gradle` for the
+    /// offline `engine export --package aab` (developer-approved setup I-7).
+    AndroidGradleWarmup,
     /// Observe every declared regression scenario without building or running gameplay.
     TestSuite {
         #[arg(long, default_value = ".")]
@@ -522,6 +535,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             Ok(json!({"assets": project::Project::open(&project)?.assets()?}))
         }
         Command::Verify(args) => verification::run(args),
+        Command::VerifyPackage {
+            package,
+            expect_channel,
+        } => verify_package::verify(&package, expect_channel),
+        Command::AndroidGradleWarmup => export::android_gradle_warmup(),
         Command::Doctor { project, options } => project::Project::open(&project)?.doctor(options),
         Command::TestSuite { project } => project::Project::open(&project)?.verification_suite(),
         Command::Change { project, request } => {

@@ -4,9 +4,39 @@ use std::{
     ffi::CString,
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicI32, AtomicU32, Ordering},
 };
 use winit::platform::android::{EventLoopBuilderExtAndroid, activity::AndroidApp};
 use winit::{dpi::PhysicalSize, event_loop::EventLoop, window::Window};
+/// System-bar and cutout insets in physical pixels, reported by
+/// `engine.host.EngineApplication` on every change. Generation zero means none has
+/// arrived, so `content_rect` keeps the activity's own rectangle.
+static INSETS: [AtomicI32; 4] = [
+    AtomicI32::new(0),
+    AtomicI32::new(0),
+    AtomicI32::new(0),
+    AtomicI32::new(0),
+];
+static INSETS_GENERATION: AtomicU32 = AtomicU32::new(0);
+
+/// JNI entry of `EngineApplication.nativeInsets(left, top, right, bottom)`. Plain
+/// integers only: no JNI type reaches the shared mobile loop.
+#[unsafe(no_mangle)]
+#[allow(non_snake_case)]
+pub extern "system" fn Java_engine_host_EngineApplication_nativeInsets(
+    _env: *mut jni::sys::JNIEnv,
+    _class: jni::sys::jclass,
+    left: jni::sys::jint,
+    top: jni::sys::jint,
+    right: jni::sys::jint,
+    bottom: jni::sys::jint,
+) {
+    for (slot, value) in INSETS.iter().zip([left, top, right, bottom]) {
+        slot.store(value, Ordering::Relaxed);
+    }
+    INSETS_GENERATION.fetch_add(1, Ordering::Release);
+}
+
 pub(super) struct Platform {
     pub app: AndroidApp,
 }
@@ -30,9 +60,20 @@ impl Platform {
     pub fn pixels(window: &Window) -> PhysicalSize<u32> {
         window.inner_size()
     }
-    pub fn content_rect(&self, _: &Window) -> [i32; 4] {
-        let r = self.app.content_rect();
-        [r.left, r.top, r.right, r.bottom]
+    pub fn content_rect(&self, window: &Window) -> [i32; 4] {
+        if INSETS_GENERATION.load(Ordering::Acquire) == 0 {
+            let r = self.app.content_rect();
+            return [r.left, r.top, r.right, r.bottom];
+        }
+        // Edge-to-edge is enforced: the window spans the screen and the host's
+        // insets say which part is covered by bars and the cutout.
+        let size = window.inner_size();
+        let insets = INSETS.each_ref().map(|slot| slot.load(Ordering::Relaxed));
+        super::super::mobile_viewport::rect_minus_insets(
+            size.width as i32,
+            size.height as i32,
+            insets,
+        )
     }
 }
 fn unpack(app: &AndroidApp, root: &Path) -> Result<VerifiedPackage> {

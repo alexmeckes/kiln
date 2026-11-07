@@ -10,6 +10,20 @@ use crate::{
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 const TRIPLE: &str = "aarch64-linux-android";
+/// Play requires 16 KB page-aligned native libraries for API 35+ targets.
+const PAGE_SIZE_LINK_ARG: &str = "-C link-arg=-Wl,-z,max-page-size=16384";
+/// Rust flags of every Android build: the caller's target flags plus the 16 KB link
+/// argument (added once).
+fn android_rustflags(existing: Option<&str>) -> String {
+    let existing = existing.map(str::trim).unwrap_or_default();
+    if existing.contains("max-page-size=16384") {
+        existing.to_string()
+    } else if existing.is_empty() {
+        PAGE_SIZE_LINK_ARG.to_string()
+    } else {
+        format!("{existing} {PAGE_SIZE_LINK_ARG}")
+    }
+}
 fn error(message: impl Into<String>) -> CliError {
     CliError::new("android_build", message, json!({}))
 }
@@ -140,7 +154,15 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
             "CXX_aarch64_linux_android",
             bin.join("aarch64-linux-android26-clang++"),
         )
-        .env("AR_aarch64_linux_android", bin.join("llvm-ar"));
+        .env("AR_aarch64_linux_android", bin.join("llvm-ar"))
+        .env(
+            "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS",
+            android_rustflags(
+                std::env::var("CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS")
+                    .ok()
+                    .as_deref(),
+            ),
+        );
     settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
@@ -188,6 +210,16 @@ pub(crate) fn package_android_apk(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sixteen_kb_link_argument_merges_with_existing_target_flags() {
+        assert_eq!(android_rustflags(None), PAGE_SIZE_LINK_ARG);
+        assert_eq!(
+            android_rustflags(Some("-C opt-level=3 ")),
+            format!("-C opt-level=3 {PAGE_SIZE_LINK_ARG}")
+        );
+        let merged = android_rustflags(Some("-C opt-level=3"));
+        assert_eq!(android_rustflags(Some(&merged)), merged);
+    }
     #[test]
     fn android_wrapper_preserves_game_features_profiles_and_patches() {
         let native = r#"
