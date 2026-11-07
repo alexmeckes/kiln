@@ -255,7 +255,8 @@ relaunch, a `--profile dev` launch with its own caches and app ID, and an
 `engine export` that still builds the release publication with Wasm. It builds a
 cold game (release, native and Wasm) and records each launch's wall time; it
 cleans the fixture's owned build caches in `finally`
-(`--keep-build-cache` retains them).
+(`--keep-build-cache` retains them). `--check-arguments` alone verifies in
+seconds that its export command carries every option `engine export` requires.
 
 Browser helpers using `performance-browser.mjs` resolve the pinned Playwright
 version from this checkout by default. For a read-only SDK, install the version

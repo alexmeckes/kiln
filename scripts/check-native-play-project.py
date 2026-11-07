@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import platform
 import signal
+import subprocess
 import sys
 import time
 
@@ -34,6 +35,24 @@ NATIVE_PHASES = {"dependency_resolution", "source_observation", "native_build", 
 EDIT_FROM = 'counter.value += counter.speed * context.input.action("advance") * context.dt;'
 EDIT_TO = 'counter.value += counter.speed * context.input.action("advance") * context.dt * 2.0;'
 APP_ID = "dev.engine.en12.fixture"
+
+
+SCENE = "scenes/main.scene.json"
+
+
+def export_command(project, package):
+    """The release export of the starter project (`--scene` is required by `engine export`)."""
+    return ['export', '--project', project, '--scene', SCENE, '--web', ROOT / 'web', '--target', 'macos',
+            '--backend', 'native', '--app-id', APP_ID, '--output', package]
+
+
+def require_export_arguments(engine):
+    """Fail fast if `export_command` omits an option that `engine export --help` lists as required."""
+    help_text = desktop.run_owned([engine, 'export', '--help'], 60, stdout=subprocess.PIPE, text=True).stdout
+    usage = next(line for line in help_text.splitlines() if line.startswith('Usage:'))
+    required = {word for word in usage.split() if word.startswith('--')}
+    missing = required - {str(word) for word in export_command('p', 'o')}
+    require(not missing, f'The export command omits required options {sorted(missing)}')
 
 
 def tape_hold(steps):
@@ -71,10 +90,18 @@ def last_counter(report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--output', type=Path)
     parser.add_argument('--engine', type=Path, default=ROOT / 'target/debug/engine')
     parser.add_argument('--keep-build-cache', action='store_true')
+    parser.add_argument('--check-arguments', action='store_true',
+                        help='Only verify the export command carries every option `engine export` requires')
     args = parser.parse_args()
+    if args.check_arguments:
+        require_export_arguments(args.engine.resolve())
+        print('export arguments ok')
+        return 0
+    if args.output is None:
+        parser.error('--output is required')
     if platform.system() != 'Darwin':
         parser.error('Native play proof requires macOS')
     require_unlocked_desktop()
@@ -128,6 +155,7 @@ def main():
         return player, record
 
     try:
+        require_export_arguments(engine)
         require_build_space(output)
         call('fixture', ['new', project, '--template', 'game'])
         saves = output / 'saves'
@@ -174,8 +202,7 @@ def main():
 
         # (f) Export keeps building the release publication with Wasm.
         package = output / 'export'
-        exported, _, wall = call('export', ['export', '--project', project, '--target', 'macos', '--backend', 'native',
-                                            '--app-id', APP_ID, '--output', package])
+        exported, _, wall = call('export', export_command(project, package))
         require(list((engine_dir / 'builds').glob('*/web/pkg/engine_web_bg.wasm')), 'Export built no Wasm publication')
         executable = package / exported['manifest']['executable']
         report['export'] = {'wall_s': round(wall, 1),
