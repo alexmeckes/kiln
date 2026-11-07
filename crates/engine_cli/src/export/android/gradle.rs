@@ -8,6 +8,7 @@ use super::super::ReleaseChannel;
 use crate::CliError;
 use serde_json::json;
 use std::{
+    ffi::{OsStr, OsString},
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -136,6 +137,12 @@ fn output_paths(built: &Path, channel: ReleaseChannel, variant: &str) -> Outputs
     }
 }
 
+/// The Android SDK that Gradle builds against (`ANDROID_HOME`).
+pub(super) fn android_home() -> Result<OsString, CliError> {
+    std::env::var_os("ANDROID_HOME")
+        .ok_or_else(|| error("Set ANDROID_HOME to the Android SDK", json!({})))
+}
+
 /// Builds the bundle (and, on lab, its universal APK) of the rendered `project`.
 /// Gradle's output goes to `log`; the project's `build/` and `.gradle/` stay under
 /// `project` for the caller to remove. An export runs `--offline`; only the
@@ -146,6 +153,7 @@ pub(super) fn run(
     lab_keystore: &Path,
     log: &Path,
     offline: bool,
+    android_home: &OsStr,
 ) -> Result<Outputs, CliError> {
     let (variant, tasks): (&str, &[&str]) = match channel {
         ReleaseChannel::Lab => ("lab", &[":app:bundleLab", ":app:packageLabUniversalApk"]),
@@ -157,8 +165,6 @@ pub(super) fn run(
             ));
         }
     };
-    let sdk = std::env::var_os("ANDROID_HOME")
-        .ok_or_else(|| error("Set ANDROID_HOME to the Android SDK", json!({})))?;
     let mut command = Command::new(project.join("gradlew"));
     command.args(["--no-daemon", "--console=plain"]);
     if offline {
@@ -167,7 +173,7 @@ pub(super) fn run(
     command
         .args(tasks)
         .current_dir(project)
-        .env("ANDROID_HOME", sdk);
+        .env("ANDROID_HOME", android_home);
     if channel == ReleaseChannel::Lab {
         ensure_lab_keystore(lab_keystore)?;
         command.env(LAB_KEYSTORE_VARIABLE, lab_keystore);
@@ -200,6 +206,42 @@ pub(super) fn run(
         }
     }
     Ok(outputs)
+}
+
+/// The outputs of one export build, copied out of the project before `clean`.
+pub(super) struct Staged {
+    /// `staging/game.aab`.
+    pub bundle: PathBuf,
+    /// `staging/game.apk` (lab only).
+    pub apk: Option<PathBuf>,
+}
+
+/// Runs the offline export build of `project`, copies its bundle (and lab APK)
+/// into `staging` as `game.aab` and `game.apk`, then removes the build
+/// directories and the log. The copies come first: `clean` deletes
+/// `app/build/outputs`, where Gradle wrote them.
+pub(super) fn build_into(
+    project: &Path,
+    staging: &Path,
+    channel: ReleaseChannel,
+    lab_keystore: &Path,
+    android_home: &OsStr,
+) -> Result<Staged, CliError> {
+    let log = staging.join("gradle.log");
+    let outputs = run(project, channel, lab_keystore, &log, true, android_home)?;
+    let bundle = staging.join("game.aab");
+    fs::copy(&outputs.bundle, &bundle).map_err(|e| CliError::io(&outputs.bundle, e))?;
+    let apk = match &outputs.apk {
+        Some(universal) => {
+            let apk = staging.join("game.apk");
+            fs::copy(universal, &apk).map_err(|e| CliError::io(universal, e))?;
+            Some(apk)
+        }
+        None => None,
+    };
+    clean(project)?;
+    fs::remove_file(&log).map_err(|e| CliError::io(&log, e))?;
+    Ok(Staged { bundle, apk })
 }
 
 /// Removes the build directories Gradle created inside the rendered project.
@@ -262,5 +304,55 @@ mod tests {
             None
         );
         assert_eq!(missing_signing_variable(ReleaseChannel::Lab, none), None);
+    }
+
+    /// A stand-in wrapper writes the two lab outputs where AGP does; the export
+    /// must hold copies of both after the build directories are gone.
+    #[cfg(unix)]
+    #[test]
+    fn lab_outputs_are_staged_before_the_build_directories_are_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let staging = root.path().join("staging");
+        fs::create_dir_all(project.join(".gradle")).unwrap();
+        fs::create_dir(&staging).unwrap();
+        let wrapper = project.join("gradlew");
+        fs::write(
+            &wrapper,
+            "#!/bin/sh\nset -e\n\
+             mkdir -p app/build/outputs/bundle/lab app/build/outputs/apk_from_bundle/lab\n\
+             printf 'bundle %s' \"$*\" > app/build/outputs/bundle/lab/app-lab.aab\n\
+             printf 'apk %s' \"$ENGINE_ANDROID_LAB_KEYSTORE\" > app/build/outputs/apk_from_bundle/lab/app-lab-universal.apk\n",
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        // An existing key, so no keytool runs.
+        let keystore = root.path().join("lab.keystore");
+        fs::write(&keystore, b"key").unwrap();
+
+        let staged = build_into(
+            &project,
+            &staging,
+            ReleaseChannel::Lab,
+            &keystore,
+            OsStr::new("/sdk"),
+        )
+        .unwrap();
+
+        assert_eq!(staged.bundle, staging.join("game.aab"));
+        assert_eq!(
+            fs::read_to_string(&staged.bundle).unwrap(),
+            "bundle --no-daemon --console=plain --offline :app:bundleLab :app:packageLabUniversalApk"
+        );
+        assert_eq!(staged.apk.as_deref(), Some(&*staging.join("game.apk")));
+        assert_eq!(
+            fs::read_to_string(staging.join("game.apk")).unwrap(),
+            format!("apk {}", keystore.display())
+        );
+        for removed in ["app/build", ".gradle"] {
+            assert!(!project.join(removed).exists(), "{removed}");
+        }
+        assert!(!staging.join("gradle.log").exists());
     }
 }

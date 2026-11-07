@@ -205,6 +205,7 @@ fn package_template(
         ));
     }
     gradle::require_signing(channel)?;
+    let android_home = gradle::android_home()?;
     stage(output, |staging| {
         let built = build_content(project, relative, web, staging, &mut config, sdk)?;
         let tree = staging.join("project");
@@ -216,26 +217,22 @@ fn package_template(
         fs::create_dir_all(&jni).map_err(|e| CliError::io(&jni, e))?;
         fs::copy(&built.library, jni.join("libengine_android.so"))
             .map_err(|e| CliError::io(&jni, e))?;
-        let outputs = gradle::run(
+        let staged = gradle::build_into(
             &tree,
+            staging,
             channel,
             &project.root().join(".engine/android-debug.keystore"),
-            &staging.join("gradle.log"),
-            true,
+            &android_home,
         )?;
-        gradle::clean(&tree)?;
-        fs::remove_file(staging.join("gradle.log")).map_err(|e| CliError::io(staging, e))?;
-        let bundle = read_bounded(&outputs.bundle, 384 * 1024 * 1024)?;
-        fs::write(staging.join("game.aab"), &bundle).map_err(|e| CliError::io(staging, e))?;
+        let bundle = read_bounded(&staged.bundle, 384 * 1024 * 1024)?;
         let symbols = staging.join("symbols");
         fs::create_dir(&symbols).map_err(|e| CliError::io(&symbols, e))?;
         fs::copy(&built.library, symbols.join("libengine_android.so"))
             .map_err(|e| CliError::io(&symbols, e))?;
         let versions = &rendered.versions;
-        let mut manifest = json!({"format_version":1,"package_kind":"android_bundle","runtime":"native","target":"android","abi":"arm64-v8a","min_sdk":versions.min_sdk,"target_sdk":versions.target_sdk,"signing":"store-upload","certificate_sha256":certificate_sha256(&outputs.bundle),"app_id":config.app_id,"app_name":config.app_name,"packaging":"gradle","channel":channel.name(),"bundle":"game.aab","bundle_sha256":digest(&bundle),"version":{"marketing":config.app_version,"build":params.build},"template":{"id":"native-android@0","sha256":rendered.template_sha256},"modules":[],"toolchain":{"agp":versions.agp,"gradle":versions.gradle,"ndk":versions.ndk,"build_tools":versions.build_tools,"jdk":versions.jdk},"symbols":["symbols/libengine_android.so"],"build":built.build,"content":built.exported["manifest"],"acceptance":"not_run"});
-        if let Some(universal) = &outputs.apk {
+        let mut manifest = json!({"format_version":1,"package_kind":"android_bundle","runtime":"native","target":"android","abi":"arm64-v8a","min_sdk":versions.min_sdk,"target_sdk":versions.target_sdk,"signing":"store-upload","certificate_sha256":certificate_sha256(&staged.bundle),"app_id":config.app_id,"app_name":config.app_name,"packaging":"gradle","channel":channel.name(),"bundle":"game.aab","bundle_sha256":digest(&bundle),"version":{"marketing":config.app_version,"build":params.build},"template":{"id":"native-android@0","sha256":rendered.template_sha256},"modules":[],"toolchain":{"agp":versions.agp,"gradle":versions.gradle,"ndk":versions.ndk,"build_tools":versions.build_tools,"jdk":versions.jdk},"symbols":["symbols/libengine_android.so"],"build":built.build,"content":built.exported["manifest"],"acceptance":"not_run"});
+        if let Some(universal) = &staged.apk {
             let apk = read_bounded(universal, 384 * 1024 * 1024)?;
-            fs::write(staging.join("game.apk"), &apk).map_err(|e| CliError::io(staging, e))?;
             // The check scripts of the development route read these keys unchanged.
             manifest["package_kind"] = json!("android_player");
             manifest["signing"] = json!("development");
@@ -279,6 +276,7 @@ pub(super) fn warm_gradle_cache(sdk: &Path) -> Result<Value, CliError> {
                 &staging.join("lab.keystore"),
                 &staging.join("gradle.log"),
                 false,
+                &gradle::android_home()?,
             )?;
             let versions = &rendered.versions;
             Ok(

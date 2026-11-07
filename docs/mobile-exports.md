@@ -118,13 +118,17 @@ target/debug/engine verify-package --package /absolute/game/exports/android-aab 
 ```
 
 `engine verify-package` runs static checks and prints `{"passed", "checks": [...]}`; it
-exits 1 when any check fails. For Android it compares `aapt2 dump badging` (package,
-version, SDK levels, debuggable only on lab, empty permission allowlist) and the game
-category with the manifest, requires every `LOAD` segment of every native library in
+exits 1 when any check fails. For Android it compares the package identity (package,
+version, SDK levels, debuggable only on lab, empty permission allowlist, game
+category) with the manifest, requires every `LOAD` segment of every native library in
 the AAB and APK to be aligned to at least `0x4000`, native libraries and assets of
-the APK to be stored, the APK and AAB signatures to verify, payload hashes to match
-and, when `ENGINE_BUNDLETOOL` (or `bundletool` on `PATH`) is found, `bundletool
-validate`. These checks do not establish that a device runs the package.
+the APK to be stored, the APK and AAB signatures to verify and payload hashes to
+match. Lab reads the identity from the universal APK with `aapt2`. Internal has no
+APK, so it reads the identity with `bundletool dump manifest` and needs a runnable
+bundletool: set `ENGINE_BUNDLETOOL` to its jar or executable (or put `bundletool` on
+`PATH`); without one the identity check fails. When bundletool is found, `bundletool
+validate` also runs on either channel. These checks do not establish that a device
+runs the package.
 
 ## Lifecycle, saves and admission
 

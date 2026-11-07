@@ -379,6 +379,50 @@ fn storage_check(id: &'static str, apk: &Path) -> Check {
     )
 }
 
+/// Runs bundletool on the package's bundle with the given arguments.
+type RunBundletool<'a> = &'a dyn Fn(&[&str]) -> Result<String, String>;
+
+/// `bundletool validate`, and on internal the bundle's identity from `bundletool
+/// dump manifest`. Validation is optional on lab, whose identity the universal APK
+/// proves. Internal has no APK, so a missing or unrunnable bundletool fails its
+/// identity check instead of skipping it.
+fn bundletool_checks(
+    lab: bool,
+    expected: &Expected,
+    bundletool: Option<RunBundletool>,
+) -> Vec<Check> {
+    let Some(bundletool) = bundletool else {
+        return vec![if lab {
+            Check::pass(
+                "bundletool",
+                "skipped: bundletool not found (set ENGINE_BUNDLETOOL)",
+            )
+        } else {
+            Check::fail(
+                "bundle_manifest",
+                "internal identity needs bundletool: set ENGINE_BUNDLETOOL to a runnable bundletool jar or executable",
+            )
+        }];
+    };
+    let mut checks = vec![Check::from(
+        "bundletool_validate",
+        bundletool(&["validate"]).map(|_| "bundletool validate passed".to_string()),
+    )];
+    if !lab {
+        checks.push(Check::from(
+            "bundle_manifest",
+            bundletool(&["dump", "manifest"])
+                .map_err(|e| {
+                    format!(
+                        "internal identity needs a runnable bundletool (ENGINE_BUNDLETOOL): {e}"
+                    )
+                })
+                .and_then(|xml| check_bundle_manifest(&xml, expected)),
+        ));
+    }
+    checks
+}
+
 fn string<'a>(manifest: &'a Value, key: &str) -> Option<&'a str> {
     manifest[key].as_str()
 }
@@ -504,38 +548,27 @@ pub(super) fn verify(
             }
         }),
     ));
-    match &tools.bundletool {
-        None => checks.push(Check::pass(
-            "bundletool",
-            "skipped: bundletool not found (set ENGINE_BUNDLETOOL)",
-        )),
-        Some(path) => {
-            let bundletool = |args: &[&str]| {
-                let mut command = if path.extension().is_some_and(|e| e == "jar") {
-                    let mut c = Command::new(&tools.java);
-                    c.arg("-jar").arg(path);
-                    c
-                } else {
-                    Command::new(path)
-                };
-                command
-                    .args(args)
-                    .arg(format!("--bundle={}", bundle.display()));
-                run(&mut command)
+    let run_bundletool = tools.bundletool.as_ref().map(|path| {
+        let (java, bundle) = (&tools.java, &bundle);
+        move |args: &[&str]| {
+            let mut command = if path.extension().is_some_and(|e| e == "jar") {
+                let mut c = Command::new(java);
+                c.arg("-jar").arg(path);
+                c
+            } else {
+                Command::new(path)
             };
-            checks.push(Check::from(
-                "bundletool_validate",
-                bundletool(&["validate"]).map(|_| "bundletool validate passed".to_string()),
-            ));
-            if !lab {
-                checks.push(Check::from(
-                    "bundle_manifest",
-                    bundletool(&["dump", "manifest"])
-                        .and_then(|xml| check_bundle_manifest(&xml, &expected)),
-                ));
-            }
+            command
+                .args(args)
+                .arg(format!("--bundle={}", bundle.display()));
+            run(&mut command)
         }
-    }
+    });
+    checks.extend(bundletool_checks(
+        lab,
+        &expected,
+        run_bundletool.as_ref().map(|f| f as RunBundletool),
+    ));
     checks
 }
 
@@ -621,6 +654,41 @@ launchable-activity: name='android.app.NativeActivity'  label='' icon=''
         assert!(check_bundle_manifest(xml, &expected(false)).is_ok());
         assert!(check_bundle_manifest(xml, &expected(true)).is_err());
         assert!(check_bundle_manifest(&xml.replace("game", "audio"), &expected(false)).is_err());
+    }
+
+    #[test]
+    fn internal_identity_fails_without_a_runnable_bundletool() {
+        let absent = bundletool_checks(false, &expected(false), None);
+        assert!(
+            absent.len() == 1 && !absent[0].passed && absent[0].id == "bundle_manifest",
+            "{absent:?}"
+        );
+        assert!(absent[0].detail.contains("ENGINE_BUNDLETOOL"));
+        let broken = |_: &[&str]| -> Result<String, String> {
+            Err("exit Some(1): no main manifest attribute".into())
+        };
+        let unrunnable = bundletool_checks(false, &expected(false), Some(&broken));
+        assert!(unrunnable.iter().all(|c| !c.passed), "{unrunnable:?}");
+        let identity = unrunnable
+            .iter()
+            .find(|c| c.id == "bundle_manifest")
+            .unwrap();
+        assert!(identity.detail.contains("ENGINE_BUNDLETOOL"));
+        // Lab proves identity through its universal APK; only validation is skipped.
+        assert!(bundletool_checks(true, &expected(true), None)[0].passed);
+        let xml = r#"<manifest package="com.engine.mobilefixture" android:versionCode="7" android:versionName="0.1.0"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/><application android:appCategory="game"/></manifest>"#;
+        let working = |args: &[&str]| -> Result<String, String> {
+            Ok(if args == ["dump", "manifest"] {
+                xml.into()
+            } else {
+                String::new()
+            })
+        };
+        let checked = bundletool_checks(false, &expected(false), Some(&working));
+        assert!(
+            checked.iter().all(|c| c.passed) && checked.len() == 2,
+            "{checked:?}"
+        );
     }
 
     #[test]
