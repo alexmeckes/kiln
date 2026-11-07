@@ -23,7 +23,7 @@ Build on macOS or Linux with Rust 1.98.1, its `aarch64-linux-android` target,
 Android SDK platform 35, build-tools 35.0.0, NDK 29.0.14206865, Python 3 and Java
 17. Set `ANDROID_HOME`, `ANDROID_NDK_HOME` and `JAVA_HOME` to those installations.
 The NDK is a persistent SDK installation (about 3.1 GiB in the recorded setup),
-separate from disposable build output. No Gradle daemon/cache is created. Android's NativeActivity loads the Rust
+separate from disposable build output. The development route creates no Gradle daemon/cache. Android's NativeActivity loads the Rust
 library; the package uses system bars and avoids display cutouts rather than
 providing an edge-to-edge UI. Other device configurations still require testing.
 
@@ -54,9 +54,75 @@ The output contains `game.apk`, the verified content under `resources/`, and an
 use lowercase Java package segments (no hyphens). The local development signing
 key is kept at `.engine/android-debug.keystore` so repeated exports can update the
 same installed app. Keep both app ID and key stable to retain saves across updates.
-The APK is debuggable and uses a development certificate. This operation does not
-produce an AAB, manage production signing, publish to Google Play or promise store
-acceptance. Version code is currently fixed at 1 for local development installs.
+The APK is debuggable and uses a development certificate. This development route does
+not produce an AAB, manage production signing, publish to Google Play or promise store
+acceptance; the [Gradle route](#gradle-route-aab) builds a bundle. Its version code is
+fixed at 1 for local development installs.
+
+## Gradle route (AAB)
+
+`--package aab` (Android only) renders the pinned Gradle project of
+[`hosts/native-android`](../hosts/native-android/README.md) around the same
+`android.app.NativeActivity` and winit entry, and builds a signed bundle:
+
+```sh
+target/debug/engine export --project /absolute/game \
+  --scene scenes/main.scene.json --web /absolute/engine/web \
+  --target android --backend native --package aab --channel lab \
+  --app-id com.example.game --app-name "Example Game" \
+  --build-number 1 --output /absolute/game/exports/android-aab
+```
+
+`--package dev` is the default and keeps the development APK above. `--channel`
+selects the build type; v0 serves two (`panel` and `store` fail with
+`channel_unsupported`):
+
+| Channel | Output | Signing |
+| --- | --- | --- |
+| `lab` | `game.aab` and `game.apk`, a universal APK of the same bundle | Debuggable, signed with `.engine/android-debug.keystore` like the development APK. `package_kind` stays `android_player`, so `scripts/check-mobile-player.py` runs on it unchanged. |
+| `internal` | `game.aab` only (`package_kind` `android_bundle`) | Not debuggable. The upload key comes from `ENGINE_ANDROID_UPLOAD_KEYSTORE`, `ENGINE_ANDROID_UPLOAD_STORE_PASSWORD`, `ENGINE_ANDROID_UPLOAD_KEY_ALIAS` and `ENGINE_ANDROID_UPLOAD_KEY_PASSWORD`; a missing name fails with `signing_unavailable` before any build starts and the message names the variable, never a value. |
+
+The engine never generates an upload key. Play App Signing binds the first key
+uploaded, so keep the developer's key out of test runs. `--build-number` is the
+`versionCode` (1 to 2,100,000,000, default 1) and `--app-version` the `versionName`;
+the build number is refused with `--package dev`.
+
+The output holds `game.aab`, `game.apk` (lab), `project/` (the rendered project with
+content and library but no build directories), `symbols/libengine_android.so` (the
+unstripped library) and an `export-manifest.json` that adds `packaging: "gradle"`,
+`channel`, `bundle`, `template` (id and SHA-256 of the unrendered template), `modules`,
+`version`, `toolchain` (AGP, Gradle, NDK, build-tools, JDK) and the signing
+certificate's SHA-256. No secret value reaches a file, argument, log or manifest.
+
+Prerequisites beyond the development route: JDK 17 at `JAVA_HOME`, build-tools 36.1.0 and
+platform `android-36`, the template's Gradle wrapper and a warm `~/.gradle` cache (Gradle
+runs `--offline`; see the template README for the one-time approved setup). Run the export
+inside the caller's build slot: Gradle is one of its processes.
+
+The manifest targets API 36 (`minSdk` 26) with `android:appCategory="game"`, a Vulkan 1.1
+`uses-feature` and `hasCode="true"`. Orientation is a template parameter that is unset
+by default; locking it also adds the large-screen compatibility property. Native
+libraries and assets are stored uncompressed, and every Android build links with
+`-Wl,-z,max-page-size=16384` so the libraries are 16 KB aligned (the development
+route included).
+
+Edge-to-edge is enforced at target 36, so the window spans the screen. The host's
+`EngineApplication` reports the system-bar and cutout insets in physical pixels, and the
+Rust adapter reduces the UI rectangle by them (`content_rect`); the GPU surface stays
+full-bleed. Before the first report the activity's own rectangle is used.
+
+```sh
+target/debug/engine verify-package --package /absolute/game/exports/android-aab --expect-channel lab
+```
+
+`engine verify-package` runs static checks and prints `{"passed", "checks": [...]}`; it
+exits 1 when any check fails. For Android it compares `aapt2 dump badging` (package,
+version, SDK levels, debuggable only on lab, empty permission allowlist) and the game
+category with the manifest, requires every `LOAD` segment of every native library in
+the AAB and APK to be aligned to at least `0x4000`, native libraries and assets of
+the APK to be stored, the APK and AAB signatures to verify, payload hashes to match
+and, when `ENGINE_BUNDLETOOL` (or `bundletool` on `PATH`) is found, `bundletool
+validate`. These checks do not establish that a device runs the package.
 
 ## Lifecycle, saves and admission
 
