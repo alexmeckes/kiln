@@ -13,13 +13,14 @@
 //! `PlayerRuntime::step` (`step_profiled` reads a clock and nothing else), and the checkpoint hash
 //! recorded every 600 ticks only reads. The API takes plain times, sizes and enums, no winit types,
 //! so the raw-layer iOS host (`native/mobile_scene.rs`) calls the same hooks at the same events.
-use super::Platform;
+use super::{Platform, lab_profile};
 use crate::{
     Result, VerifiedPackage,
     lab_core::{
         self, CHECKPOINT_EVERY_TICKS, FaultKind, LabMode, LabRequest, Lifecycle, ReportBuilder,
         ReportInfo,
     },
+    lab_tape::InputTape,
     native::PlayerRuntime,
     native_ui::TouchPhase,
 };
@@ -163,9 +164,9 @@ impl Lab {
         }
     }
 
-    /// `Some` ends the launch before the event loop: a refused request, or `headless_profile`,
-    /// which SPK-3 implements here (no devices are opened in that mode).
-    pub fn run_headless(&mut self) -> Option<Result<()>> {
+    /// `Some` ends the launch before the event loop: a refused request, or `headless_profile`
+    /// (`lab_profile.rs`), which opens no device. The report is complete when this returns.
+    pub fn run_headless(&mut self, package: &VerifiedPackage) -> Option<Result<()>> {
         if let Some(code) = self.refusal.take() {
             return Some(Err(code));
         }
@@ -173,10 +174,7 @@ impl Lab {
         if state.mode != LabMode::HeadlessProfile {
             return None;
         }
-        let error = "headless_profile_unavailable".to_string();
-        state.core.set_error(error.clone());
-        state.finish(false);
-        Some(Err(error))
+        Some(state.run_headless_profile(package))
     }
 
     /// Start of `frame()`. `elapsed` and `accumulator` are what the loop adds to and reads from
@@ -213,6 +211,21 @@ impl Lab {
         match self.recording_mut() {
             Some(state) => state.step(runtime, input),
             None => runtime.step(input),
+        }
+    }
+
+    /// Right after `devices.input.sample`. While the request names a tape, the input for run tick
+    /// `n` (tick 0 is the first tick stepped after the lab run starts; `tick` is the simulation
+    /// tick about to be stepped) is the tape's `input_at(n)` and the sampled touches are dropped;
+    /// without one, `sampled` is returned unchanged. The trace records what is stepped.
+    pub fn tape_input(&mut self, tick: u64, sampled: InputState) -> InputState {
+        match self.recording_mut() {
+            Some(State {
+                tape: Some(tape),
+                tape_origin,
+                ..
+            }) => tape.input_at(tick.saturating_sub(*tape_origin.get_or_insert(tick))),
+            _ => sampled,
         }
     }
 
@@ -257,7 +270,9 @@ impl Lab {
 
     /// A touch reached the host (arrival time is now).
     pub fn touch(&mut self, phase: TouchPhase) {
+        // While a tape plays, live touches reach no simulation input, so they have no latency.
         if let Some(state) = self.recording_mut()
+            && state.tape.is_none()
             && matches!(phase, TouchPhase::Started)
         {
             let t = state.now_ns();
@@ -377,15 +392,23 @@ struct State {
     done: bool,
     /// The final report of a run that ended normally, written by the next hook call.
     pending_final: Option<Value>,
+    /// The request's tape and the simulation tick it started at (`tape_input`).
+    tape: Option<InputTape>,
+    tape_origin: Option<u64>,
     /// Set when the run ends; `report()` consumes it to write `full-report.json` once.
     full_report_armed: Cell<bool>,
 }
 
 impl State {
     fn start(dir: PathBuf, request: LabRequest, package: &VerifiedPackage) -> Result<Self> {
-        if let Some(trace) = &request.trace {
-            lab_core::verify_input_file(&dir, &trace.path, &trace.tape, "tape")?;
-        }
+        let tape = request
+            .trace
+            .as_ref()
+            .map(|trace| {
+                let bytes = lab_core::verify_input_file(&dir, &trace.path, &trace.tape, "tape")?;
+                InputTape::parse(&bytes).map_err(|error| format!("tape_invalid: {error}"))
+            })
+            .transpose()?;
         if let Some(scenario) = &request.scenario {
             lab_core::verify_input_file(&dir, &scenario.path, &scenario.sha256, "scenario")?;
         }
@@ -426,11 +449,43 @@ impl State {
             binary_sha256,
             done: false,
             pending_final: None,
+            tape,
+            tape_origin: None,
             full_report_armed: Cell::new(false),
         };
         state.next_report_ns = state.interval_ns;
         state.write_report_now();
         Ok(state)
+    }
+
+    /// The phone-side `engine profile`: every measured tick feeds `phases_ms` and the tick count,
+    /// the outcome becomes the report's `headless` object, and the complete report ends the run.
+    fn run_headless_profile(&mut self, package: &VerifiedPackage) -> Result<()> {
+        let scenario = self
+            .core
+            .request()
+            .scenario
+            .clone()
+            .ok_or("scenario_missing")?;
+        let core = &mut self.core;
+        let outcome = lab_profile::run(&self.dir, &scenario, package, |profile| {
+            core.add_profile(profile);
+            core.tick_done(0, 0, false, true);
+        });
+        match outcome {
+            Ok(outcome) => {
+                self.core.set_headless(outcome.to_json());
+                self.event(Lifecycle::RunComplete, 0);
+                self.finish(false);
+                Ok(())
+            }
+            Err(error) => {
+                self.core.set_error(error.clone());
+                self.event(Lifecycle::Fault, 0);
+                self.finish(false);
+                Err(error)
+            }
+        }
     }
 
     fn drain_overlay(&mut self) {

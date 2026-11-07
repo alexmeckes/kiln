@@ -9,6 +9,7 @@ use crate::scenario::{
 };
 use crate::{CliError, project::Project};
 use engine_core::{InputState, TickProfile};
+use engine_runtime::profile_stats::{Statistics, statistics};
 use engine_runtime::session::WorldSession;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -178,15 +179,6 @@ struct SlowTick {
     duration_ms: f64,
     failed_phase: Option<String>,
 }
-#[derive(Serialize)]
-struct Statistics {
-    count: usize,
-    total_ms: f64,
-    min_ms: f64,
-    median_ms: f64,
-    p95_ms: f64,
-    max_ms: f64,
-}
 impl Measurements {
     fn new() -> Self {
         Self {
@@ -249,26 +241,8 @@ impl Measurements {
     fn statistics(&mut self) -> BTreeMap<String, Statistics> {
         self.series
             .iter_mut()
-            .map(|(name, values)| {
-                values.sort_by(f64::total_cmp);
-                let count = values.len();
-                let median = if count % 2 == 0 {
-                    (values[count / 2 - 1] + values[count / 2]) / 2.
-                } else {
-                    values[count / 2]
-                };
-                (
-                    name.clone(),
-                    Statistics {
-                        count,
-                        total_ms: values.iter().sum(),
-                        min_ms: values[0],
-                        median_ms: median,
-                        p95_ms: values[(count * 95).div_ceil(100) - 1],
-                        max_ms: values[count - 1],
-                    },
-                )
-            })
+            // A series exists only once it has a value, so none is empty.
+            .filter_map(|(name, values)| Some((name.clone(), statistics(values)?)))
             .collect()
     }
 }

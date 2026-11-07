@@ -255,7 +255,7 @@ impl LabRequest {
     }
 }
 
-fn check_sha256(value: &str, field: &str) -> Result<()> {
+pub(crate) fn check_sha256(value: &str, field: &str) -> Result<()> {
     if value.len() == 64
         && value
             .bytes()
@@ -267,7 +267,7 @@ fn check_sha256(value: &str, field: &str) -> Result<()> {
     }
 }
 /// `<directory>/<name>.json` with `name` 1 to 64 characters of `[A-Za-z0-9_-]`.
-fn check_relative(path: &str, directory: &str, field: &str) -> Result<()> {
+pub(crate) fn check_relative(path: &str, directory: &str, field: &str) -> Result<()> {
     let name = path
         .strip_prefix(directory)
         .and_then(|rest| rest.strip_prefix('/'))
@@ -713,6 +713,7 @@ pub struct ReportBuilder {
     saves: Vec<Value>,
     overlays: Vec<Overlay>,
     checkpoints: Vec<(u64, String)>,
+    headless: Option<Value>,
     error: Option<String>,
 }
 
@@ -753,11 +754,16 @@ impl ReportBuilder {
             saves: Vec::new(),
             overlays: Vec::new(),
             checkpoints: Vec::new(),
+            headless: None,
             error: None,
         }
     }
     pub fn request(&self) -> &LabRequest {
         &self.request
+    }
+    /// The `headless` object of a `headless_profile` run (spikes.md §3.5).
+    pub fn set_headless(&mut self, headless: Value) {
+        self.headless = Some(headless);
     }
     pub fn set_gpu(&mut self, adapter: String) {
         self.info.gpu = Some(adapter);
@@ -1199,7 +1205,7 @@ impl ReportBuilder {
             },
             "overlay": overlay,
             "checkpoints": self.checkpoints.iter().map(|(tick, hash)| json!({"tick": tick, "hash": hash})).collect::<Vec<_>>(),
-            "headless": null,
+            "headless": self.headless,
         })
     }
 }

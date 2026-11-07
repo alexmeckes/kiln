@@ -222,7 +222,7 @@ impl SceneHost {
         let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
         let package = package()?;
         let mut lab = Lab::open_scene(&package);
-        if let Some(done) = lab.run_headless() {
+        if let Some(done) = lab.run_headless(&package) {
             return Err(done
                 .err()
                 .unwrap_or_else(|| "lab headless run ended".into()));
@@ -423,6 +423,7 @@ impl SceneHost {
                 ui,
                 devices.ui.input_captured(),
             )?;
+            let input = self.lab.tape_input(self.runtime.engine().tick(), input);
             if input.actions.values().any(|value| *value != 0.) {
                 self.action_samples += 1;
             }
