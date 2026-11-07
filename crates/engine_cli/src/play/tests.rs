@@ -261,4 +261,10 @@ fn relative_data_dir_with_parent_components_resolves_before_any_build() {
     fs::write(base.join("file"), b"x").unwrap();
     let error = native::resolve_data_dir(Path::new("file"), &base).unwrap_err();
     assert_eq!(error.code, "invalid_play_options");
+    // A dangling link is not a missing name the player could create.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(base.join("missing"), base.join("dangling")).unwrap();
+        assert!(native::resolve_data_dir(Path::new("dangling/saves"), &base).is_err());
+    }
 }

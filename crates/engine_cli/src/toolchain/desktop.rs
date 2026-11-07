@@ -105,13 +105,14 @@ pub(crate) fn build_shell(project: &Path, sdk: &Path) -> Result<Value, CliError>
     }))
 }
 
-/// The most bytes the packager reads, hashes and copies for one player
-/// executable. The executable is not a package payload: the payload bounds in
-/// `docs/desktop-exports.md` (128 MiB per file, 256 MiB of player content) apply
-/// to `player/` files only. A release player keeps the 128 MiB read bound. A dev
-/// player is built with `BuildProfile::Dev.environment()` (opt-level 0, 256
+/// The most bytes the packager reads, hashes, copies and indexes for one player
+/// executable. The executable is listed in the package manifest's `payloads`
+/// under this bound, while every other package file keeps the 128 MiB per-file
+/// bound of `docs/desktop-exports.md`; the whole package may hold this bound plus
+/// 256 MiB of player content. A release player keeps 128 MiB (a 384 MiB package).
+/// A dev player is built with `BuildProfile::Dev.environment()` (opt-level 0, 256
 /// codegen units) and keeps its symbol table, so a real game's exceeds that
-/// (Hoardkeeper's is 164 MB); its bound is the 256 MiB package ceiling instead of
+/// (Hoardkeeper's is 164 MB); its bound is 256 MiB (a 512 MiB package) instead of
 /// stripping symbols, which would remove backtrace names. The profile is not set
 /// through `CARGO_PROFILE_*` here: those variables are identity inputs.
 pub(crate) fn executable_limit(profile: super::BuildProfile) -> u64 {

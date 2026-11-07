@@ -208,7 +208,8 @@ pub(super) fn resolve_data_dir(path: &Path, cwd: &Path) -> Result<PathBuf, CliEr
     let absolute = cwd.join(path);
     let mut existing = absolute.as_path();
     let mut missing = Vec::new();
-    while !existing.exists() {
+    // A dangling link exists here and is refused by `canonicalize` below.
+    while fs::symlink_metadata(existing).is_err() {
         let name = existing.file_name().ok_or_else(|| {
             invalid("--data-dir must be an existing directory followed by new names, without `..`")
         })?;

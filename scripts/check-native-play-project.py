@@ -197,6 +197,8 @@ def main():
         dev_players = list(engine_dir.glob('desktop-target/*/debug/engine-native'))
         require(dev_players, 'Dev player was not built under debug')
         # EI-458: the dev player keeps symbols; record its size against the 128 MiB release bound.
+        # The starter's (about 77 MB) cannot reach that bound; export.rs's
+        # dev_player_over_the_payload_bound_packages_and_release_refuses_it packages one over it.
         report['dev_player_bytes'] = dev_players[0].stat().st_size
         require(list(engine_dir.glob('desktop-target/*/release/engine-native')), 'Release player cache is missing')
 

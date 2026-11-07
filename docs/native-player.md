@@ -54,11 +54,12 @@ under `.engine/desktop-target/<host>/debug`. A fresh game's first play reconcile
 scaffold's seeded `Cargo.lock` the way `engine build` does, so it needs no earlier
 build. Native/Wasm parity stays with `engine export` and the parity scenarios.
 
-The player executable is not a package payload, so the 128 MiB per-file payload
-bound does not apply to it; the packager reads, hashes and copies it under its own
-bound: 128 MiB for a release player and 256 MiB (the package ceiling) for a dev
-player. A dev player is built unoptimised with its symbol table (a real game's is
-over 128 MiB: Hoardkeeper's is 164 MB), and the profile is not changed to shrink it:
+The package manifest lists the player executable among its payloads under its own
+bound instead of the 128 MiB per-file payload bound: 128 MiB for a release player
+and 256 MiB for a dev player. Player content keeps its 256 MiB bound, so a whole
+package holds at most 384 MiB (release) or 512 MiB (dev). A dev player is built
+unoptimised with its symbol table (a real game's is over 128 MiB: Hoardkeeper's is
+164 MB), and the profile is not changed to shrink it:
 the dev environment already sets `debug = 0`, stripping symbols would remove
 backtrace names, and `CARGO_PROFILE_*` variables are identity inputs, so setting
 them would split the dev identity from `engine feedback`'s.
