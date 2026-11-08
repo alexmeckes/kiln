@@ -265,7 +265,7 @@ Studio's **Preview exact state** transfers the complete checkpoint explicitly an
 Defaults and ceilings are discoverable through `engine schema` (`debug_schema`) and capabilities (`debug_limits`). Current bounds: 32 retained sessions per project, 10,000 committed ticks per session, 128 retained trace ticks, 8 checkpoints including `initial`, 256 mutation receipts, 128 MiB session/worker/bundle payloads (world inputs remain limited to 64 MiB), 64 KiB ordinary replies, and 100–10,000 ms worker deadlines, including executable bootstrap, source validation and startup. Large queries fail explicitly with a remedy. Fault details exceeding 128 KiB are explicitly truncated; compact receipt summaries point to the evidence operation. No receipt is silently evicted. Stopped sessions count toward retention; archive their files from `.engine/debug/sessions` when their experiment is no longer needed.
 
 ```sh
-cargo test -p engine_cli --test debug_sessions
+cargo test -p engine_cli --test it -- debug_sessions::
 cargo test -p engine_core --test debug_trace
 cargo build -p engine_cli --example debug_faults --locked
 python3 scripts/check-debug-workflow.py

@@ -154,7 +154,7 @@ starting the compiled fixture harnesses. Every output directory must be new.
 cargo test -p engine_model --test it --locked -- asset_references::
 cargo test -p engine_core --test asset_references --locked
 cargo test -p engine_features --test it --locked -- asset_references::
-cargo test -p engine_cli --test declared_asset_dependencies --locked
+cargo test -p engine_cli --test it --locked -- declared_asset_dependencies::
 cargo build -p engine_cli --locked
 python3 scripts/check-declared-assets.py --output test-results/NEW_DECLARED_ASSETS_DIRECTORY
 python3 scripts/check-asset-reimport.py --game tactics-game --output test-results/NEW_TACTICS_DIRECTORY --export

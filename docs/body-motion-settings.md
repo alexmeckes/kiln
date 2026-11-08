@@ -88,7 +88,7 @@ no changes.
 
 ```sh
 node crates/engine_runtime/examples/verify_body_motion.mjs test-results/body-motion-proof
-cargo test --locked -p engine_runtime --test body_motion
+cargo test --locked -p engine_runtime --test it -- body_motion::
 ```
 
 Use a fresh output directory. The verifier uses two build jobs and the shared SDK

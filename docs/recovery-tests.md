@@ -114,7 +114,7 @@ the shared types, limits and read-only contract on both kinematic descriptors.
 ## Verification
 
 ```sh
-cargo test --locked -p engine_runtime --test recovery_test --test motion_test --test kinematic_sweeps
+cargo test --locked -p engine_runtime --test it -- recovery_test:: motion_test:: kinematic_sweeps::
 node crates/engine_runtime/examples/verify_recovery_test.mjs test-results/recovery-proof
 ```
 

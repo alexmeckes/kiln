@@ -102,7 +102,7 @@ texture requires new program bytes. It does not rewrite old immutable programs.
 
 ## Verification
 
-`cargo test -p engine_cli --test material --test discovery --locked` checks public
+`cargo test -p engine_cli --test it --locked -- material:: discovery::` checks public
 transport parity, source/compiler failures, dependency integrity, unchanged scenes
 and asset stores during preparation, stale guards, repeated imports/publications,
 parameter admission and dormant world export closure. Renderer tests and actual

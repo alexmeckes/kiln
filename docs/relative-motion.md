@@ -100,7 +100,7 @@ does not change their execution semantics or predict every body in the world.
 ## Repeatable checks
 
 ```sh
-cargo test --locked -p engine_runtime --test relative_motion
+cargo test --locked -p engine_runtime --test it -- relative_motion::
 node crates/engine_runtime/examples/verify_relative_motion.mjs test-results/relative-motion-proof
 ```
 

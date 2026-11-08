@@ -157,8 +157,8 @@ even on restart. Cross-build progress migration uses the separate explicit
 ## Verification
 
 ```sh
-cargo test -p engine_runtime --test game_flow_recipe --locked
-cargo test -p engine_cli --test game_flow_recipe --locked
+cargo test -p engine_runtime --test it --locked -- game_flow_recipe::
+cargo test -p engine_cli --test it --locked -- game_flow_recipe::
 node scripts/check-game-flow-recipe.mjs test-results/NEW_GAME_FLOW_PROOF
 ```
 

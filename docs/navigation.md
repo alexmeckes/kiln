@@ -194,7 +194,7 @@ arrival; inspect the follower/physics receipts for actual motion and blocking.
 
 ```sh
 cargo test -p engine_features --test it --locked -- navigation::
-cargo test -p engine_cli --test navigation --locked
+cargo test -p engine_cli --test it --locked -- navigation::
 node crates/engine_features/examples/verify_navigation.mjs
 ```
 
@@ -358,7 +358,7 @@ Additional verification:
 ```sh
 cargo test -p engine_features --test it --locked -- navigation_mesh_prepare::
 cargo test -p engine_physics --test it --locked -- navigation_advanced::
-cargo test -p engine_cli --test collider --test navigation --locked
+cargo test -p engine_cli --test it --locked -- collider:: navigation::
 node crates/engine_physics/examples/verify_navigation_advanced.mjs
 ```
 

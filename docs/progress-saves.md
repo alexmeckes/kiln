@@ -236,7 +236,7 @@ with explicit two-sided review. It does not add arbitrary progress-file upload/d
 
 ```sh
 cargo test -p engine_core --test progress --test progress_sections --locked
-cargo test -p engine_cli --test progress --locked
+cargo test -p engine_cli --test it --locked -- progress::
 node crates/engine_core/examples/verify_progress.mjs
 node scripts/check-progress-storage.mjs
 node scripts/check-progress-admission.mjs

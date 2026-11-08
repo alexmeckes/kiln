@@ -142,8 +142,8 @@ The per-series statistics (`count`, `total_ms`, `min_ms`, `median_ms`, `p95_ms`,
 The contract enters at [`Project::profile`](../crates/engine_cli/src/project.rs), request/aggregation logic lives in [`profile.rs`](../crates/engine_cli/src/profile.rs), and [`scenario.rs`](../crates/engine_cli/src/scenario.rs) owns pinned workload loading, normal fault handling, transition activation, and assertions. Core timing wraps the same schedule; there is no second profiling simulation.
 
 ```sh
-cargo test -p engine_cli --test profiling --locked
-cargo test -p engine_cli --test worlds --locked
+cargo test -p engine_cli --test it --locked -- profiling::
+cargo test -p engine_cli --test it --locked -- worlds::
 cargo clippy -p engine_cli --all-targets --locked -- -D warnings
 ```
 

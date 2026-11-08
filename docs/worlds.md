@@ -389,9 +389,9 @@ state. Save restore validates them against the pinned bundle.
 
 - `cargo test -p engine_core --test session_resources --locked`
 - `cargo test -p engine_features --test it --locked -- world::`
-- `cargo test -p engine_runtime --test sessions --test scene_layers --locked`
+- `cargo test -p engine_runtime --test it --locked -- sessions:: scene_layers::`
 - `node crates/engine_runtime/examples/verify_scene_layers.mjs`
-- `cargo test -p engine_cli --test worlds --locked`
+- `cargo test -p engine_cli --test it --locked -- worlds::`
 - `npm run test:host` and `node scripts/check-player.mjs`
 - `node scripts/check-world-bindings.mjs` after rebuilding `web/pkg`
 - `node scripts/check-world-preload.mjs` for cache budgets, failures and cancellation
@@ -439,7 +439,7 @@ Exceeding either the layer budget or campaign save limit rejects preparation;
 there is no eviction. Cancellation, stale tickets and failed device admission
 publish no retention changes.
 
-`cargo test -p engine_runtime --test layer_archives --locked` covers deletions,
+`cargo test -p engine_runtime --test it --locked -- layer_archives::` covers deletions,
 spawns, frozen timers, per-base identity, initial loading, budgets, cancellation,
 forged records and coexistence with complete base archives. The engine-only
 `scripts/check-layer-archives.mjs NEW_DIRECTORY` compares complete native/Wasm

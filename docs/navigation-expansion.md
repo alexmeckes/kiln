@@ -132,7 +132,7 @@ a checksum. Terminal navigation, release and manual authority handoff are unchan
 
 ```sh
 cargo test -p engine_physics2d --test it --locked -- navigation3:: navigation_dynamic2d:: navigation_crowd2d:: navigation2d:: platformer_prepare:: platformer_navigation::
-cargo test -p engine_cli --test navigation2d --locked
+cargo test -p engine_cli --test it --locked -- navigation2d::
 node scripts/check-navigation3.mjs NEW_OUTPUT
 node scripts/check-rotating-carrier.mjs ANOTHER_NEW_OUTPUT
 ```

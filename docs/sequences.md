@@ -325,7 +325,7 @@ serializable components.
 
 ## Verification
 
-`cargo test -p engine_cli --test sequence --test discovery --locked` covers shared
+`cargo test -p engine_cli --test it --locked -- sequence:: discovery::` covers shared
 CLI/HTTP/MCP behavior, bounded discovery, ownership and type diagnostics, original
 guard conflicts, dependency checks, read-only preparation, publication retries
 and undo. Runtime tests and exact native/Wasm conformance establish playback and
@@ -337,7 +337,7 @@ The focused engine checks are:
 ```sh
 cargo test -p engine_core --test extensions --locked
 cargo test -p engine_features --test it --locked -- sequence:: sequence_targets:: sequence_trails::
-cargo test -p engine_runtime --test sequence_preview --test sequence_trails_preview --test scene_layers_sequence_trails --locked
+cargo test -p engine_runtime --test it --locked -- sequence_preview:: sequence_trails_preview:: scene_layers_sequence_trails::
 node crates/engine_features/examples/verify_sequence.mjs
 ```
 

@@ -126,7 +126,7 @@ cargo test -p engine_features --test it --locked -- tile_animation:: tiles:: ter
 node crates/engine_features/examples/verify_tile_animation.mjs
 # After matching bundled CLI/Wasm builds and the fresh report above:
 node scripts/check-tile-animation-browser.mjs --output NEW_DIRECTORY
-cargo test -p engine_cli --test tiles --locked
+cargo test -p engine_cli --test it --locked -- tiles::
 ```
 
 The focused tests cover unequal durations, looping and hold-last boundaries,

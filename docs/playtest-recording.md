@@ -117,7 +117,7 @@ With a current CLI, matching bundled `web/pkg`, pinned npm dependencies and Chro
 ```sh
 node scripts/check-playtest-host.mjs
 node scripts/check-playtest-workflow.mjs test-results/playtest-new
-cargo test -p engine_cli --test playtest_scenarios --locked
+cargo test -p engine_cli --test it --locked -- playtest_scenarios::
 ```
 
 The workflow adds an input map and intentionally reduces speed on a disposable

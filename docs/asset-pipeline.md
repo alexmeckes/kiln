@@ -205,7 +205,7 @@ projects; a paged indexed graph is future work.
 cargo test -p engine_assets --lib texture_inspect --locked
 cargo test -p engine_cli --lib --locked transaction::
 cargo test -p engine_cli --lib --locked asset_pipeline::
-cargo test -p engine_cli --test asset_pipeline --test asset_character_reimport --locked
+cargo test -p engine_cli --test it --locked -- asset_pipeline:: asset_character_reimport::
 python3 scripts/check-asset-reimport.py --game action-game --output test-results/NEW_SIGNAL_DIRECTORY
 python3 scripts/check-declared-assets.py --output test-results/NEW_DECLARED_ASSETS_DIRECTORY
 python3 scripts/check-asset-reimport.py --game tactics-game --output test-results/NEW_TACTICS_DIRECTORY --export

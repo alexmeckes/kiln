@@ -106,7 +106,7 @@ incarnations. A save during a multi-tick lift captures the accepted boundary,
 including the next pending request; saves never capture a solver tick in flight.
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo test -p engine_runtime --test platform_moves --locked
+CARGO_BUILD_JOBS=2 cargo test -p engine_runtime --test it --locked -- platform_moves::
 node crates/engine_runtime/examples/verify_platform_moves.mjs NEW_OUTPUT_DIRECTORY
 ```
 

@@ -224,7 +224,7 @@ run gameplay to find consumers, or replace isolated debugger queries.
 ## Verification
 
 ```sh
-cargo test -p engine_cli --test project_query --test project_query_transports --test query_publication --locked
+cargo test -p engine_cli --test it --locked -- project_query:: project_query_transports:: query_publication::
 python3 scripts/check-project-query.py --output NEW_DIRECTORY --export
 ```
 

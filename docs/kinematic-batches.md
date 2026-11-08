@@ -107,7 +107,7 @@ a batch halfway through a solver tick.
 ## Repeatable verification
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo test -p engine_runtime --test kinematic_batches --locked
+CARGO_BUILD_JOBS=2 cargo test -p engine_runtime --test it --locked -- kinematic_batches::
 node crates/engine_runtime/examples/verify_kinematic_batches.mjs NEW_OUTPUT_DIRECTORY
 ```
 

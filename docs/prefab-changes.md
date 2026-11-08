@@ -166,7 +166,7 @@ grouped scene undo does not revert earlier source repins.
 
 ```sh
 cargo test -p engine_cli prefab --locked
-cargo test -p engine_cli --test prefab_changes --locked
+cargo test -p engine_cli --test it --locked -- prefab_changes::
 python3 scripts/check-prefab-changes.py --output NEW_DIRECTORY --cache-from examples/tactics-game
 ```
 
