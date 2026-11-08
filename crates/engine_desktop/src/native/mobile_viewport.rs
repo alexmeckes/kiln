@@ -35,7 +35,7 @@ pub(super) fn ui_viewport(
     }))
 }
 /// The window rectangle minus `[left, top, right, bottom]` insets, never inverted.
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(feature = "mobile", test))]
 pub(super) fn rect_minus_insets(width: i32, height: i32, insets: [i32; 4]) -> [i32; 4] {
     let left = insets[0].clamp(0, width);
     let top = insets[1].clamp(0, height);

@@ -13,7 +13,9 @@
 //! `PlayerRuntime::step` (`step_profiled` reads a clock and nothing else), and the checkpoint hash
 //! recorded every 600 ticks only reads. The API takes plain times, sizes and enums, no winit types,
 //! so the raw-layer iOS host (`native/mobile_scene.rs`) calls the same hooks at the same events.
-use super::{Platform, lab_profile};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use super::Platform;
+use super::lab_profile;
 use crate::{
     Result, VerifiedPackage,
     lab_core::{
@@ -75,6 +77,25 @@ pub(crate) fn post_overlay(event: OverlayEvent) {
     }
 }
 
+/// The lab request and directory for the winit adapter: the Android intent extra `engine.lab` and
+/// the app's external files directory, or the iOS `ENGINE_LAB` variable and `Documents/engine-lab`.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(super) fn intake(platform: &Platform) -> (Option<String>, Option<PathBuf>) {
+    (device::request(platform), device::lab_dir(platform))
+}
+
+/// `intake` for the scene-lifecycle iOS host (`native/mobile_scene.rs`), which has no winit
+/// `Platform`. A scene that disconnects and reconnects starts a second host in the same process;
+/// only the first opens the lab, so the second does not wipe the first run's outputs.
+#[cfg(target_os = "ios")]
+pub(crate) fn intake_scene() -> (Option<String>, Option<PathBuf>) {
+    static OPENED: AtomicBool = AtomicBool::new(false);
+    if OPENED.swap(true, Ordering::Relaxed) {
+        return (None, None);
+    }
+    (device::request_env(), device::lab_dir_home())
+}
+
 /// The start of a timed host phase. Taking one reads no clock when the lab is off.
 #[derive(Clone, Copy)]
 pub(crate) struct Stamp(Option<Instant>);
@@ -94,27 +115,15 @@ impl Lab {
     }
 
     /// Read the request, open the lab directory, check pushed files, start the 1 Hz sampler.
-    /// A request that cannot run is refused: it writes a complete report whose `error` names the
-    /// cause, and `run_headless` then ends the launch.
-    pub(super) fn open(platform: &Platform, package: &VerifiedPackage) -> Self {
-        Self::open_with(
-            device::request(platform),
-            || device::lab_dir(platform),
-            package,
-        )
-    }
-
-    /// `open` for the scene-lifecycle iOS host (`native/mobile_scene.rs`), which has no winit
-    /// `Platform`: the iOS request and directory never read one. A scene that disconnects and
-    /// reconnects starts a second host in the same process; only the first opens the lab, so the
-    /// second does not wipe the first run's outputs.
-    #[cfg(target_os = "ios")]
-    pub(crate) fn open_scene(package: &VerifiedPackage) -> Self {
-        static OPENED: AtomicBool = AtomicBool::new(false);
-        if OPENED.swap(true, Ordering::Relaxed) {
-            return Self::inactive();
-        }
-        Self::open_with(device::request_env(), device::lab_dir_home, package)
+    /// `request` and `lab_dir` are `EhConfig.lab_request` and `lab_dir` (D5); the winit adapter
+    /// reads them with `intake`. A request that cannot run is refused: it writes a complete report
+    /// whose `error` names the cause, and `run_headless` then ends the launch.
+    pub fn open(
+        request: Option<String>,
+        lab_dir: Option<PathBuf>,
+        package: &VerifiedPackage,
+    ) -> Self {
+        Self::open_with(request, || lab_dir, package)
     }
 
     fn open_with(
@@ -233,6 +242,11 @@ impl Lab {
     pub fn trace_inputs(&self) -> bool {
         self.recording()
             .is_none_or(|state| state.mode != LabMode::Soak)
+    }
+
+    /// A lab run is recording (`EH_STATE_KEEP_SCREEN_ON`, D3).
+    pub fn active(&self) -> bool {
+        self.recording().is_some()
     }
 
     pub fn stamp(&self) -> Stamp {
@@ -514,26 +528,13 @@ impl State {
         self.core.add_lifecycle(t, event, tick);
     }
 
-    /// `PlayerRuntime::step` with a clock: the chunk-page check, then the engine or the world
-    /// session's `step_profiled`.
+    /// `PlayerRuntime::step` with a clock: `step_profiled` runs the same body (EI-058).
     fn step(&mut self, runtime: &mut PlayerRuntime, input: InputState) -> Result<()> {
-        if engine_features::needs_chunk_pages(runtime.engine().world())? {
-            return Err("Native runtime requires page admission before stepping".into());
-        }
         let reflects_input = input.actions.values().any(|value| *value != 0.);
         let start = self.now_ns();
         let t0 = self.t0;
         let mut clock = move || t0.elapsed().as_secs_f64() * 1000.;
-        let (result, profile) = match runtime {
-            PlayerRuntime::Scene(scene) => scene.engine_mut().step_profiled(input, &mut clock),
-            PlayerRuntime::World(world) => {
-                let (result, profile) = world.step_profiled(input, &mut clock);
-                (
-                    result.map_err(|e| e.to_string()),
-                    profile.tick.unwrap_or_default(),
-                )
-            }
-        };
+        let (result, profile) = runtime.step_profiled(input, &mut clock);
         let end = self.now_ns();
         self.core.add_profile(&profile);
         self.core
@@ -1145,6 +1146,40 @@ mod device {
 
     pub fn binary_path() -> Option<PathBuf> {
         std::env::current_exe().ok()
+    }
+}
+
+/// Any other host (the macOS embed driver): no request source, no phone sensors.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod device {
+    use std::path::PathBuf;
+
+    pub const MEMORY_KIND: &str = "none";
+    pub const THERMAL_API: &str = "none";
+
+    pub fn describe() -> (String, String, u32) {
+        ("desktop".into(), std::env::consts::OS.into(), 4096)
+    }
+    pub fn process_age_ms() -> Option<f64> {
+        None
+    }
+    pub fn memory_mb() -> Option<f64> {
+        None
+    }
+    pub fn thermal_available() -> bool {
+        false
+    }
+    pub struct Thermal;
+    impl Thermal {
+        pub fn open() -> Option<Self> {
+            None
+        }
+        pub fn read(&self) -> Option<&'static str> {
+            None
+        }
+    }
+    pub fn binary_path() -> Option<PathBuf> {
+        None
     }
 }
 

@@ -1410,3 +1410,12 @@ and drives Chromium against a local fixture endpoint (facts replay, queue reload
 consent off, a 48 h tape, the paused-clock premise). It needs `target/debug/engine`, a current `web/pkg`, Playwright's
 Chromium and 12 GiB free; the fixture project's build cache is the runner's to remove with
 `finish_proof`.
+
+`python3 scripts/check-mobile-embed.py --output NEW_DIR --tape scripts/fixtures/mobile-embed/lifecycle.tape.json
+[--content RESOURCES_DIR]` drives MobileCore on macOS through the exported `engine_host_*` ABI
+(`crates/engine_desktop/examples/mobile_embed_driver.rs`, an `engine.embed-tape@1` tape, a headless surface):
+prepare, attach, lifecycle, frames, touch, save and relaunch. It checks the reports the tape snapshots (no
+error, complete trace, frozen background ticks, exact restore) and every step's expected status, and writes
+`NEW_DIR/check.json`; `node scripts/check-mobile-replay.mjs NEW_DIR web/pkg` then replays the same reports in
+Wasm. Without `--content` it exports the Arena fixture for macOS (needs `target/debug/engine` and `web/`) and
+tears that fixture down with `finish_proof`. It is the builders' inner loop and never mobile-host evidence.
