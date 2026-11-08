@@ -141,7 +141,7 @@ worker tickets or partially sampled physics frames enter saves.
 ## Verification and limits
 
 ```sh
-cargo test -p engine_features --test perception --test perception_budgeted --locked
+cargo test -p engine_features --test it --locked -- perception:: perception_budgeted::
 ```
 
 Focused checks cover complete-sensor quotas, fairness, current versus recent

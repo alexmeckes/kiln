@@ -44,7 +44,7 @@ Saves retain the authored surface reference and overrides; GPU compilation and
 resources remain transient device state. The material inspect/prepare/import/apply
 workflow in [material programs](material-programs.md) applies unchanged.
 
-Focused checks: `cargo test -p engine_assets --test material_program --locked` and
+Focused checks: `cargo test -p engine_assets --test it --locked -- material_program::` and
 `cargo test -p engine_render --lib vertex_program --locked`. These exercise bounds,
 required hook/declaration pairing, typed parameter access, Naga validation and
 portable shader assembly. Real GPU pixel evidence remains separate.

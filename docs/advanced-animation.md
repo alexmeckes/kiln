@@ -107,8 +107,8 @@ balance, nor does it carry the character's physical body.
 ## Verification
 
 ```sh
-cargo test -p engine_features --test advanced_animation --test ik --test animation_modifiers --test root_motion --test dormancy --locked
-cargo test -p engine_physics --test motion_warp --test root_motion_character --locked
+cargo test -p engine_features --test it --locked -- advanced_animation:: ik:: animation_modifiers:: root_motion:: dormancy::
+cargo test -p engine_physics --test it --locked -- motion_warp:: root_motion_character::
 node scripts/check-advanced-animation.mjs test-results/NEW-ANIMATION-PROOF
 ```
 

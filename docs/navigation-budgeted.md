@@ -108,8 +108,8 @@ ticks before enabling this for a workload; do not infer FPS from operation count
 Focused checks:
 
 ```sh
-cargo test -p engine_features --test navigation_jobs --locked -j2
-cargo test -p engine_physics --test navigation_budgeted --test navigation_conformance --test navigation_advanced --locked -j2
+cargo test -p engine_features --test it --locked -j2 -- navigation_jobs::
+cargo test -p engine_physics --test it --locked -j2 -- navigation_budgeted:: navigation_conformance:: navigation_advanced::
 node scripts/check-navigation-budgeted.mjs test-results/navigation-budgeted-run
 cargo run --release --locked -j2 -p engine_physics --example navigation_budgeted_bench
 ```

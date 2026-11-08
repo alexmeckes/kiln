@@ -151,9 +151,9 @@ particular run passed. Build the native CLI after freezing SDK source before
 starting the compiled fixture harnesses. Every output directory must be new.
 
 ```sh
-cargo test -p engine_model --test asset_references --locked
+cargo test -p engine_model --test it --locked -- asset_references::
 cargo test -p engine_core --test asset_references --locked
-cargo test -p engine_features --test asset_references --locked
+cargo test -p engine_features --test it --locked -- asset_references::
 cargo test -p engine_cli --test declared_asset_dependencies --locked
 cargo build -p engine_cli --locked
 python3 scripts/check-declared-assets.py --output test-results/NEW_DECLARED_ASSETS_DIRECTORY

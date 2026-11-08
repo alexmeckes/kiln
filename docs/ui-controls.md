@@ -177,7 +177,7 @@ exercise Unicode limits, invalid values, stale guards, absent/disabled ownership
 checkpoint continuation, fallback and input transport bounds.
 
 ```sh
-cargo test -p engine_features --test ui_widgets --locked
+cargo test -p engine_features --test it --locked -- ui_widgets::
 node scripts/check-ui-widgets-host.mjs
 node crates/engine_features/examples/verify_ui_widgets.mjs
 ```

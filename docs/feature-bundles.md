@@ -182,7 +182,7 @@ checkpoint to the new composition.
 ## Verification and measured work
 
 ```sh
-cargo test -p engine_features --test feature_bundles --locked -j2
+cargo test -p engine_features --test it --locked -j2 -- feature_bundles::
 node scripts/check-feature-bundles.mjs test-results/NEW_DIRECTORY
 node scripts/check-feature-bundles.mjs test-results/NEW_TWEEN_DIRECTORY --tweens
 node scripts/check-feature-bundles.mjs test-results/NEW_AUDIO_DIRECTORY --audio

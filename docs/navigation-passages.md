@@ -109,7 +109,7 @@ ticket. Saves are exact checkpoints for a compatible simulation identity, not
 migration across engine rebuilds.
 
 ```sh
-cargo test --locked -j2 -p engine_physics --test navigation_passages
+cargo test --locked -j2 -p engine_physics --test it -- navigation_passages::
 cargo test --locked -j2 -p engine_physics --lib navigation::passages
 node scripts/check-navigation-passages.mjs test-results/navigation-passages-RUN
 cargo run --release --locked -j2 -p engine_physics --example navigation_passages -- --benchmark

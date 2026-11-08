@@ -235,8 +235,8 @@ collision policy. The game-owned consumer's state must be checkpointed too.
 ## Verification
 
 ```sh
-cargo test -p engine_features --test root_motion --locked
-cargo test -p engine_features --test root_motion_yaw --locked
+cargo test -p engine_features --test it --locked -- root_motion::
+cargo test -p engine_features --test it --locked -- root_motion_yaw::
 node crates/engine_features/examples/verify_root_motion.mjs
 ```
 
@@ -252,7 +252,7 @@ continuation, with no removed fields or floating-point tolerance.
 
 See [advanced animation](advanced-animation.md) for bounded motion warping, shared-body IK and explicit moving-surface foot anchors. Custom root-motion consumers use `resolved_root_motion_intent` after `features.motion_warp`; raw extraction remains in `RootMotionState`.
 
-Full rotation verification: `cargo test -p engine_features --test root_motion_full
---test root_motion_yaw --test root_motion --test animation_controller --locked`
+Full rotation verification: `cargo test -p engine_features --test it --locked -- root_motion_full::
+root_motion_yaw:: root_motion:: animation_controller::`
 and `node scripts/check-animation-expansion.mjs test-results/NEW-ANIMATION-PROOF`.
 The latter reuses SDK native/release-Wasm caches and compares entire results.

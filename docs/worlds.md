@@ -388,7 +388,7 @@ state. Save restore validates them against the pinned bundle.
 ## Relevant checks
 
 - `cargo test -p engine_core --test session_resources --locked`
-- `cargo test -p engine_features --test world --locked`
+- `cargo test -p engine_features --test it --locked -- world::`
 - `cargo test -p engine_runtime --test sessions --test scene_layers --locked`
 - `node crates/engine_runtime/examples/verify_scene_layers.mjs`
 - `cargo test -p engine_cli --test worlds --locked`

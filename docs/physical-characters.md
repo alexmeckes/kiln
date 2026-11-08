@@ -114,7 +114,7 @@ wheel-mesh collision remain unsupported.
 
 ## Verification
 
-`cargo test -p engine_physics --test physical_characters --test joints --locked`
+`cargo test -p engine_physics --test it --locked -- physical_characters:: joints::`
 checks real falling/recovery, braking, airborne drive, reaction on dynamic ground,
 filters, invalid authority and resigned checkpoint corruption. The engine-only
 fixture also compares complete continuation with a pending request, physical fall
@@ -279,8 +279,8 @@ persistent wheel colliders or perform a separate lateral tire-body collision sol
 chassis collision still owns that authority. Wheel rotation is a saved visual/drive
 observation and does not rotate the axis-symmetric query shape.
 
-`cargo test -p engine_physics --test vehicle_expansion --test physical_characters
---locked` checks gear/clutch/reverse, real split-grip differential behavior, swept
+`cargo test -p engine_physics --test it --locked -- vehicle_expansion::
+physical_characters::` checks gear/clutch/reverse, real split-grip differential behavior, swept
 rail contacts, invalid admission, resigned state corruption and saved continuation.
 `node scripts/check-vehicle-expansion.mjs NEW_OUTPUT` compares complete native/Wasm
 solver checkpoints for gear changes and all three differential modes using the warm

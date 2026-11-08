@@ -210,7 +210,7 @@ shrink on each draw. See [measurement scope](performance.md#sprite-and-tile-came
 
 ```sh
 cargo test -p engine_core --test presentation_modifiers --locked
-cargo test -p engine_features --test sprite_animation --locked
+cargo test -p engine_features --test it --locked -- sprite_animation::
 node crates/engine_features/examples/verify_sprite_animation.mjs
 cargo test -p engine_render -p engine_web --lib --locked
 node scripts/check-sprites-browser.mjs --output .engine/scratch/sprites-browser-NEW

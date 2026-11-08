@@ -1866,7 +1866,7 @@ are insufficient to claim an overall tick improvement.
 
 ```sh
 cargo run -p engine_model --example asset_reference_validation_bench --locked
-cargo test -p engine_model --test asset_references --locked
+cargo test -p engine_model --test it --locked -- asset_references::
 ```
 
 ### Character query setup (2026-10-20)

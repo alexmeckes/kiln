@@ -95,7 +95,7 @@ immutable per material draw; both WebGPU and WebGL2 share the same shader path.
 ## Verification
 
 ```sh
-cargo test -p engine_model --test environment --locked
+cargo test -p engine_model --test it --locked -- environment::
 cargo test -p engine_cli --test environment --locked
 cargo test -p engine_render --lib --locked
 cargo clippy -p engine_render --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
