@@ -39,6 +39,9 @@ use std::{
     time::Instant,
 };
 
+/// `EhAudioEvent::EH_AUDIO_INTERRUPTED`; `RESUMED` and `ROUTE_CHANGED` share one rule.
+const AUDIO_INTERRUPTED: u32 = 0;
+
 pub(crate) const DT: f64 = 1. / engine_core::TICK_HZ as f64;
 
 /// A failure inside a core call. `Arg` is an invalid argument or call (`EH_ERR`, nothing
@@ -47,6 +50,13 @@ pub(crate) const DT: f64 = 1. / engine_core::TICK_HZ as f64;
 pub(crate) enum CoreError {
     Arg(String),
     Fatal(String),
+}
+impl CoreError {
+    fn message(&self) -> &str {
+        match self {
+            Self::Arg(message) | Self::Fatal(message) => message,
+        }
+    }
 }
 impl From<String> for CoreError {
     fn from(message: String) -> Self {
@@ -67,12 +77,15 @@ fn arg<T>(message: impl Into<String>) -> CoreResult<T> {
 pub(crate) enum FaultCode {
     Panic,
     RuntimeError,
+    /// F2: the fourth GPU loss in 60 s.
+    DeviceLost,
 }
 impl FaultCode {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Panic => "panic",
             Self::RuntimeError => "runtime_error",
+            Self::DeviceLost => "device_lost",
         }
     }
 }
@@ -101,8 +114,7 @@ pub(crate) struct Config {
     pub runtime: &'static str,
     pub platform: u32,
     pub device_class: u32,
-    /// `EhConfigFlags`; MH-02b gates the development report on `EH_FLAG_DEV_DIAGNOSTICS` (EI-011).
-    #[allow(dead_code)]
+    /// `EhConfigFlags`: `EH_FLAG_DEV_DIAGNOSTICS` gates the development report (D1, EI-011).
     pub flags: u32,
     pub build: u64,
     pub data_dir: PathBuf,
@@ -196,6 +208,16 @@ pub(super) struct Devices {
     ui_size: [u32; 2],
 }
 
+/// What survives a renderer re-creation (L8): everything but the GPU side of `Devices`. Parked
+/// only between a failed re-admission and its retry.
+struct Kept {
+    audio: NativeAudio,
+    ui: NativeUi,
+    input: NativeInput,
+    ui_origin: [u32; 2],
+    ui_size: [u32; 2],
+}
+
 struct Surface {
     source: Option<SurfaceSource>,
     size_px: [u32; 2],
@@ -218,6 +240,12 @@ pub(crate) struct Ready {
     /// C1: lines logged during prepare, at most 64, delivered at the binding call.
     logs: Vec<(u32, String)>,
     recovery: Option<String>,
+}
+
+fn fresh_input() -> NativeInput {
+    let mut input = NativeInput::default();
+    input.reset();
+    input
 }
 
 /// The checks the mobile player adds to `NativeUi`/`NativeInput` validation.
@@ -257,9 +285,13 @@ pub(crate) fn prepare(config: Config) -> Result<Prepared> {
     crash::install();
     fs::create_dir_all(&config.data_dir).map_err(|e| e.to_string())?;
     let root = fs::canonicalize(&config.data_dir).map_err(|e| e.to_string())?;
+    let dev = config.flags & EH_FLAG_DEV_DIAGNOSTICS != 0;
     let result = prepare_in(config, &root);
     if let Err(error) = &result {
-        diagnostics::write_error_report(&root, error);
+        // D1: a release build reports through `error` and the log, never a file.
+        if dev {
+            diagnostics::write_error_report(&root, error);
+        }
         eprintln!("engine-mobile: {error}");
     }
     result
@@ -307,6 +339,7 @@ fn prepare_in(mut config: Config, root: &Path) -> Result<Prepared> {
         lab,
         root.to_path_buf(),
         config.runtime,
+        config.flags & EH_FLAG_DEV_DIAGNOSTICS != 0,
         loaded,
         restored_checkpoint_hash,
         initial_checkpoint,
@@ -464,6 +497,10 @@ pub(crate) struct Host {
     device_loss: DeviceLoss,
     cb: Callbacks,
     devices: Option<Devices>,
+    /// L8: audio, UI and input while the renderer could not be re-created.
+    parked: Option<Kept>,
+    /// Test hook: an overlay that is open although no provider opened one.
+    force_overlay: bool,
     surface: Surface,
     safe_px: [f32; 4],
     gesture_px: [f32; 4],
@@ -517,6 +554,8 @@ impl Host {
             device_loss: DeviceLoss::new(),
             cb,
             devices: None,
+            parked: None,
+            force_overlay: false,
             surface: Surface {
                 source: None,
                 size_px: [0, 0],
@@ -590,7 +629,7 @@ impl Host {
         self.diag.failure = Some(message.to_owned());
         self.phase = HandlePhase::Faulted;
         self.write_report();
-        self.devices = None;
+        self.release_devices();
         self.cb.set_frame_rate(0., 0., 0.);
         self.cb.fault(code.name(), message, options);
         eprintln!("engine-mobile: {message}");
@@ -610,10 +649,25 @@ impl Host {
             host_state: self.host_state_flags(),
             ui: serde_json::to_value(self.ui_scale.stats()).unwrap_or_default(),
             saves: self.saves.report(),
+            device_loss: self.device_loss.stats(self.host_ms()),
         })
     }
+    /// D1: only development builds build and write the report.
     fn write_report(&self) {
-        self.diag.write(&self.report_value());
+        if self.diag.dev() {
+            self.diag.write(&self.report_value());
+        }
+    }
+    /// Host monotonic milliseconds of the last frame (the clock of M6's window).
+    fn host_ms(&self) -> u64 {
+        self.last_frame_s.map_or(0, |t| (t * 1000.) as u64)
+    }
+    fn overlay_open(&self) -> bool {
+        self.force_overlay || self.services.overlay_open()
+    }
+    fn release_devices(&mut self) {
+        self.devices = None;
+        self.parked = None;
     }
     /// For tests and the embed driver (outside the ABI).
     pub fn debug_report(&self) -> serde_json::Value {
@@ -623,6 +677,17 @@ impl Host {
     #[cfg(any(test, debug_assertions))]
     pub fn debug_log(&mut self, level: u32, message: &str) {
         self.cb.log(level, message);
+    }
+    /// For tests (outside the ABI): destroy the live renderer's GPU device, as a real loss would.
+    pub fn debug_lose_device(&mut self) {
+        if let Some(devices) = self.devices.as_mut() {
+            devices.renderer.simulate_device_loss();
+        }
+    }
+    /// For tests (outside the ABI): behave as if a provider overlay were (not) open.
+    pub fn debug_force_overlay(&mut self, open: bool) -> CoreResult<()> {
+        self.force_overlay = open;
+        self.lifecycle(self.lifecycle.os())
     }
     pub fn debug_stages(&mut self, enable: bool) -> Vec<&'static str> {
         let taken = self.probe.take().unwrap_or_default();
@@ -701,9 +766,17 @@ impl Host {
         );
         let was_presented = std::mem::replace(&mut self.presented, false);
         self.diag.lab.lifecycle(LabEvent::SurfaceRestored);
-        let transition =
-            self.lifecycle
-                .transition(self.lifecycle.os(), self.services.overlay_open(), true);
+        // L5: devices kept through an OBSCURED detach get the new surface size.
+        if self.devices.is_some()
+            && let Err(error) = self.resize_devices()
+        {
+            self.surface = previous;
+            self.presented = was_presented;
+            return Err(error);
+        }
+        let transition = self
+            .lifecycle
+            .transition(self.lifecycle.os(), self.overlay_open(), true);
         match self.run_transition(transition) {
             Ok(()) => {}
             // A5: an argument error leaves the handle as it was.
@@ -726,19 +799,24 @@ impl Host {
         check_surface(&source, size_px, scale)?;
         self.surface.size_px = size_px;
         self.surface.scale = scale;
+        self.resize_devices()?;
+        self.diag.lab.lifecycle(LabEvent::SurfaceRestored);
+        Ok(())
+    }
+    /// Apply `self.surface` to the live renderer; resets touches and the UI capture.
+    fn resize_devices(&mut self) -> CoreResult<()> {
         self.reset_clock();
         self.touch_ids.clear();
         if let Some(devices) = self.devices.as_mut() {
             devices.ui.cancel_input();
             devices.input.reset();
-            let [width, height] = self.diag.lab.surface_size(size_px);
+            let [width, height] = self.diag.lab.surface_size(self.surface.size_px);
             devices.renderer.resize(width, height)?;
-            let logical = logical_size(size_px, scale);
+            let logical = logical_size(self.surface.size_px, self.surface.scale);
             devices
                 .renderer
                 .set_logical_size([logical[0] as f32, logical[1] as f32])?;
         }
-        self.diag.lab.lifecycle(LabEvent::SurfaceRestored);
         Ok(())
     }
 
@@ -783,19 +861,26 @@ impl Host {
         self.insets(safe, self.gesture_px)
     }
 
-    /// L5: returns after the GPU released the surface.
+    /// L5: returns after the GPU released the surface. In OBSCURED only the wgpu surface goes and
+    /// the device stays. A headless renderer has no wgpu surface, so it stays whole; a raw
+    /// surface cannot be released alone (`SceneRenderer` has no such API, EI filed for the PX
+    /// lane), so it takes the devices with it.
     pub fn detach_surface(&mut self) -> CoreResult<()> {
         if self.surface.source.is_none() {
             return Ok(());
         }
-        self.devices = None;
+        let keep = self.lifecycle.effective() == Effective::Obscured
+            && matches!(self.surface.source, Some(SurfaceSource::Headless));
+        if !keep {
+            self.release_devices();
+        }
         self.surface.source = None;
         self.presented = false;
         self.touch_ids.clear();
         self.diag.lab.lifecycle(LabEvent::SurfaceLost);
-        let transition =
-            self.lifecycle
-                .transition(self.lifecycle.os(), self.services.overlay_open(), false);
+        let transition = self
+            .lifecycle
+            .transition(self.lifecycle.os(), self.overlay_open(), false);
         self.run_transition(transition)?;
         self.update_callbacks();
         Ok(())
@@ -809,11 +894,9 @@ impl Host {
     // ---- lifecycle --------------------------------------------------------------------
 
     pub fn lifecycle(&mut self, os: OsState) -> CoreResult<()> {
-        let transition = self.lifecycle.transition(
-            os,
-            self.services.overlay_open(),
-            self.surface.source.is_some(),
-        );
+        let transition =
+            self.lifecycle
+                .transition(os, self.overlay_open(), self.surface.source.is_some());
         self.run_transition(transition)?;
         self.update_callbacks();
         Ok(())
@@ -855,9 +938,9 @@ impl Host {
                     }
                 }
                 Step::ReleaseDevices => {
-                    if self.devices.is_some() {
+                    if self.devices.is_some() || self.parked.is_some() {
                         self.diag.lab.lifecycle(LabEvent::Suspended);
-                        self.devices = None;
+                        self.release_devices();
                         self.presented = false;
                     }
                 }
@@ -888,6 +971,11 @@ impl Host {
         self.inactive_frame_pending =
             transition.to == Effective::Inactive && self.devices.is_some();
         if transition.changed() {
+            self.diag.breadcrumbs.push(&format!(
+                "lifecycle {} -> {}",
+                transition.from.name(),
+                transition.to.name()
+            ));
             self.write_report();
         }
         Ok(())
@@ -895,13 +983,34 @@ impl Host {
 
     /// L6: re-create what was released, re-own resources and wait until ready.
     fn open_devices(&mut self) -> CoreResult<()> {
-        let Some(source) = self.surface.source.clone() else {
+        if self.surface.source.is_none() {
             return Ok(());
+        }
+        let (renderer, resources) = self.create_gpu()?;
+        self.parked = None;
+        self.devices = Some(Devices {
+            resources,
+            renderer,
+            audio: NativeAudio::open()?,
+            ui: NativeUi::new(),
+            input: fresh_input(),
+            admitted: false,
+            ui_origin: [0, 0],
+            ui_size: [0, 0],
+        });
+        self.device_loss.readmitted();
+        self.diag.resumes += 1;
+        self.reset_clock();
+        Ok(())
+    }
+
+    /// The GPU half of the devices: a renderer on the retained surface and the resources it owns.
+    fn create_gpu(&mut self) -> CoreResult<(SceneRenderer, Resources)> {
+        let Some(source) = self.surface.source.clone() else {
+            return arg("no surface is attached");
         };
-        let size_px = self.surface.size_px;
-        let scale = self.surface.scale;
-        let logical = logical_size(size_px, scale);
-        let size = self.diag.lab.surface_size(size_px);
+        let logical = logical_size(self.surface.size_px, self.surface.scale);
+        let size = self.diag.lab.surface_size(self.surface.size_px);
         let mut renderer = match &source {
             SurfaceSource::Headless => {
                 pollster::block_on(SceneRenderer::create_native_offscreen(size))?
@@ -920,24 +1029,60 @@ impl Host {
             self.runtime.engine().presentation_ref(),
             engine_features::follow_camera_view(self.runtime.engine().world())?,
         );
-        let audio = NativeAudio::open()?;
         let mut resources = Resources::new(self.package.clone())?;
         resources.own_engine("active", self.runtime.engine(), &renderer)?;
-        let mut input = NativeInput::default();
-        input.reset();
-        self.devices = Some(Devices {
-            resources,
-            renderer,
-            audio,
-            ui: NativeUi::new(),
-            input,
-            admitted: false,
-            ui_origin: [0, 0],
-            ui_size: [0, 0],
-        });
-        self.diag.resumes += 1;
-        self.reset_clock();
-        Ok(())
+        Ok((renderer, resources))
+    }
+
+    /// L8: drop the lost renderer and its resources, then create new ones on the retained
+    /// surface. Audio, UI and input stay; the runtime is not touched. A failure parks them for the
+    /// retry.
+    fn readmit_renderer(&mut self) -> CoreResult<()> {
+        let kept = match self.devices.take() {
+            Some(Devices {
+                resources,
+                renderer,
+                audio,
+                ui,
+                input,
+                ui_origin,
+                ui_size,
+                ..
+            }) => {
+                // The surface goes first: a raw platform surface admits one connection.
+                drop(resources);
+                drop(renderer);
+                Kept {
+                    audio,
+                    ui,
+                    input,
+                    ui_origin,
+                    ui_size,
+                }
+            }
+            None => self.parked.take().ok_or("no devices to re-admit")?,
+        };
+        match self.create_gpu() {
+            Ok((renderer, resources)) => {
+                self.devices = Some(Devices {
+                    resources,
+                    renderer,
+                    audio: kept.audio,
+                    ui: kept.ui,
+                    input: kept.input,
+                    admitted: false,
+                    ui_origin: kept.ui_origin,
+                    ui_size: kept.ui_size,
+                });
+                self.presented = false;
+                self.reset_clock();
+                Ok(())
+            }
+            Err(error) => {
+                self.parked = Some(kept);
+                Err(error)
+            }
+        }
     }
 
     // ---- input ------------------------------------------------------------------------
@@ -993,19 +1138,51 @@ impl Host {
         Ok(down || up)
     }
 
-    /// MH-02b fills memory handling; the level is validated here.
+    /// Drops rebuildable caches only, never simulation state: the UI raster cache (rebuilt at the
+    /// next paint) and the renderer's speculative render targets. Decoded audio and the renderer's
+    /// active pipelines are owned by the resource ledger and the draw in flight, so they stay; a
+    /// critical warning outside ACTIVE has nothing further the renderer can release today.
     pub fn memory_warning(&mut self, level: u32) -> CoreResult<()> {
         if level > 1 {
             return arg("unknown memory level");
         }
         self.ui_scale.invalidate();
+        if let Some(devices) = self.devices.as_mut() {
+            devices.renderer.discard_render_pipeline_hints();
+        }
+        self.diag
+            .breadcrumbs
+            .push(&format!("memory warning {level}"));
+        if level == 1 {
+            self.cb.log(
+                1,
+                "memory critical: dropped the UI raster cache and speculative render targets; decoded audio and active pipelines stay resident",
+            );
+        }
         Ok(())
     }
-    /// MH-02b fills audio handling; the event is validated here.
+    /// Audio session events (the shell owns the OS session). The simulation and its ticks are
+    /// untouched; with no devices the next admission opens a fresh stream anyway.
     pub fn audio(&mut self, event: u32) -> CoreResult<()> {
         if event > 2 {
             return arg("unknown audio event");
         }
+        let Some(devices) = self.devices.as_mut() else {
+            return Ok(());
+        };
+        let result = match event {
+            AUDIO_INTERRUPTED => devices.audio.silence(),
+            // RESUMED and ROUTE_CHANGED: a new stream on the current route.
+            _ => devices.audio.reopen().or_else(|error| {
+                // No output on the new route: keep the old stream playing if it can.
+                devices.audio.play().map_err(|_| error)
+            }),
+        };
+        if let Err(error) = result {
+            // Audio never changes game state, so a failure is logged, not a fault.
+            self.cb.log(1, &format!("audio event {event}: {error}"));
+        }
+        self.diag.breadcrumbs.push(&format!("audio event {event}"));
         Ok(())
     }
     pub fn environment(&mut self, env: &EhEnvironment) {
@@ -1085,7 +1262,7 @@ impl Host {
         {
             self.cb.log(0, &format!("destroy: {error:?}"));
         }
-        self.devices = None;
+        self.release_devices();
         self.surface.source = None;
     }
 
@@ -1129,14 +1306,16 @@ impl Host {
             Effective::Inactive => self.inactive_frame_pending,
             Effective::Obscured | Effective::Background => false,
         };
+        // H5: a lost renderer, or a re-admission that failed and is retried, is re-admitted
+        // before anything else; the frame is frozen like an unadmitted one (L8).
+        if render && (self.device_loss_pending() || self.parked.is_some()) {
+            stage!(self, "H5");
+            self.accumulator = 0.;
+            return self.recover_devices(host_ms);
+        }
         if self.devices.is_none() || !render {
             self.accumulator = 0.;
             return Ok(());
-        }
-        // H5: devices lost. MH-02b re-admits; today the loss is a fault (H13).
-        if self.device_loss_pending() {
-            stage!(self, "H5");
-            self.device_loss.readmit()?;
         }
         let [width, height] = self.surface.size_px;
         let scale = self.surface.scale;
@@ -1310,12 +1489,10 @@ impl Host {
             &engine_features::extract_trails(engine.world())?,
         );
         if let Err(error) = drawn {
+            // A lost device is counted here when the draw is the first to see it; the next frame
+            // re-admits (H5). A validation error stays a fault.
             if let RenderStatus::Lost { reason } = devices.renderer.status() {
-                return match self.device_loss.lost(host_ms, &reason) {
-                    LossVerdict::Terminal | LossVerdict::Recover => {
-                        Err(format!("GPU device lost: {reason}"))
-                    }
-                };
+                return self.count_loss(host_ms, &reason);
             }
             return Err(error.to_string());
         }
@@ -1347,6 +1524,54 @@ impl Host {
         self.devices
             .as_ref()
             .is_some_and(|d| matches!(d.renderer.status(), RenderStatus::Lost { .. }))
+    }
+
+    /// L8: count a loss once, at the first check that sees it. `Ok` leaves the re-admission to the
+    /// next H5 and freezes ticks until then; the fourth loss in the window is terminal.
+    fn count_loss(&mut self, host_ms: u64, reason: &str) -> Result<()> {
+        self.accumulator = 0.;
+        self.diag
+            .breadcrumbs
+            .push(&format!("device lost: {reason}"));
+        match self.device_loss.lost(host_ms, reason) {
+            LossVerdict::Recover => Ok(()),
+            LossVerdict::Terminal => self.terminal_loss(reason),
+        }
+    }
+
+    /// H5: re-create the renderer after a counted (or newly seen) loss. A failed re-admission is
+    /// itself a loss and is retried on the next frame until the window runs out.
+    fn recover_devices(&mut self, host_ms: u64) -> Result<()> {
+        if !self.device_loss.pending() {
+            let reason = match self.devices.as_ref().map(|d| d.renderer.status()) {
+                Some(RenderStatus::Lost { reason }) => reason,
+                _ => "devices were not re-admitted".to_owned(),
+            };
+            self.count_loss(host_ms, &reason)?;
+        }
+        match self.readmit_renderer() {
+            Ok(()) => {
+                self.device_loss.readmitted();
+                self.diag.breadcrumbs.push("device re-admitted");
+                Ok(())
+            }
+            Err(error) => {
+                let reason = format!("re-admission failed: {}", error.message());
+                self.count_loss(host_ms, &reason)
+            }
+        }
+    }
+
+    /// F2 `device_lost`: the runtime is healthy, so exact and progress are saved first.
+    fn terminal_loss(&mut self, reason: &str) -> Result<()> {
+        if let Err(error) = self.saves.on_exit_active(&self.runtime, &mut self.services) {
+            self.cb
+                .log(0, &format!("device_lost: save failed: {error}"));
+        }
+        let message = format!("GPU device lost: {reason}");
+        self.fail(FaultCode::DeviceLost, &message, EH_RECOVERY_RESTART);
+        // The handle is FAULTED: the caller's own fault is a no-op and the call reports it.
+        Err(message)
     }
 }
 

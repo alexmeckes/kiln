@@ -377,6 +377,28 @@ impl NativeAudio {
         self.commit(frame)
     }
 
+    /// An audio interruption: clear the mixer and pause the stream. The simulation is not
+    /// involved; `play` or `reopen` brings output back.
+    pub fn silence(&mut self) -> Result<(), String> {
+        self.reset()?;
+        self._stream.pause().map_err(|e| e.to_string())
+    }
+
+    /// Resume a paused stream.
+    pub fn play(&self) -> Result<(), String> {
+        self._stream.play().map_err(|e| e.to_string())
+    }
+
+    /// Restart output on the current default route (it may differ in rate or channels): a fresh
+    /// stream and mixer, keeping the decoded clips. On failure `self` is unchanged.
+    pub fn reopen(&mut self) -> Result<(), String> {
+        let mut fresh = Self::open()?;
+        fresh.clips = std::mem::take(&mut self.clips);
+        fresh.reserved_bytes = self.reserved_bytes;
+        *self = fresh;
+        Ok(())
+    }
+
     pub fn reset(&mut self) -> Result<(), String> {
         self.mixer
             .lock()

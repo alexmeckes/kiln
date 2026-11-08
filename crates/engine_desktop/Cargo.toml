@@ -3,6 +3,7 @@ name = "engine_desktop"
 version.workspace = true
 edition.workspace = true
 publish = false
+autotests = false
 
 [features]
 default = ["bundled-arena"]
@@ -78,4 +79,9 @@ required-features = ["mobile"]
 
 [[test]]
 name = "mobile_abi"
+required-features = ["mobile"]
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
 required-features = ["mobile"]

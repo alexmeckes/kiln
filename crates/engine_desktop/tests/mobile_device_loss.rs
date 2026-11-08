@@ -1,0 +1,544 @@
+//! Device loss, surface release, audio and memory events, and the development-report gate of
+//! `docs/mobile-hosts.md` (M6, L5, L8, F2 `device_lost`, D1), driven through the real exported
+//! `engine_host_*` functions on the macOS embed configuration (`EH_PLATFORM_DESKTOP`,
+//! `EH_SURFACE_HEADLESS`). Rendering needs a Metal device and an audio output, like every
+//! native-player check.
+#![allow(clippy::missing_safety_doc)]
+#[allow(dead_code)]
+#[path = "../../engine_runtime/examples/support/native_player.rs"]
+mod fixture;
+
+engine_desktop::engine_host_exports!(Some(fixture::application));
+
+use engine_desktop::native::mobile::ffi::{
+    EhCallbacks, EhClockSample, EhConfig, EngineHost, debug_force_overlay, debug_lose_device,
+    debug_report,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::{CString, c_char, c_void},
+    path::{Path, PathBuf},
+    ptr,
+    sync::{Mutex, MutexGuard},
+};
+
+const EH_OK: u32 = 0;
+const EH_ERR: u32 = 1;
+const EH_FAULTED: u32 = 3;
+const EH_ACTIVE: u32 = 0;
+const EH_SURFACE_HEADLESS: u32 = 3;
+const EH_FLAG_DEV_DIAGNOSTICS: u32 = 1;
+const EH_RECOVERY_RESTART: u32 = 1;
+const EH_AUDIO_INTERRUPTED: u32 = 0;
+const EH_AUDIO_RESUMED: u32 = 1;
+const EH_AUDIO_ROUTE_CHANGED: u32 = 2;
+
+/// A6 allows one live handle per process, and tests share a process.
+static SERIAL: Mutex<()> = Mutex::new(());
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[derive(Default)]
+struct Shell {
+    faults: Mutex<Vec<(String, u32)>>,
+}
+unsafe fn shell<'a>(user: *mut c_void) -> &'a Shell {
+    unsafe { &*(user as *const Shell) }
+}
+unsafe fn text(pointer: *const c_char) -> String {
+    unsafe { std::ffi::CStr::from_ptr(pointer) }
+        .to_string_lossy()
+        .into_owned()
+}
+unsafe extern "C" fn on_log(_: *mut c_void, _: u32, _: *const c_char) {}
+unsafe extern "C" fn on_fault(
+    user: *mut c_void,
+    code: *const c_char,
+    _: *const c_char,
+    options: u32,
+) {
+    unsafe {
+        shell(user)
+            .faults
+            .lock()
+            .unwrap()
+            .push((text(code), options))
+    };
+}
+unsafe extern "C" fn on_host_state(_: *mut c_void, _: u32) {}
+unsafe extern "C" fn on_rate(_: *mut c_void, _: f32, _: f32, _: f32) {}
+unsafe extern "C" fn on_request(_: *mut c_void, _: *const c_char, _: *const u8, _: usize) {}
+unsafe extern "C" fn on_clock(_: *mut c_void, out: *mut EhClockSample) -> bool {
+    let out = unsafe { &mut *out };
+    out.utc_ms = 1_793_000_000_000;
+    out.monotonic_ms = 5000;
+    out.utc_offset_min = -420;
+    for (slot, byte) in out
+        .boot_id
+        .iter_mut()
+        .zip(b"c0ffee00-0000-4000-8000-000000000000\0")
+    {
+        *slot = *byte as c_char;
+    }
+    true
+}
+unsafe extern "C" fn on_wake(_: *mut c_void) {}
+
+fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+/// A native content package for the engine-only fixture application (no authored audio asset).
+fn write_content(root: &Path) {
+    let player = root.join("player");
+    std::fs::create_dir_all(&player).unwrap();
+    let mut scene = fixture::scene(&"a".repeat(64));
+    scene.entities.remove(fixture::AUDIO);
+    let simulation =
+        engine_runtime::Simulation::from_builder(fixture::application().unwrap(), scene.clone(), 1)
+            .unwrap();
+    let files = [
+        ("scene.json", serde_json::to_vec(&scene).unwrap()),
+        ("assets.index.json", b"[]".to_vec()),
+        (
+            "export-manifest.json",
+            serde_json::to_vec(&json!({"format_version":1,"package_kind":"native_content","entry_kind":"scene","game_module_bindings":{"catalog":simulation.engine().catalog()}})).unwrap(),
+        ),
+    ];
+    let mut payloads = Vec::new();
+    for (path, bytes) in &files {
+        std::fs::write(player.join(path), bytes).unwrap();
+        payloads.push(json!({"path":path,"bytes":bytes.len(),"sha256":hash(bytes)}));
+    }
+    std::fs::write(
+        root.join("desktop.json"),
+        serde_json::to_vec(&json!({"format":"engine-desktop","version":1,"app_id":"com.engine.mobile-loss","app_name":"Mobile Loss","app_version":"1.0.0","backend":"native","width":390,"height":844,"payloads":payloads})).unwrap(),
+    )
+    .unwrap();
+}
+
+struct Harness {
+    _dir: tempfile::TempDir,
+    data: PathBuf,
+    shell: Box<Shell>,
+    strings: Vec<CString>,
+    config: EhConfig,
+}
+impl Harness {
+    /// `flags` is `EhConfig.flags`: 0 is a release build, `EH_FLAG_DEV_DIAGNOSTICS` a development one.
+    fn new(flags: u32) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        // The package verifier forbids symlinks (/var is one on macOS).
+        let base = dir.path().canonicalize().unwrap();
+        let content = base.join("content");
+        write_content(&content);
+        let data = base.join("data");
+        let mut harness = Self {
+            _dir: dir,
+            data: data.clone(),
+            shell: Box::default(),
+            strings: Vec::new(),
+            // SAFETY: an all-zero `EhConfig` (null pointers, no callbacks) is valid.
+            config: unsafe { std::mem::zeroed() },
+        };
+        harness.config.abi = 1;
+        harness.config.size = std::mem::size_of::<EhConfig>() as u32;
+        harness.config.platform = 3;
+        harness.config.device_class = 1;
+        harness.config.flags = flags;
+        harness.config.build = 1;
+        harness.config.environment.text_scale_percent = 100;
+        harness.config.data_dir = harness.cstr(data.to_str().unwrap());
+        harness.config.content_dir = harness.cstr(content.to_str().unwrap());
+        harness.config.app_version = harness.cstr("0.1.0");
+        harness.config.os_version = harness.cstr("macOS 27.0");
+        harness.config.device_model = harness.cstr("embed-driver");
+        harness.config.locale = harness.cstr("en-US");
+        harness.config.modules_json = harness.cstr(r#"{"modules":[]}"#);
+        harness.config.callbacks = EhCallbacks {
+            user: &*harness.shell as *const Shell as *mut c_void,
+            log: Some(on_log),
+            fault: Some(on_fault),
+            host_state: Some(on_host_state),
+            set_frame_rate: Some(on_rate),
+            service_request: Some(on_request),
+            read_clock: Some(on_clock),
+            wake: Some(on_wake),
+        };
+        harness
+    }
+    fn cstr(&mut self, text: &str) -> *const c_char {
+        self.strings.push(CString::new(text).unwrap());
+        self.strings.last().unwrap().as_ptr()
+    }
+    /// Prepare, bind with a poll, attach a headless portrait surface and go ACTIVE.
+    fn running(&self) -> *mut EngineHost {
+        let mut host = ptr::null_mut();
+        let mut error = [0 as c_char; 256];
+        let status =
+            unsafe { engine_host_prepare(&self.config, &mut host, error.as_mut_ptr(), 256) };
+        assert_eq!(status, EH_OK, "{}", unsafe { text(error.as_ptr()) });
+        unsafe {
+            assert_eq!(engine_host_poll(host), EH_OK);
+            assert_eq!(
+                engine_host_attach_surface(
+                    host,
+                    EH_SURFACE_HEADLESS,
+                    ptr::null_mut(),
+                    780,
+                    1688,
+                    2.
+                ),
+                EH_OK
+            );
+            assert_eq!(engine_host_lifecycle(host, EH_ACTIVE), EH_OK);
+        }
+        host
+    }
+    fn faults(&self) -> Vec<(String, u32)> {
+        self.shell.faults.lock().unwrap().clone()
+    }
+    fn report_file(&self) -> PathBuf {
+        self.data.join("mobile-report.json")
+    }
+    /// Files the save store wrote.
+    fn saved_files(&self) -> usize {
+        fn count(path: &Path) -> usize {
+            std::fs::read_dir(path).map_or(0, |entries| {
+                entries
+                    .flatten()
+                    .map(|entry| {
+                        if entry.path().is_dir() {
+                            count(&entry.path())
+                        } else {
+                            1
+                        }
+                    })
+                    .sum()
+            })
+        }
+        count(&self.data.join("saves"))
+    }
+}
+fn last_error(host: *mut EngineHost) -> String {
+    let mut buffer = [0 as c_char; 256];
+    unsafe { engine_host_last_error(host, buffer.as_mut_ptr(), 256) };
+    unsafe { text(buffer.as_ptr()) }
+}
+/// One frame at host time `t` seconds; returns its status.
+fn frame(host: *mut EngineHost, t: f64) -> u32 {
+    unsafe { engine_host_frame(host, t) }
+}
+fn frames(host: *mut EngineHost, from: f64, count: usize, dt: f64) -> f64 {
+    let mut t = from;
+    for _ in 0..count {
+        t += dt;
+        assert_eq!(frame(host, t), EH_OK, "{}", last_error(host));
+    }
+    t
+}
+fn report(host: *mut EngineHost) -> Value {
+    unsafe { debug_report(host) }.expect("a live host")
+}
+/// Lose the GPU device, then run the two frames a recovery takes (re-admit, then draw) starting
+/// at host time `at` seconds. Returns the time of the last frame.
+fn lose_and_recover(host: *mut EngineHost, at: f64) -> f64 {
+    unsafe { debug_lose_device(host) };
+    assert_eq!(frame(host, at), EH_OK, "{}", last_error(host));
+    frames(host, at, 2, 0.05)
+}
+/// Advance at 60 Hz until the simulation reaches `tick`, calling `hook` once per tick value
+/// before the frame that leaves it (a frozen recovery frame does not repeat the hook).
+fn run_to_tick(
+    host: *mut EngineHost,
+    t: &mut f64,
+    tick: u64,
+    mut hook: impl FnMut(*mut EngineHost, u64),
+) {
+    let mut hooked = None;
+    for _ in 0..1000 {
+        let now = report(host)["tick"].as_u64().unwrap();
+        if now == tick {
+            return;
+        }
+        assert!(now < tick, "overshot tick {tick}: at {now}");
+        if hooked != Some(now) {
+            hooked = Some(now);
+            hook(host, now);
+        }
+        *t = frames(host, *t, 1, 1. / 60.);
+    }
+    panic!("never reached tick {tick}");
+}
+
+#[test]
+fn three_losses_in_60s_recover() {
+    let _serial = serial();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    let host = harness.running();
+    let mut t = frames(host, 10., 20, 0.05);
+    let tick = report(host)["tick"].as_u64().unwrap();
+    assert!(tick > 0);
+    for loss in 1..=3u64 {
+        t = lose_and_recover(host, t + 1.);
+        let now = report(host);
+        assert_eq!(now["device_loss"]["total"], loss);
+        assert_eq!(now["device_loss"]["recoveries_in_window"], loss);
+        // A new renderer drew the frame after the loss (its own frame count restarted).
+        assert!(now["renderer"].is_object(), "{now}");
+        assert!(now["presented_frames"].as_u64().unwrap() <= 2, "{now}");
+        assert_eq!(now["error"], Value::Null);
+        assert!(harness.faults().is_empty());
+    }
+    t = frames(host, t, 20, 0.05);
+    assert!(report(host)["tick"].as_u64().unwrap() > tick, "{t}");
+    unsafe { engine_host_destroy(host) };
+}
+
+#[test]
+fn fourth_loss_in_60s_faults_after_saving() {
+    let _serial = serial();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    let host = harness.running();
+    let mut t = frames(host, 10., 20, 0.05);
+    for _ in 0..3 {
+        t = lose_and_recover(host, t + 1.);
+    }
+    t = frames(host, t, 20, 0.05);
+    assert!(harness.faults().is_empty());
+    // Nothing has left ACTIVE yet, so no slot was written yet.
+    let before = harness.saved_files();
+    unsafe { debug_lose_device(host) };
+    assert_eq!(frame(host, t + 1.), EH_FAULTED);
+    // The slot was written before the fault, and the fault carries RESTART (F2).
+    assert!(harness.saved_files() > before);
+    assert_eq!(
+        harness.faults(),
+        [("device_lost".to_owned(), EH_RECOVERY_RESTART)]
+    );
+    let faulted = report(host);
+    assert_eq!(faulted["device_loss"]["total"], 4);
+    assert!(faulted["renderer"].is_null(), "devices were released");
+    assert_eq!(unsafe { engine_host_poll(host) }, EH_OK);
+    assert_eq!(frame(host, t + 2.), EH_FAULTED);
+    unsafe { engine_host_destroy(host) };
+    // The shell restarts: the saved exact state is what the fault left.
+    let host = harness.running();
+    let relaunched = report(host);
+    assert_eq!(relaunched["loaded_save"], true);
+    assert_eq!(
+        relaunched["restored_checkpoint_hash"],
+        faulted["checkpoint_hash"]
+    );
+    unsafe { engine_host_destroy(host) };
+}
+
+#[test]
+fn window_slides() {
+    let _serial = serial();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    let host = harness.running();
+    frames(host, 90., 10, 0.05);
+    // Losses seen at 100 s, 120 s and 140 s; the next at 161 s finds the first one expired.
+    for at in [100., 120., 140.] {
+        lose_and_recover(host, at);
+    }
+    assert_eq!(report(host)["device_loss"]["recoveries_in_window"], 3);
+    lose_and_recover(host, 161.);
+    let now = report(host);
+    assert_eq!(now["device_loss"]["total"], 4);
+    assert_eq!(now["device_loss"]["recoveries_in_window"], 3);
+    assert!(harness.faults().is_empty(), "{:?}", harness.faults());
+    assert_eq!(report(host)["error"], Value::Null);
+    unsafe { engine_host_destroy(host) };
+}
+
+#[test]
+fn obscured_detach_keeps_device() {
+    let _serial = serial();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    let host = harness.running();
+    let t = frames(host, 10., 20, 0.05);
+    let before = report(host);
+    assert!(before["renderer"].is_object());
+    // An overlay obscures the game; the surface goes away; the renderer is the same object.
+    assert!(unsafe { debug_force_overlay(host, true) });
+    assert_eq!(report(host)["effective_state"], "obscured");
+    assert_eq!(unsafe { engine_host_detach_surface(host) }, EH_OK);
+    let detached = report(host);
+    assert!(
+        detached["renderer"].is_object(),
+        "OBSCURED keeps the device"
+    );
+    assert_eq!(detached["resumes"], before["resumes"]);
+    assert_eq!(
+        unsafe {
+            engine_host_attach_surface(host, EH_SURFACE_HEADLESS, ptr::null_mut(), 780, 1688, 2.)
+        },
+        EH_OK
+    );
+    assert!(unsafe { debug_force_overlay(host, false) });
+    frames(host, t, 10, 0.05);
+    let after = report(host);
+    assert_eq!(after["effective_state"], "active");
+    assert_eq!(after["resumes"], before["resumes"], "the renderer was kept");
+    assert!(
+        after["presented_frames"].as_u64() > before["presented_frames"].as_u64(),
+        "{before} {after}"
+    );
+    // Outside OBSCURED a detach releases the device as before.
+    assert_eq!(unsafe { engine_host_detach_surface(host) }, EH_OK);
+    assert!(report(host)["renderer"].is_null());
+    unsafe { engine_host_destroy(host) };
+}
+
+#[test]
+fn recovered_loss_keeps_checkpoint_hash() {
+    let _serial = serial();
+    let at_tick = |lose: bool| {
+        let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+        let host = harness.running();
+        let mut t = 10.;
+        run_to_tick(host, &mut t, 120, |host, tick| {
+            if lose && tick == 50 {
+                unsafe { debug_lose_device(host) };
+            }
+        });
+        let done = report(host);
+        unsafe { engine_host_destroy(host) };
+        if lose {
+            assert_eq!(done["device_loss"]["total"], 1);
+        }
+        done["checkpoint_hash"].clone()
+    };
+    let plain = at_tick(false);
+    assert!(plain.is_string());
+    assert_eq!(at_tick(true), plain);
+}
+
+#[test]
+fn release_build_writes_no_report() {
+    let _serial = serial();
+    // A release build: no report on transitions, periodically, on a fault or on a failed launch,
+    // and no input trace in memory.
+    let release = Harness::new(0);
+    let host = release.running();
+    let mut t = frames(host, 10., 400, 0.02);
+    assert_eq!(unsafe { engine_host_lifecycle(host, 1) }, EH_OK);
+    assert_eq!(unsafe { engine_host_lifecycle(host, 3) }, EH_OK);
+    assert_eq!(unsafe { engine_host_lifecycle(host, EH_ACTIVE) }, EH_OK);
+    t = frames(host, t, 20, 0.02);
+    let live = report(host);
+    assert!(live["tick"].as_u64().unwrap() > 0);
+    assert_eq!(
+        live["input_frames"],
+        json!([]),
+        "no trace in a release build"
+    );
+    for loss in 0..4 {
+        unsafe { debug_lose_device(host) };
+        t += 1.;
+        let status = frame(host, t);
+        if loss < 3 {
+            assert_eq!(status, EH_OK);
+            t = frames(host, t, 2, 0.05);
+        } else {
+            assert_eq!(status, EH_FAULTED);
+        }
+    }
+    assert_eq!(release.faults().len(), 1);
+    unsafe { engine_host_destroy(host) };
+    assert!(
+        !release.report_file().exists(),
+        "a release build wrote a report"
+    );
+    let mut bad = Harness::new(0);
+    bad.config.content_dir = bad.cstr("/nonexistent-content");
+    let mut out = ptr::null_mut();
+    let mut error = [0 as c_char; 256];
+    assert_eq!(
+        unsafe { engine_host_prepare(&bad.config, &mut out, error.as_mut_ptr(), 256) },
+        EH_ERR
+    );
+    assert!(
+        !bad.report_file().exists(),
+        "a failed launch wrote a report"
+    );
+
+    // The control: the same run with the flag writes it, tape included.
+    let dev = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    let host = dev.running();
+    frames(host, 10., 40, 0.02);
+    assert_eq!(unsafe { engine_host_lifecycle(host, 1) }, EH_OK);
+    assert!(dev.report_file().exists());
+    assert!(!report(host)["input_frames"].as_array().unwrap().is_empty());
+    unsafe { engine_host_destroy(host) };
+}
+
+#[test]
+fn memory_warning_keeps_simulation() {
+    let _serial = serial();
+    let at_tick = |warn: bool| {
+        let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+        let host = harness.running();
+        let mut t = 10.;
+        let mut uploads = None;
+        run_to_tick(host, &mut t, 120, |host, tick| {
+            if warn && tick == 40 {
+                uploads = report(host)["ui"]["uploads"].as_u64();
+                assert_eq!(unsafe { engine_host_memory_warning(host, 0) }, EH_OK);
+                assert_eq!(unsafe { engine_host_memory_warning(host, 1) }, EH_OK);
+                assert_eq!(unsafe { engine_host_memory_warning(host, 2) }, EH_ERR);
+            }
+        });
+        let done = report(host);
+        unsafe { engine_host_destroy(host) };
+        if warn {
+            // The raster cache is rebuilt and uploaded again after the warning.
+            assert!(done["ui"]["uploads"].as_u64() > uploads, "{done}");
+            assert!(done["renderer"].is_object());
+        }
+        done["checkpoint_hash"].clone()
+    };
+    let plain = at_tick(false);
+    assert_eq!(at_tick(true), plain);
+}
+
+#[test]
+fn audio_events_keep_simulation() {
+    let _serial = serial();
+    let at_tick = |events: bool| {
+        let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+        let host = harness.running();
+        let mut t = 10.;
+        run_to_tick(host, &mut t, 120, |host, tick| {
+            if events && tick == 20 {
+                assert_eq!(
+                    unsafe { engine_host_audio(host, EH_AUDIO_INTERRUPTED) },
+                    EH_OK
+                );
+            }
+            if events && tick == 60 {
+                assert_eq!(unsafe { engine_host_audio(host, EH_AUDIO_RESUMED) }, EH_OK);
+            }
+            if events && tick == 80 {
+                assert_eq!(
+                    unsafe { engine_host_audio(host, EH_AUDIO_ROUTE_CHANGED) },
+                    EH_OK
+                );
+                assert_eq!(unsafe { engine_host_audio(host, 3) }, EH_ERR);
+            }
+        });
+        let done = report(host);
+        unsafe { engine_host_destroy(host) };
+        if events {
+            assert!(done["audio"]["device"].is_string(), "{done}");
+        }
+        done["checkpoint_hash"].clone()
+    };
+    let plain = at_tick(false);
+    assert_eq!(at_tick(true), plain);
+}

@@ -6,7 +6,7 @@ use engine_core::InputState;
 use serde_json::{Value, json};
 use std::{collections::VecDeque, fs, path::PathBuf};
 
-/// D2: the last 64 KiB of breadcrumb text. Empty until REL-9 pushes into it.
+/// D2: the last 64 KiB of breadcrumb text: lifecycle, loss and fault lines in every build.
 pub(crate) struct Breadcrumbs {
     ring: VecDeque<u8>,
 }
@@ -17,7 +17,6 @@ impl Breadcrumbs {
             ring: VecDeque::new(),
         }
     }
-    #[allow(dead_code)] // REL-9
     pub fn push(&mut self, text: &str) {
         for byte in text.bytes().chain(std::iter::once(b'\n')) {
             if self.ring.len() == Self::CAPACITY {
@@ -44,6 +43,7 @@ pub(crate) struct ReportView<'a> {
     pub host_state: u32,
     pub ui: Value,
     pub saves: Value,
+    pub device_loss: Value,
 }
 
 /// The bound of `mobile-report.json`.
@@ -58,6 +58,8 @@ pub(crate) struct Diagnostics {
     pub breadcrumbs: Breadcrumbs,
     root: PathBuf,
     runtime_name: &'static str,
+    /// D1: `EH_FLAG_DEV_DIAGNOSTICS`. Without it no report is written and no input tape is kept.
+    dev: bool,
     pub frames: u64,
     pub touches: u64,
     pub resumes: u64,
@@ -75,6 +77,7 @@ impl Diagnostics {
         lab: Lab,
         root: PathBuf,
         runtime_name: &'static str,
+        dev: bool,
         loaded: bool,
         restored_checkpoint_hash: Option<String>,
         initial_checkpoint: engine_core::Checkpoint,
@@ -84,6 +87,7 @@ impl Diagnostics {
             breadcrumbs: Breadcrumbs::new(),
             root,
             runtime_name,
+            dev,
             frames: 0,
             touches: 0,
             resumes: 0,
@@ -98,11 +102,19 @@ impl Diagnostics {
         }
     }
 
+    /// D1: whether the development report is wanted at all.
+    pub fn dev(&self) -> bool {
+        self.dev
+    }
+
     /// Count the sampled input and extend the bounded input tape (H7.4). `trace_inputs` is the
-    /// lab's per-tick trace condition.
+    /// lab's per-tick trace condition. Without development diagnostics nothing is collected.
     pub fn record_input(&mut self, input: &InputState) -> Result<()> {
         if input.actions.values().any(|value| *value != 0.) {
             self.action_samples += 1;
+        }
+        if !self.dev {
+            return Ok(());
         }
         let bytes = serde_json::to_vec(input).map_err(|e| e.to_string())?.len();
         if !self.trace_truncated
@@ -133,11 +145,14 @@ impl Diagnostics {
             "initial_checkpoint":self.initial_checkpoint,"input_frames":self.input_frames,
             "trace_truncated":self.trace_truncated,"state":view.runtime.observation().ok(),
             "effective_state":view.effective,"host_state":view.host_state,"abi":1,
-            "ui":view.ui,"saves":view.saves})
+            "ui":view.ui,"saves":view.saves,"device_loss":view.device_loss})
     }
 
     /// Write `report` to the path the lab arms for it, else `mobile-report.json` in the data root.
     pub fn write(&self, report: &Value) {
+        if !self.dev {
+            return;
+        }
         match serde_json::to_vec(report) {
             Ok(bytes) if bytes.len() <= MAX_REPORT_BYTES => {
                 if let Err(error) = fs::write(self.lab.full_report_path(&self.root), bytes) {
