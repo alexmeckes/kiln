@@ -40,6 +40,36 @@ files and Wasm from the delivered native payload. This staging requirement is
 build tooling, not a runtime browser dependency. Selected development previews
 remain selected, and scene locks are released before compilation.
 
+`engine play` does not use that route for an independent game. It compiles the
+game's native worker (`engine_project_native`) and the player for one profile,
+`--profile release` (default) or `dev`, never the Wasm build or bindgen, and
+publishes nothing under `.engine/builds`. The worker stages the same content
+with the same admission and byte bounds, after re-checking that the source is the
+one it was compiled from, and records `application_build.kind: "native_play"`
+with the profile, source hash and identities in the package manifest. Release
+play shares the worker and player caches of `engine build` and `engine export
+--backend native` (`.engine/target/release`, `.engine/desktop-target/<host>/release`);
+dev play shares the dev worker cache (`.engine/target/debug`) and builds its player
+under `.engine/desktop-target/<host>/debug`. A fresh game's first play reconciles the
+scaffold's seeded `Cargo.lock` the way `engine build` does, so it needs no earlier
+build. Native/Wasm parity stays with `engine export` and the parity scenarios.
+
+The package manifest lists the player executable among its payloads under its own
+bound instead of the 128 MiB per-file payload bound: 128 MiB for a release player
+and 256 MiB for a dev player. Player content keeps its 256 MiB bound, so a whole
+package holds at most 384 MiB (release) or 512 MiB (dev). A dev player is built
+unoptimised with its symbol table (a real game's is over 128 MiB: Hoardkeeper's is
+164 MB), and the profile is not changed to shrink it:
+the dev environment already sets `debug = 0`, stripping symbols would remove
+backtrace names, and `CARGO_PROFILE_*` variables are identity inputs, so setting
+them would split the dev identity from `engine feedback`'s.
+
+`engine play --data-dir PATH` resolves a relative PATH against the current directory
+before any build, applying `..` and symbolic links as the filesystem does to the
+existing part of the path. The player creates the missing tail, which may not contain
+`..` (`invalid_play_options`, before building), because the player itself refuses
+`..` and symbolic links in its save directory.
+
 Packages use the same portable layouts as WebView exports: a macOS `.app` or a
 Windows directory containing `engine-game.exe`, `desktop.json` and `player/`.
 Payload files are bounded and hashed before use. Launch the `.app` or executable;
@@ -218,7 +248,10 @@ Before building, check free space and `du -sh target test-results`; require at
 least 12 GiB free. The fixture reuses SDK caches and creates no independent game
 target. Reports, saves and bindings stay in its fresh output directory, with
 proof cleanup in `finally`. Independent native game exports reuse that game's
-`.engine/desktop-target`; bundled native builds reuse SDK `target`. Follow the
+`.engine/desktop-target`; bundled native builds reuse SDK `target`. The
+generated `.engine/native-player` files are rewritten only when their bytes
+change, because Cargo treats a newer `src/main.rs` mtime as a stale player and
+would recompile it on an unchanged relaunch. Follow the
 [storage policy](build-storage.md) when retiring proofs or reaching 8 GiB of SDK
 build output.
 

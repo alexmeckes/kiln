@@ -745,14 +745,23 @@ scopes or anchor another popup.
 
 ## Standalone play launch
 
-`engine play` is a CLI launch adapter over existing `Project::export` operations.
-Select the manifest entry scene unless explicitly overridden. Preserve release
-publication checks, the selected dev preview, complete world/asset admission and
-the player allowlist. The launcher does not watch edits, weaken verification or
-add a second simulation.
+`engine play` is a CLI launch adapter over existing export admission. Select the
+manifest entry scene unless explicitly overridden. Preserve the selected dev
+preview, complete world/asset admission and the player allowlist. `--target web`
+runs `Project::export` and preserves its release publication checks. Native play
+admits the same content, bounds and application bindings through the export
+worker's staging body against the native factory it just built for `--profile
+release` (the default) or `dev`; it builds no Wasm or bindgen output and neither
+publishes nor selects a build. The launcher does not watch edits, weaken
+verification or add a second simulation.
 
-Native is the default; this launcher currently supports macOS. Reuse the native exporter and
-player without an authoring bridge. Replace only the recognized owned package at
+Native is the default; this launcher currently supports macOS. Reuse the desktop
+packager and native player without an authoring bridge. Compile the worker and
+player in the profile's own caches (`.engine/target/<profile>` and
+`.engine/desktop-target/<host>/<profile>`) with the Cargo invocation of `engine
+build` and `engine export --backend native`, so unchanged relaunches compile
+nothing. A dev default app ID differs from the release one; an explicit app ID is
+used as given. Replace only the recognized owned package at
 `.engine/play/native/package`, under a per-project lease held through player exit.
 On Unix the player inherits that lease so a terminated launcher cannot expose a
 live package to replacement. Refuse unrecognized cache ownership and symlinks;

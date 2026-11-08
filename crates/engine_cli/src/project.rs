@@ -565,7 +565,45 @@ impl Project {
             .and_then(|b| b["web"].as_str())
             .map(PathBuf::from);
         let web = selected_web.as_deref().unwrap_or(web);
-        // Compilation/worker dispatch above must never run under the authored lock.
+        let metadata = application_build.as_ref().map(export_build_metadata);
+        self.stage_export(
+            relative,
+            output,
+            application_build.as_ref(),
+            metadata,
+            ExportRuntime::Web { web, shell },
+        )
+    }
+
+    /// Native play's content: the admission and bounds of `export_web_shell`
+    /// against `application_build`, without the browser runtime. The running
+    /// worker is that build's own artifact; nothing is selected or published.
+    pub(crate) fn export_native_content(
+        &self,
+        relative: &str,
+        output: &Path,
+        application_build: &Value,
+    ) -> Result<Value, CliError> {
+        self.stage_export(
+            relative,
+            output,
+            Some(application_build),
+            Some(application_build.clone()),
+            ExportRuntime::Native,
+        )
+    }
+
+    /// Shared admission and staging. `build` is the application the running
+    /// worker must match; `metadata` is what the manifest records about it.
+    fn stage_export(
+        &self,
+        relative: &str,
+        output: &Path,
+        application_build: Option<&Value>,
+        build_metadata: Option<Value>,
+        runtime: ExportRuntime<'_>,
+    ) -> Result<Value, CliError> {
+        // Callers compile and dispatch; that must never run under the authored lock.
         let _guard = self.authored_guard()?;
         let store = SceneStore::open(&self.scene_path(relative)?)?;
         let initial = store.read_scene()?;
@@ -592,15 +630,16 @@ impl Project {
         };
         let authoring_catalog =
             engine_runtime::application_authoring_catalog().map_err(crate::runtime_error)?;
-        validate_export_runtime(
-            application_build.as_ref(),
-            &runtime_catalog,
-            &authoring_catalog,
-        )?;
-        let web = fs::canonicalize(web).map_err(|e| CliError::io(web, e))?;
-        // Export a positive allowlist. Studio source and service adapters never
-        // enter the production package, even if the supplied web root grows.
-        let mut files = player_payloads(&web, shell)?;
+        validate_export_runtime(application_build, &runtime_catalog, &authoring_catalog)?;
+        let mut files = match runtime {
+            ExportRuntime::Web { web, shell } => {
+                let web = fs::canonicalize(web).map_err(|e| CliError::io(web, e))?;
+                // Export a positive allowlist. Studio source and service adapters never
+                // enter the production package, even if the supplied web root grows.
+                player_payloads(&web, shell)?
+            }
+            ExportRuntime::Native => Vec::new(),
+        };
         // A single explicit attribution file is part of the runtime allowlist.
         // Do not recursively copy authoring folders or arbitrary project documents.
         if self
@@ -632,13 +671,22 @@ impl Project {
             .map(|world| serde_json::to_vec(&world.bundle))
             .transpose()
             .map_err(crate::serialization_error)?;
-        let platform = match shell {
-            WebShell::Ship => crate::export::web_platform::payload(
+        // Only the shipping browser shell consumes platform settings; the dev
+        // player and native play read none.
+        let platform = match runtime {
+            ExportRuntime::Web {
+                shell: WebShell::Ship,
+                ..
+            } => crate::export::web_platform::payload(
                 &self.root,
                 &runtime_catalog,
-                application_build.as_ref(),
+                application_build,
             )?,
-            WebShell::Dev => None,
+            ExportRuntime::Web {
+                shell: WebShell::Dev,
+                ..
+            }
+            | ExportRuntime::Native => None,
         };
         let mut export_bytes = loaded.bytes.len();
         if let Some(bytes) = &world_bytes {
@@ -750,10 +798,22 @@ impl Project {
                 "payloads": payloads,
                 "assets": ids,
                 "development_service_required": false,
-                "application_build": application_build.as_ref().map(export_build_metadata)
+                "application_build": build_metadata
             });
-            if shell == WebShell::Ship {
-                manifest["shell"] = json!("ship");
+            match runtime {
+                ExportRuntime::Web {
+                    shell: WebShell::Ship,
+                    ..
+                } => manifest["shell"] = json!("ship"),
+                ExportRuntime::Web { .. } => {}
+                ExportRuntime::Native => {
+                    // Content only: the player is the native executable.
+                    manifest["package_kind"] = json!("native_content");
+                    manifest
+                        .as_object_mut()
+                        .expect("manifest object")
+                        .remove("entrypoint");
+                }
             }
             if let Some(world) = &world {
                 manifest["entry_world"] = json!("world.json");
@@ -782,6 +842,15 @@ impl Project {
         }
         build
     }
+}
+
+/// What a staged export delivers beside the admitted content.
+#[derive(Clone, Copy)]
+enum ExportRuntime<'a> {
+    /// The browser player (`web` is the supplied or selected runtime directory).
+    Web { web: &'a Path, shell: WebShell },
+    /// Native play: content only, the executable carries the runtime.
+    Native,
 }
 
 /// A source edit may publish a new release between worker dispatch and export.

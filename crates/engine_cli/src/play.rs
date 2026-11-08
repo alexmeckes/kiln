@@ -34,6 +34,10 @@ pub struct PlayOptions {
     /// Native desktop (currently macOS) by default; web opens the browser player.
     #[arg(long, value_enum, default_value = "native")]
     pub target: PlayTarget,
+    /// Native build profile: release (default) is what ships; dev reuses the dev
+    /// worker cache for faster iteration and plays under a separate default app ID.
+    #[arg(long, value_enum)]
+    pub profile: Option<toolchain::BuildProfile>,
     /// Stable native save identity; defaults to a project-path-derived development ID.
     #[arg(long)]
     pub app_id: Option<String>,
@@ -290,7 +294,8 @@ pub fn run(options: PlayOptions) -> Result<Value, CliError> {
         }
         return native::run(&root, &scene, &web, &options);
     }
-    if options.app_id.is_some()
+    if options.profile.is_some()
+        || options.app_id.is_some()
         || options.app_name.is_some()
         || options.data_dir.is_some()
         || options.script.is_some()
@@ -298,7 +303,7 @@ pub fn run(options: PlayOptions) -> Result<Value, CliError> {
     {
         return Err(CliError::new(
             "invalid_play_options",
-            "Native app, save and script options require --target native",
+            "Native profile, app, save and script options require --target native",
             json!({}),
         ));
     }

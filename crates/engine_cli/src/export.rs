@@ -344,14 +344,18 @@ impl Project {
         }
         package_desktop(
             self,
-            relative,
-            web,
             output,
             options.target,
             config,
+            |project, player| project.export_web_payload(relative, web, player),
             |project| {
                 if options.backend == DesktopBackend::Native {
-                    crate::toolchain::build_native_player(project.root(), &sdk)
+                    crate::toolchain::build_native_player(
+                        project.root(),
+                        &sdk,
+                        crate::toolchain::BuildProfile::Release,
+                        None,
+                    )
                 } else {
                     crate::toolchain::build_shell(project.root(), &sdk)
                 }
@@ -415,7 +419,7 @@ fn validate_packaging(options: &ExportOptions) -> Result<(), CliError> {
     Ok(())
 }
 
-fn desktop_config(
+pub(crate) fn desktop_config(
     project: &Project,
     options: &ExportOptions,
 ) -> Result<engine_desktop::DesktopConfig, CliError> {
@@ -515,13 +519,16 @@ fn require_fresh_output(output: &Path) -> Result<(), CliError> {
     }
 }
 
-fn package_desktop(
+/// Packages one desktop player. `stage_payload` admits the content into the
+/// package's `player` directory and returns its export (`manifest`); export
+/// stages the web payload, native play stages content only. The final source
+/// check follows the profile that export's `application_build` names.
+pub(crate) fn package_desktop(
     project: &Project,
-    relative: &str,
-    web: &Path,
     output: &Path,
     target: ExportTarget,
     mut config: engine_desktop::DesktopConfig,
+    stage_payload: impl FnOnce(&Project, &Path) -> Result<Value, CliError>,
     build_shell: impl FnOnce(&Project) -> Result<Value, CliError>,
 ) -> Result<Value, CliError> {
     let parent = output
@@ -555,8 +562,8 @@ fn package_desktop(
         fs::create_dir_all(&resources_path)
             .map_err(|error| CliError::io(&resources_path, error))?;
         let player = resources_path.join("player");
-        let web_export = project.export_web_payload(relative, web, &player)?;
-        // export_web_payload has returned and dropped its authored guard. Cargo
+        let web_export = stage_payload(project, &player)?;
+        // Staging has returned and dropped its authored guard. Cargo
         // runs against this private immutable snapshot, never under scene locks.
         let mut shell = build_shell(project)?;
         if config.backend == engine_desktop::RendererBackend::Native {
@@ -570,7 +577,9 @@ fn package_desktop(
                 shell.clone(),
             )
         })?);
-        let bytes = read_bounded(&source, 128 * 1024 * 1024)?;
+        let profile = serde_json::from_value(shell["profile"].clone()).unwrap_or_default();
+        let executable_limit = crate::toolchain::executable_limit(profile);
+        let bytes = read_bounded(&source, executable_limit)?;
         if shell["sha256"] != digest(&bytes) {
             return Err(CliError::new(
                 "desktop_build_changed",
@@ -610,7 +619,10 @@ fn package_desktop(
         if let Some(expected) = web_export["manifest"]["application_build"]["source_hash"].as_str()
         {
             let status = crate::toolchain::status(project.root())?;
-            let current = &status["retained_profiles"]["release"]["current_source_hash"];
+            let profile = web_export["manifest"]["application_build"]["profile"]
+                .as_str()
+                .unwrap_or("release");
+            let current = &status["retained_profiles"][profile]["current_source_hash"];
             if current.as_str() != Some(expected) {
                 return Err(CliError::new(
                     "build_inputs_changed",
@@ -619,7 +631,7 @@ fn package_desktop(
                 ));
             }
         }
-        let payloads = payload_index(&staging)?;
+        let payloads = package_index(&staging, Some((&executable, executable_limit)))?;
         // The package records stable build evidence, not this machine's private
         // Cargo cache location. The delivered executable has its own relative
         // manifest address and payload hash below.
@@ -710,10 +722,32 @@ fn prepare_native_content(player: &Path, web_export: &Value) -> Result<(), CliEr
     Ok(())
 }
 
+/// Per-file bound for every package file except the player executable, and the
+/// bound on `player/` content (`docs/desktop-exports.md`).
+const PAYLOAD_FILE_LIMIT: u64 = 128 * 1024 * 1024;
+const PLAYER_CONTENT_LIMIT: u64 = 256 * 1024 * 1024;
+
 fn payload_index(root: &Path) -> Result<Vec<engine_desktop::DesktopPayload>, CliError> {
+    package_index(root, None)
+}
+
+/// Indexes every file under `root`. `executable` names the player executable,
+/// relative to `root`, and its profile's read bound
+/// (`crate::toolchain::executable_limit`); the whole package may then hold that
+/// executable plus the player content bound. Without it every file keeps the
+/// payload bound and the total stays 384 MiB.
+fn package_index(
+    root: &Path,
+    executable: Option<(&Path, u64)>,
+) -> Result<Vec<engine_desktop::DesktopPayload>, CliError> {
+    struct Bounds {
+        executable: Option<(PathBuf, u64)>,
+        total: u64,
+    }
     fn visit(
         root: &Path,
         directory: &Path,
+        bounds: &Bounds,
         files: &mut Vec<engine_desktop::DesktopPayload>,
         bytes: &mut u64,
     ) -> Result<(), CliError> {
@@ -734,24 +768,24 @@ fn payload_index(root: &Path) -> Result<Vec<engine_desktop::DesktopPayload>, Cli
                 ));
             }
             if kind.is_dir() {
-                visit(root, &entry.path(), files, bytes)?;
+                visit(root, &entry.path(), bounds, files, bytes)?;
             } else {
-                let content = read_bounded(&entry.path(), 128 * 1024 * 1024)?;
+                let path = entry.path();
+                let maximum = match &bounds.executable {
+                    Some((executable, limit)) if *executable == path => *limit,
+                    _ => PAYLOAD_FILE_LIMIT,
+                };
+                let content = read_bounded(&path, maximum)?;
                 *bytes = bytes.saturating_add(content.len() as u64);
-                if files.len() >= 4096 || *bytes > 384 * 1024 * 1024 {
+                if files.len() >= 4096 || *bytes > bounds.total {
                     return Err(CliError::new(
                         "size_limit",
                         "Desktop package exceeds its bounded file or byte limit",
-                        json!({"maximum_files":4096,"maximum_bytes":384 * 1024 * 1024}),
+                        json!({"maximum_files":4096,"maximum_bytes":bounds.total}),
                     ));
                 }
                 files.push(engine_desktop::DesktopPayload {
-                    path: portable_path(
-                        entry
-                            .path()
-                            .strip_prefix(root)
-                            .expect("walked payload root"),
-                    ),
+                    path: portable_path(path.strip_prefix(root).expect("walked payload root")),
                     sha256: digest(&content),
                     bytes: content.len() as u64,
                 });
@@ -759,8 +793,12 @@ fn payload_index(root: &Path) -> Result<Vec<engine_desktop::DesktopPayload>, Cli
         }
         Ok(())
     }
+    let bounds = Bounds {
+        total: PLAYER_CONTENT_LIMIT + executable.map_or(PAYLOAD_FILE_LIMIT, |(_, limit)| limit),
+        executable: executable.map(|(path, limit)| (root.join(path), limit)),
+    };
     let mut files = Vec::new();
-    visit(root, root, &mut files, &mut 0)?;
+    visit(root, root, &bounds, &mut files, &mut 0)?;
     Ok(files)
 }
 
@@ -1260,7 +1298,7 @@ mod tests {
             let config = desktop_config(&project, &options(target)).unwrap();
             let source = project.root().join("fixture-shell");
             fs::write(&source, "layout fixture; not a native executable").unwrap();
-            let value = package_desktop(&project, "scene.json", &web, &output, target, config, |project| {
+            let value = package_desktop(&project, &output, target, config, |project, player| project.export_web_payload("scene.json", &web, player), |project| {
                 // The compiler callback must not inherit the web export's source
                 // guard. A separate thread can acquire the shared reader lock.
                 let peer = project.clone();
@@ -1347,17 +1385,53 @@ mod tests {
     }
 
     #[test]
+    fn dev_player_over_the_payload_bound_packages_and_release_refuses_it() {
+        use crate::toolchain::BuildProfile;
+        // A real game's dev player is over 128 MiB (Hoardkeeper's is 164 MB).
+        let size = PAYLOAD_FILE_LIMIT + 1;
+        let sha256 = digest(&vec![0; size as usize]);
+        for profile in [BuildProfile::Dev, BuildProfile::Release] {
+            let (_directory, project, web) = fixture();
+            let output = project.root().join("exports/game");
+            let config = desktop_config(&project, &options(ExportTarget::Macos)).unwrap();
+            let source = project.root().join("fixture-shell");
+            fs::File::create(&source).unwrap().set_len(size).unwrap();
+            let result = package_desktop(
+                &project,
+                &output,
+                ExportTarget::Macos,
+                config,
+                |project, player| project.export_web_payload("scene.json", &web, player),
+                |_| Ok(json!({"executable":source,"sha256":sha256,"profile":profile})),
+            );
+            if profile == BuildProfile::Release {
+                assert_eq!(result.unwrap_err().code, "size_limit");
+                assert!(!output.exists());
+                continue;
+            }
+            let manifest = result.unwrap()["manifest"].clone();
+            let executable = manifest["payloads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|payload| payload["path"] == manifest["executable"])
+                .unwrap();
+            assert_eq!(executable["bytes"], size);
+            assert_eq!(executable["sha256"], sha256);
+        }
+    }
+
+    #[test]
     fn failed_shell_build_cleans_private_stage_and_does_not_publish() {
         let (_directory, project, web) = fixture();
         let output = project.root().join("exports/game");
         let config = desktop_config(&project, &options(ExportTarget::Windows)).unwrap();
         let error = package_desktop(
             &project,
-            "scene.json",
-            &web,
             &output,
             ExportTarget::Windows,
             config,
+            |project, player| project.export_web_payload("scene.json", &web, player),
             |_| {
                 Err(CliError::new(
                     "fixture_failure",
