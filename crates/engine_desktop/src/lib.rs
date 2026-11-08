@@ -6,6 +6,8 @@
 pub mod capabilities;
 #[cfg(feature = "capture")]
 pub mod lab_core;
+#[cfg(feature = "capture")]
+pub mod lab_tape;
 #[cfg(feature = "player")]
 pub mod native;
 #[cfg(feature = "player")]

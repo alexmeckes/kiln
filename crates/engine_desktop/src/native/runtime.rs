@@ -13,6 +13,11 @@ pub enum PlayerRuntime {
 }
 impl PlayerRuntime {
     pub fn from_package(package: &VerifiedPackage) -> Result<Self> {
+        Self::from_package_seeded(package, 1)
+    }
+    /// `from_package` with an explicit simulation seed (the lab's headless profile takes the
+    /// seed of the desktop run it must match).
+    pub fn from_package_seeded(package: &VerifiedPackage, seed: u64) -> Result<Self> {
         let manifest = engine_model::parse_unique_json(
             std::str::from_utf8(package.file("export-manifest.json")?)
                 .map_err(|e| e.to_string())?,
@@ -29,12 +34,12 @@ impl PlayerRuntime {
             let bundle: WorldBundle =
                 serde_json::from_slice(package.file("world.json")?).map_err(|e| e.to_string())?;
             Self::World(Box::new(
-                WorldSession::new(bundle, 1).map_err(|e| e.to_string())?,
+                WorldSession::new(bundle, seed).map_err(|e| e.to_string())?,
             ))
         } else {
             Self::Scene(Box::new(Simulation::from_json(
                 std::str::from_utf8(package.file("scene.json")?).map_err(|e| e.to_string())?,
-                1,
+                seed,
                 false,
             )?))
         };

@@ -18,6 +18,7 @@ mod android;
 #[cfg(target_os = "ios")]
 mod ios;
 pub(crate) mod lab;
+mod lab_profile;
 #[cfg(target_os = "android")]
 use android::Platform;
 #[cfg(target_os = "ios")]
@@ -92,7 +93,7 @@ fn entry(platform: Platform, factory: Option<engine_runtime::ApplicationFactory>
         let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
         let package = platform.package(&root)?;
         let mut lab = Lab::open(&platform, &package);
-        if let Some(done) = lab.run_headless() {
+        if let Some(done) = lab.run_headless(&package) {
             return done;
         }
         let runtime = PlayerRuntime::from_package(&package)?;
@@ -328,6 +329,7 @@ impl MobilePlayer {
                 ui,
                 devices.ui.input_captured(),
             )?;
+            let input = self.lab.tape_input(self.runtime.engine().tick(), input);
             if input.actions.values().any(|value| *value != 0.) {
                 self.action_samples += 1;
             }

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://engine.local/schemas/headless-scenario-1.json",
+  "title": "engine.headless-scenario@1",
+  "description": "The file a `headless_profile` request names (spikes.md 3.5). The phone runs the exported scene as `engine profile` does: one unprofiled reference run, `warmup_runs` uninstrumented runs, then `runs` measured runs, each on a fresh runtime with no devices opened, input from the tape expanded as in 3.4. `seed` (default 1, a play session's seed) is the scenario seed of the desktop reference run, because the seed is part of `state_hash`. `max_samples` is accepted for parity with the profile request. Limits are `engine profile`'s: 1 to 10,000 ticks, 1 to 10 runs, at most 3 warm-ups, and (runs + warm-ups + 1) x ticks at most 30,000. `expected.tick` equals `ticks`; `expected.state_hash` is the desktop `result.reference.state_hash`. Checked by crates/engine_desktop/src/lab_tape.rs (`HeadlessScenario::parse`) and scripts/device-lab/device-profile.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "ticks", "expected"],
+  "properties": {
+    "format": {"const": "engine.headless-scenario@1"},
+    "ticks": {"type": "integer", "minimum": 1, "maximum": 10000},
+    "runs": {"type": "integer", "minimum": 1, "maximum": 10},
+    "warmup_runs": {"type": "integer", "minimum": 0, "maximum": 3},
+    "max_samples": {"type": "integer", "minimum": 0, "maximum": 128},
+    "seed": {"type": "integer", "minimum": 0},
+    "tape": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {"type": "string", "pattern": "^tapes/[A-Za-z0-9_-]{1,64}\\.json$"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "expected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tick", "state_hash"],
+      "properties": {
+        "tick": {"type": "integer", "minimum": 1, "maximum": 10000},
+        "state_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    }
+  }
+}

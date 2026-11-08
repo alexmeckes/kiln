@@ -255,7 +255,7 @@ impl LabRequest {
     }
 }
 
-fn check_sha256(value: &str, field: &str) -> Result<()> {
+pub(crate) fn check_sha256(value: &str, field: &str) -> Result<()> {
     if value.len() == 64
         && value
             .bytes()
@@ -267,7 +267,7 @@ fn check_sha256(value: &str, field: &str) -> Result<()> {
     }
 }
 /// `<directory>/<name>.json` with `name` 1 to 64 characters of `[A-Za-z0-9_-]`.
-fn check_relative(path: &str, directory: &str, field: &str) -> Result<()> {
+pub(crate) fn check_relative(path: &str, directory: &str, field: &str) -> Result<()> {
     let name = path
         .strip_prefix(directory)
         .and_then(|rest| rest.strip_prefix('/'))
@@ -713,6 +713,7 @@ pub struct ReportBuilder {
     saves: Vec<Value>,
     overlays: Vec<Overlay>,
     checkpoints: Vec<(u64, String)>,
+    headless: Option<Value>,
     error: Option<String>,
 }
 
@@ -753,11 +754,16 @@ impl ReportBuilder {
             saves: Vec::new(),
             overlays: Vec::new(),
             checkpoints: Vec::new(),
+            headless: None,
             error: None,
         }
     }
     pub fn request(&self) -> &LabRequest {
         &self.request
+    }
+    /// The `headless` object of a `headless_profile` run (spikes.md §3.5).
+    pub fn set_headless(&mut self, headless: Value) {
+        self.headless = Some(headless);
     }
     pub fn set_gpu(&mut self, adapter: String) {
         self.info.gpu = Some(adapter);
@@ -1199,7 +1205,7 @@ impl ReportBuilder {
             },
             "overlay": overlay,
             "checkpoints": self.checkpoints.iter().map(|(tick, hash)| json!({"tick": tick, "hash": hash})).collect::<Vec<_>>(),
-            "headless": null,
+            "headless": self.headless,
         })
     }
 }
@@ -1246,6 +1252,15 @@ pub fn write_atomic_bytes(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
         let _ = directory.sync_all();
     }
     Ok(())
+}
+/// `dir/full-report.json` of a `headless_profile` run. A headless run has no host runtime to
+/// report, so the full-state report is the run's own `headless` object. It is written before the
+/// final `report.json`, so a puller that sees `complete: true` finds it (`check-lab-report.py`
+/// requires it for every run that completed).
+pub fn write_headless_full_report(dir: &Path, headless: &Value) -> Result<()> {
+    let bytes = serde_json::to_vec(&json!({"mode": "headless_profile", "headless": headless}))
+        .map_err(|e| e.to_string())?;
+    write_atomic_bytes(dir, "full-report.json", &bytes)
 }
 /// `dir/report.json`, at most 4 MiB.
 pub fn write_atomic(dir: &Path, report: &Value) -> Result<()> {
@@ -1821,6 +1836,31 @@ mod tests {
         assert!(write_atomic_bytes(&dir.path().join("missing"), "report.json", b"{}").is_err());
         // The 4 MiB bound is enforced before anything is written.
         assert!(write_atomic(dir.path(), &json!({"pad": "x".repeat(MAX_REPORT_BYTES)})).is_err());
+    }
+
+    #[test]
+    fn a_completed_headless_run_leaves_the_files_the_checker_requires() {
+        // check-lab-report.py wants frames.bin and full-report.json next to every complete report.
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = builder();
+        let headless = json!({"ticks": 600, "runs": 3, "passed": true});
+        b.set_headless(headless.clone());
+        write_headless_full_report(dir.path(), &headless).unwrap();
+        write_atomic_bytes(dir.path(), "frames.bin", &b.frames_bin()).unwrap();
+        write_atomic(dir.path(), &b.build(true)).unwrap();
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["frames.bin", "full-report.json", "report.json"]);
+        let full: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("full-report.json")).unwrap())
+                .unwrap();
+        assert_eq!(full["headless"], headless);
+        let report: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("report.json")).unwrap()).unwrap();
+        assert_eq!(report["headless"], headless);
     }
 
     #[test]

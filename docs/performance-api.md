@@ -137,6 +137,8 @@ hint and interpolation history are transient and excluded from saves/replay.
 
 ## Code and verification
 
+The per-series statistics (`count`, `total_ms`, `min_ms`, `median_ms`, `p95_ms`, `max_ms`: the median of an even count is the mean of the two middle values, every percentile nearest-rank) are [`engine_runtime::profile_stats`](../crates/engine_runtime/src/profile_stats.rs), shared with the device lab's phone-side headless profile (`engine_desktop`'s `lab_tape.rs`, [device lab](device-lab.md)), so a device report and a desktop report summarize the same samples with the same rules.
+
 The contract enters at [`Project::profile`](../crates/engine_cli/src/project.rs), request/aggregation logic lives in [`profile.rs`](../crates/engine_cli/src/profile.rs), and [`scenario.rs`](../crates/engine_cli/src/scenario.rs) owns pinned workload loading, normal fault handling, transition activation, and assertions. Core timing wraps the same schedule; there is no second profiling simulation.
 
 ```sh
