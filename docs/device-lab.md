@@ -84,7 +84,7 @@ How the rows are measured and why the numbers hold together:
 
 ### Headless profile mode
 
-A lab request with `mode: headless_profile` runs an `engine profile` request (scenario format from [performance API](performance-api.md)) on the phone CPU with no renderer: an uninstrumented reference, warmup and measured executions emitting `tick.total`, `phase.*`, `system.*` and `slow_ticks`. Its final state hash must equal the desktop `engine profile` run of the same request, which is also the first native-ARM determinism check. Percentiles use one nearest-rank implementation shared by the CLI and the lab: it moves out of `crates/engine_cli/src/profile.rs` into `engine_runtime`, next to `step_profiled`, so numbers are comparable.
+A lab request with `mode: headless_profile` runs an `engine profile` request (scenario format from [performance API](performance-api.md)) on the phone CPU with no renderer: an uninstrumented reference, warmup and measured executions emitting `tick.total`, `phase.*`, `system.*` and `slow_ticks`. Its final state hash must equal the desktop `engine profile` run of the same request, which is also the first native-ARM determinism check. Percentiles use one nearest-rank implementation shared by the CLI and the lab: it moves out of `crates/engine_cli/src/profile.rs` into `engine_runtime`, next to `step_profiled`, so numbers are comparable. A completed headless run writes a zero-byte `frames.bin` and a `full-report.json` holding its `headless` object (there is no host runtime to report), so `check-lab-report.py` accepts it like any other complete run.
 
 ## Lab protocol
 

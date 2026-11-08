@@ -474,7 +474,11 @@ impl State {
         });
         match outcome {
             Ok(outcome) => {
-                self.core.set_headless(outcome.to_json());
+                let headless = outcome.to_json();
+                if let Err(error) = lab_core::write_headless_full_report(&self.dir, &headless) {
+                    eprintln!("engine-lab: {error}");
+                }
+                self.core.set_headless(headless);
                 self.event(Lifecycle::RunComplete, 0);
                 self.finish(false);
                 Ok(())
