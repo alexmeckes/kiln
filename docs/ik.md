@@ -119,7 +119,7 @@ without output is pending and must leave the base pose untouched until sampled.
 - [Behavior and tamper regressions](../crates/engine_features/tests/ik.rs)
 
 ```sh
-cargo test -p engine_features --test ik --locked
+cargo test -p engine_features --test it --locked -- ik::
 node crates/engine_features/examples/verify_ik.mjs
 ```
 

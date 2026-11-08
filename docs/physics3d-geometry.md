@@ -154,7 +154,7 @@ geometry is self-contained and has no hidden renderer or asset dependency.
 
 ## Verification
 
-Run `cargo test -p engine_physics --test geometry_queries --locked`,
+Run `cargo test -p engine_physics --test it --locked -- geometry_queries::`,
 `cargo test -p engine_cli --test collider --locked`, then
 `node crates/engine_physics/examples/verify_geometry_queries.mjs` for exact
 native/Wasm geometry, snapshots and solver-checkpoint continuation. The fixture

@@ -198,7 +198,7 @@ indicated; the source asset remains immutable.
 ## Verification and limits
 
 ```sh
-cargo test -p engine_assets --test retarget --locked
+cargo test -p engine_assets --test it --locked -- retarget::
 cargo test -p engine_cli --test retargeting --test characters --locked
 node crates/engine_assets/examples/verify_retarget.mjs
 ```

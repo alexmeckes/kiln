@@ -173,7 +173,7 @@ for iteration only. See the [recorded scope](native-pages-acceptance.json).
 ## Verification
 
 ```sh
-cargo test -p engine_assets --test resource_loading --locked
+cargo test -p engine_assets --test it --locked -- resource_loading::
 cargo test -p engine_desktop --features native --lib --locked
 cargo clippy -p engine_desktop --features native,shell --all-targets --locked -- -D warnings
 python3 scripts/check-resource-loading.py --output test-results/resource-loading-new

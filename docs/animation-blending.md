@@ -163,7 +163,7 @@ Seek, sample, reset and restart immediately resample using current parameters an
 The fixture in [`blend_demo.rs`](../crates/engine_features/examples/support/blend_demo.rs) demonstrates lower-body locomotion plus a hand-only action, with a second fixture adding rest-relative translation, rotation and scale over that override graph. Run:
 
 ```sh
-cargo test -p engine_features --test animation_blend --test blend_2d --locked
+cargo test -p engine_features --test it --locked -- animation_blend:: blend_2d::
 node crates/engine_features/examples/verify_animation_blend.mjs
 ```
 

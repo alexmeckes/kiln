@@ -106,7 +106,7 @@ Use [durable progress saves](progress-saves.md) for an explicit cross-build cont
 ## Verify the pattern
 
 ```sh
-cargo test -p engine_features --test interaction --locked
+cargo test -p engine_features --test it --locked -- interaction::
 node crates/engine_features/examples/verify_interaction_patterns.mjs
 ```
 

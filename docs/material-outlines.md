@@ -201,7 +201,7 @@ The checks reuse the existing procedural geometry fixture and shared build
 caches; they do not create a game or a private compiler cache.
 
 ```sh
-cargo test -p engine_model --test outlines --locked -j2
+cargo test -p engine_model --test it --locked -j2 -- outlines::
 cargo test -p engine_core --test materials_lights --locked -j2
 cargo test -p engine_render --features native --test outlines --locked -j2 -- --nocapture
 python3 scripts/check-pixel-presentation.py --output test-results/NEW-PIXEL --case outline

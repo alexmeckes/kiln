@@ -123,7 +123,7 @@ It never reacquires a ticket, reissues a goal or resamples occupancy. Exact save
 still require a compatible simulation identity.
 
 ```sh
-cargo test --locked -j2 -p engine_physics --test navigation_route_passages
+cargo test --locked -j2 -p engine_physics --test it -- navigation_route_passages::
 node scripts/check-navigation-route-passages.mjs test-results/navigation-route-passages-RUN
 ```
 

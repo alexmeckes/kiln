@@ -220,7 +220,7 @@ are not rolled back.
 ## Verification and remaining scope
 
 ```sh
-cargo test -p engine_features --test animation_controller --test controller_conformance --locked
+cargo test -p engine_features --test it --locked -- animation_controller:: controller_conformance::
 node crates/engine_features/examples/verify_controller_conformance.mjs
 ```
 

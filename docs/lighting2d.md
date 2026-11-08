@@ -174,7 +174,7 @@ scene validation and runtime candidate admission. Bounds and planar composition
 checks apply after generation. The declaration and collider are save state;
 there is no separately restored shadow cache.
 
-Expansion acceptance uses `cargo test -p engine_physics2d --test lighting --locked`,
+Expansion acceptance uses `cargo test -p engine_physics2d --test it --locked -- lighting::`,
 `node scripts/check-lighting-expansion.mjs test-results/NEW-PROOF`, and, after
 matching CLI/release Wasm builds, `node scripts/check-lighting-expansion-browser.mjs
 --output test-results/NEW-BROWSER-PROOF`. These SDK fixtures create no new game.

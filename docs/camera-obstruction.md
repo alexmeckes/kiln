@@ -118,7 +118,7 @@ See the [acceptance record](camera-obstruction-acceptance.json) for the tested
 build and evidence limits.
 
 ```sh
-cargo test -p engine_physics --test camera_composition_obstruction --test entity_lifecycle --locked
+cargo test -p engine_physics --test it --locked -- camera_composition_obstruction:: entity_lifecycle::
 node crates/engine_physics/examples/verify_camera_composition_obstruction.mjs NEW_DIRECTORY
 node scripts/check-follow-camera-browser.mjs --output NEW_DIRECTORY
 ```

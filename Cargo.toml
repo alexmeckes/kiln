@@ -57,7 +57,11 @@ strip = "debuginfo"
 
 # Keep useful backtrace locations without full variable/type debug information
 # in every statically linked integration-test executable. Test inherits dev.
-# Opt into full symbols with CARGO_PROFILE_DEV_DEBUG=2 when debugging needs them.
+# Engine crates keep line tables; third-party dependencies get no debuginfo (see
+# [profile.dev.package."*"]), so their frames show names but no file:line.
+# CARGO_PROFILE_DEV_DEBUG=2 reaches engine crates only, because package overrides win
+# over the profile. Opt dependencies back in with
+#   --config 'profile.dev.package."*".debug="line-tables-only"'
 # SDK dependencies remain cached; repeated incremental engine graphs previously
 # accumulated gigabytes between proofs. Independent game workspaces choose their
 # own profiles and keep their per-project caches until proof teardown.
@@ -68,3 +72,4 @@ split-debuginfo = "off"
 
 [profile.dev.package."*"]
 opt-level = 1
+debug = false

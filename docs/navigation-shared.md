@@ -115,8 +115,8 @@ advances. This cold restoration cost is outside fixed-tick quotas.
 ## Checks and performance scope
 
 ```sh
-cargo test -p engine_features --test navigation_shared --test navigation_jobs --locked -j2
-cargo test -p engine_physics --test navigation_shared --test navigation_budgeted --locked -j2
+cargo test -p engine_features --test it --locked -j2 -- navigation_shared:: navigation_jobs::
+cargo test -p engine_physics --test it --locked -j2 -- navigation_shared:: navigation_budgeted::
 node scripts/check-navigation-shared.mjs test-results/navigation-shared-run
 cargo run --release --locked -j2 -p engine_physics --example navigation_shared_bench
 ```

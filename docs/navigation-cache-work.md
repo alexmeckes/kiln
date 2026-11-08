@@ -22,10 +22,9 @@ reconstructs them from admitted sources. The existing 64-preparation/16-grid and
 
 ```sh
 cargo test --locked -j2 -p engine_physics2d --lib navigation2d::cache::tests
-cargo test --locked -j2 -p engine_physics2d \
-  --test navigation2d --test navigation_dynamic2d --test navigation_crowd2d \
-  --test navigation2d_budgeted --test navigation2d_shared \
-  --test composition_scaling_fixture
+cargo test --locked -j2 -p engine_physics2d --test it -- \
+  navigation2d:: navigation_dynamic2d:: navigation_crowd2d:: \
+  navigation2d_budgeted:: navigation2d_shared:: composition_scaling_fixture::
 ```
 
 The focused tests compare key equivalence with the previous semantic JSON key,

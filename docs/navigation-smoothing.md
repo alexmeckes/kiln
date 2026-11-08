@@ -103,8 +103,8 @@ as its route. Pause does not advance either.
 ## Repeatable checks
 
 ```sh
-cargo test -p engine_features --test navigation_smoothing --test navigation --locked -j2
-cargo test -p engine_physics --test navigation_smoothing --locked -j2
+cargo test -p engine_features --test it --locked -j2 -- navigation_smoothing:: navigation::
+cargo test -p engine_physics --test it --locked -j2 -- navigation_smoothing::
 node scripts/check-navigation-smoothing.mjs test-results/navigation-smoothing-NEW
 cargo run --release --locked -j2 -p engine_physics --example navigation_smoothing_bench
 ```

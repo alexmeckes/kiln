@@ -113,7 +113,7 @@ clocks while freezing route-local elapsed ticks. No-op reconciliation does not
 advance a phase or synthesize a completion.
 
 ```sh
-cargo test -p engine_physics2d --test platformer_navigation --test platforms --locked
+cargo test -p engine_physics2d --test it --locked -- platformer_navigation:: platforms::
 cargo test -p engine_cli --test navigation2d --locked
 node scripts/check-platformer-navigation.mjs test-results/platformer-acceptance
 ```

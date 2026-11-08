@@ -347,7 +347,7 @@ async capability callbacks and automatic checkpoint migration remain unsupported
 
 ## Verification
 
-Run `cargo test -p engine_features --test behavior --locked`, then
+Run `cargo test -p engine_features --test it --locked -- behavior::`, then
 `node crates/engine_features/examples/verify_behavior.mjs`. The independent helper
 builds the same engine-only fixture for native and Wasm and compares the complete
 result: typed catalog, 2D/3D state snapshots, queued signals, parameter updates,
@@ -365,7 +365,7 @@ one engine-only fixture for native and Wasm and compares the complete result,
 including request state, producer observations and saved continuation. This helper
 writes its reports under `target/`; it does not run a browser or render audio.
 
-`cargo test -p engine_features --test trails_behavior --locked` drives all five
+`cargo test -p engine_features --test it --locked -- trails_behavior::` drives all five
 trail commands through named bindings and verifies exact restored continuation.
 The [2D follower checks](navigation2d-following.md#behavior-capabilities-and-checks)
 and [trail checks](trails.md#verification) cover their separate native/Wasm fixtures.
@@ -490,7 +490,7 @@ movement/action/status, targeted interruption, exact entry/exit order, independe
 and global pause, pending-signal save continuation and dormant restoration.
 
 ```sh
-cargo test -p engine_features --locked -j2 --test behavior_regions
+cargo test -p engine_features --locked -j2 --test it -- behavior_regions::
 node scripts/check-behavior-composition.mjs test-results/NEW-REGION-PROOF
 ```
 
@@ -583,7 +583,7 @@ an FSM with a tree using an explicit guarded removal/addition transaction; prepa
 never silently removes the other authority.
 
 ```sh
-cargo test -p engine_features --test behavior_hierarchy --test behavior_tree --test behavior --locked
+cargo test -p engine_features --test it --locked -- behavior_hierarchy:: behavior_tree:: behavior::
 cargo test -p engine_cli --test behavior --locked
 node scripts/check-behavior-composition.mjs test-results/NEW-COMPOSITION-PROOF
 node scripts/check-behavior-reactive.mjs test-results/NEW-REACTIVE-PROOF

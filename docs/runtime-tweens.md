@@ -137,7 +137,7 @@ ledger; entity-only travel does not transfer tickets or scope handles.
 ## Verification
 
 ```sh
-cargo test -p engine_features --test runtime_tweens --locked
+cargo test -p engine_features --test it --locked -- runtime_tweens::
 CARGO_BUILD_JOBS=2 node crates/engine_features/examples/verify_runtime_tweens.mjs
 ```
 

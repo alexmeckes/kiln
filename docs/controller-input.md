@@ -121,7 +121,7 @@ and macOS native/WebView save/relaunch. It describes the recorded source hashes,
 not untested controllers or other operating systems.
 
 ```sh
-cargo test -p engine_features --test controllers --locked
+cargo test -p engine_features --test it --locked -- controllers::
 node scripts/check-controllers.mjs test-results/NEW-CONTROLLER-PARITY
 cargo build -p engine_cli --locked
 ./scripts/build-web.sh

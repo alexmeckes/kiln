@@ -139,7 +139,7 @@ private compiler cache is needed. Build matching current CLI and browser Wasm
 before running the browser helper.
 
 ```sh
-cargo test -p engine_model --test toon --locked -j2
+cargo test -p engine_model --test it --locked -j2 -- toon::
 cargo test -p engine_assets toon_tests --locked -j2
 cargo test -p engine_cli --test material dormant_toon --locked -j2
 cargo test -p engine_render --features native --test toon --locked -j2 -- --nocapture

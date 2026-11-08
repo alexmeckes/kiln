@@ -122,7 +122,7 @@ A conflict requires reconsidering the candidate from a new observation.
 ## Verification
 
 ```sh
-cargo test -p engine_features --test tile_animation --test tiles --test terrain --locked
+cargo test -p engine_features --test it --locked -- tile_animation:: tiles:: terrain::
 node crates/engine_features/examples/verify_tile_animation.mjs
 # After matching bundled CLI/Wasm builds and the fresh report above:
 node scripts/check-tile-animation-browser.mjs --output NEW_DIRECTORY

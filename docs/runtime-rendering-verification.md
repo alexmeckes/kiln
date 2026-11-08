@@ -9,8 +9,8 @@ CPU and exact native/Wasm continuation:
 
 ```sh
 cargo test -p engine_core --test procedural_geometry --test render_extensions --locked
-cargo test -p engine_features --test runtime_tweens --test gpu_particles --test gpu_controls --locked
-cargo test -p engine_assets --test material_program --locked
+cargo test -p engine_features --test it --locked -- runtime_tweens:: gpu_particles:: gpu_controls::
+cargo test -p engine_assets --test it --locked -- material_program::
 node crates/engine_core/examples/verify_procedural_geometry.mjs
 node crates/engine_features/examples/verify_runtime_tweens.mjs
 node crates/engine_features/examples/verify_gpu_particles.mjs
