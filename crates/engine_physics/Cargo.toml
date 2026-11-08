@@ -1,5 +1,6 @@
 [package]
 name = "engine_physics"
+autotests = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,3 +21,7 @@ base64 = "0.22"
 [dev-dependencies]
 wasm-bindgen.workspace = true
 sha2.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
