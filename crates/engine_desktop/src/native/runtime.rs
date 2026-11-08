@@ -1,6 +1,6 @@
 //! The host owns devices; all game state and save validation stay in engine_runtime.
 use crate::{Result, SaveStore, SlotRevisionGuard, StorageRequest, VerifiedPackage};
-use engine_core::{Engine, InputState};
+use engine_core::{Engine, InputState, TickProfile};
 use engine_runtime::{
     Simulation,
     session::{WorldBundle, WorldSession},
@@ -62,12 +62,49 @@ impl PlayerRuntime {
         }
     }
     pub fn step(&mut self, input: InputState) -> Result<()> {
-        if engine_features::needs_chunk_pages(self.engine().world())? {
-            return Err("Native runtime requires page admission before stepping".into());
+        self.step_with(input, None).0
+    }
+    /// `step` with a host-supplied monotonic clock (milliseconds): the same body, plus the tick's
+    /// phase profile. Reads the clock and nothing else, so checkpoints are identical (EI-058).
+    pub fn step_profiled(
+        &mut self,
+        input: InputState,
+        clock: &mut dyn FnMut() -> f64,
+    ) -> (Result<()>, TickProfile) {
+        let (result, profile) = self.step_with(input, Some(clock));
+        (result, profile.unwrap_or_default())
+    }
+    /// The one step body: the chunk-page check (and its error string) and the Scene/World match
+    /// live here once.
+    fn step_with(
+        &mut self,
+        input: InputState,
+        clock: Option<&mut dyn FnMut() -> f64>,
+    ) -> (Result<()>, Option<TickProfile>) {
+        match engine_features::needs_chunk_pages(self.engine().world()) {
+            Ok(false) => {}
+            Ok(true) => {
+                return (
+                    Err("Native runtime requires page admission before stepping".into()),
+                    None,
+                );
+            }
+            Err(error) => return (Err(error), None),
         }
-        match self {
-            Self::Scene(s) => s.engine_mut().step(input),
-            Self::World(w) => w.step(input).map_err(|e| e.to_string()),
+        match (self, clock) {
+            (Self::Scene(s), None) => (s.engine_mut().step(input), None),
+            (Self::Scene(s), Some(clock)) => {
+                let (result, profile) = s.engine_mut().step_profiled(input, clock);
+                (result, Some(profile))
+            }
+            (Self::World(w), None) => (w.step(input).map_err(|e| e.to_string()), None),
+            (Self::World(w), Some(clock)) => {
+                let (result, profile) = w.step_profiled(input, clock);
+                (
+                    result.map_err(|e| e.to_string()),
+                    Some(profile.tick.unwrap_or_default()),
+                )
+            }
         }
     }
     pub fn chunk_page_candidate(

@@ -802,14 +802,16 @@ impl ReportBuilder {
     // -- frames ---------------------------------------------------------------------------
 
     /// Start of a frame callback. `elapsed_s` and `accumulator_s` are what the loop is about to
-    /// add to and read from its tick accumulator.
+    /// add to and read from its tick accumulator. A callback that never reaches `frame_end` (the
+    /// host skipped it: inactive, obscured, resources not ready) writes no record and does not
+    /// move the interval origin, so every record's interval is the time since the previous
+    /// record's start.
     pub fn frame_begin(&mut self, t_ns: u64, elapsed_s: f64, accumulator_s: f64) {
         self.settle();
         self.last_ns = self.last_ns.max(t_ns);
         let interval_ns = self
             .prev_start_ns
             .map_or(0, |previous| t_ns.saturating_sub(previous));
-        self.prev_start_ns = Some(t_ns);
         if self.first_frame_pending {
             self.first_frame_pending = false;
             self.push_lifecycle(t_ns, Lifecycle::FirstFrame, self.tick);
@@ -895,6 +897,7 @@ impl ReportBuilder {
         let Some(mut frame) = self.cur.take() else {
             return;
         };
+        self.prev_start_ns = Some(frame.start_ns);
         let running = frame.ticks > 0
             || (accumulator_s > 0.
                 && accumulator_s == (frame.acc_before + frame.elapsed_s).min(4. * DT));
@@ -1013,13 +1016,24 @@ impl ReportBuilder {
     pub fn add_lifecycle(&mut self, t_ns: u64, event: Lifecycle, tick: u64) {
         self.last_ns = self.last_ns.max(t_ns);
         self.tick = tick;
-        // Devices are rebuilt or lost: the next interval would span the gap, and a held touch
-        // never survives it.
+        // Devices are rebuilt or lost, or focus changed (L3: INACTIVE renders one frame, then
+        // stops): the next interval would span a frozen-time gap, and a held touch never survives
+        // it. A focus change can arrive inside a frame (after `frame_begin`); that frame keeps its
+        // record, so only the device events settle it.
         if matches!(
             event,
             Lifecycle::Suspended | Lifecycle::Resumed | Lifecycle::SurfaceLost
         ) {
             self.settle();
+        }
+        if matches!(
+            event,
+            Lifecycle::Suspended
+                | Lifecycle::Resumed
+                | Lifecycle::SurfaceLost
+                | Lifecycle::Focused
+                | Lifecycle::Unfocused
+        ) {
             self.prev_start_ns = None;
             self.pending_touches.clear();
         }
@@ -1700,6 +1714,63 @@ mod tests {
         assert_ne!(last.flags & flag::OVERLOAD_DISCARD, 0);
         assert_eq!(last.phase_us[slot::TICKS], 1600);
         assert_eq!(last.phase_us[slot::SYSTEMS], 1000);
+    }
+
+    /// EI-535: a callback the host skips (inactive, obscured) calls `frame_begin` and never
+    /// `frame_end`; the next record's interval still runs from the previous record's start.
+    #[test]
+    fn skipped_callback_keeps_intervals_start_to_start() {
+        let mut b = builder();
+        b.frame_begin(1_000_000, DT, 0.);
+        b.frame_end(1_500_000, 0.);
+        b.frame_begin(60_000_000, DT, 0.); // skipped: no frame_end
+        b.frame_begin(72_000_000, DT, 0.);
+        b.frame_end(72_500_000, 0.);
+        b.frame_begin(88_000_000, DT, 0.);
+        b.frame_end(88_500_000, 0.);
+        let frames = b.frames_bin();
+        assert_start_to_start(&frames);
+        let records: Vec<_> = frames
+            .as_chunks::<FRAME_RECORD_BYTES>()
+            .0
+            .iter()
+            .map(FrameRecord::from_le_bytes)
+            .collect();
+        let intervals: Vec<_> = records.iter().map(|r| r.interval_us).collect();
+        assert_eq!(intervals, [0, 71_000, 16_000]);
+    }
+
+    /// L3: INACTIVE renders one frame, then skips callbacks until focus returns. The first record
+    /// after the spell starts a new interval chain instead of counting the gap as a stall.
+    #[test]
+    fn inactive_spell_is_not_a_counted_interval() {
+        let mut b = builder();
+        b.interactive_ns = Some(0);
+        let ms = |ms: f64| (ms * 1e6) as u64;
+        let w = WARMUP_S * 1_000_000_000;
+        for start in [w, w + ms(16.)] {
+            b.frame_begin(start, DT, 0.);
+            b.frame_end(start + ms(1.), 0.);
+        }
+        b.add_lifecycle(w + ms(20.), Lifecycle::Unfocused, 0);
+        b.frame_begin(w + ms(32.), DT, 0.); // INACTIVE: the one frame
+        b.frame_end(w + ms(33.), 0.);
+        b.frame_begin(w + ms(48.), DT, 0.); // skipped: no frame_end
+        b.add_lifecycle(w + ms(5000.), Lifecycle::Focused, 0);
+        for start in [w + ms(5010.), w + ms(5026.)] {
+            b.frame_begin(start, DT, 0.);
+            b.frame_end(start + ms(1.), 0.);
+        }
+        let frames = b.frames_bin();
+        assert_start_to_start(&frames);
+        let intervals: Vec<_> = frames
+            .as_chunks::<FRAME_RECORD_BYTES>()
+            .0
+            .iter()
+            .map(|r| FrameRecord::from_le_bytes(r).interval_us)
+            .collect();
+        assert_eq!(intervals, [0, 16_000, 0, 0, 16_000]);
+        assert_eq!((b.frames_counted(), b.stalls, b.over_2x), (2, 0, 0));
     }
 
     #[test]

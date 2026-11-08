@@ -71,3 +71,11 @@ engine_physics.workspace = true
 [[example]]
 name = "native_pages"
 required-features = ["native"]
+
+[[example]]
+name = "mobile_embed_driver"
+required-features = ["mobile"]
+
+[[test]]
+name = "mobile_abi"
+required-features = ["mobile"]
