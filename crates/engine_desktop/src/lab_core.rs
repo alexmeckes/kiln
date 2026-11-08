@@ -802,14 +802,16 @@ impl ReportBuilder {
     // -- frames ---------------------------------------------------------------------------
 
     /// Start of a frame callback. `elapsed_s` and `accumulator_s` are what the loop is about to
-    /// add to and read from its tick accumulator.
+    /// add to and read from its tick accumulator. A callback that never reaches `frame_end` (the
+    /// host skipped it: inactive, obscured, resources not ready) writes no record and does not
+    /// move the interval origin, so every record's interval is the time since the previous
+    /// record's start.
     pub fn frame_begin(&mut self, t_ns: u64, elapsed_s: f64, accumulator_s: f64) {
         self.settle();
         self.last_ns = self.last_ns.max(t_ns);
         let interval_ns = self
             .prev_start_ns
             .map_or(0, |previous| t_ns.saturating_sub(previous));
-        self.prev_start_ns = Some(t_ns);
         if self.first_frame_pending {
             self.first_frame_pending = false;
             self.push_lifecycle(t_ns, Lifecycle::FirstFrame, self.tick);
@@ -895,6 +897,7 @@ impl ReportBuilder {
         let Some(mut frame) = self.cur.take() else {
             return;
         };
+        self.prev_start_ns = Some(frame.start_ns);
         let running = frame.ticks > 0
             || (accumulator_s > 0.
                 && accumulator_s == (frame.acc_before + frame.elapsed_s).min(4. * DT));
@@ -1700,6 +1703,30 @@ mod tests {
         assert_ne!(last.flags & flag::OVERLOAD_DISCARD, 0);
         assert_eq!(last.phase_us[slot::TICKS], 1600);
         assert_eq!(last.phase_us[slot::SYSTEMS], 1000);
+    }
+
+    /// EI-535: a callback the host skips (inactive, obscured) calls `frame_begin` and never
+    /// `frame_end`; the next record's interval still runs from the previous record's start.
+    #[test]
+    fn skipped_callback_keeps_intervals_start_to_start() {
+        let mut b = builder();
+        b.frame_begin(1_000_000, DT, 0.);
+        b.frame_end(1_500_000, 0.);
+        b.frame_begin(60_000_000, DT, 0.); // skipped: no frame_end
+        b.frame_begin(72_000_000, DT, 0.);
+        b.frame_end(72_500_000, 0.);
+        b.frame_begin(88_000_000, DT, 0.);
+        b.frame_end(88_500_000, 0.);
+        let frames = b.frames_bin();
+        assert_start_to_start(&frames);
+        let records: Vec<_> = frames
+            .as_chunks::<FRAME_RECORD_BYTES>()
+            .0
+            .iter()
+            .map(FrameRecord::from_le_bytes)
+            .collect();
+        let intervals: Vec<_> = records.iter().map(|r| r.interval_us).collect();
+        assert_eq!(intervals, [0, 71_000, 16_000]);
     }
 
     #[test]
