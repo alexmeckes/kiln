@@ -1,5 +1,6 @@
 [package]
 name = "engine_model"
+autotests = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,3 +16,7 @@ libm = { workspace = true }
 
 [dev-dependencies]
 wasm-bindgen.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
