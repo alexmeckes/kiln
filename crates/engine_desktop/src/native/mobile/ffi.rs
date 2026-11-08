@@ -226,25 +226,32 @@ impl Callbacks {
     /// C1: at most 1,024 bytes (cut at a character boundary), 50 lines per second; the excess is
     /// dropped and counted in one summary line.
     pub fn log(&mut self, level: u32, message: &str) {
-        if self.log_window.elapsed() >= Duration::from_secs(1) {
-            self.log_window = Instant::now();
-            self.log_count = 0;
-        }
+        self.flush_logs();
         if self.log_count >= Self::MAX_LOGS_PER_SECOND {
             self.log_dropped += 1;
             return;
         }
-        if std::mem::take(&mut self.log_dropped) > 0 {
-            // The summary is itself a line, so it counts against the window.
-            self.log_count += 1;
-            self.emit_log(EH_LOG_WARN, "log lines dropped by the rate limit");
-            if self.log_count >= Self::MAX_LOGS_PER_SECOND {
-                self.log_dropped += 1;
-                return;
-            }
-        }
         self.log_count += 1;
         self.emit_log(level, message);
+    }
+    /// C1: once the 1 s window has ended, start the next one and report what the last one dropped.
+    /// Runs on every log line and at every frame and poll, so a summary is not held back until
+    /// another line arrives.
+    pub fn flush_logs(&mut self) {
+        if self.log_window.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.log_window = Instant::now();
+        self.log_count = 0;
+        let dropped = std::mem::take(&mut self.log_dropped);
+        if dropped > 0 {
+            // The summary is itself a line, so it counts against the new window.
+            self.log_count = 1;
+            self.emit_log(
+                EH_LOG_WARN,
+                &format!("{dropped} log lines dropped by the rate limit"),
+            );
+        }
     }
     fn emit_log(&self, level: u32, message: &str) {
         let mut end = message.len().min(Self::MAX_LOG_BYTES);
@@ -405,6 +412,10 @@ impl EngineHost {
                 self.set_error(error);
                 return Err(EH_ERR);
             }
+            #[cfg(any(test, debug_assertions))]
+            if std::mem::take(&mut self.inject_panic) {
+                panic!("injected panic");
+            }
             match Host::bind(*prepared, Callbacks::new(self.callbacks)) {
                 Ok(host) => self.state = State::Live(Box::new(host)),
                 Err(error) => {
@@ -476,10 +487,24 @@ unsafe fn with_handle(host: *mut EngineHost, f: impl FnOnce(&mut EngineHost) -> 
         Ok(Ok(())) => {}
         Ok(Err(status)) => return status,
         Err(payload) => {
+            // A11, F2: the prepared state is gone; the shell hears `fault("panic")` in this call.
+            let message = panic_message(payload.as_ref());
             handle.panicked = true;
-            handle.set_error(format!("panic: {}", panic_message(payload.as_ref())));
+            handle.set_error(format!("panic: {message}"));
+            let mut callbacks = Callbacks::new(handle.callbacks);
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                callbacks.fault(
+                    core::FaultCode::Panic.name(),
+                    &message,
+                    EH_RECOVERY_RESTART | EH_RECOVERY_EXPORT_SAVES,
+                )
+            }));
             return EH_FAULTED;
         }
+    }
+    // F1: a handle whose binding call panicked has no host left; every later call is FAULTED.
+    if handle.panicked && matches!(handle.state, State::Dead) {
+        return EH_FAULTED;
     }
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         #[cfg(any(test, debug_assertions))]
@@ -1138,13 +1163,24 @@ pub unsafe fn destroy(host: *mut EngineHost) {
     LIVE.store(false, Ordering::Release);
 }
 
-/// Test hook (not part of the ABI): the next ABI call on `host` panics inside its closure, so the
-/// A11 path (`EH_FAULTED` plus `fault("panic")`) can be exercised.
+/// Test hook (not part of the ABI): the next ABI call on `host` panics, in the binding call when it
+/// is the first call and inside its closure otherwise, so the A11 path (`EH_FAULTED` plus
+/// `fault("panic")`) can be exercised.
 #[doc(hidden)]
 #[cfg(any(test, debug_assertions))]
 pub unsafe fn debug_inject_panic(host: *mut EngineHost) {
     // SAFETY: a live handle.
     unsafe { (*host).inject_panic = true };
+}
+
+/// Test hook (not part of the ABI): one engine log line through the C1 bounds.
+#[doc(hidden)]
+#[cfg(any(test, debug_assertions))]
+pub unsafe fn debug_log(host: *mut EngineHost, level: u32, message: &str) {
+    // SAFETY: a live handle on its engine thread.
+    if let State::Live(host) = unsafe { &mut (*host).state } {
+        host.debug_log(level, message);
+    }
 }
 
 /// Test hook (not part of the ABI): the development report, as `mobile-report.json` would hold it.

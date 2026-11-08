@@ -68,7 +68,7 @@ pub(crate) enum FaultCode {
     RuntimeError,
 }
 impl FaultCode {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Panic => "panic",
             Self::RuntimeError => "runtime_error",
@@ -615,6 +615,11 @@ impl Host {
     pub fn debug_report(&self) -> serde_json::Value {
         self.report_value()
     }
+    /// For tests (outside the ABI): one engine log line through C1's bounds.
+    #[cfg(any(test, debug_assertions))]
+    pub fn debug_log(&mut self, level: u32, message: &str) {
+        self.cb.log(level, message);
+    }
     pub fn debug_stages(&mut self, enable: bool) -> Vec<&'static str> {
         let taken = self.probe.take().unwrap_or_default();
         if enable {
@@ -1025,11 +1030,14 @@ impl Host {
     /// D4: `{"overlay": "shown" | "reward" | "dismissed"}` from a lab module.
     pub fn lab_event(&mut self, json: &[u8]) -> CoreResult<()> {
         use crate::lab_core::OverlayEvent;
+        // A12: strict JSON, duplicate keys rejected, before the state check.
+        let value = std::str::from_utf8(json)
+            .map_err(|_| "lab event is not UTF-8".to_owned())
+            .and_then(|text| engine_model::parse_unique_json(text, 4096))
+            .map_err(|error| CoreError::Arg(format!("lab event: {error}")))?;
         if !self.diag.lab.active() {
             return arg("lab_disabled");
         }
-        let value: serde_json::Value = serde_json::from_slice(json)
-            .map_err(|_| CoreError::Arg("lab event is not JSON".into()))?;
         let event = match value["overlay"].as_str() {
             Some("shown") => OverlayEvent::Shown,
             Some("reward") => OverlayEvent::Reward,
@@ -1043,6 +1051,7 @@ impl Host {
     /// H-less non-frame work (A9): inbound queue, save completions, pending callbacks.
     pub fn poll(&mut self) -> CoreResult<()> {
         self.cb.rearm_wake();
+        self.cb.flush_logs();
         let host_ms = self.last_frame_s.map_or(0, |t| (t * 1000.) as u64);
         if self.phase != HandlePhase::Faulted {
             self.services.pump(&self.runtime, host_ms, &mut self.cb)?;
@@ -1072,6 +1081,7 @@ impl Host {
             return arg("frame_seconds must be finite");
         }
         self.cb.rearm_wake();
+        self.cb.flush_logs();
         self.frame_stages(t)?;
         stage!(self, "H17");
         self.update_callbacks();

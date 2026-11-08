@@ -10,7 +10,7 @@ mod fixture;
 engine_desktop::engine_host_exports!(Some(fixture::application));
 
 use engine_desktop::native::mobile::ffi::{
-    EhCallbacks, EhClockSample, EhConfig, EhEnvironment, EngineHost, debug_inject_panic,
+    EhCallbacks, EhClockSample, EhConfig, EhEnvironment, EngineHost, debug_inject_panic, debug_log,
     debug_report, debug_stages,
 };
 use serde_json::{Value, json};
@@ -425,6 +425,26 @@ fn panic_becomes_fault() {
     assert_eq!(harness.shell.rates.lock().unwrap().last(), Some(&[0.; 3]));
     assert_eq!(faults.len(), 1);
     unsafe { engine_host_destroy(host) };
+
+    // A11 covers the binding call too: the first call panics there, the shell hears
+    // fault("panic") in that call, and the handle stays FAULTED.
+    let harness = Harness::new();
+    let (status, host, error) = harness.prepare();
+    assert_eq!(status, EH_OK, "{error}");
+    unsafe { debug_inject_panic(host) };
+    assert_eq!(unsafe { engine_host_poll(host) }, EH_FAULTED);
+    assert_eq!(
+        *harness.shell.faults.lock().unwrap(),
+        [("panic".to_owned(), 1 | 2)]
+    );
+    assert!(last_error(host).starts_with("panic:"));
+    assert_eq!(unsafe { engine_host_poll(host) }, EH_FAULTED);
+    assert_eq!(
+        unsafe { engine_host_lifecycle(host, EH_ACTIVE) },
+        EH_FAULTED
+    );
+    assert_eq!(harness.shell.faults.lock().unwrap().len(), 1);
+    unsafe { engine_host_destroy(host) };
 }
 
 #[test]
@@ -687,9 +707,20 @@ fn bounds_are_enforced() {
             engine_host_service_event(host, event.as_ptr(), event.len()),
             EH_BUSY
         );
-        // Lab event: 4 KiB (D4).
+        // Lab event: 4 KiB (D4), strict JSON without duplicate keys (A12), checked before the
+        // lab state.
         let lab = vec![b' '; 4097];
         assert_eq!(engine_host_lab_event(host, lab.as_ptr(), lab.len()), EH_ERR);
+        let duplicate = br#"{"overlay":"shown","overlay":"reward"}"#;
+        assert_eq!(
+            engine_host_lab_event(host, duplicate.as_ptr(), duplicate.len()),
+            EH_ERR
+        );
+        assert!(
+            last_error(host).contains("duplicate"),
+            "{}",
+            last_error(host)
+        );
         // Environment (E1) and the enum parameters (A4).
         let mut env = harness.config.environment;
         env.text_scale_percent = 401;
@@ -714,5 +745,25 @@ fn bounds_are_enforced() {
     }
     assert_eq!(report(host)["touch_events"], 10);
     let _ = t;
+    // Log (C1): 50 lines per 1 s window, the excess counted in one summary line that the first
+    // frame or poll after the window sends, and 1,024 bytes cut at a character boundary.
+    let logged = |from: usize| harness.shell.logs.lock().unwrap()[from..].to_vec();
+    let window = std::time::Duration::from_millis(1050);
+    std::thread::sleep(window); // the next line starts a fresh window
+    let from = harness.shell.logs.lock().unwrap().len();
+    for line in 0..60 {
+        unsafe { debug_log(host, 3, &format!("line {line}")) };
+    }
+    let expected: Vec<_> = (0..50).map(|line| format!("line {line}")).collect();
+    assert_eq!(logged(from), expected);
+    std::thread::sleep(window);
+    assert_eq!(unsafe { engine_host_poll(host) }, EH_OK);
+    assert_eq!(
+        logged(from + 50),
+        ["10 log lines dropped by the rate limit"]
+    );
+    let long = format!("a{}", "\u{e9}".repeat(600)); // 1,201 bytes; byte 1,024 is mid-character
+    unsafe { debug_log(host, 3, &long) };
+    assert_eq!(logged(from + 51), [format!("a{}", "\u{e9}".repeat(511))]);
     unsafe { engine_host_destroy(host) };
 }
