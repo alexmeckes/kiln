@@ -1,5 +1,43 @@
 # Web packaging and performance evidence
 
+## Bundled UI font metrics — 2026-11-07
+
+Workshop attribution put roughly 60% of sampled Wasm tick time in world
+validation. Native sampling identified repeated font parsing and variable-font
+advance lookup inside UI layout validation. The engine now retains four immutable
+bundled-font faces and 128 unscaled ASCII glyph metrics per face. Other Unicode
+lookup remains direct. Text/layout results, world state and validation outcomes
+are not cached; every original validation pass still executes.
+
+Three alternating pairs on the same existing Workshop fixture measured:
+
+| Check | Baseline → candidate median | Reduction |
+| --- | --- | --- |
+| Native idle tick | 0.7241 → 0.6941 ms | 4.1% |
+| Native completion tick | 0.7213 → 0.6972 ms | 3.4% |
+| Full 12-case Node-Wasm replay with save/UI comparisons | 10.796 → 10.601 s | 1.8% |
+
+All three Wasm pairs improved, ranging from 1.1% to 7.4%. These are busy-host
+elapsed measurements, not process CPU accounting or an FPS/GPU claim. Native
+measurements use the dev-profile workers, not release desktop packages. The
+separate instrumented Wasm pass reduced world-validation time from 7.679 to
+6.931 seconds; instrumentation is excluded from ordinary replay timing.
+
+Both builds passed all 12 declared native/Wasm scenarios, same-build save
+continuation, native-save import into Wasm and live UI observations. Complete
+snapshots and UI reports also match across builds. Bundled text conformance
+preserves all 12 layout reports, 12 measurement reports and the complete
+checkpoint; direct metric tests cover four styles, ASCII, Unicode, missing glyphs
+and scaled float bits. Checkpoint compatibility across changed simulation builds
+is not implied. Browser painting was not measured by this CPU-only change.
+
+See the [acceptance record](ui-font-metrics-acceptance.json) for identities, every
+paired sample and evidence scope. To repeat on retained accepted builds, use
+`scripts/compare-runtime-replay.mjs` with the arguments in the
+[scripts guide](../scripts/README.md). It reuses the complete shared save/UI replay
+checks, separates profiling from timing and never compiles or copies caches.
+
+
 ## 2D navigation cache lookup — 2026-11-01
 
 [Private preparation keys](navigation-cache-work.md) now stream typed inputs into

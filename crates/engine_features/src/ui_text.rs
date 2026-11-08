@@ -3,7 +3,8 @@
 use engine_core::{Component, EngineBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use ttf_parser::{Face, Tag};
+mod font_metrics;
+use font_metrics::bundled_metrics;
 
 pub const UI_TEXT: &str = "engine.ui_text@1";
 pub const MAX_TEXT_SPANS: usize = 128;
@@ -232,20 +233,13 @@ pub fn measure_ui_text(
     let mut missing = 0;
     let mut plain_text = String::new();
     for (index, span) in spans.iter().enumerate() {
-        let mut face = Face::parse(ui_font_bytes(span.italic), 0).map_err(|e| e.to_string())?;
-        face.set_variation(
-            Tag::from_bytes(b"wght"),
-            if span.bold { 700. } else { 400. },
-        );
+        let metrics = bundled_metrics(span.italic, span.bold)?;
         let size = span.font_size.unwrap_or(font_size);
-        let scale = size / f32::from(face.units_per_em());
+        let scale = size / f32::from(metrics.units_per_em);
         // A shared line height accommodates real ascent/descent metrics as well
         // as the authored leading. Each run retains its own glyph metrics.
-        let natural = f32::from(face.ascender() - face.descender() + face.line_gap()) * scale;
+        let natural = f32::from(metrics.line_units) * scale;
         let line_height = (size * text.line_height).max(natural);
-        let replacement = face
-            .glyph_index('\u{fffd}')
-            .ok_or("Bundled font lacks replacement glyph")?;
         let normalized = span
             .text
             .replace("\r\n", "\n")
@@ -259,21 +253,13 @@ pub fn measure_ui_text(
             let (character, advance) = if character == '\n' {
                 (character, 0.)
             } else {
-                let glyph = face.glyph_index(character);
-                if glyph.is_none() {
+                let glyph = metrics.glyph(character);
+                if glyph.missing {
                     missing += 1;
                 }
                 (
-                    if glyph.is_some() {
-                        character
-                    } else {
-                        '\u{fffd}'
-                    },
-                    f32::from(
-                        face.glyph_hor_advance(glyph.unwrap_or(replacement))
-                            .unwrap_or(0),
-                    ) * scale
-                        + text.letter_spacing,
+                    if glyph.missing { '\u{fffd}' } else { character },
+                    f32::from(glyph.advance) * scale + text.letter_spacing,
                 )
             };
             glyphs.push(Glyph {

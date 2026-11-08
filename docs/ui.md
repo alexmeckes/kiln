@@ -171,6 +171,12 @@ rejects the candidate. Cancellation may complete an immutable font-cache entry,
 but completion cannot access a freed runtime or report to a replaced host. The
 cache admits at most eight distinct runtime font families per page.
 
+Rust retains four immutable bundled-font metric sets (regular/italic at weights
+400/700), with 128 unscaled ASCII glyph entries per set. Other Unicode scalars
+use direct glyph lookup on the same parsed face. Text, layout, input and world
+state are never cached here; the metric tables are absent from saves. Scaling,
+spacing, replacement-glyph reporting and validation retain their original order.
+
 `measure_ui_text` returns font identity, plain text, intrinsic size, unwrapped
 width, line count, truncation, missing-glyph count and positioned styled fragments.
 Resolved UI elements include this `text` report with padding and scroll applied
