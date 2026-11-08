@@ -819,7 +819,13 @@ pub unsafe fn attach_surface(
                         handle: handle as usize,
                     }
                 }
-                EH_SURFACE_HEADLESS => SurfaceSource::Headless,
+                EH_SURFACE_HEADLESS => {
+                    if !handle.is_null() {
+                        h.set_error("EH_SURFACE_HEADLESS takes a NULL handle");
+                        return EH_ERR;
+                    }
+                    SurfaceSource::Headless
+                }
                 _ => {
                     h.set_error("unknown surface kind");
                     return EH_ERR;

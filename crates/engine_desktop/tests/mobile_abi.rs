@@ -35,6 +35,8 @@ const EH_ACTIVE: u32 = 0;
 const EH_INACTIVE: u32 = 1;
 const EH_OBSCURED: u32 = 2;
 const EH_BACKGROUND: u32 = 3;
+const EH_SURFACE_CA_METAL_LAYER: u32 = 1;
+const EH_SURFACE_ANDROID_WINDOW: u32 = 2;
 const EH_SURFACE_HEADLESS: u32 = 3;
 
 /// A6 allows one live handle per process, and tests share a process.
@@ -652,6 +654,25 @@ fn bounds_are_enforced() {
     let host = harness.running();
     unsafe {
         engine_host_detach_surface(host);
+        // A8: the surface kind must match the platform, and HEADLESS takes a NULL handle. A
+        // refused attach changes nothing (A5), so lifecycle still works and a right attach follows.
+        let mut dummy = 0u8;
+        let handle = ptr::from_mut(&mut dummy).cast();
+        for (kind, handle) in [
+            (EH_SURFACE_ANDROID_WINDOW, handle),
+            (EH_SURFACE_CA_METAL_LAYER, handle),
+            (EH_SURFACE_HEADLESS, handle),
+        ] {
+            assert_eq!(
+                engine_host_attach_surface(host, kind, handle, 780, 1688, 2.),
+                EH_ERR,
+                "kind {kind}"
+            );
+            assert_eq!(report(host)["effective_state"], "inactive");
+        }
+        assert_eq!(engine_host_lifecycle(host, EH_INACTIVE), EH_OK);
+        assert_eq!(engine_host_lifecycle(host, EH_ACTIVE), EH_OK);
+        assert_eq!(report(host)["effective_state"], "inactive");
         // Surface: 1..=16384 per side, 0 < scale <= 8, headless at most 2048 (EI-056).
         for (w, h, s) in [
             (0, 10, 1.),
@@ -673,6 +694,8 @@ fn bounds_are_enforced() {
             engine_host_attach_surface(host, EH_SURFACE_HEADLESS, ptr::null_mut(), 780, 1688, 2.),
             EH_OK
         );
+        assert_eq!(report(host)["effective_state"], "active");
+        frames(host, 0.5, 2, 0.02);
         // Insets: finite, at least 0, at most the surface dimension.
         for bad in [
             [-1f32, 0., 0., 0.],

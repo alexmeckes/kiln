@@ -6,9 +6,10 @@ use super::{
     device_loss::{DeviceLoss, LossVerdict},
     diagnostics::{self, Diagnostics, ReportView},
     ffi::{
-        Callbacks, EH_FLAG_DEV_DIAGNOSTICS, EH_RECOVERY_EXPORT_SAVES, EH_RECOVERY_RESTART,
-        EH_RECOVERY_START_NEW, EH_STATE_KEEP_SCREEN_ON, EH_STATE_PRESENTED,
-        EH_STATE_SAVE_IN_FLIGHT, EH_STATE_WANTS_BACK, EhEnvironment,
+        Callbacks, EH_FLAG_DEV_DIAGNOSTICS, EH_PLATFORM_ANDROID, EH_PLATFORM_DESKTOP,
+        EH_PLATFORM_IOS, EH_RECOVERY_EXPORT_SAVES, EH_RECOVERY_RESTART, EH_RECOVERY_START_NEW,
+        EH_STATE_KEEP_SCREEN_ON, EH_STATE_PRESENTED, EH_STATE_SAVE_IN_FLIGHT, EH_STATE_WANTS_BACK,
+        EH_SURFACE_ANDROID_WINDOW, EH_SURFACE_CA_METAL_LAYER, EhEnvironment,
     },
     lab::{Lab, LabEvent, Phase},
     lifecycle::{Effective, Lifecycle, OsState, Step, Transition},
@@ -448,6 +449,8 @@ macro_rules! stage {
 }
 
 pub(crate) struct Host {
+    /// `EH_PLATFORM_*`, which decides the surface kinds `attach_surface` accepts (A8).
+    platform: u32,
     package: VerifiedPackage,
     runtime: PlayerRuntime,
     saves: Saves,
@@ -500,6 +503,7 @@ impl Host {
         }
         let environment = config.environment;
         let mut host = Self {
+            platform: config.platform,
             package,
             runtime,
             saves,
@@ -685,18 +689,31 @@ impl Host {
         if self.surface.source.is_some() {
             return arg("surface is already attached");
         }
+        check_platform_surface(self.platform, &source)?;
         check_surface(&source, size_px, scale)?;
-        self.surface = Surface {
-            source: Some(source),
-            size_px,
-            scale,
-        };
-        self.presented = false;
+        let previous = std::mem::replace(
+            &mut self.surface,
+            Surface {
+                source: Some(source),
+                size_px,
+                scale,
+            },
+        );
+        let was_presented = std::mem::replace(&mut self.presented, false);
         self.diag.lab.lifecycle(LabEvent::SurfaceRestored);
         let transition =
             self.lifecycle
                 .transition(self.lifecycle.os(), self.services.overlay_open(), true);
-        self.run_transition(transition)?;
+        match self.run_transition(transition) {
+            Ok(()) => {}
+            // A5: an argument error leaves the handle as it was.
+            Err(error @ CoreError::Arg(_)) => {
+                self.surface = previous;
+                self.presented = was_presented;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        }
         self.update_callbacks();
         Ok(())
     }
@@ -1330,6 +1347,34 @@ impl Host {
         self.devices
             .as_ref()
             .is_some_and(|d| matches!(d.renderer.status(), RenderStatus::Lost { .. }))
+    }
+}
+
+/// A8: IOS takes `EH_SURFACE_CA_METAL_LAYER`, ANDROID takes `EH_SURFACE_ANDROID_WINDOW`, and
+/// `EH_SURFACE_HEADLESS` is the DESKTOP embed driver only. A window the adapter owns fits any
+/// platform.
+fn check_platform_surface(platform: u32, source: &SurfaceSource) -> CoreResult<()> {
+    match (source, platform) {
+        (SurfaceSource::Target(_), _) => Ok(()),
+        (SurfaceSource::Raw { kind, .. }, EH_PLATFORM_IOS)
+            if *kind == EH_SURFACE_CA_METAL_LAYER =>
+        {
+            Ok(())
+        }
+        (SurfaceSource::Raw { kind, .. }, EH_PLATFORM_ANDROID)
+            if *kind == EH_SURFACE_ANDROID_WINDOW =>
+        {
+            Ok(())
+        }
+        (SurfaceSource::Headless, EH_PLATFORM_DESKTOP) => Ok(()),
+        (SurfaceSource::Headless, _) => arg("EH_SURFACE_HEADLESS is the desktop embed driver only"),
+        (SurfaceSource::Raw { .. }, EH_PLATFORM_IOS) => {
+            arg("this platform takes EH_SURFACE_CA_METAL_LAYER")
+        }
+        (SurfaceSource::Raw { .. }, EH_PLATFORM_ANDROID) => {
+            arg("this platform takes EH_SURFACE_ANDROID_WINDOW")
+        }
+        (SurfaceSource::Raw { .. }, _) => arg("this platform has only EH_SURFACE_HEADLESS"),
     }
 }
 
