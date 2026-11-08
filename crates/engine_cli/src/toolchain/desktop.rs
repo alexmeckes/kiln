@@ -51,8 +51,8 @@ pub(crate) fn build_shell(project: &Path, sdk: &Path) -> Result<Value, CliError>
         ])
         .arg("--target")
         .arg(&host)
-        .current_dir(&sdk)
-        .env("CARGO_TARGET_DIR", &target);
+        .current_dir(&sdk);
+    super::cargo::target_dir(&mut command, &target);
     settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
@@ -752,10 +752,10 @@ pub(crate) fn build_native_player(
         .arg("--target")
         .arg(&host)
         .current_dir(&directory)
-        .env("CARGO_TARGET_DIR", &target)
         .env("ENGINE_PROJECT_BUILD_ID", identity)
         .env("ENGINE_PROJECT_AUTHORING_ID", authoring_identity)
         .envs(profile.environment());
+    super::cargo::target_dir(&mut command, &target);
     settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;

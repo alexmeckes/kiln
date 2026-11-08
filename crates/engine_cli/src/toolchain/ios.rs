@@ -122,7 +122,6 @@ pub(crate) fn build_ios_player(
     }
     command
         .current_dir(&directory)
-        .env("CARGO_TARGET_DIR", &target)
         .env(
             "ENGINE_PROJECT_BUILD_ID",
             release["identities"]["simulation"].as_str().unwrap_or(""),
@@ -132,6 +131,7 @@ pub(crate) fn build_ios_player(
             release["identities"]["authoring"].as_str().unwrap_or(""),
         )
         .env("IPHONEOS_DEPLOYMENT_TARGET", "16.0");
+    super::cargo::target_dir(&mut command, &target);
     settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
