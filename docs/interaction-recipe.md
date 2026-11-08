@@ -142,8 +142,8 @@ interactor reports `interaction_missing` through this explicit validation comman
 ## Focused verification
 
 ```sh
-cargo test -p engine_runtime --test interaction_recipe --locked
-cargo test -p engine_cli --test interaction_recipe --locked
+cargo test -p engine_runtime --test it --locked -- interaction_recipe::
+cargo test -p engine_cli --test it --locked -- interaction_recipe::
 node scripts/check-interaction-recipe.mjs test-results/NEW_INTERACTION_PROOF
 ```
 

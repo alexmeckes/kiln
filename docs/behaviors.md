@@ -584,7 +584,7 @@ never silently removes the other authority.
 
 ```sh
 cargo test -p engine_features --test it --locked -- behavior_hierarchy:: behavior_tree:: behavior::
-cargo test -p engine_cli --test behavior --locked
+cargo test -p engine_cli --test it --locked -- behavior::
 node scripts/check-behavior-composition.mjs test-results/NEW-COMPOSITION-PROOF
 node scripts/check-behavior-reactive.mjs test-results/NEW-REACTIVE-PROOF
 ```

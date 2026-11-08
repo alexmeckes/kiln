@@ -109,7 +109,7 @@ capacity/reader policy and resume from a valid earlier checkpoint.
 
 ```sh
 CARGO_BUILD_JOBS=2 cargo test -p engine_core --test contact_observations --locked
-CARGO_BUILD_JOBS=2 cargo test -p engine_runtime --test physics_contacts --locked
+CARGO_BUILD_JOBS=2 cargo test -p engine_runtime --test it --locked -- physics_contacts::
 node crates/engine_runtime/examples/verify_physics_contacts.mjs NEW_OUTPUT_DIRECTORY
 ```
 

@@ -4,7 +4,7 @@
 //! Declared by each test file as `#[path = "support/life.rs"] mod life;` beside
 //! `mod support;` (PS-4a's `support/mod.rs` is not edited).
 #![allow(dead_code)]
-use crate::support::{self, Coins, Fixture};
+use super::support::{self, Coins, Fixture};
 use engine_core::EngineBuilder;
 use engine_core::random::RandomStream;
 use engine_platform_host::mock::{

@@ -100,7 +100,7 @@ rewrites the bounded account/game file per mutation; it is intended for small ga
 progress, not high-frequency state replication or an unbounded object store.
 
 ```sh
-cargo test -p engine_cli --test cloud_progress --locked
+cargo test -p engine_cli --test it --locked -- cloud_progress::
 cargo build -p engine_cli --locked
 node scripts/check-progress-cloud.mjs
 mkdir -p test-results

@@ -140,7 +140,7 @@ available with their existing full responses and build behavior. MCP's initial
 tool list still carries its ordinary inline input schemas. Focused discovery
 reduces subsequent contract lookups, not that initial tool-list cost.
 
-For verification, run `cargo test -p engine_cli --test discovery --locked` and
+For verification, run `cargo test -p engine_cli --test it --locked -- discovery::` and
 the discovery module's unit tests. Preserve transport parity, exact descriptor
 equality, custom application isolation, stale cursor/build rejection, no startup
 or source mutation, and explicit overflow behavior when extending this API.

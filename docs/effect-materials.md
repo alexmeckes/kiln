@@ -77,7 +77,7 @@ simulation.
 
 ```sh
 cargo test -p engine_features --test it --locked -j2 -- trails:: particle_trails::
-cargo test -p engine_cli --test material --locked -j2
+cargo test -p engine_cli --test it --locked -j2 -- material::
 cargo test -p engine_render --features native --lib --locked -j2
 ```
 

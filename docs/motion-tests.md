@@ -105,7 +105,7 @@ bounds of the sweep contract for discovery.
 ## Verification
 
 ```sh
-cargo test --locked -p engine_runtime --test motion_test --test kinematic_sweeps
+cargo test --locked -p engine_runtime --test it -- motion_test:: kinematic_sweeps::
 node crates/engine_runtime/examples/verify_motion_test.mjs test-results/motion-test-proof
 node crates/engine_runtime/examples/verify_kinematic_sweeps.mjs test-results/sweep-proof
 ```

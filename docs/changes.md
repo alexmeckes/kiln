@@ -391,9 +391,9 @@ and explicitly invoked fault test. These checks establish the recorded cases,
 not performance or agent productivity.
 
 ```sh
-cargo test -p engine_cli --test changes_evaluation --test change_transports --test change_jobs --locked
+cargo test -p engine_cli --test it --locked -- changes_evaluation:: change_transports:: change_jobs::
 cargo build -p engine_cli --example debug_faults --locked
-cargo test -p engine_cli --test change_jobs --locked -- --ignored
+cargo test -p engine_cli --test it --locked -- change_jobs:: --ignored
 node scripts/check-build-publication.mjs
 python3 scripts/check-change-plans.py --game action --output NEW_ACTION_DIRECTORY --cache-from examples/action-game
 python3 scripts/check-change-plans.py --game tactics --output NEW_TACTICS_DIRECTORY --cache-from examples/tactics-game

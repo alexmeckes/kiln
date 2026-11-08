@@ -159,7 +159,7 @@ Private views publish generated terrain only when the source owner explicitly se
 cargo test -p engine_model --test it --locked -- terrain::
 cargo test -p engine_physics --test it --locked -- terrain::
 cargo test -p engine_physics --lib terrain_tests --locked
-cargo test -p engine_cli --test terrain --locked
+cargo test -p engine_cli --test it --locked -- terrain::
 cargo test -p engine_render --lib --locked
 cargo clippy -p engine_render --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
 node scripts/check-terrain.mjs test-results/terrain-acceptance

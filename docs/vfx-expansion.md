@@ -119,7 +119,7 @@ sampling nor inspection consumes gameplay RNG.
 ```sh
 cargo test -p engine_features --test it --locked -- particles:: particles_shapes::
 node crates/engine_features/examples/verify_particles.mjs
-cargo test -p engine_cli --test effects --locked
+cargo test -p engine_cli --test it --locked -- effects::
 ```
 
 The focused tests cover shell geometry, uniform sampling, degenerate shapes, cone
