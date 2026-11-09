@@ -284,7 +284,7 @@ A newly prepared handle starts with OS state INACTIVE and no surface.
 | H2 | `pacing.vsync(t) -> Render \| Skip` (`pacing.rs`) | every frame | MH-02a stub → PX-16 core, MH-08 | always `Render` |
 | H3 | `services.pump(world, host_ms)` (`services.rs`) | every frame, every state | MH-09 | queued port events are logged and dropped (no provider exists yet) |
 | H4 | `saves.poll(world)` (`saves.rs`) | every frame | MH-07 | today's synchronous slot write on leaving ACTIVE |
-| H5 | `recover_devices` -> `readmit_renderer` / `create_gpu` (`core.rs`): `device_loss.count_loss` and `pending()` / `readmitted()` (`device_loss.rs`) keep the 60 s window count and the once-per-loss flag; the renderer and `Resources` are re-created on the retained surface, then `ui_scale.invalidate()`; the fourth loss in the window is terminal (L8) | a loss is pending or a failed re-admission is parked; returns before H6 | MH-02b (landed) | — |
+| H5 | `recover_devices` -> `readmit_renderer` / `create_gpu` (`core.rs`): `count_loss` (`core.rs`) -> `DeviceLoss::lost` and `pending()` / `readmitted()` (`device_loss.rs`) keep the 60 s window count and the once-per-loss flag; the renderer and `Resources` are re-created on the retained surface, then `ui_scale.invalidate()`; the fourth loss in the window is terminal (L8) | a loss is pending or a failed re-admission is parked; returns before H6 | MH-02b (landed) | — |
 | H6 | resource ownership, poll and readiness (`core.rs`) | devices present | MH-02a (today's code) | — |
 | H7 | tick loop: accumulator capped by `pacing.tick_cap()` (stub: 4 ticks) | ACTIVE and admitted | MH-02a | — |
 | H7.1 | sample input: `touch.refresh`, `ui.take_input`, `input.sample` (`core.rs`, `touch.rs`) | each tick | MH-02a | today's code |

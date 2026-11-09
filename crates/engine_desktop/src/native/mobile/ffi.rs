@@ -1209,6 +1209,27 @@ pub unsafe fn debug_lose_device(host: *mut EngineHost) {
     }
 }
 
+/// Test hook (not part of the ABI): make the next `count` re-admissions after a loss fail, as if
+/// the new GPU device could not be created.
+#[doc(hidden)]
+pub unsafe fn debug_fail_readmissions(host: *mut EngineHost, count: u32) {
+    // SAFETY: a live handle on its engine thread.
+    if let State::Live(host) = unsafe { &mut (*host).state } {
+        host.debug_fail_readmissions(count);
+    }
+}
+
+/// Test hook (not part of the ABI): whether a window adapter keeps requesting frames, which it
+/// must do while devices are present or a failed re-admission waits for its retry.
+#[doc(hidden)]
+pub unsafe fn debug_has_devices(host: *mut EngineHost) -> bool {
+    // SAFETY: a live handle on its engine thread.
+    match unsafe { &(*host).state } {
+        State::Live(host) => host.has_devices(),
+        _ => false,
+    }
+}
+
 /// Test hook (not part of the ABI): treat a provider overlay as open (`true`) or closed, which
 /// derives or leaves OBSCURED (L3). Returns whether the transition ran.
 #[doc(hidden)]

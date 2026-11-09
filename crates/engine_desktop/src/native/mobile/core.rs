@@ -501,6 +501,8 @@ pub(crate) struct Host {
     parked: Option<Kept>,
     /// Test hook: an overlay that is open although no provider opened one.
     force_overlay: bool,
+    /// Test hook: how many coming re-admissions fail as if the new device could not be created.
+    fail_readmissions: u32,
     surface: Surface,
     safe_px: [f32; 4],
     gesture_px: [f32; 4],
@@ -556,6 +558,7 @@ impl Host {
             devices: None,
             parked: None,
             force_overlay: false,
+            fail_readmissions: 0,
             surface: Surface {
                 source: None,
                 size_px: [0, 0],
@@ -611,9 +614,10 @@ impl Host {
     pub fn package(&self) -> &VerifiedPackage {
         &self.package
     }
-    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    /// Whether the adapter must keep requesting frames: devices are present, or a failed
+    /// re-admission is parked and H5 retries it each frame (L8).
     pub fn has_devices(&self) -> bool {
-        self.devices.is_some()
+        self.devices.is_some() || self.parked.is_some()
     }
 
     // ---- faults and reports -------------------------------------------------------------
@@ -683,6 +687,10 @@ impl Host {
         if let Some(devices) = self.devices.as_mut() {
             devices.renderer.simulate_device_loss();
         }
+    }
+    /// For tests (outside the ABI): make the next `count` re-admissions fail.
+    pub fn debug_fail_readmissions(&mut self, count: u32) {
+        self.fail_readmissions = count;
     }
     /// For tests (outside the ABI): behave as if a provider overlay were (not) open.
     pub fn debug_force_overlay(&mut self, open: bool) -> CoreResult<()> {
@@ -1062,7 +1070,13 @@ impl Host {
             }
             None => self.parked.take().ok_or("no devices to re-admit")?,
         };
-        match self.create_gpu() {
+        let created = if self.fail_readmissions > 0 {
+            self.fail_readmissions -= 1;
+            arg("test hook: the new device could not be created")
+        } else {
+            self.create_gpu()
+        };
+        match created {
             Ok((renderer, resources)) => {
                 self.devices = Some(Devices {
                     resources,

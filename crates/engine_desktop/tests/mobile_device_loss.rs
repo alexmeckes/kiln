@@ -11,8 +11,8 @@ mod fixture;
 engine_desktop::engine_host_exports!(Some(fixture::application));
 
 use engine_desktop::native::mobile::ffi::{
-    EhCallbacks, EhClockSample, EhConfig, EngineHost, debug_force_overlay, debug_lose_device,
-    debug_report,
+    EhCallbacks, EhClockSample, EhConfig, EngineHost, debug_fail_readmissions, debug_force_overlay,
+    debug_has_devices, debug_lose_device, debug_report,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -335,6 +335,40 @@ fn fourth_loss_in_60s_faults_after_saving() {
         relaunched["restored_checkpoint_hash"],
         faulted["checkpoint_hash"]
     );
+    unsafe { engine_host_destroy(host) };
+}
+
+#[test]
+fn failed_readmission_is_retried_until_terminal() {
+    let _serial = serial();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    let host = harness.running();
+    let t = frames(host, 10., 20, 0.05);
+    // The loss is counted, then the failed re-admission is counted as a second loss (L8).
+    unsafe { debug_fail_readmissions(host, 1) };
+    unsafe { debug_lose_device(host) };
+    assert_eq!(frame(host, t + 1.), EH_OK, "{}", last_error(host));
+    let parked = report(host);
+    assert_eq!(parked["device_loss"]["total"], 2, "{parked}");
+    assert!(parked["renderer"].is_null(), "{parked}");
+    // The window adapter only requests frames while this holds, and H5 retries only in a frame.
+    assert!(unsafe { debug_has_devices(host) });
+    // The retry is not a new loss.
+    let t = frames(host, t + 1., 2, 0.05);
+    let back = report(host);
+    assert_eq!(back["device_loss"]["total"], 2, "{back}");
+    assert!(back["renderer"].is_object(), "{back}");
+    assert!(harness.faults().is_empty());
+    // Loss three recovers, its failed re-admission is the fourth loss in the window: terminal.
+    unsafe { debug_fail_readmissions(host, u32::MAX) };
+    unsafe { debug_lose_device(host) };
+    assert_eq!(frame(host, t + 1.), EH_FAULTED);
+    assert_eq!(
+        harness.faults(),
+        [("device_lost".to_owned(), EH_RECOVERY_RESTART)]
+    );
+    assert_eq!(report(host)["device_loss"]["total"], 4);
+    assert!(!unsafe { debug_has_devices(host) });
     unsafe { engine_host_destroy(host) };
 }
 
