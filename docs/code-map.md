@@ -544,6 +544,13 @@ WebGPU/WebGL execution. Export includes both optional network modules together.
   receipt, oversized fallback): `PixelFit` in `engine_desktop/src/native_ui.rs`,
   `native_ui_grid_tests.rs`, `web/player-runtime.js` `pixelDeviceFacts` and
   `scripts/check-pixel-receipt-host.mjs`.
+- Mobile device-scale UI raster (`render_scaled`, aliased fonts, nearest images,
+  `paint_key`, dirty-tile partial upload, `ui_raster` package setting):
+  `engine_desktop/src/native_ui.rs`, `native_ui_raster_tests.rs`,
+  `native/mobile/ui_scale.rs`, `package.rs` `UiRaster`, and
+  `engine_render/src/renderer_ui_overlay.rs` (`set_ui_overlay_region`,
+  `set_ui_overlay_placement`); native-feature and mobile tests/Clippy, the Wasm
+  Clippy of `engine_render`, and the idle proof `scripts/fixtures/mobile-embed/ui-idle.tape.json`.
 - Native guarded widget drafts: `engine_desktop/src/native_ui_widgets.rs`;
   painting `native_ui.rs`; native-feature tests/Clippy and the UI/VFX check.
 - Browser immutable bitmap admission: `web/game-host-ui-images.js`;

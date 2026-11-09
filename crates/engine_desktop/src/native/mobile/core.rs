@@ -543,6 +543,7 @@ impl Host {
             cb.log(*level, line);
         }
         let environment = config.environment;
+        let ui_raster = package.config.ui_raster.clone();
         let mut host = Self {
             platform: config.platform,
             package,
@@ -553,7 +554,7 @@ impl Host {
             lifecycle: Lifecycle::new(),
             pacing: Pacing::new(),
             quality: Quality::new(),
-            ui_scale: UiScale::new(),
+            ui_scale: UiScale::new(ui_raster),
             share: Share::new(),
             device_loss: DeviceLoss::new(),
             cb,
@@ -1006,6 +1007,9 @@ impl Host {
             ui_origin: [0, 0],
             ui_size: [0, 0],
         });
+        // The new renderer has no overlay: the next H10/H11 must upload in full. An attach or a
+        // resume is not a loss, so it does not count as an invalidation.
+        self.ui_scale.forget_overlay();
         self.device_loss.readmitted();
         self.diag.resumes += 1;
         self.reset_clock();
@@ -1494,6 +1498,7 @@ impl Host {
                     .renderer
                     .prepare_scene_render_pipeline(engine.presentation_ref())?,
             )?;
+            self.ui_scale.mark_fit_stale();
         }
         devices.audio.sync(
             engine.world(),
@@ -1516,6 +1521,7 @@ impl Host {
         lab.time(Phase::Render, t);
         self.last_render_ms = draw_start.elapsed().as_secs_f64() * 1000.;
         devices.admitted = true;
+        self.ui_scale.after_draw(&devices.renderer);
         self.presented = true;
         self.inactive_frame_pending = false;
         stage!(self, "H14");

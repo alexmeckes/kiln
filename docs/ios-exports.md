@@ -104,3 +104,5 @@ complete checkpoints and snapshots, without stripping platform differences.
 [Recorded acceptance](ios-acceptance.json) distinguishes Simulator/device build,
 Android regression and physical-phone coverage. Simulator Metal success does not
 establish phone performance, thermal behavior, audible audio or every orientation.
+
+The iOS host shares the Android UI raster: see [UI raster](mobile-exports.md#ui-raster-ui_raster).

@@ -166,7 +166,8 @@ impl Canvas<'_> {
                 .ok_or("Shaped native font missing")?;
             let bytes = engine_features::decode_font(packet)?;
             let face = Face::parse(&bytes, 0).map_err(|e| e.to_string())?;
-            self.shaped(shaped, &face, origin, clip)
+            let aliased = self.raster.aliased(&text.font);
+            self.shaped(shaped, &face, origin, clip, aliased)
         } else {
             self.text(text, origin, clip)
         }
@@ -203,6 +204,7 @@ mod tests {
             width: 6,
             height: 6,
             pixels: &mut rgba,
+            raster: Raster::PLAIN,
         }
         .bitmap(&text, &images, [0., 0.], [0., 0., 6., 6.])
         .unwrap();
@@ -258,6 +260,7 @@ mod tests {
             width: 2,
             height: 1,
             pixels: &mut rgba,
+            raster: Raster::PLAIN,
         };
         canvas
             .bitmap_mode(&text, &images, [0., 0.], [0., 0., 2., 1.], true)
@@ -275,6 +278,8 @@ mod tests {
             width: 1,
             height: 1,
             rgba: vec![255, 0, 0, 255],
+            raster_scale: 1.,
+            paint_key: [0; 32],
             layout: UiLayoutReport {
                 grid: Some(engine_features::UiGridReport {
                     divisor: 2,

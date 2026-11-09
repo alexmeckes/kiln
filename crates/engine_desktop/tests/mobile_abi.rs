@@ -449,6 +449,29 @@ fn panic_becomes_fault() {
     unsafe { engine_host_destroy(host) };
 }
 
+/// MH-06: releasing the devices drops the overlay texture, so the first frame after a resume
+/// must upload the UI in full; a partial upload against the new renderer would fault the host.
+#[test]
+fn resume_uploads_the_ui_in_full() {
+    let _serial = serial();
+    let harness = Harness::new();
+    let host = harness.running();
+    let t = frames(host, 10., 4, 0.02);
+    let before = report(host)["ui"]["uploads"].as_u64().unwrap();
+    assert!(before >= 1, "{}", report(host));
+    unsafe {
+        assert_eq!(engine_host_lifecycle(host, EH_BACKGROUND), EH_OK);
+        assert_eq!(engine_host_lifecycle(host, EH_ACTIVE), EH_OK);
+    }
+    frames(host, t, 4, 0.02);
+    let ui = report(host)["ui"].clone();
+    assert!(ui["uploads"].as_u64().unwrap() > before, "{ui}");
+    assert_eq!(ui["last_dirty"], json!([0, 0, 780, 1688]), "{ui}");
+    // The attach and the resume are not device losses or memory warnings.
+    assert_eq!(ui["invalidations"], 0, "{ui}");
+    unsafe { engine_host_destroy(host) };
+}
+
 #[test]
 fn shell_call_sequence() {
     let _serial = serial();

@@ -50,7 +50,88 @@ pub struct DesktopConfig {
     pub backend: RendererBackend,
     pub width: u32,
     pub height: u32,
+    /// How the mobile hosts rasterize UI (presentation only; never simulation state).
+    #[serde(default, skip_serializing_if = "UiRaster::is_default")]
+    pub ui_raster: UiRaster,
     pub payloads: Vec<DesktopPayload>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiRasterMode {
+    /// One raster pixel per device pixel.
+    #[default]
+    Device,
+    /// A fixed divisor of the device pixel (`divisor`), clamped to the pixel mode's `k`.
+    Divisor,
+    /// The pixel mode's `k` as the divisor; device when pixel mode is off.
+    World,
+    /// Half of `k` (at least 1); device when pixel mode is off.
+    WorldHalf,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiRasterFilter {
+    #[default]
+    Nearest,
+    Linear,
+}
+
+/// The mobile UI raster setting: `{"mode":"device"}` (default), `{"mode":"divisor","divisor":3,
+/// "filter":"nearest"}`, `{"mode":"world"}` or `{"mode":"world_half"}`, plus the text families
+/// painted aliased and the UI textures sampled nearest.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct UiRaster {
+    pub mode: UiRasterMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub divisor: Option<u32>,
+    #[serde(skip_serializing_if = "is_default_filter")]
+    pub filter: UiRasterFilter,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliased_fonts: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub nearest_images: Vec<String>,
+}
+
+fn is_default_filter(filter: &UiRasterFilter) -> bool {
+    *filter == UiRasterFilter::Nearest
+}
+
+impl UiRaster {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let divisor_mode = self.mode == UiRasterMode::Divisor;
+        if divisor_mode != self.divisor.is_some()
+            || self.divisor.is_some_and(|d| !(1..=8).contains(&d))
+            || (!divisor_mode && !is_default_filter(&self.filter))
+        {
+            return Err(
+                "UI raster requires a divisor 1..8 (and a filter) only in divisor mode".into(),
+            );
+        }
+        if self.aliased_fonts.len() > 16
+            || self
+                .aliased_fonts
+                .iter()
+                .any(|f| f.is_empty() || f.len() > 64)
+            || self.nearest_images.len() > 256
+            || self
+                .nearest_images
+                .iter()
+                .any(|t| t.is_empty() || t.len() > 256)
+        {
+            return Err(
+                "UI raster allows 16 aliased fonts (64 bytes) and 256 nearest images (256 bytes)"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 impl DesktopConfig {
@@ -60,6 +141,7 @@ impl DesktopConfig {
     }
 
     pub fn validate_metadata(&self) -> Result<()> {
+        self.ui_raster.validate()?;
         if self.format != "engine-desktop" || self.version != 1 {
             return Err("Unsupported desktop package format/version".into());
         }
@@ -428,6 +510,7 @@ pub(crate) fn test_package() -> (tempfile::TempDir, std::path::PathBuf, Verified
         backend: RendererBackend::Webgl,
         width: 960,
         height: 640,
+        ui_raster: UiRaster::default(),
         payloads,
     };
     fs::write(
@@ -442,6 +525,31 @@ pub(crate) fn test_package() -> (tempfile::TempDir, std::path::PathBuf, Verified
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_raster_defaults_keep_the_config_bytes_and_bounds_hold() {
+        let raster = |value: serde_json::Value| serde_json::from_value::<UiRaster>(value).unwrap();
+        assert!(raster(serde_json::json!({"mode":"device"})).is_default());
+        let divisor = raster(
+            serde_json::json!({"mode":"divisor","divisor":3,"filter":"linear",
+            "aliased_fonts":["Pixel"],"nearest_images":["a"]}),
+        );
+        divisor.validate().unwrap();
+        assert_eq!(divisor.filter, UiRasterFilter::Linear);
+        for bad in [
+            serde_json::json!({"mode":"divisor"}),
+            serde_json::json!({"mode":"divisor","divisor":9}),
+            serde_json::json!({"mode":"world","divisor":2}),
+            serde_json::json!({"mode":"world","filter":"linear"}),
+            serde_json::json!({"aliased_fonts":vec!["f"; 17]}),
+            serde_json::json!({"nearest_images":["x".repeat(257)]}),
+        ] {
+            assert!(raster(bad).validate().is_err());
+        }
+        assert!(
+            serde_json::from_value::<UiRaster>(serde_json::json!({"mode":"world","k":1})).is_err()
+        );
+    }
 
     #[test]
     fn browser_runtime_modules_are_admitted_and_required() {
