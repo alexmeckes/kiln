@@ -1252,7 +1252,9 @@ impl Host {
     /// F4. The stub saves report `recovery_unsupported` until MH-07.
     pub fn recover(&mut self, action: u32, dir: Option<&Path>) -> CoreResult<()> {
         match self.saves.recover(action, dir) {
-            Ok(Some(runtime)) => {
+            Ok(Some(mut runtime)) => {
+                // A recovered runtime keeps the validation policy chosen at prepare.
+                runtime.set_validation_policy(self.runtime.engine().validation_policy())?;
                 self.runtime = runtime;
                 self.phase = HandlePhase::Running;
                 self.services.attach(&self.runtime, &mut self.cb)?;

@@ -318,7 +318,7 @@ fn periodic_invalid_write_faults_by_next_full() {
                     ..Plan::default()
                 },
             );
-            let expected = (k..).find(|t| (t + 1) % every == 0).unwrap();
+            let expected = (k..).find(|t| (t + 1).is_multiple_of(every)).unwrap();
             assert!(expected <= k + every - 1);
             assert_eq!(
                 fault_tick(&mut e, 200),
@@ -582,7 +582,9 @@ fn paused_steps_are_bounded_by_step_count() {
             }
         }
         assert_eq!(e.tick(), tick, "paused steps never advance the tick");
-        let expected: Vec<u32> = (1..=30).filter(|call| call % every == 0).collect();
+        let expected: Vec<u32> = (1..=30)
+            .filter(|call: &u32| call.is_multiple_of(every))
+            .collect();
         assert_eq!(fulls, expected);
         // A paused write (host-channel handlers run on every call) faults within every - 1 calls.
         let mut e = engine(periodic(every), Plan::default());

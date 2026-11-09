@@ -30,7 +30,7 @@ fn inputs(catalog: &Value, seed: u64) -> Vec<InputState> {
                 state = state
                     .wrapping_mul(6_364_136_223_846_793_005)
                     .wrapping_add(1_442_695_040_888_963_407);
-                if (state >> 33) % 6 == 0 {
+                if (state >> 33).is_multiple_of(6) {
                     pressed.insert(name.clone(), *maximum);
                 }
             }
@@ -54,7 +54,7 @@ fn run(text: &str, policy: ValidationPolicy) -> (Vec<String>, Option<u64>) {
             fault = Some(index as u64);
             break;
         }
-        if (index as u64 + 1) % 60 == 0 {
+        if (index as u64 + 1).is_multiple_of(60) {
             hashes.push(engine.snapshot().unwrap().state_hash);
         }
     }

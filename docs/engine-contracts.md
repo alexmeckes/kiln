@@ -53,6 +53,17 @@ live only in the scene-scoped `engine.platform_owners@1`, and the per-tick valid
 stay within their 25 microsecond median. Per-service semantics belong in its stub
 modules, never in the foundation files; see [platform services](platform-services.md).
 
+The [release validation policy](validation-policy.md) is host configuration: `Full`
+stays the default of every engine and tool, and only MobileCore sets
+`ValidationPolicy::for_build()`. Under `Periodic { every }` complete-world validation
+still runs at every forced point (schedule, step-call bound, host-channel messages,
+validation watermarks, startup, restore and candidates, checkpoints, saves and
+progress captures); every other step runs component-local checks through Full's own
+per-value functions. Never make the policy, a watermark or a receipt part of the
+catalog, a checkpoint or a hash; every engine candidate inherits the policy. New
+mutable paths must stamp bevy change ticks (`Mut<T>` or insert) or mark the
+`tick_dirty` touched-resource set, or component-local checks cannot see their writes.
+
 `docs/core-primitives.md` defines typed next-boundary messages, domain-aware
 processing, inherited activation, world-preserving reparenting and runtime query
 observations. Keep subscriber cursors and incarnation owners in saves; never use
