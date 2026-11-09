@@ -2,9 +2,13 @@
 """Drive MobileCore through the exported Engine Embedding ABI on macOS with a scripted tape.
 
 Runs `crates/engine_desktop/examples/mobile_embed_driver.rs`: prepare, attach a headless surface,
-lifecycle, frames, touch and save/relaunch through the real `engine_host_*` functions, then checks
-the development reports the tape snapshots (no error, a complete input trace, frozen background
-ticks, exact restore) and the expected status of every step. Wasm replay of the same reports is
+lifecycle, frames, touch, device loss and save/relaunch through the real `engine_host_*` functions,
+then checks the development reports the tape snapshots (no error, a complete input trace, frozen
+background ticks, exact restore; for a tape with a `faulted` snapshot, three recovered GPU losses,
+a terminal fourth with exactly one `device_lost` fault carrying RESTART, and the save it wrote) and
+the expected status of every step. `--release` runs the tape as a release build (`EhConfig.flags`
+0); `--expect-no-report` then asserts that `data/mobile-report.json` never appeared (D1). Wasm
+replay of the same reports is
 `scripts/check-mobile-replay.mjs OUT web/pkg`. This is the builders' inner loop and never
 mobile-host evidence (docs/mobile-hosts.md, verification route 3).
 
@@ -23,7 +27,9 @@ from build_storage import finish_proof
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = 'com.engine.mobilefixture'
-REPORTS = ('touched', 'background', 'frozen', 'resumed', 'saved', 'relaunched')
+LIFECYCLE = ('touched', 'background', 'frozen', 'resumed', 'saved', 'relaunched')
+# A snapshot the tape takes after a deliberate fault: it carries the failure by design.
+FAULTED = 'faulted'
 
 
 def run(*args, **kwargs):
@@ -47,23 +53,51 @@ def load(out, name):
     return json.loads((out / f'{name}.json').read_text())
 
 
-def check(out, driver):
+def snapshot_names(tape):
+    return [step['name'] for step in json.loads(tape.read_text())['steps'] if step.get('op') == 'snapshot']
+
+
+def check_loss(reports, driver):
+    """The device-loss tape: three recoveries, then a terminal fourth after saving."""
+    problems = []
+    resumed, faulted, relaunched = reports['resumed'], reports[FAULTED], reports['relaunched']
+    if resumed['device_loss']['total'] != 3 or resumed['device_loss']['recoveries_in_window'] != 3:
+        problems.append(f'resumed: expected three recovered losses, got {resumed["device_loss"]}')
+    if 'device lost' not in str(faulted['error']) or faulted['device_loss']['total'] != 4:
+        problems.append(f'faulted: expected the fourth loss to be terminal: {faulted["error"]}, {faulted["device_loss"]}')
+    if faulted['renderer'] is not None:
+        problems.append('faulted: devices were not released')
+    faults = [c for c in driver['callbacks'] if c.get('callback') == 'fault']
+    if [(c['code'], c['options']) for c in faults] != [('device_lost', 1)]:
+        problems.append(f'expected exactly one device_lost fault with RESTART, got {faults}')
+    if not (relaunched['loaded_save'] and relaunched['restored_checkpoint_hash'] == faulted['checkpoint_hash']):
+        problems.append('the fault did not save the exact state first')
+    return problems
+
+
+def check(out, driver, names, expect_no_report=False):
     problems = []
     if not driver.get('passed'):
         bad = [s for s in driver['steps'] if not s['ok']]
         problems.append(f'steps with an unexpected status: {bad}')
-    reports = {name: load(out, name) for name in REPORTS if (out / f'{name}.json').exists()}
-    for name in REPORTS:
+    if expect_no_report and (out / 'data/mobile-report.json').exists():
+        problems.append('a release build wrote data/mobile-report.json')
+    reports = {name: load(out, name) for name in names if (out / f'{name}.json').exists()}
+    for name in names:
         if name not in reports:
             problems.append(f'missing report {name}')
     for name, report in reports.items():
-        if report.get('error') is not None:
+        if name != FAULTED and report.get('error') is not None:
             problems.append(f'{name}: error {report["error"]}')
         if report.get('trace_truncated') is not False:
             problems.append(f'{name}: the input trace is truncated')
         if report.get('abi') != 1:
             problems.append(f'{name}: not an ABI v1 report')
     if problems:
+        return problems
+    if FAULTED in reports:
+        return check_loss(reports, driver)
+    if not set(LIFECYCLE) <= set(names):
         return problems
     touched, background, frozen = reports['touched'], reports['background'], reports['frozen']
     resumed, saved, relaunched = reports['resumed'], reports['saved'], reports['relaunched']
@@ -89,6 +123,9 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--tape', type=Path, required=True)
     parser.add_argument('--content', type=Path)
+    parser.add_argument('--release', action='store_true', help='run as a release build: EhConfig.flags 0')
+    parser.add_argument('--expect-no-report', action='store_true',
+                        help='assert that data/mobile-report.json never appeared (use with --release)')
     args = parser.parse_args()
     out = args.output.resolve()
     if out.exists():
@@ -104,12 +141,13 @@ def main():
         run(
             'cargo', 'run', '-p', 'engine_desktop', '--features', 'mobile', '--example', 'mobile_embed_driver',
             '--locked', '-j2', '--', '--content', content.resolve(), '--data-dir', out / 'data',
-            '--tape', args.tape.resolve(), '--output', out,
+            '--tape', args.tape.resolve(), '--output', out, *(['--release'] if args.release else []),
         )
         driver = json.loads((out / 'embed-report.json').read_text())
-        problems = check(out, driver)
+        problems = check(out, driver, snapshot_names(args.tape), args.expect_no_report)
         result.update(passed=not problems, problems=problems, steps=len(driver['steps']),
-                      callbacks=len(driver['callbacks']))
+                      callbacks=len(driver['callbacks']), release=args.release,
+                      no_report=not (out / 'data/mobile-report.json').exists())
     except BaseException as error:
         result['error'] = f'{type(error).__name__}: {error}'
         raise

@@ -21,6 +21,8 @@ pub(crate) struct UiPaint<'a> {
 pub(crate) struct UiScaleStats {
     pub rasters: u64,
     pub uploads: u64,
+    /// `invalidate()` calls (memory warning, renderer re-admission); the stub has no cache to drop.
+    pub invalidations: u64,
 }
 
 pub(crate) struct UiScale {
@@ -114,7 +116,9 @@ impl UiScale {
         Ok(())
     }
     /// Drop the content key so the next frame repaints (memory warnings, viewport changes).
-    pub fn invalidate(&mut self) {}
+    pub fn invalidate(&mut self) {
+        self.stats.invalidations += 1;
+    }
     pub fn stats(&self) -> UiScaleStats {
         self.stats
     }

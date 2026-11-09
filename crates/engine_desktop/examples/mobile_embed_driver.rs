@@ -5,9 +5,12 @@
 //! It is the builders' inner loop and never mobile-host evidence.
 //!
 //! `cargo run -p engine_desktop --features mobile --example mobile_embed_driver -- --content DIR
-//! --data-dir DIR --tape FILE --output NEW_DIR`
+//! --data-dir DIR --tape FILE --output NEW_DIR [--release]`
+//!
+//! `EhConfig.flags` comes from the tape's `flags` (default `EH_FLAG_DEV_DIAGNOSTICS`, so the
+//! development reports exist); `--release` passes 0, a release build, which writes no report.
 use engine_desktop::native::mobile::ffi::{
-    EhCallbacks, EhClockSample, EhConfig, EngineHost, debug_report,
+    EhCallbacks, EhClockSample, EhConfig, EngineHost, debug_lose_device, debug_report,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,8 +46,14 @@ struct Surface {
 #[serde(deny_unknown_fields)]
 struct Tape {
     format: String,
+    /// `EhConfig.flags`.
+    #[serde(default = "dev_diagnostics")]
+    flags: u32,
     surface: Surface,
     steps: Vec<Value>,
+}
+fn dev_diagnostics() -> u32 {
+    1
 }
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -101,6 +110,9 @@ enum Op {
     LabEvent {
         json: String,
     },
+    /// Destroy the live renderer's GPU device (a test hook outside the ABI); the next frame
+    /// sees the loss.
+    LoseDevice,
     Destroy,
     Snapshot {
         name: String,
@@ -218,6 +230,7 @@ fn describe(op: &Op) -> String {
         Op::Clock { .. } => "clock".into(),
         Op::ServiceEvent { .. } => "service_event".into(),
         Op::LabEvent { .. } => "lab_event".into(),
+        Op::LoseDevice => "lose_device".into(),
         Op::Destroy => "destroy".into(),
         Op::Snapshot { name } => format!("snapshot {name}"),
     }
@@ -255,8 +268,13 @@ fn last_error(host: *mut EngineHost) -> String {
 fn run() -> Result<bool, String> {
     let mut args = std::env::args().skip(1);
     let (mut content, mut data, mut tape_path, mut output) = (None, None, None, None);
+    let mut release = false;
     while let Some(arg) = args.next() {
         let slot = match arg.as_str() {
+            "--release" => {
+                release = true;
+                continue;
+            }
             "--content" => &mut content,
             "--data-dir" => &mut data,
             "--tape" => &mut tape_path,
@@ -305,7 +323,7 @@ fn run() -> Result<bool, String> {
     config.size = std::mem::size_of::<EhConfig>() as u32;
     config.platform = 3;
     config.device_class = 1;
-    config.flags = 1;
+    config.flags = if release { 0 } else { tape.flags };
     config.build = 1;
     config.data_dir = strings[0].as_ptr();
     config.content_dir = strings[1].as_ptr();
@@ -427,6 +445,10 @@ fn run() -> Result<bool, String> {
                     engine_host_service_event(host, bytes.as_ptr(), bytes.len())
                 }
                 Op::LabEvent { json } => engine_host_lab_event(host, json.as_ptr(), json.len()),
+                Op::LoseDevice => {
+                    debug_lose_device(host);
+                    0
+                }
                 Op::Destroy => {
                     engine_host_destroy(host);
                     host = ptr::null_mut();
