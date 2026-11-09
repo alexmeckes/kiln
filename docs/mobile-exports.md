@@ -73,6 +73,8 @@ Two optional flags (Android only, on both routes) shape the package:
 | Route | File | Requirement |
 | --- | --- | --- |
 | dev | `icon.png` | PNG, 192 to 1024 px square; becomes `mipmap-xxxhdpi/ic_launcher.png`, a legacy icon that Android 8+ launchers draw inside their mask |
+| aab | `foreground.png`, `monochrome.png` | PNG, 432 to 1024 px square; the adaptive icon's layers, written to `mipmap-xxxhdpi/` |
+| aab | `background.txt` | one color as `#RRGGBB` and an optional final newline; becomes `@color/ic_launcher_background` |
 
 The activity handles these configuration changes itself, so none of them recreates it
 (and restarts the game): `orientation`, `keyboardHidden`, `screenSize`,
@@ -126,8 +128,10 @@ its build scripts are templates; see the template README for the approved setup)
 inside the caller's build slot: Gradle is one of its processes.
 
 The manifest targets API 36 (`minSdk` 26) with `android:appCategory="game"`, a Vulkan 1.1
-`uses-feature` and `hasCode="true"`. Orientation is a template parameter that is unset
-by default; locking it also adds the large-screen compatibility property. Native
+`uses-feature` and `hasCode="true"`. Orientation is the `--orientation` flag and is unset
+by default; locking it also adds the large-screen compatibility property. `--icon DIR`
+writes an adaptive icon (foreground, monochrome and background color, see the table
+above) under `res/` and adds `android:icon`. Native
 libraries and assets are stored uncompressed, and every Android build links with
 `-Wl,-z,max-page-size=16384` so the libraries are 16 KB aligned (the development
 route included).
