@@ -291,7 +291,8 @@ repeat state but consume motion/wheel impulses once; real OS input needs host ch
 world-plane action bindings on browser and native desktop. Legacy XY pointer
 bindings remain 2D-only. Optional authored `pointer_lock` capture is implemented
 on browser and native desktop, with acquisition/lifecycle checks on both browser
-backends and actual macOS OS grabs. Mobile cursor rays and pointer capture are
+backends and actual macOS OS grabs. Mobile hosts feed an unconsumed touch to the pointer
+(button 0, world point and ray); mobile pointer capture is
 unsupported; embedded WebViews may lack or refuse the API. Relative mouse travel
 and physical hardware sensitivity are not cross-device equivalence claims.
 

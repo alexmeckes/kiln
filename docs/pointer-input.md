@@ -48,9 +48,10 @@ without `pointer_ray` deserialize to no ray.
 
 The legacy `pointer_world` / `pointer_axis` API remains a world XY observation
 available only with a 2D camera. It is not populated from the new ray. Mobile
-hosts currently expose virtual/touch controls rather than this desktop cursor-ray
-adapter. Unlocked motion, wheel and optional relative capture are separate
-device observations.
+hosts route an unconsumed touch to this pointer adapter (button 0, `pointer_world`
+and `pointer_ray`), like the browser's touch path
+([mobile hosts](mobile-hosts.md#touch-routing)). Unlocked motion, wheel and
+optional relative capture are separate device observations.
 
 Verification: `input_pointer` tests exercise validation and no-hit cases;
 `verify_features.mjs` compares complete native/Wasm results including oblique
