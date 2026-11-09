@@ -59,6 +59,11 @@ not produce an AAB, manage production signing, publish to Google Play or promise
 acceptance; the [Gradle route](#gradle-route-aab) builds a bundle. Its version code is
 fixed at 1 for local development installs.
 
+Both packages use the winit adapter, which handles Android Back itself. Back goes to the
+game's UI first (as Escape); when nothing consumes it, Back moves the task to the back
+and never finishes the activity. After a fault or a panic the report is written and
+the process exits, so the next launch starts clean.
+
 `--app-version` becomes the `versionName` and must be three numbers (`0.1.3`, not
 `0.1.0-rc3`); a release candidate N is exported as `0.1.N`.
 
