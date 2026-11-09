@@ -1053,6 +1053,13 @@ across native/Wasm checkpoint continuation using the shared SDK cache.
 masked touch controls and a camera viewport to the existing mobile fixture;
 use the Android/iOS player and exact replay checks above for host regressions.
 
+`prepare-mobile-fixture.py --project NEW_PROJECT --ui-grid --pixel` turns on the pixel pipeline, so the
+grid takes the receipt's integer fit `k` (3 or 4 on a phone) instead of the scale. The two touch controls
+are then taller (`y` 60 to 240 UI pixels), because the player and tape taps are placed in scale-sized
+cells and must still land on a control. `check-mobile-replay.mjs` replays the `background`, `resumed`
+and `relaunched` reports of a lifecycle tape, or every report with an input trace for any other tape
+(`ui-idle`).
+
 ### Pixel presentation
 
 `python3 scripts/check-pixel-presentation.py --output NEW_DIRECTORY [--baseline-ref REF]

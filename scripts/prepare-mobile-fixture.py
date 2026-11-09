@@ -48,7 +48,11 @@ def prepare(project, modal=False, ui_grid=False, presentation_surfaces=False, pi
                 },
             }},
         })
-    for suffix, label, action, rect in [('1', 'Move right', 'move_x', [20, 160, 150, 80]), ('2', 'Move forward', 'move_z', [190, 160, 150, 80])]:
+    # The checks tap at a fixed point (95, 200) of the surface in layout points. A pixel-mode grid
+    # lays controls out in `k`-pixel cells instead (k = 3 or 4 on a phone, not the scale), so
+    # with --pixel the controls are taller and still contain that tap for every k and safe area.
+    top, height = (60, 180) if pixel and ui_grid else (160, 80)
+    for suffix, label, action, rect in [('1', 'Move right', 'move_x', [20, top, 150, height]), ('2', 'Move forward', 'move_z', [190, top, 150, height])]:
         operations.append({'op': 'entity.create', 'document_id': observed['document_id'], 'entity_id': f'ec000000-0000-4000-8000-00000000000{suffix}', 'entity': {'label': label, 'parent': None, 'components': {
             'engine.ui@1': {'kind': 'button', 'text': label, 'rect': rect, 'font_size': 18, 'background': [0.12, 0.25, 0.4, 1]},
             'engine.ui_control@1': {'kind': 'hold', 'action': action, 'value': 1},
