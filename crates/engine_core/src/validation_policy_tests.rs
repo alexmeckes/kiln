@@ -319,7 +319,7 @@ fn periodic_invalid_write_faults_by_next_full() {
                 },
             );
             let expected = (k..).find(|t| (t + 1).is_multiple_of(every)).unwrap();
-            assert!(expected <= k + every - 1);
+            assert!(expected < k + every); // at most k + N - 1
             assert_eq!(
                 fault_tick(&mut e, 200),
                 Some(expected),
