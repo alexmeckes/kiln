@@ -45,6 +45,21 @@ use {
     },
 };
 
+/// Android Back arrives as `BrowserBack`; only a fresh press counts (releases and key repeats do
+/// nothing).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn is_back_press(
+    key: &winit::keyboard::Key,
+    state: winit::event::ElementState,
+    repeat: bool,
+) -> bool {
+    matches!(
+        key,
+        winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack)
+    ) && state == winit::event::ElementState::Pressed
+        && !repeat
+}
+
 /// Android supplies the activity; UIKit enters from the executable's main thread.
 #[cfg(target_os = "android")]
 pub fn android_entry(app: AndroidApp, factory: Option<engine_runtime::ApplicationFactory>) {
@@ -57,7 +72,7 @@ pub fn ios_entry(factory: Option<engine_runtime::ApplicationFactory>) {
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn entry(platform: Platform, factory: Option<engine_runtime::ApplicationFactory>) {
     let diagnostic_root = platform.root().ok();
-    let result = (|| {
+    let result = (|| -> Result<Option<bool>, String> {
         if let Some(factory) = factory {
             engine_runtime::install_application(factory)?;
         }
@@ -77,7 +92,7 @@ fn entry(platform: Platform, factory: Option<engine_runtime::ApplicationFactory>
             lab::intake(&platform),
         ))?;
         if matches!(prepared, Prepared::LabComplete) {
-            return Ok(());
+            return Ok(None);
         }
         let host = Host::bind(prepared, ffi::Callbacks::inert())?;
         let event_loop = platform.event_loop()?;
@@ -89,15 +104,44 @@ fn entry(platform: Platform, factory: Option<engine_runtime::ApplicationFactory>
             attached: false,
             start: Instant::now(),
         };
-        // A fault has already written the full report; the loop just ends.
-        event_loop.run_app(&mut player).map_err(|e| e.to_string())
-    })();
-    if let Err(error) = result {
-        if let Some(root) = diagnostic_root {
-            diagnostics::write_error_report(&root, &error);
+        // A fault has already written the full report; the loop just ends. A panic out of the
+        // loop is faulted here, and `fail` writes the full report, so it never goes via `result`.
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            event_loop.run_app(&mut player)
+        }));
+        match ran {
+            Ok(ended) => {
+                ended.map_err(|e| e.to_string())?;
+                Ok(Some(player.host.failure().is_some()))
+            }
+            Err(payload) => {
+                let message = ffi::panic_message(payload.as_ref());
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    player.host.fail(FaultCode::Panic, &message, 0)
+                }));
+                Ok(Some(true))
+            }
         }
-        eprintln!("engine-mobile: {error}");
+    })();
+    let failed = match &result {
+        Err(error) => {
+            if let Some(root) = diagnostic_root {
+                diagnostics::write_error_report(&root, error);
+            }
+            eprintln!("engine-mobile: {error}");
+            true
+        }
+        Ok(failed) => failed.unwrap_or(false),
+    };
+    // Android keeps the process after `android_main` returns, and a later launch would hit
+    // `RecreationAttempt`: every path out except a completed lab run exits, 1 on an error, a
+    // fault or a panic.
+    #[cfg(target_os = "android")]
+    if !matches!(result, Ok(None)) {
+        std::process::exit(i32::from(failed));
     }
+    #[cfg(not(target_os = "android"))]
+    let _ = failed;
 }
 #[cfg(any(target_os = "android", target_os = "ios"))]
 struct MobilePlayer {
@@ -224,6 +268,15 @@ impl ApplicationHandler for MobilePlayer {
                         [touch.location.x as f32, touch.location.y as f32],
                     )?;
                 }
+                #[cfg(target_os = "android")]
+                WindowEvent::KeyboardInput { event, .. } => {
+                    // U4: Escape to NativeUi first; unconsumed, the task goes home, never finish.
+                    if is_back_press(&event.logical_key, event.state, event.repeat)
+                        && !self.host.back()?
+                    {
+                        self.platform.move_task_to_back();
+                    }
+                }
                 WindowEvent::RedrawRequested => {
                     self.sync_insets()?;
                     self.host.frame(self.start.elapsed().as_secs_f64())?;
@@ -244,5 +297,48 @@ impl ApplicationHandler for MobilePlayer {
             }
             _ => event_loop.set_control_flow(ControlFlow::Wait),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_back_press;
+    use winit::{
+        event::ElementState::{Pressed, Released},
+        keyboard::{Key, NamedKey},
+    };
+
+    #[test]
+    fn back_press_maps_to_back() {
+        assert!(is_back_press(
+            &Key::Named(NamedKey::BrowserBack),
+            Pressed,
+            false
+        ));
+    }
+
+    #[test]
+    fn back_release_repeat_and_other_keys_ignored() {
+        assert!(!is_back_press(
+            &Key::Named(NamedKey::BrowserBack),
+            Released,
+            false
+        ));
+        assert!(!is_back_press(
+            &Key::Named(NamedKey::BrowserBack),
+            Pressed,
+            true
+        ));
+        assert!(!is_back_press(
+            &Key::Named(NamedKey::Escape),
+            Pressed,
+            false
+        ));
+        assert!(!is_back_press(
+            &Key::Named(NamedKey::GoBack),
+            Pressed,
+            false
+        ));
+        assert!(!is_back_press(&Key::Character("b".into()), Pressed, false));
     }
 }

@@ -57,6 +57,41 @@ impl Platform {
             .build()
             .map_err(|e| e.to_string())
     }
+    /// Back that nothing consumed: `Activity.moveTaskToBack(true)`, which sends the app home
+    /// without finishing it. False on any JNI error; the app then stays where it is.
+    pub fn move_task_to_back(&self) -> bool {
+        use jni::{
+            jni_sig, jni_str,
+            objects::{JObject, JValue},
+        };
+        let app = &self.app;
+        // SAFETY: android-activity keeps the JavaVM and a global reference to the activity valid
+        // for as long as `app` lives.
+        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        let moved = vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+            // The activity reference belongs to android-activity: never delete it.
+            let activity = std::mem::ManuallyDrop::new(unsafe {
+                JObject::from_raw(env, app.activity_as_ptr().cast())
+            });
+            let result = env.call_method(
+                &*activity,
+                jni_str!("moveTaskToBack"),
+                jni_sig!("(Z)Z"),
+                &[JValue::Bool(true)],
+            );
+            if result.is_err() {
+                env.exception_clear();
+            }
+            result?.z()
+        });
+        match moved {
+            Ok(moved) => moved,
+            Err(e) => {
+                eprintln!("engine-mobile: back: {e}");
+                false
+            }
+        }
+    }
     pub fn pixels(window: &Window) -> PhysicalSize<u32> {
         window.inner_size()
     }
