@@ -284,7 +284,7 @@ A newly prepared handle starts with OS state INACTIVE and no surface.
 | H2 | `pacing.vsync(t) -> Render \| Skip` (`pacing.rs`) | every frame | MH-02a stub → PX-16 core, MH-08 | always `Render` |
 | H3 | `services.pump(world, host_ms)` (`services.rs`) | every frame, every state | MH-09 | queued port events are logged and dropped (no provider exists yet) |
 | H4 | `saves.poll(world)` (`saves.rs`) | every frame | MH-07 | today's synchronous slot write on leaving ACTIVE |
-| H5 | `device_loss.readmit(devices)` (`device_loss.rs`) | devices lost | MH-02b | the loss is a fault, as today |
+| H5 | `recover_devices` -> `readmit_renderer` / `create_gpu` (`core.rs`): `device_loss.count_loss` and `pending()` / `readmitted()` (`device_loss.rs`) keep the 60 s window count and the once-per-loss flag; the renderer and `Resources` are re-created on the retained surface, then `ui_scale.invalidate()`; the fourth loss in the window is terminal (L8) | a loss is pending or a failed re-admission is parked; returns before H6 | MH-02b (landed) | — |
 | H6 | resource ownership, poll and readiness (`core.rs`) | devices present | MH-02a (today's code) | — |
 | H7 | tick loop: accumulator capped by `pacing.tick_cap()` (stub: 4 ticks) | ACTIVE and admitted | MH-02a | — |
 | H7.1 | sample input: `touch.refresh`, `ui.take_input`, `input.sample` (`core.rs`, `touch.rs`) | each tick | MH-02a | today's code |
@@ -299,7 +299,7 @@ A newly prepared handle starts with OS state INACTIVE and no surface.
 | H10 | `ui_scale.paint(ui, world, anchors) -> dirty` inside `lab.time(Phase::Ui)` (`ui_scale.rs`) | render | MH-06 | today's full raster at logical size |
 | H11 | overlay upload inside `lab.time(Phase::Upload)` (`ui_scale.rs`) | render | MH-06 | today's full upload |
 | H12 | `quality.apply(renderer, &QualityFrame{interval_ms, render_ms, target_ms})` (`quality.rs`): the time since the previous rendered frame, the previous frame's H13 draw time and `1000 / pacing.preferred_rate()`; a changed frame cap goes to `pacing.set_frame_cap(fps)` (feeds H17) and a changed UI divisor to `ui_scale.set_quality_divisor(d)` (takes effect at the next H10) | render | PX-17 | nothing |
-| H13 | draw inside `lab.time(Phase::Render)`; a `Lost` status goes to `device_loss.lost()` | render | MH-02a draw, MH-02b loss | today's draw; fault on loss |
+| H13 | draw inside `lab.time(Phase::Render)`; a `Lost` status is counted through `device_loss` (`core.rs` `count_loss`) and re-admitted by the next H5 | render | MH-02a draw, MH-02b loss (landed) | — |
 | H14 | `share.capture(renderer, services)` (`share.rs`) | a `share.image` request is pending | MH-15 (with PX-21's capture) | nothing |
 | H15 | `lab.frame_end(t, ticks_run)`; development report when `lab.full_report_due(frames)` | every frame | SPK-2; MH-02b gates the report | today's report cadence |
 | H16 | `saves.autosave_due(active_ms)` | ACTIVE | MH-07 | nothing |

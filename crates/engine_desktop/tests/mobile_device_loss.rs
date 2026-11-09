@@ -291,6 +291,8 @@ fn three_losses_in_60s_recover() {
         assert!(now["renderer"].is_object(), "{now}");
         assert!(now["presented_frames"].as_u64().unwrap() <= 2, "{now}");
         assert_eq!(now["error"], Value::Null);
+        // Re-admission drops the UI raster cache so the new renderer gets a full upload.
+        assert_eq!(now["ui"]["invalidations"], loss, "{now}");
         assert!(harness.faults().is_empty());
     }
     t = frames(host, t, 20, 0.05);
@@ -499,6 +501,7 @@ fn memory_warning_keeps_simulation() {
         if warn {
             // The raster cache is rebuilt and uploaded again after the warning.
             assert!(done["ui"]["uploads"].as_u64() > uploads, "{done}");
+            assert_eq!(done["ui"]["invalidations"], 2, "{done}");
             assert!(done["renderer"].is_object());
         }
         done["checkpoint_hash"].clone()

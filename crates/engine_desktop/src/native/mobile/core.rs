@@ -1074,6 +1074,8 @@ impl Host {
                     ui_origin: kept.ui_origin,
                     ui_size: kept.ui_size,
                 });
+                // The new renderer has no overlay: the next H10/H11 must upload in full.
+                self.ui_scale.invalidate();
                 self.presented = false;
                 self.reset_clock();
                 Ok(())
