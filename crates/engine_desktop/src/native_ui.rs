@@ -518,8 +518,8 @@ impl NativeUi {
         elapsed_ms: u64,
     ) -> Result<&NativeUiFrame, String> {
         Self::validate(world)?;
-        if !raster_scale.is_finite() || !(0.25..=16.).contains(&raster_scale) {
-            return Err("Native UI raster scale must be 0.25..16".into());
+        if !raster_scale.is_finite() || raster_scale <= 0. || raster_scale > 16. {
+            return Err("Native UI raster scale must be above 0 and at most 16".into());
         }
         if width == 0
             || height == 0

@@ -624,4 +624,59 @@ mod tests {
         assert_eq!(scale.commit(&paint), Action::Full);
         assert_eq!((scale.stats().uploads, scale.stats().invalidations), (2, 0));
     }
+
+    #[test]
+    fn a_grid_scene_takes_the_receipt_k_as_its_divisor_and_ignores_the_raster_scale() {
+        const GRID: &str = "d8000000-0000-4000-8000-000000000001";
+        const BUTTON: &str = "d8000000-0000-4000-8000-000000000002";
+        let mut builder = engine_core::EngineBuilder::new();
+        builder.add_plugin(engine_features::FeaturesPlugin).unwrap();
+        let engine = builder
+            .build(
+                serde_json::from_value(serde_json::json!({"schema_version":1,
+                "id":"d8000000-0000-4000-8000-000000000000","label":"Grid",
+                "entities":{
+                    GRID:{"label":"Grid","parent":null,"components":{
+                        engine_features::UI_GRID:{"unit":"world"}}},
+                    BUTTON:{"label":"Button","parent":null,"components":{
+                        engine_features::UI:{"kind":"button","text":"","rect":[4,4,24,12],
+                            "background":[0.9,0.1,0.1,1.0]}}}}}))
+                .unwrap(),
+                1,
+            )
+            .unwrap();
+        // Safe area from point (0, 59) at 3x: 177 px. The receipt's origin is the pixel grid's.
+        let view = view([0, 59]);
+        let fit = Some(PixelFit {
+            k: 3,
+            origin: [650, 10],
+        });
+        let ui_surface = [1170, 2400];
+        let mut ui = NativeUi::new();
+        ui.set_device(Some(device(&view, ui_surface, fit)));
+        // The raster scale a divisor-4 setting would ask for; a grid frame paints in its own pixels.
+        let frame = ui
+            .render_scaled(
+                engine.world(),
+                view.size_pt,
+                view.scale as f32 / 4.,
+                &RasterOptions::default(),
+                &NativeUiImages::new(),
+                &UiWorldProjections::new(),
+            )
+            .unwrap();
+        let grid = frame.layout.grid.as_ref().expect("a grid report");
+        assert_eq!((frame.raster_scale, grid.divisor), (1., 3));
+
+        let mut scale = UiScale::new(UiRaster::default());
+        let plan = plan(&scale.raster, Some(3));
+        let paint = scale.account(frame, &view, plan);
+        let safe = origin_px(&view);
+        assert_eq!((paint.divisor, paint.nearest), (3, true));
+        assert_eq!(
+            paint.origin_px,
+            [safe[0] + grid.origin[0], safe[1] + grid.origin[1]]
+        );
+        assert_eq!(scale.stats().divisor, 3);
+    }
 }

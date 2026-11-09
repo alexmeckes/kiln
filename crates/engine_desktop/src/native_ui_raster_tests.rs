@@ -123,6 +123,33 @@ fn layout_is_in_points_and_the_raster_scales_exactly() {
     }
 }
 
+#[test]
+fn a_divisor_eight_raster_at_scale_one_paints_at_an_eighth() {
+    let engine = ui_fixture();
+    let frame = scaled(
+        &mut NativeUi::new(),
+        &engine,
+        0.125,
+        &RasterOptions::default(),
+    );
+    assert_eq!([frame.width, frame.height], [20, 15]);
+    assert_eq!(frame.rgba.len(), 20 * 15 * 4);
+    assert_eq!(frame.raster_scale, 0.125);
+    // Out of range or not a scale at all is still refused.
+    for bad in [0., -1., 16.5, f32::NAN, f32::INFINITY] {
+        let mut ui = NativeUi::new();
+        let refused = ui.render_scaled(
+            engine.world(),
+            [160, 120],
+            bad,
+            &RasterOptions::default(),
+            &images(),
+            &BTreeMap::new(),
+        );
+        assert!(refused.is_err(), "{bad}");
+    }
+}
+
 fn alpha_values(frame: &NativeUiFrame, first_row: u32) -> BTreeSet<u8> {
     frame
         .rgba
