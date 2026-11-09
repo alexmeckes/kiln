@@ -432,8 +432,15 @@ impl ProjectService {
                 )?))
             }
             ("POST", "/api/export") => {
-                let body: ExportBody = read_json(request)?;
+                let mut body: ExportBody = read_json(request)?;
                 let output = confined_path(self.project.root(), &body.output, true)?;
+                if let Some(icon) = &body.options.icon {
+                    body.options.icon = Some(confined_path(
+                        self.project.root(),
+                        &icon.to_string_lossy(),
+                        false,
+                    )?);
+                }
                 Ok(Reply::Json(self.project.export_with_options(
                     &body.path,
                     &self.web,

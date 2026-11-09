@@ -3,6 +3,7 @@
 use super::*;
 use std::{path::PathBuf, process::Command};
 mod gradle;
+mod icon;
 mod template;
 
 pub(super) fn validate_id(id: &str) -> Result<(), CliError> {
@@ -37,7 +38,17 @@ pub(super) fn package(
     if options.package == PackageKind::Aab {
         return package_template(project, relative, web, output, config, sdk, options);
     }
-    package_dev(project, relative, web, output, config, sdk)
+    package_dev(project, relative, web, output, config, sdk, options)
+}
+
+/// The icon directory of `--icon`, read before any build so that a bad directory
+/// is refused as cheaply as a bad flag.
+fn read_icon(options: &ExportOptions) -> Result<Option<icon::Icon>, CliError> {
+    options
+        .icon
+        .as_deref()
+        .map(|dir| icon::read(dir, options.package))
+        .transpose()
 }
 
 /// A fresh staging directory beside `output`, removed by `stage` unless renamed.
@@ -147,10 +158,22 @@ fn package_dev(
     output: &Path,
     mut config: engine_desktop::DesktopConfig,
     sdk: &Path,
+    options: &ExportOptions,
 ) -> Result<Value, CliError> {
+    let legacy = match read_icon(options)? {
+        Some(icon::Icon::Legacy(path)) => Some(path),
+        _ => None,
+    };
     stage(output, |staging| {
         let built = build_content(project, relative, web, staging, &mut config, sdk)?;
-        crate::toolchain::package_android_apk(sdk, project.root(), staging, &built.library)?;
+        crate::toolchain::package_android_apk(
+            sdk,
+            project.root(),
+            staging,
+            &built.library,
+            options.orientation.map(Orientation::name),
+            legacy.as_deref(),
+        )?;
         let apk = read_bounded(&staging.join("game.apk"), 384 * 1024 * 1024)?;
         let manifest = json!({"format_version":1,"package_kind":"android_player","runtime":"native","target":"android","abi":"arm64-v8a","min_sdk":26,"target_sdk":35,"signing":"development","app_id":config.app_id,"app_name":config.app_name,"apk":"game.apk","sha256":digest(&apk),"build":built.build,"content":built.exported["manifest"],"acceptance":"not_run"});
         publish(staging, output, manifest)
@@ -185,6 +208,7 @@ fn package_template(
     sdk: &Path,
     options: &ExportOptions,
 ) -> Result<Value, CliError> {
+    let icon = read_icon(options)?;
     let channel = options.channel;
     let params = template::Params {
         app_id: config.app_id.clone(),
@@ -192,7 +216,8 @@ fn package_template(
         marketing_version: config.app_version.clone(),
         build: options.build_number.unwrap_or(1),
         channel,
-        orientation: None,
+        orientation: options.orientation.map(|o| o.name().into()),
+        icon: icon.is_some(),
     };
     // Everything that can be refused cheaply is refused before the cross-build.
     let rendered = template::render(&sdk.join("hosts/native-android"), &params)?;
@@ -211,6 +236,9 @@ fn package_template(
         let tree = staging.join("project");
         template::write(&rendered, &tree)?;
         let main = tree.join("app/src/main");
+        if let Some(icon) = &icon {
+            icon.write_adaptive(&main.join("res"))?;
+        }
         fs::rename(staging.join("resources"), main.join("assets"))
             .map_err(|e| CliError::io(&main, e))?;
         let jni = main.join("jniLibs/arm64-v8a");
@@ -255,6 +283,7 @@ pub(super) fn warm_gradle_cache(sdk: &Path) -> Result<Value, CliError> {
         build: 1,
         channel: ReleaseChannel::Lab,
         orientation: None,
+        icon: false,
     };
     let rendered = template::render(&sdk.join("hosts/native-android"), &params)?;
     let missing = template::missing_wrapper(&rendered);

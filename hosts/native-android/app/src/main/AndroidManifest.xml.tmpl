@@ -7,6 +7,9 @@
         android:hasCode="true"
         android:allowBackup="false"
         android:appCategory="game"
+{{#if icon}}
+        android:icon="@mipmap/ic_launcher"
+{{/if}}
         android:theme="@style/EngineTheme">
 {{#if orientation}}
         <property android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY" android:value="true" />
@@ -14,7 +17,7 @@
         <activity
             android:name="android.app.NativeActivity"
             android:exported="true"
-            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|navigation|touchscreen|fontScale|locale|layoutDirection|colorMode|mcc|mnc|fontWeightAdjustment|grammaticalGender"
 {{#if orientation}}
             android:screenOrientation="{{orientation}}"
 {{/if}}

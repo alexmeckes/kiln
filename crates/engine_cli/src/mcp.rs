@@ -386,12 +386,17 @@ impl McpAdapter {
                     .as_object_mut()
                     .expect("MCP arguments are an object")
                     .remove("output");
-                self.project.export_with_options(
-                    &text("path")?,
-                    &self.web,
-                    &output,
-                    serde_json::from_value(options).map_err(crate::serialization_error)?,
-                )
+                let mut options: crate::export::ExportOptions =
+                    serde_json::from_value(options).map_err(crate::serialization_error)?;
+                if let Some(icon) = &options.icon {
+                    options.icon = Some(confined_path(
+                        self.project.root(),
+                        &icon.to_string_lossy(),
+                        false,
+                    )?);
+                }
+                self.project
+                    .export_with_options(&text("path")?, &self.web, &output, options)
             }
             _ => Err(CliError::new("unknown_tool", "Unknown tool", json!({}))),
         }

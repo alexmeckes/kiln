@@ -11,12 +11,19 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import shutil
 import tempfile
 import zipfile
 from xml.sax.saxutils import quoteattr
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'mobile'))
 from android_sdk import choose  # noqa: E402
+
+
+# Configuration changes the activity handles itself, so none of them recreates it. A wallpaper
+# or theme change can still recreate it; the Gradle template manifest holds the same list.
+CONFIG_CHANGES = ('orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|navigation|'
+                  'touchscreen|fontScale|locale|layoutDirection|colorMode|mcc|mnc|fontWeightAdjustment|grammaticalGender')
 
 
 def run(*args):
@@ -27,6 +34,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('resources', 'library', 'output', 'keystore'):
         parser.add_argument('--' + name, required=True, type=Path)
+    parser.add_argument('--orientation', choices=('portrait', 'landscape'))
+    parser.add_argument('--icon', type=Path, help='legacy launcher icon PNG')
     args = parser.parse_args()
     if args.output.exists():
         raise ValueError('APK output must be new')
@@ -53,11 +62,18 @@ def main():
 <item name="android:windowLayoutInDisplayCutoutMode">never</item>
 <item name="android:windowActionModeOverlay">true</item>
 </style></resources>''')
+        icon = ''
+        if args.icon:
+            mipmap = work / 'res/mipmap-xxxhdpi'
+            mipmap.mkdir()
+            shutil.copyfile(args.icon, mipmap / 'ic_launcher.png')
+            icon = ' android:icon="@mipmap/ic_launcher"'
+        orientation = f' android:screenOrientation="{args.orientation}"' if args.orientation else ''
         (work / 'AndroidManifest.xml').write_text(f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package={quoteattr(config['app_id'])} android:versionCode="1" android:versionName={quoteattr(config['app_version'])}>
 <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
 <uses-feature android:name="android.hardware.vulkan.version" android:version="4198400" android:required="true"/>
-<application android:label={quoteattr(config['app_name'])} android:hasCode="false" android:debuggable="true" android:allowBackup="false" android:extractNativeLibs="true" android:theme="@style/EngineTheme">
-<activity android:name="android.app.NativeActivity" android:exported="true" android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode" android:resizeableActivity="true">
+<application android:label={quoteattr(config['app_name'])} android:hasCode="false" android:debuggable="true" android:allowBackup="false" android:extractNativeLibs="true" android:theme="@style/EngineTheme"{icon}>
+<activity android:name="android.app.NativeActivity" android:exported="true" android:configChanges="{CONFIG_CHANGES}"{orientation} android:resizeableActivity="true">
 <meta-data android:name="android.app.lib_name" android:value="engine_android"/>
 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
 </activity></application></manifest>''')

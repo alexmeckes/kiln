@@ -191,6 +191,8 @@ pub(crate) fn package_android_apk(
     project: &Path,
     output: &Path,
     library: &Path,
+    orientation: Option<&str>,
+    icon: Option<&Path>,
 ) -> Result<(), CliError> {
     let mut command = Command::new("python3");
     command
@@ -203,6 +205,12 @@ pub(crate) fn package_android_apk(
         .arg(output.join("game.apk"))
         .arg("--keystore")
         .arg(project.join(".engine/android-debug.keystore"));
+    if let Some(orientation) = orientation {
+        command.args(["--orientation", orientation]);
+    }
+    if let Some(icon) = icon {
+        command.arg("--icon").arg(icon);
+    }
     run_command(command, &mut Vec::new(), CargoPhase::DesktopBuild)?;
     Ok(())
 }

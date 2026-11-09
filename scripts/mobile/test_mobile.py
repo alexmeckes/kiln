@@ -130,6 +130,30 @@ class PackageAndroid(unittest.TestCase):
             self.assertIn("targetSdkVersion:'35'", badging)
             self.assertIn("sdkVersion:'26'", badging)
             subprocess.run([tools / 'apksigner', 'verify', root / 'out/game.apk'], check=True, capture_output=True)
+            tree = subprocess.run([tools / 'aapt', 'dump', 'xmltree', root / 'out/game.apk', 'AndroidManifest.xml'], capture_output=True, text=True, check=True).stdout
+            self.assertNotIn('screenOrientation', tree)
+            self.assertNotIn('android:icon', tree)
+
+    @unittest.skipUnless((sdk / 'build-tools').is_dir() and os.environ.get('JAVA_HOME'), 'needs the Android SDK and JAVA_HOME (source scripts/mobile/env.sh)')
+    def test_portrait_icon_and_full_config_changes_pass_aapt(self):
+        choice = android_sdk.choose(self.sdk)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'res').mkdir()
+            (root / 'out').mkdir()
+            (root / 'res/desktop.json').write_text(json.dumps({'app_id': 'com.engine.mobilefixture', 'app_version': '0.1.0', 'app_name': 'Fixture'}))
+            (root / 'lib.so').write_bytes(b'\0' * 2048)
+            subprocess.run([sys.executable, SCRIPTS / 'package-android.py', '--resources', root / 'res', '--library', root / 'lib.so',
+                            '--output', root / 'out/game.apk', '--keystore', root / 'out/dev.keystore', '--orientation', 'portrait',
+                            '--icon', SCRIPTS / 'fixtures/android-icon/icon.png'], check=True, capture_output=True, timeout=120,
+                           env=dict(os.environ, ANDROID_HOME=str(self.sdk)), cwd=SCRIPTS)
+            tools = self.sdk / 'build-tools' / choice['build_tools']
+            tree = subprocess.run([tools / 'aapt', 'dump', 'xmltree', root / 'out/game.apk', 'AndroidManifest.xml'], capture_output=True, text=True, check=True).stdout
+            # aapt prints `android:configChanges(0x0101001f)=(type 0x11)0x5000ffff`
+            self.assertRegex(tree, r'configChanges\(\w+\)=\(type 0x11\)0x5000ffff')
+            self.assertRegex(tree, r'screenOrientation\(\w+\)=\(type 0x10\)0x1')
+            badging = subprocess.run([tools / 'aapt', 'dump', 'badging', root / 'out/game.apk'], capture_output=True, text=True, check=True).stdout
+            self.assertIn("application-icon-640:'res/mipmap-xxxhdpi-v4/ic_launcher.png'", badging)
 
 
 class CrashMarkers(unittest.TestCase):

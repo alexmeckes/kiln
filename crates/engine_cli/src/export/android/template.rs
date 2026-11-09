@@ -45,6 +45,8 @@ pub(super) struct Params {
     /// `portrait` or `landscape` locks the activity (the engine keeps no default,
     /// EI-012); unset renders neither the attribute nor the large-screen property.
     pub orientation: Option<String>,
+    /// The export adds an `ic_launcher` adaptive icon to `res`.
+    pub icon: bool,
 }
 
 pub(super) struct RenderedFile {
@@ -113,6 +115,7 @@ fn variables(
         ));
     }
     vars.insert("orientation", orientation.into());
+    vars.insert("icon", if params.icon { "1" } else { "" }.into());
     // Host modules arrive with the fragment merger; v0 starts none.
     vars.insert("modules", String::new());
     Ok(vars)
@@ -327,6 +330,7 @@ mod tests {
             build: 1,
             channel,
             orientation: None,
+            icon: false,
         }
     }
     fn golden(name: &str, actual: &[u8]) {
@@ -417,6 +421,48 @@ mod tests {
         let text = String::from_utf8_lossy(file(&locked, manifest)).into_owned();
         assert!(text.contains(r#"android:screenOrientation="portrait""#));
         assert!(text.contains("PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY"));
+    }
+
+    #[test]
+    fn icon_attribute_renders_only_when_set() {
+        let manifest = "app/src/main/AndroidManifest.xml";
+        let text = |icon| {
+            let mut params = params(ReleaseChannel::Lab);
+            params.icon = icon;
+            let rendered = render(&template_dir(), &params).unwrap();
+            String::from_utf8_lossy(file(&rendered, manifest)).into_owned()
+        };
+        assert!(!text(false).contains("android:icon"));
+        assert!(text(true).contains(r#"android:icon="@mipmap/ic_launcher""#));
+    }
+
+    #[test]
+    fn config_changes_match_on_both_routes() {
+        const NAMES: &str = "orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|navigation|touchscreen|fontScale|locale|layoutDirection|colorMode|mcc|mnc|fontWeightAdjustment|grammaticalGender";
+        let value = |text: &str| -> String {
+            let (_, rest) = text.split_once("configChanges=\"").expect("configChanges");
+            rest.split_once('"').expect("closing quote").0.to_owned()
+        };
+        let rendered = render(&template_dir(), &params(ReleaseChannel::Lab)).unwrap();
+        let manifest = String::from_utf8_lossy(file(&rendered, "app/src/main/AndroidManifest.xml"))
+            .into_owned();
+        let script = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/package-android.py"),
+        )
+        .unwrap();
+        // The script holds the list as two adjacent string literals in a constant.
+        let (_, constant) = script.split_once("CONFIG_CHANGES = (").unwrap();
+        let joined: String = constant
+            .split_once(')')
+            .unwrap()
+            .0
+            .split('\'')
+            .skip(1)
+            .step_by(2)
+            .collect();
+        assert_eq!(value(&manifest), NAMES);
+        assert_eq!(joined, NAMES);
+        assert_eq!(NAMES.split('|').count(), 18);
     }
 
     #[test]
