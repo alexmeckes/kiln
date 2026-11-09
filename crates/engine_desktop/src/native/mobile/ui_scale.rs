@@ -47,7 +47,8 @@ pub(crate) struct UiScaleStats {
     pub divisor: u32,
     /// Raster pixels per layout point.
     pub raster_scale: f32,
-    /// `invalidate()` calls (memory warning, renderer re-admission, surface changes).
+    /// `invalidate()` calls: overlays lost while the host kept its devices (memory warnings and
+    /// renderer re-admission after a loss). An attach or a resume does not count.
     pub invalidations: u64,
 }
 
@@ -424,6 +425,12 @@ impl UiScale {
     /// warnings). The painter's own raster stays; only the copy kept for diffing is released.
     pub fn invalidate(&mut self) {
         self.stats.invalidations += 1;
+        self.forget_overlay();
+    }
+    /// The devices were opened afresh (an attach or a resume after a release): the new renderer
+    /// holds no overlay, so the next frame uploads in full. Not counted as an invalidation, which
+    /// counts overlays lost while the host kept its devices (losses and memory warnings).
+    pub fn forget_overlay(&mut self) {
         self.uploaded = None;
         self.previous = Vec::new();
         self.previous_size = [0; 2];
@@ -598,5 +605,23 @@ mod tests {
         scale.invalidate();
         let paint = scale.account(&first, &view, plan);
         assert_eq!(scale.commit(&paint), Action::Full);
+        assert_eq!(scale.stats().invalidations, 1);
+    }
+
+    #[test]
+    fn freshly_opened_devices_upload_in_full_without_counting_an_invalidation() {
+        let mut scale = UiScale::new(UiRaster::default());
+        let view = view([0, 0]);
+        let plan = plan(&scale.raster, None);
+        let first = frame(200, 150, 1);
+        let paint = scale.account(&first, &view, plan);
+        assert_eq!(scale.commit(&paint), Action::Full);
+
+        // A resume opens a new renderer: the unchanged key must not be skipped against it.
+        scale.forget_overlay();
+        let paint = scale.account(&first, &view, plan);
+        assert!(paint.changed);
+        assert_eq!(scale.commit(&paint), Action::Full);
+        assert_eq!((scale.stats().uploads, scale.stats().invalidations), (2, 0));
     }
 }

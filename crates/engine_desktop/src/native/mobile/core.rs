@@ -1007,8 +1007,9 @@ impl Host {
             ui_origin: [0, 0],
             ui_size: [0, 0],
         });
-        // The new renderer has no overlay: the next H10/H11 must upload in full.
-        self.ui_scale.invalidate();
+        // The new renderer has no overlay: the next H10/H11 must upload in full. An attach or a
+        // resume is not a loss, so it does not count as an invalidation.
+        self.ui_scale.forget_overlay();
         self.device_loss.readmitted();
         self.diag.resumes += 1;
         self.reset_clock();

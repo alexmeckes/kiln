@@ -467,6 +467,8 @@ fn resume_uploads_the_ui_in_full() {
     let ui = report(host)["ui"].clone();
     assert!(ui["uploads"].as_u64().unwrap() > before, "{ui}");
     assert_eq!(ui["last_dirty"], json!([0, 0, 780, 1688]), "{ui}");
+    // The attach and the resume are not device losses or memory warnings.
+    assert_eq!(ui["invalidations"], 0, "{ui}");
     unsafe { engine_host_destroy(host) };
 }
 
