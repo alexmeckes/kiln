@@ -207,7 +207,10 @@ impl ValidationSchedule {
     /// Read every step under either policy, so a policy switch never compares against a
     /// stale baseline. Watermarks are O(1).
     pub(crate) fn read_marks(&self, world: &EngineWorld) -> Vec<[u64; 3]> {
-        self.watermarks.iter().map(|(_, read)| read(world)).collect()
+        self.watermarks
+            .iter()
+            .map(|(_, read)| read(world))
+            .collect()
     }
     /// Which forced point, if any, makes this step Full. `tick` is the world tick before
     /// the increment; `marks` are this step's watermark values (`read_marks`).

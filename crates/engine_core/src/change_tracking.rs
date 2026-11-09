@@ -300,7 +300,8 @@ impl EngineWorld {
         self.resources.get(CHANGE_TRACKING)?.downcast_ref()
     }
     fn change_tracking_mut(&mut self) -> Option<&mut ChangeTracking> {
-        self.tick_dirty.touch_resource(TypeId::of::<ChangeTracking>());
+        self.tick_dirty
+            .touch_resource(TypeId::of::<ChangeTracking>());
         self.resources.get_mut(CHANGE_TRACKING)?.downcast_mut()
     }
     pub fn change_revision(&self) -> Result<u64, ChangeReadError> {

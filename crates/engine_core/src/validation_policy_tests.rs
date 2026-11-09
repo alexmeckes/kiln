@@ -108,7 +108,11 @@ fn driver(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
     }
     Ok(())
 }
-fn host(world: &mut EngineWorld, _: &host_channels::HostBoundary, _: &[InputMessage]) -> Result<(), String> {
+fn host(
+    world: &mut EngineWorld,
+    _: &host_channels::HostBoundary,
+    _: &[InputMessage],
+) -> Result<(), String> {
     let call = HANDLER_CALLS.with(|calls| {
         calls.set(calls.get() + 1);
         calls.get()
@@ -316,7 +320,11 @@ fn periodic_invalid_write_faults_by_next_full() {
             );
             let expected = (k..).find(|t| (t + 1) % every == 0).unwrap();
             assert!(expected <= k + every - 1);
-            assert_eq!(fault_tick(&mut e, 200), Some(expected), "every {every} k {k}");
+            assert_eq!(
+                fault_tick(&mut e, 200),
+                Some(expected),
+                "every {every} k {k}"
+            );
             let receipt = e.validation_receipt();
             assert_eq!(receipt.last_reason, ForcedValidation::Schedule);
             assert_eq!(receipt.last_full_tick, expected + 1);
@@ -405,7 +413,10 @@ fn policy_survives_restore_pause_toggle_and_candidates() {
     rising(&mut e);
     let checkpoint = e.checkpoint().unwrap();
     e.restore(checkpoint.clone()).unwrap();
-    assert_eq!(e.validation_receipt().last_reason, ForcedValidation::Restore);
+    assert_eq!(
+        e.validation_receipt().last_reason,
+        ForcedValidation::Restore
+    );
     rising(&mut e);
     e = e.restored_candidate(checkpoint).unwrap();
     rising(&mut e);
@@ -427,10 +438,7 @@ fn policy_survives_restore_pause_toggle_and_candidates() {
     // Simulation::saved_candidate goes through restored_candidate; the receipt is never state.
     assert_eq!(
         e.checkpoint().unwrap().catalog_hash,
-        builder_with(true)
-            .build(scene(), 7)
-            .unwrap()
-            .catalog_hash()
+        builder_with(true).build(scene(), 7).unwrap().catalog_hash()
     );
 }
 
@@ -464,7 +472,11 @@ fn touched_resource_validator_runs_each_step() {
         let audit = AUDIT_CHECKS.with(Cell::get);
         step(&mut e).unwrap();
         assert_eq!(COUNTER_CHECKS.with(Cell::get), counter + 1);
-        assert_eq!(AUDIT_CHECKS.with(Cell::get), audit, "untouched resources wait for Full");
+        assert_eq!(
+            AUDIT_CHECKS.with(Cell::get),
+            audit,
+            "untouched resources wait for Full"
+        );
         assert!(e.last_component_check().resources.contains(&COUNTER.into()));
     }
     let mut e = engine(
@@ -531,7 +543,11 @@ fn host_channel_message_forces_full() {
     }
     let error = e.step(input(false, true)).unwrap_err();
     assert!(error.contains("Mark 13"), "{error}");
-    assert_eq!(e.tick(), 4, "restore validators run after the tick increment");
+    assert_eq!(
+        e.tick(),
+        4,
+        "restore validators run after the tick increment"
+    );
     assert_eq!(
         e.validation_receipt().last_reason,
         ForcedValidation::HostMessage
@@ -656,7 +672,10 @@ fn validate_full_faults_the_session() {
     step(&mut e).unwrap();
     let receipt = e.validate_full().unwrap();
     assert_eq!(receipt.last_reason, ForcedValidation::Explicit);
-    assert_eq!(receipt.skipped_since_full, 1, "the step counter is not reset");
+    assert_eq!(
+        receipt.skipped_since_full, 1,
+        "the step counter is not reset"
+    );
     step(&mut e).unwrap();
     assert!(e.validate_full().is_err());
     assert!(e.snapshot().unwrap().fault.is_some());
@@ -698,7 +717,10 @@ fn policy_changes_no_identity_hash_or_checkpoint_byte() {
     assert_eq!(full.catalog(), partial.catalog());
     // Watermarks are host configuration, not catalog identity (EI-004).
     assert_eq!(
-        builder_with(false).build(scene(), 7).unwrap().catalog_hash(),
+        builder_with(false)
+            .build(scene(), 7)
+            .unwrap()
+            .catalog_hash(),
         full.catalog_hash()
     );
     for tick in 1..=180 {
@@ -732,8 +754,14 @@ fn for_build_is_full_under_debug_assertions() {
     for bad in ["periodic:0", "periodic:601", "periodic", "sometimes"] {
         assert!(ValidationPolicy::parse(bad).is_err(), "{bad}");
     }
-    assert_eq!(serde_json::to_value(periodic(300)).unwrap(), json!({"periodic": 300}));
-    assert_eq!(serde_json::to_value(ValidationPolicy::Full).unwrap(), json!("full"));
+    assert_eq!(
+        serde_json::to_value(periodic(300)).unwrap(),
+        json!({"periodic": 300})
+    );
+    assert_eq!(
+        serde_json::to_value(ValidationPolicy::Full).unwrap(),
+        json!("full")
+    );
     assert!(serde_json::from_value::<ValidationPolicy>(json!({"periodic": 0})).is_err());
     assert!(serde_json::from_value::<ValidationPolicy>(json!({"periodic": 601})).is_err());
     let mut e = engine(ValidationPolicy::Full, Plan::default());
@@ -775,7 +803,10 @@ fn tick_dirty_marks_get_mut_insert_remove_query_and_resource_mut() {
     assert!(changed(&e).contains(&(A.to_owned(), LINK.to_owned())));
     assert_eq!(e.world.touched_resources().count(), 0);
     e.world.resource_mut::<Counter>().unwrap();
-    assert_eq!(e.world.touched_resources().collect::<Vec<_>>(), vec![COUNTER]);
+    assert_eq!(
+        e.world.touched_resources().collect::<Vec<_>>(),
+        vec![COUNTER]
+    );
     assert_eq!(
         e.world.changed_entities().collect::<Vec<_>>(),
         vec![A, B, C]

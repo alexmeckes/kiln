@@ -337,7 +337,9 @@ fn prepare_in(mut config: Config, root: &Path) -> Result<Prepared> {
         recovery,
     } = saves.restore(runtime)?;
     // After the restore, on the runtime this host keeps; every candidate inherits it.
-    runtime.set_validation_policy(validation_policy(config.flags & EH_FLAG_DEV_DIAGNOSTICS != 0)?)?;
+    runtime.set_validation_policy(validation_policy(
+        config.flags & EH_FLAG_DEV_DIAGNOSTICS != 0,
+    )?)?;
     validate(&runtime)?;
     let info = HostInfo {
         platform: config.platform,

@@ -154,13 +154,11 @@ pub fn install(builder: &mut EngineBuilder, manifest: PlatformManifest) -> Resul
 
 /// `[requests.serial, effects.serial, desired.revision]` of `engine.platform@1`.
 fn outbound_watermark(world: &engine_core::EngineWorld) -> [u64; 3] {
-    world
-        .resource::<PlatformState>()
-        .map_or([0; 3], |state| {
-            [
-                state.requests.serial,
-                state.effects.serial,
-                state.desired.revision,
-            ]
-        })
+    world.resource::<PlatformState>().map_or([0; 3], |state| {
+        [
+            state.requests.serial,
+            state.effects.serial,
+            state.desired.revision,
+        ]
+    })
 }

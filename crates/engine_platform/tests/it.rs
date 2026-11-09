@@ -28,6 +28,8 @@ pub mod requests;
 pub mod services;
 #[path = "state_bounds.rs"]
 pub mod state_bounds;
+#[path = "validation_forced.rs"]
+pub mod validation_forced;
 
 #[test]
 fn every_test_file_is_built() {

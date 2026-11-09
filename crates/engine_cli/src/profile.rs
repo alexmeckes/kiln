@@ -67,7 +67,11 @@ impl ProfileRequest {
             ));
         }
         self.validation.check().map_err(|error| {
-            CliError::new("profile_validation", error, json!({"maximum":engine_core::validation_policy::MAX_VALIDATION_EVERY}))
+            CliError::new(
+                "profile_validation",
+                error,
+                json!({"maximum":engine_core::validation_policy::MAX_VALIDATION_EVERY}),
+            )
         })?;
         if self.validation != ValidationPolicy::Full && self.scenario.mode == ScenarioMode::Session
         {

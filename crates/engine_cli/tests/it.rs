@@ -106,6 +106,8 @@ pub mod transaction_transports;
 pub mod ui_observation;
 #[path = "ui_widgets.rs"]
 pub mod ui_widgets;
+#[path = "validation_policy_fixtures.rs"]
+pub mod validation_policy_fixtures;
 #[path = "workflows.rs"]
 pub mod workflows;
 #[path = "worlds.rs"]

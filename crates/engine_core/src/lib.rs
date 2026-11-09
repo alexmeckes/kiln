@@ -70,11 +70,11 @@ pub mod time;
 pub mod typed_queries;
 pub mod validation_policy;
 pub mod value_modifiers;
+pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
 pub use tick_dirty::ComponentCheck;
 pub use validation_policy::{
     ForcedValidation, ValidationPolicy, ValidationReceipt, ValidationWatermark,
 };
-pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
 pub const CORE_VERSION: &str = "generic-kernel-v3";
 mod extensions;
 pub mod numeric;
@@ -2463,20 +2463,17 @@ impl Engine {
         let marks = self.validation.read_marks(&self.world);
         let tick_after = self.world.tick + u64::from(gameplay_admitted);
         let periodic = self.validation.is_periodic();
-        let full = self.validation.decide(
-            &marks,
-            self.world.tick,
-            gameplay_admitted,
-            host_message,
-        );
+        let full = self
+            .validation
+            .decide(&marks, self.world.tick, gameplay_admitted, host_message);
         let full = full.map(|reason| self.validation.begin_full(reason, tick_after));
         if full.is_some() {
             if periodic {
                 profiling::skip_phase(&mut profiler, "component_validation");
             }
-            if let Err(error) =
-                profiling::observe_phase(&mut profiler, "world_validation", || self.world.validate())
-            {
+            if let Err(error) = profiling::observe_phase(&mut profiler, "world_validation", || {
+                self.world.validate()
+            }) {
                 self.fault = Some(error.clone());
                 return Err(error);
             }
