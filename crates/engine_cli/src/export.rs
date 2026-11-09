@@ -460,6 +460,7 @@ pub(crate) fn desktop_config(
         },
         width: options.width.unwrap_or(1280),
         height: options.height.unwrap_or(720),
+        ui_raster: engine_desktop::UiRaster::default(),
         payloads: Vec::new(),
     };
     // Payload membership is checked after staging. Validate metadata here using

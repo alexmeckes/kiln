@@ -9,7 +9,13 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def prepare(project, modal=False, ui_grid=False, presentation_surfaces=False):
+PIXEL_PIPELINE = {
+    'hdr': 'off', 'post': {'tone_mapping': 'none', 'exposure': 1, 'fxaa': False},
+    'pixel': {'pixel_world_size': 0.0260417, 'min_internal': [240, 480], 'max_internal': [420, 760]},
+}
+
+
+def prepare(project, modal=False, ui_grid=False, presentation_surfaces=False, pixel=False):
     project.mkdir(parents=True, exist_ok=False)
     (project / 'scenes').mkdir()
     shutil.copy2(ROOT / 'examples/arena.scene.json', project / 'scenes/main.scene.json')
@@ -57,10 +63,15 @@ def prepare(project, modal=False, ui_grid=False, presentation_surfaces=False):
                 'engine.ui@1': {'kind': 'panel', 'rect': [20, 270, 128, 96]},
                 'engine.ui_mask@1': {'kind': 'ellipse'},
                 'engine.ui_viewport@1': {'view': 'preview'},
-                'engine.render_pipeline@1': {'views': [{'id': 'preview', 'size': [128, 128],
+                'engine.render_pipeline@1': {**(PIXEL_PIPELINE if pixel else {}), 'views': [{'id': 'preview', 'size': [128, 128],
                     'camera': {'projection': 'orthographic', 'target': [0, 0, 0], 'yaw': 0.4, 'pitch': 0.5, 'distance': 12, 'ortho_height': 8},
                     'rect': [0, 0, 1, 1], 'opacity': 0}]},
             }}})
+    elif pixel:
+        operations.append({'op': 'entity.create', 'document_id': observed['document_id'],
+            'entity_id': 'ec000000-0000-4000-8000-000000000022',
+            'entity': {'label': 'Pixel mode', 'parent': None, 'components': {
+                'engine.render_pipeline@1': PIXEL_PIPELINE}}})
     if ui_grid:
         operations.append({'op': 'entity.create', 'document_id': observed['document_id'],
             'entity_id': 'ec000000-0000-4000-8000-000000000020',
@@ -88,5 +99,6 @@ if __name__ == '__main__':
     )
     parser.add_argument('--ui-grid', action='store_true', help='Exercise shared integer UI raster and touch mapping')
     parser.add_argument('--presentation-surfaces', action='store_true', help='Exercise geometric masks and a live UI camera viewport')
+    parser.add_argument('--pixel', action='store_true', help='Turn on render_pipeline.pixel so the UI grid takes the receipt k (with --ui-grid)')
     args = parser.parse_args()
-    prepare(args.project.resolve(), modal=args.modal, ui_grid=args.ui_grid, presentation_surfaces=args.presentation_surfaces)
+    prepare(args.project.resolve(), modal=args.modal, ui_grid=args.ui_grid, presentation_surfaces=args.presentation_surfaces, pixel=args.pixel)

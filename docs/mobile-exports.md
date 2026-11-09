@@ -187,3 +187,19 @@ callbacks produced nonzero samples, disk saves survived relaunch, and all 26
 captured states matched Wasm. The earlier locked-session failure is retained in
 the acceptance record. This check does not establish physical Android performance
 or the separate native world/page-streaming and packaged-export acceptance routes.
+
+## UI raster (`ui_raster`)
+
+The mobile hosts paint the UI at the device scale, not at logical size stretched to the
+surface ([device-scale UI rasterization](mobile-hosts.md#device-scale-ui-rasterization)).
+The package's `desktop.json` takes an optional `ui_raster` object (absent means
+`{"mode":"device"}`, and packages without it keep today's bytes): `mode` is `device`,
+`divisor` (with `divisor` 1..8 and `filter` `nearest` or `linear`), `world` or
+`world_half`, plus `aliased_fonts` (at most 16 families, as `UiTextReport.font` reports
+them) and `nearest_images` (at most 256 texture hashes). Until a release manifest table
+carries it, no export command sets it; the CLI writes the default. The hosts read the
+pixel receipt `k` only after a drawn frame while it is stale, never per frame, and an
+`engine.ui_grid@1` scene always rasterizes at its own pixels and draws them ×`d` nearest.
+The development report's `ui` key counts `rasters`, `uploads`, `skipped`, `upload_bytes`,
+`last_dirty`, `divisor` and `raster_scale`; an idle UI adds none to `rasters` or
+`uploads`.

@@ -1,39 +1,242 @@
-//! Device-scale UI rasterization and upload (H10, H11; MH-06). The stub is today's behavior: the
-//! raster is made at logical size, copied at the safe-area origin and uploaded in full every frame.
+//! Device-scale UI rasterization and upload (H10, H11; MH-06). Layout stays in points; the raster
+//! is painted at the device scale divided by the setting's divisor (or, for an `engine.ui_grid@1`
+//! scene, at the grid's own pixels), and the GPU draws it back ×divisor from the safe-area origin.
+//! A frame whose content key is unchanged does no work; a changed one uploads only the 64×64
+//! tiles that differ from the raster the overlay already holds.
 use super::{core::UiViewport, world_ui::UiWorldProjections};
 use crate::{
-    Result,
-    native_ui::{NativeUi, NativeUiFrame, NativeUiImages},
+    Result, UiRaster, UiRasterFilter, UiRasterMode,
+    native_ui::{NativeUi, NativeUiFrame, NativeUiImages, PixelFit, RasterOptions},
 };
 use engine_core::EngineWorld;
 use engine_render::SceneRenderer;
 use serde::Serialize;
 
+const TILE: u32 = 64;
+/// `NativeUi`'s limits (4,096 per side, 8 Mi pixels): a larger raster takes a larger divisor.
+const MAX_SIDE: u32 = 4096;
+const MAX_PIXELS: u64 = 8 * 1024 * 1024;
+
 /// What H10 produced and H11 uploads. Borrows the painter's frame; no pixels are copied.
 pub(crate) struct UiPaint<'a> {
     frame: &'a NativeUiFrame,
     view: UiViewport,
-    /// The safe area in physical pixels.
-    ui_surface: [u32; 2],
+    /// Where the raster goes: top-left in surface pixels, the ×divisor and the sampler.
+    origin_px: [u32; 2],
+    divisor: u32,
+    nearest: bool,
+    key: ContentKey,
+    /// The overlay must change (a new content key, or the cache was dropped).
+    pub changed: bool,
+    /// The raster rectangle `[x, y, w, h]` that differs from the overlay's; `None` when none does.
+    pub dirty: Option<[u32; 4]>,
 }
 
 #[derive(Serialize, Default, Clone, Copy)]
 pub(crate) struct UiScaleStats {
+    /// Frames whose UI was painted (the painter's display list or parameters changed).
     pub rasters: u64,
+    /// Uploads that reached the renderer, full or partial.
     pub uploads: u64,
-    /// `invalidate()` calls (memory warning, renderer re-admission); the stub has no cache to drop.
+    /// Frames that needed no upload.
+    pub skipped: u64,
+    pub upload_bytes: u64,
+    /// The last uploaded raster rectangle `[x, y, w, h]`.
+    pub last_dirty: Option<[u32; 4]>,
+    /// The raster-to-surface divisor in use (a grid scene's own `d`).
+    pub divisor: u32,
+    /// Raster pixels per layout point.
+    pub raster_scale: f32,
+    /// `invalidate()` calls (memory warning, renderer re-admission, surface changes).
     pub invalidations: u64,
 }
 
+/// Everything that decides what the overlay shows. Equal keys mean an equal overlay.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct ContentKey {
+    paint: [u8; 32],
+    surface_px: [u32; 2],
+    origin_px: [u32; 2],
+    size_pt: [u32; 2],
+    divisor: u32,
+    nearest: bool,
+    fit: Option<(u32, [i32; 2])>,
+}
+
+/// How a setting maps onto this surface.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Plan {
+    divisor: u32,
+    /// Paint rect edges and text baselines on whole raster pixels.
+    snap: bool,
+    /// Draw the raster ×divisor with the nearest sampler.
+    nearest: bool,
+}
+
+/// The divisor table (mobile-hosts.md "Device-scale UI rasterization"): `k` is the pixel mode's
+/// integer fit, `None` while pixel mode is off or the receipt is not read yet.
+fn plan(raster: &UiRaster, k: Option<u32>) -> Plan {
+    let pixel = |divisor: u32, nearest| Plan {
+        divisor: divisor.max(1),
+        snap: true,
+        nearest,
+    };
+    match (raster.mode, k) {
+        (UiRasterMode::Divisor, k) => {
+            let n = raster.divisor.unwrap_or(1);
+            pixel(
+                k.map_or(n, |k| n.min(k)),
+                raster.filter == UiRasterFilter::Nearest,
+            )
+        }
+        (UiRasterMode::World, Some(k)) => pixel(k, true),
+        (UiRasterMode::WorldHalf, Some(k)) => pixel((k / 2).max(1), true),
+        _ => Plan {
+            divisor: 1,
+            snap: false,
+            nearest: false,
+        },
+    }
+}
+
+/// The smallest divisor at least `divisor` whose raster fits the overlay limits.
+fn bounded_divisor(surface: [u32; 2], divisor: u32) -> u32 {
+    (divisor.max(1)..)
+        .find(|d| {
+            let side = surface.map(|v| v.div_ceil(*d));
+            side.iter().all(|s| *s <= MAX_SIDE)
+                && u64::from(side[0]) * u64::from(side[1]) <= MAX_PIXELS
+        })
+        .unwrap_or(divisor)
+}
+
+/// The UI layout device: the safe area as the surface, and the pixel receipt's grid origin
+/// relative to the safe-area origin.
+fn device(
+    view: &UiViewport,
+    ui_surface: [u32; 2],
+    fit: Option<PixelFit>,
+) -> engine_features::UiLayoutDevice {
+    let origin = origin_px(view).map(|v| v as i32);
+    PixelFit::device(
+        fit.map(|fit| PixelFit {
+            k: fit.k,
+            origin: [fit.origin[0] - origin[0], fit.origin[1] - origin[1]],
+        }),
+        ui_surface,
+        view.scale as f32,
+    )
+}
+
+fn origin_px(view: &UiViewport) -> [u32; 2] {
+    view.origin_pt
+        .map(|v| (f64::from(v) * view.scale).round() as u32)
+}
+
+/// The pixel receipt (`capabilities_json()["pixel"]`) read lazily: it has a fit only after a
+/// frame was drawn with the current pipeline and surface, so it is re-read once after a drawn
+/// frame while stale, never per frame. Mirrors the desktop window's `pixel_fit_stale`.
+struct FitCache {
+    fit: Option<PixelFit>,
+    stale: bool,
+    /// The renderer's frame count when the overlay was last uploaded (before that frame's draw).
+    frames: u32,
+}
+impl FitCache {
+    fn new() -> Self {
+        Self {
+            fit: None,
+            stale: true,
+            frames: 0,
+        }
+    }
+    /// After a draw: re-read the receipt when stale and a frame was really drawn since the last
+    /// upload. Returns whether the fit changed.
+    fn refresh(&mut self, frames: u32, receipt: impl FnOnce() -> Option<PixelFit>) -> bool {
+        if !self.stale || frames == self.frames {
+            return false;
+        }
+        self.stale = false;
+        let fit = receipt();
+        std::mem::replace(&mut self.fit, fit) != fit
+    }
+}
+
+/// The rectangle of 64×64 tiles that differ, as `[x, y, w, h]`; `None` when the rasters are equal.
+/// Both slices are `size[0]` × `size[1]` RGBA.
+fn dirty_rect(previous: &[u8], current: &[u8], size: [u32; 2]) -> Option<[u32; 4]> {
+    let [width, height] = size;
+    let stride = width as usize * 4;
+    let mut bounds: Option<[u32; 4]> = None; // min/max tile x, min/max tile y
+    for ty in 0..height.div_ceil(TILE) {
+        let rows = ty * TILE..((ty + 1) * TILE).min(height);
+        for tx in 0..width.div_ceil(TILE) {
+            let columns = (tx * TILE) as usize * 4..(((tx + 1) * TILE).min(width)) as usize * 4;
+            let differs = rows.clone().any(|y| {
+                let row = y as usize * stride;
+                previous[row + columns.start..row + columns.end]
+                    != current[row + columns.start..row + columns.end]
+            });
+            if differs {
+                let [x0, x1, y0, y1] = bounds.unwrap_or([tx, tx, ty, ty]);
+                bounds = Some([x0.min(tx), x1.max(tx), y0.min(ty), y1.max(ty)]);
+            }
+        }
+    }
+    bounds.map(|[x0, x1, y0, y1]| {
+        let (x, y) = (x0 * TILE, y0 * TILE);
+        [
+            x,
+            y,
+            ((x1 + 1) * TILE).min(width) - x,
+            ((y1 + 1) * TILE).min(height) - y,
+        ]
+    })
+}
+
+/// What `upload` sends, decided without a device.
+#[derive(Debug, PartialEq)]
+enum Action {
+    Nothing,
+    Full,
+    Region([u32; 4]),
+}
+
 pub(crate) struct UiScale {
-    overlay: Vec<u8>,
+    raster: UiRaster,
+    options: RasterOptions,
     stats: UiScaleStats,
+    fit: FitCache,
+    /// The raster the overlay holds, kept to diff the next one against.
+    previous: Vec<u8>,
+    previous_size: [u32; 2],
+    /// The key of the overlay's content; `None` after `invalidate()`.
+    uploaded: Option<ContentKey>,
+    painted: Option<[u8; 32]>,
+    /// The viewport the fit was last read for.
+    viewport: Option<([u32; 2], [u32; 2], u64)>,
+    region: Vec<u8>,
+    warned: bool,
 }
 impl UiScale {
-    pub fn new() -> Self {
+    pub fn new(raster: UiRaster) -> Self {
+        let options = RasterOptions {
+            aliased_fonts: raster.aliased_fonts.iter().cloned().collect(),
+            nearest_images: raster.nearest_images.iter().cloned().collect(),
+            snap: false,
+        };
         Self {
-            overlay: Vec::new(),
+            raster,
+            options,
             stats: UiScaleStats::default(),
+            fit: FitCache::new(),
+            previous: Vec::new(),
+            previous_size: [0; 2],
+            uploaded: None,
+            painted: None,
+            viewport: None,
+            region: Vec::new(),
+            warned: false,
         }
     }
     /// H10: lay out and raster the UI for the safe area.
@@ -48,28 +251,134 @@ impl UiScale {
         let ui_surface = view
             .size_pt
             .map(|v| (f64::from(v) * view.scale).round().max(1.) as u32);
-        ui.set_device(Some(engine_features::UiLayoutDevice {
-            surface: ui_surface,
-            scale: view.scale as f32,
-            pixel_k: None,
-            align: [0; 2],
-        }));
-        let frame = ui.render_with_projected_images(
+        let viewport = (view.surface_px, view.size_pt, view.scale.to_bits());
+        if self.viewport.replace(viewport) != Some(viewport) {
+            self.fit.stale = true;
+        }
+        let mut plan = plan(&self.raster, self.fit.fit.map(|fit| fit.k));
+        let bounded = bounded_divisor(ui_surface, plan.divisor);
+        if bounded != plan.divisor {
+            if !std::mem::replace(&mut self.warned, true) {
+                eprintln!(
+                    "Native UI: a {}x{} raster exceeds the overlay limits; using divisor {bounded}",
+                    ui_surface[0], ui_surface[1]
+                );
+            }
+            plan.divisor = bounded;
+        }
+        ui.set_device(Some(device(view, ui_surface, self.fit.fit)));
+        self.options.snap = plan.snap;
+        let raster_scale = view.scale as f32 / plan.divisor as f32;
+        let frame = ui.render_scaled(
             world,
-            view.size_pt[0],
-            view.size_pt[1],
+            view.size_pt,
+            raster_scale,
+            &self.options,
             images,
             anchors,
         )?;
-        self.stats.rasters += 1;
-        Ok(UiPaint {
+        Ok(self.account(frame, view, plan))
+    }
+    /// Compare the frame with what the overlay holds. No device is involved.
+    fn account<'a>(
+        &mut self,
+        frame: &'a NativeUiFrame,
+        view: &UiViewport,
+        plan: Plan,
+    ) -> UiPaint<'a> {
+        let safe = origin_px(view);
+        // A grid scene's raster is its own pixel grid drawn ×d at the grid's origin.
+        let (origin, divisor, nearest) = match &frame.layout.grid {
+            Some(grid) => (
+                [safe[0] + grid.origin[0], safe[1] + grid.origin[1]],
+                grid.divisor,
+                true,
+            ),
+            None => (safe, plan.divisor, plan.nearest || frame.bitmap_text),
+        };
+        let key = ContentKey {
+            paint: frame.paint_key,
+            surface_px: view.surface_px,
+            origin_px: origin,
+            size_pt: view.size_pt,
+            divisor,
+            nearest,
+            fit: self.fit.fit.map(|fit| (fit.k, fit.origin)),
+        };
+        if self.painted.replace(frame.paint_key) != Some(frame.paint_key) {
+            self.stats.rasters += 1;
+        }
+        self.stats.divisor = divisor;
+        self.stats.raster_scale = frame.raster_scale;
+        let size = [frame.width, frame.height];
+        let changed = self.uploaded != Some(key);
+        let dirty = changed.then(|| {
+            if self.previous_size == size && self.previous.len() == frame.rgba.len() {
+                dirty_rect(&self.previous, &frame.rgba, size)
+            } else {
+                Some([0, 0, size[0], size[1]])
+            }
+        });
+        UiPaint {
             frame,
             view: *view,
-            ui_surface,
-        })
+            origin_px: origin,
+            divisor,
+            nearest,
+            key,
+            changed,
+            dirty: dirty.flatten(),
+        }
     }
-    /// H11: place the raster at the safe-area origin and upload the overlay.
+    /// Decide what to send and move the cache to the frame's raster.
+    fn commit(&mut self, paint: &UiPaint<'_>) -> Action {
+        let frame = paint.frame;
+        let size = [frame.width, frame.height];
+        let send = match paint.dirty {
+            _ if !paint.changed => Action::Nothing,
+            None => Action::Nothing,
+            Some(rect) if rect == [0, 0, size[0], size[1]] => Action::Full,
+            Some(rect) => Action::Region(rect),
+        };
+        let row = |y: u32, x: u32, w: u32| {
+            let start = ((y * size[0] + x) * 4) as usize;
+            start..start + w as usize * 4
+        };
+        match &send {
+            Action::Nothing => {
+                if paint.changed {
+                    self.uploaded = Some(paint.key);
+                }
+                self.stats.skipped += 1;
+            }
+            Action::Full => {
+                self.previous.clear();
+                self.previous.extend_from_slice(&frame.rgba);
+                self.previous_size = size;
+            }
+            Action::Region([x, y, w, h]) => {
+                self.region.clear();
+                for r in *y..y + h {
+                    self.region.extend_from_slice(&frame.rgba[row(r, *x, *w)]);
+                    self.previous[row(r, *x, *w)].copy_from_slice(&frame.rgba[row(r, *x, *w)]);
+                }
+            }
+        }
+        if send != Action::Nothing {
+            let rect = match &send {
+                Action::Region(rect) => *rect,
+                _ => [0, 0, size[0], size[1]],
+            };
+            self.stats.uploads += 1;
+            self.stats.upload_bytes += u64::from(rect[2]) * u64::from(rect[3]) * 4;
+            self.stats.last_dirty = Some(rect);
+            self.uploaded = Some(paint.key);
+        }
+        send
+    }
+    /// H11: place the raster at the safe-area origin and upload what changed.
     pub fn upload(&mut self, renderer: &mut SceneRenderer, paint: &UiPaint<'_>) -> Result<()> {
+        self.fit.frames = renderer.frame_count();
         let (frame, view) = (paint.frame, &paint.view);
         let scale = view.scale as f32;
         let mut surfaces = frame.layout.view_surfaces(scale)?;
@@ -84,50 +393,210 @@ impl UiScale {
             }
         }
         renderer.set_ui_views(surfaces)?;
-        renderer.set_ui_overlay_nearest(frame.bitmap_text);
-        if frame.layout.grid.is_some() {
-            let surface = view.surface_px;
-            let ui_surface = paint.ui_surface;
-            let safe = frame.surface_rgba(ui_surface)?;
-            self.overlay
-                .resize(surface[0] as usize * surface[1] as usize * 4, 0);
-            self.overlay.fill(0);
-            let origin = view
-                .origin_pt
-                .map(|v| (f64::from(v) * view.scale).round() as u32);
-            for y in 0..ui_surface[1].min(surface[1].saturating_sub(origin[1])) {
-                let columns = ui_surface[0].min(surface[0].saturating_sub(origin[0])) as usize;
-                let target = (((y + origin[1]) * surface[0] + origin[0]) * 4) as usize;
-                let source = (y * ui_surface[0] * 4) as usize;
-                self.overlay[target..target + columns * 4]
-                    .copy_from_slice(&safe[source..source + columns * 4]);
+        renderer.set_ui_overlay_nearest(paint.nearest);
+        renderer.set_ui_overlay_placement(paint.origin_px, paint.divisor);
+        let sent = match self.commit(paint) {
+            Action::Nothing => Ok(()),
+            Action::Full => renderer.set_ui_overlay(frame.width, frame.height, &frame.rgba),
+            Action::Region([x, y, w, h]) => {
+                renderer.set_ui_overlay_region([x, y], [w, h], &self.region)
             }
-            renderer.set_ui_overlay(surface[0], surface[1], &self.overlay)?;
-        } else {
-            let size = super::core::logical_size(view.surface_px, view.scale);
-            self.overlay
-                .resize(size[0] as usize * size[1] as usize * 4, 0);
-            self.overlay.fill(0);
-            let stride = size[0] as usize * 4;
-            let row_bytes = frame.width as usize * 4;
-            for row in 0..frame.height as usize {
-                let offset =
-                    (row + view.origin_pt[1] as usize) * stride + view.origin_pt[0] as usize * 4;
-                self.overlay[offset..offset + row_bytes]
-                    .copy_from_slice(&frame.rgba[row * row_bytes..(row + 1) * row_bytes]);
-            }
-            renderer.set_ui_overlay(size[0], size[1], &self.overlay)?;
+        };
+        if let Err(error) = sent {
+            // The overlay is unknown now: the next frame sends everything.
+            self.uploaded = None;
+            self.previous = Vec::new();
+            return Err(error);
         }
-        self.stats.uploads += 1;
         Ok(())
     }
-    /// Drop the content key so the next frame repaints (memory warnings, viewport changes).
+    /// After the frame's draw (H13): read the pixel receipt if it went stale and a frame drew.
+    pub fn after_draw(&mut self, renderer: &SceneRenderer) {
+        self.fit.refresh(renderer.frame_count(), || {
+            PixelFit::from_capabilities(&serde_json::from_str(&renderer.capabilities_json()).ok()?)
+        });
+    }
+    /// The render pipeline changed (a prepare): the receipt is stale until a frame draws with it.
+    pub fn mark_fit_stale(&mut self) {
+        self.fit.stale = true;
+    }
+    /// Drop the overlay cache so the next frame uploads in full (renderer re-admission, memory
+    /// warnings). The painter's own raster stays; only the copy kept for diffing is released.
     pub fn invalidate(&mut self) {
         self.stats.invalidations += 1;
+        self.uploaded = None;
+        self.previous = Vec::new();
+        self.previous_size = [0; 2];
+        self.region = Vec::new();
+        self.fit.stale = true;
     }
     pub fn stats(&self) -> UiScaleStats {
         self.stats
     }
     /// From `quality.apply` (H12); takes effect at the next `paint`.
     pub fn set_quality_divisor(&mut self, _divisor: u32) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raster(mode: UiRasterMode, divisor: Option<u32>, filter: UiRasterFilter) -> UiRaster {
+        UiRaster {
+            mode,
+            divisor,
+            filter,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_divisor_table_follows_the_mode_and_the_pixel_fit() {
+        let nearest = UiRasterFilter::Nearest;
+        let device_mode = raster(UiRasterMode::Device, None, nearest);
+        let four = raster(UiRasterMode::Divisor, Some(4), nearest);
+        let world = raster(UiRasterMode::World, None, nearest);
+        let half = raster(UiRasterMode::WorldHalf, None, nearest);
+        for k in 1..=6u32 {
+            assert_eq!(plan(&device_mode, Some(k)).divisor, 1);
+            assert_eq!(plan(&four, Some(k)).divisor, 4.min(k));
+            assert_eq!(plan(&world, Some(k)).divisor, k);
+            assert_eq!(plan(&half, Some(k)).divisor, (k / 2).max(1));
+        }
+        // Pixel mode off (or not read yet): a divisor stands, world modes fall back to device.
+        assert_eq!(plan(&four, None).divisor, 4);
+        assert_eq!(plan(&world, None).divisor, 1);
+        assert_eq!(plan(&half, None).divisor, 1);
+        assert!(!plan(&world, None).snap && plan(&world, Some(3)).snap);
+        let linear = raster(UiRasterMode::Divisor, Some(2), UiRasterFilter::Linear);
+        assert!(!plan(&linear, None).nearest && plan(&four, None).nearest);
+    }
+
+    #[test]
+    fn an_oversized_surface_takes_the_smallest_larger_divisor() {
+        assert_eq!(bounded_divisor([1290, 2796], 1), 1);
+        assert_eq!(bounded_divisor([8192, 4000], 1), 2);
+        assert_eq!(bounded_divisor([8192, 4000], 3), 3);
+    }
+
+    fn view(origin_pt: [u32; 2]) -> UiViewport {
+        UiViewport {
+            surface_px: [1170, 2532],
+            scale: 3.,
+            safe_px: [0.; 4],
+            origin_pt,
+            size_pt: [390, 800],
+        }
+    }
+
+    #[test]
+    fn the_fit_is_read_once_after_a_drawn_frame_and_aligned_to_the_safe_area() {
+        let mut cache = FitCache::new();
+        cache.frames = 7;
+        let fit = Some(PixelFit {
+            k: 3,
+            origin: [650, 10],
+        });
+        let mut reads = 0;
+        // No frame drawn since the upload: not read.
+        assert!(!cache.refresh(7, || {
+            reads += 1;
+            fit
+        }));
+        assert_eq!(reads, 0);
+        assert!(cache.refresh(8, || {
+            reads += 1;
+            fit
+        }));
+        // Fresh now: later frames never read it again.
+        assert!(!cache.refresh(9, || {
+            reads += 1;
+            fit
+        }));
+        assert_eq!((reads, cache.fit), (1, fit));
+        // The safe area starts at point (0, 59): 177 px. `align` is the receipt origin minus it.
+        let facts = device(&view([0, 59]), [1170, 2400], cache.fit);
+        assert_eq!((facts.pixel_k, facts.align), (Some(3), [650, 10 - 177]));
+        assert_eq!(facts.surface, [1170, 2400]);
+        assert_eq!(device(&view([0, 59]), [1170, 2400], None).pixel_k, None);
+    }
+
+    fn frame(width: u32, height: u32, key: u8) -> NativeUiFrame {
+        NativeUiFrame {
+            bitmap_text: false,
+            width,
+            height,
+            rgba: vec![0; (width * height * 4) as usize],
+            layout: engine_features::UiLayoutReport {
+                grid: None,
+                viewport: [width as f32, height as f32],
+                elements: Default::default(),
+                focus_order: vec![],
+                diagnostics: vec![],
+                routing: Default::default(),
+                popups: Default::default(),
+                popup_hover_surfaces: Default::default(),
+            },
+            raster_scale: 3.,
+            paint_key: [key; 32],
+        }
+    }
+
+    #[test]
+    fn a_dirty_rectangle_covers_only_the_tiles_of_the_change() {
+        let size = [200, 150];
+        let previous = vec![0u8; 200 * 150 * 4];
+        let mut current = previous.clone();
+        assert_eq!(dirty_rect(&previous, &current, size), None);
+        // One control inside tile (1, 2): x 64..128, y 128..150.
+        for (x, y) in [(70u32, 130u32), (90, 140)] {
+            current[((y * 200 + x) * 4) as usize] = 9;
+        }
+        assert_eq!(
+            dirty_rect(&previous, &current, size),
+            Some([64, 128, 64, 22])
+        );
+        // A second control in the last column extends the box to the tile edge, clipped.
+        current[((10 * 200 + 199) * 4) as usize] = 9;
+        assert_eq!(
+            dirty_rect(&previous, &current, size),
+            Some([64, 0, 136, 150])
+        );
+    }
+
+    #[test]
+    fn an_unchanged_frame_is_skipped_and_a_change_uploads_its_tiles() {
+        let device_raster = UiRaster::default();
+        let mut scale = UiScale::new(device_raster);
+        let view = view([0, 0]);
+        let plan = plan(&scale.raster, None);
+        let mut first = frame(200, 150, 1);
+
+        let paint = scale.account(&first, &view, plan);
+        assert!(paint.changed);
+        assert_eq!(scale.commit(&paint), Action::Full);
+        assert_eq!(scale.stats().uploads, 1);
+
+        // The same key again: nothing to compare, nothing to send.
+        let paint = scale.account(&first, &view, plan);
+        assert!(!paint.changed && paint.dirty.is_none());
+        assert_eq!(scale.commit(&paint), Action::Nothing);
+        assert_eq!((scale.stats().uploads, scale.stats().skipped), (1, 1));
+        assert_eq!(scale.stats().rasters, 1);
+
+        // A new key with one tile of different pixels.
+        first.paint_key = [2; 32];
+        first.rgba[((130 * 200 + 70) * 4) as usize] = 255;
+        let paint = scale.account(&first, &view, plan);
+        assert_eq!(paint.dirty, Some([64, 128, 64, 22]));
+        assert_eq!(scale.commit(&paint), Action::Region([64, 128, 64, 22]));
+        assert_eq!(scale.stats().upload_bytes, (200 * 150 + 64 * 22) * 4);
+        assert_eq!(scale.stats().rasters, 2);
+        assert_eq!(scale.region.len(), 64 * 22 * 4);
+
+        // A dropped cache (memory warning, new renderer) sends everything again.
+        scale.invalidate();
+        let paint = scale.account(&first, &view, plan);
+        assert_eq!(scale.commit(&paint), Action::Full);
+    }
 }

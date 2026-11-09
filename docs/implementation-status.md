@@ -1218,3 +1218,11 @@ IndexedDB-queued HTTPS uploader. It is a minimal slice: ads, ATT, purchases and
 notifications are unsupported in the browser, the Studio mock panel and neutral steps
 while paused are planned, and only a local fixture endpoint has been exercised. See
 [web shipping](web-shipping.md#platform).
+
+Mobile device-scale UI (MH-06): the mobile hosts rasterize the UI at the device scale
+divided by the package's `ui_raster` divisor (default 1), read the pixel receipt `k` for the
+UI grid and divisor table after a drawn frame, skip painting and upload when nothing changed,
+and upload only the 64x64-pixel tiles that differ, drawing the overlay at an integer scale
+from the safe-area origin. Aliased fonts and nearest images are package settings. The
+`[ui.raster]` release-manifest table waits for the release manifest; until then the setting is
+written by hand in `desktop.json`. Hardware crispness checks on phones are not claimed.

@@ -1,0 +1,88 @@
+{
+ "format": "engine.embed-tape@1",
+ "surface": {
+  "width_px": 1080,
+  "height_px": 1920,
+  "scale": 3.0
+ },
+ "steps": [
+  {
+   "op": "prepare"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "insets",
+   "safe": [
+    0,
+    141,
+    0,
+    102
+   ],
+   "gesture": [
+    0,
+    0,
+    0,
+    102
+   ]
+  },
+  {
+   "op": "attach"
+  },
+  {
+   "op": "lifecycle",
+   "state": 0
+  },
+  {
+   "op": "frames",
+   "count": 30,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "snapshot",
+   "name": "idle-a"
+  },
+  {
+   "op": "frames",
+   "count": 120,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "snapshot",
+   "name": "idle-b"
+  },
+  {
+   "op": "touch",
+   "id": 1,
+   "phase": 0,
+   "x_px": 285,
+   "y_px": 741
+  },
+  {
+   "op": "frames",
+   "count": 10,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "snapshot",
+   "name": "changed"
+  },
+  {
+   "op": "touch",
+   "id": 1,
+   "phase": 2,
+   "x_px": 285,
+   "y_px": 741
+  },
+  {
+   "op": "frames",
+   "count": 60,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "snapshot",
+   "name": "released"
+  }
+ ]
+}
