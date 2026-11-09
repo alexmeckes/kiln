@@ -28,7 +28,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--simulator', required=True)
+    parser.add_argument(
+        '--tap-pt', metavar='X,Y',
+        help='Press here (points from the surface origin) instead of the left control at 95,200, '
+             'e.g. on the world of the prepare-world-tap-fixture.py project',
+    )
     args = parser.parse_args()
+    if args.tap_pt is not None:
+        point = args.tap_pt.split(',')
+        if len(point) != 2 or not all(0 <= float(v) <= 10000 for v in point):
+            raise ValueError('--tap-pt is X,Y in points')
     out = args.output.resolve()
     manifest = json.loads((out / 'export/export-manifest.json').read_text())
     if (manifest['app_id'] != APP or manifest['package_kind'] != 'ios_player'
@@ -95,6 +104,8 @@ def main():
             'ENGINE_REPORT_PATH': str(data_root / 'Library/Application Support/engine/mobile-report.json'),
             'ENGINE_EVIDENCE_PATH': str(out),
         }
+        if args.tap_pt is not None:
+            config['FixtureTests']['EnvironmentVariables']['ENGINE_ACCEPTANCE_TAP'] = args.tap_pt
         runs[0].write_bytes(plistlib.dumps(config))
         native_check.run_command(logs, [
             'xcodebuild', 'test-without-building', '-xctestrun', runs[0],
@@ -109,7 +120,7 @@ def main():
         if restored['restored_checkpoint_hash'] != saved['checkpoint_hash']:
             raise AssertionError('Relaunch did not restore the exact saved checkpoint')
         report.update(
-            passed=True, driver='XCTest', touch_events=touched['touch_events'],
+            passed=True, driver='XCTest', tap_pt=args.tap_pt, touch_events=touched['touch_events'],
             action_samples=touched['action_samples'], background_tick=background['tick'],
             resumed_tick=resumed['tick'], saved_tick=saved['tick'],
             restored_checkpoint_hash=restored['restored_checkpoint_hash'],

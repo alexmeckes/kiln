@@ -203,6 +203,7 @@ pub(super) struct Devices {
     pub(super) audio: NativeAudio,
     pub(super) ui: NativeUi,
     pub(super) input: NativeInput,
+    pub(super) world_pointer: touch::WorldPointer,
     pub(super) admitted: bool,
     ui_origin: [u32; 2],
     ui_size: [u32; 2],
@@ -214,6 +215,7 @@ struct Kept {
     audio: NativeAudio,
     ui: NativeUi,
     input: NativeInput,
+    world_pointer: touch::WorldPointer,
     ui_origin: [u32; 2],
     ui_size: [u32; 2],
 }
@@ -816,8 +818,7 @@ impl Host {
         self.reset_clock();
         self.touch_ids.clear();
         if let Some(devices) = self.devices.as_mut() {
-            devices.ui.cancel_input();
-            devices.input.reset();
+            touch::cancel_all(devices);
             let [width, height] = self.diag.lab.surface_size(self.surface.size_px);
             devices.renderer.resize(width, height)?;
             let logical = logical_size(self.surface.size_px, self.surface.scale);
@@ -922,8 +923,7 @@ impl Host {
                 Step::CancelTouches => {
                     self.touch_ids.clear();
                     if let Some(devices) = self.devices.as_mut() {
-                        devices.ui.cancel_input();
-                        devices.input.reset();
+                        touch::cancel_all(devices);
                     }
                 }
                 Step::ResetAccumulator => self.reset_clock(),
@@ -969,8 +969,7 @@ impl Host {
             self.diag.lab.lifecycle(LabEvent::Focused(true));
             self.reset_clock();
             if let Some(devices) = self.devices.as_mut() {
-                devices.ui.cancel_input();
-                devices.input.reset();
+                touch::cancel_all(devices);
                 devices
                     .audio
                     .sync(self.runtime.engine().world(), DT, self.runtime.paused())?;
@@ -1002,6 +1001,7 @@ impl Host {
             audio: NativeAudio::open()?,
             ui: NativeUi::new(),
             input: fresh_input(),
+            world_pointer: Default::default(),
             admitted: false,
             ui_origin: [0, 0],
             ui_size: [0, 0],
@@ -1053,6 +1053,7 @@ impl Host {
                 audio,
                 ui,
                 input,
+                world_pointer,
                 ui_origin,
                 ui_size,
                 ..
@@ -1064,6 +1065,7 @@ impl Host {
                     audio,
                     ui,
                     input,
+                    world_pointer,
                     ui_origin,
                     ui_size,
                 }
@@ -1084,6 +1086,7 @@ impl Host {
                     audio: kept.audio,
                     ui: kept.ui,
                     input: kept.input,
+                    world_pointer: kept.world_pointer,
                     admitted: false,
                     ui_origin: kept.ui_origin,
                     ui_size: kept.ui_size,
@@ -1356,8 +1359,7 @@ impl Host {
             size_pt: viewport.size,
         };
         if devices.ui_origin != view.origin_pt || devices.ui_size != view.size_pt {
-            devices.ui.cancel_input();
-            devices.input.reset();
+            touch::cancel_all(devices);
         }
         devices.ui_origin = view.origin_pt;
         devices.ui_size = view.size_pt;
@@ -1386,7 +1388,7 @@ impl Host {
         while self.accumulator >= DT {
             stage!(self, "H7");
             stage!(self, "H7.1");
-            touch::refresh(devices);
+            touch::refresh(devices, &view, self.runtime.paused())?;
             let ui = devices.ui.take_input(self.runtime.engine().world())?;
             devices.input.set_modal_captured(devices.ui.modal_active());
             let sampled = devices.input.sample(
@@ -1411,8 +1413,7 @@ impl Host {
                 return Err(error);
             }
             if self.runtime.paused() != paused {
-                devices.ui.cancel_input();
-                devices.input.reset();
+                touch::cancel_all(devices);
             }
             stage!(self, "H7.6");
             self.services
@@ -1446,7 +1447,7 @@ impl Host {
         )?;
         lab.time(Phase::Render, t_camera);
         stage!(self, "H9");
-        let anchors = world_ui::project(&devices.renderer, engine.world(), &view)?;
+        let anchors = world_ui::project(&devices.renderer, engine, &view)?;
         stage!(self, "H10");
         let t = lab.stamp();
         let paint = self.ui_scale.paint(

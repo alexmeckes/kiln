@@ -42,7 +42,7 @@ impl UiScale {
         ui: &'a mut NativeUi,
         world: &EngineWorld,
         view: &UiViewport,
-        _anchors: &UiWorldProjections,
+        anchors: &UiWorldProjections,
         images: &NativeUiImages,
     ) -> Result<UiPaint<'a>> {
         let ui_surface = view
@@ -54,7 +54,13 @@ impl UiScale {
             pixel_k: None,
             align: [0; 2],
         }));
-        let frame = ui.render_with_images(world, view.size_pt[0], view.size_pt[1], images)?;
+        let frame = ui.render_with_projected_images(
+            world,
+            view.size_pt[0],
+            view.size_pt[1],
+            images,
+            anchors,
+        )?;
         self.stats.rasters += 1;
         Ok(UiPaint {
             frame,
