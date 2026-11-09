@@ -259,7 +259,7 @@ pub fn options_schema() -> Value {
         "channel":{"type":"string","enum":["lab","panel","internal","store"],"default":"lab","description":"Release channel of a template package; v0 serves lab and internal."},
         "build_number":{"type":"integer","minimum":1,"maximum":2100000000,"description":"Store build number of a template package (Android versionCode). Refused on --package dev; default 1."},
         "orientation":{"type":"string","enum":["portrait","landscape"],"description":"Android only: lock the activity orientation."},
-        "icon":{"type":"string","description":"Android only: directory of launcher icon PNGs. Dev route reads icon.png (192-1024 px square); aab reads foreground.png and monochrome.png (432-1024 px square) and background.txt (#RRGGBB)."},
+        "icon":{"type":"string","description":"Android only: directory of launcher icon PNGs (project-relative over MCP and HTTP; the CLI accepts any path). Dev route reads icon.png (192-1024 px square); aab reads foreground.png and monochrome.png (432-1024 px square) and background.txt (#RRGGBB)."},
         "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
         "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for packaged apps: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
         "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},

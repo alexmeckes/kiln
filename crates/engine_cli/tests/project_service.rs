@@ -1526,6 +1526,32 @@ fn export_targets_are_discoverable_and_transport_rejections_match() {
 }
 
 #[test]
+fn export_icon_is_confined_to_the_project_over_http_and_mcp() {
+    let fixture = Fixture::new();
+    let server = HttpServer::new(&fixture);
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    for icon in ["/etc", "../outside"] {
+        let request = json!({"path":"scenes/test.scene.json","output":"exports/icon","target":"android","app_id":"com.example.game","icon":icon});
+        let (_, bytes) = server.request(
+            "POST",
+            "/api/export",
+            "application/json",
+            &serde_json::to_vec(&request).unwrap(),
+            "",
+        );
+        let http: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(http["error"]["code"], "path_outside_project", "{http}");
+        let reply = mcp.handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"engine_export","arguments":request}})).unwrap();
+        assert_eq!(
+            reply["result"]["structuredContent"]["error"]["code"], "path_outside_project",
+            "{reply}"
+        );
+    }
+}
+
+#[test]
 fn default_web_export_still_matches_http_and_mcp() {
     let fixture = Fixture::new();
     let server = HttpServer::new(&fixture);
