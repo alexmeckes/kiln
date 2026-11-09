@@ -163,6 +163,23 @@ impl ReleaseChannel {
     }
 }
 
+/// Android activity orientation lock (`--orientation`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    Portrait,
+    Landscape,
+}
+
+impl Orientation {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Portrait => "portrait",
+            Self::Landscape => "landscape",
+        }
+    }
+}
+
 /// Largest store build number (Android `versionCode`, iOS `CFBundleVersion`).
 const MAX_BUILD_NUMBER: u64 = 2_100_000_000;
 
@@ -194,6 +211,15 @@ pub struct ExportOptions {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_number: Option<u64>,
+    /// Android only: lock the activity to `portrait` or `landscape`.
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<Orientation>,
+    /// Android only: directory of launcher icon PNGs (`icon.png` for the dev
+    /// route; `foreground.png`, `monochrome.png` and `background.txt` for aab).
+    #[arg(long, value_name = "DIR")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<PathBuf>,
     #[arg(long)]
     pub app_name: Option<String>,
     /// Stable reverse-DNS identity for packaged saves, for example com.example.game.
@@ -232,6 +258,8 @@ pub fn options_schema() -> Value {
         "package":{"type":"string","enum":["dev","app","archive","ipa","aab"],"default":"dev","description":"Host packaging route. dev is the development packager; aab renders the Android Gradle template (android only)."},
         "channel":{"type":"string","enum":["lab","panel","internal","store"],"default":"lab","description":"Release channel of a template package; v0 serves lab and internal."},
         "build_number":{"type":"integer","minimum":1,"maximum":2100000000,"description":"Store build number of a template package (Android versionCode). Refused on --package dev; default 1."},
+        "orientation":{"type":"string","enum":["portrait","landscape"],"description":"Android only: lock the activity orientation."},
+        "icon":{"type":"string","description":"Android only: directory of launcher icon PNGs. Dev route reads icon.png (192-1024 px square); aab reads foreground.png and monochrome.png (432-1024 px square) and background.txt (#RRGGBB)."},
         "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
         "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for packaged apps: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
         "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},
@@ -384,6 +412,15 @@ fn validate_packaging(options: &ExportOptions) -> Result<(), CliError> {
             "package_unsupported",
             "This packaging route does not exist for the export target",
             json!({"package":options.package,"target":options.target}),
+        ));
+    }
+    if options.target != ExportTarget::Android
+        && (options.orientation.is_some() || options.icon.is_some())
+    {
+        return Err(CliError::new(
+            "invalid_export_options",
+            "--orientation and --icon require --target android",
+            json!({"target":options.target}),
         ));
     }
     if options.package.is_dev() {
@@ -1250,13 +1287,40 @@ mod tests {
             )),
             "invalid_export_options"
         );
+        // The Android-only flags pass on both Android routes and nowhere else.
+        let flagged = |target, package| ExportOptions {
+            orientation: Some(Orientation::Portrait),
+            icon: Some("icons".into()),
+            ..with(target, package, lab, None)
+        };
+        for package in [PackageKind::Dev, PackageKind::Aab] {
+            assert!(validate_packaging(&flagged(ExportTarget::Android, package)).is_ok());
+        }
+        for target in [ExportTarget::Web, ExportTarget::Ios, ExportTarget::Macos] {
+            assert_eq!(
+                code(flagged(target, PackageKind::Dev)),
+                "invalid_export_options"
+            );
+            for only in [
+                (Some(Orientation::Landscape), None),
+                (None, Some("icons".into())),
+            ] {
+                let options = ExportOptions {
+                    orientation: only.0,
+                    icon: only.1,
+                    ..ExportOptions {
+                        target,
+                        ..ExportOptions::default()
+                    }
+                };
+                assert_eq!(code(options), "invalid_export_options");
+            }
+        }
         // Defaults keep a development request's bytes.
-        assert_eq!(
-            serde_json::to_value(ExportOptions::default())
-                .unwrap()
-                .get("package"),
-            None
-        );
+        let defaults = serde_json::to_value(ExportOptions::default()).unwrap();
+        for key in ["package", "orientation", "icon"] {
+            assert_eq!(defaults.get(key), None, "{key}");
+        }
     }
 
     #[test]

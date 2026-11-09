@@ -3,6 +3,7 @@
 use super::*;
 use std::{path::PathBuf, process::Command};
 mod gradle;
+mod icon;
 mod template;
 
 pub(super) fn validate_id(id: &str) -> Result<(), CliError> {
@@ -34,10 +35,24 @@ pub(super) fn package(
     sdk: &Path,
     options: &ExportOptions,
 ) -> Result<Value, CliError> {
+    // A bad icon directory is refused as cheaply as a bad flag, before any build.
+    let icon = options.icon.as_deref().map(icon::read).transpose()?;
     if options.package == PackageKind::Aab {
         return package_template(project, relative, web, output, config, sdk, options);
     }
-    package_dev(project, relative, web, output, config, sdk)
+    let icon = icon.map(|icon| match icon {
+        icon::Icon::Legacy(path) => path,
+    });
+    package_dev(
+        project,
+        relative,
+        web,
+        output,
+        config,
+        sdk,
+        options.orientation,
+        icon.as_deref(),
+    )
 }
 
 /// A fresh staging directory beside `output`, removed by `stage` unless renamed.
@@ -147,10 +162,19 @@ fn package_dev(
     output: &Path,
     mut config: engine_desktop::DesktopConfig,
     sdk: &Path,
+    orientation: Option<Orientation>,
+    icon: Option<&Path>,
 ) -> Result<Value, CliError> {
     stage(output, |staging| {
         let built = build_content(project, relative, web, staging, &mut config, sdk)?;
-        crate::toolchain::package_android_apk(sdk, project.root(), staging, &built.library)?;
+        crate::toolchain::package_android_apk(
+            sdk,
+            project.root(),
+            staging,
+            &built.library,
+            orientation.map(Orientation::name),
+            icon,
+        )?;
         let apk = read_bounded(&staging.join("game.apk"), 384 * 1024 * 1024)?;
         let manifest = json!({"format_version":1,"package_kind":"android_player","runtime":"native","target":"android","abi":"arm64-v8a","min_sdk":26,"target_sdk":35,"signing":"development","app_id":config.app_id,"app_name":config.app_name,"apk":"game.apk","sha256":digest(&apk),"build":built.build,"content":built.exported["manifest"],"acceptance":"not_run"});
         publish(staging, output, manifest)

@@ -56,4 +56,4 @@ adapter pads its UI by them (`content_rect`). Before the first report the activi
 ## Not in v0
 
 `EngineActivity`, Choreographer pacing, predictive back, the registration seam, the fragment merger,
-host modules (and with them `lab.overlay_proxy`'s Android half), store icons, splash and backup rules.
+host modules (and with them `lab.overlay_proxy`'s Android half), splash and backup rules.

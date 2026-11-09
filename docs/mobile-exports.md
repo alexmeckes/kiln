@@ -59,6 +59,28 @@ not produce an AAB, manage production signing, publish to Google Play or promise
 acceptance; the [Gradle route](#gradle-route-aab) builds a bundle. Its version code is
 fixed at 1 for local development installs.
 
+`--app-version` becomes the `versionName` and must be three numbers (`0.1.3`, not
+`0.1.0-rc3`); a release candidate N is exported as `0.1.N`.
+
+Two optional flags (Android only, on both routes) shape the package:
+
+- `--orientation portrait|landscape` sets `android:screenOrientation` on the activity.
+  Without it the activity follows the sensor.
+- `--icon DIR` adds a launcher icon from a directory of PNGs. The engine never resizes,
+  so each file must already be square and inside its bounds; anything else fails as
+  `android_icon` naming the file, before any build starts. Each file is at most 4 MiB.
+
+| Route | File | Requirement |
+| --- | --- | --- |
+| dev | `icon.png` | PNG, 192 to 1024 px square; becomes `mipmap-xxxhdpi/ic_launcher.png`, a legacy icon that Android 8+ launchers draw inside their mask |
+
+The activity handles these configuration changes itself, so none of them recreates it
+(and restarts the game): `orientation`, `keyboardHidden`, `screenSize`,
+`smallestScreenSize`, `screenLayout`, `density`, `uiMode`, `keyboard`, `navigation`,
+`touchscreen`, `fontScale`, `locale`, `layoutDirection`, `colorMode`, `mcc`, `mnc`,
+`fontWeightAdjustment` and `grammaticalGender`. A wallpaper or theme change can still
+recreate the activity.
+
 ## Gradle route (AAB)
 
 `--package aab` (Android only) renders the pinned Gradle project of

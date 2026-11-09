@@ -420,6 +420,35 @@ mod tests {
     }
 
     #[test]
+    fn config_changes_match_on_both_routes() {
+        const NAMES: &str = "orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|navigation|touchscreen|fontScale|locale|layoutDirection|colorMode|mcc|mnc|fontWeightAdjustment|grammaticalGender";
+        let value = |text: &str| -> String {
+            let (_, rest) = text.split_once("configChanges=\"").expect("configChanges");
+            rest.split_once('"').expect("closing quote").0.to_owned()
+        };
+        let rendered = render(&template_dir(), &params(ReleaseChannel::Lab)).unwrap();
+        let manifest = String::from_utf8_lossy(file(&rendered, "app/src/main/AndroidManifest.xml"))
+            .into_owned();
+        let script = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/package-android.py"),
+        )
+        .unwrap();
+        // The script holds the list as two adjacent string literals in a constant.
+        let (_, constant) = script.split_once("CONFIG_CHANGES = (").unwrap();
+        let joined: String = constant
+            .split_once(')')
+            .unwrap()
+            .0
+            .split('\'')
+            .skip(1)
+            .step_by(2)
+            .collect();
+        assert_eq!(value(&manifest), NAMES);
+        assert_eq!(joined, NAMES);
+        assert_eq!(NAMES.split('|').count(), 18);
+    }
+
+    #[test]
     fn manifest_pins_the_play_requirements() {
         let rendered = render(&template_dir(), &params(ReleaseChannel::Lab)).unwrap();
         let text = String::from_utf8_lossy(file(&rendered, "app/src/main/AndroidManifest.xml"))
