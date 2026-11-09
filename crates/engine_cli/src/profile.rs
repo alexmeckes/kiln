@@ -5,10 +5,11 @@
 //! allocations remain outside the engine. This is not a GPU or wall-time budget
 //! supervisor: trusted game callbacks can still block the calling process.
 use crate::scenario::{
-    PreparedScenario, ScenarioRequest, ScenarioRuntime, activate_session, session_fault,
+    PreparedScenario, ScenarioMode, ScenarioRequest, ScenarioRuntime, activate_session,
+    session_fault,
 };
 use crate::{CliError, project::Project};
-use engine_core::{InputState, TickProfile};
+use engine_core::{Engine, ForcedValidation, InputState, TickProfile, ValidationPolicy};
 use engine_runtime::profile_stats::{Statistics, statistics};
 use engine_runtime::session::WorldSession;
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,15 @@ pub struct ProfileRequest {
     pub warmup_runs: u32,
     #[serde(default = "default_samples")]
     pub max_samples: usize,
+    /// Validation policy of the measured runs (`docs/validation-policy.md`): `"full"`
+    /// (default; omitted from the request digest) or `{"periodic": N}`, N in 1..=600.
+    /// The unprofiled reference and warmups always run Full, so `exact_snapshot_replay`
+    /// also compares the measured policy against Full.
+    #[serde(default, skip_serializing_if = "is_full")]
+    pub validation: ValidationPolicy,
+}
+fn is_full(policy: &ValidationPolicy) -> bool {
+    *policy == ValidationPolicy::Full
 }
 fn default_runs() -> u32 {
     3
@@ -53,6 +63,17 @@ impl ProfileRequest {
             return Err(CliError::new(
                 "profile_ui_observations",
                 "Use scenario/verify for live UI observations; profiling does not execute input-boundary observations",
+                json!({}),
+            ));
+        }
+        self.validation.check().map_err(|error| {
+            CliError::new("profile_validation", error, json!({"maximum":engine_core::validation_policy::MAX_VALIDATION_EVERY}))
+        })?;
+        if self.validation != ValidationPolicy::Full && self.scenario.mode == ScenarioMode::Session
+        {
+            return Err(CliError::new(
+                "profile_validation",
+                "World sessions run full validation only; periodic validation profiles a scene",
                 json!({}),
             ));
         }
@@ -122,6 +143,15 @@ pub fn request_schema() -> Value {
             "runs": {"type":"integer","minimum":1,"maximum":10,"default":default_runs()},
             "warmup_runs": {"type":"integer","minimum":0,"maximum":3,"default":default_warmup()},
             "max_samples": {"type":"integer","minimum":0,"maximum":MAX_SAMPLES,"default":default_samples()},
+            "validation": {
+                "description": "Validation policy of the measured runs; the reference and warmups run full. Periodic requires a scene scenario.",
+                "default": "full",
+                "oneOf": [
+                    {"const": "full"},
+                    {"type":"object","additionalProperties":false,"required":["periodic"],
+                     "properties":{"periodic":{"type":"integer","minimum":1,"maximum":engine_core::validation_policy::MAX_VALIDATION_EVERY}}},
+                ],
+            },
         },
         "description": "Read-only native elapsed-time profile (including preemption and callback blocking). All runs plus one unprofiled reference must total at most 30000 ticks. Requires a fresh selected application build; never rebuilds or selects.",
     })
@@ -159,6 +189,76 @@ impl EventCounts {
         } else {
             self.failed += 1;
         }
+    }
+}
+
+/// Which validation ran on the measured scene steps (additive `validation_policy` report).
+#[derive(Default)]
+struct ValidationStats {
+    full_steps: u64,
+    partial_steps: u64,
+    reasons: BTreeMap<String, u64>,
+    changed_components: Vec<f64>,
+    component_values: usize,
+    resource_runs: BTreeMap<String, u64>,
+    swap_steps: u64,
+    swap_component_validation_ms: Vec<f64>,
+}
+
+impl ValidationStats {
+    /// Compare the receipt across one measured step (counters are cumulative and survive
+    /// candidates, so a mid-step pause toggle still counts once).
+    fn observe(&mut self, before: (u64, u64), engine: &Engine, profile: &TickProfile) {
+        let receipt = engine.validation_receipt();
+        if receipt.full_steps > before.0 {
+            self.full_steps += 1;
+            let reason = match receipt.last_reason {
+                ForcedValidation::Watermark(name) => format!("watermark:{name}"),
+                other => serde_json::to_value(other)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+            };
+            *self.reasons.entry(reason).or_default() += 1;
+        } else if receipt.partial_steps > before.1 {
+            self.partial_steps += 1;
+            let check = engine.last_component_check();
+            self.changed_components.push(check.components as f64);
+            self.component_values = self.component_values.max(check.component_values);
+            for name in &check.resources {
+                *self.resource_runs.entry(name.clone()).or_default() += 1;
+            }
+            if check.world_swapped {
+                self.swap_steps += 1;
+                self.swap_component_validation_ms.extend(
+                    profile
+                        .phases
+                        .iter()
+                        .filter(|phase| phase.name == "component_validation")
+                        .map(|phase| phase.duration_ms),
+                );
+            }
+        }
+    }
+    fn report(&mut self, policy: ValidationPolicy) -> Value {
+        let steps = self.full_steps + self.partial_steps;
+        json!({
+            "policy": policy,
+            "scope": "measured_runs",
+            "reference_and_warmups": ValidationPolicy::Full,
+            "full_steps": self.full_steps,
+            "partial_steps": self.partial_steps,
+            "full_step_share": if steps == 0 { 0. } else { self.full_steps as f64 / steps as f64 },
+            "reasons": self.reasons,
+            "component_local": {
+                "changed_components": statistics(&mut self.changed_components),
+                "component_values": self.component_values,
+                "resource_validator_runs": self.resource_runs,
+                "world_swap_steps": self.swap_steps,
+                "world_swap_component_validation_ms": statistics(&mut self.swap_component_validation_ms),
+            },
+            "notes": "Steps that did not run full validation ran component-local checks of the values written since the previous step boundary. snapshot() does not validate: the reference snapshot and state_hash read the world the last step left.",
+        })
     }
 }
 
@@ -394,10 +494,18 @@ fn measure_run(
     prepared: &PreparedScenario,
     run_index: u32,
     max_samples: usize,
+    policy: ValidationPolicy,
     measurements: &mut Measurements,
+    validation: &mut ValidationStats,
 ) -> Result<Value, CliError> {
     let initialization = Instant::now();
     let mut run = prepared.start()?;
+    if let ScenarioRuntime::Scene(simulation) = &mut run.runtime {
+        simulation
+            .engine_mut()
+            .set_validation_policy(policy)
+            .map_err(crate::runtime_error)?;
+    }
     measurements.add(
         "outside_tick.initialization".into(),
         elapsed(initialization),
@@ -415,9 +523,15 @@ fn measure_run(
         };
         let result = match &mut run.runtime {
             ScenarioRuntime::Scene(simulation) => {
+                let receipt = simulation.engine().validation_receipt();
                 let (result, profile) = simulation
                     .engine_mut()
                     .step_profiled(input.clone(), &mut clock);
+                validation.observe(
+                    (receipt.full_steps, receipt.partial_steps),
+                    simulation.engine(),
+                    &profile,
+                );
                 measurements.tick(
                     &profile,
                     location.run,
@@ -483,9 +597,17 @@ pub(crate) fn run(project: &Project, mut request: ProfileRequest) -> Result<Valu
     }
     let warmup_ms = elapsed(warmup_start);
     let mut measurements = Measurements::new();
+    let mut validation = ValidationStats::default();
     let mut runs = Vec::new();
     for run_index in 0..request.runs {
-        let result = measure_run(&prepared, run_index, request.max_samples, &mut measurements)?;
+        let result = measure_run(
+            &prepared,
+            run_index,
+            request.max_samples,
+            request.validation,
+            &mut measurements,
+            &mut validation,
+        )?;
         let replay_start = Instant::now();
         let matches = matches_reference(&result, &reference);
         equivalent &= matches;
@@ -544,6 +666,7 @@ pub(crate) fn run(project: &Project, mut request: ProfileRequest) -> Result<Valu
         "runs": runs,
         "timings": series,
         "transition_events": measurements.transition_events,
+        "validation_policy": validation.report(request.validation),
         "slow_ticks": measurements.slow_ticks,
         "outside_measurements": {
             "source_and_identity_setup_ms": setup_ms,

@@ -135,6 +135,8 @@ impl EngineWorld {
         }
         self.detach_hierarchy(removed.iter().chain(&presentation_changed).cloned());
         self.ecs = staged.ecs;
+        // A boundary tick of the old ECS world means nothing in the new one.
+        self.tick_dirty.mark_world_swapped();
         self.entities = staged.entities;
         self.attach_hierarchy(presentation_changed.iter().cloned());
         self.commit_relationship_deletion(relationship_deletion);

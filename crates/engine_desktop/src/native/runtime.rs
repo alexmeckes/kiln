@@ -1,6 +1,6 @@
 //! The host owns devices; all game state and save validation stay in engine_runtime.
 use crate::{Result, SaveStore, SlotRevisionGuard, StorageRequest, VerifiedPackage};
-use engine_core::{Engine, InputState, TickProfile};
+use engine_core::{Engine, InputState, TickProfile, ValidationPolicy, ValidationReceipt};
 use engine_runtime::{
     Simulation,
     session::{WorldBundle, WorldSession},
@@ -118,6 +118,26 @@ impl PlayerRuntime {
                 w.chunk_page_candidate(plan, pages)
                     .map_err(|e| e.to_string())?,
             ))),
+        }
+    }
+    /// The release validation policy (`docs/validation-policy.md`). Scene runtimes only:
+    /// world sessions run `Full` (F5), so they accept only `Full`.
+    pub fn set_validation_policy(&mut self, policy: ValidationPolicy) -> Result<()> {
+        match self {
+            Self::Scene(s) => s.engine_mut().set_validation_policy(policy),
+            Self::World(_) if policy == ValidationPolicy::Full => Ok(()),
+            Self::World(_) => Err("World sessions run full validation only".into()),
+        }
+    }
+    pub fn validation_receipt(&self) -> ValidationReceipt {
+        self.engine().validation_receipt()
+    }
+    /// F7: complete-world validation before a save; a failure faults the session. World
+    /// sessions validate every step already.
+    pub fn validate_full(&mut self) -> Result<()> {
+        match self {
+            Self::Scene(s) => s.engine_mut().validate_full().map(|_| ()),
+            Self::World(_) => Ok(()),
         }
     }
     pub fn paused(&self) -> bool {

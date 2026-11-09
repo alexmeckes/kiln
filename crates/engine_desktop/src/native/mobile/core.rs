@@ -29,6 +29,7 @@ use crate::{
     native_input::NativeInput,
     native_ui::{NativeUi, TouchPhase},
 };
+use engine_core::ValidationPolicy;
 use engine_render::{RenderStatus, SceneRenderer};
 use std::{
     collections::BTreeSet,
@@ -281,6 +282,17 @@ pub(crate) fn validate(runtime: &PlayerRuntime) -> Result<()> {
     Ok(())
 }
 
+/// The release validation policy: `ValidationPolicy::for_build()` (`Full` in debug and dev
+/// builds, `Periodic { every: 300 }` in release). Proof-only override: with development
+/// diagnostics on, `ENGINE_VALIDATION_POLICY=full|periodic:N` wins; without them it is
+/// ignored. No ABI or `EhConfig` field.
+fn validation_policy(dev: bool) -> Result<ValidationPolicy> {
+    match std::env::var("ENGINE_VALIDATION_POLICY") {
+        Ok(text) if dev => ValidationPolicy::parse(&text),
+        _ => Ok(ValidationPolicy::for_build()),
+    }
+}
+
 /// A7: everything `engine_host_prepare` does after the configuration is validated. Runs on any
 /// thread and fires no callback.
 pub(crate) fn prepare(config: Config) -> Result<Prepared> {
@@ -319,11 +331,13 @@ fn prepare_in(mut config: Config, root: &Path) -> Result<Prepared> {
     admission::verify_content(&package, &runtime)?;
     let mut saves = Saves::open(root, &package)?;
     let Restored {
-        runtime,
+        mut runtime,
         loaded,
         restored_checkpoint_hash,
         recovery,
     } = saves.restore(runtime)?;
+    // After the restore, on the runtime this host keeps; every candidate inherits it.
+    runtime.set_validation_policy(validation_policy(config.flags & EH_FLAG_DEV_DIAGNOSTICS != 0)?)?;
     validate(&runtime)?;
     let info = HostInfo {
         platform: config.platform,
@@ -643,7 +657,7 @@ impl Host {
     }
     fn report_value(&self) -> serde_json::Value {
         let devices = self.devices.as_ref();
-        self.diag.report(ReportView {
+        let mut report = self.diag.report(ReportView {
             runtime: &self.runtime,
             renderer: devices.map(|d| &d.renderer),
             audio: devices.map(|d| &d.audio),
@@ -657,7 +671,11 @@ impl Host {
             ui: serde_json::to_value(self.ui_scale.stats()).unwrap_or_default(),
             saves: self.saves.report(),
             device_loss: self.device_loss.stats(self.host_ms()),
-        })
+        });
+        // The policy that ran (docs/validation-policy.md); development report only.
+        report["validation_receipt"] =
+            serde_json::to_value(self.runtime.validation_receipt()).unwrap_or_default();
+        report
     }
     /// D1: only development builds build and write the report.
     fn write_report(&self) {
@@ -931,7 +949,7 @@ impl Host {
                 Step::SaveExactAndProgress => {
                     if saving {
                         self.saves
-                            .on_exit_active(&self.runtime, &mut self.services)?;
+                            .on_exit_active(&mut self.runtime, &mut self.services)?;
                     }
                 }
                 Step::SuspendServices => {
@@ -1587,7 +1605,10 @@ impl Host {
 
     /// F2 `device_lost`: the runtime is healthy, so exact and progress are saved first.
     fn terminal_loss(&mut self, reason: &str) -> Result<()> {
-        if let Err(error) = self.saves.on_exit_active(&self.runtime, &mut self.services) {
+        if let Err(error) = self
+            .saves
+            .on_exit_active(&mut self.runtime, &mut self.services)
+        {
             self.cb
                 .log(0, &format!("device_lost: save failed: {error}"));
         }

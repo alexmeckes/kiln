@@ -65,9 +65,15 @@ pub mod spatial_volumes;
 pub(crate) mod swept_geometry;
 pub mod swept_triggers;
 pub mod system_access;
+mod tick_dirty;
 pub mod time;
 pub mod typed_queries;
+pub mod validation_policy;
 pub mod value_modifiers;
+pub use tick_dirty::ComponentCheck;
+pub use validation_policy::{
+    ForcedValidation, ValidationPolicy, ValidationReceipt, ValidationWatermark,
+};
 pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
 pub const CORE_VERSION: &str = "generic-kernel-v3";
 mod extensions;
@@ -532,6 +538,8 @@ pub struct EngineBuilder {
     startup: Vec<RegisteredSystem>,
     reconcile: Vec<RegisteredSystem>,
     restore_validators: Vec<WorldValidator>,
+    // Host configuration like the validation policy: never catalog identity (EI-004).
+    validation_watermarks: Vec<(String, ValidationWatermark)>,
 }
 impl Default for EngineBuilder {
     fn default() -> Self {
@@ -569,6 +577,7 @@ impl EngineBuilder {
             startup: vec![],
             reconcile: vec![],
             restore_validators: vec![],
+            validation_watermarks: vec![],
         };
         let runtime_callbacks = out.registry.model.capture_scene_validator_registrations();
         out.register_resource(
@@ -961,12 +970,27 @@ impl EngineBuilder {
         Ok(self)
     }
     /// Add a complete-world invariant checker. Despite the historical name,
-    /// this also runs after startup, each completed tick and candidate edits.
+    /// this also runs after startup, each fully validated step (see
+    /// `ValidationPolicy`) and candidate edits.
     /// It must be pure, bounded and safe to repeat; never perform I/O or gameplay
     /// effects here. Expensive derived data should be prepared before validation.
     pub fn add_restore_validator(&mut self, validator: WorldValidator) -> &mut Self {
         self.restore_validators.push(validator);
         self
+    }
+    /// Register an outbound-state watermark (at most 4, unique names). Under
+    /// `ValidationPolicy::Periodic`, a step on which any watermark differs from its
+    /// value at the end of the previous step runs complete-world validation before it
+    /// returns, so nothing it made dispatchable leaves an unvalidated world. The read
+    /// must be O(1) and must not serialize. Host configuration, not catalog identity.
+    pub fn register_validation_watermark(
+        &mut self,
+        name: &str,
+        watermark: ValidationWatermark,
+    ) -> Result<&mut Self, String> {
+        validation_policy::check_watermark(&self.validation_watermarks, name)?;
+        self.validation_watermarks.push((name.into(), watermark));
+        Ok(self)
     }
     /// Bind saves and inspection to the source identity compiled into an application.
     pub fn set_application_identity(&mut self, identity: &str) -> Result<&mut Self, String> {
@@ -1098,6 +1122,9 @@ impl EngineBuilder {
             validate(&engine.world)?;
         }
         engine.presentation = engine.world.presentation()?;
+        engine
+            .validation
+            .reset(&engine.world, ForcedValidation::Startup);
         Ok(engine)
     }
 
@@ -1151,6 +1178,8 @@ impl EngineBuilder {
             source_label: scene.label,
             presentation: Vec::new(),
             fault: None,
+            validation: validation_policy::ValidationSchedule::new(self.validation_watermarks),
+            component_check: ComponentCheck::default(),
         };
         Ok((engine, startup))
     }
@@ -1283,6 +1312,8 @@ pub struct EngineWorld {
     presentation_epoch: u64,
     presentation_reset_epoch: u64,
     presentation_entity_versions: BTreeMap<String, u64>,
+    // Values and resources written since the previous step boundary (never state).
+    tick_dirty: tick_dirty::TickDirty,
 }
 impl EngineWorld {
     fn from_scene(scene: Scene, seed: u64, registry: Arc<Registry>) -> Result<Self, String> {
@@ -1300,11 +1331,13 @@ impl EngineWorld {
         let staging_setup = entity_lifecycle::staging_bench::enter(
             entity_lifecycle::staging_bench::Phase::WorldSetup,
         );
+        let mut ecs = EcsWorld::new();
+        let tick_dirty = tick_dirty::TickDirty::new(&mut ecs);
         let mut world = Self {
             derived_identity: Arc::new(()),
             hierarchy: hierarchy::new_hierarchy(),
             typed_query_cache: typed_queries::QueryCache::default(),
-            ecs: EcsWorld::new(),
+            ecs,
             entities: BTreeMap::new(),
             resources: registry
                 .resources
@@ -1322,6 +1355,7 @@ impl EngineWorld {
             presentation_epoch: 0,
             presentation_reset_epoch: 0,
             presentation_entity_versions: BTreeMap::new(),
+            tick_dirty,
         };
         #[cfg(all(test, not(target_arch = "wasm32")))]
         drop(staging_setup);
@@ -1439,8 +1473,9 @@ impl EngineWorld {
         for id in ids {
             if self.contains(&id) {
                 self.presentation_entity_versions
-                    .insert(id, self.presentation_epoch);
+                    .insert(id.clone(), self.presentation_epoch);
             }
+            self.tick_dirty.mark_structural([id]);
         }
     }
     pub fn scene_id(&self) -> &str {
@@ -1542,6 +1577,7 @@ impl EngineWorld {
             .registry
             .resource_names_by_type
             .get(&TypeId::of::<T>())?;
+        self.tick_dirty.touch_resource(TypeId::of::<T>());
         if self.change_tracking_enabled() {
             let name = name.clone();
             self.record_resource_change(&name);
@@ -1693,7 +1729,8 @@ impl EngineWorld {
             self.ecs.despawn(meta.entity);
         }
         self.commit_relationship_deletion(relationship_deletion);
-        self.mark_presentation_structure_change(std::iter::empty());
+        // Presentation versions only cover live ids; the dirty set also keeps despawned ids.
+        self.mark_presentation_structure_change(removed.iter().cloned());
         Ok(removed.into_iter().collect())
     }
     /// Reparent while retaining the local transform. Reject dangling references and cycles.
@@ -2064,6 +2101,8 @@ pub struct Engine {
     source_label: String,
     presentation: Vec<RenderEntity>,
     fault: Option<String>,
+    validation: validation_policy::ValidationSchedule,
+    component_check: ComponentCheck,
 }
 impl Engine {
     pub fn world(&self) -> &EngineWorld {
@@ -2231,6 +2270,8 @@ impl Engine {
                     self.world.mark_presentation_discontinuity();
                 }
                 self.presentation = presentation;
+                self.validation
+                    .reset(&self.world, ForcedValidation::Restore);
                 Ok(())
             }
             Err(error) => {
@@ -2307,7 +2348,17 @@ impl Engine {
             }
             Ok(())
         })?;
-        let gameplay_admitted = self.admit_player_input(&mut input)?;
+        // F3: computed before the partition consumes the host-channel messages.
+        let host_message = self.validation.is_periodic() && {
+            let channels = self.host_channels();
+            input
+                .messages
+                .iter()
+                .any(|message| channels.contains(&message.channel.as_str()))
+        };
+        let gameplay_admitted = self
+            .admit_player_input(&mut input)
+            .inspect_err(|error| self.fault = Some(error.clone()))?;
         host_channels::partition_and_dispatch(
             &mut self.world,
             &self.registry.host_channels,
@@ -2407,29 +2458,109 @@ impl Engine {
                 return Err(self.fault.clone().unwrap());
             }
         }
-        if let Err(error) =
-            profiling::observe_phase(&mut profiler, "world_validation", || self.world.validate())
-        {
-            self.fault = Some(error.clone());
-            return Err(error);
+        // Validation policy (docs/validation-policy.md): complete-world validation at
+        // every forced point, component-local checks of this step's writes otherwise.
+        let marks = self.validation.read_marks(&self.world);
+        let tick_after = self.world.tick + u64::from(gameplay_admitted);
+        let periodic = self.validation.is_periodic();
+        let full = self.validation.decide(
+            &marks,
+            self.world.tick,
+            gameplay_admitted,
+            host_message,
+        );
+        let full = full.map(|reason| self.validation.begin_full(reason, tick_after));
+        if full.is_some() {
+            if periodic {
+                profiling::skip_phase(&mut profiler, "component_validation");
+            }
+            if let Err(error) =
+                profiling::observe_phase(&mut profiler, "world_validation", || self.world.validate())
+            {
+                self.fault = Some(error.clone());
+                return Err(error);
+            }
+        } else {
+            self.validation.begin_partial();
+            let check = &mut self.component_check;
+            let world = &self.world;
+            if let Err(error) =
+                profiling::observe_phase(&mut profiler, "component_validation", || {
+                    world.validate_changed(check)
+                })
+            {
+                self.fault = Some(error.clone());
+                return Err(error);
+            }
+            profiling::skip_phase(&mut profiler, "world_validation");
         }
         if gameplay_admitted {
             self.world.tick += 1;
         }
-        let restored = profiling::observe_phase(&mut profiler, "restore_validation", || {
+        if full.is_some() {
+            let restored = profiling::observe_phase(&mut profiler, "restore_validation", || {
+                for validate in &self.restore_validators {
+                    validate(&self.world)?;
+                }
+                Ok(())
+            });
+            if let Err(error) = restored {
+                self.fault = Some(error.clone());
+                return Err(error);
+            }
+            // Clamp old bevy change ticks so a wrap can never hide a change.
+            self.world.ecs.check_change_ticks();
+        } else {
+            profiling::skip_phase(&mut profiler, "restore_validation");
+        }
+        self.validation.finish_step(marks);
+        self.presentation =
+            profiling::observe_phase(&mut profiler, "presentation", || self.world.presentation())
+                .inspect_err(|e| self.fault = Some(e.clone()))?;
+        self.world.finish_tick_dirty();
+        Ok(())
+    }
+
+    /// Choose the release validation policy. Host configuration: never catalog
+    /// identity, never checkpointed, inherited by every engine built from this one.
+    /// `Full` is the default; only a release host sets `ValidationPolicy::for_build()`.
+    pub fn set_validation_policy(&mut self, policy: ValidationPolicy) -> Result<(), String> {
+        policy.check()?;
+        self.validation.set_policy(policy, &self.world);
+        Ok(())
+    }
+    pub fn validation_policy(&self) -> ValidationPolicy {
+        self.validation.policy()
+    }
+    /// The schedule so far: policy, last Full tick, Full and partial step counts, step
+    /// calls since the last Full step and why the last Full validation ran.
+    pub fn validation_receipt(&self) -> ValidationReceipt {
+        self.validation.receipt()
+    }
+    /// Complete-world validation now (F7), before a host writes a save. Unlike
+    /// `checkpoint`, a failure quarantines the session exactly as a faulting step does.
+    pub fn validate_full(&mut self) -> Result<ValidationReceipt, String> {
+        if let Some(fault) = &self.fault {
+            return Err(format!("Session is faulted: {fault}"));
+        }
+        let validated = (|| -> Result<(), String> {
+            self.world.validate()?;
             for validate in &self.restore_validators {
                 validate(&self.world)?;
             }
             Ok(())
-        });
-        if let Err(error) = restored {
+        })();
+        if let Err(error) = validated {
             self.fault = Some(error.clone());
             return Err(error);
         }
-        self.presentation =
-            profiling::observe_phase(&mut profiler, "presentation", || self.world.presentation())
-                .inspect_err(|e| self.fault = Some(e.clone()))?;
-        Ok(())
+        self.validation.explicit(self.world.tick);
+        Ok(self.validation.receipt())
+    }
+    /// What the latest component-local pass checked (O1 measurements). Diagnostics only.
+    #[doc(hidden)]
+    pub fn last_component_check(&self) -> &ComponentCheck {
+        &self.component_check
     }
     pub fn advance(&mut self, ticks: u32, mut input: InputState) -> Result<(), String> {
         if ticks > MAX_ADVANCE_TICKS
@@ -2517,6 +2648,9 @@ impl Engine {
         let presentation = candidate.presentation()?;
         candidate.presentation_epoch = self.world.presentation_epoch.wrapping_add(1);
         candidate.presentation_reset_epoch = self.world.presentation_reset_epoch.wrapping_add(1);
+        // Every replacement engine (restore, saves, edits, pause toggles) keeps the
+        // host's policy and watermarks; only the schedule state restarts here.
+        let validation = self.validation.inherit(&candidate);
         Ok(Self {
             world: candidate,
             registry: self.registry.clone(),
@@ -2530,8 +2664,13 @@ impl Engine {
             source_label: self.source_label.clone(),
             presentation,
             fault: None,
+            validation,
+            component_check: ComponentCheck::default(),
         })
     }
+    /// Does not validate (O3): a snapshot reads whatever the latest step left. Under
+    /// `ValidationPolicy::Periodic` that world passed only the component-local checks
+    /// unless `validation_receipt().skipped_since_full` is 0.
     pub fn snapshot(&self) -> Result<Snapshot, String> {
         let scene = self.world.scene()?;
         let resources = self.world.resource_values()?;
@@ -2667,3 +2806,7 @@ mod wire_numbers_tests;
 
 #[cfg(test)]
 mod runtime_validation_tests;
+
+#[cfg(test)]
+#[path = "validation_policy_tests.rs"]
+mod validation_policy_tests;
