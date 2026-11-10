@@ -961,12 +961,17 @@ impl Host {
                 }
                 Step::SetMixer => {
                     if let Some(devices) = self.devices.as_mut() {
-                        // Nothing is audible before the clips load, and a sync now would fault
-                        // on a clip that is merely in flight (same gate as enter-ACTIVE).
+                        // A sync while clips are in flight would fault on them (same gate as
+                        // enter-ACTIVE), but voices kept across a re-admission, or sounding
+                        // while H8 loads a new asset, are still live: silence the mixer
+                        // instead. H13 rebuilds it from the frozen world on the next admitted
+                        // frame, and before the first admission it is already empty.
                         if devices.resources.ledger.ready("active") {
                             devices
                                 .audio
                                 .sync(self.runtime.engine().world(), DT, true)?;
+                        } else {
+                            devices.audio.reset()?;
                         }
                     }
                 }

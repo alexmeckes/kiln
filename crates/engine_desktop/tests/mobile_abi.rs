@@ -10,8 +10,8 @@ mod fixture;
 engine_desktop::engine_host_exports!(Some(fixture::application));
 
 use engine_desktop::native::mobile::ffi::{
-    EhCallbacks, EhClockSample, EhConfig, EhEnvironment, EngineHost, debug_inject_panic, debug_log,
-    debug_report, debug_stages,
+    EhCallbacks, EhClockSample, EhConfig, EhEnvironment, EngineHost, debug_force_overlay,
+    debug_inject_panic, debug_log, debug_lose_device, debug_report, debug_stages,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -153,6 +153,14 @@ fn write_content(root: &Path) {
 /// Like `write_content`, but the scene carries a mixer whose only cue is idle at start, and its
 /// clip is a packaged audio asset (EI-591: the host must own and load it before the first frame).
 fn write_idle_cue_content(root: &Path) {
+    write_audio_content(root, true);
+}
+/// Like `write_content`, but the fixture's looping, autoplaying audio source keeps its packaged
+/// clip, so a voice sounds from the first admitted frame.
+fn write_looping_audio_content(root: &Path) {
+    write_audio_content(root, false);
+}
+fn write_audio_content(root: &Path, idle_cue: bool) {
     let player = root.join("player");
     std::fs::create_dir_all(player.join("assets")).unwrap();
     let samples = vec![0_i16; 8000];
@@ -172,17 +180,19 @@ fn write_idle_cue_content(root: &Path) {
     clip.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
     let id = hash(&clip);
     let mut scene = fixture::scene(&id);
-    scene.entities.remove(fixture::AUDIO);
-    scene.entities.insert(
-        "cb000000-0000-4000-8000-000000000050".into(),
-        serde_json::from_value(
-            json!({"label":"Mixer","parent":null,"components":{"engine.audio_mixer@1":{
-                "buses":{"master":{"gain":1.0}},
-                "cues":{"ping":{"bus":"master","variants":[{"asset":id,"duration_ticks":60}]}}
-            }}}),
-        )
-        .unwrap(),
-    );
+    if idle_cue {
+        scene.entities.remove(fixture::AUDIO);
+        scene.entities.insert(
+            "cb000000-0000-4000-8000-000000000050".into(),
+            serde_json::from_value(
+                json!({"label":"Mixer","parent":null,"components":{"engine.audio_mixer@1":{
+                    "buses":{"master":{"gain":1.0}},
+                    "cues":{"ping":{"bus":"master","variants":[{"asset":id,"duration_ticks":60}]}}
+                }}}),
+            )
+            .unwrap(),
+        );
+    }
     let simulation =
         engine_runtime::Simulation::from_builder(fixture::application().unwrap(), scene.clone(), 1)
             .unwrap();
@@ -931,6 +941,48 @@ fn idle_mixer_cue_survives_resume_then_pause() {
         }
         frames(host, t, 5, 0.02);
         assert!(report(host)["error"].is_null(), "{}", report(host));
+        unsafe { engine_host_destroy(host) };
+    }
+}
+
+/// L3/L4: leaving ACTIVE silences voices that are still live while the re-admitted devices load
+/// their clips, so OBSCURED (which renders nothing, so H13 never syncs) is not left playing.
+#[test]
+fn leaving_active_during_readmission_silences_live_voices() {
+    let _serial = serial();
+    for leave in ["overlay", "inactive"] {
+        let harness = Harness::with_content(write_looping_audio_content);
+        let host = harness.running();
+        let t = frames(host, 10., 20, 0.05);
+        let playing = report(host);
+        assert!(playing["audio"]["voices"].as_u64() > Some(0), "{playing}");
+        // The re-admission frame keeps the audio device and its voices, but the new resources
+        // have not polled their clips yet.
+        unsafe { debug_lose_device(host) };
+        let t = frames(host, t, 1, 0.05);
+        let readmitted = report(host);
+        assert_eq!(readmitted["device_loss"]["total"], 1, "{readmitted}");
+        assert_eq!(readmitted["presented_frames"], 0, "{readmitted}");
+        match leave {
+            "overlay" => assert!(unsafe { debug_force_overlay(host, true) }),
+            _ => assert_eq!(
+                unsafe { engine_host_lifecycle(host, EH_INACTIVE) },
+                EH_OK,
+                "{}",
+                last_error(host)
+            ),
+        }
+        let left = report(host);
+        assert_eq!(left["audio"]["voices"], 0, "{leave}: {left}");
+        assert!(left["error"].is_null(), "{left}");
+        match leave {
+            "overlay" => assert!(unsafe { debug_force_overlay(host, false) }),
+            _ => assert_eq!(unsafe { engine_host_lifecycle(host, EH_ACTIVE) }, EH_OK),
+        }
+        frames(host, t, 10, 0.05);
+        let back = report(host);
+        assert!(back["audio"]["voices"].as_u64() > Some(0), "{back}");
+        assert!(back["error"].is_null(), "{back}");
         unsafe { engine_host_destroy(host) };
     }
 }
