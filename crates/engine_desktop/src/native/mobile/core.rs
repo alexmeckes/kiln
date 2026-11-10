@@ -1631,7 +1631,8 @@ impl Host {
         if self.diag.lab.full_report_due(self.diag.frames) {
             self.write_report();
         }
-        if effective == Effective::Active {
+        // Only a running handle autosaves: a RECOVERY handle must not write over the slot.
+        if effective == Effective::Active && self.phase == HandlePhase::Running {
             stage!(self, "H16");
             self.saves.autosave_due(
                 self.active_ms as u64,

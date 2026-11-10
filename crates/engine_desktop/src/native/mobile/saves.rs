@@ -192,11 +192,23 @@ impl Saves {
     }
     /// The one exact write path. F7: the world is fully validated first, so a save is never
     /// written from, and never silently skipped over, a world complete validation rejects.
-    fn write_exact(&mut self, rt: &mut PlayerRuntime) -> Result<()> {
+    /// `Sync` flushes the worker and writes here; `Background` captures the save and hands
+    /// the serialize and write to the save worker.
+    fn write_exact(&mut self, rt: &mut PlayerRuntime, mode: WriteMode) -> Result<()> {
         rt.validate_full()?;
-        // An earlier autosave must land first so it cannot overwrite this newer record.
-        self.flush();
-        rt.write_slot(&self.store, &self.app_id)
+        match mode {
+            WriteMode::Sync => {
+                // An earlier autosave must land first so it cannot overwrite this newer record.
+                self.flush();
+                rt.write_slot(&self.store, &self.app_id)
+            }
+            WriteMode::Background => {
+                let save = rt.slot_save(&self.app_id)?;
+                self.worker.put(save);
+                self.queued += 1;
+                Ok(())
+            }
+        }
     }
     /// Wait for every queued autosave write.
     fn flush(&self) {
@@ -212,7 +224,7 @@ impl Saves {
         rt: &mut PlayerRuntime,
         _services: &mut Services,
     ) -> Result<()> {
-        self.write_exact(rt)
+        self.write_exact(rt, WriteMode::Sync)
     }
     pub fn poll(&mut self, _services: &mut Services) -> Result<()> {
         Ok(())
@@ -235,13 +247,8 @@ impl Saves {
             return Ok(());
         }
         let started = Instant::now();
-        let captured = rt.validate_full().and_then(|()| rt.slot_save(&self.app_id));
-        match captured {
-            Ok(save) => {
-                self.worker.put(save);
-                self.queued += 1;
-                self.autosave_ms = Some(started.elapsed().as_secs_f64() * 1000.);
-            }
+        match self.write_exact(rt, WriteMode::Background) {
+            Ok(()) => self.autosave_ms = Some(started.elapsed().as_secs_f64() * 1000.),
             Err(error) => {
                 eprintln!("engine-mobile: autosave failed: {error}");
                 self.stats
@@ -332,6 +339,12 @@ fn backup_numbers(dir: &Path) -> Result<Vec<u64>> {
         }
     }
     Ok(numbers)
+}
+
+/// How `write_exact` performs the slot write.
+enum WriteMode {
+    Sync,
+    Background,
 }
 
 #[cfg(test)]
