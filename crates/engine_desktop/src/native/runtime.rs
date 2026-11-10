@@ -190,6 +190,12 @@ impl PlayerRuntime {
     }
 
     pub fn write_slot(&self, store: &SaveStore, app_id: &str) -> Result<()> {
+        store.execute(self.slot_put(app_id)?)?;
+        Ok(())
+    }
+    /// The quick-slot put with the save already serialized: the engine thread builds it, and
+    /// any thread may execute it against the store.
+    pub fn slot_put(&self, app_id: &str) -> Result<StorageRequest> {
         let save = self.save()?;
         let mut item = json!({
             "id": self.quick_slot_id(app_id),
@@ -206,11 +212,10 @@ impl PlayerRuntime {
                 item[field] = save[field].clone();
             }
         }
-        store.execute(StorageRequest::Put {
+        Ok(StorageRequest::Put {
             item,
             expected_revision: SlotRevisionGuard::Unchecked,
-        })?;
-        Ok(())
+        })
     }
     /// A missing slot is a fresh launch; a corrupt/incompatible slot is an error.
     /// Never overwrite an unreadable checkpoint by silently starting over.

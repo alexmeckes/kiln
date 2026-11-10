@@ -179,7 +179,7 @@ unreadable) is left untouched and enters recovery; the development APK takes the
 host's `START_NEW` itself, moves the slot records to `files/saves/backup-N/` (the
 newest 3 backups are kept), starts a fresh game and logs
 `engine-mobile: restore_failed (...)` to logcat. The exact slot is also written every
-30 s of active time, so Android killing the process without a final callback loses at
+30 s of active time (the disk write runs on a save worker thread), so Android killing the process without a final callback loses at
 most that much play; a failed autosave is logged and retried at the next interval.
 Uninstalling or clearing app data removes saves. No I/O job or device state enters
 a checkpoint. Verified immutable content is staged into a hash-named private

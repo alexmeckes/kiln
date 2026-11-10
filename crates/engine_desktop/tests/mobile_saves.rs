@@ -341,6 +341,9 @@ fn autosave_every_30s_of_active_time() {
     assert_eq!(files.len(), 1);
     let record: Value = serde_json::from_slice(&std::fs::read(&files[0]).unwrap()).unwrap();
     assert_eq!(record["tick"], now["tick"], "{record}");
+    // The disk write ran on the save worker: both timings are reported separately.
+    assert!(now["saves"]["autosave_ms"].is_number(), "{now}");
+    assert!(now["saves"]["autosave_write_ms"].is_number(), "{now}");
     // 60 s INACTIVE adds nothing.
     assert_eq!(unsafe { engine_host_lifecycle(host, EH_INACTIVE) }, EH_OK);
     t = frames(host, t, 120, 0.5);

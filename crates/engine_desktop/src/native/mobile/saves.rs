@@ -1,13 +1,20 @@
 //! Saves (H4, H7.7, H16; MH-07, EI-004 lite). The exact quick slot is restored at prepare and
-//! written synchronously on every exit from ACTIVE and every 30 s of ACTIVE time. A slot that
+//! written synchronously on every exit from ACTIVE; the 30 s ACTIVE-time autosave serializes
+//! on the engine thread and writes on a save worker (the disk write measured 45 ms p50 on the
+//! AVD, over the 4 ms engine-thread budget). A slot that
 //! exists but does not restore starts the handle in RECOVERY with the disk untouched; F4
 //! `START_NEW` moves the slot records to `saves/backup-N/` (newest 3 kept).
 use super::services::Services;
-use crate::{Result, SaveStore, VerifiedPackage, native::PlayerRuntime};
+use crate::{Result, SaveStore, StorageRequest, VerifiedPackage, native::PlayerRuntime};
 use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Sender, channel},
+    },
+    thread::JoinHandle,
     time::Instant,
 };
 
@@ -24,16 +31,99 @@ pub(crate) struct Restored {
     pub recovery: Option<String>,
 }
 
+/// Autosave outcomes the worker reports back; the engine thread reads them in `report()`.
+#[derive(Default)]
+struct AutosaveStats {
+    done: u64,
+    failures: u64,
+    /// Disk write time of the last autosave, on the worker.
+    write_ms: Option<f64>,
+}
+
+enum Job {
+    Put(StorageRequest),
+    /// Answered once every earlier job has finished.
+    Flush(Sender<()>),
+}
+
+/// The save worker: executes autosave puts in order. The store publishes by temp file +
+/// fsync + rename, so a reader sees the old record or the new one.
+struct Worker {
+    jobs: Option<Sender<Job>>,
+    thread: Option<JoinHandle<()>>,
+}
+impl Worker {
+    fn spawn(store: Arc<SaveStore>, stats: Arc<Mutex<AutosaveStats>>) -> Self {
+        let (jobs, inbox) = channel::<Job>();
+        let thread = std::thread::Builder::new()
+            .name("engine-save".into())
+            .spawn(move || {
+                for job in inbox {
+                    match job {
+                        Job::Put(request) => {
+                            let started = Instant::now();
+                            let result = store.execute(request);
+                            let mut stats = stats.lock().unwrap_or_else(|e| e.into_inner());
+                            match result {
+                                Ok(_) => {
+                                    stats.done += 1;
+                                    stats.write_ms = Some(started.elapsed().as_secs_f64() * 1000.);
+                                }
+                                Err(error) => {
+                                    eprintln!("engine-mobile: autosave failed: {error}");
+                                    stats.failures += 1;
+                                }
+                            }
+                        }
+                        Job::Flush(reply) => {
+                            let _ = reply.send(());
+                        }
+                    }
+                }
+            })
+            .expect("spawn engine-save thread");
+        Self {
+            jobs: Some(jobs),
+            thread: Some(thread),
+        }
+    }
+    fn put(&self, request: StorageRequest) {
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Job::Put(request));
+        }
+    }
+    fn flush(&self) {
+        if let Some(jobs) = &self.jobs {
+            let (reply, done) = channel();
+            if jobs.send(Job::Flush(reply)).is_ok() {
+                let _ = done.recv();
+            }
+        }
+    }
+}
+impl Drop for Worker {
+    /// Closing the channel lets the worker finish queued writes before it exits.
+    fn drop(&mut self) {
+        self.jobs.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 pub(crate) struct Saves {
-    store: SaveStore,
+    store: Arc<SaveStore>,
+    worker: Option<Worker>,
+    stats: Arc<Mutex<AutosaveStats>>,
+    /// Autosave jobs sent; the worker has finished them all when done + failures reaches it.
+    queued: u64,
     dir: PathBuf,
     app_id: String,
     loaded: bool,
     restored_tick: Option<u64>,
     recovery: bool,
     next_autosave_ms: u64,
-    autosaves: u64,
-    autosave_failures: u64,
+    /// Engine-thread cost of the last autosave (validate, serialize, enqueue).
     autosave_ms: Option<f64>,
     start_new: Option<(String, String)>,
 }
@@ -41,15 +131,16 @@ impl Saves {
     pub fn open(data_dir: &Path, package: &VerifiedPackage) -> Result<Self> {
         let dir = data_dir.join("saves");
         Ok(Self {
-            store: SaveStore::open(&dir, &package.config.app_id)?,
+            store: Arc::new(SaveStore::open(&dir, &package.config.app_id)?),
+            worker: None,
+            stats: Arc::default(),
+            queued: 0,
             dir,
             app_id: package.config.app_id.clone(),
             loaded: false,
             restored_tick: None,
             recovery: false,
             next_autosave_ms: AUTOSAVE_ACTIVE_MS,
-            autosaves: 0,
-            autosave_failures: 0,
             autosave_ms: None,
             start_new: None,
         })
@@ -87,7 +178,19 @@ impl Saves {
     /// written from, and never silently skipped over, a world complete validation rejects.
     fn write_exact(&mut self, rt: &mut PlayerRuntime) -> Result<()> {
         rt.validate_full()?;
+        // An earlier autosave must land first so it cannot overwrite this newer record.
+        self.flush();
         rt.write_slot(&self.store, &self.app_id)
+    }
+    /// Wait for every queued autosave write.
+    fn flush(&self) {
+        if let Some(worker) = &self.worker {
+            worker.flush();
+        }
+    }
+    fn autosave_in_flight(&self) -> bool {
+        let stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
+        stats.done + stats.failures < self.queued
     }
     /// L4: the exact write on leaving ACTIVE; an error faults the session.
     pub fn on_exit_active(
@@ -113,15 +216,28 @@ impl Saves {
         if active_ms < self.next_autosave_ms {
             return Ok(());
         }
+        // A write still running is not stacked: retry on the next call.
+        if self.autosave_in_flight() {
+            return Ok(());
+        }
         let started = Instant::now();
-        match self.write_exact(rt) {
-            Ok(()) => {
-                self.autosaves += 1;
+        let queued = rt.validate_full().and_then(|()| rt.slot_put(&self.app_id));
+        match queued {
+            Ok(request) => {
+                let (store, stats) = (self.store.clone(), self.stats.clone());
+                self.worker
+                    .get_or_insert_with(|| Worker::spawn(store, stats))
+                    .put(request);
+                self.queued += 1;
                 self.autosave_ms = Some(started.elapsed().as_secs_f64() * 1000.);
             }
             Err(error) => {
                 eprintln!("engine-mobile: autosave failed: {error}");
-                self.autosave_failures += 1;
+                self.stats
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .failures += 1;
+                self.queued += 1;
             }
         }
         self.next_autosave_ms = active_ms + AUTOSAVE_ACTIVE_MS;
@@ -136,6 +252,7 @@ impl Saves {
     /// F4 `START_NEW`: move every slot record into `saves/backup-N/`, keep the newest 3
     /// backups and return `backup-N`. A failed move returns `Err` and deletes nothing.
     pub fn start_new(&mut self, reason: &str) -> Result<String> {
+        self.flush();
         let dir = &self.dir;
         let mut backups = backup_numbers(dir)?;
         backups.sort_unstable();
@@ -164,6 +281,9 @@ impl Saves {
         Ok(name)
     }
     pub fn report(&self) -> Value {
+        // Settle in-flight writes so the counters are exact (diagnostics only).
+        self.flush();
+        let stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         let path = if self.start_new.is_some() {
             "start_new"
         } else if self.recovery {
@@ -176,9 +296,10 @@ impl Saves {
         json!({
             "path": path,
             "restored_tick": self.restored_tick,
-            "autosaves": self.autosaves,
-            "autosave_failures": self.autosave_failures,
+            "autosaves": stats.done,
+            "autosave_failures": stats.failures,
             "autosave_ms": self.autosave_ms,
+            "autosave_write_ms": stats.write_ms,
             "start_new": self.start_new.as_ref().map(|(backup, reason)| json!({"backup": backup, "reason": reason})),
         })
     }
@@ -214,15 +335,16 @@ mod tests {
         fs::write(dir.join("input-x.settings"), b"settings").unwrap();
         let store = SaveStore::open(&dir, "com.engine.test").unwrap();
         let mut saves = Saves {
-            store,
+            store: Arc::new(store),
+            worker: None,
+            stats: Arc::default(),
+            queued: 0,
             dir: dir.clone(),
             app_id: "com.engine.test".into(),
             loaded: false,
             restored_tick: None,
             recovery: false,
             next_autosave_ms: AUTOSAVE_ACTIVE_MS,
-            autosaves: 0,
-            autosave_failures: 0,
             autosave_ms: None,
             start_new: None,
         };
