@@ -1189,15 +1189,15 @@ impl Host {
         Ok(())
     }
 
-    /// U4: an `Escape` press and release to `NativeUi`; true when it consumed either.
+    /// U4: an `Escape` press and release to `NativeUi` (a modal's `back_action` pulse rides the
+    /// next tick); true when consumed.
     pub fn back(&mut self) -> CoreResult<bool> {
         let Some(devices) = self.devices.as_mut() else {
             return Ok(false);
         };
-        let down = devices.ui.key("Escape", true, false, false);
-        let up = devices.ui.key("Escape", false, false, false);
+        let consumed = touch::back(&mut devices.ui);
         self.update_callbacks();
-        Ok(down || up)
+        Ok(consumed)
     }
 
     /// Drops rebuildable caches only, never simulation state: the UI raster cache (rebuilt at the

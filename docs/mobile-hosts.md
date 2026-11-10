@@ -362,7 +362,7 @@ Each frame, `UiWorldAnchor` targets are projected with `renderer.project_world_p
 
 ### Back
 
-**U4.** On Android, `EngineActivity`'s `OnBackPressedCallback` is enabled exactly while `EH_STATE_WANTS_BACK` is set, which MobileCore sets while `NativeUi` has an active modal, a captured drag or a focused widget. A back press calls `engine_host_back`, which delivers an `Escape` press and release to `NativeUi` (the desktop keyboard path) and reports whether it was consumed. When the callback is disabled, the system's predictive back-to-home animation runs. Games get no other back action in version 1. iOS has no back gesture to route.
+**U4.** On Android, `EngineActivity`'s `OnBackPressedCallback` is enabled exactly while `EH_STATE_WANTS_BACK` is set, which MobileCore sets while `NativeUi` has an active modal, a captured drag or a focused widget. A back press calls `engine_host_back`, which delivers an `Escape` press and release to `NativeUi` (the desktop keyboard path) and reports whether it was consumed. Under an active modal, that Escape pulses the modal's `back_action`, if any, for one fixed tick ([UI focus: Back](ui-focus.md#shared-routing)). This is the game's only back action in version 1, and the game decides whether to close. When the callback is disabled, or nothing consumed the press, the system's back-to-home behaviour runs (the winit adapter moves the task to the back and never finishes the activity). iOS has no back gesture to route.
 
 ## Saves across updates
 

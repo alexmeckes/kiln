@@ -12,6 +12,8 @@ pub struct UiFocusScope {
     pub modal: bool,
     pub order: i32,
     pub default_focus: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub back_action: Option<String>,
 }
 impl Default for UiFocusScope {
     fn default() -> Self {
@@ -20,6 +22,7 @@ impl Default for UiFocusScope {
             modal: true,
             order: 0,
             default_focus: None,
+            back_action: None,
         }
     }
 }
@@ -41,6 +44,26 @@ pub fn validate_ui_focus_scope(scope: &UiFocusScope) -> Result<(), String> {
     }) {
         return Err("Default focus must be an entity UUID".into());
     }
+    if let Some(action) = &scope.back_action
+        && (!scope.modal
+            || action.is_empty()
+            || action.len() > 96
+            || action.chars().any(char::is_control))
+    {
+        return Err("UI scope back action requires a modal scope and a bounded action name".into());
+    }
+    Ok(())
+}
+pub(crate) fn validate_actions(world: &engine_core::EngineWorld) -> Result<(), String> {
+    for id in world.query::<UiFocusScope>() {
+        if let Some(action) = &world.get::<UiFocusScope>(&id).unwrap().back_action
+            && !world.has_action(action)
+        {
+            return Err(format!(
+                "UI scope {id} references unregistered back action {action}"
+            ));
+        }
+    }
     Ok(())
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
@@ -49,12 +72,13 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         json!({
             "requires": [crate::UI],
             "entity_references": ["/default_focus"],
-            "description": "Active, visible focus boundary in the UI hierarchy. Deeper scopes take precedence; equal depths use order then UUID. Device focus history is transient.",
+            "description": "Active, visible focus boundary in the UI hierarchy. Deeper scopes take precedence; equal depths use order then UUID. Device focus history is transient. A modal's back_action is pulsed once when Escape/Back reaches it.",
             "fields": {
                 "active": {"type": "boolean", "default": true},
                 "modal": {"type": "boolean", "default": true},
                 "order": {"type": "integer", "default": 0},
-                "default_focus": {"type": "string_or_null", "format": "uuid", "default": null}
+                "default_focus": {"type": "string_or_null", "format": "uuid", "default": null},
+                "back_action": {"type": "string_or_null", "format": "registered action", "default": null}
             }
         }),
         validate_ui_focus_scope,
