@@ -893,3 +893,44 @@ fn idle_mixer_cue_reaches_frames() {
     frames(host, t, 5, 0.02);
     unsafe { engine_host_destroy(host) };
 }
+
+#[test]
+fn idle_mixer_cue_survives_early_pause() {
+    let _serial = serial();
+    for pause in [EH_INACTIVE, EH_BACKGROUND] {
+        let harness = Harness::with_content(write_idle_cue_content);
+        let host = harness.running();
+        assert_eq!(
+            unsafe { engine_host_lifecycle(host, pause) },
+            EH_OK,
+            "{}",
+            last_error(host)
+        );
+        assert!(report(host)["error"].is_null(), "{}", report(host));
+        unsafe { engine_host_destroy(host) };
+    }
+}
+
+#[test]
+fn idle_mixer_cue_survives_resume_then_pause() {
+    let _serial = serial();
+    for pause in [EH_INACTIVE, EH_BACKGROUND] {
+        let harness = Harness::with_content(write_idle_cue_content);
+        let host = harness.running();
+        let t = frames(host, 10., 40, 0.02);
+        unsafe {
+            assert_eq!(engine_host_lifecycle(host, EH_BACKGROUND), EH_OK);
+            assert_eq!(engine_host_lifecycle(host, EH_INACTIVE), EH_OK);
+            assert_eq!(engine_host_lifecycle(host, EH_ACTIVE), EH_OK);
+            assert_eq!(
+                engine_host_lifecycle(host, pause),
+                EH_OK,
+                "{}",
+                last_error(host)
+            );
+        }
+        frames(host, t, 5, 0.02);
+        assert!(report(host)["error"].is_null(), "{}", report(host));
+        unsafe { engine_host_destroy(host) };
+    }
+}

@@ -961,9 +961,13 @@ impl Host {
                 }
                 Step::SetMixer => {
                     if let Some(devices) = self.devices.as_mut() {
-                        devices
-                            .audio
-                            .sync(self.runtime.engine().world(), DT, true)?;
+                        // Nothing is audible before the clips load, and a sync now would fault
+                        // on a clip that is merely in flight (same gate as enter-ACTIVE).
+                        if devices.resources.ledger.ready("active") {
+                            devices
+                                .audio
+                                .sync(self.runtime.engine().world(), DT, true)?;
+                        }
                     }
                 }
                 Step::ReleaseDevices => {
