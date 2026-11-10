@@ -233,6 +233,19 @@ class UpgradeRehearsal(unittest.TestCase):
             self.assertEqual(upgrade.prepared_identity_mismatch(Path('p'), Path('out'), identity), ('cli', 'apk'))
         self.assertEqual(calls[1][calls[1].index('--profile') + 1], 'release')
 
+    def test_kill_stops_the_app_before_reading_the_tick_or_copying_saves(self):
+        upgrade = load('check-mobile-upgrade.py')
+        order = []
+        device = unittest.mock.Mock()
+        device.stop.side_effect = lambda: order.append('stop')
+        device.report.side_effect = lambda: order.append('report') or {'tick': 1500}
+        device.saves_copy.side_effect = lambda _: order.append('copy')
+        device.launch.side_effect = lambda: order.append('launch')
+        device.wait.return_value = {'saves': {'restored_tick': 1400, 'path': 'exact'}}
+        with unittest.mock.patch.object(upgrade.time, 'sleep'), tempfile.TemporaryDirectory() as out:
+            upgrade.kill_phase(device, Path(out))
+        self.assertEqual(order, ['stop', 'report', 'copy', 'launch'])
+
 
 class SignIosDev(unittest.TestCase):
     CERT = b'development-certificate-der'

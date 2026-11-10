@@ -408,6 +408,31 @@ impl SaveStore {
         Ok(item)
     }
 
+    /// Top-level slot records `items()` would reject (corrupt, wrong identity, unrecognised
+    /// name). One of them fails every later `Put`, so a mobile launch moves them aside.
+    pub(crate) fn unreadable_records(&self) -> Result<Vec<PathBuf>> {
+        let mut bad = Vec::new();
+        for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path();
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !name.ends_with(".json") || name == MOBILE_HOST_STATE {
+                continue;
+            }
+            let named = name.len() == 69
+                && name[..64]
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+            if !named || self.read_item(&path, None).is_err() {
+                bad.push(path);
+            }
+        }
+        Ok(bad)
+    }
+
     fn items(&self) -> Result<Vec<Value>> {
         let mut items = Vec::new();
         for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {

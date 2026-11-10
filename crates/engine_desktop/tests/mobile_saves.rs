@@ -1011,3 +1011,114 @@ fn failed_exact_write_prefers_progress() {
     assert_eq!(harness.host_state(), before);
     unsafe { engine_host_destroy(host) };
 }
+
+// ---- MH-07 gate fixes: unreadable records never stop saving; ineligible exact never restores --
+
+/// Every file under `saves/` with its bytes (the disk, for "untouched" checks).
+fn disk_snapshot(harness: &Harness) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(dir: &Path, out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.file_name().is_some_and(|name| name != ".lock") {
+                out.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(&harness.saves(), &mut out);
+    out
+}
+
+#[test]
+fn garbage_auto_beside_a_good_exact_slot_still_saves() {
+    let _serial = serial();
+    let _contract = contract_on();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    run_and_close(&harness);
+    std::fs::write(harness.progress_slot("auto"), b"broken").unwrap();
+    let host = relaunch(&harness);
+    assert_eq!(saves_report(host)["path"], "exact");
+    let first_tick = report(host)["tick"].as_u64().unwrap();
+    attach_active(host);
+    let t = frames(host, 10., 40, 0.05);
+    assert_eq!(unsafe { engine_host_lifecycle(host, EH_BACKGROUND) }, EH_OK);
+    let _ = t;
+    unsafe { engine_host_destroy(host) };
+    // The garbage moved aside (never deleted); auto and exact were rewritten.
+    let moved = harness
+        .saves()
+        .join("superseded/unknown")
+        .join(harness.progress_slot("auto").file_name().unwrap());
+    assert_eq!(std::fs::read(moved).unwrap(), b"broken");
+    assert_ne!(
+        std::fs::read(harness.progress_slot("auto")).unwrap(),
+        b"broken"
+    );
+    assert!(harness.exact_slot().is_file());
+    let host = relaunch(&harness);
+    assert_eq!(saves_report(host)["path"], "exact");
+    assert!(report(host)["tick"].as_u64().unwrap() > first_tick);
+    assert!(harness.faults().is_empty());
+    unsafe { engine_host_destroy(host) };
+}
+
+#[test]
+fn garbage_exact_beside_a_good_auto_goes_to_superseded_unknown() {
+    let _serial = serial();
+    let _contract = contract_on();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    run_and_close(&harness);
+    std::fs::write(harness.exact_slot(), b"broken").unwrap();
+    let host = relaunch(&harness);
+    assert_eq!(saves_report(host)["path"], "progress");
+    attach_active(host);
+    frames(host, 10., 40, 0.05);
+    assert_eq!(unsafe { engine_host_lifecycle(host, EH_BACKGROUND) }, EH_OK);
+    unsafe { engine_host_destroy(host) };
+    let moved = harness
+        .saves()
+        .join("superseded/unknown")
+        .join(harness.exact_slot().file_name().unwrap());
+    assert_eq!(std::fs::read(moved).unwrap(), b"broken");
+    let written = std::fs::read(harness.exact_slot()).unwrap();
+    assert_ne!(written, b"broken");
+    assert!(serde_json::from_slice::<Value>(&written).is_ok());
+    assert!(harness.faults().is_empty());
+}
+
+#[test]
+fn ineligible_exact_slot_never_restores() {
+    let _serial = serial();
+    let _contract = contract_on();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    run_and_close(&harness);
+    // An `auto` the contract rejects, and no `previous`.
+    put_progress(
+        &harness,
+        PROGRESS_GAME,
+        "auto",
+        &envelope(PROGRESS_GAME, 2, json!({"level": 5000})),
+    );
+    assert!(!harness.progress_slot("previous").exists());
+    for trigger in ["policy", "generations"] {
+        if trigger == "policy" {
+            write_content(&harness.content, Some("progress_only"));
+        } else {
+            write_content(&harness.content, None);
+            harness.set_generations(1, 2);
+        }
+        let before = disk_snapshot(&harness);
+        let host = relaunch(&harness);
+        let saves = saves_report(host);
+        assert_eq!(saves["path"], "recovery", "{trigger}: {saves}");
+        assert_eq!(
+            harness.faults().last(),
+            Some(&("restore_failed".to_owned(), 7)),
+            "{trigger}"
+        );
+        unsafe { engine_host_destroy(host) };
+        assert_eq!(disk_snapshot(&harness), before, "{trigger}: disk changed");
+    }
+}

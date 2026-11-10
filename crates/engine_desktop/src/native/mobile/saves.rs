@@ -704,21 +704,20 @@ impl Saves {
         );
 
         // Step 1: exact.
-        let mut exact_runtime = None;
         let mut errors = Vec::new();
         match fresh.restore_slot(&self.store, &self.app_id) {
-            Ok(Some(runtime)) if self.policy == RestorePolicy::ProgressOnly => {
+            // An ineligible exact slot is never restored (R3(a) steps 1 and 3).
+            Ok(Some(_)) if self.policy == RestorePolicy::ProgressOnly => {
                 self.exact_incompatible = Some("restore policy is progress_only".into());
-                exact_runtime = Some(runtime);
             }
-            Ok(Some(runtime)) if host.exact < host.progress => {
+            Ok(Some(_)) if host.exact < host.progress => {
                 self.exact_incompatible = Some(format!(
                     "exact generation {} is older than progress generation {}",
                     host.exact, host.progress
                 ));
-                exact_runtime = Some(runtime);
             }
             Ok(Some(runtime)) => {
+                self.quarantine_unreadable()?;
                 let last_auto = auto.save.clone().map(|(json, save)| LastAuto {
                     basis: Basis::Launch(Box::new(save.clone())),
                     json,
@@ -747,6 +746,7 @@ impl Saves {
                             preparation.target_schema_version,
                         ));
                         self.preparation_hash = Some(preparation.preparation_hash);
+                        self.quarantine_unreadable()?;
                         let superseded = self.pending_superseded(&fresh);
                         host.run += 1;
                         // A `previous` restore never copies the `auto` that failed over it.
@@ -763,12 +763,6 @@ impl Saves {
                 }
             }
         }
-        // Nothing newer restores: a decodable exact slot is still better than no game.
-        if let Some(runtime) = exact_runtime {
-            self.exact_incompatible = None;
-            return self.restored("exact", runtime, host, None, &auto, &previous, None);
-        }
-
         // Steps 3-5.
         let records = top_level_records(&self.dir)?;
         if records.is_empty() {
@@ -854,6 +848,27 @@ impl Saves {
         disk.previous_revision = previous.revision.clone().unwrap_or(Revision::Known(None));
         disk.superseded = superseded;
         disk.last_job_saved = false;
+    }
+    /// A launch that restores moves every unreadable top-level record to `superseded/unknown/`
+    /// (never deletes): one of them would fail every progress `Put` and so every save job.
+    fn quarantine_unreadable(&self) -> Result<()> {
+        let bad = self.store.unreadable_records()?;
+        if bad.is_empty() {
+            return Ok(());
+        }
+        let target = self.dir.join("superseded").join("unknown");
+        fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        for file in bad {
+            let name = file.file_name().ok_or("slot record has no name")?;
+            let mut to = target.join(name);
+            let mut n = 1;
+            while to.exists() {
+                to = target.join(format!("{}.{n}", name.to_string_lossy()));
+                n += 1;
+            }
+            fs::rename(&file, to).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
     /// The exact slot file a progress restore leaves behind, with the build read from it.
     fn pending_superseded(&self, fresh: &PlayerRuntime) -> Option<Superseded> {

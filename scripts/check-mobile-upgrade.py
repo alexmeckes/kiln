@@ -181,11 +181,13 @@ def exact_build(saves):
 def kill_phase(device, out):
     """On a running app: 25 s ACTIVE, kill without a lifecycle callback, relaunch."""
     time.sleep(25)
+    # Stop first: ticks that pass while reading or copying would not count in t1 and understate lost_s. The dead
+    # run's report is its last one (at most ~30 frames old, the bound's 0.5 s slack); launch() removes it.
+    device.stop()
     before = device.report()
     t1 = before['tick']
     (out / 'kill-before.json').write_text(json.dumps(before, indent=2) + '\n')
     device.saves_copy(out / 'kill-saves')
-    device.stop()
     device.launch()
     after = device.wait(lambda r: running(r) and r.get('loaded_save'), 'kill-relaunched')
     t2 = after['saves']['restored_tick']
