@@ -38,7 +38,64 @@ pub(crate) struct Android {
     pub target_sdk: Option<u32>,
     pub category: Option<String>,
     pub abis: Option<Vec<String>>,
-    pub backup: Option<bool>,
+    pub backup: Option<Backup>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)] // Parsed and validated only; REL-5 reads it.
+pub(crate) struct Backup {
+    #[serde(default)]
+    pub include: Vec<String>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)] // Parsed and validated only; REL-5 reads it.
+pub(crate) struct AndroidAdaptive {
+    pub foreground: String,
+    pub background: String,
+    pub monochrome: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)] // Parsed and validated only; REL-5 reads it.
+pub(crate) struct Splash {
+    pub background: String,
+    pub image: Option<String>,
+}
+
+/// `[art]`: `icon` is a path; the adaptive icon and splash are tables.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)] // Parsed and validated only; REL-5 reads it.
+pub(crate) struct Art {
+    pub icon: Option<String>,
+    pub android_adaptive: Option<AndroidAdaptive>,
+    pub splash: Option<Splash>,
+}
+
+impl Art {
+    /// Every value that names a project file (colours are not paths), keyed for error details.
+    fn paths(&self) -> Vec<(&'static str, &str)> {
+        let mut out = Vec::new();
+        if let Some(icon) = &self.icon {
+            out.push(("icon", icon.as_str()));
+        }
+        if let Some(a) = &self.android_adaptive {
+            out.push(("android_adaptive.foreground", a.foreground.as_str()));
+            if let Some(m) = &a.monochrome {
+                out.push(("android_adaptive.monochrome", m.as_str()));
+            }
+        }
+        if let Some(image) = self.splash.as_ref().and_then(|s| s.image.as_ref()) {
+            out.push(("splash.image", image.as_str()));
+        }
+        out
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,7 +114,6 @@ pub(crate) struct Ios {
 pub(crate) struct Channel {
     pub signing: Option<String>,
     pub lab: Option<bool>,
-    pub restore: Option<bool>,
 }
 
 /// The file as written. `[modules]` is `enabled` plus one table per module, which serde cannot
@@ -70,11 +126,13 @@ struct File {
     ios: Option<Ios>,
     android: Option<Android>,
     #[serde(default)]
-    art: BTreeMap<String, String>,
+    #[serde(default)]
+    art: Art,
     #[serde(default)]
     modules: toml::Table,
+    /// One table per channel plus the string `restore`, read by hand in `Release::parse`.
     #[serde(default)]
-    channels: BTreeMap<String, Channel>,
+    channels: toml::Table,
 }
 
 #[derive(Debug)]
@@ -82,8 +140,11 @@ pub(crate) struct Release {
     pub app: App,
     pub ios: Option<Ios>,
     pub android: Option<Android>,
-    art: BTreeMap<String, String>,
+    art: Art,
     channels: BTreeMap<String, Channel>,
+    /// `[channels] restore`: `exact_then_progress` (default) or `progress_only`.
+    #[allow(dead_code)] // Parsed and validated only; REL-6 reads it.
+    pub restore: Option<String>,
     /// `[modules] enabled`, one list for every channel.
     pub enabled: Vec<String>,
     /// `[modules."<id>"]` placeholder values.
@@ -140,6 +201,31 @@ impl Release {
                 json!({"format":file.format}),
             ));
         }
+        let mut channels = BTreeMap::new();
+        let mut restore = None;
+        for (key, value) in file.channels {
+            if key == "restore" {
+                match value.as_str() {
+                    Some(r @ ("exact_then_progress" | "progress_only")) => {
+                        restore = Some(r.to_string());
+                    }
+                    _ => {
+                        return Err(invalid(
+                            "channels.restore is exact_then_progress or progress_only",
+                            json!({"restore":value.to_string()}),
+                        ));
+                    }
+                }
+                continue;
+            }
+            let channel: Channel = value.try_into().map_err(|e| {
+                invalid(
+                    format!("Invalid release.toml: channels.{key}: {e}"),
+                    json!({"channel":key}),
+                )
+            })?;
+            channels.insert(key, channel);
+        }
         let mut enabled = Vec::new();
         let mut module_tables = BTreeMap::new();
         for (key, value) in file.modules {
@@ -172,7 +258,8 @@ impl Release {
             ios: file.ios,
             android: file.android,
             art: file.art,
-            channels: file.channels,
+            channels,
+            restore,
             enabled,
             module_tables,
         })
@@ -239,7 +326,7 @@ impl Release {
             }
         }
         let root = fs::canonicalize(project).map_err(|e| CliError::io(project, e))?;
-        for (name, path) in &self.art {
+        for (name, path) in self.art.paths() {
             let inside = !Path::new(path).is_absolute()
                 && fs::canonicalize(root.join(path)).is_ok_and(|p| p.starts_with(&root));
             if !inside {
@@ -429,14 +516,22 @@ pub(crate) fn schemas() -> Value {
                 "orientation":{"enum":["portrait","landscape","any"]}}},
             "android":{"type":"object","additionalProperties":false,"properties":{
                 "min_sdk":{"type":"integer"},"target_sdk":{"type":"integer"},"category":{"const":"game"},
-                "abis":{"const":["arm64-v8a"]},"backup":{"type":"boolean"}}},
+                "abis":{"const":["arm64-v8a"]},
+                "backup":{"type":"object","additionalProperties":false,"properties":{"include":strings,"exclude":strings}}}},
             "ios":{"type":"object","additionalProperties":false,"properties":{
                 "device_family":strings,"minimum_os":{"type":"string"},
                 "required_device_capabilities":strings,"encryption_exempt":{"type":"boolean"}}},
-            "art":{"type":"object","additionalProperties":{"type":"string"}},
+            "art":{"type":"object","additionalProperties":false,"properties":{
+                "icon":{"type":"string"},
+                "android_adaptive":{"type":"object","additionalProperties":false,"required":["foreground","background"],"properties":{
+                    "foreground":{"type":"string"},"background":{"type":"string"},"monochrome":{"type":"string"}}},
+                "splash":{"type":"object","additionalProperties":false,"required":["background"],"properties":{
+                    "background":{"type":"string"},"image":{"type":"string"}}}}},
             "modules":{"type":"object","properties":{"enabled":strings},"additionalProperties":{"type":"object","additionalProperties":{"type":"string"}}},
-            "channels":{"type":"object","propertyNames":{"enum":CHANNELS},"additionalProperties":{"type":"object","additionalProperties":false,
-                "properties":{"signing":{"type":"string"},"lab":{"type":"boolean"},"restore":{"type":"boolean"}}}}}},
+            "channels":{"type":"object","properties":{"restore":{"enum":["exact_then_progress","progress_only"]}},
+                "propertyNames":{"enum":["lab","panel","internal","store","restore"]},
+                "additionalProperties":{"type":"object","additionalProperties":false,
+                "properties":{"signing":{"type":"string"},"lab":{"type":"boolean"}}}}}},
         "engine.module@1":{"type":"object","additionalProperties":false,"required":["format","id","version","hosts","channels"],"properties":{
             "format":{"const":"engine.module@1"},"id":{"type":"string","pattern":"^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$","maxLength":64},
             "version":{"type":"integer"},"hosts":strings,"channels":strings,"services":strings,
@@ -458,6 +553,35 @@ mod tests {
 
     fn fixture_dir() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
+    }
+
+    /// The example block of docs/release-pipeline.md 'Release manifest' is the contract: it
+    /// parses (its art paths need not exist for `parse`; unknown modules fail later, in merge).
+    #[test]
+    fn the_documented_example_parses() {
+        let doc = include_str!("../../../../docs/release-pipeline.md");
+        let section = doc.split("## Release manifest").nth(1).unwrap();
+        let block = section
+            .split("```toml\n")
+            .nth(1)
+            .unwrap()
+            .split("```")
+            .next()
+            .unwrap();
+        let release = Release::parse(block).unwrap();
+        let backup = release.android.as_ref().unwrap().backup.as_ref().unwrap();
+        assert_eq!(
+            (backup.include.as_slice(), backup.exclude.as_slice()),
+            (&["saves".to_string()][..], &["content".to_string()][..])
+        );
+        assert_eq!(release.art.paths().len(), 3);
+        assert_eq!(release.enabled.len(), 6);
+        let with_restore = format!("{block}restore = \"progress_only\"\n");
+        assert_eq!(
+            Release::parse(&with_restore).unwrap().restore.as_deref(),
+            Some("progress_only")
+        );
+        assert!(Release::parse(&format!("{block}restore = true\n")).is_err());
     }
 
     #[test]

@@ -271,6 +271,20 @@ fn prepare(
     })
 }
 
+/// The release-only refusals of `prepare` (release.toml, history freeze, module merge, declared
+/// disclosures) for `export_with_options`, so an independent project's export fails before
+/// `toolchain::dispatch` spawns cargo. The dispatched worker runs `prepare` again; it is
+/// deterministic.
+pub(super) fn preflight(
+    project: &Project,
+    release: Option<&Release>,
+    channel: ReleaseChannel,
+    sdk: &Path,
+) -> Result<(), CliError> {
+    let versions = template::versions(&sdk.join("hosts/native-android"))?;
+    prepare(project, release, channel, &versions, sdk).map(|_| ())
+}
+
 /// Licence files a crate ships next to its manifest, sorted by name.
 fn shipped_licences(package: &notices::Package) -> Vec<(String, String)> {
     let Ok(entries) = fs::read_dir(&package.dir) else {
@@ -569,5 +583,24 @@ mod tests {
         ] {
             assert!(validate_id(id).is_err(), "{id}");
         }
+    }
+
+    /// The release refusals `export_with_options` runs before dispatching an independent project.
+    #[test]
+    fn preflight_refuses_a_release_channel_without_declared_disclosures() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("release")).unwrap();
+        fs::write(
+            root.join("release/release.toml"),
+            "[app]\nid = \"com.example.game\"\nname = \"Game\"\n[channels]\ninternal = { signing = \"upload\" }\n",
+        )
+        .unwrap();
+        let project = Project::open(root).unwrap();
+        let (release, _) = release_manifest::load(root).unwrap().unwrap();
+        let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let refused = preflight(&project, Some(&release), ReleaseChannel::Internal, &sdk);
+        assert_eq!(refused.unwrap_err().code, "disclosure_file_missing");
+        preflight(&project, Some(&release), ReleaseChannel::Lab, &sdk).unwrap_err();
     }
 }

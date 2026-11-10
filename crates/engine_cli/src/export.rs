@@ -342,6 +342,13 @@ impl Project {
         }
 
         require_fresh_output(output)?;
+        // An independent project's export is dispatched to its own toolchain, whose worker
+        // starts with a cargo build; the release refusals (release.toml, history freeze, module
+        // merge, declared disclosures) therefore run here first.
+        if release.is_some() && crate::toolchain::has_manifest(self.root()) {
+            let sdk = crate::toolchain::manifest(self.root())?.1.engine_path;
+            android::preflight(self, release.as_ref(), options.channel, &sdk)?;
+        }
         let desktop = if options.target == ExportTarget::Web {
             if options.app_name.is_some()
                 || options.app_id.is_some()
