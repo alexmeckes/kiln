@@ -15,7 +15,7 @@
 //! was running (focused, devices admitted), so a clamped accumulator shows up as discards, not as
 //! missing time.
 use crate::Result;
-use engine_core::TickProfile;
+use engine_core::{TickProfile, ValidationPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
@@ -132,6 +132,13 @@ pub struct LabRequest {
     pub fault: Option<LabFault>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<LabHost>,
+    /// Validation policy of the measured runs of `headless_profile` (`docs/validation-policy.md`).
+    /// Absent is `"full"`; the 1 to 600 bound is `ValidationPolicy`'s own deserialization check.
+    #[serde(default, skip_serializing_if = "is_full_validation")]
+    pub validation: ValidationPolicy,
+}
+fn is_full_validation(policy: &ValidationPolicy) -> bool {
+    *policy == ValidationPolicy::Full
 }
 fn default_report_interval_ms() -> u32 {
     1_000
@@ -213,6 +220,9 @@ impl LabRequest {
             (Some(_), false) => return Err("fault is only valid in fault mode".into()),
             (None, false) => {}
         }
+        if self.validation != ValidationPolicy::Full && self.mode != LabMode::HeadlessProfile {
+            return Err("validation is only valid in headless_profile".into());
+        }
         if let Some(host) = &self.host
             && host.render_scale != 1.0
             && host.render_scale != 0.5
@@ -242,6 +252,7 @@ impl LabRequest {
             scenario: None,
             fault: None,
             host: None,
+            validation: ValidationPolicy::Full,
         }
     }
     /// The injected fault and its delay in seconds, if any.
@@ -1414,6 +1425,49 @@ mod tests {
     }
 
     #[test]
+    fn headless_validation_field() {
+        let scenario = json!({"path": "scenarios/s.json", "sha256": "a".repeat(64)});
+        let headless = |validation: Option<Value>| {
+            let mut extra = json!({"mode": "headless_profile", "scenario": scenario});
+            if let Some(validation) = validation {
+                extra["validation"] = validation;
+            }
+            LabRequest::parse(&request(extra))
+        };
+        assert_eq!(
+            headless(None).unwrap().validation,
+            ValidationPolicy::Full,
+            "absent is Full"
+        );
+        assert_eq!(
+            headless(Some(json!("full"))).unwrap().validation,
+            ValidationPolicy::Full
+        );
+        assert_eq!(
+            headless(Some(json!({"periodic": 300}))).unwrap().validation,
+            ValidationPolicy::Periodic { every: 300 }
+        );
+        assert!(headless(Some(json!({"periodic": 0}))).is_err());
+        assert!(headless(Some(json!({"periodic": 601}))).is_err());
+        assert!(headless(Some(json!({"periodic": 5, "extra": 1}))).is_err());
+        assert!(
+            LabRequest::parse(&request(json!({"validation": {"periodic": 300}}))).is_err(),
+            "refused in play and every other mode"
+        );
+        let full = headless(Some(json!({"periodic": 300}))).unwrap();
+        assert_eq!(
+            serde_json::to_value(&full).unwrap()["validation"],
+            json!({"periodic": 300})
+        );
+        assert!(
+            serde_json::to_value(headless(None).unwrap())
+                .unwrap()
+                .get("validation")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn request_bounds_and_unknown_fields() {
         let good = LabRequest::parse(&request(json!({
             "report_interval_ms": 2000, "host": {"render_scale": 0.5},
@@ -2115,6 +2169,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fault.fault_plan(), Some((FaultKind::Panic, 5)));
+        // `lab_request.py build --mode headless_profile --scenario headless-60-1.json --validation periodic:300`.
+        let periodic = LabRequest::from_base64url(
+            "eyJmb3JtYXQiOiJlbmdpbmUubGFiLXJlcXVlc3RAMSIsInJ1bl9pZCI6InB4MThjLXBlcmlvZGljIiwibW9kZSI6ImhlYWRsZXNzX3Byb2ZpbGUiLCJkdXJhdGlvbl9zIjo2MCwic2NlbmFyaW8iOnsic2hhMjU2IjoiY2EzZDE2M2JhYjA1NTM4MTgyNzIyNjE0MDU2OGYzYmVmN2VhYWMxODdjZWJkNzY4NzhlMGI2M2U5ZTQ0MjM1NiIsInBhdGgiOiJzY2VuYXJpb3MvaGVhZGxlc3MtNjAtMS5qc29uIn0sInZhbGlkYXRpb24iOnsicGVyaW9kaWMiOjMwMH19",
+        )
+        .unwrap();
+        assert_eq!(
+            (periodic.mode, periodic.validation),
+            (
+                LabMode::HeadlessProfile,
+                ValidationPolicy::Periodic { every: 300 }
+            )
+        );
     }
 
     /// A synthetic 12 s run with every section filled, fully deterministic. The report and

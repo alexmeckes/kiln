@@ -12,15 +12,17 @@ use crate::{
     lab_tape::{HeadlessOutcome, HeadlessScenario, InputTape},
     native::PlayerRuntime,
 };
-use engine_core::TickProfile;
+use engine_core::{TickProfile, ValidationPolicy};
 use std::path::Path;
 
-/// Run the scenario `request` names (in the lab directory `dir`) against `package`. `on_tick`
+/// Run the scenario `request` names (in the lab directory `dir`) against `package`. `validation`
+/// is the policy of the measured runs. `on_tick`
 /// sees every measured tick. An `Err` is the report's `error` code and message.
 pub(super) fn run(
     dir: &Path,
     scenario: &LabScenario,
     package: &VerifiedPackage,
+    validation: ValidationPolicy,
     on_tick: impl FnMut(&TickProfile),
 ) -> Result<HeadlessOutcome> {
     let bytes = lab_core::verify_input_file(dir, &scenario.path, &scenario.sha256, "scenario")?;
@@ -36,6 +38,7 @@ pub(super) fn run(
     parsed
         .execute(
             tape.as_ref(),
+            validation,
             || match PlayerRuntime::from_package_seeded(package, parsed.seed)? {
                 PlayerRuntime::Scene(simulation) => Ok(*simulation),
                 PlayerRuntime::World(_) => Err("headless_profile supports single scenes".into()),

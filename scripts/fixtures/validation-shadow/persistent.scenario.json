@@ -1,0 +1,29 @@
+{
+ "path": "scenes/main.scene.json",
+ "mode": "scene",
+ "ticks": 60,
+ "seed": 1,
+ "actions": [
+  {
+   "actions": {},
+   "hold": 10
+  },
+  {
+   "actions": {
+    "corrupt": 1.0
+   },
+   "hold": 20
+  },
+  {
+   "actions": {},
+   "hold": 30
+  }
+ ],
+ "assertions": [
+  {
+   "path": "/tick",
+   "op": "gte",
+   "value": 0
+  }
+ ]
+}

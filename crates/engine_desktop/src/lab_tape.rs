@@ -14,7 +14,7 @@ use crate::{
     Result,
     lab_core::{MAX_INPUT_FILE_BYTES, check_relative, check_sha256},
 };
-use engine_core::{InputState, TickProfile};
+use engine_core::{InputState, TickProfile, ValidationPolicy, ValidationReceipt};
 use engine_runtime::{
     Simulation,
     profile_stats::{Statistics, statistics},
@@ -218,10 +218,12 @@ impl HeadlessScenario {
 
     /// Run the scenario as `engine profile` does. `new_simulation` builds a fresh simulation (the
     /// scenario's seed, no devices); `on_tick` sees every measured tick's profile. `tape` is
-    /// `None` for neutral input.
+    /// `None` for neutral input. The reference and the warm-ups always run `Full`, so the phone's
+    /// reference hash is a Full hash; only the measured runs take `validation`.
     pub fn execute(
         &self,
         tape: Option<&InputTape>,
+        validation: ValidationPolicy,
         mut new_simulation: impl FnMut() -> Result<Simulation>,
         mut on_tick: impl FnMut(&TickProfile),
     ) -> Result<HeadlessOutcome> {
@@ -229,47 +231,59 @@ impl HeadlessScenario {
             Some(tape) => tape.expand(self.ticks),
             None => vec![InputState::default(); self.ticks as usize],
         };
-        let mut hash_of = |profiled: bool, series: &mut Series| -> Result<String> {
-            let mut simulation = new_simulation()?;
-            let start = Instant::now();
-            let mut clock = || start.elapsed().as_secs_f64() * 1000.;
-            for input in &inputs {
-                if engine_features::needs_chunk_pages(simulation.engine().world())? {
-                    return Err(
-                        "headless_profile does not support streamed terrain/tile pages".into(),
-                    );
-                }
-                if profiled {
-                    let (result, profile) = simulation
-                        .engine_mut()
-                        .step_profiled(input.clone(), &mut clock);
-                    series.add_tick(&profile)?;
-                    on_tick(&profile);
-                    result.map_err(|e| format!("headless step failed: {e}"))?;
+        let mut hash_of =
+            |profiled: bool, series: &mut Series| -> Result<(String, ValidationReceipt)> {
+                let mut simulation = new_simulation()?;
+                let policy = if profiled {
+                    validation
                 } else {
-                    simulation
-                        .engine_mut()
-                        .step(input.clone())
-                        .map_err(|e| format!("headless step failed: {e}"))?;
+                    ValidationPolicy::Full
+                };
+                simulation.engine_mut().set_validation_policy(policy)?;
+                let start = Instant::now();
+                let mut clock = || start.elapsed().as_secs_f64() * 1000.;
+                for input in &inputs {
+                    if engine_features::needs_chunk_pages(simulation.engine().world())? {
+                        return Err(
+                            "headless_profile does not support streamed terrain/tile pages".into(),
+                        );
+                    }
+                    if profiled {
+                        let (result, profile) = simulation
+                            .engine_mut()
+                            .step_profiled(input.clone(), &mut clock);
+                        series.add_tick(&profile)?;
+                        on_tick(&profile);
+                        result.map_err(|e| format!("headless step failed: {e}"))?;
+                    } else {
+                        simulation
+                            .engine_mut()
+                            .step(input.clone())
+                            .map_err(|e| format!("headless step failed: {e}"))?;
+                    }
                 }
-            }
-            let snapshot = simulation.engine().snapshot()?;
-            match snapshot.fault {
-                Some(fault) => Err(format!("headless run faulted: {fault}")),
-                None => Ok(snapshot.state_hash),
-            }
-        };
+                let snapshot = simulation.engine().snapshot()?;
+                match snapshot.fault {
+                    Some(fault) => Err(format!("headless run faulted: {fault}")),
+                    None => Ok((
+                        snapshot.state_hash,
+                        simulation.engine().validation_receipt(),
+                    )),
+                }
+            };
         let mut series = Series::default();
-        let reference = hash_of(false, &mut series)?;
+        let reference = hash_of(false, &mut series)?.0;
         let mut matches = reference == self.expected.state_hash;
         for _ in 0..self.warmup_runs {
-            matches &= hash_of(false, &mut series)? == self.expected.state_hash;
+            matches &= hash_of(false, &mut series)?.0 == self.expected.state_hash;
         }
         let mut state_hashes = Vec::new();
+        let mut receipt = None;
         for _ in 0..self.runs {
-            let hash = hash_of(true, &mut series)?;
+            let (hash, run_receipt) = hash_of(true, &mut series)?;
             matches &= hash == self.expected.state_hash;
             state_hashes.push(hash);
+            receipt = Some(run_receipt);
         }
         let clock_valid = !series.clock_invalid;
         Ok(HeadlessOutcome {
@@ -277,6 +291,7 @@ impl HeadlessScenario {
             runs: self.runs,
             statistics: series.statistics(),
             state_hashes,
+            validation: receipt.ok_or("headless scenario has no measured run")?,
             passed: matches && clock_valid,
         })
     }
@@ -333,6 +348,8 @@ pub struct HeadlessOutcome {
     pub statistics: BTreeMap<String, Statistics>,
     /// The final `state_hash` of each measured run.
     pub state_hashes: Vec<String>,
+    /// The schedule receipt of the last measured run.
+    pub validation: ValidationReceipt,
     /// The reference run, the warm-ups and every measured run reached `expected.state_hash` on a
     /// valid clock.
     pub passed: bool,
@@ -342,6 +359,11 @@ impl HeadlessOutcome {
         json!({
             "ticks": self.ticks, "runs": self.runs, "statistics": self.statistics,
             "state_hashes": self.state_hashes, "passed": self.passed,
+            "validation_policy": {
+                "policy": self.validation.policy,
+                "full_steps": self.validation.full_steps,
+                "partial_steps": self.validation.partial_steps,
+            },
         })
     }
 }
@@ -605,7 +627,7 @@ mod tests {
         );
         let mut profiles = Vec::new();
         let outcome = arena_scenario(90, 3, &hash)
-            .execute(Some(&tape), arena(3), |profile| {
+            .execute(Some(&tape), ValidationPolicy::Full, arena(3), |profile| {
                 profiles.push(profile.clone())
             })
             .unwrap();
@@ -640,7 +662,7 @@ mod tests {
     fn execute_fails_a_mismatched_hash_and_a_different_seed() {
         let tape = arena_tape();
         let wrong = arena_scenario(60, 3, HASH)
-            .execute(Some(&tape), arena(3), |_| {})
+            .execute(Some(&tape), ValidationPolicy::Full, arena(3), |_| {})
             .unwrap();
         assert!(!wrong.passed);
         assert_eq!(wrong.state_hashes.len(), 2);
@@ -648,9 +670,50 @@ mod tests {
         let hash = reference_hash(&tape, 60, 3);
         assert_ne!(hash, reference_hash(&tape, 60, 1));
         let other = arena_scenario(60, 3, &hash)
-            .execute(Some(&tape), arena(1), |_| {})
+            .execute(Some(&tape), ValidationPolicy::Full, arena(1), |_| {})
             .unwrap();
         assert!(!other.passed);
+    }
+
+    #[test]
+    fn measured_runs_take_the_policy() {
+        let tape = arena_tape();
+        let hash = reference_hash(&tape, 90, 3);
+        let scenario = arena_scenario(90, 3, &hash);
+        let full = scenario
+            .execute(Some(&tape), ValidationPolicy::Full, arena(3), |_| {})
+            .unwrap();
+        assert_eq!(full.validation.partial_steps, 0);
+        let mut policies = Vec::new();
+        let periodic = scenario
+            .execute(
+                Some(&tape),
+                ValidationPolicy::Periodic { every: 30 },
+                arena(3),
+                |profile| policies.push(profile.clone()),
+            )
+            .unwrap();
+        assert!(
+            periodic.passed,
+            "the reference and warm-ups are Full hashes"
+        );
+        assert_eq!(periodic.state_hashes, full.state_hashes);
+        assert_eq!(
+            periodic.validation.policy,
+            ValidationPolicy::Periodic { every: 30 }
+        );
+        assert!(periodic.validation.partial_steps > 0);
+        assert_eq!(
+            periodic.validation.full_steps + periodic.validation.partial_steps,
+            90
+        );
+        let json = periodic.to_json();
+        assert_eq!(json["validation_policy"]["policy"], json!({"periodic": 30}));
+        assert_eq!(
+            json["validation_policy"]["partial_steps"],
+            periodic.validation.partial_steps
+        );
+        assert_eq!(full.to_json()["validation_policy"]["policy"], "full");
     }
 
     #[test]
@@ -661,7 +724,7 @@ mod tests {
         let hash = reference_hash(&neutral, 30, 1);
         assert!(
             arena_scenario(30, 1, &hash)
-                .execute(None, arena(1), |_| {})
+                .execute(None, ValidationPolicy::Full, arena(1), |_| {})
                 .unwrap()
                 .passed
         );

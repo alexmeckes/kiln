@@ -98,10 +98,13 @@ def dense_actions(tape, ticks):
     return actions
 
 
-def profile_request(scene, ticks, seed, tape):
-    return {'scenario': {'path': scene, 'mode': 'scene', 'ticks': ticks, 'seed': seed, 'actions': dense_actions(tape, ticks),
-                         'assertions': [{'path': '/tick', 'op': 'eq', 'value': ticks}]},
-            'runs': 3, 'warmup_runs': 1, 'max_samples': 16}
+def profile_request(scene, ticks, seed, tape, validation='full'):
+    request = {'scenario': {'path': scene, 'mode': 'scene', 'ticks': ticks, 'seed': seed, 'actions': dense_actions(tape, ticks),
+                            'assertions': [{'path': '/tick', 'op': 'eq', 'value': ticks}]},
+               'runs': 3, 'warmup_runs': 1, 'max_samples': 16}
+    if validation != 'full':
+        request['validation'] = validation
+    return request
 
 
 def desktop_reference(engine, project, request_file):
@@ -133,7 +136,7 @@ def prepare_inputs(args, out):
     if args.scene:
         tape_file = Path(args.tape) if args.tape else None
         tape = load_tape(tape_file) if tape_file else None
-        request = profile_request(args.scene, args.ticks, args.seed, tape)
+        request = profile_request(args.scene, args.ticks, args.seed, tape, args.validation)
         request_file = out / 'profile-request.json'
         request_file.write_text(json.dumps(request, indent=1) + '\n')
         scenario = {'format': 'engine.headless-scenario@1', 'ticks': args.ticks, 'runs': 3, 'warmup_runs': 1, 'max_samples': 16, 'seed': args.seed}
@@ -150,6 +153,8 @@ def prepare_inputs(args, out):
     seed = scenario.get('seed', 1)
     if request.get('scenario', {}).get('seed', 1) != seed or request.get('scenario', {}).get('ticks') != scenario.get('ticks'):
         raise D.DriverError('the profile request and the headless scenario disagree on ticks or seed')
+    if request.get('validation', 'full') != args.validation:
+        raise D.DriverError(f'the profile request\'s validation {request.get("validation", "full")!r} differs from --validation {args.validation!r}')
     pushed = None
     if scenario.get('tape'):
         tape_file = Path(args.tape) if args.tape else Path(args.project) / scenario['tape']['path']
@@ -186,7 +191,8 @@ def main(argv=None):
         checked(scenario, 'headless-scenario-1.json', 'the headless scenario')
         run_id = args.run_id or D.run_id_for('headless')
         lab_request = out / 'request.json'
-        D.write_request(lab_request, run_id, 'headless_profile', HEADLESS_RUN_S, scenario=(scenario_file, f'scenarios/{stem}.json'))
+        D.write_request(lab_request, run_id, 'headless_profile', HEADLESS_RUN_S, scenario=(scenario_file, f'scenarios/{stem}.json'),
+                    validation=args.validation)
         if args.dry_run:
             print(f'# headless_profile of {args.scene or args.request} on {device.id} ({cls}); scenario {scenario_file}')
             print('\n'.join(device.launch_plan(lab_request, files=[scenario_file], tape=tape)))
@@ -226,7 +232,8 @@ def conclude(args, device, cls, out, run_id, report, message, desktop_hash):
     passed = not problems
     stats = ((headless or {}).get('statistics') or {}).get('tick.total') or {}
     summary = {'passed': passed, 'run_id': run_id, 'phone_state_hash': phone_hashes[0] if phone_hashes else None, 'desktop_state_hash': desktop_hash,
-               'phone_state_hashes': phone_hashes, 'tick_p95_ms': stats.get('p95_ms'), 'world_validation_share': (report or {}).get('world_validation_share'),
+               'phone_state_hashes': phone_hashes, 'tick_p50_ms': stats.get('median_ms'), 'tick_p95_ms': stats.get('p95_ms'),
+               'validation': args.validation, 'validation_policy': (headless or {}).get('validation_policy'), 'world_validation_share': (report or {}).get('world_validation_share'),
                'ticks': (headless or {}).get('ticks'), 'runs': (headless or {}).get('runs'), 'report_error': (report or {}).get('error'), 'problems': problems}
     (out / 'headless.json').write_text(json.dumps(summary, indent=2) + '\n')
     metrics = M.case_metrics('DL-HEADLESS', report, {}) if report is not None else {}
@@ -249,6 +256,13 @@ def conclude(args, device, cls, out, run_id, report, message, desktop_hash):
     return 1 if args.judge and judged else 0
 
 
+def validation_arg(text):
+    try:
+        return L.parse_validation(text)
+    except L.LabError as error:
+        raise argparse.ArgumentTypeError(str(error))
+
+
 def parse(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--platform', required=True, choices=L.PLATFORMS)
@@ -261,6 +275,7 @@ def parse(argv=None):
     p.add_argument('--ticks', type=int)
     p.add_argument('--seed', type=int, default=1)
     p.add_argument('--tape', help='the local input tape file')
+    p.add_argument('--validation', type=validation_arg, default='full', help='full or periodic:N (N 1 to 600) for the measured runs, on the phone and in the desktop reference request')
     p.add_argument('--out', required=True)
     p.add_argument('--class', dest='device_class', choices=acceptance.CLASSES)
     p.add_argument('--engine', default=str(D.REPO / 'target' / 'debug' / 'engine'))

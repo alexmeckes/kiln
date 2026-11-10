@@ -481,8 +481,9 @@ impl State {
             .scenario
             .clone()
             .ok_or("scenario_missing")?;
+        let validation = self.core.request().validation;
         let core = &mut self.core;
-        let outcome = lab_profile::run(&self.dir, &scenario, package, |profile| {
+        let outcome = lab_profile::run(&self.dir, &scenario, package, validation, |profile| {
             core.add_profile(profile);
             core.tick_done(0, 0, false, true);
         });

@@ -99,6 +99,7 @@ A lab request with `mode: headless_profile` runs an `engine profile` request (sc
 | `trace` | optional `{tape: sha256, path}`: an input tape pushed into `engine-lab/tapes/` before launch, within the existing input-frame bounds (4,096 frames / 2 MiB); the host checks the sha256 before replaying it. Long soaks without a tape keep checkpoint hashes every 600 ticks instead |
 | `scenario` | optional `{sha256, path}`: an `engine profile` request file, `headless_profile` only |
 | `fault` | optional `{panic_after_s}` or `{abort_after_s}`, 1 to 3,600; lab builds only, rejected otherwise |
+| `validation` | optional `"full"` (default) or `{"periodic": N}`, N 1 to 600, `headless_profile` only: the policy of the measured runs ([validation policy](validation-policy.md)); the reference and warm-ups stay Full, and the report's `headless.validation_policy` carries `{policy, full_steps, partial_steps}` of the last measured run |
 
 Tapes and scenarios travel as files because an inline 2 MiB tape cannot fit an 8 KiB request. A replayed tape enters the simulation only through the ordinary input lane, exactly like any replay.
 
