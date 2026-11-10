@@ -32,6 +32,7 @@ impl PlatformHost {
     /// then the scheduled refreshes, finishes and ad loads. Nothing after a failed step.
     pub fn after_step(&mut self, w: &EngineWorld, host_ms: u64) -> Result<(), HostError> {
         let view = self.view(w)?;
+        self.world_mark = view.mark(&self.instance);
         self.tick_time(host_ms);
         self.settle_inflight(view.boundary());
         if self.replay() || self.faulted || self.session.is_none() {

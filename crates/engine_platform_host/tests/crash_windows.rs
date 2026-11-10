@@ -1,4 +1,4 @@
-//! The 17 crash and replay windows of `docs/platform-services.md`, each a fixed
+//! The 19 crash and replay windows of `docs/platform-services.md`, each a fixed
 //! `DeviceLife` schedule around the real driver (PS-3 writes the same rows with hand-built
 //! lanes on the simulation side).
 //!
@@ -547,5 +547,93 @@ fn cw17_previous_process_reward_granted_without_request() {
             .any(|(id, outcome)| *id == 1 && *outcome == Outcome::Interrupted),
         "the old show is interrupted: {:?}",
         fixture(&device).results
+    );
+}
+
+#[test]
+fn cw18_unreported_slot_behind_exact_keeps_grants() {
+    let mut device = life(policy());
+    let schedule = vec![
+        press(10, "ask_feast"),
+        press(30, "drain"),
+        // Progress and exact written in one job; the process dies before `committed`.
+        at(40, LifeEvent::PairSaveKilledBeforeCommit),
+        press(60, "ask_feast"),
+        press(80, "ask_feast"),
+        press(100, "drain"),
+        at(110, LifeEvent::ProgressSave),
+        at(130, LifeEvent::AppUpdate { to_build: 1 }),
+        // The newest slot is unreadable: the update's restore falls back to the slot whose
+        // commit was lost.
+        at(150, LifeEvent::RollbackPrevious),
+    ];
+    let report = device.run(&schedule, 200).expect("run");
+    clean(&report);
+    assert_eq!(
+        report.restores,
+        [
+            Restore::Fresh,
+            Restore::Exact,
+            Restore::Progress(1),
+            Restore::Progress(0)
+        ]
+    );
+    // The two grants earned after the kill survive the fallback and are granted once each
+    // in the final timeline, with the first.
+    assert_eq!(report.lineage_rewards, 3);
+    assert_eq!(coins(&device), 10 * 3);
+}
+
+#[test]
+fn cw19_rotated_copy_above_the_world_keeps_grants() {
+    use engine_platform::wire::{HostKind, Platform};
+    use support::{Rig, config, earn_reward, engine_from_progress};
+    // Process 1: reward 1 and the save that holds it.
+    let mut first = Rig::attached(Platform::Ios);
+    earn_reward(&mut first);
+    let s1 = first.engine.capture_progress("fixture").expect("capture");
+    let view1 = first.durable();
+    first.host.committed(&[(0, &view1)]).expect("committed");
+    // Rewards 2 to 4, then the job that copies `auto` into `previous` and writes the new
+    // `auto`, reported in one call.
+    for _ in 0..3 {
+        earn_reward(&mut first);
+    }
+    let _s4 = first.engine.capture_progress("fixture").expect("capture");
+    let view4 = first.durable();
+    first
+        .host
+        .committed(&[(1, &view1), (0, &view4)])
+        .expect("job");
+    first.persist();
+    let journal = first.saved_journal.clone().expect("journal");
+    let instance = first.host.instance();
+
+    // Process 2: the stale exact slot restores a world at mark 1; both progress slots hold
+    // mark 4.
+    let mut rig = Rig::with(
+        config(Platform::Ios),
+        Some(journal),
+        engine_from_progress(&s1),
+    );
+    rig.host
+        .restorable_slots(&[(0, &view4), (1, &view4)])
+        .expect("launch set");
+    rig.start();
+    assert_eq!(rig.view().mark(&instance), Some(4), "the world caught up");
+    let granted = |rig: &Rig, seq: u64| {
+        rig.carried
+            .iter()
+            .filter(|m| m.message.kind() == HostKind::AdsReward && m.seq == Some(seq))
+            .count()
+    };
+    for seq in 2..=4 {
+        assert_eq!(granted(&rig, seq), 1, "reward {seq} granted once");
+    }
+    assert!(
+        rig.carried
+            .iter()
+            .all(|m| m.message.kind() != HostKind::JournalFloor),
+        "no floor skipped a grant"
     );
 }

@@ -170,10 +170,10 @@ fn j03_commit_on_progress_write_only() {
     rig.ticks(3);
     assert!(rig.script.finishes().is_empty());
     // A progress write whose view does not list the id finishes nothing either.
-    rig.host.committed(0, &DurableView::default()).unwrap();
+    rig.host.committed(&[(0, &DurableView::default())]).unwrap();
     assert!(rig.script.finishes().is_empty());
     // Slots are 0 to 3.
-    assert!(rig.host.committed(4, &DurableView::default()).is_err());
+    assert!(rig.host.committed(&[(4, &DurableView::default())]).is_err());
     // The durable progress save lists it: the store token is finished, consumed.
     rig.commit(0);
     assert_eq!(
@@ -281,15 +281,15 @@ fn j05_compact_below_every_slot() {
         instance_marks: BTreeMap::from([(instance, mark)]),
         ..DurableView::default()
     };
-    rig.host.committed(0, &view(3)).unwrap();
+    rig.host.committed(&[(0, &view(3))]).unwrap();
     // Only slot 0 is retained: everything it covers compacts.
     assert!(seqs(&mut rig).is_empty());
     // Three more, then two slots with different marks.
     for _ in 0..3 {
         earn_reward(&mut rig);
     }
-    rig.host.committed(1, &view(4)).unwrap();
-    rig.host.committed(0, &view(6)).unwrap();
+    rig.host.committed(&[(1, &view(4))]).unwrap();
+    rig.host.committed(&[(0, &view(6))]).unwrap();
     assert_eq!(
         seqs(&mut rig),
         [5, 6],
@@ -531,13 +531,13 @@ fn j09_fresh_world_and_gap_floors() {
     // would stall on seq 7 without the floor.
     first
         .host
-        .committed(
+        .committed(&[(
             0,
             &DurableView {
                 instance_marks: BTreeMap::from([(instance, 6)]),
                 ..DurableView::default()
             },
-        )
+        )])
         .unwrap();
     first.persist();
     let mut gap = Rig::with(
@@ -928,4 +928,359 @@ fn j12_unsafe_persisted_live_ops_never_block_a_reattach() {
     let rewritten = next.saved_journal.clone().expect("a write");
     let rewritten: serde_json::Value = serde_json::from_slice(&rewritten).unwrap();
     assert!(rewritten["live_ops"]["min_build"].is_null(), "{rewritten}");
+}
+
+// ------------------------------------------------------------ EI-438: the launch set
+
+fn view_at(instance: uuid::Uuid, mark: u64) -> DurableView {
+    DurableView {
+        instance_marks: BTreeMap::from([(instance, mark)]),
+        ..DurableView::default()
+    }
+}
+
+/// The entries' seqs of a journal image.
+fn seqs_in(journal: &serde_json::Value) -> Vec<u64> {
+    journal["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["seq"].as_u64())
+        .collect()
+}
+
+/// The slot marks of a journal image.
+fn marks_in(journal: &serde_json::Value) -> BTreeMap<String, u64> {
+    journal["slots"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(slot, mark)| (slot.clone(), mark.as_u64().unwrap()))
+        .collect()
+}
+
+/// The entries' seqs of the journal image the driver would write now (the last call must
+/// have changed the journal).
+fn seqs_of(rig: &mut Rig) -> Vec<u64> {
+    seqs_in(&rig.journal_json().expect("a journal write"))
+}
+
+/// The slot marks of the journal image the driver would write now.
+fn slot_marks(rig: &mut Rig) -> BTreeMap<String, u64> {
+    marks_in(&rig.journal_json().expect("a journal write"))
+}
+
+/// A rig that holds `rewards` persisted rewards and the instance that earned them, and a
+/// second rig over that journal with a world at `world_mark`.
+fn journal_with_rewards(rewards: u32) -> (Vec<u8>, uuid::Uuid) {
+    let mut first = Rig::attached(Platform::Ios);
+    for _ in 0..rewards {
+        earn_reward(&mut first);
+    }
+    (
+        first.saved_journal.clone().expect("journal"),
+        first.host.instance(),
+    )
+}
+
+/// A purchase the world holds at seq 1 and a reward at seq 2: the world's mark is 2.
+fn purchase_and_reward(rig: &mut Rig) -> String {
+    rig.script.queue(ev::purchase("token-w", "coin_pack"));
+    rig.pump();
+    rig.persist();
+    rig.ticks(2);
+    rig.step(&["drain"]).unwrap();
+    earn_reward(rig);
+    engine_platform_host::transaction_id("token-w")
+}
+
+fn ledger_of(rig: &mut Rig, tx: &str) -> Option<serde_json::Value> {
+    let journal = rig.journal_json().expect("a journal write");
+    journal["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["body"]["transaction"]["id"] == tx)
+        .map(|e| e["ledger"].clone())
+}
+
+#[test]
+fn j03_one_job_compacts_once() {
+    let a = |instance, mark| view_at(instance, mark);
+    // A job lists `previous` above and `auto` below the floor: nothing above `auto`'s mark
+    // compacts, in either list order.
+    for reversed in [false, true] {
+        let mut rig = Rig::attached(Platform::Ios);
+        for _ in 0..4 {
+            earn_reward(&mut rig);
+        }
+        let instance = rig.host.instance();
+        let (previous, auto) = (a(instance, 4), a(instance, 2));
+        let job: Vec<(u8, &DurableView)> = if reversed {
+            vec![(0, &auto), (1, &previous)]
+        } else {
+            vec![(1, &previous), (0, &auto)]
+        };
+        rig.host.committed(&job).unwrap();
+        assert_eq!(seqs_of(&mut rig), [3, 4], "reversed={reversed}");
+    }
+    // One compaction, not one per view: a transaction `Withheld` in the lower-mark view and
+    // `Granted` in the higher-mark view, at a seq at or below both marks, is retained with
+    // the `Granted` ledger state (the gate is open and the world is above both marks).
+    for reversed in [false, true] {
+        let mut rig = Rig::attached(Platform::Ios);
+        let tx = purchase_and_reward(&mut rig);
+        let instance = rig.host.instance();
+        let mut low = a(instance, 1);
+        low.transactions.insert(tx.clone(), TxState::Withheld);
+        let mut high = a(instance, 2);
+        high.transactions.insert(tx.clone(), TxState::Granted);
+        let job: Vec<(u8, &DurableView)> = if reversed {
+            vec![(1, &high), (0, &low)]
+        } else {
+            vec![(0, &low), (1, &high)]
+        };
+        rig.host.committed(&job).unwrap();
+        let ledger = ledger_of(&mut rig, &tx);
+        assert_eq!(
+            ledger,
+            Some(json!("granted")),
+            "retained as granted, reversed={reversed}"
+        );
+    }
+    // A bad or duplicated slot id applies nothing and leaves the journal byte-identical.
+    let mut rig = Rig::attached(Platform::Ios);
+    for _ in 0..3 {
+        earn_reward(&mut rig);
+    }
+    let instance = rig.host.instance();
+    let good = a(instance, 3);
+    rig.host
+        .committed(&[(0, &good), (1, &a(instance, 2))])
+        .unwrap();
+    let image = rig.journal_json().expect("image");
+    let higher = a(instance, 9);
+    assert!(rig.host.committed(&[(2, &higher), (4, &higher)]).is_err());
+    assert!(rig.host.committed(&[(2, &higher), (2, &higher)]).is_err());
+    assert!(
+        rig.host
+            .restorable_slots(&[(2, &higher), (4, &higher)])
+            .is_err()
+    );
+    assert!(
+        rig.host
+            .restorable_slots(&[(2, &higher), (2, &higher)])
+            .is_err()
+    );
+    // An empty job writes the image again: it is the same bytes as before the failures.
+    rig.host.committed(&[]).unwrap();
+    assert_eq!(rig.journal_json().expect("image again"), image);
+}
+
+#[test]
+fn j05_restorable_slots_replace_the_set() {
+    let mut rig = Rig::attached(Platform::Ios);
+    for _ in 0..4 {
+        earn_reward(&mut rig);
+    }
+    let instance = rig.host.instance();
+    let v = |mark| view_at(instance, mark);
+    // A stale-high mark is lowered, never kept.
+    rig.host.committed(&[(0, &v(4))]).unwrap();
+    assert_eq!(slot_marks(&mut rig), BTreeMap::from([("0".into(), 4)]));
+    rig.host.restorable_slots(&[(0, &v(2))]).unwrap();
+    assert_eq!(slot_marks(&mut rig), BTreeMap::from([("0".into(), 2)]));
+    // Unlisted slots are retired.
+    rig.host.committed(&[(1, &v(3)), (2, &v(4))]).unwrap();
+    rig.host.restorable_slots(&[(2, &v(4))]).unwrap();
+    assert_eq!(slot_marks(&mut rig), BTreeMap::from([("2".into(), 4)]));
+    // A view with no mark for this instance is held at 0.
+    rig.host
+        .restorable_slots(&[(2, &v(4)), (3, &DurableView::default())])
+        .unwrap();
+    assert_eq!(
+        slot_marks(&mut rig),
+        BTreeMap::from([("2".into(), 4), ("3".into(), 0)])
+    );
+    // One compaction for the call, at the lowest mark.
+    earn_reward(&mut rig);
+    earn_reward(&mut rig);
+    rig.host
+        .restorable_slots(&[(0, &v(6)), (1, &v(5))])
+        .unwrap();
+    assert_eq!(seqs_of(&mut rig), [6]);
+    // A repeat call with the same set queues no journal write.
+    rig.persist();
+    rig.host
+        .restorable_slots(&[(0, &v(6)), (1, &v(5))])
+        .unwrap();
+    assert!(rig.host.take_journal_write().is_none());
+    // Views apply in ascending mark: the higher-mark view's ledger state wins, in both
+    // list orders.
+    for reversed in [false, true] {
+        let mut rig = Rig::attached(Platform::Ios);
+        let tx = purchase_and_reward(&mut rig);
+        let instance = rig.host.instance();
+        let mut low = view_at(instance, 1);
+        low.transactions.insert(tx.clone(), TxState::Withheld);
+        let mut high = view_at(instance, 2);
+        high.transactions.insert(tx.clone(), TxState::Granted);
+        let set: Vec<(u8, &DurableView)> = if reversed {
+            vec![(1, &high), (0, &low)]
+        } else {
+            vec![(0, &low), (1, &high)]
+        };
+        rig.host.restorable_slots(&set).unwrap();
+        assert_eq!(
+            ledger_of(&mut rig, &tx),
+            Some(json!("granted")),
+            "reversed={reversed}"
+        );
+    }
+    finish_queues_become_finishable();
+}
+
+/// Part of `j05_restorable_slots_replace_the_set`: finish queues become finishable.
+fn finish_queues_become_finishable() {
+    // The queue a reported view lists is finishable only with a session, never in replay.
+    let mut first = Rig::attached(Platform::Android);
+    first.script.queue(ev::purchase("token-1", "coin_pack"));
+    first.pump();
+    first.persist();
+    first.ticks(2);
+    first.step(&["drain"]).unwrap();
+    let listed = first.durable();
+    assert!(!listed.finish_queue.is_empty());
+    let journal = first.saved_journal.clone();
+
+    // Before `attach`: recorded, nothing finished. After `attach`: finished.
+    let mut rig = Rig::with(config(Platform::Android), journal.clone(), engine(false));
+    rig.host.restorable_slots(&[(0, &listed)]).unwrap();
+    assert!(rig.script.finishes().is_empty());
+    rig.start();
+    assert_eq!(
+        rig.script.finishes(),
+        [port::Finish {
+            store_transaction_id: "token-1".into(),
+            consume: true
+        }]
+    );
+    // Repeating the call after `attach` does not finish it a second time while in flight.
+    rig.host.restorable_slots(&[(0, &listed)]).unwrap();
+    assert_eq!(rig.script.finishes().len(), 1);
+
+    // In replay nothing is finished, before or after `attach`.
+    let mut cfg = config(Platform::Android);
+    cfg.mode = engine_platform_host::HostMode::Replay;
+    let mut replay = Rig::with(cfg, journal, engine(false));
+    replay.host.restorable_slots(&[(0, &listed)]).unwrap();
+    replay.attach();
+    replay.host.restorable_slots(&[(0, &listed)]).unwrap();
+    replay.host.committed(&[(1, &listed)]).unwrap();
+    assert!(replay.script.finishes().is_empty());
+}
+
+#[test]
+fn j05_compaction_bounded_by_the_running_world() {
+    let (journal, instance) = journal_with_rewards(4);
+    // A world restored at mark 1 under slots that hold mark 4.
+    let mut rig = Rig::with(
+        config(Platform::Ios),
+        Some(journal),
+        engine_with_mark(instance, 1),
+    );
+    let v = view_at(instance, 4);
+    rig.host.restorable_slots(&[(0, &v), (1, &v)]).unwrap();
+    rig.begin();
+    assert_eq!(
+        seqs_of(&mut rig),
+        [2, 3, 4],
+        "attach compacts only up to the world's mark"
+    );
+    let v3 = view_at(instance, 3);
+    rig.host.committed(&[(0, &v)]).unwrap();
+    assert_eq!(seqs_of(&mut rig), [2, 3, 4], "committed");
+    rig.host.slot_retired(1);
+    rig.host.committed(&[]).unwrap();
+    assert_eq!(seqs_of(&mut rig), [2, 3, 4], "slot_retired");
+    rig.host.restorable_slots(&[(0, &v), (2, &v3)]).unwrap();
+    assert_eq!(seqs_of(&mut rig), [2, 3, 4], "restorable_slots");
+    // Steps re-inject 2 to 4 and raise the world's mark; compaction then proceeds.
+    rig.settle();
+    assert_eq!(rig.view().mark(&instance), Some(4));
+    rig.host.restorable_slots(&[(0, &v)]).unwrap();
+    assert!(seqs_of(&mut rig).is_empty());
+}
+
+#[test]
+fn j05_no_compaction_before_restorable_slots_and_attach() {
+    let (journal, instance) = journal_with_rewards(3);
+    let v = view_at(instance, 3);
+    let rig_at = |journal: &Vec<u8>| {
+        Rig::without_launch_set(
+            config(Platform::Ios),
+            Some(journal.clone()),
+            engine_with_mark(instance, 3),
+        )
+    };
+    // `attach` alone compacts nothing, and neither does `committed` or `slot_retired`.
+    let mut rig = rig_at(&journal);
+    rig.attach();
+    rig.host.committed(&[(0, &v)]).unwrap();
+    rig.host.slot_retired(2);
+    let image = rig.journal_json().expect("image");
+    assert_eq!(seqs_in(&image), [1, 2, 3]);
+    assert_eq!(marks_in(&image), BTreeMap::from([("0".into(), 3)]));
+    // `restorable_slots` after `attach` opens the gate.
+    rig.host.restorable_slots(&[(0, &v), (1, &v)]).unwrap();
+    assert!(seqs_of(&mut rig).is_empty());
+    // `restorable_slots` first, then `committed` compacts nothing until `attach` has run;
+    // `attach` then compacts.
+    let mut rig = rig_at(&journal);
+    rig.host.restorable_slots(&[(0, &v)]).unwrap();
+    rig.host.committed(&[(1, &v)]).unwrap();
+    assert_eq!(seqs_of(&mut rig), [1, 2, 3]);
+    rig.attach();
+    assert!(seqs_of(&mut rig).is_empty());
+}
+
+#[test]
+fn j05_view_of_progress_matches_restored_world() {
+    use engine_platform_host::durable_view_of_progress;
+    // Two instances, grants and a finish queue.
+    let other = uuid::Uuid::from_u128(0x0123_4567);
+    let mut rig = Rig::with(config(Platform::Android), None, engine_with_mark(other, 3));
+    rig.start();
+    earn_reward(&mut rig);
+    rig.script.queue(ev::purchase("token-v", "coin_pack"));
+    rig.pump();
+    rig.persist();
+    rig.ticks(2);
+    rig.step(&["drain"]).unwrap();
+    let mut saves = Vec::new();
+    saves.push(rig.engine.capture_progress("view").expect("capture"));
+    earn_reward(&mut rig);
+    saves.push(rig.engine.capture_progress("view").expect("capture"));
+    let first = durable_view_of_progress(&saves[0]).expect("view");
+    assert!(first.instance_marks.len() >= 2, "{first:?}");
+    assert!(!first.finish_queue.is_empty(), "{first:?}");
+    assert!(!first.transactions.is_empty(), "{first:?}");
+    for save in &saves {
+        let restored = engine_from_progress(save);
+        assert_eq!(
+            durable_view_of_progress(save),
+            Some(engine_platform::durable::durable_view(restored.world()).expect("view"))
+        );
+    }
+    // No section, and a section that fails `validate` (a finish-queue id the ledger lacks).
+    let mut bare = saves[0].clone();
+    bare.engine.clear();
+    assert_eq!(durable_view_of_progress(&bare), None);
+    let mut bad = saves[0].clone();
+    let envelope = bad
+        .engine
+        .get_mut(engine_platform::durable::SECTION_NAME)
+        .expect("section");
+    envelope.data["ledger"]["finish_queue"] = json!(["not-in-the-ledger"]);
+    assert_eq!(durable_view_of_progress(&bad), None);
 }

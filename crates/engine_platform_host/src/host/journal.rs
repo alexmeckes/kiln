@@ -15,6 +15,8 @@
 //! finish timers) is `#[serde(skip)]`.
 use super::{JournalWrite, LiveOps};
 use crate::port::ConsentInfo;
+use engine_core::progress::ProgressSave;
+use engine_platform::durable::{self, DurableView};
 use engine_platform::wire::{AttStatus, FinishStatus, MAX_INT, Service, Transaction, TxState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -340,34 +342,54 @@ impl Journal {
         indices
     }
 
-    /// J3 and J5: a durable progress save of `slot` reported `mark` for this instance.
-    pub fn commit_slot(&mut self, slot: u8, mark: u64) {
-        self.slots.insert(slot, mark);
+    /// J3 and J5: apply the view of the durable progress bytes in `slot`: the ledger state
+    /// of each listed transaction, the finish queue (set only, never cleared), entries at or
+    /// below this instance's mark committed, and the slot's mark (0 without one). Does not
+    /// compact: the host compacts once per call. Returns whether an entry changed (the slot
+    /// map is the caller's to compare).
+    pub fn apply_view(&mut self, slot: u8, view: &DurableView) -> bool {
+        let mut changed = false;
         for entry in &mut self.entries {
-            if entry.seq.is_some_and(|seq| seq <= mark) {
-                entry.committed = true;
+            if let Some(tx_id) = entry.tx_id() {
+                let ledger = view.transactions.get(tx_id).copied().or(entry.ledger);
+                let allowed =
+                    entry.finish_allowed || view.finish_queue.iter().any(|id| id == tx_id);
+                changed |= ledger != entry.ledger || allowed != entry.finish_allowed;
+                entry.ledger = ledger;
+                entry.finish_allowed = allowed;
             }
         }
-        self.dirty = true;
-        self.compact();
+        let mark = view
+            .instance_marks
+            .get(&self.instance)
+            .copied()
+            .unwrap_or(0);
+        for entry in &mut self.entries {
+            if !entry.committed && entry.seq.is_some_and(|seq| seq <= mark) {
+                entry.committed = true;
+                changed = true;
+            }
+        }
+        self.slots.insert(slot, mark);
+        changed
     }
+    /// J5(d): the slot is gone. Does not compact.
     pub fn retire_slot(&mut self, slot: u8) {
         if self.slots.remove(&slot).is_some() {
             self.dirty = true;
-            self.compact();
         }
     }
 
-    /// J5: a committed ad reward is compacted only once its seq is at or below the mark
-    /// of every retained slot. Committed and finished transactions are retained (at most
+    /// J5: a committed ad reward is compacted only once its seq is at or below `floor`
+    /// (the host's gated, world-bounded floor; `None` compacts no reward). Committed and finished transactions are retained (at most
     /// 256, oldest finished first out); `Withheld` and `Unknown` transactions compact like
     /// rewards, because the store redelivers them.
-    pub fn compact(&mut self) {
+    pub fn compact(&mut self, floor: Option<u64>) {
         let before = self.entries.len();
         // A host-only ticket whose store transaction is finished has nothing left to do.
         self.entries
             .retain(|entry| !(entry.seq.is_none() && entry.finished));
-        if let Some(floor) = self.slots.values().min().copied() {
+        if let Some(floor) = floor {
             self.entries.retain(|entry| {
                 let compactable = entry.committed
                     && entry.seq.is_some_and(|seq| seq <= floor)
@@ -431,4 +453,28 @@ pub fn service_key(service: Service) -> String {
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default();
     format!("engine_service_{name}_enabled")
+}
+
+/// The view [`engine_platform::durable::durable_view`] gives a world restored from `save`,
+/// decoded from the save's own `engine.platform@1` section after
+/// [`engine_platform::durable::validate`]; `None` when the save has no section this build
+/// decodes and validates.
+pub fn durable_view_of_progress(save: &ProgressSave) -> Option<DurableView> {
+    let envelope = save.engine.get(durable::SECTION_NAME)?;
+    durable::validate(envelope.version, &envelope.data).ok()?;
+    let section: durable::Section = serde_json::from_value(envelope.data.clone()).ok()?;
+    let ledger = section.ledger;
+    Some(DurableView {
+        instance_marks: ledger
+            .hwm
+            .iter()
+            .filter_map(|(instance, mark)| Some((instance.parse().ok()?, mark.seq)))
+            .collect(),
+        finish_queue: ledger.finish_queue.clone(),
+        transactions: ledger
+            .transactions
+            .iter()
+            .map(|(id, record)| (id.clone(), record.state))
+            .collect(),
+    })
 }

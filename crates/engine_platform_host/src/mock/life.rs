@@ -7,14 +7,17 @@
 //!
 //! * A journal write counts only once it is persisted; a kill drops every write the driver
 //!   had not been told was persisted.
-//! * A progress write is a durable progress save only at its commit event; only then does
-//!   [`DeviceLife`] call `committed(slot, &durable_view(world_at_capture))`. An exact save
-//!   never calls it. A progress commit also drops an older exact slot: a host that kept
-//!   one could restore a world older than the journal's compaction floor (logged as an
-//!   engine issue by PS-4b; `docs/platform-services.md` J5 is silent on it). A write that
-//!   completed but whose commit the process never reported stays restorable (cw04); when a
-//!   launch restores from it the commit is reported then, with the view captured with it,
-//!   so the journal retains every grant above its mark for a later rollback to that slot.
+//! * A save job is reported once, at its commit event: [`DeviceLife`] calls
+//!   `committed(&[(slot, &view)])` with the view of the bytes now in each slot written
+//!   (`durable_view(world_at_capture)`; for a rotated copy, the view decoded from the
+//!   copied bytes), in one call per job. An exact save never calls it. A progress commit
+//!   also drops an older exact slot: a host that kept one could restore a world older than
+//!   the journal's compaction floor (logged as an engine issue by PS-4b;
+//!   `docs/platform-services.md` J5(c) holds a progress slot at the exact slot's mark). A
+//!   write that completed but whose commit the process never reported stays restorable
+//!   (cw04), and the launch reports every held slot through `restorable_slots`, each view
+//!   decoded from the slot's own envelope (`durable_view_of_progress`), so the journal
+//!   retains every grant above its mark for a later rollback to that slot (EI-438).
 //! * A relaunch builds a new driver from the persisted journal and restores the engine from
 //!   the exact slot when the installed build matches and the checkpoint admits, otherwise
 //!   from the newest restorable progress slot, otherwise from a fresh world.
@@ -33,7 +36,7 @@
 use super::host::{Device, Lineage, SavedExact, SavedProgress, Storage};
 use super::{MockError, MockHost, MockPolicy};
 use crate::bindings::{Bindings, Channel};
-use crate::{LaunchInfo, transaction_id};
+use crate::{LaunchInfo, durable_view_of_progress, transaction_id};
 use engine_core::progress::ProgressSave;
 use engine_core::random::RandomStream;
 use engine_core::{Engine, EngineBuilder, InputState};
@@ -82,6 +85,12 @@ pub enum LifeEvent {
     ProgressSaveKilledBeforeWrite,
     /// The progress write is durable; the process dies before `committed` (cw04).
     ProgressSaveKilledBeforeCommit,
+    /// A progress and an exact write of one capture land in one job; the process dies before
+    /// `committed`, so the launch takes the exact path (J5(c), cw18).
+    PairSaveKilledBeforeCommit,
+    /// A save job in MH-07's shape: the capture goes into the newest slot, the old bytes are
+    /// copied into a second slot, and both are reported in one `committed` call.
+    RotatePairSave,
     /// An exact checkpoint, written at once. It never calls `committed`.
     ExactSave,
     /// Kill, then restore the newest progress slot (the exact slot is not used).
@@ -97,8 +106,12 @@ pub enum LifeEvent {
     Away { ms: u64 },
     /// The next poll delivers its callbacks in reverse order.
     ReorderCallbacks,
-    /// The host retires a progress slot (the save is deleted).
+    /// The host retires a progress slot (the save is deleted) and the exact slot, then
+    /// calls `slot_retired`.
     RetireSlot(u8),
+    /// A slot is removed while the process is gone (START_NEW, a foreign move): kill, delete
+    /// the slot and the exact slot, relaunch. No `slot_retired`: the launch set omits it.
+    RetireSlotWhileDown(u8),
     /// App data cleared: journal and saves gone, the store keeps what the player bought.
     Reinstall,
 }
@@ -131,6 +144,15 @@ pub struct LifeReport {
     pub launches: u32,
     pub ticks: u64,
     pub restores: Vec<Restore>,
+    /// Arm counters of the J5 oracles: launches whose set listed a slot the persisted
+    /// journal's `slots` map lacked (the EI-435 case).
+    pub j5_added: u32,
+    /// Launches whose set listed a slot below the mark the persisted map held (stale-high).
+    pub j5_lowered: u32,
+    /// `RotatePairSave` jobs that reported a copy.
+    pub j5_rotate: u32,
+    /// Calls where the running world's mark was below every held slot's mark.
+    pub j5_world_below: u32,
 }
 
 enum KillPoint {
@@ -143,12 +165,16 @@ enum SaveMode {
     Commit,
     KilledBeforeWrite,
     KilledBeforeCommit,
+    PairKilledBeforeCommit,
+    Rotate,
 }
 struct PendingSave {
     save: ProgressSave,
     view: DurableView,
     lineage: Lineage,
     mode: SaveMode,
+    /// The exact checkpoint of the same capture (`PairKilledBeforeCommit`).
+    exact: Option<engine_core::Checkpoint>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pref {
@@ -179,6 +205,12 @@ struct Observer {
     transcript: Sha256,
     /// How many of the running provider's refused events are already reported.
     rejected_reported: usize,
+    /// Every reward `(instance, seq)` seen in a persisted journal image (J5 oracle).
+    rewards_seen: BTreeSet<(Uuid, u64)>,
+    j5_added: u32,
+    j5_lowered: u32,
+    j5_rotate: u32,
+    j5_world_below: u32,
 }
 impl Observer {
     /// Record a broken invariant. `tag` names it (`I3`, `I5`, `I6`, `liveness`, `step`).
@@ -215,8 +247,6 @@ pub struct DeviceLife {
     obs: Observer,
     trace: Option<Vec<Carried>>,
     started: bool,
-    /// Slots to retire at the next launch (the host deleted them while the process was gone).
-    retire_next: Vec<u8>,
     adopted_cloud: bool,
 }
 
@@ -292,7 +322,6 @@ impl DeviceLife {
             },
             trace: None,
             started: false,
-            retire_next: Vec::new(),
             adopted_cloud: false,
         })
     }
@@ -429,6 +458,10 @@ impl DeviceLife {
             launches: u32::try_from(self.device().launches).unwrap_or(u32::MAX),
             ticks: self.obs.ticks,
             restores: self.obs.restores.clone(),
+            j5_added: self.obs.j5_added,
+            j5_lowered: self.obs.j5_lowered,
+            j5_rotate: self.obs.j5_rotate,
+            j5_world_below: self.obs.j5_world_below,
         }
     }
 
@@ -445,9 +478,11 @@ impl DeviceLife {
             save,
             generation,
             lineage: Lineage::default(),
-            unreported_commit: None,
         });
         device.storage.exact = None;
+        // The adopted save may sit below rewards the journal already compacted; J9's gap
+        // floor records that skip (cw12), so the J5 oracle starts over from here.
+        self.obs.rewards_seen.clear();
         self.adopted_cloud = true;
         self.launch(Pref::Normal)
     }
@@ -476,7 +511,9 @@ impl DeviceLife {
 
     fn launch(&mut self, pref: Pref) -> Result<(), MockError> {
         let device = self.dead.take().unwrap_or_default();
+        self.record_rewards(&device.storage);
         let first = device.launches == 0;
+        let launches_before = device.launches;
         let (engine, restore, lineage) = restore_engine(
             &self.builds,
             &self.scene,
@@ -510,31 +547,71 @@ impl DeviceLife {
             },
             adopted_cloud: std::mem::take(&mut self.adopted_cloud),
         };
-        host.attach(&engine, launch)?;
-        for slot in std::mem::take(&mut self.retire_next) {
-            host.host_mut().slot_retired(slot);
+        // J5(a): either call may come first. Even launches list the slots before `attach`,
+        // odd ones right after it and before the first frame (MobileCore's order).
+        if launches_before.is_multiple_of(2) {
+            self.report_launch_set(&mut host, &engine);
         }
-        // A save that landed but was never committed is now the world's own history: report
-        // its commit, so a later rollback to this slot finds every grant above its mark.
-        if let Restore::Progress(slot) = restore
-            && let Some(view) = host.device_mut().storage.slots[usize::from(slot)]
-                .as_mut()
-                .and_then(|saved| saved.unreported_commit.take())
-        {
+        host.attach(&engine, launch)?;
+        if !launches_before.is_multiple_of(2) {
+            self.report_launch_set(&mut host, &engine);
+        }
+        host.persist_journal();
+        self.check_j5(&host, &engine, host.tick(), true);
+        self.process = Some(Process { engine, host });
+        Ok(())
+    }
+
+    /// J5(a): report every progress slot on the device, ascending, each with the view
+    /// decoded from the slot's own envelope; a slot the helper cannot decode is left out.
+    fn report_launch_set(&mut self, host: &mut MockHost, engine: &Engine) {
+        let views: Vec<(u8, DurableView)> = host
+            .storage()
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, saved)| {
+                Some((slot as u8, durable_view_of_progress(&saved.as_ref()?.save)?))
+            })
+            .collect();
+        for (_, view) in &views {
             self.obs
                 .committed_finish
                 .extend(view.finish_queue.iter().cloned());
-            if let Err(error) = host.host_mut().committed(slot, &view) {
-                self.obs.violate(
-                    host.tick(),
-                    "I6",
-                    format!("committed refused restored slot {slot}: {error}"),
-                );
+        }
+        let instance = host.host().instance();
+        let persisted = persisted_slots(host.storage());
+        for (slot, view) in &views {
+            let mark = view.instance_marks.get(&instance).copied().unwrap_or(0);
+            match persisted.get(slot) {
+                None => self.obs.j5_added += 1,
+                Some(held) if mark < *held => self.obs.j5_lowered += 1,
+                Some(_) => {}
             }
         }
-        host.persist_journal();
-        self.process = Some(Process { engine, host });
-        Ok(())
+        self.note_world_below(&views, engine, instance);
+        let refs: Vec<(u8, &DurableView)> = views.iter().map(|(slot, v)| (*slot, v)).collect();
+        if let Err(error) = host.host_mut().restorable_slots(&refs) {
+            self.obs.violate(
+                host.tick(),
+                "I6",
+                format!("restorable_slots refused the launch set: {error}"),
+            );
+        }
+    }
+
+    /// Count a call that ran while the world's mark was below every held slot's mark.
+    fn note_world_below(&mut self, views: &[(u8, DurableView)], engine: &Engine, instance: Uuid) {
+        if let Some(world) = world_mark(engine, instance)
+            && !views.is_empty()
+            && views.iter().all(|(_, view)| {
+                view.instance_marks
+                    .get(&instance)
+                    .is_some_and(|mark| world < *mark)
+            })
+        {
+            self.obs.j5_world_below += 1;
+        }
     }
 
     fn kill_and_relaunch(&mut self, pref: Pref) -> Result<(), MockError> {
@@ -562,6 +639,8 @@ impl DeviceLife {
             LifeEvent::ProgressSaveKilledBeforeCommit => {
                 self.capture(SaveMode::KilledBeforeCommit);
             }
+            LifeEvent::PairSaveKilledBeforeCommit => self.capture(SaveMode::PairKilledBeforeCommit),
+            LifeEvent::RotatePairSave => self.capture(SaveMode::Rotate),
             LifeEvent::ExactSave => self.exact_save()?,
             LifeEvent::RollbackCurrent => self.kill_and_relaunch(Pref::SkipExact)?,
             LifeEvent::RollbackPrevious => {
@@ -578,7 +657,6 @@ impl DeviceLife {
                     .map(|(slot, _)| slot);
                 if let Some(slot) = newest {
                     device.storage.slots[slot] = None;
-                    self.retire_next.push(slot as u8);
                 }
                 self.launch(Pref::SkipExact)?;
             }
@@ -605,12 +683,24 @@ impl DeviceLife {
             }
             LifeEvent::RetireSlot(slot) => {
                 if usize::from(*slot) < 4 {
-                    self.device_mut().storage.slots[usize::from(*slot)] = None;
+                    // Real retirements (foreign, START_NEW) move every slot, the exact one too.
+                    let device = self.device_mut();
+                    device.storage.slots[usize::from(*slot)] = None;
+                    device.storage.exact = None;
                     if let Some(process) = &mut self.process {
                         process.host.host_mut().slot_retired(*slot);
                         process.host.persist_journal();
                     }
                 }
+            }
+            LifeEvent::RetireSlotWhileDown(slot) => {
+                self.kill();
+                if usize::from(*slot) < 4 {
+                    let device = self.device_mut();
+                    device.storage.slots[usize::from(*slot)] = None;
+                    device.storage.exact = None;
+                }
+                self.launch(Pref::Normal)?;
             }
             LifeEvent::Reinstall => {
                 self.kill();
@@ -635,11 +725,20 @@ impl DeviceLife {
         let Some(view) = durable_view(process.engine.world()) else {
             return;
         };
+        let exact = if mode == SaveMode::PairKilledBeforeCommit {
+            let Ok(checkpoint) = process.engine.checkpoint() else {
+                return;
+            };
+            Some(checkpoint)
+        } else {
+            None
+        };
         self.pending = Some(PendingSave {
             save,
             view,
             lineage: self.lineage.clone(),
             mode,
+            exact,
         });
     }
 
@@ -651,11 +750,16 @@ impl DeviceLife {
             return Ok(());
         };
         self.generation += 1;
+        let view = self
+            .process
+            .as_ref()
+            .and_then(|p| durable_view(p.engine.world()));
         let saved = SavedExact {
             checkpoint,
             build: self.device().build,
             generation: self.generation,
             lineage: self.lineage.clone(),
+            view,
         };
         self.device_mut().storage.exact = Some(saved);
         Ok(())
@@ -698,6 +802,7 @@ impl DeviceLife {
             return self.kill_and_relaunch(Pref::Normal);
         }
         host.persist_journal();
+        self.record_rewards(host.storage());
         if matches!(kill, KillPoint::AfterPersist) {
             self.process = Some(Process { engine, host });
             return self.kill_and_relaunch(Pref::Normal);
@@ -748,11 +853,15 @@ impl DeviceLife {
             }
         }
         host.persist_journal();
+        self.record_rewards(host.storage());
+        if ok {
+            self.check_j5(&host, &engine, tick, false);
+        }
 
         // The save that was captured at the start of the tick ends here.
         let mut died = !ok;
         if ok && let Some(pending) = self.pending.take() {
-            died = self.finish_save(&mut host, pending);
+            died = self.finish_save(&mut host, &engine, pending);
         }
         self.check_provider(&host, tick);
         if died {
@@ -764,48 +873,97 @@ impl DeviceLife {
     }
 
     /// Write and commit a captured progress save. `true` when the process dies in it.
-    fn finish_save(&mut self, host: &mut MockHost, pending: PendingSave) -> bool {
+    fn finish_save(&mut self, host: &mut MockHost, engine: &Engine, pending: PendingSave) -> bool {
         let PendingSave {
             save,
             view,
             lineage,
-            mode,
+            mut mode,
+            exact,
         } = pending;
         if mode == SaveMode::KilledBeforeWrite {
             return true;
         }
+        // A rotation needs a slot to copy; without one it is a plain save.
+        let newest = newest_slot(host.storage());
+        if mode == SaveMode::Rotate && newest.is_none() {
+            mode = SaveMode::Commit;
+        }
         self.generation += 1;
         let generation = self.generation;
-        let storage = &mut host.device_mut().storage;
-        let slot = pick_slot(storage);
-        let committing = mode == SaveMode::Commit;
-        storage.slots[slot] = Some(SavedProgress {
-            save,
-            generation,
-            lineage,
-            unreported_commit: (!committing).then(|| view.clone()),
-        });
-        if storage
-            .exact
-            .as_ref()
-            .is_some_and(|exact| exact.generation < generation)
+        let instance = host.host().instance();
+        let mut writes: Vec<(u8, DurableView)> = Vec::new();
         {
-            storage.exact = None;
+            let storage = &mut host.device_mut().storage;
+            if mode == SaveMode::Rotate {
+                let src = newest.unwrap_or(0);
+                let copied = storage.slots[src].clone();
+                let dst = pick_slot_except(storage, src);
+                if let Some(copied) = copied {
+                    if let Some(copy_view) = durable_view_of_progress(&copied.save) {
+                        writes.push((dst as u8, copy_view));
+                        self.obs.j5_rotate += 1;
+                    }
+                    storage.slots[dst] = Some(copied);
+                }
+                storage.slots[src] = Some(SavedProgress {
+                    save,
+                    generation,
+                    lineage: lineage.clone(),
+                });
+                writes.push((src as u8, view.clone()));
+            } else {
+                let slot = pick_slot(storage);
+                storage.slots[slot] = Some(SavedProgress {
+                    save,
+                    generation,
+                    lineage: lineage.clone(),
+                });
+                writes.push((slot as u8, view.clone()));
+            }
+            if storage
+                .exact
+                .as_ref()
+                .is_some_and(|exact| exact.generation < generation)
+            {
+                storage.exact = None;
+            }
+            if mode == SaveMode::PairKilledBeforeCommit
+                && let Some(checkpoint) = exact
+            {
+                self.generation += 1;
+                let build = host.device().build;
+                host.device_mut().storage.exact = Some(SavedExact {
+                    checkpoint,
+                    build,
+                    generation: self.generation,
+                    lineage,
+                    view: Some(view),
+                });
+            }
         }
-        if !committing {
+        if matches!(
+            mode,
+            SaveMode::KilledBeforeCommit | SaveMode::PairKilledBeforeCommit
+        ) {
             return true;
         }
-        self.obs
-            .committed_finish
-            .extend(view.finish_queue.iter().cloned());
-        if let Err(error) = host.host_mut().committed(slot as u8, &view) {
+        for (_, view) in &writes {
+            self.obs
+                .committed_finish
+                .extend(view.finish_queue.iter().cloned());
+        }
+        self.note_world_below(&writes, engine, instance);
+        let refs: Vec<(u8, &DurableView)> = writes.iter().map(|(slot, v)| (*slot, v)).collect();
+        if let Err(error) = host.host_mut().committed(&refs) {
             self.obs.violate(
                 host.tick(),
                 "I6",
-                format!("committed refused slot {slot}: {error}"),
+                format!("committed refused the job {:?}: {error}", slots_of(&writes)),
             );
         }
         host.persist_journal();
+        self.check_j5(host, engine, host.tick(), true);
         false
     }
 
@@ -926,6 +1084,76 @@ impl DeviceLife {
                 )
             {
                 self.obs.duplicates_prevented += 1;
+            }
+        }
+    }
+
+    /// Remember every reward the persisted journal image holds (J5 oracle).
+    fn record_rewards(&mut self, storage: &Storage) {
+        if let Some((instance, rewards)) = persisted_rewards(storage) {
+            self.obs
+                .rewards_seen
+                .extend(rewards.into_keys().map(|seq| (instance, seq)));
+        }
+    }
+
+    /// J5 and J5-live over the persisted journal. Safety (`J5`): every recorded reward of
+    /// this instance above the lowest bound (the running world's mark, each held slot's
+    /// mark, the exact slot's mark when this build restores it) is still there. Liveness
+    /// (`J5-live`, only when `live`): no committed reward at or below the lowest
+    /// driver-visible bound is left.
+    fn check_j5(&mut self, host: &MockHost, engine: &Engine, tick: u64, live: bool) {
+        let storage = host.storage();
+        let Some((instance, rewards)) = persisted_rewards(storage) else {
+            return;
+        };
+        let world = world_mark(engine, instance);
+        let views: Vec<DurableView> = storage
+            .slots
+            .iter()
+            .flatten()
+            .filter_map(|saved| durable_view_of_progress(&saved.save))
+            .collect();
+        let slot_mark = |view: &DurableView| view.instance_marks.get(&instance).copied();
+        let exact_mark = storage
+            .exact
+            .as_ref()
+            .filter(|exact| exact.build == host.device().build)
+            .and_then(|exact| slot_mark(exact.view.as_ref()?));
+        let bound = world
+            .into_iter()
+            .chain(views.iter().filter_map(slot_mark))
+            .chain(exact_mark)
+            .min();
+        if let Some(bound) = bound {
+            let missing =
+                self.obs.rewards_seen.iter().find(|(who, seq)| {
+                    *who == instance && *seq > bound && !rewards.contains_key(seq)
+                });
+            if let Some((_, seq)) = missing {
+                self.obs.violate(
+                    tick,
+                    "J5",
+                    format!("reward {instance}/{seq} was compacted above the bound {bound}"),
+                );
+            }
+        }
+        if live && !views.is_empty() {
+            let live_bound = views
+                .iter()
+                .map(|view| slot_mark(view).unwrap_or(0))
+                .chain(world)
+                .min()
+                .unwrap_or(0);
+            if let Some((seq, _)) = rewards
+                .iter()
+                .find(|(seq, committed)| **committed && **seq <= live_bound)
+            {
+                self.obs.violate(
+                    tick,
+                    "J5-live",
+                    format!("committed reward {instance}/{seq} is still held at or below the bound {live_bound}"),
+                );
             }
         }
     }
@@ -1082,6 +1310,84 @@ impl DeviceLife {
     }
 }
 
+fn slots_of(writes: &[(u8, DurableView)]) -> Vec<u8> {
+    writes.iter().map(|(slot, _)| *slot).collect()
+}
+
+/// The held slot with the newest generation.
+fn newest_slot(storage: &Storage) -> Option<usize> {
+    storage
+        .slots
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, saved)| Some((slot, saved.as_ref()?.generation)))
+        .max_by_key(|(_, generation)| *generation)
+        .map(|(slot, _)| slot)
+}
+
+/// `pick_slot` over every slot except `skip`.
+fn pick_slot_except(storage: &Storage, skip: usize) -> usize {
+    let slots = || {
+        storage
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(slot, _)| *slot != skip)
+    };
+    slots()
+        .find(|(_, saved)| saved.is_none())
+        .or_else(|| slots().min_by_key(|(_, saved)| saved.as_ref().map_or(0, |s| s.generation)))
+        .map_or(0, |(slot, _)| slot)
+}
+
+/// This instance's mark in the running world.
+fn world_mark(engine: &Engine, instance: Uuid) -> Option<u64> {
+    let state = engine.world().resource::<PlatformState>()?;
+    state.ledger.hwm.get(&instance.to_string()).map(|m| m.seq)
+}
+
+/// The slot marks the persisted journal image holds.
+fn persisted_slots(storage: &Storage) -> BTreeMap<u8, u64> {
+    let value: Option<Value> = storage
+        .journal
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice(bytes).ok());
+    value
+        .and_then(|value| {
+            let slots = value.get("slots")?.as_object()?.clone();
+            Some(
+                slots
+                    .into_iter()
+                    .filter_map(|(slot, mark)| Some((slot.parse().ok()?, mark.as_u64()?)))
+                    .collect(),
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// The persisted journal's rewards: `(seq, committed)` of every `ad_reward` entry, and its
+/// instance.
+fn persisted_rewards(storage: &Storage) -> Option<(Uuid, BTreeMap<u64, bool>)> {
+    let value: Value = serde_json::from_slice(storage.journal.as_deref()?).ok()?;
+    let instance = value.get("instance")?.as_str()?.parse().ok()?;
+    let rewards = value
+        .get("entries")?
+        .as_array()?
+        .iter()
+        .filter(|entry| entry.pointer("/body/type").and_then(Value::as_str) == Some("ad_reward"))
+        .filter_map(|entry| {
+            Some((
+                entry.get("seq")?.as_u64()?,
+                entry
+                    .get("committed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            ))
+        })
+        .collect();
+    Some((instance, rewards))
+}
+
 fn pick_slot(storage: &Storage) -> usize {
     storage
         .slots
@@ -1229,6 +1535,15 @@ pub fn seeded_schedule(seed: u64, ticks: u64) -> Vec<(u64, LifeEvent)> {
         }
         if dice.one_in(4000) {
             events.push(LifeEvent::Reinstall);
+        }
+        if dice.one_in(1200) {
+            events.push(LifeEvent::PairSaveKilledBeforeCommit);
+        }
+        if dice.one_in(300) {
+            events.push(LifeEvent::RotatePairSave);
+        }
+        if dice.one_in(1500) {
+            events.push(LifeEvent::RetireSlotWhileDown((t % 4) as u8));
         }
         out.extend(events.into_iter().map(|event| (t, event)));
     }
