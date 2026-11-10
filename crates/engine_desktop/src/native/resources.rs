@@ -42,7 +42,7 @@ pub(super) struct Resources {
     package: Arc<VerifiedPackage>,
     assets: BTreeMap<String, Asset>,
     dependencies: BTreeMap<String, BTreeSet<String>>,
-    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "native", feature = "mobile")), allow(dead_code))]
     audio_metadata: NativeAudioAssets,
     audio_reservations: BTreeMap<String, u64>,
     pub ledger: ResourceLedger,
@@ -185,7 +185,7 @@ impl Resources {
         Ok(())
     }
     /// Add the first bounded stream window to a candidate's admission pins.
-    #[cfg(feature = "native")]
+    #[cfg(any(feature = "native", feature = "mobile"))]
     pub fn own_initial_audio(&mut self, owner: &str, engine: &Engine) -> Result<()> {
         let mut ids = self.ledger.ids(owner);
         ids.extend(
@@ -196,7 +196,7 @@ impl Resources {
     }
     /// Callback phase can lag simulation phase. Pin both windows until the
     /// callback has moved on; cancellation settles workers before reclaiming bytes.
-    #[cfg(feature = "native")]
+    #[cfg(any(feature = "native", feature = "mobile"))]
     pub fn own_audio(&mut self, engine: &Engine, audio: &NativeAudio) -> Result<()> {
         let mut ids = self
             .audio_metadata
@@ -537,7 +537,7 @@ impl Resources {
     }
 }
 /// Only an explicit capacity rejection is recoverable without new content.
-#[cfg(any(feature = "native", test))]
+#[cfg(any(feature = "native", feature = "mobile", test))]
 fn reserve_audio_retry(error: Option<&str>, decoded: u64, available: &mut u64) -> bool {
     if error != Some(crate::native_audio::AUDIO_CAPACITY_ERROR) || decoded > *available {
         return false;
@@ -646,5 +646,123 @@ mod registry_tests {
                 .any(|entity| entity.components.contains_key("game.arena.actor_state@1"))
         );
         assert!(declared_assets(simulation.engine()).unwrap().is_empty());
+    }
+}
+
+/// EI-591/EI-607: a mixer cue clip that is not sounding must be owned and loaded by the mobile
+/// host's ownership order (own_engine, own_initial_audio, own_audio, poll) and stay resident, so
+/// a cue played later has its clip.
+#[cfg(all(test, feature = "mobile"))]
+mod mobile_audio_ownership_tests {
+    use super::*;
+    use engine_core::EngineBuilder;
+    use engine_features::{AudioPlayOptions, FeaturesPlugin, play_cue};
+    use sha2::{Digest, Sha256};
+
+    const MIXER: &str = "ca000000-0000-4000-8000-000000000001";
+
+    fn wav() -> Vec<u8> {
+        let samples = vec![0_i16; 8000];
+        let mut bytes = Vec::new();
+        bytes.extend(b"RIFF");
+        bytes.extend((36 + samples.len() as u32 * 2).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16_u32.to_le_bytes());
+        bytes.extend(1_u16.to_le_bytes());
+        bytes.extend(1_u16.to_le_bytes());
+        bytes.extend(8000_u32.to_le_bytes());
+        bytes.extend(16000_u32.to_le_bytes());
+        bytes.extend(2_u16.to_le_bytes());
+        bytes.extend(16_u16.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend((samples.len() as u32 * 2).to_le_bytes());
+        bytes.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+        bytes
+    }
+    fn package(root: &std::path::Path, clip: &[u8], id: &str) -> VerifiedPackage {
+        let player = root.join("player");
+        std::fs::create_dir_all(player.join("assets")).unwrap();
+        let sha = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        let path = format!("assets/{id}.wav");
+        let index = serde_json::to_vec(
+            &json!([{"asset_id":id,"kind":"audio","path":path,"bytes":clip.len()}]),
+        )
+        .unwrap();
+        let files = [
+            ("scene.json", b"{}".to_vec()),
+            ("export-manifest.json", b"{}".to_vec()),
+            ("assets.index.json", index),
+            (path.as_str(), clip.to_vec()),
+        ];
+        let mut payloads = Vec::new();
+        for (name, bytes) in &files {
+            std::fs::write(player.join(name), bytes).unwrap();
+            payloads.push(json!({"path":name,"bytes":bytes.len(),"sha256":sha(bytes)}));
+        }
+        std::fs::write(
+            root.join("desktop.json"),
+            serde_json::to_vec(&json!({"format":"engine-desktop","version":1,"app_id":"com.engine.audio-own","app_name":"Audio Own","app_version":"1.0.0","backend":"native","width":390,"height":844,"payloads":payloads})).unwrap(),
+        )
+        .unwrap();
+        crate::verify_native_package(&root.join("desktop.json"), &player).unwrap()
+    }
+    fn settle(resources: &mut Resources, renderer: &mut SceneRenderer, audio: &mut NativeAudio) {
+        for _ in 0..5000 {
+            resources.poll(renderer, audio).unwrap();
+            if resources.ready("active").unwrap() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("resources never became ready");
+    }
+
+    #[test]
+    fn idle_cue_variants_are_owned_and_a_later_cue_plays() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let clip = wav();
+        let id = format!("{:x}", Sha256::digest(&clip));
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        let mut scene = engine_legacy::sample_scene();
+        scene.entities.clear();
+        scene.entities.insert(
+            MIXER.into(),
+            serde_json::from_value(json!({
+                "label":"Mixer","parent":null,"components":{"engine.audio_mixer@1":{
+                    "buses":{"master":{"gain":1.0}},
+                    "cues":{"ping":{"bus":"master","variants":[{"asset":id,"duration_ticks":60}]}}
+                }}
+            }))
+            .unwrap(),
+        );
+        let engine = builder.build(scene, 1).unwrap();
+        let mut renderer =
+            pollster::block_on(SceneRenderer::create_native_offscreen([64, 64])).unwrap();
+        let mut audio = NativeAudio::open().unwrap();
+
+        // The mobile order: own_engine, own_initial_audio, then readiness waits for the clip.
+        let mut resources = Resources::new(package(&root.join("own"), &clip, &id)).unwrap();
+        resources.own_engine("active", &engine, &renderer).unwrap();
+        resources.own_initial_audio("active", &engine).unwrap();
+        settle(&mut resources, &mut renderer, &mut audio);
+        audio.validate_world(engine.world(), 1. / 60.).unwrap();
+
+        // Later turns: own_engine re-owns "active" without the cue; own_audio keeps it resident.
+        resources.own_engine("active", &engine, &renderer).unwrap();
+        resources.own_audio(&engine, &audio).unwrap();
+        resources.start(&mut renderer, &mut audio).unwrap();
+        settle(&mut resources, &mut renderer, &mut audio);
+        let playing = engine
+            .edited_candidate(|world| {
+                play_cue(world, MIXER, "ping", AudioPlayOptions::default()).map(|_| ())
+            })
+            .unwrap();
+        resources.own_engine("active", &playing, &renderer).unwrap();
+        resources.own_audio(&playing, &audio).unwrap();
+        resources.start(&mut renderer, &mut audio).unwrap();
+        settle(&mut resources, &mut renderer, &mut audio);
+        audio.sync(playing.world(), 1. / 60., false).unwrap();
     }
 }
