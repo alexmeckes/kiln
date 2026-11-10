@@ -21,29 +21,35 @@ and, after the build, removes the `build/` and `.gradle/` directories.
 
 ## Gradle wrapper (developer approval I-7)
 
-`gradle/wrapper/gradle-wrapper.properties` pins Gradle 8.13 but has no `distributionSha256Sum`, and
-`gradlew` and `gradle-wrapper.jar` are not committed yet: an `--package aab` export fails with
-`gradle_wrapper_missing` until they are generated once, with the approved commands:
+The wrapper is committed: `gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.jar` and
+`gradle/wrapper/gradle-wrapper.properties`, which pins Gradle 8.13 (`-bin`) with its published
+`distributionSha256Sum` (from `https://services.gradle.org/distributions/gradle-8.13-bin.zip.sha256`).
+They were generated offline by `gradle wrapper` from a local Gradle:
 
 ```sh
 cd hosts/native-android
-gradle wrapper --gradle-version 8.13 --distribution-type bin \
-  --gradle-distribution-sha256-sum "$(curl -fsSL https://services.gradle.org/distributions/gradle-8.13-bin.zip.sha256)"
-cd ../..
-cargo run -p engine_cli -- android-gradle-warmup
+gradle --offline --no-daemon wrapper --gradle-version 8.13 --distribution-type bin \
+  --gradle-distribution-sha256-sum "$SUM"   # the published checksum
+rm -rf .gradle
 ```
 
-`gradle wrapper` needs a Gradle install once (`brew install gradle`). `android-gradle-warmup` renders this
-template into a temporary project, runs its wrapper **online** for `bundleLab` and `packageLabUniversalApk`
-(which downloads the Gradle distribution, the Android Gradle Plugin and the task-time tools such as
-aapt2 and bundletool into `~/.gradle`), and discards the result. Set `JAVA_HOME` (JDK 17) and
-`ANDROID_HOME` first. Running `./gradlew help` or `:app:dependencies` here would not do this: the root and
-app build scripts are only `.tmpl` files until rendered, so no plugin is applied and nothing is cached.
+The jar comes from the generating Gradle, not from 8.13: it is the jar of Gradle 9.8.2 (Homebrew), sha256
+`3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98`. Another local Gradle gives a different
+jar. A change of the `gradle` pin regenerates the wrapper the same way, with the new published checksum.
 
-After that, `engine export --package aab` runs `gradlew --no-daemon --offline` and downloads nothing. The
-`internal` channel resolves the same artifacts as `lab` (the template turns off `checkReleaseBuilds`, so
-AGP's lintVital tasks, which would fetch `lint-gradle` from Google Maven, never run), so one warm-up covers both. Keep `versions.toml`
-and the wrapper properties on the same Gradle version; a change of any pin needs the warm-up again.
+`cargo run -p engine_cli -- android-gradle-warmup` renders this template into a temporary project, runs its
+wrapper **online** for `bundleLab` and `packageLabUniversalApk` (which downloads the Gradle distribution,
+the Android Gradle Plugin and the task-time tools such as aapt2 and bundletool into `~/.gradle`; this is
+the I-7 download) and discards the result. Set `JAVA_HOME` (JDK 17) and `ANDROID_HOME` first. Running
+`./gradlew help` or `:app:dependencies` here would not do this: the root and app build scripts are only
+`.tmpl` files until rendered, so no plugin is applied and nothing is cached.
+
+After that, every `engine export --package aab` runs `gradlew --no-daemon --offline` and downloads nothing.
+`gradle.properties` sets `android.builder.sdkDownload=false`, so a missing SDK component fails the build
+instead of AGP fetching it. The `internal` channel resolves the same artifacts as `lab` (the template turns
+off `checkReleaseBuilds`, so AGP's lintVital tasks, which would fetch `lint-gradle` from Google Maven, never
+run), so one warm-up covers both. Keep `versions.toml` and the wrapper properties on the same Gradle version;
+a change of any pin needs the warm-up again.
 Local state in this folder (`.gradle/`, `build/`, `local.properties`, dotfiles) is ignored by the export
 and by the template identity.
 

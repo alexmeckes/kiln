@@ -124,13 +124,14 @@ unstripped library) and an `export-manifest.json` that adds `packaging: "gradle"
 certificate's SHA-256. No secret value reaches a file, argument, log or manifest.
 
 Prerequisites beyond the development route: JDK 17 at `JAVA_HOME`, build-tools 36.1.0 and
-platform `android-36`, the template's Gradle wrapper and a warm `~/.gradle` cache. Gradle
-runs `--offline`, so fill the cache once with `engine android-gradle-warmup` (one online lab
-build of the rendered template; the `internal` channel needs nothing more, because the template
-sets `lint { checkReleaseBuilds false }` and so never runs the lintVital tasks that would fetch
-`lint-gradle`; `./gradlew help` in `hosts/native-android` does not, because
-its build scripts are templates; see the template README for the approved setup). Run the export
-inside the caller's build slot: Gradle is one of its processes.
+platform `android-36`, and a warm `~/.gradle` cache. The template's Gradle wrapper is committed;
+run `engine android-gradle-warmup` once per pin change to fill the cache (one online lab build of
+the rendered template; the `internal` channel needs nothing more, because the template sets
+`lint { checkReleaseBuilds false }` and so never runs the lintVital tasks that would fetch
+`lint-gradle`; `./gradlew help` in `hosts/native-android` does not, because its build scripts are
+templates). Gradle runs `--offline` and SDK components are never auto-downloaded
+(`android.builder.sdkDownload=false`). Set `ENGINE_BUNDLETOOL` (or put `bundletool` on `PATH`) for
+`verify-package`. Run the export inside the caller's build slot: Gradle is one of its processes.
 
 The manifest targets API 36 (`minSdk` 26) with `android:appCategory="game"`, a Vulkan 1.1
 `uses-feature` and `hasCode="true"`. Orientation is the `--orientation` flag and is unset
