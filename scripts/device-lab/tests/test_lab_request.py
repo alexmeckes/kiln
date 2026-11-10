@@ -211,6 +211,30 @@ class BuildAndLaunch(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('neither the request', err)
 
+    def test_android_lab_directories_are_ones_the_app_can_enter(self):
+        """EI-697: on a fresh install the shell creates engine-lab and scenarios/ as shell 2770, which
+        the app cannot enter; the script makes each directory the shell owns 2777 before the pushes."""
+        scenario = self.dir / 'headless-600-17.json'
+        scenario.write_text('scenario')
+        path = self.dir / 'headless.json'
+        path.write_text(json.dumps(request(mode='headless_profile', duration_s=60,
+                                           scenario={'sha256': L.sha256_file(scenario), 'path': 'scenarios/headless-600-17.json'})))
+        code, out, _ = self.launch('android', 'emulator-5554', request_file=path, push=[scenario])
+        self.assertEqual(code, 0)
+        self.assertLess(out.index('create the lab directories'), out.index('push scenarios/headless-600-17.json'))
+        self.assertNotIn('shell mkdir -p /sdcard/Android/data/com.engine.mobilefixture/files/engine-lab/scenarios\n', out)
+        base = self.dir / 'Android/data/app/files/engine-lab'
+        (base.parent / 'stale').mkdir(parents=True)
+        script = L.android_lab_dirs(str(base), ['scenarios/a.json', 'tapes/b.json', 'scenarios/c.json'])
+        self.assertEqual(subprocess.run(['sh', '-c', script]).returncode, 0)
+        for directory in (base, base / 'scenarios', base / 'tapes'):
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o777, directory)
+        self.assertEqual(subprocess.run(['sh', '-c', script]).returncode, 0, 'a second launch finds the directories')
+        blocked = self.dir / 'file'
+        blocked.write_text('not a directory')
+        self.assertNotEqual(subprocess.run(['sh', '-c', L.android_lab_dirs(f'{blocked}/engine-lab', ['tapes/t.json'])],
+                                           stderr=subprocess.DEVNULL).returncode, 0)
+
     def test_only_allowlisted_apps_and_valid_request_files(self):
         code, _, err = self.launch('android', 'emulator-5554', app='com.example.bank')
         self.assertEqual(code, 1)

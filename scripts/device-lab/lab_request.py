@@ -285,6 +285,23 @@ def launch_component(device, app):
         sys.path.pop(0)
 
 
+def android_lab_dirs(base, relatives):
+    """The `adb shell` script that creates the lab directory and the pushed files' directories.
+
+    A directory the shell creates under Android/data is shell:ext_data_rw 2770, which the app's
+    own uid cannot enter (EI-697: a fresh install's scenario was `scenario_missing` and report.json
+    `Permission denied`). Android hands `Android/data/<app>/files` to the app when it starts, but
+    never the lab's own directories, so every one the shell owns is made 2777; one the app made
+    stays as it is. Android/data is per-app storage, so this opens nothing to other apps."""
+    dirs = [base]
+    for relative in relatives:
+        parts = relative.split('/')[:-1]
+        dirs += [f'{base}/{"/".join(parts[:i + 1])}' for i in range(len(parts))]
+    dirs = list(dict.fromkeys(dirs))
+    return (f'mkdir -p {base.rsplit("/", 1)[0]} && for d in {" ".join(dirs)}; '
+            'do { [ -d $d ] || mkdir $d; } && { [ ! -O $d ] || chmod 2777 $d; } || exit 1; done')
+
+
 def plan(platform, device, app, b64, request, files, placeholder):
     """The commands of a launch as (description, argv, extra environment) steps; nothing runs here.
 
@@ -297,8 +314,9 @@ def plan(platform, device, app, b64, request, files, placeholder):
         steps.append(('stop the app so it reads the new request', adb + ['shell', 'am', 'force-stop', app], None))
         base = LAB_DIR_ANDROID.format(app=app)
         steps.append(("clear the previous run's outputs", adb + ['shell', 'rm', '-f'] + [f'{base}/{name}' for name in OUTPUT_FILES], None))
+        if uploads:
+            steps.append(('create the lab directories the app can enter', adb + ['shell', android_lab_dirs(base, [r for _, r in uploads])], None))
         for local, relative in uploads:
-            steps.append(('create the lab directory', adb + ['shell', 'mkdir', '-p', f'{base}/{relative.rsplit("/", 1)[0]}'], None))
             steps.append((f'push {relative}', adb + ['push', str(local), f'{base}/{relative}'], None))
         steps.append(('launch', adb + ['shell', 'am', 'start', '-n', launch_component(device, app), '--es', 'engine.lab', b64], None))
     elif platform == 'ios-device':
