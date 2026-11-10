@@ -75,6 +75,9 @@ class Device:
         self.activity = launcher.component(self.adb, self.serial, self.app)
 
     def launch(self):
+        # The report file outlives its process: a force-stopped run's last report (focused, frames presented) would
+        # satisfy `running` for the relaunch before the new process writes its own (EI-715).
+        self.run('shell', 'run-as', self.app, 'rm', '-f', 'files/mobile-report.json')
         self.run('shell', 'am', 'start', '-n', self.activity)
 
     def home(self):
@@ -155,8 +158,8 @@ def export(project, scene, out, name, app, restore=None):
                  '--backend', 'native', '--app-id', app, '--app-name', 'Upgrade Fixture', '--output', output]
     if restore:
         arguments += ['--restore', restore]
-    cli(*arguments, log=out / f'{name}-export.log')
-    return output / 'game.apk'
+    result = cli(*arguments, log=out / f'{name}-export.log')
+    return output / 'game.apk', result['manifest']['build']['simulation_identity']
 
 
 def slot_file(saves, app, slot_id):
@@ -180,6 +183,8 @@ def kill_phase(device, out):
     time.sleep(25)
     before = device.report()
     t1 = before['tick']
+    (out / 'kill-before.json').write_text(json.dumps(before, indent=2) + '\n')
+    device.saves_copy(out / 'kill-saves')
     device.stop()
     device.launch()
     after = device.wait(lambda r: running(r) and r.get('loaded_save'), 'kill-relaunched')
@@ -205,6 +210,14 @@ def recovery_phase(device, out):
     return {'passed': passed, 'path': report['saves']['path'], 'backup': backup.get('backup'), 'logged_start_new': logged}
 
 
+def prepared_identity_mismatch(project, out, apk_identity):
+    """Build the project the way the APK was built, for `progress prepare`. The preparation hash covers the
+    application identity, and the identity covers the build profile: the APK is a release build (EI-714).
+    Returns (cli, apk) identities when they differ, else None."""
+    built = cli('build', '--project', project, '--profile', 'release', log=out / 'b-build.log')
+    return None if built['identities']['simulation'] == apk_identity else (built['identities']['simulation'], apk_identity)
+
+
 def rehearse(device, game, out, phases):
     project = out / f'project-{game}'
     copy_project(game, project)
@@ -216,7 +229,7 @@ def rehearse(device, game, out, phases):
 
         # A: schema 1, backgrounded.
         progress_source.write_text(version_one)
-        apk = export(project, scene, out, 'a', app)  # ExportFailed here moves to the next game
+        apk, _ = export(project, scene, out, 'a', app)  # ExportFailed here moves to the next game
         device.uninstall()
         device.install(apk)
         device.launch()
@@ -237,8 +250,11 @@ def rehearse(device, game, out, phases):
 
         # B: schema 2 with progress_only, installed over A.
         progress_source.write_text(version_two)
-        apk = export(project, scene, out, 'b', app, restore='progress_only')
-        cli('build', '--project', project, '--profile', 'dev', log=out / 'b-build.log')
+        apk, b_identity = export(project, scene, out, 'b', app, restore='progress_only')
+        mismatch = prepared_identity_mismatch(project, out, b_identity)
+        if mismatch:
+            raise ExportFailed(f'the CLI build and the APK differ in simulation identity ({mismatch[0]} / {mismatch[1]}): '
+                               "a preparation hash computed on one is not the other's")
         catalog = cli('progress', '--project', project, '--request', write(out, 'b-catalog', {'action': 'catalog', 'path': scene}))
         game_id = catalog['catalog']['game_id']
         auto = json.loads(slot_file(a_saves, app, f'progress:{game_id}:auto').read_text())['json']
@@ -270,12 +286,12 @@ def rehearse(device, game, out, phases):
         entity = next(iter(document['entities'].values()))
         entity['label'] = entity.get('label', '') + ' (C)'
         scene_path.write_text(json.dumps(document, indent=2) + '\n')
-        apk = export(project, scene, out, 'c', app)
+        apk, _ = export(project, scene, out, 'c', app)
         device.install(apk, over=True)
         device.launch()
         c = device.wait(lambda r: running(r) and 'saves' in r, 'c-launched')
         c_saves = c['saves']
-        phases['C'] = {'passed': c.get('error') is None and (c_saves.get('path') == 'exact' or (c_saves.get('path') == 'progress' and c_saves.get('exact_incompatible'))),
+        phases['C'] = {'passed': c.get('error') is None and (c_saves.get('path') == 'exact' or (c_saves.get('path') == 'progress' and bool(c_saves.get('exact_incompatible')))),
                        'path': c_saves.get('path'), 'exact_incompatible': c_saves.get('exact_incompatible')}
         phases['kill'] = kill_phase(device, out)
         phases['recovery'] = recovery_phase(device, out)
@@ -294,7 +310,7 @@ def fixture_partial(device, out, phases):
     project = out / 'fixture'
     subprocess.run([sys.executable, str(ROOT / 'scripts/prepare-mobile-fixture.py'), '--project', str(project)], check=True, timeout=600)
     try:
-        apk = export(project, 'scenes/main.scene.json', out, 'fixture', device.app)
+        apk, _ = export(project, 'scenes/main.scene.json', out, 'fixture', device.app)
         device.uninstall()
         device.install(apk)
         device.launch()
