@@ -87,7 +87,7 @@ def run(args):
     out = args.output.resolve()
     export = args.export.resolve()
     manifest = json.loads((export / 'export-manifest.json').read_text())
-    if manifest['package_kind'] != 'android_player' or manifest['app_id'] != app:
+    if manifest['package_kind'] not in ('android_player', 'android_apk') or manifest['app_id'] != app:
         raise ValueError(f'Expected the dedicated {app} Android export')
     point = [float(v) for v in args.point_pt.split(',')]
     if len(point) != 2 or not 0 < args.hold_ms <= 10000:

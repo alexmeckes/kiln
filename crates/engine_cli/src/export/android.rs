@@ -1,7 +1,13 @@
 //! Initial arm64 Android APK export. Content admission and factory selection use
 //! the same public project export path as desktop; APK tooling runs after locks.
-use super::*;
-use std::{path::PathBuf, process::Command};
+use super::{
+    disclosures,
+    modules::{self, Environment, ReleaseTables},
+    notices,
+    release_manifest::{self, Release},
+    *,
+};
+use std::{collections::BTreeMap, path::PathBuf, process::Command};
 mod gradle;
 mod icon;
 mod template;
@@ -24,6 +30,12 @@ pub(super) fn validate_id(id: &str) -> Result<(), CliError> {
     Ok(())
 }
 
+/// The export flags and the game's `release/release.toml`, when it has one.
+pub(super) struct Request<'a> {
+    pub options: &'a ExportOptions,
+    pub release: Option<&'a Release>,
+}
+
 /// Exports Android: `--package dev` builds the development APK, `--package aab`
 /// renders the Gradle template of `hosts/native-android`.
 pub(super) fn package(
@@ -33,12 +45,12 @@ pub(super) fn package(
     output: &Path,
     config: engine_desktop::DesktopConfig,
     sdk: &Path,
-    options: &ExportOptions,
+    request: &Request,
 ) -> Result<Value, CliError> {
-    if options.package == PackageKind::Aab {
-        return package_template(project, relative, web, output, config, sdk, options);
+    if request.options.package == PackageKind::Aab {
+        return package_template(project, relative, web, output, config, sdk, request);
     }
-    package_dev(project, relative, web, output, config, sdk, options)
+    package_dev(project, relative, web, output, config, sdk, request.options)
 }
 
 /// The icon directory of `--icon`, read before any build so that a bad directory
@@ -199,6 +211,151 @@ fn fingerprint(printed: &str) -> Option<String> {
     (hex.len() == 64).then(|| hex.to_ascii_lowercase())
 }
 
+/// What `release.toml` and the enabled modules decide before any process starts.
+struct Prepared {
+    merged: modules::Merged,
+    /// The game's declared file, copied beside `disclosures.json` on release channels.
+    declared: Option<Vec<u8>>,
+    disclosures: Vec<u8>,
+}
+
+/// Validates `release.toml`, enforces the history freeze, merges the enabled modules and checks
+/// their disclosures against the declared file. Every refusal here precedes `stage` and any build.
+fn prepare(
+    project: &Project,
+    release: Option<&Release>,
+    channel: ReleaseChannel,
+    versions: &template::Versions,
+    sdk: &Path,
+) -> Result<Prepared, CliError> {
+    let empty = BTreeMap::new();
+    if let Some(release) = release {
+        release.validate(
+            channel,
+            versions.min_sdk,
+            versions.target_sdk,
+            project.root(),
+        )?;
+        if let Some(history) = release_manifest::load_history(project.root())? {
+            release_manifest::check_frozen(release, &history)?;
+        }
+    }
+    let merged = modules::merge(
+        &sdk.join("hosts/modules"),
+        channel,
+        release.map_or(&[][..], |r| &r.enabled),
+        &[
+            &ReleaseTables(release.map_or(&empty, |r| &r.module_tables)),
+            &Environment,
+        ],
+    )?;
+    // A game without release.toml keeps today's behaviour; lab builds declare nothing.
+    let declared = if release.is_some() && channel != ReleaseChannel::Lab {
+        let (declared, bytes) = disclosures::load(project.root())?.ok_or_else(|| {
+            CliError::new(
+                "disclosure_file_missing",
+                "Release channels need release/declared-disclosures.json",
+                json!({"channel":channel.name(),"path":disclosures::DECLARED_PATH}),
+            )
+        })?;
+        disclosures::check(&merged.disclosures, &declared)?;
+        Some(bytes)
+    } else {
+        None
+    };
+    let disclosures = disclosures::merged_json(&merged.disclosures);
+    Ok(Prepared {
+        merged,
+        declared,
+        disclosures,
+    })
+}
+
+/// Licence files a crate ships next to its manifest, sorted by name.
+fn shipped_licences(package: &notices::Package) -> Vec<(String, String)> {
+    let Ok(entries) = fs::read_dir(&package.dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<(String, String)> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let lower = name.to_ascii_lowercase();
+            ["license", "licence", "copying", "unlicense"]
+                .iter()
+                .any(|prefix| lower.starts_with(prefix))
+                .then(|| {
+                    let text = read_bounded(&e.path(), 256 * 1024).ok()?;
+                    Some((name, String::from_utf8_lossy(&text).into_owned()))
+                })
+                .flatten()
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// The licence check and `THIRD_PARTY_NOTICES`, from `cargo metadata` of the build's own route:
+/// the wrapper of an independent project, otherwise the SDK workspace from `engine_android`.
+fn licence_notices(
+    project: &Project,
+    sdk: &Path,
+    merged: &modules::Merged,
+) -> Result<(String, usize), CliError> {
+    let independent = crate::toolchain::has_manifest(project.root());
+    let sdk = fs::canonicalize(sdk).map_err(|e| CliError::io(sdk, e))?;
+    let manifest = if independent {
+        let root = fs::canonicalize(project.root()).map_err(|e| CliError::io(project.root(), e))?;
+        root.join(".engine/android-player/Cargo.toml")
+    } else {
+        sdk.join("Cargo.toml")
+    };
+    let output = Command::new("cargo")
+        .args([crate::toolchain::prerequisites::rust_selector(), "metadata"])
+        .args(["--offline", "--locked", "--format-version", "1"])
+        .args([
+            "--filter-platform",
+            "aarch64-linux-android",
+            "--manifest-path",
+        ])
+        .arg(&manifest)
+        .output()
+        .map_err(|e| {
+            CliError::new(
+                "licence_metadata",
+                format!("cargo metadata: {e}"),
+                json!({}),
+            )
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(CliError::new(
+            "licence_metadata",
+            "cargo metadata failed for the Android build",
+            json!({"manifest":manifest,"stderr_tail":stderr.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect::<String>()}),
+        ));
+    }
+    let metadata: Value =
+        serde_json::from_slice(&output.stdout).map_err(crate::serialization_error)?;
+    let start = if independent {
+        notices::Start::Root
+    } else {
+        notices::Start::Package("engine_android")
+    };
+    let packages = notices::third_party(&metadata, &sdk, start)?;
+    notices::check(&packages)?;
+    Ok((
+        notices::generate(
+            &packages,
+            &shipped_licences,
+            &merged.licenses,
+            &notices::licence_dir(&sdk),
+        )?,
+        packages.len(),
+    ))
+}
+
 fn package_template(
     project: &Project,
     relative: &str,
@@ -206,10 +363,20 @@ fn package_template(
     output: &Path,
     mut config: engine_desktop::DesktopConfig,
     sdk: &Path,
-    options: &ExportOptions,
+    request: &Request,
 ) -> Result<Value, CliError> {
+    let Request { options, release } = *request;
     let icon = read_icon(options)?;
     let channel = options.channel;
+    let template_dir = sdk.join("hosts/native-android");
+    let prepared = prepare(
+        project,
+        release,
+        channel,
+        &template::versions(&template_dir)?,
+        sdk,
+    )?;
+    let merged = &prepared.merged;
     let params = template::Params {
         app_id: config.app_id.clone(),
         app_name: config.app_name.clone(),
@@ -218,9 +385,30 @@ fn package_template(
         channel,
         orientation: options.orientation.map(|o| o.name().into()),
         icon: icon.is_some(),
+        min_sdk: release.and_then(Release::min_sdk),
+    };
+    let module_list: Vec<template::Module> = merged
+        .modules
+        .iter()
+        .filter_map(|m| {
+            Some(template::Module {
+                id: m.id.clone(),
+                version: m.version,
+                services: m.services.clone(),
+                register: m.register.clone()?,
+            })
+        })
+        .collect();
+    let fragment = template::Fragment {
+        gradle: merged.gradle.clone(),
+        plugins: merged.gradle_plugins.clone(),
+        manifest_application: merged.manifest_application.clone(),
+        permissions: merged.permissions.clone(),
+        proguard: merged.proguard.clone(),
+        sources: merged.sources.clone(),
     };
     // Everything that can be refused cheaply is refused before the cross-build.
-    let rendered = template::render(&sdk.join("hosts/native-android"), &params)?;
+    let rendered = template::render_with_modules(&template_dir, &params, &module_list, &fragment)?;
     let missing = template::missing_wrapper(&rendered);
     if !missing.is_empty() {
         return Err(CliError::new(
@@ -233,6 +421,8 @@ fn package_template(
     let android_home = gradle::android_home()?;
     stage(output, |staging| {
         let built = build_content(project, relative, web, staging, &mut config, sdk)?;
+        // The licence check runs after the Rust build and before Gradle.
+        let (notices_text, crates) = licence_notices(project, sdk, merged)?;
         let tree = staging.join("project");
         template::write(&rendered, &tree)?;
         let main = tree.join("app/src/main");
@@ -241,6 +431,18 @@ fn package_template(
         }
         fs::rename(staging.join("resources"), main.join("assets"))
             .map_err(|e| CliError::io(&main, e))?;
+        atomic_write_new(
+            &staging.join("THIRD_PARTY_NOTICES"),
+            notices_text.as_bytes(),
+        )?;
+        atomic_write_new(
+            &main.join("assets/THIRD_PARTY_NOTICES"),
+            notices_text.as_bytes(),
+        )?;
+        atomic_write_new(&staging.join("disclosures.json"), &prepared.disclosures)?;
+        if let Some(declared) = &prepared.declared {
+            atomic_write_new(&staging.join("declared-disclosures.json"), declared)?;
+        }
         let jni = main.join("jniLibs/arm64-v8a");
         fs::create_dir_all(&jni).map_err(|e| CliError::io(&jni, e))?;
         fs::copy(&built.library, jni.join("libengine_android.so"))
@@ -258,20 +460,48 @@ fn package_template(
         fs::copy(&built.library, symbols.join("libengine_android.so"))
             .map_err(|e| CliError::io(&symbols, e))?;
         // W5: the built library exports exactly the ABI v1 symbols plus JNI_OnLoad.
-        crate::verify_package::android::library_abi_check(&built.library).map_err(|problem| {
-            CliError::new(
-                "abi_symbols",
-                "The Android library does not export the Engine Embedding ABI",
-                json!({"library":built.library,"problem":problem}),
-            )
-        })?;
+        let abi = crate::verify_package::android::library_abi_check(&built.library).map_err(
+            |problem| {
+                CliError::new(
+                    "abi_symbols",
+                    "The Android library does not export the Engine Embedding ABI",
+                    json!({"library":built.library,"problem":problem}),
+                )
+            },
+        )?;
         let versions = &rendered.versions;
-        let mut manifest = json!({"format_version":1,"package_kind":"android_bundle","runtime":"native","target":"android","abi":"arm64-v8a","min_sdk":versions.min_sdk,"target_sdk":versions.target_sdk,"signing":"store-upload","certificate_sha256":certificate_sha256(&staged.bundle),"app_id":config.app_id,"app_name":config.app_name,"packaging":"gradle","channel":channel.name(),"bundle":"game.aab","bundle_sha256":digest(&bundle),"version":{"marketing":config.app_version,"build":params.build},"template":{"id":"native-android@0","sha256":rendered.template_sha256},"abi":{"version":1,"header_sha256":digest(crate::verify_package::android::ABI_HEADER)},"modules":[],"toolchain":{"agp":versions.agp,"gradle":versions.gradle,"ndk":versions.ndk,"build_tools":versions.build_tools,"jdk":versions.jdk},"symbols":["symbols/libengine_android.so"],"build":built.build,"content":built.exported["manifest"],"acceptance":"not_run"});
+        let lab = channel == ReleaseChannel::Lab;
+        let certificate = certificate_sha256(&staged.bundle);
+        let checks = json!([
+            {"id":"licence","passed":true,"detail":format!("{crates} third-party crates pass the allowlist")},
+            {"id":"disclosures","passed":true,"detail":if prepared.declared.is_some() {"declared file covers the merged disclosures"} else {"not_applicable"}},
+            {"id":"abi_symbols","passed":true,"detail":abi},
+        ]);
+        let mut manifest = json!({
+            "format_version":2,"package_kind":"android_bundle","host":"native","channel":channel.name(),
+            "version":{"marketing":config.app_version,"build":params.build},
+            "signing":{"kind":if lab {"development"} else {"upload"},"certificate_sha256":certificate},
+            "template":{"id":"native-android@0","sha256":rendered.template_sha256},
+            "abi":{"version":1,"header_sha256":digest(crate::verify_package::android::ABI_HEADER)},
+            "abis":["arm64-v8a"],
+            "modules":merged.modules.iter().map(|m| json!({"id":m.id,"version":m.version,"sha256":m.sha256,"files":m.files})).collect::<Vec<_>>(),
+            "merged_sha256":merged.sha256,
+            "android":{"permissions":merged.permissions},
+            "toolchain":{"agp":versions.agp,"gradle":versions.gradle,"ndk":versions.ndk,"build_tools":versions.build_tools,"jdk":versions.jdk},
+            "symbols":[{"kind":"elf","path":"symbols/libengine_android.so"}],
+            "notices":{"path":"THIRD_PARTY_NOTICES","sha256":digest(notices_text.as_bytes())},
+            "disclosures_sha256":digest(&prepared.disclosures),
+            "static_checks":{"passed":true,"checks":checks},
+            "acceptance":"not_run",
+            // Kept for the readers of the v1 keys: verify-package and the device check scripts.
+            "target":"android","runtime":"native","app_id":config.app_id,"app_name":config.app_name,
+            "certificate_sha256":certificate,"bundle":"game.aab","bundle_sha256":digest(&bundle),
+            "min_sdk":params.min_sdk.unwrap_or(versions.min_sdk),"target_sdk":versions.target_sdk,
+            "packaging":"gradle","build":built.build,"content":built.exported["manifest"],
+        });
         if let Some(universal) = &staged.apk {
             let apk = read_bounded(universal, 384 * 1024 * 1024)?;
-            // The check scripts of the development route read these keys unchanged.
-            manifest["package_kind"] = json!("android_player");
-            manifest["signing"] = json!("development");
+            manifest["package_kind"] = json!("android_apk");
             manifest["apk"] = json!("game.apk");
             manifest["sha256"] = json!(digest(&apk));
         }
@@ -292,6 +522,7 @@ pub(super) fn warm_gradle_cache(sdk: &Path) -> Result<Value, CliError> {
         channel: ReleaseChannel::Lab,
         orientation: None,
         icon: false,
+        min_sdk: None,
     };
     let rendered = template::render(&sdk.join("hosts/native-android"), &params)?;
     let missing = template::missing_wrapper(&rendered);

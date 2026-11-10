@@ -1,0 +1,6 @@
+format = "engine.module@1"
+id = "crash.alpha"
+version = 1
+hosts = ["android"]
+channels = ["internal", "store"]
+services = ["crash"]

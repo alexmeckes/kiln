@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"{{manifest_namespaces}}>
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00401000" android:required="true" />
+{{#if permissions}}
+{{permissions}}
+{{/if}}
     <application
         android:label="{{app_name}}"
         android:hasCode="true"
@@ -29,5 +32,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+{{#if manifest_application}}
+{{manifest_application}}
+{{/if}}
     </application>
 </manifest>

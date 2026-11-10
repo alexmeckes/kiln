@@ -1,0 +1,11 @@
+sources = [
+  "src/main/kotlin/engine/modules/lab/OverlayActivity.kt",
+  "src/main/kotlin/engine/modules/lab/OverlayProxy.kt",
+]
+register = "engine.modules.lab.OverlayProxy"
+manifest_application = [
+  '<activity android:name="engine.modules.lab.OverlayActivity" android:exported="false" android:excludeFromRecents="true" android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />',
+]
+
+[disclosures]
+data_types = []

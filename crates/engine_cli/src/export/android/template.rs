@@ -55,6 +55,25 @@ pub(super) struct Params {
     pub orientation: Option<String>,
     /// The export adds an `ic_launcher` adaptive icon to `res`.
     pub icon: bool,
+    /// A `minSdk` above the `versions.toml` pin (`release.toml` `[android] min_sdk`).
+    pub min_sdk: Option<u32>,
+}
+
+/// What the module merger adds to the template (REL-4). Every part renders inside a
+/// `{{#if ...}}` block, so an empty fragment renders the template byte for byte.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Fragment {
+    /// `group:artifact:version`.
+    pub gradle: Vec<String>,
+    /// `(id, version)`.
+    pub plugins: Vec<(String, String)>,
+    /// `<application>` children.
+    pub manifest_application: Vec<String>,
+    pub permissions: Vec<String>,
+    /// Added to `app/proguard-modules.pro` and to both `proguardFiles` lists.
+    pub proguard: String,
+    /// Path relative to `app/` to content.
+    pub sources: BTreeMap<String, Vec<u8>>,
 }
 
 /// One enabled host module as the merger hands it over (R1, R2): its `module.toml` identity and
@@ -128,7 +147,8 @@ fn module_lists(modules: &[Module]) -> Result<(String, String), CliError> {
         for service in &module.services {
             identifier("services", service, &[])?;
             if let Some(other) = served.insert(service, &module.id) {
-                return Err(error(
+                return Err(CliError::new(
+                    "module_service_conflict",
                     "Two modules serve one service on Android",
                     json!({"service":service,"modules":[other,module.id]}),
                 ));
@@ -166,10 +186,91 @@ fn module_lists(modules: &[Module]) -> Result<(String, String), CliError> {
     ))
 }
 
+fn indented(indent: &str, lines: impl Iterator<Item = String>) -> String {
+    lines
+        .map(|line| format!("{indent}{line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The fragment's variables. All are empty without a fragment, which hides their blocks.
+fn fragment_variables(fragment: &Fragment, vars: &mut BTreeMap<&'static str, String>) {
+    let uses_tools = fragment
+        .manifest_application
+        .iter()
+        .any(|entry| entry.contains("tools:"));
+    vars.insert(
+        "manifest_namespaces",
+        if uses_tools {
+            " xmlns:tools=\"http://schemas.android.com/tools\""
+        } else {
+            ""
+        }
+        .into(),
+    );
+    vars.insert(
+        "permissions",
+        indented(
+            "    ",
+            fragment
+                .permissions
+                .iter()
+                .map(|p| format!("<uses-permission android:name=\"{p}\" />")),
+        ),
+    );
+    vars.insert(
+        "manifest_application",
+        indented(
+            "        ",
+            fragment
+                .manifest_application
+                .iter()
+                .flat_map(|entry| entry.lines().map(String::from)),
+        ),
+    );
+    vars.insert(
+        "plugins_root",
+        indented(
+            "    ",
+            fragment
+                .plugins
+                .iter()
+                .map(|(id, version)| format!("id '{id}' version '{version}' apply false")),
+        ),
+    );
+    vars.insert(
+        "plugins_app",
+        indented(
+            "    ",
+            fragment.plugins.iter().map(|(id, _)| format!("id '{id}'")),
+        ),
+    );
+    vars.insert(
+        "dependencies",
+        indented(
+            "    ",
+            fragment
+                .gradle
+                .iter()
+                .map(|coordinate| format!("implementation '{coordinate}'")),
+        ),
+    );
+    vars.insert(
+        "proguard_extra",
+        if fragment.proguard.is_empty() {
+            ""
+        } else {
+            ", 'proguard-modules.pro'"
+        }
+        .into(),
+    );
+}
+
 fn variables(
     params: &Params,
     versions: &Versions,
     modules: &[Module],
+    fragment: &Fragment,
 ) -> Result<BTreeMap<&'static str, String>, CliError> {
     let lab = params.channel == ReleaseChannel::Lab;
     if !lab && params.channel != ReleaseChannel::Internal {
@@ -188,7 +289,10 @@ fn variables(
         ("gradle", versions.gradle.clone()),
         ("compile_sdk", versions.compile_sdk.to_string()),
         ("target_sdk", versions.target_sdk.to_string()),
-        ("min_sdk", versions.min_sdk.to_string()),
+        (
+            "min_sdk",
+            params.min_sdk.unwrap_or(versions.min_sdk).to_string(),
+        ),
         ("build_tools", versions.build_tools.clone()),
         ("ndk", versions.ndk.clone()),
         ("kotlin", versions.kotlin.clone()),
@@ -218,6 +322,7 @@ fn variables(
     let (factories, ids) = module_lists(modules)?;
     vars.insert("module_factories", factories);
     vars.insert("module_ids", ids);
+    fragment_variables(fragment, &mut vars);
     Ok(vars)
 }
 
@@ -344,18 +449,20 @@ pub(super) fn missing_wrapper(rendered: &Rendered) -> Vec<&'static str> {
 }
 
 pub(super) fn render(template: &Path, params: &Params) -> Result<Rendered, CliError> {
-    render_with_modules(template, params, &[])
+    render_with_modules(template, params, &[], &Fragment::default())
 }
 
-/// Renders the template with the enabled host modules in `GeneratedModules.kt` (R2). The module
-/// merger (REL-4) is the caller; with no modules the file holds empty lists.
+/// Renders the template with the enabled host modules in `GeneratedModules.kt` (R2) and the
+/// merged `fragment` in the manifest, the Gradle scripts and the module sources. The module
+/// merger is the caller; with no modules and an empty fragment the output is the plain template.
 pub(super) fn render_with_modules(
     template: &Path,
     params: &Params,
     modules: &[Module],
+    fragment: &Fragment,
 ) -> Result<Rendered, CliError> {
     let versions = versions(template)?;
-    let vars = variables(params, &versions, modules)?;
+    let vars = variables(params, &versions, modules, fragment)?;
     let mut paths = Vec::new();
     collect(template, template, &mut paths)?;
     paths.sort();
@@ -385,6 +492,30 @@ pub(super) fn render_with_modules(
             None => (relative.clone(), bytes),
         };
         files.insert(target, RenderedFile { bytes, executable });
+    }
+    let mut added: Vec<(PathBuf, Vec<u8>)> = fragment
+        .sources
+        .iter()
+        .map(|(path, bytes)| (Path::new("app").join(path), bytes.clone()))
+        .collect();
+    if !fragment.proguard.is_empty() {
+        added.push((
+            PathBuf::from("app/proguard-modules.pro"),
+            fragment.proguard.clone().into_bytes(),
+        ));
+    }
+    for (path, bytes) in added {
+        let file = RenderedFile {
+            bytes,
+            executable: false,
+        };
+        if files.insert(path.clone(), file).is_some() {
+            return Err(CliError::new(
+                "module_conflict",
+                "A module source collides with a template file",
+                json!({"path":path}),
+            ));
+        }
     }
     Ok(Rendered {
         versions,
@@ -441,6 +572,7 @@ mod tests {
             channel,
             orientation: None,
             icon: false,
+            min_sdk: None,
         }
     }
     fn golden(name: &str, actual: &[u8]) {
@@ -476,9 +608,13 @@ mod tests {
         let template = template_dir();
         for channel in [ReleaseChannel::Lab, ReleaseChannel::Internal] {
             let without = render(&template, &params(channel)).unwrap();
-            let with =
-                render_with_modules(&template, &params(channel), &[stub("echo", 1, &["echo"])])
-                    .unwrap();
+            let with = render_with_modules(
+                &template,
+                &params(channel),
+                &[stub("echo", 1, &["echo"])],
+                &Fragment::default(),
+            )
+            .unwrap();
             assert!(without.files.keys().eq(with.files.keys()));
             let changed: Vec<_> = without
                 .files
@@ -506,7 +642,12 @@ mod tests {
     fn modules_with_unsafe_names_or_shared_services_are_refused() {
         let template = template_dir();
         let render = |modules: &[Module]| {
-            render_with_modules(&template, &params(ReleaseChannel::Lab), modules)
+            render_with_modules(
+                &template,
+                &params(ReleaseChannel::Lab),
+                modules,
+                &Fragment::default(),
+            )
         };
         let mut bad = stub("echo", 1, &["echo"]);
         bad.register = "com.example.Module(context); evil".into();
@@ -545,6 +686,7 @@ mod tests {
                 stub("zeta", 2, &["review"]),
                 stub("alpha", 1, &["ads", "consent"]),
             ],
+            &Fragment::default(),
         )
         .unwrap();
         golden("GeneratedModules.two.kt", file(&two, generated));
@@ -557,6 +699,67 @@ mod tests {
                 .all(|(k, v)| v.bytes == again.files[k].bytes)
         );
         assert!(!lab.files.contains_key(Path::new("versions.toml")));
+    }
+
+    /// The merged fragment lands only inside its `{{#if}}` blocks, and an empty one changes nothing.
+    #[test]
+    fn fragment_renders_into_the_manifest_gradle_scripts_and_sources() {
+        let template = template_dir();
+        let lab = params(ReleaseChannel::Lab);
+        let empty = render_with_modules(&template, &lab, &[], &Fragment::default()).unwrap();
+        let plain = render(&template, &lab).unwrap();
+        assert!(
+            empty
+                .files
+                .iter()
+                .all(|(k, v)| v.bytes == plain.files[k].bytes)
+        );
+        let fragment = Fragment {
+            gradle: vec!["org.example.fixture:crash-core:1.0.0".into()],
+            plugins: vec![("org.example.plugin".into(), "1.2.3".into())],
+            manifest_application: vec![
+                r#"<meta-data android:name="a" android:value="1" tools:node="replace"/>"#.into(),
+            ],
+            permissions: vec!["android.permission.INTERNET".into()],
+            proguard: "# module m\n-keep class m.** { *; }\n".into(),
+            sources: BTreeMap::from([("src/main/kotlin/m/M.kt".to_string(), b"class M".to_vec())]),
+        };
+        let with = render_with_modules(&template, &lab, &[], &fragment).unwrap();
+        let text = |path: &str| String::from_utf8_lossy(file(&with, path)).into_owned();
+        let manifest = text("app/src/main/AndroidManifest.xml");
+        assert!(manifest.contains(r#"xmlns:tools="http://schemas.android.com/tools">"#));
+        assert!(manifest.contains(
+            "    <uses-permission android:name=\"android.permission.INTERNET\" />\n    <application"
+        ));
+        assert!(manifest.contains("        </activity>\n        <meta-data android:name=\"a\""));
+        assert!(
+            text("build.gradle")
+                .contains("    id 'org.example.plugin' version '1.2.3' apply false\n}")
+        );
+        let app = text("app/build.gradle");
+        assert!(app.contains("    id 'org.example.plugin'\n}"));
+        assert!(app.contains("    implementation 'org.example.fixture:crash-core:1.0.0'\n"));
+        assert_eq!(
+            app.matches("proguardFiles 'proguard-rules.pro', 'proguard-modules.pro'")
+                .count(),
+            1
+        );
+        assert!(text("app/proguard-modules.pro").contains("-keep class m."));
+        assert_eq!(file(&with, "app/src/main/kotlin/m/M.kt"), b"class M");
+        // A module source may not replace a template file.
+        let mut clash = Fragment::default();
+        clash.sources.insert("build.gradle".into(), b"x".to_vec());
+        assert_eq!(
+            render_with_modules(&template, &lab, &[], &clash)
+                .err()
+                .unwrap()
+                .code,
+            "module_conflict"
+        );
+        let mut raised = params(ReleaseChannel::Lab);
+        raised.min_sdk = Some(28);
+        let raised = render(&template, &raised).unwrap();
+        assert!(String::from_utf8_lossy(file(&raised, "app/build.gradle")).contains("minSdk 28"));
     }
 
     #[test]
@@ -756,6 +959,7 @@ mod tests {
             &params(ReleaseChannel::Lab),
             &versions(&template_dir()).unwrap(),
             &[],
+            &Fragment::default(),
         )
         .unwrap();
         assert!(render_text("t", "{{nope}}", &vars).is_err());

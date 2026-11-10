@@ -18,8 +18,12 @@ use std::{
 };
 use uuid::Uuid;
 mod android;
+pub(crate) mod disclosures;
 mod ios;
+mod modules;
 mod native_check;
+mod notices;
+mod release_manifest;
 pub(crate) mod web_platform;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
@@ -269,6 +273,11 @@ pub fn options_schema() -> Value {
     }})
 }
 
+/// JSON Schemas of `engine.release@1`, `engine.module@1` and `engine.declared-disclosures@1`.
+pub(crate) fn release_schemas() -> Value {
+    release_manifest::schemas()
+}
+
 /// `engine android-gradle-warmup`: the one online build that fills the Gradle cache.
 pub fn android_gradle_warmup() -> Result<Value, CliError> {
     let sdk = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
@@ -289,7 +298,7 @@ impl Project {
         relative: &str,
         web: &Path,
         output: &Path,
-        options: ExportOptions,
+        mut options: ExportOptions,
     ) -> Result<Value, CliError> {
         // Cheap rejection precedes dispatch: unsupported targets and existing
         // output never trigger an expensive application or shell build.
@@ -319,6 +328,18 @@ impl Project {
         }
 
         validate_packaging(&options)?;
+
+        // `release/release.toml` supplies the identity of a template package; a flag that
+        // disagrees with it is refused here, before anything is built.
+        let release =
+            if options.target == ExportTarget::Android && options.package == PackageKind::Aab {
+                release_manifest::load(self.root())?.map(|(release, _)| release)
+            } else {
+                None
+            };
+        if let Some(release) = &release {
+            release.apply_identity(&mut options)?;
+        }
 
         require_fresh_output(output)?;
         let desktop = if options.target == ExportTarget::Web {
@@ -368,7 +389,11 @@ impl Project {
         }
         if options.target == ExportTarget::Android {
             android::validate_id(&config.app_id)?;
-            return android::package(self, relative, web, output, config, &sdk, &options);
+            let request = android::Request {
+                options: &options,
+                release: release.as_ref(),
+            };
+            return android::package(self, relative, web, output, config, &sdk, &request);
         }
         package_desktop(
             self,

@@ -80,7 +80,7 @@ def main():
     app = resolve(args.app_id)  # refuses any id that is not an allowlisted fixture
     out = args.output.resolve()
     manifest = json.loads((out / 'export/export-manifest.json').read_text())
-    if manifest['package_kind'] != 'android_player':
+    if manifest['package_kind'] not in ('android_player', 'android_apk'):
         raise ValueError('Expected an Android export')
     if manifest['app_id'] != app:
         raise ValueError(f'Acceptance requires the dedicated {app} app ID, not {manifest["app_id"]}')

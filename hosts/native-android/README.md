@@ -81,6 +81,5 @@ development APK (`android.app.NativeActivity`).
 ## Not here yet
 
 Predictive back and the 16 KB checks (MH-04b), restore and recovery screens beyond Restart (MH-07),
-pacing policy and thermal-driven rates (MH-08), the production router and service bridge (MH-09), the
-fragment merger and host modules (REL-4; with them `lab.overlay_proxy`'s Android half), crash reporting
+pacing policy and thermal-driven rates (MH-08), the production router and service bridge (MH-09), crash reporting
 (REL-9).

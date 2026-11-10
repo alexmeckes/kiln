@@ -1,0 +1,12 @@
+gradle = [
+  "org.example.fixture:crash-core:1.0.0",
+  "org.example.fixture:analytics-core:2.0.0",
+]
+gradle_plugins = [{ id = "org.example.plugin", version = "1.2.3" }]
+manifest_application = [
+  '<meta-data android:name="alpha.app_id" android:value="${ALPHA_APP_ID}" tools:node="replace"/>',
+  '<meta-data android:name="shared.flag" android:value="on"/>',
+]
+permissions = ["android.permission.INTERNET"]
+sources = ["src/main/kotlin/com/example/alpha/Module.kt"]
+register = "com.example.alpha.Module"
