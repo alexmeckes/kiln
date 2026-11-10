@@ -7,10 +7,14 @@ import android.util.Log
 import android.view.Surface
 import engine.services.ServiceRouter
 import java.util.ArrayDeque
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
- * The only caller of [EngineNative]. It owns the handle (A6: one live host per process), prepares
+ * The only caller of [EngineNative]. It owns the handle and the process owns A6 (one live host):
+ * a new instance first closes the previous one on the main thread and its prepare waits until the
+ * previous prepare, if any, has settled ([takeOver]). It prepares
  * on a single-thread executor (T3), makes `poll` the binding call on the main thread (T2, A9),
  * replays the state the activity reported while prepare ran, and re-posts `EH_BUSY` calls with
  * `Handler.post` (T5, B4). Every method except [send], [postLab] and [Callbacks.wake] runs on the
@@ -49,6 +53,7 @@ internal class EngineHost(
     private var lifecycleSent = -1
     private val inbound = ArrayDeque<ByteArray>()
     private var draining = false
+    private var previousSettled: CountDownLatch? = null
 
     private val callbacks = object : EngineCallbacks {
         override fun log(level: Int, message: String) = write(level, message)
@@ -88,10 +93,17 @@ internal class EngineHost(
     fun start(config: EngineConfig) {
         check(phase == Phase.IDLE || phase == Phase.DESTROYED) { "a host is already live" }
         this.config = config
+        takeOver()
+        val waitFor = previousSettled
+        val settled = CountDownLatch(1)
+        previousSettled = null
+        lastSettled = settled
         phase = Phase.PREPARING
         val mine = ++generation
         val assets = appContext.assets
         worker.execute {
+            // A prepare still in flight on an old instance's worker must settle (and be destroyed) first.
+            waitFor?.await(PREPARE_WAIT_SECONDS, TimeUnit.SECONDS)
             val out = LongArray(1)
             val error = arrayOfNulls<String>(1)
             val status = try {
@@ -100,7 +112,13 @@ internal class EngineHost(
                 error[0] = e.toString()
                 Eh.ERR
             }
-            main.post { prepared(mine, status, out[0], error[0]) }
+            main.post {
+                try {
+                    prepared(mine, status, out[0], error[0])
+                } finally {
+                    settled.countDown()
+                }
+            }
         }
     }
 
@@ -124,6 +142,16 @@ internal class EngineHost(
         surface?.let { attach(it) }
         lifecycleSent = -1
         sendLifecycle()
+        // R3: events sent before READY (modules built in onCreate, SDK callbacks) go out now, in order.
+        drain()
+    }
+
+    /** A6 belongs to the shell: the previous live instance is closed here, on the main thread, before this one prepares. */
+    private fun takeOver() {
+        val old = live
+        previousSettled = lastSettled
+        if (old != null && old !== this) old.close()
+        live = this
     }
 
     /** F2: `engine_host_destroy`, then `engine_host_prepare` with the same configuration. */
@@ -274,6 +302,10 @@ internal class EngineHost(
         }
     }
 
+    internal val isReady get() = phase == Phase.READY
+
+    internal val pendingInbound get() = inbound.size
+
     /** R7, D4: a lab module's event. */
     fun postLab(event: ByteArray) {
         main.post { if (phase == Phase.READY) EngineNative.labEvent(handle, event) }
@@ -281,5 +313,10 @@ internal class EngineHost(
 
     private companion object {
         const val TAG = "Engine"
+        const val PREPARE_WAIT_SECONDS = 20L
+
+        // Main thread only: the host that owns the process's one engine handle, and the settle latch of the latest prepare.
+        var live: EngineHost? = null
+        var lastSettled: CountDownLatch? = null
     }
 }
