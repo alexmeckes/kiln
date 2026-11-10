@@ -23,7 +23,8 @@ Fault messages are not compared. Exit 2 on bad arguments. Standard library only.
 A --scenario input is normalised for `engine profile` and each change is listed on its case in
 verdict.json: `ui_observations` and `assertions` are removed (profiling refuses the former; the
 shadow compares faults and hashes, not assertions), and `ticks` over 10,000 is capped at 10,000
-with `actions` and `checkpoint_at` trimmed to the cap. A normalised case is a full case.
+with `actions`, `device_inputs` (both by `hold`) and `checkpoint_at` trimmed to the cap. A normalised
+case is a full case.
 
   check-validation-shadow.py --engine BIN --project DIR --every 7,300 --output NEW_DIR INPUT...
   check-validation-shadow.py --self-test --engine BIN [--output NEW_DIR]
@@ -87,7 +88,7 @@ def dense_actions(tape, ticks):
 
 
 def trim_actions(actions, ticks):
-    """`actions` (compact frames with an optional `hold`) cut after `ticks` ticks."""
+    """`actions` or `device_inputs` (compact frames with an optional `hold`) cut after `ticks` ticks."""
     out, used = [], 0
     for frame in actions:
         hold = frame.get('hold', 1)
@@ -101,6 +102,14 @@ def trim_actions(actions, ticks):
         if used == ticks:
             break
     return out
+
+
+def trim_inputs(scenario, ticks):
+    """Trim the scenario's `actions` and `device_inputs` to `ticks` in place: `engine profile` refuses
+    device_inputs that expand past `ticks` (invalid_device_inputs)."""
+    for key in ('actions', 'device_inputs'):
+        if scenario.get(key) is not None:
+            scenario[key] = trim_actions(scenario[key], ticks)
 
 
 def normalise(scenario):
@@ -117,7 +126,7 @@ def normalise(scenario):
     if out['ticks'] > MAX_TICKS:
         truncated_from = out['ticks']
         out['ticks'] = MAX_TICKS
-        out['actions'] = trim_actions(out.get('actions', []), MAX_TICKS)
+        trim_inputs(out, MAX_TICKS)
     if out.get('checkpoint_at') is not None and out['checkpoint_at'] > out['ticks']:
         out.pop('checkpoint_at')
         stripped.append('checkpoint_at')
@@ -241,16 +250,22 @@ def hash_differences(a, b):
 
 # -- running cases -----------------------------------------------------------------------------
 
+def prefix_scenario(scenario, ticks):
+    """`scenario` cut to its first `ticks` ticks (the prefix re-run before a first fault)."""
+    shorter = {**scenario, 'ticks': ticks}
+    trim_inputs(shorter, ticks)
+    if shorter.get('checkpoint_at') is not None and shorter['checkpoint_at'] > ticks:
+        shorter.pop('checkpoint_at')
+    return shorter
+
+
 def run_case(engine, project, name, scenario, notes, every, work):
     case = {'input': name, 'every': every, **notes}
     try:
         full, policy = profile(engine, project, scenario, every, work / 'main')
 
         def prefix(ticks):
-            shorter = {**scenario, 'ticks': ticks, 'actions': trim_actions(scenario.get('actions', []), ticks)}
-            if shorter.get('checkpoint_at') is not None and shorter['checkpoint_at'] > ticks:
-                shorter.pop('checkpoint_at')
-            return profile(engine, project, shorter, every, work / 'prefix')
+            return profile(engine, project, prefix_scenario(scenario, ticks), every, work / 'prefix')
 
         case.update(compare(full, policy, every, prefix))
         case['full'], case['policy'] = full, policy
@@ -329,6 +344,12 @@ def self_test_normalise():
             'ui_observations': [{'x': 1}], 'response': {'x': 1}}
     capped, notes = normalise(base)
     ui_only, ui_notes = normalise({**base, 'ticks': 60, 'checkpoint_at': 30, 'actions': [{'actions': {}, 'hold': 60}]})
+    # `engine profile` refuses device_inputs that expand past `ticks` (invalid_device_inputs), so the cap
+    # and the prefix re-run trim them by `hold` like `actions`.
+    device = {key: value for key, value in base.items() if key != 'actions'}
+    device['device_inputs'] = [{'sample': {'keys': ['KeyD']}, 'hold': 7_000}, {'sample': {}, 'hold': 5_000}]
+    device_capped, _ = normalise(device)
+    device_prefix = prefix_scenario(device_capped, 40)
     return [
         ('ticks capped', 10_000, capped['ticks']),
         ('truncated_from listed', 12_000, notes['truncated_from']),
@@ -340,6 +361,9 @@ def self_test_normalise():
         ('ui_observations scenario not truncated', None, ui_notes['truncated_from']),
         ('ui_observations scenario keeps checkpoint_at', 30, ui_only['checkpoint_at']),
         ('ui_observations stripped', ['ui_observations', 'assertions'], ui_notes['stripped']),
+        ('device_inputs trimmed to the cap', 10_000, sum(frame.get('hold', 1) for frame in device_capped['device_inputs'])),
+        ('device_inputs trimmed on the prefix', 40, sum(frame.get('hold', 1) for frame in device_prefix['device_inputs'])),
+        ('actions trimmed on the prefix', 40, sum(frame.get('hold', 1) for frame in prefix_scenario(capped, 40)['actions'])),
     ]
 
 
@@ -378,6 +402,20 @@ def self_test(args):
     long_case = run_case(args.engine, project, 'long', scenario, notes, 7, output / 'work' / 'long')
     rows.append(('engine: capped ui_observations scenario is a valid profile request', ['ok', 10_000, ['ui_observations', 'assertions'], 12_000],
                  [long_case['verdict'], long_case['step'], long_case['stripped'], long_case['truncated_from']]))
+    # The same for device_inputs (neutral here: the fixture binds no device input): the capped scenario
+    # and a prefix re-run of it are both accepted by `engine profile`.
+    device_scenario = {key: value for key, value in long_scenario.items() if key != 'actions'}
+    device_scenario['device_inputs'] = [{'sample': {'keys': ['KeyD']}, 'hold': 12_000}]
+    scenario, notes = normalise(device_scenario)
+    device_case = run_case(args.engine, project, 'device', scenario, notes, 7, output / 'work' / 'device')
+    rows.append(('engine: capped device_inputs scenario is a valid profile request', ['ok', 10_000, 12_000],
+                 [device_case['verdict'], device_case['step'], device_case['truncated_from']]))
+    try:
+        full, policy = profile(args.engine, project, prefix_scenario(scenario, 40), 7, output / 'work' / 'device-prefix')
+        prefix_result = [full['tick'], full['fault'], policy['tick'], policy['fault']]
+    except EngineError as error:
+        prefix_result = str(error)
+    rows.append(('engine: device_inputs prefix is a valid profile request', [40, None, 40, None], prefix_result))
     shutil.rmtree(output / 'work', ignore_errors=True)
     bad = 0
     for name, expected, actual in rows:
