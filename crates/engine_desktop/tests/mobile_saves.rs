@@ -214,6 +214,18 @@ fn frames(host: *mut EngineHost, from: f64, count: usize, dt: f64) -> f64 {
 fn report(host: *mut EngineHost) -> Value {
     unsafe { debug_report(host) }.expect("a live host")
 }
+/// The report once the save worker has finished every queued autosave (the report itself never
+/// waits for the worker).
+fn settled_report(host: *mut EngineHost) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let now = report(host);
+        if now["saves"]["autosave_pending"] == false || std::time::Instant::now() > deadline {
+            return now;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
 
 fn prepare_only(harness: &Harness) -> *mut EngineHost {
     let mut host = ptr::null_mut();
@@ -335,22 +347,22 @@ fn autosave_every_30s_of_active_time() {
     assert_eq!(report(host)["saves"]["autosaves"], 0);
     assert!(top_level_json(&harness).is_empty());
     t = frames(host, t, 2, 0.5);
-    let now = report(host);
+    let now = settled_report(host);
     assert_eq!(now["saves"]["autosaves"], 1, "{now}");
     let files = top_level_json(&harness);
     assert_eq!(files.len(), 1);
     let record: Value = serde_json::from_slice(&std::fs::read(&files[0]).unwrap()).unwrap();
     assert_eq!(record["tick"], now["tick"], "{record}");
-    // The disk write ran on the save worker: both timings are reported separately.
+    // The JSON and the disk write ran on the save worker: both timings are reported separately.
     assert!(now["saves"]["autosave_ms"].is_number(), "{now}");
     assert!(now["saves"]["autosave_write_ms"].is_number(), "{now}");
     // 60 s INACTIVE adds nothing.
     assert_eq!(unsafe { engine_host_lifecycle(host, EH_INACTIVE) }, EH_OK);
     t = frames(host, t, 120, 0.5);
-    assert_eq!(report(host)["saves"]["autosaves"], 1);
+    assert_eq!(settled_report(host)["saves"]["autosaves"], 1);
     assert_eq!(unsafe { engine_host_lifecycle(host, EH_ACTIVE) }, EH_OK);
     // The first frame back in ACTIVE restarts the clock and adds no time.
     frames(host, t, 62, 0.5);
-    assert_eq!(report(host)["saves"]["autosaves"], 2);
+    assert_eq!(settled_report(host)["saves"]["autosaves"], 2);
     unsafe { engine_host_destroy(host) };
 }

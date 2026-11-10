@@ -190,31 +190,22 @@ impl PlayerRuntime {
     }
 
     pub fn write_slot(&self, store: &SaveStore, app_id: &str) -> Result<()> {
-        store.execute(self.slot_put(app_id)?)?;
+        store.execute(self.slot_save(app_id)?.into_put()?)?;
         Ok(())
     }
-    /// The quick-slot put with the save already serialized: the engine thread builds it, and
-    /// any thread may execute it against the store.
-    pub fn slot_put(&self, app_id: &str) -> Result<StorageRequest> {
-        let save = self.save()?;
-        let mut item = json!({
-            "id": self.quick_slot_id(app_id),
-            "slot": "quick",
-            "label": save["label"],
-            "format": save["format"],
-            "tick": save["checkpoint"]["tick"],
-            "build": save["checkpoint"]["catalog_hash"],
-            "updated_at": format!("tick-{}", self.engine().tick()),
-            "json": serde_json::to_string(&save).map_err(|e| e.to_string())?,
-        });
-        if save["format"] == "engine-session-save" {
-            for field in ["world_id", "active_scene", "session_tick"] {
-                item[field] = save[field].clone();
-            }
-        }
-        Ok(StorageRequest::Put {
-            item,
-            expected_revision: SlotRevisionGuard::Unchecked,
+    /// Capture the quick slot on the engine thread: the typed save and its slot identity only.
+    /// Serialization (`SlotSave::into_put`) may run on any thread.
+    pub fn slot_save(&self, app_id: &str) -> Result<SlotSave> {
+        let save = match self {
+            Self::Scene(s) => QuickSave::Scene(Box::new(s.save_game("Quick save")?)),
+            Self::World(w) => QuickSave::World(Box::new(
+                w.save_game("Quick save").map_err(|e| e.to_string())?,
+            )),
+        };
+        Ok(SlotSave {
+            id: self.quick_slot_id(app_id),
+            tick: self.engine().tick(),
+            save,
         })
     }
     /// A missing slot is a fresh launch; a corrupt/incompatible slot is an error.
@@ -247,5 +238,46 @@ impl PlayerRuntime {
             Self::World(world) => format!("world:{}", world.world_id()),
         };
         format!("desktop:{app_id}:{namespace}:quick")
+    }
+}
+
+enum QuickSave {
+    Scene(Box<engine_runtime::SaveGame>),
+    World(Box<engine_runtime::session::SessionSave>),
+}
+
+/// A quick-slot save captured from the world, not yet serialized.
+pub struct SlotSave {
+    id: String,
+    tick: u64,
+    save: QuickSave,
+}
+impl SlotSave {
+    /// The slot put for the store; builds the JSON, so it belongs off the engine thread.
+    pub fn into_put(self) -> Result<StorageRequest> {
+        let save = match &self.save {
+            QuickSave::Scene(save) => serde_json::to_value(save),
+            QuickSave::World(save) => serde_json::to_value(save),
+        }
+        .map_err(|e| e.to_string())?;
+        let mut item = json!({
+            "id": self.id,
+            "slot": "quick",
+            "label": save["label"],
+            "format": save["format"],
+            "tick": save["checkpoint"]["tick"],
+            "build": save["checkpoint"]["catalog_hash"],
+            "updated_at": format!("tick-{}", self.tick),
+            "json": serde_json::to_string(&save).map_err(|e| e.to_string())?,
+        });
+        if save["format"] == "engine-session-save" {
+            for field in ["world_id", "active_scene", "session_tick"] {
+                item[field] = save[field].clone();
+            }
+        }
+        Ok(StorageRequest::Put {
+            item,
+            expected_revision: SlotRevisionGuard::Unchecked,
+        })
     }
 }

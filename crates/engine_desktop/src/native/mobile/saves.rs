@@ -1,11 +1,14 @@
 //! Saves (H4, H7.7, H16; MH-07, EI-004 lite). The exact quick slot is restored at prepare and
-//! written synchronously on every exit from ACTIVE; the 30 s ACTIVE-time autosave serializes
-//! on the engine thread and writes on a save worker (the disk write measured 45 ms p50 on the
-//! AVD, over the 4 ms engine-thread budget). A slot that
+//! written synchronously on every exit from ACTIVE; the 30 s ACTIVE-time autosave captures the
+//! typed save on the engine thread and serializes and writes it on a save worker (the disk write
+//! measured 45 ms p50 on the AVD, over the 4 ms engine-thread budget). A slot that
 //! exists but does not restore starts the handle in RECOVERY with the disk untouched; F4
 //! `START_NEW` moves the slot records to `saves/backup-N/` (newest 3 kept).
 use super::services::Services;
-use crate::{Result, SaveStore, StorageRequest, VerifiedPackage, native::PlayerRuntime};
+use crate::{
+    Result, SaveStore, VerifiedPackage,
+    native::{PlayerRuntime, SlotSave},
+};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -36,14 +39,17 @@ pub(crate) struct Restored {
 struct AutosaveStats {
     done: u64,
     failures: u64,
-    /// Disk write time of the last autosave, on the worker.
+    /// Serialize-and-write time of the last autosave, on the worker.
     write_ms: Option<f64>,
 }
 
 enum Job {
-    Put(StorageRequest),
+    Put(SlotSave),
     /// Answered once every earlier job has finished.
     Flush(Sender<()>),
+    /// Test only: a write that does not finish until released.
+    #[cfg(test)]
+    Hold(std::sync::mpsc::Receiver<()>),
 }
 
 /// The save worker: executes autosave puts in order. The store publishes by temp file +
@@ -60,9 +66,9 @@ impl Worker {
             .spawn(move || {
                 for job in inbox {
                     match job {
-                        Job::Put(request) => {
+                        Job::Put(save) => {
                             let started = Instant::now();
-                            let result = store.execute(request);
+                            let result = save.into_put().and_then(|put| store.execute(put));
                             let mut stats = stats.lock().unwrap_or_else(|e| e.into_inner());
                             match result {
                                 Ok(_) => {
@@ -78,6 +84,10 @@ impl Worker {
                         Job::Flush(reply) => {
                             let _ = reply.send(());
                         }
+                        #[cfg(test)]
+                        Job::Hold(release) => {
+                            let _ = release.recv();
+                        }
                     }
                 }
             })
@@ -87,9 +97,9 @@ impl Worker {
             thread: Some(thread),
         }
     }
-    fn put(&self, request: StorageRequest) {
+    fn put(&self, save: SlotSave) {
         if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(Job::Put(request));
+            let _ = jobs.send(Job::Put(save));
         }
     }
     fn flush(&self) {
@@ -113,7 +123,7 @@ impl Drop for Worker {
 
 pub(crate) struct Saves {
     store: Arc<SaveStore>,
-    worker: Option<Worker>,
+    worker: Worker,
     stats: Arc<Mutex<AutosaveStats>>,
     /// Autosave jobs sent; the worker has finished them all when done + failures reaches it.
     queued: u64,
@@ -123,20 +133,26 @@ pub(crate) struct Saves {
     restored_tick: Option<u64>,
     recovery: bool,
     next_autosave_ms: u64,
-    /// Engine-thread cost of the last autosave (validate, serialize, enqueue).
+    /// Engine-thread cost of the last autosave (validate, capture, enqueue).
     autosave_ms: Option<f64>,
     start_new: Option<(String, String)>,
 }
 impl Saves {
     pub fn open(data_dir: &Path, package: &VerifiedPackage) -> Result<Self> {
         let dir = data_dir.join("saves");
+        Self::with_store(dir, package.config.app_id.clone())
+    }
+    /// The worker starts here, at prepare, so no frame pays for the thread spawn.
+    fn with_store(dir: PathBuf, app_id: String) -> Result<Self> {
+        let store = Arc::new(SaveStore::open(&dir, &app_id)?);
+        let stats = Arc::<Mutex<AutosaveStats>>::default();
         Ok(Self {
-            store: Arc::new(SaveStore::open(&dir, &package.config.app_id)?),
-            worker: None,
-            stats: Arc::default(),
+            worker: Worker::spawn(store.clone(), stats.clone()),
+            store,
+            stats,
             queued: 0,
             dir,
-            app_id: package.config.app_id.clone(),
+            app_id,
             loaded: false,
             restored_tick: None,
             recovery: false,
@@ -184,9 +200,7 @@ impl Saves {
     }
     /// Wait for every queued autosave write.
     fn flush(&self) {
-        if let Some(worker) = &self.worker {
-            worker.flush();
-        }
+        self.worker.flush();
     }
     fn autosave_in_flight(&self) -> bool {
         let stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
@@ -221,13 +235,10 @@ impl Saves {
             return Ok(());
         }
         let started = Instant::now();
-        let queued = rt.validate_full().and_then(|()| rt.slot_put(&self.app_id));
-        match queued {
-            Ok(request) => {
-                let (store, stats) = (self.store.clone(), self.stats.clone());
-                self.worker
-                    .get_or_insert_with(|| Worker::spawn(store, stats))
-                    .put(request);
+        let captured = rt.validate_full().and_then(|()| rt.slot_save(&self.app_id));
+        match captured {
+            Ok(save) => {
+                self.worker.put(save);
                 self.queued += 1;
                 self.autosave_ms = Some(started.elapsed().as_secs_f64() * 1000.);
             }
@@ -280,9 +291,9 @@ impl Saves {
         self.start_new = Some((name.clone(), reason.to_owned()));
         Ok(name)
     }
+    /// Never waits for the worker: the report is written on the engine thread every 30 frames.
     pub fn report(&self) -> Value {
-        // Settle in-flight writes so the counters are exact (diagnostics only).
-        self.flush();
+        let pending = self.autosave_in_flight();
         let stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         let path = if self.start_new.is_some() {
             "start_new"
@@ -300,6 +311,7 @@ impl Saves {
             "autosave_failures": stats.failures,
             "autosave_ms": self.autosave_ms,
             "autosave_write_ms": stats.write_ms,
+            "autosave_pending": pending,
             "start_new": self.start_new.as_ref().map(|(backup, reason)| json!({"backup": backup, "reason": reason})),
         })
     }
@@ -333,21 +345,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(".lock"), b"lock").unwrap();
         fs::write(dir.join("input-x.settings"), b"settings").unwrap();
-        let store = SaveStore::open(&dir, "com.engine.test").unwrap();
-        let mut saves = Saves {
-            store: Arc::new(store),
-            worker: None,
-            stats: Arc::default(),
-            queued: 0,
-            dir: dir.clone(),
-            app_id: "com.engine.test".into(),
-            loaded: false,
-            restored_tick: None,
-            recovery: false,
-            next_autosave_ms: AUTOSAVE_ACTIVE_MS,
-            autosave_ms: None,
-            start_new: None,
-        };
+        let mut saves = Saves::with_store(dir.clone(), "com.engine.test".into()).unwrap();
         for round in 1..=5 {
             fs::write(dir.join("a.json"), format!("a{round}")).unwrap();
             fs::write(dir.join("b.json"), format!("b{round}")).unwrap();
@@ -370,5 +368,32 @@ mod tests {
         assert!(!dir.join("a.json").exists());
         assert!(dir.join(".lock").exists() && dir.join("input-x.settings").exists());
         assert_eq!(saves.report()["path"], "start_new");
+    }
+
+    /// The report is written on the engine thread every 30 frames: it must read the autosave
+    /// counters without waiting for a write still on the worker.
+    #[test]
+    fn report_does_not_wait_for_the_worker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap().join("saves");
+        fs::create_dir_all(&dir).unwrap();
+        let mut saves = Saves::with_store(dir, "com.engine.test".into()).unwrap();
+        let (release, hold) = channel();
+        let jobs = saves.worker.jobs.as_ref().unwrap();
+        jobs.send(Job::Hold(hold)).unwrap();
+        saves.queued += 1;
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let _ = release.send(());
+        });
+        let started = Instant::now();
+        let report = saves.report();
+        assert!(
+            started.elapsed().as_millis() < 1000,
+            "report waited for the worker"
+        );
+        assert_eq!(report["autosave_pending"], true);
+        assert_eq!(report["autosaves"], 0);
+        releaser.join().unwrap();
     }
 }
