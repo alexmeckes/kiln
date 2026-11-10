@@ -174,9 +174,13 @@ clock does not catch up for time spent suspended. Game pause remains the existin
 registered kernel control; changing it also clears captured fingers.
 
 A new process restores an existing quick slot before admitting devices. Missing
-slots start fresh; corrupt or incompatible slots fail without being overwritten.
-Android can kill a process without a final callback: the guarantee covers the
-last successfully written suspension save, not unsaved changes after that point.
+slots start fresh. A slot that exists but does not restore (corrupt, incompatible or
+unreadable) is left untouched and enters recovery; the development APK takes the
+host's `START_NEW` itself, moves the slot records to `files/saves/backup-N/` (the
+newest 3 backups are kept), starts a fresh game and logs
+`engine-mobile: restore_failed (...)` to logcat. The exact slot is also written every
+30 s of active time, so Android killing the process without a final callback loses at
+most that much play; a failed autosave is logged and retried at the next interval.
 Uninstalling or clearing app data removes saves. No I/O job or device state enters
 a checkpoint. Verified immutable content is staged into a hash-named private
 cache; old host-owned content caches are retired separately from saves.
