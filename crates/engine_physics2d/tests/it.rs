@@ -12,6 +12,8 @@ pub mod carrier_motion;
 pub mod character_tiles;
 #[path = "chunked_tiles.rs"]
 pub mod chunked_tiles;
+#[path = "collider_shadow_scope.rs"]
+pub mod collider_shadow_scope;
 #[path = "composition_scaling_fixture.rs"]
 pub mod composition_scaling_fixture;
 #[path = "entity_lifecycle.rs"]

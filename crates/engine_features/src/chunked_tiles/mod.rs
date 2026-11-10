@@ -1,6 +1,6 @@
 //! Bounded geometry residency over a larger semantic tile source. Authored chunks
 //! are immutable between explicit restarts; sampled animation remains presentation.
-use engine_core::{Component, EngineBuilder};
+use engine_core::{Component, EngineBuilder, PresentationModifierScope};
 use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration, EntityDef};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -132,8 +132,13 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder
         .model_registry_mut()
         .register_scene_validator("engine.chunked_level_map.scene@1", runtime::validate_scene)?;
-    builder.add_presentation_modifier(
+    // Rows (CONT-5): a chunk row also reads its owner's `ChunkedLevelMap` frame
+    // animations and `ChunkStreamState` clock, which live on another entity.
+    builder.add_scoped_presentation_modifier(
         "engine.chunked_level_map.animation@1",
+        PresentationModifierScope::Rows {
+            reads: vec![CHUNKED_LEVEL_MAP.into(), CHUNK_STREAM_STATE.into()],
+        },
         runtime::project_animation,
     )?;
     Ok(())

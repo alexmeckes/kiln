@@ -64,6 +64,8 @@ pub mod physics_contacts;
 pub mod physics_material;
 #[path = "platform_moves.rs"]
 pub mod platform_moves;
+#[path = "presentation_on_demand.rs"]
+pub mod presentation_on_demand;
 #[path = "recovery_test.rs"]
 pub mod recovery_test;
 #[path = "relative_motion.rs"]

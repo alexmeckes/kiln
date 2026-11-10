@@ -1,0 +1,713 @@
+//! Dirty-row presentation (CONT-5, PX-18 decision section 3; `docs/engine-contracts.md`
+//! "Presentation"). Presentation stays a step product: each step recomputes only the rows
+//! whose output can have changed since the previous step, and every other row is the row
+//! computed earlier, which is bit-identical because a row is a pure function of inputs that
+//! did not change. A drawn frame reads `Engine::presentation_ref` and rebuilds nothing.
+//!
+//! A row is dirty at a step when, since the previous step boundary (`tick_dirty`):
+//! 1. a registered component on its entity changed, was added or removed, or the entity was
+//!    spawned, despawned, reparented or recycled;
+//! 2. its world matrix can have changed: it or an ancestor had a `Transform` change or a
+//!    structural change (the subtree, through a child index keyed by referenced parent id);
+//! 3. it carries a `Skin` or `SpriteSkin2d` whose joint or bone is matrix-dirty (rule 2),
+//!    through a reverse index keyed by referenced id, so a despawned joint id still finds
+//!    its owners (rule 5 of the decision: invalid worlds fault on the same tick as PerTick);
+//! 4. a modifier scope says so (`PresentationModifierScope`).
+//!
+//! The cache keeps base rows (`EngineWorld::presentation_row`, before any modifier) apart
+//! from the published rows, because modifiers are not idempotent: a published row is always
+//! re-derived from its base row with every applicable modifier in name order, never patched.
+//! All fallible work of a step runs into scratch; the cache commits only after every row and
+//! modifier succeeded, so a faulting step leaves the last good list published.
+//!
+//! Debug builds (`debug_assertions`) also run the full `EngineWorld::presentation` after every
+//! dirty-row step and fault with `presentation cache divergence: <id>` on any difference.
+//! Nothing here is state: no checkpoint, hash, snapshot shape or catalog entry changes.
+use crate::*;
+
+/// How `Engine` maintains its published presentation after each step. Host configuration,
+/// never catalog identity or state; every candidate engine inherits it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresentationMode {
+    /// Recompute only rows whose inputs changed this step (the default).
+    #[default]
+    DirtyRows,
+    /// Rebuild every row at every step (the pre-CONT-5 path; a reference and kill switch).
+    PerTick,
+}
+
+/// What a presentation modifier's output depends on. Given at registration, never part of
+/// the catalog: modifier names alone stay in `catalog_hash`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PresentationModifierScope {
+    /// Each row's output depends only on that row and its own entity's components and world
+    /// matrix. Runs over the step's dirty rows, as one slice in id order.
+    RowLocal,
+    /// Each row's output depends only on that row, its own entity and the named registered
+    /// components and resources anywhere in the world, never on other rows of the slice. Runs
+    /// over every row at a step where a named value changed or a structural change happened,
+    /// otherwise over the dirty rows like `RowLocal`.
+    Rows { reads: Vec<String> },
+    /// Anything (the legacy contract). Runs over every row at every step, or with
+    /// `when_present: Some(component)` only at steps where some entity has that component;
+    /// it must change nothing when no entity has it.
+    World { when_present: Option<String> },
+}
+
+/// Why the latest full pass re-derived every published row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "name")]
+pub enum FullPresentationReason {
+    /// `EngineBuilder::build`.
+    Build,
+    /// A restored candidate (restore, save load, pause toggle).
+    Restore,
+    /// An edited candidate.
+    Edit,
+    /// `Engine::replace_resources`.
+    ReplaceResources,
+    /// `EngineWorld::mark_presentation_discontinuity` during the step.
+    Discontinuity,
+    /// The ECS world was replaced during the step (entity batch, pause toggle).
+    WorldSwapped,
+    /// The first dirty-row step after `PresentationMode::PerTick`.
+    ModeChange,
+    /// `PresentationMode::PerTick` rebuilds every row at every step.
+    PerTick,
+    /// A non-`RowLocal` modifier ran over every row (base rows still only where dirty).
+    Modifier(String),
+}
+
+/// Presentation maintenance so far. Diagnostics only; never state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresentationReceipt {
+    pub mode: PresentationMode,
+    /// Published rows.
+    pub rows: usize,
+    /// Base rows the latest step recomputed (every row on a full row rebuild).
+    pub dirty_rows_last_step: usize,
+    /// Builds, candidates and steps that re-derived every published row.
+    pub full_passes: u64,
+    pub last_full_reason: Option<FullPresentationReason>,
+}
+
+/// A registered modifier and its scope.
+#[derive(Clone)]
+pub(crate) struct ScopedModifier {
+    pub(crate) run: PresentationModifier,
+    pub(crate) scope: PresentationModifierScope,
+    /// The `World { when_present }` component's Rust type, resolved at registration.
+    pub(crate) gate: Option<TypeId>,
+}
+
+impl EngineBuilder {
+    /// Register a named, versioned read-only presentation projection with the scope its
+    /// output depends on (`PresentationModifierScope`). Modifiers run in name order over
+    /// the rows of each step; the scope only decides which rows a step re-derives. Names in
+    /// the scope must already be registered. The scope is host-independent and never enters
+    /// the catalog, so changing it changes no identity.
+    pub fn add_scoped_presentation_modifier(
+        &mut self,
+        name: &str,
+        scope: PresentationModifierScope,
+        modifier: PresentationModifier,
+    ) -> Result<&mut Self, String> {
+        if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+            return Err("Presentation modifier names must contain 1..128 printable bytes".into());
+        }
+        if self.registry.presentation_modifiers.contains_key(name) {
+            return Err(format!("Duplicate presentation modifier {name}"));
+        }
+        let gate = match &scope {
+            PresentationModifierScope::RowLocal
+            | PresentationModifierScope::World { when_present: None } => None,
+            PresentationModifierScope::Rows { reads } => {
+                if let Some(unknown) = reads.iter().find(|read| {
+                    !self.registry.components.contains_key(*read)
+                        && !self.registry.resources.contains_key(*read)
+                }) {
+                    return Err(format!(
+                        "Presentation modifier {name} reads unregistered {unknown}"
+                    ));
+                }
+                None
+            }
+            PresentationModifierScope::World {
+                when_present: Some(component),
+            } => Some(
+                self.registry
+                    .components
+                    .get(component)
+                    .ok_or_else(|| {
+                        format!("Presentation modifier {name} gate {component} is not registered")
+                    })?
+                    .ty,
+            ),
+        };
+        self.registry.presentation_modifiers.insert(
+            name.into(),
+            ScopedModifier {
+                run: modifier,
+                scope,
+                gate,
+            },
+        );
+        Ok(self)
+    }
+}
+
+impl EngineWorld {
+    /// Run the selected modifiers over `rows` in name order with the legacy error format.
+    pub(crate) fn run_presentation_modifiers(
+        &self,
+        rows: &mut [RenderEntity],
+        select: impl Fn(&str, &ScopedModifier) -> bool,
+    ) -> Result<(), String> {
+        for (name, modifier) in &self.registry.presentation_modifiers {
+            if select(name, modifier) {
+                (modifier.run)(self, rows)
+                    .map_err(|error| format!("Presentation {name}: {error}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Some entity has a component of this type. Archetype membership over-approximates
+    /// (an extra `true` only runs a modifier that changes nothing), never under-approximates.
+    fn component_present(&self, ty: TypeId) -> bool {
+        self.ecs.components().get_id(ty).is_some_and(|component| {
+            self.ecs
+                .archetypes()
+                .iter()
+                .any(|archetype| !archetype.is_empty() && archetype.contains(component))
+        })
+    }
+
+    /// The `World` modifiers whose gate holds now.
+    fn active_world_modifiers(&self) -> Vec<String> {
+        self.registry
+            .presentation_modifiers
+            .iter()
+            .filter(|(_, modifier)| match modifier.scope {
+                PresentationModifierScope::World { .. } => {
+                    modifier.gate.is_none_or(|ty| self.component_present(ty))
+                }
+                _ => false,
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+}
+
+/// Derived lookups keyed by referenced id, so a despawned id still finds its dependants.
+#[derive(Clone, Default)]
+struct DependencyIndex {
+    /// Parent id -> child ids (from each live entity's parent reference).
+    children: BTreeMap<String, Vec<String>>,
+    /// Skin joint or sprite bone id -> owner ids.
+    deformers: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl DependencyIndex {
+    fn build(world: &EngineWorld) -> Self {
+        let mut index = Self::default();
+        for (id, meta) in &world.entities {
+            if let Some(parent) = &meta.parent {
+                index
+                    .children
+                    .entry(parent.clone())
+                    .or_default()
+                    .push(id.clone());
+            }
+        }
+        index.deformers = Self::deformers(world);
+        index
+    }
+    fn deformers(world: &EngineWorld) -> BTreeMap<String, BTreeSet<String>> {
+        let mut deformers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (owner, skin) in world.iter::<Skin>() {
+            for joint in &skin.joints {
+                deformers
+                    .entry(joint.clone())
+                    .or_default()
+                    .insert(owner.to_owned());
+            }
+        }
+        for (owner, skin) in world.iter::<SpriteSkin2d>() {
+            for bone in &skin.bones {
+                deformers
+                    .entry(bone.entity.clone())
+                    .or_default()
+                    .insert(owner.to_owned());
+            }
+        }
+        deformers
+    }
+}
+
+/// Base and published rows, both in entity id order, and what the latest commit saw.
+#[derive(Clone)]
+struct Rows {
+    base: Vec<RenderEntity>,
+    index: DependencyIndex,
+    /// `EngineWorld::presentation_reset_epoch` at the commit.
+    reset_epoch: u64,
+    /// `World` modifiers that ran at the commit: their output must be re-derived next step.
+    world_modifiers: Vec<String>,
+}
+
+/// The engine's published presentation and the dirty-row cache behind it.
+#[derive(Clone, Default)]
+pub(crate) struct OnDemandPresentation {
+    mode: PresentationMode,
+    published: Vec<RenderEntity>,
+    /// `None` under `PerTick` or before the first full build: the next dirty-row step
+    /// rebuilds every row.
+    rows: Option<Rows>,
+    dirty_rows_last_step: usize,
+    full_passes: u64,
+    last_full_reason: Option<FullPresentationReason>,
+    /// Test hook: drop this id from every dirty set (proves the debug divergence check).
+    #[cfg(test)]
+    pub(crate) suppress_dirty: Option<String>,
+}
+
+/// What a successful dirty-row step commits.
+enum Commit {
+    /// New base and published lists (a structural change or a full modifier pass).
+    Replace {
+        base: Vec<RenderEntity>,
+        published: Vec<RenderEntity>,
+    },
+    /// (index, base row, published row) for each dirty row, in index order.
+    Patch(Vec<(usize, RenderEntity, RenderEntity)>),
+}
+
+impl OnDemandPresentation {
+    pub(crate) fn published(&self) -> &[RenderEntity] {
+        &self.published
+    }
+    pub(crate) fn mode(&self) -> PresentationMode {
+        self.mode
+    }
+    /// Switching to `DirtyRows` makes the next step rebuild every row; the published list is
+    /// unchanged until then.
+    pub(crate) fn set_mode(&mut self, mode: PresentationMode) {
+        self.mode = mode;
+        if mode == PresentationMode::PerTick {
+            self.rows = None;
+        }
+    }
+    pub(crate) fn receipt(&self) -> PresentationReceipt {
+        PresentationReceipt {
+            mode: self.mode,
+            rows: self.published.len(),
+            dirty_rows_last_step: self.dirty_rows_last_step,
+            full_passes: self.full_passes,
+            last_full_reason: self.last_full_reason.clone(),
+        }
+    }
+
+    /// Every row of `world` rebuilt, keeping this cache's mode and counters. Fallible and
+    /// side-effect free: callers assign the result only when their whole admission succeeds.
+    pub(crate) fn rebuilt(
+        &self,
+        world: &EngineWorld,
+        reason: FullPresentationReason,
+    ) -> Result<Self, String> {
+        let mut next = Self {
+            mode: self.mode,
+            published: Vec::new(),
+            rows: None,
+            dirty_rows_last_step: 0,
+            full_passes: self.full_passes,
+            last_full_reason: self.last_full_reason.clone(),
+            #[cfg(test)]
+            suppress_dirty: self.suppress_dirty.clone(),
+        };
+        next.rebuild(world, reason)?;
+        Ok(next)
+    }
+
+    fn rebuild(
+        &mut self,
+        world: &EngineWorld,
+        reason: FullPresentationReason,
+    ) -> Result<(), String> {
+        let reason = if self.mode == PresentationMode::PerTick {
+            self.published = world.presentation()?;
+            self.rows = None;
+            reason
+        } else {
+            let base = world.base_presentation_rows()?;
+            let world_modifiers = world.active_world_modifiers();
+            let mut published = base.clone();
+            world.run_presentation_modifiers(&mut published, |name, modifier| {
+                !matches!(modifier.scope, PresentationModifierScope::World { .. })
+                    || world_modifiers.iter().any(|active| active == name)
+            })?;
+            self.published = published;
+            self.rows = Some(Rows {
+                base,
+                index: DependencyIndex::build(world),
+                reset_epoch: world.presentation_reset_epoch(),
+                world_modifiers,
+            });
+            reason
+        };
+        self.dirty_rows_last_step = self.published.len();
+        self.full_passes += 1;
+        self.last_full_reason = Some(reason);
+        Ok(())
+    }
+
+    /// The step tail's presentation phase. On error nothing changes: the published list
+    /// stays the last good list, and the caller quarantines the step.
+    pub(crate) fn step(&mut self, world: &EngineWorld) -> Result<(), String> {
+        if self.mode == PresentationMode::PerTick {
+            return self.rebuild(world, FullPresentationReason::PerTick);
+        }
+        let reason = match &self.rows {
+            None => Some(FullPresentationReason::ModeChange),
+            Some(_) if world.world_swapped() => Some(FullPresentationReason::WorldSwapped),
+            Some(rows) if rows.reset_epoch != world.presentation_reset_epoch() => {
+                Some(FullPresentationReason::Discontinuity)
+            }
+            Some(_) => None,
+        };
+        if let Some(reason) = reason {
+            let mut next = self.clone_settings();
+            next.rebuild(world, reason)?;
+            #[cfg(debug_assertions)]
+            check_divergence(
+                world,
+                |index| next.published.get(index),
+                next.published.len(),
+            )?;
+            *self = next;
+            return Ok(());
+        }
+        let rows = self.rows.as_ref().expect("Dirty-row cache present");
+        let changes = StepChanges::read(world, rows);
+        let dirty = self.dirty_rows(world, rows, &changes);
+        let (commit, full) = match self.compute(world, rows, &changes, &dirty) {
+            Ok(computed) => computed,
+            Err(error) => {
+                #[cfg(debug_assertions)]
+                check_failure(world, &error)?;
+                return Err(error);
+            }
+        };
+        #[cfg(debug_assertions)]
+        {
+            let would_be = |position: usize| -> Option<&RenderEntity> {
+                match &commit {
+                    Commit::Replace { published, .. } => published.get(position),
+                    Commit::Patch(patches) => patches
+                        .binary_search_by_key(&position, |(index, _, _)| *index)
+                        .map(|found| &patches[found].2)
+                        .ok()
+                        .or_else(|| self.published.get(position)),
+                }
+            };
+            let len = match &commit {
+                Commit::Replace { published, .. } => published.len(),
+                Commit::Patch(_) => self.published.len(),
+            };
+            check_divergence(world, would_be, len)?;
+        }
+        let rows = self.rows.as_mut().expect("Dirty-row cache present");
+        match commit {
+            Commit::Replace { base, published } => {
+                rows.base = base;
+                self.published = published;
+            }
+            Commit::Patch(patches) => {
+                for (position, base, published) in patches {
+                    rows.base[position] = base;
+                    self.published[position] = published;
+                }
+            }
+        }
+        if let Some(index) = changes.index {
+            rows.index = index;
+        }
+        rows.world_modifiers = changes.world_modifiers;
+        self.dirty_rows_last_step = dirty.len();
+        if let Some(reason) = full {
+            self.full_passes += 1;
+            self.last_full_reason = Some(reason);
+        }
+        Ok(())
+    }
+
+    /// A fresh cache with this one's mode and counters (the step's full-rebuild scratch).
+    fn clone_settings(&self) -> Self {
+        Self {
+            mode: self.mode,
+            published: Vec::new(),
+            rows: None,
+            dirty_rows_last_step: 0,
+            full_passes: self.full_passes,
+            last_full_reason: self.last_full_reason.clone(),
+            #[cfg(test)]
+            suppress_dirty: self.suppress_dirty.clone(),
+        }
+    }
+
+    /// Live ids whose base row must be recomputed this step, in id order.
+    fn dirty_rows<'w>(
+        &self,
+        world: &'w EngineWorld,
+        rows: &Rows,
+        changes: &StepChanges<'w>,
+    ) -> BTreeSet<&'w str> {
+        let mut dirty = BTreeSet::new();
+        // Ids whose world matrix (and every descendant's) can have changed. Structural
+        // ids may name entities that are gone: the previous commit's index still knows
+        // their dependants, the current entities' index knows the new ones.
+        let mut moved: Vec<&'w str> = Vec::new();
+        for &(id, name) in &changes.components {
+            dirty.insert(id);
+            if Some(name) == changes.transform {
+                moved.push(id);
+            }
+        }
+        for &id in &changes.structural {
+            dirty.insert(id);
+            moved.push(id);
+        }
+        let indexes = [Some(&rows.index), changes.index.as_ref()];
+        let mut seen = BTreeSet::new();
+        while let Some(id) = moved.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            dirty.insert(id);
+            for index in indexes.iter().flatten() {
+                if let Some(children) = index.children.get(id) {
+                    moved.extend(children.iter().filter_map(|child| world.live_id(child)));
+                }
+            }
+        }
+        for id in &seen {
+            for index in indexes.iter().flatten() {
+                if let Some(owners) = index.deformers.get(*id) {
+                    dirty.extend(owners.iter().filter_map(|owner| world.live_id(owner)));
+                }
+            }
+        }
+        dirty.retain(|id| world.contains(id));
+        #[cfg(test)]
+        if let Some(suppressed) = &self.suppress_dirty {
+            dirty.remove(suppressed.as_str());
+        }
+        dirty
+    }
+
+    /// All fallible work of a dirty-row step, into scratch.
+    fn compute(
+        &self,
+        world: &EngineWorld,
+        rows: &Rows,
+        changes: &StepChanges<'_>,
+        dirty: &BTreeSet<&str>,
+    ) -> Result<(Commit, Option<FullPresentationReason>), String> {
+        // Base rows first, in id order, so the first failing row is the full build's.
+        let mut fresh = Vec::with_capacity(dirty.len());
+        for id in dirty {
+            fresh.push(world.presentation_row(id, &world.entities[*id])?);
+        }
+        // Any non-`RowLocal` pass re-derives every row: a `World` modifier active now or at
+        // the previous commit (whose output must disappear when its gate closes), or a
+        // `Rows` modifier whose declared names changed.
+        let full = changes
+            .world_modifiers
+            .first()
+            .or(rows.world_modifiers.first())
+            .cloned()
+            .or_else(|| changes.rows_trigger(world))
+            .map(FullPresentationReason::Modifier);
+        let select = |name: &str, modifier: &ScopedModifier| match modifier.scope {
+            PresentationModifierScope::World { .. } => {
+                changes.world_modifiers.iter().any(|active| active == name)
+            }
+            _ => true,
+        };
+        if !changes.structural.is_empty() || full.is_some() {
+            // New base list in entity id order: fresh rows where dirty, the cached row
+            // otherwise (by id: both lists are sorted by id).
+            let mut fresh = fresh.into_iter().peekable();
+            let mut base = Vec::with_capacity(world.entities.len());
+            for id in world.entities.keys() {
+                match fresh.next_if(|row| &row.id == id) {
+                    Some(row) => base.push(row),
+                    None => base.push(
+                        rows.base[find(&rows.base, id).expect("Clean rows are cached")].clone(),
+                    ),
+                }
+            }
+            let published = if full.is_some() {
+                let mut published = base.clone();
+                world.run_presentation_modifiers(&mut published, select)?;
+                published
+            } else {
+                // Structural change without a full pass: re-derive the dirty rows as one
+                // slice, reuse every other published row by id.
+                let mut derived: Vec<RenderEntity> = base
+                    .iter()
+                    .filter(|row| dirty.contains(row.id.as_str()))
+                    .cloned()
+                    .collect();
+                if !derived.is_empty() {
+                    world.run_presentation_modifiers(&mut derived, select)?;
+                }
+                let mut derived = derived.into_iter().peekable();
+                base.iter()
+                    .map(|row| {
+                        derived
+                            .next_if(|next| next.id == row.id)
+                            .unwrap_or_else(|| {
+                                self.published[find(&self.published, &row.id)
+                                    .expect("Clean rows are published")]
+                                .clone()
+                            })
+                    })
+                    .collect()
+            };
+            return Ok((Commit::Replace { base, published }, full));
+        }
+        // A step without dirty rows runs no modifier: every published row stands.
+        let mut derived = fresh.clone();
+        if !derived.is_empty() {
+            world.run_presentation_modifiers(&mut derived, select)?;
+        }
+        let patches = fresh
+            .into_iter()
+            .zip(derived)
+            .map(|(base, published)| {
+                let position = find(&rows.base, &base.id).expect("No structural change");
+                (position, base, published)
+            })
+            .collect();
+        Ok((Commit::Patch(patches), None))
+    }
+}
+
+/// What changed since the previous step boundary, read once per step.
+struct StepChanges<'w> {
+    /// Changed registered values (entity id, component name).
+    components: Vec<(&'w str, &'w str)>,
+    /// Structural marks, including despawned ids.
+    structural: Vec<&'w str>,
+    /// The registered `Transform` name.
+    transform: Option<&'w str>,
+    /// The dependency index after this step, when its inputs changed.
+    index: Option<DependencyIndex>,
+    /// `World` modifiers whose gate holds now.
+    world_modifiers: Vec<String>,
+}
+
+impl<'w> StepChanges<'w> {
+    fn read(world: &'w EngineWorld, rows: &Rows) -> Self {
+        let components: Vec<_> = world.changed_components().collect();
+        let structural: Vec<_> = world.structural_changes().collect();
+        let index = if !structural.is_empty() {
+            Some(DependencyIndex::build(world))
+        } else if components
+            .iter()
+            .any(|&(_, name)| name == skin::SKIN || name == SPRITE_SKIN2D)
+        {
+            Some(DependencyIndex {
+                children: rows.index.children.clone(),
+                deformers: DependencyIndex::deformers(world),
+            })
+        } else {
+            None
+        };
+        Self {
+            components,
+            structural,
+            transform: world
+                .registry
+                .component_names_by_type
+                .get(&TypeId::of::<Transform>())
+                .map(String::as_str),
+            index,
+            world_modifiers: world.active_world_modifiers(),
+        }
+    }
+
+    /// The first `Rows` modifier whose declared names changed this step (the first one on
+    /// a structural change).
+    fn rows_trigger(&self, world: &EngineWorld) -> Option<String> {
+        let mut changed: Option<BTreeSet<&str>> = None;
+        for (name, modifier) in &world.registry.presentation_modifiers {
+            let PresentationModifierScope::Rows { reads } = &modifier.scope else {
+                continue;
+            };
+            if !self.structural.is_empty() {
+                return Some(name.clone());
+            }
+            let changed = changed.get_or_insert_with(|| {
+                self.components
+                    .iter()
+                    .map(|&(_, component)| component)
+                    .chain(world.touched_resources())
+                    .collect()
+            });
+            if reads.iter().any(|read| changed.contains(read.as_str())) {
+                return Some(name.clone());
+            }
+        }
+        None
+    }
+}
+
+fn find(rows: &[RenderEntity], id: &str) -> Option<usize> {
+    rows.binary_search_by(|row| row.id.as_str().cmp(id)).ok()
+}
+
+impl EngineWorld {
+    /// The live entity id matching `id` (borrowed from the world), if any.
+    fn live_id(&self, id: &str) -> Option<&str> {
+        self.entities.get_key_value(id).map(|(key, _)| key.as_str())
+    }
+}
+
+/// Debug equivalence net: the full build must equal the list a dirty-row step publishes.
+#[cfg(debug_assertions)]
+fn check_divergence<'a>(
+    world: &EngineWorld,
+    would_be: impl Fn(usize) -> Option<&'a RenderEntity>,
+    len: usize,
+) -> Result<(), String> {
+    let full = world
+        .presentation()
+        .map_err(|error| format!("presentation cache divergence: full build failed: {error}"))?;
+    for (position, expected) in full.iter().enumerate() {
+        if would_be(position) != Some(expected) {
+            return Err(format!("presentation cache divergence: {}", expected.id));
+        }
+    }
+    if len != full.len() {
+        let extra = would_be(full.len()).map_or("<missing>", |row| row.id.as_str());
+        return Err(format!("presentation cache divergence: {extra}"));
+    }
+    Ok(())
+}
+
+/// Debug equivalence net for a failing step: the full build must fail with the same message.
+#[cfg(debug_assertions)]
+fn check_failure(world: &EngineWorld, error: &str) -> Result<(), String> {
+    match world.presentation() {
+        Err(full) if full == error => Ok(()),
+        Err(full) => Err(format!(
+            "presentation cache divergence: dirty rows failed with {error:?}, the full build with {full:?}"
+        )),
+        Ok(_) => Err(format!(
+            "presentation cache divergence: dirty rows failed with {error:?}, the full build succeeded"
+        )),
+    }
+}

@@ -112,6 +112,8 @@ pub mod perception_budgeted;
 pub mod prefab_composition;
 #[path = "prefabs.rs"]
 pub mod prefabs;
+#[path = "presentation_modifier_scopes.rs"]
+pub mod presentation_modifier_scopes;
 #[path = "rig_camera.rs"]
 pub mod rig_camera;
 #[path = "root_motion.rs"]

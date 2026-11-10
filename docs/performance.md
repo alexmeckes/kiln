@@ -2148,3 +2148,23 @@ values per step and the cost of world-swap steps. The measured table is
 `docs/validation-policy-acceptance.json`. Under the policy the skipped phases record
 0 ms and `component_validation` is a new phase; Full ticks keep today's cost.
 
+
+## Dirty-row presentation — 2026-11-09
+
+Presentation was about 3% of the slice's dev-profile tick before the release
+validation policy and becomes a visible share after it: the full build decomposed
+349 world matrices and rebuilt 349 rows per tick while about 40 joints and their
+skinned mesh animate. `engine_core` now recomputes only dirty rows at each step
+(CONT-5, [engine contracts](engine-contracts.md#presentation)); clean rows are the
+rows computed earlier, bit for bit. Nothing is cached across a validation result:
+this caches presentation rows only, and debug builds still run the full build after
+every step and compare.
+
+Method: `engine profile` on the release-built slice, 600 ticks, seed 17, under
+`"validation": {"periodic": 300}` with `"presentation": "per_tick"` (the full
+build) and with the default `dirty_rows`, plus `dirty_rows` under Full, three
+rounds each; the AVD `hk_pixel8` headless profile under the same policy. The
+report's `presentation` object records the mean dirty rows per step and every full
+pass with its reason. The measured table is
+`docs/presentation-on-demand-acceptance.json` (target: tick p95 under 1 ms on
+desktop release and on the AVD).
