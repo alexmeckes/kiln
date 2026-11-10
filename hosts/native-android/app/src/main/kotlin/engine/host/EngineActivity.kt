@@ -321,7 +321,7 @@ class EngineActivity : ComponentActivity() {
         }
     }
 
-    @Suppress("OVERRIDE_DEPRECATION")
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         when {
@@ -333,7 +333,7 @@ class EngineActivity : ComponentActivity() {
 
     override fun onDestroy() {
         Choreographer.getInstance().removeFrameCallback(frameCallback)
-        host.destroy()
+        host.close()
         super.onDestroy()
     }
 

@@ -134,17 +134,26 @@ internal class EngineHost(
         start(saved)
     }
 
-    /** A10 at teardown: the surface goes first (A9), then the handle. */
+    /**
+     * A10 at teardown: the surface goes first (A9), then the handle. The activity's surface stays
+     * remembered, so a restart attaches it again (the `SurfaceView` reports nothing new).
+     */
     fun destroy() {
         generation++
         if (phase == Phase.READY) {
-            detachSurface()
+            releaseSurface()
             EngineNative.destroy(handle)
             handle = 0L
         }
         attached = false
         inbound.clear()
         phase = Phase.DESTROYED
+    }
+
+    /** The activity is going away: destroy the host; a prepare still in flight finishes and is destroyed too. */
+    fun close() {
+        destroy()
+        worker.shutdown()
     }
 
     // ---- surface (J6, A8) --------------------------------------------------------------------
@@ -174,6 +183,10 @@ internal class EngineHost(
     /** Synchronous: `SurfaceHolder.Callback.surfaceDestroyed` returns only after the GPU let go (A8, L5). */
     fun detachSurface() {
         surface = null
+        releaseSurface()
+    }
+
+    private fun releaseSurface() {
         if (phase == Phase.READY) EngineNative.detachSurface(handle)
         attached = false
     }
