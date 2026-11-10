@@ -1,6 +1,7 @@
 //! CONT-5: the collider shadow modifier is `World { when_present: collider occluder }`.
 //! While an occluder exists it re-derives every row at every step; without one it never
 //! runs. Both publish the bytes of the legacy full pass (`PresentationMode::PerTick`).
+#[allow(dead_code)]
 #[path = "../examples/support/lighting.rs"]
 mod fixture;
 use engine_core::{Engine, EngineWorld, FullPresentationReason, InputState, PresentationMode};

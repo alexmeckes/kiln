@@ -69,7 +69,7 @@ enum Op {
     Discontinuity,
 }
 thread_local! {
-    static PLAN: RefCell<BTreeMap<u64, Vec<Op>>> = RefCell::new(BTreeMap::new());
+    static PLAN: RefCell<BTreeMap<u64, Vec<Op>>> = const { RefCell::new(BTreeMap::new()) };
     /// (modifier, row ids) for each recorded modifier call.
     static SEEN: RefCell<Vec<(&'static str, Vec<String>)>> = const { RefCell::new(Vec::new()) };
 }
