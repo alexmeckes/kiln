@@ -344,7 +344,11 @@ fn autosave_every_30s_of_active_time() {
     let mut t = frames(host, 10., 10, 0.001);
     // 29 s of ACTIVE time at 0.5 s frames.
     t = frames(host, t, 58, 0.5);
-    assert_eq!(report(host)["saves"]["autosaves"], 0);
+    // Settle first: an autosave queued too early would otherwise still be on the worker.
+    let early = settled_report(host);
+    assert_eq!(early["saves"]["autosave_pending"], false, "{early}");
+    assert_eq!(early["saves"]["autosaves"], 0, "{early}");
+    assert_eq!(early["saves"]["autosave_failures"], 0, "{early}");
     assert!(top_level_json(&harness).is_empty());
     t = frames(host, t, 2, 0.5);
     let now = settled_report(host);

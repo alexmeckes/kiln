@@ -1687,9 +1687,13 @@ impl Host {
 
     /// F2 `device_lost`: the runtime is healthy, so exact and progress are saved first.
     fn terminal_loss(&mut self, reason: &str) -> Result<()> {
-        if let Err(error) = self
-            .saves
-            .on_exit_active(&mut self.runtime, &mut self.services)
+        // As in `run_transition`: only a Running handle saves. In RECOVERY the runtime is the
+        // fresh game and the slot on disk is the one that failed to restore; writing here
+        // would overwrite it with no backup.
+        if self.phase == HandlePhase::Running
+            && let Err(error) = self
+                .saves
+                .on_exit_active(&mut self.runtime, &mut self.services)
         {
             self.cb
                 .log(0, &format!("device_lost: save failed: {error}"));
