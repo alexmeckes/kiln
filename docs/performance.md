@@ -2167,10 +2167,12 @@ three rounds, each `"validation": {"periodic": 300}` with `"presentation":
 machine. The before rows are the pre-tick-diet engine under Full and PX-18b under
 the periodic policy, from PX-18b's own run. AVD: the `hk_pixel8` headless profile
 (`device-profile.py --validation`, neutral input), one row under Full and one under
-`periodic:300`, beside PX-18c's before and after rows; emulator numbers are
-comparative, not device acceptance. The report's `presentation` object records the
-mean dirty rows per step and every full pass with its reason. The table's
-`identities` compare the state and snapshot digests with the before rows, and
-`target_met` states which rows meet the target. The measured table is
-`docs/presentation-on-demand-acceptance.json` (target: tick p95 under 1 ms on
+`periodic:300`, beside PX-18c's before and after rows, in two sessions on the same
+engine code; each row records the one-minute load average and the lab threshold
+verdict next to the functional pass. Emulator numbers are comparative, not device
+acceptance. The report's `presentation` object records the mean dirty rows per step
+and every full pass with its reason. The table's `identities` compare the state and
+snapshot digests with the before rows, and `target_met` states which sides meet the
+target. The measured table is `docs/presentation-on-demand-acceptance.json`, with
+repo-relative sources under the CONT-5 evidence folder (target: tick p95 under 1 ms on
 desktop release and on the AVD).
