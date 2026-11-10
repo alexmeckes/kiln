@@ -141,6 +141,31 @@ fn attach_delivers_clock_before_ready() {
 }
 
 #[test]
+fn empty_os_version_is_admitted() {
+    // The winit dev route's `Config::new` leaves `os_version` empty.
+    let dir = tempfile::tempdir().unwrap();
+    let mut cb = callbacks(Some(sample(1_790_000_000_000, 5_000, "b1")));
+    let mut services = Services::new(
+        dir.path(),
+        &HostInfo {
+            os_version: String::new(),
+            ..info()
+        },
+    )
+    .expect("services");
+    let mut engine = engine(true);
+    services.attach(engine.world(), &mut cb).expect("attach");
+    services.lifecycle(Effective::Active);
+    let mut ms = 0;
+    for _ in 0..3 {
+        step(&mut services, &mut engine, &mut cb, &mut ms);
+    }
+    assert!(api::session_ready(engine.world()), "session admitted");
+    assert!(api::facts(engine.world()).lifecycle.sessions >= 1);
+    assert!(api::now(engine.world()).is_some());
+}
+
+#[test]
 fn away_after_resume_is_measured() {
     for (second_boot, basis) in [("b1", Basis::Monotonic), ("b2", Basis::Wall)] {
         let dir = tempfile::tempdir().unwrap();

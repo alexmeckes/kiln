@@ -85,7 +85,7 @@ impl PlatformProvider for NoModules {
 }
 
 /// `PlatformHost` owns a `Box<dyn PlatformProvider>` and the trait has no `Send` bound
-/// (EI filed), so the host is not `Send` although the handle moves from the prepare thread to
+/// (EI-681), so the host is not `Send` although the handle moves from the prepare thread to
 /// the binding thread (T2).
 struct SendHost(PlatformHost);
 // SAFETY: the only non-auto-`Send` part of `PlatformHost` is its provider, which here is always
@@ -157,13 +157,20 @@ fn clock_fact(sample: &EhClockSample) -> Option<ClockSample> {
 impl Services {
     pub fn new(data_dir: &Path, info: &HostInfo) -> Result<Self> {
         let saves_dir = data_dir.join("saves");
+        let (platform, platform_name) = match info.platform {
+            EH_PLATFORM_IOS => (Platform::Ios, "ios"),
+            EH_PLATFORM_ANDROID => (Platform::Android, "android"),
+            _ => (Platform::Desktop, "desktop"),
+        };
+        // `host.session` requires a non-empty `os`; the winit dev route leaves it empty.
+        let os = if info.os_version.is_empty() {
+            platform_name.to_owned()
+        } else {
+            info.os_version.clone()
+        };
         let config = HostConfig {
             mode: HostMode::Live,
-            platform: match info.platform {
-                EH_PLATFORM_IOS => Platform::Ios,
-                EH_PLATFORM_ANDROID => Platform::Android,
-                _ => Platform::Desktop,
-            },
+            platform,
             channel: Channel::Internal,
             profile: if cfg!(debug_assertions) {
                 Profile::Dev
@@ -175,7 +182,7 @@ impl Services {
             app: AppInfo {
                 app_version: info.app_version.clone(),
                 build: info.build,
-                os: info.os_version.clone(),
+                os,
                 device_class: match info.device_class {
                     1 => DeviceClass::Phone,
                     2 => DeviceClass::Tablet,
