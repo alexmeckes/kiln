@@ -1304,7 +1304,9 @@ fn j04_launch_compaction_keeps_a_finished_host_only_ticket_until_the_world_confi
     first.commit(0);
     let save = first.engine.capture_progress("host-only").expect("capture");
     first.pump();
-    first.script.queue(ev::finished("token-h", FinishStatus::Ok));
+    first
+        .script
+        .queue(ev::finished("token-h", FinishStatus::Ok));
     first.pump();
     first.persist();
     let journal = first.saved_journal.clone().expect("journal");
