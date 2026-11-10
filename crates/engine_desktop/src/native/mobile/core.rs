@@ -991,9 +991,13 @@ impl Host {
             self.reset_clock();
             if let Some(devices) = self.devices.as_mut() {
                 touch::cancel_all(devices);
-                devices
-                    .audio
-                    .sync(self.runtime.engine().world(), DT, self.runtime.paused())?;
+                // Fresh devices are still loading their clips: H13 syncs once H6 finds them
+                // ready, and a sync before then would fault on a clip that is merely in flight.
+                if devices.resources.ledger.ready("active") {
+                    devices
+                        .audio
+                        .sync(self.runtime.engine().world(), DT, self.runtime.paused())?;
+                }
             }
         }
         self.inactive_frame_pending =
@@ -1063,6 +1067,7 @@ impl Host {
         );
         let mut resources = Resources::new(self.package.clone())?;
         resources.own_engine("active", self.runtime.engine(), &renderer)?;
+        resources.own_initial_audio("active", self.runtime.engine())?;
         Ok((renderer, resources))
     }
 
@@ -1394,6 +1399,16 @@ impl Host {
         devices
             .resources
             .own_engine("active", self.runtime.engine(), &devices.renderer)?;
+        // Until the first frame of these devices is drawn, admission waits for every mixer cue
+        // clip (window.rs does the same through `own_initial_audio` before its first frame).
+        if !devices.admitted {
+            devices
+                .resources
+                .own_initial_audio("active", self.runtime.engine())?;
+        }
+        devices
+            .resources
+            .own_audio(self.runtime.engine(), &devices.audio)?;
         devices
             .resources
             .poll(&mut devices.renderer, &mut devices.audio)?;
@@ -1453,6 +1468,16 @@ impl Host {
         devices
             .resources
             .own_engine("active", self.runtime.engine(), &devices.renderer)?;
+        // Until the first frame of these devices is drawn, admission waits for every mixer cue
+        // clip (window.rs does the same through `own_initial_audio` before its first frame).
+        if !devices.admitted {
+            devices
+                .resources
+                .own_initial_audio("active", self.runtime.engine())?;
+        }
+        devices
+            .resources
+            .own_audio(self.runtime.engine(), &devices.audio)?;
         devices
             .resources
             .start(&mut devices.renderer, &mut devices.audio)?;

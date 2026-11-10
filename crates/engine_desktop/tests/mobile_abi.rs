@@ -150,6 +150,65 @@ fn write_content(root: &Path) {
     .unwrap();
 }
 
+/// Like `write_content`, but the scene carries a mixer whose only cue is idle at start, and its
+/// clip is a packaged audio asset (EI-591: the host must own and load it before the first frame).
+fn write_idle_cue_content(root: &Path) {
+    let player = root.join("player");
+    std::fs::create_dir_all(player.join("assets")).unwrap();
+    let samples = vec![0_i16; 8000];
+    let mut clip = Vec::new();
+    clip.extend(b"RIFF");
+    clip.extend((36 + samples.len() as u32 * 2).to_le_bytes());
+    clip.extend(b"WAVEfmt ");
+    clip.extend(16_u32.to_le_bytes());
+    clip.extend(1_u16.to_le_bytes());
+    clip.extend(1_u16.to_le_bytes());
+    clip.extend(8000_u32.to_le_bytes());
+    clip.extend(16000_u32.to_le_bytes());
+    clip.extend(2_u16.to_le_bytes());
+    clip.extend(16_u16.to_le_bytes());
+    clip.extend(b"data");
+    clip.extend((samples.len() as u32 * 2).to_le_bytes());
+    clip.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+    let id = hash(&clip);
+    let mut scene = fixture::scene(&id);
+    scene.entities.remove(fixture::AUDIO);
+    scene.entities.insert(
+        "cb000000-0000-4000-8000-000000000050".into(),
+        serde_json::from_value(
+            json!({"label":"Mixer","parent":null,"components":{"engine.audio_mixer@1":{
+                "buses":{"master":{"gain":1.0}},
+                "cues":{"ping":{"bus":"master","variants":[{"asset":id,"duration_ticks":60}]}}
+            }}}),
+        )
+        .unwrap(),
+    );
+    let simulation =
+        engine_runtime::Simulation::from_builder(fixture::application().unwrap(), scene.clone(), 1)
+            .unwrap();
+    let asset = format!("assets/{id}.wav");
+    let index = json!([{"asset_id":id,"kind":"audio","path":asset,"bytes":clip.len()}]);
+    let files = [
+        ("scene.json", serde_json::to_vec(&scene).unwrap()),
+        ("assets.index.json", serde_json::to_vec(&index).unwrap()),
+        (
+            "export-manifest.json",
+            serde_json::to_vec(&json!({"format_version":1,"package_kind":"native_content","entry_kind":"scene","game_module_bindings":{"catalog":simulation.engine().catalog()}})).unwrap(),
+        ),
+        (asset.as_str(), clip.clone()),
+    ];
+    let mut payloads = Vec::new();
+    for (path, bytes) in &files {
+        std::fs::write(player.join(path), bytes).unwrap();
+        payloads.push(json!({"path":path,"bytes":bytes.len(),"sha256":hash(bytes)}));
+    }
+    std::fs::write(
+        root.join("desktop.json"),
+        serde_json::to_vec(&json!({"format":"engine-desktop","version":1,"app_id":"com.engine.mobile-abi","app_name":"Mobile ABI","app_version":"1.0.0","backend":"native","width":390,"height":844,"payloads":payloads})).unwrap(),
+    )
+    .unwrap();
+}
+
 struct Harness {
     _dir: tempfile::TempDir,
     shell: Box<Shell>,
@@ -158,6 +217,9 @@ struct Harness {
 }
 impl Harness {
     fn new() -> Self {
+        Self::with_content(write_content)
+    }
+    fn with_content(write_content: fn(&Path)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         // The package verifier forbids symlinks (/var is one on macOS).
         let base = dir.path().canonicalize().unwrap();
@@ -226,7 +288,12 @@ impl Harness {
                 ),
                 EH_OK
             );
-            assert_eq!(engine_host_lifecycle(host, EH_ACTIVE), EH_OK);
+            assert_eq!(
+                engine_host_lifecycle(host, EH_ACTIVE),
+                EH_OK,
+                "{}",
+                last_error(host)
+            );
         }
         host
     }
@@ -811,5 +878,18 @@ fn bounds_are_enforced() {
     let long = format!("a{}", "\u{e9}".repeat(600)); // 1,201 bytes; byte 1,024 is mid-character
     unsafe { debug_log(host, 3, &long) };
     assert_eq!(logged(from + 51), [format!("a{}", "\u{e9}".repeat(511))]);
+    unsafe { engine_host_destroy(host) };
+}
+
+#[test]
+fn idle_mixer_cue_reaches_frames() {
+    let _serial = serial();
+    let harness = Harness::with_content(write_idle_cue_content);
+    let host = harness.running();
+    let t = frames(host, 10., 40, 0.02);
+    let done = report(host);
+    assert!(done["frames"].as_u64().unwrap_or(0) > 1, "{done}");
+    assert!(done["error"].is_null(), "{done}");
+    frames(host, t, 5, 0.02);
     unsafe { engine_host_destroy(host) };
 }
