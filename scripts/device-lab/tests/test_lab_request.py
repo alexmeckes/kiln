@@ -100,6 +100,15 @@ class RequestSchema(unittest.TestCase):
         del value['mode']
         self.assertIn('$: missing "mode"', L.request_problems(value))
 
+    def test_validation_field(self):
+        headless = dict(mode='headless_profile', scenario={'sha256': SHA, 'path': 'scenarios/a.json'})
+        for good in ('full', {'periodic': 1}, {'periodic': 300}, {'periodic': 600}):
+            self.assertEqual(L.request_problems(request(validation=good, **headless)), [], good)
+        for bad in ('periodic', 'Full', {'periodic': 0}, {'periodic': 601}, {'periodic': 300, 'x': 1}, {'periodic': '300'}, {}, 300, None):
+            self.assertNotEqual(L.request_problems(request(validation=bad, **headless)), [], bad)
+        self.assertEqual(L.request_problems(request(validation='full')), [])        # Full is the default everywhere
+        self.assertNotEqual(L.request_problems(request(validation={'periodic': 300})), [])  # periodic only in headless_profile
+
     def test_checker_keeps_json_types_apart(self):
         schema = {'type': 'object', 'properties': {'flag': {'const': True}, 'scale': {'enum': [0.5, 1.0]}, 'n': {'type': 'integer'}}}
         self.assertEqual(L.validate({'flag': True, 'scale': 1, 'n': 3}, schema), [])
@@ -137,6 +146,18 @@ class BuildAndLaunch(unittest.TestCase):
         built = json.loads(out.read_text())
         self.assertEqual(built['trace'], {'tape': L.sha256_file(tape), 'path': 'tapes/w64-soak.json'})
         self.assertEqual(built['host'], {'render_scale': 0.5})
+        self.assertNotIn('validation', built)
+        scenario = self.dir / 'headless-60-1.json'
+        scenario.write_text('{}')
+        for flag, expected in (('full', None), ('periodic:300', {'periodic': 300})):
+            code, _, _ = self.build('--mode', 'headless_profile', '--duration-s', '60', '--run-id', 'hp', '--scenario', str(scenario), '--validation', flag, '--out', str(out))
+            self.assertEqual(code, 0, flag)
+            self.assertEqual(json.loads(out.read_text()).get('validation'), expected)
+        for argv in (['--validation', 'periodic:0'], ['--validation', 'periodic:601'], ['--validation', 'periodic'], ['--validation', 'periodic:300', '--mode', 'play']):
+            args = ['--mode', 'headless_profile', '--scenario', str(scenario)] if '--mode' not in argv else []
+            code, _, err = self.build('--duration-s', '60', '--run-id', 'hp', '--out', str(self.dir / 'bad2.json'), *args, *argv)
+            self.assertEqual(code, 1, argv)
+            self.assertIn('lab_request:', err)
         for argv in (['--mode', 'play', '--duration-s', '0'], ['--mode', 'fault', '--duration-s', '60'], ['--mode', 'play', '--duration-s', '60', '--fault-abort-after-s', '3'],
                      ['--mode', 'play', '--duration-s', '60', '--scenario', str(tape)]):
             code, _, err = self.build('--run-id', 'x', '--out', str(self.dir / 'bad.json'), *argv)

@@ -1,0 +1,11 @@
+{
+  "cases": [
+    {"scenario": "invalid", "every": 7, "verdict": "masked", "step": 10},
+    {"scenario": "invalid", "every": 300, "verdict": "masked", "step": 10},
+    {"scenario": "invalid", "every": 1, "verdict": "ok"},
+    {"scenario": "persistent", "every": 7, "verdict": "ok"},
+    {"scenario": "valid", "every": 7, "verdict": "ok"},
+    {"scenario": "valid", "every": 300, "verdict": "ok"}
+  ],
+  "script": {"scenario": "invalid", "every": 7, "step": 10}
+}

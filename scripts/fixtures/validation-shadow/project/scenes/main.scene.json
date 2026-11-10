@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "5a000000-0000-4000-8000-0000000000ff",
+  "label": "Validation shadow fixture",
+  "entities": {
+    "5a000000-0000-4000-8000-000000000001": {
+      "label": "Owner",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "shadow.link@1": {
+          "target": "5a000000-0000-4000-8000-000000000002"
+        }
+      }
+    },
+    "5a000000-0000-4000-8000-000000000002": {
+      "label": "Target",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    }
+  }
+}

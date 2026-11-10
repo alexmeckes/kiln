@@ -46,6 +46,18 @@
       "properties": {
         "render_scale": {"enum": [0.5, 1.0]}
       }
+    },
+    "validation": {
+      "description": "Validation policy of the measured runs of headless_profile (docs/validation-policy.md): absent or \"full\", or {\"periodic\": 1..600}. Any other mode takes only \"full\".",
+      "oneOf": [
+        {"const": "full"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["periodic"],
+          "properties": {"periodic": {"type": "integer", "minimum": 1, "maximum": 600}}
+        }
+      ]
     }
   },
   "allOf": [
@@ -57,7 +69,7 @@
     {
       "if": {"properties": {"mode": {"const": "headless_profile"}}},
       "then": {"required": ["scenario"], "not": {"required": ["trace"]}},
-      "else": {"not": {"required": ["scenario"]}}
+      "else": {"not": {"required": ["scenario"]}, "properties": {"validation": {"const": "full"}}}
     }
   ]
 }

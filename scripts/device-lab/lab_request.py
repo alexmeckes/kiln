@@ -175,6 +175,16 @@ def decode_request(text):
     return base64.urlsafe_b64decode(text + '=' * (-len(text) % 4))
 
 
+def parse_validation(text):
+    """The request's `validation` value for `full` or `periodic:N` (N 1 to 600), or LabError."""
+    if text == 'full':
+        return 'full'
+    match = re.fullmatch(r'periodic:([0-9]{1,3})', text)
+    if not match or not 1 <= int(match.group(1)) <= 600:
+        raise LabError(f'validation must be full or periodic:N with N 1 to 600, not {text!r}')
+    return {'periodic': int(match.group(1))}
+
+
 def build_request(args):
     request = {'format': 'engine.lab-request@1', 'run_id': args.run_id, 'mode': args.mode, 'duration_s': args.duration_s}
     if args.report_interval_ms is not None:
@@ -196,6 +206,9 @@ def build_request(args):
         request['fault'] = {'abort_after_s': args.fault_abort_after_s}
     if args.render_scale is not None:
         request['host'] = {'render_scale': args.render_scale}
+    validation = parse_validation(args.validation)
+    if validation != 'full':
+        request['validation'] = validation
     return request
 
 
@@ -390,6 +403,7 @@ def parser():
     b.add_argument('--fault-panic-after-s', type=int)
     b.add_argument('--fault-abort-after-s', type=int)
     b.add_argument('--render-scale', type=float, choices=(1.0, 0.5))
+    b.add_argument('--validation', default='full', help='full or periodic:N (headless_profile only; default full, omitted from the request)')
     b.add_argument('--out', required=True)
     b.set_defaults(run=build)
     l = commands.add_parser('launch', help='push tapes, print and run the launch command')
