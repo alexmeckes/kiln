@@ -156,11 +156,13 @@ pub(super) fn validate_controls(world: &EngineWorld) -> Result<(), String> {
 fn validate_world(world: &EngineWorld) -> Result<(), String> {
     validate_controls(world)?;
     ui::validate_actions(world)?;
+    crate::ui_focus::validate_actions(world)?;
     ui_control::validate_actions(world)
 }
 fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     initialize_controls(world)?;
     ui::validate_actions(world)?;
+    crate::ui_focus::validate_actions(world)?;
     ui_control::validate_actions(world)?;
     initialize_elements(world)
 }

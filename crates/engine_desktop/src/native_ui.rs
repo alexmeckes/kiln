@@ -245,6 +245,7 @@ pub struct NativeUi {
     key_owner: Option<(String, String)>,
     pending_controls: BTreeMap<String, [f32; 2]>,
     pulses: BTreeSet<String>,
+    back: Option<(String, u64)>,
 }
 
 impl Default for NativeUi {
@@ -331,6 +332,7 @@ impl NativeUi {
             key_owner: None,
             pending_controls: BTreeMap::new(),
             pulses: BTreeSet::new(),
+            back: None,
         }
     }
 
@@ -420,6 +422,7 @@ impl NativeUi {
         self.released.clear();
         self.pending_controls.clear();
         self.pulses.clear();
+        self.back = None;
     }
 
     pub fn render(
@@ -1784,8 +1787,26 @@ impl NativeUi {
             }
             return true;
         }
+        if code == "Escape"
+            && let Some(modal) = self.frame.layout.routing.active_modal.clone()
+        {
+            // Back: the modal consumes Escape and may pulse its back_action.
+            if down && !repeat {
+                self.back = self
+                    .frame
+                    .layout
+                    .routing
+                    .lifetimes
+                    .get(&modal)
+                    .map(|generation| (modal, *generation));
+            }
+            if down {
+                self.key_owner = None;
+            }
+            return true;
+        }
         let Some(id) = self.focused.clone() else {
-            return self.modal_active();
+            return false;
         };
         match code {
             "Escape" => {
@@ -2034,6 +2055,15 @@ impl NativeUi {
             {
                 input.actions.insert(action.clone(), 1.);
             }
+        }
+        if let Some((modal, generation)) = self.back.take()
+            && self.frame.layout.routing.active_modal.as_ref() == Some(&modal)
+            && world.entity_lifetime(&modal).map(|l| l.generation) == Some(generation)
+            && let Some(action) = world
+                .get::<engine_features::UiFocusScope>(&modal)
+                .and_then(|scope| scope.back_action.clone())
+        {
+            input.actions.insert(action, 1.);
         }
         input.messages = self.drag.messages(&self.frame.layout, world.tick());
         let drag_bytes = serde_json::to_vec(&input.messages)
@@ -2656,6 +2686,7 @@ mod tests {
         builder
             .register_action("confirm", "Confirm", 0., 1.)
             .unwrap();
+        builder.register_action("back", "Back", 0., 1.).unwrap();
         builder.build(serde_json::from_value(json!({"schema_version":1,"id":"d2000000-0000-4000-8000-000000000099","label":"Native UI fixture","entities":{
             BUTTON:{"label":"Button","parent":null,"components":{
                 UI:{"kind":"button","text":"Native button","rect":[8,8,180,48],"background":[0.1,0.2,0.3,0.8],"action":"confirm"},
@@ -2961,6 +2992,181 @@ mod tests {
         ui.render(outer.world(), 400, 240).unwrap();
         ui.render(engine.world(), 400, 240).unwrap();
         assert_eq!(ui.focused(), None);
+    }
+
+    const BACK_MODAL: &str = "d2000000-0000-4000-8000-000000000030";
+
+    fn back_modal(
+        engine: &engine_core::Engine,
+        scope: serde_json::Value,
+        drag: bool,
+    ) -> engine_core::Engine {
+        engine
+            .edited_candidate(|world| {
+                world.spawn(
+                    BACK_MODAL,
+                    engine_model::EntityDef {
+                        label: "Back modal".into(),
+                        parent: None,
+                        components: [
+                            (UI.into(), if drag { json!({"kind":"panel","rect":[0,0,320,180]}) } else { json!({"kind":"button","text":"Modal","rect":[0,0,320,180],"action":"confirm"}) }),
+                            (engine_features::UI_FOCUS_SCOPE.into(), scope),
+                        ]
+                        .into(),
+                    },
+                )?;
+                if drag {
+                    for (id, rect, declaration) in [
+                        (DRAG_SOURCE, [8, 75, 80, 40], (engine_features::UI_DRAG_SOURCE, json!({"payload":{"kind":"fixture","value":"card"},"threshold":8}))),
+                        (DROP_TARGET, [180, 75, 100, 40], (engine_features::UI_DROP_TARGET, json!({"accepts":["fixture"]}))),
+                    ] {
+                        world.spawn(
+                            id,
+                            engine_model::EntityDef {
+                                label: "Drag surface".into(),
+                                parent: None,
+                                components: [
+                                    (UI.into(), json!({"kind":"panel","rect":rect})),
+                                    (UI_LAYOUT.into(), json!({"parent":BACK_MODAL})),
+                                    (declaration.0.into(), declaration.1),
+                                ]
+                                .into(),
+                            },
+                        )?;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap()
+    }
+
+    fn esc(ui: &mut NativeUi) -> bool {
+        let down = ui.key("Escape", true, false, false);
+        ui.key("Escape", false, false, false) && down
+    }
+
+    #[test]
+    fn modal_back_pulses_its_action_for_one_tick_and_clear_drops_it() {
+        let modal = back_modal(&engine(), json!({"back_action":"back"}), false);
+        let mut ui = NativeUi::new();
+        ui.render(modal.world(), 400, 240).unwrap();
+        assert!(esc(&mut ui));
+        assert_eq!(ui.take_input(modal.world()).unwrap().actions["back"], 1.);
+        assert!(
+            !ui.take_input(modal.world())
+                .unwrap()
+                .actions
+                .contains_key("back")
+        );
+        assert!(ui.key("Escape", true, true, false));
+        assert!(ui.key("Escape", false, false, false));
+        assert!(
+            !ui.take_input(modal.world())
+                .unwrap()
+                .actions
+                .contains_key("back")
+        );
+        assert!(ui.key("Escape", true, false, false));
+        ui.clear_input();
+        assert!(
+            !ui.take_input(modal.world())
+                .unwrap()
+                .actions
+                .contains_key("back")
+        );
+    }
+
+    #[test]
+    fn modal_back_with_focused_control_pulses_and_keeps_focus() {
+        let modal = back_modal(
+            &engine(),
+            json!({"back_action":"back","default_focus":BACK_MODAL}),
+            false,
+        );
+        let mut ui = NativeUi::new();
+        ui.render(modal.world(), 400, 240).unwrap();
+        assert_eq!(ui.focused(), Some(BACK_MODAL));
+        assert!(esc(&mut ui));
+        assert_eq!(ui.focused(), Some(BACK_MODAL));
+        assert_eq!(ui.take_input(modal.world()).unwrap().actions["back"], 1.);
+    }
+
+    #[test]
+    fn modal_back_never_pulses_for_a_captured_drag_or_a_modal_without_back_action() {
+        let modal = back_modal(&engine(), json!({"back_action":"back"}), true);
+        let mut ui = NativeUi::new();
+        ui.render(modal.world(), 320, 180).unwrap();
+        ui.pointer_move([20., 90.]);
+        ui.pointer_button(true);
+        ui.pointer_move([205., 90.]);
+        let started = ui.take_input(modal.world()).unwrap();
+        assert!(drag_kinds(&started).contains(&"start"));
+        assert!(ui.drag.captured());
+        assert!(esc(&mut ui));
+        let input = ui.take_input(modal.world()).unwrap();
+        assert!(drag_kinds(&input).contains(&"cancel"));
+        assert!(!input.actions.contains_key("back"));
+        let plain = back_modal(&engine(), json!({}), false);
+        ui.render(plain.world(), 400, 240).unwrap();
+        assert!(esc(&mut ui));
+        assert!(ui.take_input(plain.world()).unwrap().actions.is_empty());
+    }
+
+    #[test]
+    fn modal_back_is_dropped_when_the_modal_changes_and_works_before_a_repaint() {
+        let base = engine();
+        let modal = back_modal(&base, json!({"back_action":"back"}), false);
+        let mut ui = NativeUi::new();
+        ui.render(modal.world(), 400, 240).unwrap();
+        assert!(esc(&mut ui));
+        let closed = modal
+            .edited_candidate(|world| {
+                world
+                    .get_mut::<engine_features::UiFocusScope>(BACK_MODAL)
+                    .unwrap()
+                    .active = false;
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            !ui.take_input(closed.world())
+                .unwrap()
+                .actions
+                .contains_key("back")
+        );
+        assert!(!ui.modal_active());
+        ui.render(modal.world(), 400, 240).unwrap();
+        assert!(esc(&mut ui));
+        let replaced = modal
+            .edited_candidate(|world| {
+                world.despawn(BACK_MODAL)?;
+                world.spawn(
+                    BACK_MODAL,
+                    engine_model::EntityDef {
+                        label: "Back modal".into(),
+                        parent: None,
+                        components: [
+                            (UI.into(), json!({"kind":"button","text":"Modal","rect":[0,0,320,180],"action":"confirm"})),
+                            (engine_features::UI_FOCUS_SCOPE.into(), json!({"back_action":"back"})),
+                        ]
+                        .into(),
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            !ui.take_input(replaced.world())
+                .unwrap()
+                .actions
+                .contains_key("back")
+        );
+        // The modal became active in a take_input with no paint after it.
+        let mut ui = NativeUi::new();
+        ui.render(base.world(), 400, 240).unwrap();
+        ui.take_input(modal.world()).unwrap();
+        assert!(esc(&mut ui));
+        assert_eq!(ui.take_input(modal.world()).unwrap().actions["back"], 1.);
     }
 
     #[cfg(feature = "native")]

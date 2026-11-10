@@ -131,6 +131,14 @@ pub(crate) fn route(devices: &mut Devices, id: u64, phase: TouchPhase, point_pt:
     world_pointer.touch(ui, input, id, phase, point_pt)
 }
 
+/// U4: an `Escape` press and release to `NativeUi`; true when it consumed either. Under an active
+/// modal the press also queues the modal's `back_action` pulse for the next `take_input`.
+pub(super) fn back(ui: &mut NativeUi) -> bool {
+    let down = ui.key("Escape", true, false, false);
+    let up = ui.key("Escape", false, false, false);
+    down || up
+}
+
 /// L4, attach, resize, viewport change, pause change: drop every live touch, the UI capture and
 /// the world pointer, and queue the capture reset.
 pub(crate) fn cancel_all(devices: &mut Devices) {
@@ -173,7 +181,7 @@ mod tests {
         fn new() -> Self {
             let mut builder = EngineBuilder::new();
             builder.add_plugin(FeaturesPlugin).unwrap();
-            for action in ["left", "tap", "move_x", "move_z"] {
+            for action in ["left", "tap", "move_x", "move_z", "back"] {
                 builder.register_action(action, action, -1., 1.).unwrap();
             }
             let scene = serde_json::from_value(json!({"schema_version":1,
@@ -188,7 +196,7 @@ mod tests {
                         {"kind":"pointer_plane_axis","axis":"z","normal":[0,1,0],"offset":0,"action":"move_z","min":0,"max":10000}]}}},
                 MODAL:{"label":"Modal","parent":null,"components":{
                     "engine.ui@1":{"text":"Modal","rect":[10,10,80,40]},
-                    "engine.ui_focus_scope@1":{"active":false,"modal":true}}}
+                    "engine.ui_focus_scope@1":{"active":false,"modal":true,"back_action":"back"}}}
             }}))
             .unwrap();
             let view = view([780, 1688]);
@@ -269,6 +277,17 @@ mod tests {
     }
 
     const WORLD_PT: [f32; 2] = [250., 400.];
+
+    #[test]
+    fn back_under_a_modal_pulses_its_action_and_otherwise_is_not_consumed() {
+        let mut rig = Rig::new();
+        assert!(!back(&mut rig.ui));
+        assert_eq!(action(&rig.sample(false), "back"), 0.);
+        rig.set_modal(true);
+        assert!(back(&mut rig.ui));
+        assert_eq!(action(&rig.sample(false), "back"), 1.);
+        assert_eq!(action(&rig.sample(false), "back"), 0.);
+    }
 
     #[test]
     fn unconsumed_touch_drives_world_pointer() {

@@ -60,7 +60,7 @@ acceptance; the [Gradle route](#gradle-route-aab) builds a bundle. Its version c
 fixed at 1 for local development installs.
 
 Both packages use the winit adapter, which handles Android Back itself. Back goes to the
-game's UI first (as Escape); when nothing consumes it, Back moves the task to the back
+game's UI first (as Escape, with a modal's `back_action`); when nothing consumes it, Back moves the task to the back
 and never finishes the activity. After a fault or a panic the report is written and
 the process exits, so the next launch starts clean.
 
