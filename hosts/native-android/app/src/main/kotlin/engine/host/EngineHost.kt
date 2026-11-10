@@ -1,11 +1,17 @@
 package engine.host
 
+import android.app.Activity
+import android.content.ClipData
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Surface
+import androidx.core.content.FileProvider
 import engine.services.ServiceRouter
+import java.io.File
 import java.util.ArrayDeque
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -30,8 +36,8 @@ internal class EngineHost(
 
         fun onFrameRate(minHz: Float, maxHz: Float, preferredHz: Float)
 
-        /** A fault or a failed prepare; [restartable] is whether Restart is offered. */
-        fun onFault(code: String, message: String, restartable: Boolean)
+        /** A fault or a failed prepare; [recoveryOptions] are the `Eh.RECOVERY_*` bits offered. */
+        fun onFault(code: String, message: String, recoveryOptions: Int)
     }
 
     private enum class Phase { IDLE, PREPARING, READY, DESTROYED }
@@ -60,7 +66,7 @@ internal class EngineHost(
 
         override fun fault(code: String, message: String, recoveryOptions: Int) {
             write(Eh.LOG_ERROR, "fault $code: $message")
-            listener.onFault(code, message, recoveryOptions and Eh.RECOVERY_RESTART != 0)
+            listener.onFault(code, message, recoveryOptions)
         }
 
         override fun hostState(flags: Int) = listener.onHostState(flags)
@@ -131,7 +137,7 @@ internal class EngineHost(
         if (status != Eh.OK || newHandle == 0L) {
             phase = Phase.IDLE
             write(Eh.LOG_ERROR, "prepare failed ($status): ${error ?: ""}")
-            listener.onFault("prepare", error ?: "status $status", false)
+            listener.onFault("prepare", error ?: "status $status", 0)
             return
         }
         handle = newHandle
@@ -161,6 +167,45 @@ internal class EngineHost(
         phase = Phase.IDLE
         start(saved)
     }
+
+    /**
+     * F4 `EXPORT_SAVES`: copy the saves into a new empty `cacheDir/engine-export/<millis>/` (older
+     * exports are deleted first) and share them through the `FileProvider` in a chooser. False when
+     * the handle refused the export (bounds, or not in RECOVERY or FAULTED).
+     */
+    fun exportSaves(activity: Activity): Boolean {
+        if (phase != Phase.READY) return false
+        val root = File(appContext.cacheDir, EXPORT_DIR)
+        root.listFiles()?.forEach { it.deleteRecursively() }
+        val dir = File(root, System.currentTimeMillis().toString())
+        if (!dir.mkdirs()) return false
+        if (EngineNative.recover(handle, Eh.RECOVERY_EXPORT_SAVES, dir.absolutePath) != Eh.OK) {
+            write(Eh.LOG_WARN, "export saves refused")
+            dir.deleteRecursively()
+            return false
+        }
+        val authority = "${appContext.packageName}.engine.files"
+        val uris = ArrayList<Uri>()
+        dir.walkTopDown().filter { it.isFile }.forEach {
+            uris.add(FileProvider.getUriForFile(appContext, authority, it))
+        }
+        if (uris.isEmpty()) return false
+        val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "application/octet-stream"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            // The grants travel through the chooser on the clip data.
+            clipData = ClipData.newRawUri("save", uris[0]).also { clip ->
+                uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+            }
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        activity.startActivity(Intent.createChooser(send, "Export save"))
+        return true
+    }
+
+    /** F4 `START_NEW`: true when the handle backed the slots up and runs a fresh game. */
+    fun startNew(): Boolean =
+        phase == Phase.READY && EngineNative.recover(handle, Eh.RECOVERY_START_NEW, null) == Eh.OK
 
     /**
      * A10 at teardown: the surface goes first (A9), then the handle. The activity's surface stays
@@ -314,6 +359,9 @@ internal class EngineHost(
     private companion object {
         const val TAG = "Engine"
         const val PREPARE_WAIT_SECONDS = 20L
+
+        /** The `cache-path` the `FileProvider` shares (`res/xml/engine_file_paths.xml`). */
+        const val EXPORT_DIR = "engine-export"
 
         // Main thread only: the host that owns the process's one engine handle, and the settle latch of the latest prepare.
         var live: EngineHost? = null

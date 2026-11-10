@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API 31+ (android:dataExtractionRules): cloud backup and device transfer include only
+     files/saves/; content caches and exports are excluded (MH-07). -->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="file" path="saves/" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="saves/" />
+    </device-transfer>
+</data-extraction-rules>

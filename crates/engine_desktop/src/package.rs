@@ -53,7 +53,26 @@ pub struct DesktopConfig {
     /// How the mobile hosts rasterize UI (presentation only; never simulation state).
     #[serde(default, skip_serializing_if = "UiRaster::is_default")]
     pub ui_raster: UiRaster,
+    /// The mobile restore policy (MH-07 restore matrix step 1); the desktop window ignores it.
+    #[serde(default, skip_serializing_if = "RestorePolicy::is_default")]
+    pub restore: RestorePolicy,
     pub payloads: Vec<DesktopPayload>,
+}
+
+/// Whether a mobile launch may continue the exact checkpoint (`exact`, the default) or always
+/// restores durable progress (`progress_only`), set by `engine export --restore`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestorePolicy {
+    #[default]
+    Exact,
+    ProgressOnly,
+}
+
+impl RestorePolicy {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -511,6 +530,7 @@ pub(crate) fn test_package() -> (tempfile::TempDir, std::path::PathBuf, Verified
         width: 960,
         height: 640,
         ui_raster: UiRaster::default(),
+        restore: RestorePolicy::default(),
         payloads,
     };
     fs::write(

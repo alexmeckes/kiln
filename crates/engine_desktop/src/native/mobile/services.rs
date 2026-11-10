@@ -10,7 +10,7 @@ use super::{
     lifecycle::Effective,
 };
 use crate::Result;
-use engine_core::{EngineWorld, InputState};
+use engine_core::{EngineWorld, InputState, progress::ProgressSave};
 use engine_platform::wire::{
     ClockSample, DeviceClass, MAX_INT, Outcome, Platform, PreviousExit, Trust, UnsupportedReason,
 };
@@ -43,9 +43,8 @@ pub(crate) struct HostInfo {
     pub locale: String,
     pub modules_json: String,
 }
-/// The durable view captured with a progress write (B5); `()` until MH-07.
-#[allow(dead_code)]
-pub(crate) type CommitBasis = ();
+/// The durable view captured with a progress write (B5, J3): the commit basis of that slot.
+pub(crate) type CommitBasis = engine_platform::durable::DurableView;
 
 /// B4: the inbound queue holds at most 256 messages and 4 MiB.
 const MAX_QUEUE_MESSAGES: usize = 256;
@@ -400,20 +399,42 @@ impl Services {
     pub fn overlay_open(&self) -> bool {
         false
     }
-    #[allow(dead_code)] // MH-09a / MH-07
     pub fn take_flush_request(&mut self) -> Option<u64> {
         None
     }
-    #[allow(dead_code)] // MH-07
-    pub fn commit_basis(&self, _world: &EngineWorld) -> Result<CommitBasis> {
-        Ok(())
+    /// The basis of a progress capture, from the same world; `None` without the platform plugin.
+    pub fn commit_basis(&self, world: &EngineWorld) -> Option<CommitBasis> {
+        engine_platform::durable::durable_view(world)
     }
-    #[allow(dead_code)] // MH-07
-    pub fn committed(&mut self, _slot: u8, _basis: CommitBasis) -> Result<()> {
-        Ok(())
+    /// The basis of progress bytes this process did not capture; `None` when the envelope
+    /// carries no platform view.
+    pub fn basis_of_progress(&self, save: &ProgressSave) -> Option<CommitBasis> {
+        engine_platform_host::durable_view_of_progress(save)
     }
-    /// Written after every exact-slot write. A failure keeps the image for the next call and is
-    /// counted: the slot write already succeeded, so this never returns an error.
+    /// J3, J5(c): one save job's successful progress writes, after its exact slot and
+    /// `mobile-host.json` are settled; then the journal (MH-07 R3 f, point 3).
+    pub fn committed(&mut self, writes: &[(u8, CommitBasis)]) -> Result<()> {
+        let views: Vec<(u8, &CommitBasis)> =
+            writes.iter().map(|(slot, view)| (*slot, view)).collect();
+        let result = self.host.committed(&views).map_err(|e| e.to_string());
+        self.write_journal();
+        result
+    }
+    /// J5(a): the progress slots a restore found on disk (empty after START_NEW); then the
+    /// journal (MH-07 R3 f, point 2).
+    pub fn restorable_slots(&mut self, slots: &[(u8, CommitBasis)]) -> Result<()> {
+        let views: Vec<(u8, &CommitBasis)> =
+            slots.iter().map(|(slot, view)| (*slot, view)).collect();
+        let result = self
+            .host
+            .restorable_slots(&views)
+            .map_err(|e| e.to_string());
+        self.write_journal();
+        result
+    }
+    /// Written on the engine thread right after a save job is enqueued, after `restorable_slots`
+    /// and after each job's `committed` (MH-07 R3 f). A failure keeps the image for the next call
+    /// and is counted; it never returns an error.
     pub fn write_journal(&mut self) {
         let fresh = self.host.take_journal_write();
         let failing = self.unwritten.is_some();

@@ -25,7 +25,7 @@ class EngineHostHandoverTest {
 
         override fun onFrameRate(minHz: Float, maxHz: Float, preferredHz: Float) {}
 
-        override fun onFault(code: String, message: String, restartable: Boolean) {
+        override fun onFault(code: String, message: String, recoveryOptions: Int) {
             faults.add("$code: $message")
         }
     }

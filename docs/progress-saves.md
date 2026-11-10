@@ -212,6 +212,10 @@ be presented as exact continuation of an old checkpoint.
 
 ## Browser and desktop slots
 
+The mobile hosts restore progress at launch without a panel: see
+[saves across updates](mobile-exports.md#saves-across-updates) for the Android restore order
+and its `auto`/`previous` slots.
+
 Studio and the standalone player share `ProgressPanel` and `ProgressSlots`.
 Inspect a named slot before saving or loading it. An empty slot has an explicit
 null revision; an existing slot has the SHA256 of its exact JSON bytes. A write

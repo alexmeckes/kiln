@@ -18,18 +18,7 @@ impl PlayerRuntime {
     /// `from_package` with an explicit simulation seed (the lab's headless profile takes the
     /// seed of the desktop run it must match).
     pub fn from_package_seeded(package: &VerifiedPackage, seed: u64) -> Result<Self> {
-        let manifest = engine_model::parse_unique_json(
-            std::str::from_utf8(package.file("export-manifest.json")?)
-                .map_err(|e| e.to_string())?,
-            8 * 1024 * 1024,
-        )?;
-        if manifest["format_version"] != 1
-            || manifest["package_kind"] != "native_content"
-            || !matches!(manifest["entry_kind"].as_str(), Some("scene" | "world"))
-            || !manifest["game_module_bindings"]["catalog"].is_object()
-        {
-            return Err("Invalid native content manifest or application binding".into());
-        }
+        let manifest = content_manifest(package)?;
         let runtime = if manifest["entry_kind"] == "world" {
             let bundle: WorldBundle =
                 serde_json::from_slice(package.file("world.json")?).map_err(|e| e.to_string())?;
@@ -43,17 +32,55 @@ impl PlayerRuntime {
                 false,
             )?))
         };
-        // A native executable is linked to precisely one factory. Never use the
-        // bundled fallback for a custom project merely because its JSON parses.
+        runtime.check_catalog(&manifest)?;
+        Ok(runtime)
+    }
+    /// The mobile restore matrix step 2: a fresh entry of the packaged scene seeded from a
+    /// durable progress save. `progress::prepare` runs the contract's migrations; the candidate
+    /// is admitted only with that preparation's hash. Scene packages only (the mobile host
+    /// rejects world sessions).
+    #[cfg(feature = "mobile")]
+    pub fn from_progress(
+        package: &VerifiedPackage,
+        save: engine_runtime::progress::ProgressSave,
+    ) -> Result<(Self, engine_runtime::progress::ProgressPreparation)> {
+        use engine_runtime::progress;
+        let manifest = content_manifest(package)?;
+        if manifest["entry_kind"] != "scene" {
+            return Err("Progress restore supports scene packages only".into());
+        }
+        let preparation = progress::prepare(save.clone()).map_err(|e| e.to_string())?;
+        let scene = engine_runtime::parse_scene(
+            std::str::from_utf8(package.file("scene.json")?).map_err(|e| e.to_string())?,
+        )
+        .map_err(|d| serde_json::to_string(&d).unwrap_or_else(|_| "Invalid scene".into()))?;
+        let simulation = progress::candidate_scene(scene, save, &preparation.preparation_hash)
+            .map_err(|e| e.to_string())?;
+        let runtime = Self::Scene(Box::new(simulation));
+        runtime.check_catalog(&manifest)?;
+        Ok((runtime, preparation))
+    }
+    /// A native executable is linked to precisely one factory. Never use the
+    /// bundled fallback for a custom project merely because its JSON parses.
+    fn check_catalog(&self, manifest: &Value) -> Result<()> {
         let expected = &manifest["game_module_bindings"]["catalog"];
         if engine_core::canonical_hash(expected)?
-            != engine_core::canonical_hash(&runtime.engine().catalog())?
+            != engine_core::canonical_hash(&self.engine().catalog())?
         {
             return Err(
                 "Native application catalog does not match the exported game factory".into(),
             );
         }
-        Ok(runtime)
+        Ok(())
+    }
+    /// The durable progress envelope of the current state (`docs/progress-saves.md`).
+    #[cfg(feature = "mobile")]
+    pub fn capture_progress(&self, label: &str) -> Result<engine_runtime::progress::ProgressSave> {
+        match self {
+            Self::Scene(s) => s.capture_progress(label),
+            Self::World(w) => w.capture_progress(label),
+        }
+        .map_err(|e| e.to_string())
     }
     pub fn engine(&self) -> &Engine {
         match self {
@@ -230,7 +257,7 @@ impl PlayerRuntime {
         self.restored(serde_json::from_str(text).map_err(|e| e.to_string())?)
     }
 
-    fn quick_slot_id(&self, app_id: &str) -> String {
+    pub(crate) fn quick_slot_id(&self, app_id: &str) -> String {
         // Match the WebView player's scene/world namespace so changing the
         // presentation backend does not orphan an application's quick save.
         let namespace = match self {
@@ -239,6 +266,29 @@ impl PlayerRuntime {
         };
         format!("desktop:{app_id}:{namespace}:quick")
     }
+}
+
+/// The store id of a durable progress slot (`auto` or `previous`); the store requires the
+/// `progress:{game_id}:{slot}` namespace for progress envelopes.
+#[cfg(feature = "mobile")]
+pub(crate) fn progress_slot_id(app_id: &str, game_id: &str, slot: &str) -> String {
+    format!("desktop:{app_id}:progress:{game_id}:{slot}")
+}
+
+/// The export manifest of a native content package, checked for its binding.
+fn content_manifest(package: &VerifiedPackage) -> Result<Value> {
+    let manifest = engine_model::parse_unique_json(
+        std::str::from_utf8(package.file("export-manifest.json")?).map_err(|e| e.to_string())?,
+        8 * 1024 * 1024,
+    )?;
+    if manifest["format_version"] != 1
+        || manifest["package_kind"] != "native_content"
+        || !matches!(manifest["entry_kind"].as_str(), Some("scene" | "world"))
+        || !manifest["game_module_bindings"]["catalog"].is_object()
+    {
+        return Err("Invalid native content manifest or application binding".into());
+    }
+    Ok(manifest)
 }
 
 enum QuickSave {

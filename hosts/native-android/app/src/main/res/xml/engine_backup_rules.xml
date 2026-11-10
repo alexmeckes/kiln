@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Auto Backup (API 23-30, android:fullBackupContent): only the save slots, the host state and the
+     platform journal under files/saves/; content caches and exports are excluded (MH-07). With
+     android:allowBackup="false" these rules apply only where the platform still transfers data. -->
+<full-backup-content>
+    <include domain="file" path="saves/" />
+</full-backup-content>

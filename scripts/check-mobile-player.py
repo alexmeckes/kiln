@@ -129,6 +129,13 @@ def main():
         summary = {key: last.get(key) for key in ('error', 'frames', 'presented_frames', 'tick', 'focused', 'touch_events', 'action_samples', 'resumes')} if last else None
         raise TimeoutError(f'{name}: {summary}')
 
+    def host_state():
+        """`files/saves/mobile-host.json` (MH-07), or {} while it is missing or being replaced."""
+        try:
+            return json.loads(adb('shell', 'run-as', app, 'cat', 'files/saves/mobile-host.json'))
+        except (subprocess.CalledProcessError, json.JSONDecodeError):
+            return {}
+
     def prop(name):
         return adb('shell', 'getprop', name).strip()
 
@@ -198,6 +205,7 @@ def main():
         report['stage'] = 'background'
         adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
         background = wait_report(lambda r: not r.get('focused') and r.get('renderer') is None, 'background')
+        background_exact = host_state().get('generations', {}).get('exact', 0)
         time.sleep(1)
         background_advance = read_report()['tick'] - background['tick']
         if background_advance != 0:
@@ -211,6 +219,15 @@ def main():
         adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
         saved = wait_report(lambda r: not r.get('focused') and r.get('renderer') is None and r['tick'] >= resumed['tick'], 'saved')
         report['stage'] = 'relaunched'
+        # The exit save is asynchronous (MH-07): wait up to 10 s for it to land before the kill (Fable M7).
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            state = host_state()
+            if state.get('last_exit') == 'background_saved' and state.get('generations', {}).get('exact', 0) > background_exact:
+                break
+            time.sleep(0.25)
+        else:
+            raise TimeoutError(f'saved: the exit save did not land within 10 s: {host_state()}')
         adb('shell', 'am', 'force-stop', app)
         adb('shell', 'am', 'start', '-n', activity)
         relaunched = wait_report(lambda r: r.get('loaded_save') and (r.get('presented_frames') or 0) >= 1 and r.get('focused'), 'relaunched')

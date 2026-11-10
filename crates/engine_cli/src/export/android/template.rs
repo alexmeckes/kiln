@@ -936,6 +936,26 @@ mod tests {
                 .keys()
                 .any(|p| p.extension().is_some_and(|e| e == "java"))
         );
+        // MH-07: Export save's FileProvider and the backup rules, which include only saves/.
+        let manifest = text(&lab, "app/src/main/AndroidManifest.xml");
+        assert!(manifest.contains("android:authorities=\"${applicationId}.engine.files\""));
+        assert!(manifest.contains("android:allowBackup=\"false\""));
+        assert!(
+            text(&lab, "app/src/main/res/xml/engine_file_paths.xml")
+                .contains("<cache-path name=\"engine_export\" path=\"engine-export/\" />")
+        );
+        for rules in ["engine_backup_rules", "engine_data_extraction_rules"] {
+            assert!(manifest.contains(&format!("@xml/{rules}\"")), "{rules}");
+            let rules = text(&lab, &format!("app/src/main/res/xml/{rules}.xml"));
+            let includes: Vec<_> = rules.lines().filter(|l| l.contains("domain=")).collect();
+            assert!(!includes.is_empty());
+            assert!(
+                includes
+                    .iter()
+                    .all(|l| l.trim() == "<include domain=\"file\" path=\"saves/\" />"),
+                "{rules}"
+            );
+        }
     }
 
     #[test]
