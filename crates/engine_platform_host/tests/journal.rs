@@ -1284,3 +1284,72 @@ fn j05_view_of_progress_matches_restored_world() {
     envelope.data["ledger"]["finish_queue"] = json!(["not-in-the-ledger"]);
     assert_eq!(durable_view_of_progress(&bad), None);
 }
+
+#[test]
+fn j04_launch_compaction_keeps_a_finished_host_only_ticket_until_the_world_confirms() {
+    // The journal was lost, so a redelivered purchase the world holds Granted becomes a
+    // host-only ticket. It is finished Ok and persisted, but the process dies before a
+    // durable save captures the world as Finished.
+    let mut old = Rig::attached(Platform::Android);
+    old.script.queue(ev::purchase("token-h", "remove_wait"));
+    old.pump();
+    old.persist();
+    old.ticks(2);
+    old.step(&["drain"]).unwrap();
+    let Rig { engine, .. } = old;
+    let mut first = Rig::with(config(Platform::Android), None, engine);
+    first.start();
+    first.script.queue(ev::purchase("token-h", "remove_wait"));
+    first.pump();
+    first.commit(0);
+    let save = first.engine.capture_progress("host-only").expect("capture");
+    first.pump();
+    first.script.queue(ev::finished("token-h", FinishStatus::Ok));
+    first.pump();
+    first.persist();
+    let journal = first.saved_journal.clone().expect("journal");
+    let tickets = |image: &serde_json::Value| {
+        image["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["seq"].is_null() && e["finished"] == true)
+            .count()
+    };
+    assert_eq!(
+        tickets(&serde_json::from_slice(&journal).unwrap()),
+        1,
+        "setup: a finished host-only ticket is persisted"
+    );
+    for slots_first in [false, true] {
+        let mut rig = Rig::without_launch_set(
+            config(Platform::Android),
+            Some(journal.clone()),
+            engine_from_progress(&save),
+        );
+        assert_eq!(
+            rig.view().transaction_state("token-h"),
+            Some(TxState::Granted)
+        );
+        let view = rig.durable();
+        if slots_first {
+            rig.host.restorable_slots(&[(0, &view)]).unwrap();
+            rig.begin();
+        } else {
+            rig.begin();
+            rig.host.restorable_slots(&[(0, &view)]).unwrap();
+        }
+        rig.settle();
+        let resent = rig
+            .carried
+            .iter()
+            .filter(|m| m.message.kind() == HostKind::PurchasesFinished)
+            .count();
+        assert_eq!(resent, 1, "slots_first={slots_first}: one re-send");
+        assert_eq!(
+            rig.view().transaction_state("token-h"),
+            Some(TxState::Finished),
+            "slots_first={slots_first}"
+        );
+    }
+}

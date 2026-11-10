@@ -384,11 +384,17 @@ impl Journal {
     /// (the host's gated, world-bounded floor; `None` compacts no reward). Committed and finished transactions are retained (at most
     /// 256, oldest finished first out); `Withheld` and `Unknown` transactions compact like
     /// rewards, because the store redelivers them.
-    pub fn compact(&mut self, floor: Option<u64>) {
+    ///
+    /// `sweep_tickets` drops finished host-only tickets. Only `committed` and `slot_retired`
+    /// sweep: a launch-time compaction must not drop a finished ticket before J4's re-send
+    /// has run (the world has not yet confirmed the id Finished).
+    pub fn compact(&mut self, floor: Option<u64>, sweep_tickets: bool) {
         let before = self.entries.len();
         // A host-only ticket whose store transaction is finished has nothing left to do.
-        self.entries
-            .retain(|entry| !(entry.seq.is_none() && entry.finished));
+        if sweep_tickets {
+            self.entries
+                .retain(|entry| !(entry.seq.is_none() && entry.finished));
+        }
         if let Some(floor) = floor {
             self.entries.retain(|entry| {
                 let compactable = entry.committed

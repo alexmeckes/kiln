@@ -598,7 +598,7 @@ impl PlatformHost {
         self.queue(HostMessage::Session(info), None, Tag::Session);
 
         // J5: compact (gated, bounded by this world) before J9 compares.
-        self.compact_journal();
+        self.compact_journal(false);
         // J9: floors from the world's mark, read before the session message is admitted.
         let low = self.journal.lowest_seq();
         let floor = match view.mark(&self.instance) {
@@ -1169,7 +1169,7 @@ impl PlatformHost {
         if changed {
             self.journal.mark_dirty();
         }
-        self.compact_journal();
+        self.compact_journal(!replace);
         if !self.replay() {
             self.finish_tick(self.last_ms);
         }
@@ -1180,13 +1180,17 @@ impl PlatformHost {
     /// gone.
     pub fn slot_retired(&mut self, slot: u8) {
         self.journal.retire_slot(slot);
-        self.compact_journal();
+        self.compact_journal(true);
     }
 
     /// J5: compact once. Rewards compact only after both `restorable_slots` and `attach`
     /// have run, with at least one retained slot, up to the lowest slot mark and the
     /// running world's mark.
-    fn compact_journal(&mut self) {
+    ///
+    /// `sweep_tickets` is true only for `committed` and `slot_retired`: the launch-time
+    /// calls (`attach`, `restorable_slots`) keep a finished host-only ticket until J4's
+    /// re-send has run.
+    fn compact_journal(&mut self, sweep_tickets: bool) {
         let floor = if self.slots_reported && self.attached {
             self.journal
                 .slots
@@ -1197,7 +1201,7 @@ impl PlatformHost {
         } else {
             None
         };
-        self.journal.compact(floor);
+        self.journal.compact(floor, sweep_tickets);
     }
 
     /// The next journal image to write atomically, if anything changed (J1).
