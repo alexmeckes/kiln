@@ -410,6 +410,7 @@ impl SaveStore {
 
     /// Top-level slot records `items()` would reject (corrupt, wrong identity, unrecognised
     /// name). One of them fails every later `Put`, so a mobile launch moves them aside.
+    #[cfg(feature = "mobile")]
     pub(crate) fn unreadable_records(&self) -> Result<Vec<PathBuf>> {
         let mut bad = Vec::new();
         for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {

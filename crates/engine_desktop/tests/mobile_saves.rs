@@ -756,6 +756,22 @@ fn exact_only_game_recovers_instead_of_exit() {
     unsafe { engine_host_destroy(host) };
 }
 
+#[test]
+fn progress_only_without_a_contract_restores_exact() {
+    // EI-737: the policy only applies to a game with a progress contract.
+    let _serial = serial();
+    let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
+    run_and_close(&harness);
+    write_content(&harness.content, Some("progress_only"));
+    let host = relaunch(&harness);
+    let saves = saves_report(host);
+    assert_eq!(saves["path"], "exact", "{saves}");
+    assert_eq!(saves["exact_incompatible"], Value::Null);
+    assert_eq!(report(host)["loaded_save"], true);
+    assert!(harness.faults().is_empty());
+    unsafe { engine_host_destroy(host) };
+}
+
 // ---- MH-07: F4 EXPORT_SAVES, SAVE_IN_FLIGHT, and the EI-438 commit barrier -------------------
 
 fn export(host: *mut EngineHost, dir: &Path) -> u32 {

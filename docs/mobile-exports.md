@@ -228,7 +228,11 @@ with a [progress contract](progress-saves.md) restores its `auto` progress slot,
 recovery (above); progress records of another `game_id` only move to
 `files/saves/foreign/<game_id>/` and the game starts fresh. A progress restore moves the old
 exact slot to `files/saves/superseded/<its build>/` (the newest 3 kept) with the new run's
-first progress write. The development report's `saves` key names the path taken
+first progress write. A game without a progress contract restores its exact checkpoint
+whatever the generations and policy say, or enters recovery. When the exact or a progress slot
+restores, top-level slot records the store cannot read (corrupt, of the wrong identity or with an
+unrecognised name) move to `files/saves/superseded/unknown/`, because one of them fails every
+later write. The development report's `saves` key names the path taken
 (`exact`, `progress`, `previous`, `foreign`, `fresh`, `recovery` or `start_new`), and the host
 logs `engine-mobile: restore_path=<path>`.
 

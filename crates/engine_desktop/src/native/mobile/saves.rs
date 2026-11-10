@@ -706,11 +706,13 @@ impl Saves {
         // Step 1: exact.
         let mut errors = Vec::new();
         match fresh.restore_slot(&self.store, &self.app_id) {
-            // An ineligible exact slot is never restored (R3(a) steps 1 and 3).
-            Ok(Some(_)) if self.policy == RestorePolicy::ProgressOnly => {
+            // An ineligible exact slot is never restored (R3(a) steps 1 and 3). Eligibility
+            // only applies to a game with a progress contract: without one, step 2 has
+            // nothing to restore and the game keeps exact-or-RECOVERY (EI-737).
+            Ok(Some(_)) if self.game_id.is_some() && self.policy == RestorePolicy::ProgressOnly => {
                 self.exact_incompatible = Some("restore policy is progress_only".into());
             }
-            Ok(Some(_)) if host.exact < host.progress => {
+            Ok(Some(_)) if self.game_id.is_some() && host.exact < host.progress => {
                 self.exact_incompatible = Some(format!(
                     "exact generation {} is older than progress generation {}",
                     host.exact, host.progress
