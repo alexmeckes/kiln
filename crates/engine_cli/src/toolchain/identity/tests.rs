@@ -784,6 +784,7 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
             "authoring_dependency:sdk/crates/engine_ios:engine_desktop",
             "authoring_dependency:sdk/crates/engine_ios_scene:engine_desktop",
             "host_dependency:sdk/crates/engine_cli:engine_platform_host",
+            "host_dependency:sdk/crates/engine_desktop:engine_platform_host",
             "renderer_dependency:sdk/crates/engine_desktop:engine_render",
         ]
     );

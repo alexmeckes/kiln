@@ -600,7 +600,8 @@ impl Host {
         host.pacing.environment(&environment);
         host.quality.thermal(environment.thermal);
         host.services.environment(&environment);
-        host.services.attach(&host.runtime, &mut host.cb)?;
+        host.services
+            .attach(host.runtime.engine().world(), &mut host.cb)?;
         if let Some(reason) = recovery {
             host.phase = HandlePhase::Recovery;
             host.diag.failure = Some(reason.clone());
@@ -672,6 +673,7 @@ impl Host {
             host_state: self.host_state_flags(),
             ui: serde_json::to_value(self.ui_scale.stats()).unwrap_or_default(),
             saves: self.saves.report(),
+            platform: self.services.report(),
             device_loss: self.device_loss.stats(self.host_ms()),
         });
         // The policy that ran (docs/validation-policy.md); development report only.
@@ -936,6 +938,9 @@ impl Host {
     /// but no save runs.
     fn run_transition(&mut self, transition: Transition) -> CoreResult<()> {
         let saving = self.phase == HandlePhase::Running;
+        if transition.changed() {
+            self.services.lifecycle(transition.to);
+        }
         if transition.leave_active {
             self.diag.lab.lifecycle(LabEvent::Focused(false));
         }
@@ -956,7 +961,7 @@ impl Host {
                 }
                 Step::SuspendServices => {
                     if saving {
-                        self.services.suspend(&self.runtime)?;
+                        self.services.suspend(self.runtime.engine().world())?;
                     }
                 }
                 Step::SetMixer => {
@@ -988,9 +993,9 @@ impl Host {
                         self.diag.lab.lifecycle(LabEvent::Resumed);
                     }
                 }
-                // B6: MH-09 turns the sample into a `clock.sample` fact.
                 Step::ClockSample => {
-                    let _ = self.cb.read_clock();
+                    let sample = self.cb.read_clock();
+                    self.services.hold_clock(sample);
                 }
                 Step::ResumedFact => self.services.resumed(),
             }
@@ -1249,8 +1254,8 @@ impl Host {
         self.quality.thermal(env.thermal);
     }
     pub fn clock_changed(&mut self) -> CoreResult<()> {
-        let _ = self.cb.read_clock();
-        self.services.clock_changed();
+        let sample = self.cb.read_clock();
+        self.services.clock_sample(sample);
         Ok(())
     }
 
@@ -1274,7 +1279,8 @@ impl Host {
                 runtime.set_validation_policy(self.runtime.engine().validation_policy())?;
                 self.runtime = runtime;
                 self.phase = HandlePhase::Running;
-                self.services.attach(&self.runtime, &mut self.cb)?;
+                self.services
+                    .attach(self.runtime.engine().world(), &mut self.cb)?;
                 self.update_callbacks();
                 Ok(())
             }
@@ -1315,7 +1321,8 @@ impl Host {
             self.open_devices()?;
         }
         self.phase = HandlePhase::Running;
-        self.services.attach(&self.runtime, &mut self.cb)?;
+        self.services
+            .attach(self.runtime.engine().world(), &mut self.cb)?;
         self.update_callbacks();
         Ok(backup)
     }
@@ -1347,7 +1354,8 @@ impl Host {
         self.cb.flush_logs();
         let host_ms = self.last_frame_s.map_or(0, |t| (t * 1000.) as u64);
         if self.phase != HandlePhase::Faulted {
-            self.services.pump(&self.runtime, host_ms, &mut self.cb)?;
+            self.services
+                .pump(self.runtime.engine().world(), host_ms, &mut self.cb)?;
             self.saves.poll(&mut self.services)?;
         }
         self.update_callbacks();
@@ -1396,7 +1404,8 @@ impl Host {
             return Ok(());
         }
         stage!(self, "H3");
-        self.services.pump(&self.runtime, host_ms, &mut self.cb)?;
+        self.services
+            .pump(self.runtime.engine().world(), host_ms, &mut self.cb)?;
         stage!(self, "H4");
         self.saves.poll(&mut self.services)?;
         let effective = self.lifecycle.effective();
@@ -1493,7 +1502,7 @@ impl Host {
                 .tape_input(self.runtime.engine().tick(), sampled);
             stage!(self, "H7.3");
             self.services
-                .before_step(&self.runtime, &mut input, host_ms)?;
+                .before_step(self.runtime.engine().world(), &mut input, host_ms)?;
             stage!(self, "H7.4");
             self.diag.record_input(&input)?;
             stage!(self, "H7.5");
@@ -1507,7 +1516,7 @@ impl Host {
             }
             stage!(self, "H7.6");
             self.services
-                .after_step(&self.runtime, host_ms, &mut self.cb)?;
+                .after_step(self.runtime.engine().world(), host_ms, &mut self.cb)?;
             stage!(self, "H7.7");
             self.saves.after_tick(&self.runtime, &mut self.services)?;
             self.accumulator -= DT;

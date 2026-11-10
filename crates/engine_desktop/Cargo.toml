@@ -11,7 +11,7 @@ bundled-arena = ["engine_runtime?/bundled-arena"]
 shell = ["dep:wry", "dep:tao"]
 capabilities = ["dep:engine_model", "dep:engine_features", "dep:engine_assets", "dep:ttf-parser"]
 native = ["dep:tao", "dep:gilrs", "player"]
-mobile = ["player", "dep:winit"]
+mobile = ["player", "dep:winit", "dep:engine_platform", "dep:engine_platform_host"]
 capture = ["capabilities", "dep:pollster", "dep:engine_core", "dep:engine_runtime", "dep:engine_render", "engine_render/native"]
 player = ["capture", "dep:cpal", "dep:wgpu"]
 
@@ -37,6 +37,8 @@ engine_core = { workspace = true, optional = true }
 engine_model = { workspace = true, optional = true }
 engine_features = { workspace = true, optional = true }
 engine_assets = { workspace = true, optional = true }
+engine_platform = { workspace = true, optional = true }
+engine_platform_host = { workspace = true, optional = true }
 engine_runtime = { workspace = true, optional = true }
 engine_render = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }

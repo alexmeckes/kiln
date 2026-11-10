@@ -43,6 +43,7 @@ pub(crate) struct ReportView<'a> {
     pub host_state: u32,
     pub ui: Value,
     pub saves: Value,
+    pub platform: Value,
     pub device_loss: Value,
 }
 
@@ -156,7 +157,7 @@ impl Diagnostics {
             "initial_checkpoint":self.initial_checkpoint,"input_frames":self.input_frames,
             "trace_truncated":self.trace_truncated,"state":view.runtime.observation().ok(),
             "effective_state":view.effective,"host_state":view.host_state,"abi":1,
-            "ui":view.ui,"saves":view.saves,"device_loss":view.device_loss})
+            "ui":view.ui,"saves":view.saves,"platform":view.platform,"device_loss":view.device_loss})
     }
 
     /// Write `report` to the path the lab arms for it, else `mobile-report.json` in the data root.
