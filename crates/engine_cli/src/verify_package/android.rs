@@ -14,6 +14,8 @@ use std::{
 const MIN_LOAD_ALIGN: u64 = 0x4000;
 /// Permissions the v0 host may request: none. REL-4 reads the allowlist from `release.toml`.
 const PERMISSION_ALLOWLIST: [&str; 0] = [];
+/// The compiled value of `android:appCategory="game"`: `ApplicationInfo.CATEGORY_GAME` is 0.
+const CATEGORY_GAME: &str = "0";
 
 struct Tools {
     aapt2: PathBuf,
@@ -216,7 +218,7 @@ fn check_game_category(xmltree: &str) -> Result<String, String> {
         .find(|l| l.contains(":appCategory("))
         .ok_or("appCategory is absent")?;
     let value = line.split(")=").nth(1).unwrap_or_default().trim();
-    if value == "0" || value.starts_with("0 ") || value.starts_with("\"game\"") {
+    if value == CATEGORY_GAME || value.starts_with("0 ") || value.starts_with("\"game\"") {
         Ok("appCategory game".into())
     } else {
         Err(format!("appCategory is {value}, expected game"))
@@ -259,12 +261,19 @@ fn check_bundle_manifest(xml: &str, expected: &Expected) -> Result<String, Strin
         ("android:versionName", expected.version_name),
         ("android:minSdkVersion", expected.min_sdk.as_str()),
         ("android:targetSdkVersion", expected.target_sdk.as_str()),
-        ("android:appCategory", "game"),
     ] {
         let got = xml_attr(xml, name).unwrap_or("<absent>");
         if got != want {
             problems.push(format!("{name} is '{got}', expected '{want}'"));
         }
+    }
+    // bundletool prints the compiled enum as its integer; `ApplicationInfo.CATEGORY_GAME`
+    // is 0. A source-form manifest keeps the name.
+    let category = xml_attr(xml, "android:appCategory").unwrap_or("<absent>");
+    if category != "game" && category != CATEGORY_GAME {
+        problems.push(format!(
+            "android:appCategory is '{category}', expected 'game' ({CATEGORY_GAME})"
+        ));
     }
     let debuggable = xml_attr(xml, "android:debuggable") == Some("true");
     if debuggable != expected.debuggable {
@@ -654,6 +663,26 @@ launchable-activity: name='android.app.NativeActivity'  label='' icon=''
         assert!(check_bundle_manifest(xml, &expected(false)).is_ok());
         assert!(check_bundle_manifest(xml, &expected(true)).is_err());
         assert!(check_bundle_manifest(&xml.replace("game", "audio"), &expected(false)).is_err());
+    }
+
+    #[test]
+    fn bundle_manifest_accepts_the_compiled_game_category() {
+        // `bundletool dump manifest` on a built AAB prints `appCategory` as the enum integer (EI-625).
+        let xml = r#"<manifest package="com.engine.mobilefixture" android:versionCode="7" android:versionName="0.1.0"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/><application android:appCategory="0" android:hasCode="true"/></manifest>"#;
+        assert!(check_bundle_manifest(xml, &expected(false)).is_ok());
+        // CATEGORY_AUDIO is 1; other categories and an absent attribute still fail.
+        let audio = check_bundle_manifest(
+            &xml.replace("Category=\"0\"", "Category=\"1\""),
+            &expected(false),
+        );
+        assert!(audio.unwrap_err().contains("appCategory is '1'"));
+        assert!(
+            check_bundle_manifest(
+                &xml.replace(" android:appCategory=\"0\"", ""),
+                &expected(false)
+            )
+            .is_err()
+        );
     }
 
     #[test]

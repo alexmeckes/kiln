@@ -411,12 +411,13 @@ if a[:3] == ['shell', 'run-as', app]:
     report = {'error': None, 'frames': state['tick'], 'presented_frames': 10 if state['focused'] else None, 'touch_events': state['touches'],
               'resumes': state['resumes'], 'loaded_save': state['loaded'], 'restored_checkpoint_hash': state['saved'] if state['loaded'] else None,
               'checkpoint_hash': 'h%d' % state['tick'], 'action_samples': state['samples'], 'focused': state['focused'], 'tick': state['tick'],
-              'viewport': {'scale': 2.0}, 'renderer': {'backend': 'Vulkan'} if state['focused'] else None, 'initial_checkpoint': {},
+              'viewport': {'scale': 2.0, 'content_rect': [0, 66, 1080, 2304]}, 'renderer': {'backend': 'Vulkan'} if state['focused'] else None, 'initial_checkpoint': {},
               'input_frames': [{}] * (4097 if os.environ.get('FAKE_TRUNCATE') else state['tick']), 'trace_truncated': bool(os.environ.get('FAKE_TRUNCATE')), 'state': {}}
     say(json.dumps(report))
 if a[:2] == ['shell', 'input']:
     if a[2] in ('swipe', 'tap'):
         state['touches'] += 2; state['samples'] += 3; state['events'] = state.get('events', []) + [a[2]]
+        state['points'] = state.get('points', []) + [[int(a[3]), int(a[4])]]
     if a[2] == 'keyevent' and a[3] == 'KEYCODE_HOME':
         state['saved'] = 'h%d' % state['tick']; state.update(focused=False)
     say()
@@ -491,6 +492,8 @@ class AndroidDeviceFlow(unittest.TestCase):
         self.assertEqual((report['crashes'], report['faults'], report['background_advance_ticks'], report['restore_exact']), (0, 0, 0, True))
         self.assertEqual((report['stage'], 'blocked' in report, 'error' in report), ('relaunched', False, False))
         self.assertEqual(state['events'], ['swipe'])
+        # logical (95, 200) at scale 2, offset by the surface origin (0, 48) and the content rectangle's corner (0, 66) (EI-627)
+        self.assertEqual((report['surface_origin'], report['content_origin'], state['points']), ([0, 48], [0, 66], [[190, 514]]))
         for name in ('initial', 'touched', 'background', 'resumed', 'saved', 'relaunched'):
             self.assertTrue((out / f'{name}.json').is_file())
         self.assertTrue((out / 'android.png').is_file() and (out / 'logcat.txt').is_file())
@@ -499,6 +502,7 @@ class AndroidDeviceFlow(unittest.TestCase):
         done, out, state = self.run_flow('--touch-span-s', '2')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(state['events'], ['tap'] * 4)
+        self.assertEqual(state['points'], [[190, 514]] * 4)
         report = json.loads((out / 'report.json').read_text())
         self.assertEqual(report['touch_span_s'], 2.0)
         self.assertEqual(report['trace_frames'], len(json.loads((out / 'background.json').read_text())['input_frames']))

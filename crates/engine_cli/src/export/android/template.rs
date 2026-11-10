@@ -553,4 +553,33 @@ mod tests {
         }
         assert!(missing_wrapper(&rendered).is_empty());
     }
+
+    #[test]
+    fn committed_wrapper_is_complete_and_executable() {
+        let rendered = render(&template_dir(), &params(ReleaseChannel::Lab)).unwrap();
+        assert!(missing_wrapper(&rendered).is_empty());
+        let properties = rendered
+            .files
+            .get(Path::new("gradle/wrapper/gradle-wrapper.properties"))
+            .unwrap();
+        let sum = String::from_utf8_lossy(&properties.bytes)
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("distributionSha256Sum=")
+                    .map(str::to_owned)
+            })
+            .unwrap();
+        assert!(sum.len() == 64 && sum.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            write(&rendered, dir.path()).unwrap();
+            let mode = fs::metadata(dir.path().join("gradlew"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert!(mode & 0o111 != 0);
+        }
+    }
 }
