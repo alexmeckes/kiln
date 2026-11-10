@@ -109,7 +109,7 @@ selects the build type; v0 serves two (`panel` and `store` fail with
 
 | Channel | Output | Signing |
 | --- | --- | --- |
-| `lab` | `game.aab` and `game.apk`, a universal APK of the same bundle | Debuggable, signed with `.engine/android-debug.keystore` like the development APK. `package_kind` stays `android_player`, so `scripts/check-mobile-player.py` runs on it unchanged. |
+| `lab` | `game.aab` and `game.apk`, a universal APK of the same bundle | Debuggable, signed with `.engine/android-debug.keystore` like the development APK. `package_kind` is `android_apk` (export manifest version 2), and `scripts/check-mobile-player.py`, `check-world-tap.py` and the device-lab acceptance reader accept it beside the version 1 `android_player`. |
 | `internal` | `game.aab` only (`package_kind` `android_bundle`) | Not debuggable. The upload key comes from `ENGINE_ANDROID_UPLOAD_KEYSTORE`, `ENGINE_ANDROID_UPLOAD_STORE_PASSWORD`, `ENGINE_ANDROID_UPLOAD_KEY_ALIAS` and `ENGINE_ANDROID_UPLOAD_KEY_PASSWORD`; a missing name fails with `signing_unavailable` before any build starts and the message names the variable, never a value. |
 
 The engine never generates an upload key. Play App Signing binds the first key
@@ -181,6 +181,12 @@ bundletool: set `ENGINE_BUNDLETOOL` to its jar or executable (or put `bundletool
 `PATH`); without one the identity check fails. When bundletool is found, `bundletool
 validate` also runs on either channel. These checks do not establish that a device
 runs the package.
+
+### `release/release.toml` and host modules (REL-4)
+
+A game may keep `release/release.toml` (`engine.release@1`; schema in `engine schema`). When it exists, a template package takes `app.id`, `app.name`, `app.marketing_version` and `app.orientation` from it, and a `--app-id`, `--app-name`, `--app-version` or `--orientation` flag that disagrees fails `release_identity_conflict`. `[android]` may raise `min_sdk` and must otherwise match the `versions.toml` pins (`target_sdk`, `category = "game"`, `abis = ["arm64-v8a"]`); anything else fails `release_unsupported`. `[channels]` needs an entry for the export channel, and `[modules] enabled` lists the host modules merged into the package, one list for every channel. A lab-only module such as `lab.overlay_proxy` therefore belongs in a lab-only `release.toml`. `release/history.json` (`engine.release-history@1`) freezes `app.id` once a build was submitted, and `release_frozen_field` fails before any process starts. Without `release.toml` the export behaves as before: flags, template defaults and no modules.
+
+On `internal`, `store` and `panel` a `release.toml` game also needs `release/declared-disclosures.json` (`engine.declared-disclosures@1`): `disclosure_file_missing` without it and `disclosure_undeclared` when an enabled module collects a data type or purpose it does not declare. The export writes `THIRD_PARTY_NOTICES`, `disclosures.json` and the declared file beside the package, and `engine verify-package` re-checks their hashes. [`hosts/modules/README.md`](../hosts/modules/README.md) describes the module format.
 
 ## Lifecycle, saves and admission
 

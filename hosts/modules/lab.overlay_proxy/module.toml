@@ -1,0 +1,13 @@
+format = "engine.module@1"
+id = "lab.overlay_proxy"
+version = 1
+# "ios" joins when REL-2's iOS half rebases in January.
+hosts = ["android"]
+channels = ["lab"]
+services = []
+
+[disclosures]
+data_types = []
+
+[licenses]
+notices = []

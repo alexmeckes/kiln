@@ -547,7 +547,7 @@ def read_check(check_dir):
         raise ValueError(f'{root}: no report.json')
     report = json.loads((root / name).read_text())
     manifest = json.loads((root / 'export/export-manifest.json').read_text())
-    kind = {'android_player': 'android', 'ios_player': 'ios'}.get(manifest.get('package_kind'))
+    kind = {'android_player': 'android', 'android_apk': 'android', 'ios_player': 'ios'}.get(manifest.get('package_kind'))
     if kind is None:
         raise ValueError(f"{root}: export package_kind {manifest.get('package_kind')!r} is not a mobile player")
     return report, manifest, kind

@@ -1,7 +1,8 @@
 # Release pipeline (design)
 
-Status: **design, not implemented** (drafted 2026-10-26). Today's mobile
-packaging is development-only: a debug-signed APK assembled by
+Status: **design; the Android part of the release manifest, the module merger,
+notices, disclosures and the history freeze are implemented** (REL-4, 2026-11-10;
+iOS fragments follow in January). The development packagers remain: a debug-signed APK assembled by
 `scripts/package-android.py` and an unsigned or ad-hoc iOS bundle from
 `scripts/package-ios.py` ([mobile exports](mobile-exports.md),
 [iOS exports](ios-exports.md)). [Implementation status](implementation-status.md)
@@ -86,30 +87,7 @@ store = { signing = "store", lab = false }
 
 ## Host module fragments
 
-Each platform service ships an engine module at `hosts/modules/<id>/module.toml` plus sources:
-
-```toml
-id = "ads.admob"
-version = 1
-[android]
-gradle = ["<group:artifact:exact-version>"]
-manifest_application = ["<meta-data android:name=\"com.google.android.gms.ads.APPLICATION_ID\" android:value=\"${ADMOB_APP_ID_ANDROID}\"/>"]
-permissions = ["com.google.android.gms.permission.AD_ID"]
-proguard = "android/proguard.pro"
-sources = ["android/src/main/kotlin/…"]
-[ios]
-spm = [{ url = "…", exact = "…" }]
-info_plist = { GADApplicationIdentifier = "${ADMOB_APP_ID_IOS}", SKAdNetworkItems = "@ios/skadnetwork.json" }
-sources = ["ios/Sources/…"]
-privacy = { manifest_expected_in_sdk = true }
-[capacitor]
-npm = { "@capacitor-community/admob" = "<exact>" }
-js_adapter = "capacitor/ads.js"
-[disclosures]   # feeds App Privacy / Data safety generation
-data_types = [{ type = "device_id", purpose = ["advertising"], linked = false, tracking = "att_dependent" }]
-[licenses]      # third-party SDK licence and notice files shipped in THIRD_PARTY_NOTICES
-notices = ["LICENSES/google-mobile-ads.txt"]
-```
+Each platform service ships an engine module at `hosts/modules/<id>/`. The common part is `module.toml` (`format = "engine.module@1"`, `id`, `version`, `hosts`, `channels`, `services`, `[disclosures]`, `[licenses]`); each host's part lives in its own file, `android/fragment.toml` or `ios/fragment.toml`, so the Android and iOS providers of one module never edit the same file. [`hosts/modules/README.md`](../hosts/modules/README.md) documents the layout and every key; this document no longer repeats it. The Android half is implemented; iOS joins in January.
 
 Each mediation adapter is its own module (for example `ads.admob.applovin`) carrying its own SDK coordinates, `[disclosures]`, SKAdNetwork ids, `app-ads.txt` line and privacy-manifest expectation, so enabling an adapter changes the generated declarations and the verify step catches an undeclared one.
 
@@ -121,18 +99,22 @@ Merge rules:
 
 ## Export manifest version 2
 
-Existing keys stay (`format_version`, `package_kind`, `app_id`, `build`, `content`, `acceptance`). New keys:
+Existing keys stay (`format_version`, `package_kind`, `app_id`, `build`, `content`, `acceptance`), and so do the keys the check scripts and `verify-package` read (`target`, `runtime`, `bundle`, `bundle_sha256`, `apk`, `sha256`, `certificate_sha256`, `min_sdk`, `target_sdk`, `packaging`). The Android template route writes version 2 as follows (`--package dev` stays version 1):
 
 ```json
-{"format_version":2,"package_kind":"android_bundle|android_apk|ios_archive|ios_ipa","host":"native|capacitor",
- "channel":"lab|internal|store","version":{"marketing":"0.1.0","build":137},
- "signing":{"kind":"development|store-upload|adhoc|unsigned","certificate_sha256":"…","profile_uuid":"…"},
- "template":{"id":"native-android@1","sha256":"…"},"modules":[{"id":"ads.admob","version":1,"sha256":"…"}],
- "toolchain":{"xcode":"…","agp":"…","gradle":"…","ndk":"…","capacitor":"…"},
- "symbols":[{"kind":"dsym","uuid":"…","path":"symbols/Game.app.dSYM.zip"},{"kind":"elf","build_id":"…","path":"symbols/libengine_android.so.dbg"}],
+{"format_version":2,"package_kind":"android_apk|android_bundle","host":"native",
+ "channel":"lab|internal","version":{"marketing":"0.1.0","build":137},
+ "signing":{"kind":"development|upload","certificate_sha256":"…"},
+ "template":{"id":"native-android@0","sha256":"…"},"abi":{"version":1,"header_sha256":"…"},"abis":["arm64-v8a"],
+ "modules":[{"id":"lab.overlay_proxy","version":1,"sha256":"…","files":{"module.toml":"…"}}],"merged_sha256":"…",
+ "android":{"permissions":[]},
+ "toolchain":{"agp":"…","gradle":"…","ndk":"…","build_tools":"…","jdk":"…"},
+ "symbols":[{"kind":"elf","path":"symbols/libengine_android.so"}],
  "notices":{"path":"THIRD_PARTY_NOTICES","sha256":"…"},"disclosures_sha256":"…",
- "static_checks":{"passed":true,"checks":[]},"acceptance":"not_run"}
+ "static_checks":{"passed":true,"checks":[{"id":"licence","passed":true,"detail":"…"}]},"acceptance":"not_run"}
 ```
+
+`package_kind` is `android_apk` on `lab` (the bundle plus its universal APK) and `android_bundle` on `internal`. The device check scripts accept both `android_apk` and the version 1 `android_player`. `abis` lists the packaged ABIs; `abi` stays the Engine Embedding ABI object. iOS keys (`ios_archive`, `ios_ipa`, `ios_app`, `profile_uuid`, `dsym` symbols) arrive with the iOS fragments.
 
 The build number is never part of simulation or checkpoint identity; updates carry progress through `ProgressContract` migrations.
 
@@ -216,8 +198,8 @@ Retries follow the engine's uncertain-outcome discipline: a retry reuses the sam
 
 ## Licences and notices
 
-- Export generates `THIRD_PARTY_NOTICES` from `cargo metadata` (through a pinned cargo-about), the Gradle dependency report, SPM `Package.resolved`, module `[licenses]` and font and audio licences from asset provenance. It ships inside the package and its sha256 is recorded in the export manifest. Games show it from a credits screen.
-- A `cargo deny` licence allowlist runs in the `engine` and `pr` lanes. LGPL or GPL crates fail for mobile targets, because the iOS staticlib and Android cdylib link statically.
+- Export generates `THIRD_PARTY_NOTICES` from `cargo metadata --offline --locked --filter-platform aarch64-linux-android` of the build's own route (the independent project's `.engine/android-player/Cargo.toml`, otherwise the SDK workspace from `engine_android`), walking normal and build edges. First party is a path package outside `crates/vendor`. Each third-party crate gets its licence files, or the standard text kept in `crates/engine_cli/data/licenses/` once per SPDX id (nineteen registry crates ship none, and nothing is downloaded). It then lists the template's AndroidX and Kotlin runtime (`android-template-runtime.txt`), module `[licenses]` files, and later SPM `Package.resolved` and font and audio licences from asset provenance. It sits at the export root and in the app's `assets/`, and its sha256 is recorded in the export manifest. Games show it from a credits screen. No cargo-about is installed or needed.
+- The allowlist lives in `export/notices.rs` and, identically, in `deny.toml` (a unit test keeps them equal): MIT, Apache-2.0 (also with the LLVM exception), BSD-2-Clause, BSD-3-Clause, ISC, Zlib, 0BSD, Unlicense, Unicode-3.0, BSL-1.0 and CC0-1.0, plus MPL-2.0 for the five symphonia crates only. `OR` passes on any allowed branch, `AND` needs every branch, and the legacy `/` means `OR`. A GPL, LGPL or AGPL crate with no allowed alternative fails `licence_denied` for mobile targets, because the iOS staticlib and Android cdylib link statically; a third-party crate with no licence fails `licence_missing`. The check runs after the Rust build and before Gradle. `cargo deny` itself runs in the `engine` and `pr` lanes once REL-8 installs it.
 
 ## SDK and store deadlines
 

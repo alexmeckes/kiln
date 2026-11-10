@@ -1,0 +1,12 @@
+format = "engine.module@1"
+id = "analytics.beta"
+version = 2
+hosts = ["android", "ios"]
+channels = ["internal", "store"]
+services = ["analytics"]
+
+[disclosures]
+data_types = [{ type = "device_id", purpose = ["analytics"], linked = false, tracking = "none" }]
+
+[licenses]
+notices = ["LICENSES/beta.txt"]

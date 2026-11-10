@@ -165,6 +165,7 @@ pub(crate) fn full_schema() -> Result<Value, CliError> {
             result[field] = (contract.schema)();
         }
     }
+    result["release_formats"] = crate::export::release_schemas();
     Ok(result)
 }
 

@@ -1430,3 +1430,5 @@ error, complete trace, frozen background ticks, exact restore) and every step's 
 `NEW_DIR/check.json`; `node scripts/check-mobile-replay.mjs NEW_DIR web/pkg` then replays the same reports in
 Wasm. Without `--content` it exports the Arena fixture for macOS (needs `target/debug/engine` and `web/`) and
 tears that fixture down with `finish_proof`. `--tape scripts/fixtures/mobile-embed/device-loss.tape.json` loses the GPU device three times (recovered) and a fourth time (a `device_lost` fault carrying RESTART after the exact save) and checks both; `--release` runs a tape as a release build (`EhConfig.flags` 0) and `--expect-no-report` asserts that `data/mobile-report.json` never appeared (D1). It is the builders' inner loop and never mobile-host evidence.
+
+`scripts/check-mobile-player.py`, `scripts/check-world-tap.py` and `scripts/device-lab/acceptance.py` accept an export manifest whose `package_kind` is `android_apk` (version 2, REL-4) beside the version 1 `android_player`.

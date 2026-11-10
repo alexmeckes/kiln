@@ -2,7 +2,10 @@
 //! `packaging: "gradle"`): identity, SDK levels, permissions, 16 KB alignment,
 //! storage, signatures and payload hashes.
 use super::{Check, zip};
-use crate::{export::ReleaseChannel, store::digest};
+use crate::{
+    export::{ReleaseChannel, disclosures},
+    store::digest,
+};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
@@ -13,8 +16,6 @@ use std::{
 
 /// Every `LOAD` segment of a native library must be aligned to at least 16 KB.
 const MIN_LOAD_ALIGN: u64 = 0x4000;
-/// Permissions the v0 host may request: none. REL-4 reads the allowlist from `release.toml`.
-const PERMISSION_ALLOWLIST: [&str; 0] = [];
 /// The compiled value of `android:appCategory="game"`: `ApplicationInfo.CATEGORY_GAME` is 0.
 const CATEGORY_GAME: &str = "0";
 
@@ -237,6 +238,8 @@ fn parse_badging(text: &str) -> Option<Identity> {
 
 struct Expected<'a> {
     app_id: &'a str,
+    /// The merged module permissions of the export manifest (`android.permissions`).
+    permissions: Vec<String>,
     version_code: String,
     version_name: &'a str,
     min_sdk: String,
@@ -262,17 +265,7 @@ fn check_identity(found: &Identity, expected: &Expected) -> Result<String, Strin
             found.debuggable, expected.debuggable
         ));
     }
-    // androidx.core merges its own signature permission for non-exported receivers; it grants
-    // nothing to other apps.
-    let internal = format!(
-        "{}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
-        expected.app_id
-    );
-    let extra: Vec<_> = found
-        .permissions
-        .iter()
-        .filter(|p| !PERMISSION_ALLOWLIST.contains(&p.as_str()) && **p != internal)
-        .collect();
+    let extra = outside_allowlist(found.permissions.iter().map(String::as_str), expected);
     if !extra.is_empty() {
         problems.push(format!("permissions outside the allowlist: {extra:?}"));
     }
@@ -284,6 +277,38 @@ fn check_identity(found: &Identity, expected: &Expected) -> Result<String, Strin
     } else {
         Err(problems.join("; "))
     }
+}
+
+/// The permission rule of both identity checks: the merged module permissions plus the signature
+/// permission androidx.core merges for non-exported receivers, which grants nothing to other apps.
+fn outside_allowlist<'a>(
+    found: impl Iterator<Item = &'a str>,
+    expected: &Expected,
+) -> Vec<&'a str> {
+    let receiver = format!(
+        "{}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+        expected.app_id
+    );
+    found
+        .filter(|name| *name != receiver && !expected.permissions.iter().any(|p| p == name))
+        .collect()
+}
+
+/// `(tag, android:name)` of every `<uses-permission...>` element of `bundletool dump manifest`
+/// output. The tag decides nothing: `uses-permission-sdk-23` is checked by name like the rest.
+fn permission_elements(xml: &str) -> Vec<(&str, &str)> {
+    xml.split('<')
+        .skip(1)
+        .filter(|element| element.starts_with("uses-permission"))
+        .map(|element| {
+            let element = element.split('>').next().unwrap_or_default();
+            let tag = element
+                .split(|c: char| c.is_whitespace() || c == '/')
+                .next()
+                .unwrap_or_default();
+            (tag, xml_attr(element, "android:name").unwrap_or(""))
+        })
+        .collect()
 }
 
 /// `appCategory` of `aapt2 dump xmltree` output: the enum value 0 is `game`.
@@ -357,9 +382,10 @@ fn check_bundle_manifest(xml: &str, expected: &Expected) -> Result<String, Strin
             expected.debuggable
         ));
     }
-    let permissions = xml.matches("<uses-permission").count();
-    if permissions > PERMISSION_ALLOWLIST.len() {
-        problems.push(format!("{permissions} permissions outside the allowlist"));
+    let elements = permission_elements(xml);
+    let extra = outside_allowlist(elements.iter().map(|(_, name)| *name), expected);
+    if !extra.is_empty() {
+        problems.push(format!("permissions outside the allowlist: {extra:?}"));
     }
     if problems.is_empty() {
         Ok("bundle manifest matches".into())
@@ -507,6 +533,81 @@ fn bundletool_checks(
     checks
 }
 
+/// `THIRD_PARTY_NOTICES` of a version 2 package: the file at the root, the copy in the APK's
+/// (lab) or the bundle's (internal) assets, and the recorded hash all agree.
+fn notices_check(package: &Path, manifest: &Value, apk: Option<&Path>, bundle: &Path) -> Check {
+    Check::from(
+        "notices",
+        (|| {
+            let recorded = manifest["notices"]["sha256"]
+                .as_str()
+                .ok_or("the manifest records no notices hash")?;
+            if manifest["notices"]["path"] != "THIRD_PARTY_NOTICES" {
+                return Err("notices.path is not THIRD_PARTY_NOTICES".to_string());
+            }
+            if file_digest(&package.join("THIRD_PARTY_NOTICES"))? != recorded {
+                return Err("THIRD_PARTY_NOTICES differs from the recorded hash".into());
+            }
+            let (archive, entry_name) = match apk {
+                Some(apk) => (apk, "assets/THIRD_PARTY_NOTICES"),
+                None => (bundle, "base/assets/THIRD_PARTY_NOTICES"),
+            };
+            let mut file = File::open(archive).map_err(|e| e.to_string())?;
+            let entry = zip::entries(&mut file)?
+                .into_iter()
+                .find(|e| e.name == entry_name)
+                .ok_or_else(|| format!("{entry_name} is not in {}", archive.display()))?;
+            if digest(&entry_bytes(archive, &mut file, &entry)?) != recorded {
+                return Err(format!("{entry_name} differs from the recorded hash"));
+            }
+            Ok(format!("notices {} match", &recorded[..12]))
+        })(),
+    )
+}
+
+/// The merged disclosures against the game's declared file. Lab reports `not_applicable`; a
+/// release channel needs the declared file to cover every merged data type.
+fn disclosures_outcome(
+    merged: &[u8],
+    recorded: Option<&str>,
+    declared: Option<&[u8]>,
+    lab: bool,
+) -> Result<String, String> {
+    if recorded != Some(digest(merged).as_str()) {
+        return Err("disclosures.json differs from the recorded hash".into());
+    }
+    if lab {
+        return Ok("not_applicable on the lab channel".into());
+    }
+    let types = disclosures::read_merged(merged)?;
+    match declared {
+        Some(bytes) => {
+            let declared = disclosures::parse(bytes).map_err(|e| e.message)?;
+            disclosures::check(&types, &declared).map_err(|e| e.details.to_string())?;
+            Ok(format!("declared file covers {} data types", types.len()))
+        }
+        None if types.is_empty() => Ok("no data types to declare".into()),
+        None => Err("declared-disclosures.json is absent but modules collect data".into()),
+    }
+}
+
+fn disclosures_check(package: &Path, manifest: &Value, lab: bool) -> Check {
+    Check::from(
+        "disclosures",
+        (|| {
+            let read = |name: &str| std::fs::read(package.join(name));
+            let merged = read("disclosures.json").map_err(|e| format!("disclosures.json: {e}"))?;
+            let declared = read("declared-disclosures.json").ok();
+            disclosures_outcome(
+                &merged,
+                manifest["disclosures_sha256"].as_str(),
+                declared.as_deref(),
+                lab,
+            )
+        })(),
+    )
+}
+
 fn string<'a>(manifest: &'a Value, key: &str) -> Option<&'a str> {
     manifest[key].as_str()
 }
@@ -519,9 +620,13 @@ pub(super) fn verify(
     let mut checks = Vec::new();
     let channel = string(manifest, "channel").unwrap_or_default();
     let lab = channel == "lab";
+    let version = manifest["format_version"].as_u64().unwrap_or(1);
+    // Version 2 (REL-4) names the lab package `android_apk`; version 1 keeps `android_player`.
     let kind_ok = matches!(
-        (channel, string(manifest, "package_kind")),
-        ("lab", Some("android_player")) | ("internal", Some("android_bundle"))
+        (version, channel, string(manifest, "package_kind")),
+        (1, "lab", Some("android_player"))
+            | (2, "lab", Some("android_apk"))
+            | (_, "internal", Some("android_bundle"))
     );
     let certificate = string(manifest, "certificate_sha256")
         .is_some_and(|c| c.len() == 64 && c.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -529,7 +634,7 @@ pub(super) fn verify(
         Ok(format!("gradle package, channel {channel}, kind {}", manifest["package_kind"]))
     } else {
         Err(format!(
-            "need packaging gradle, channel lab with android_player or internal with android_bundle, and a certificate_sha256 (found packaging {}, channel '{channel}', kind {}, certificate {certificate})",
+            "need packaging gradle, channel lab with android_player (version 1) or android_apk (version 2) or internal with android_bundle, and a certificate_sha256 (found packaging {}, channel '{channel}', kind {}, certificate {certificate})",
             manifest["packaging"], manifest["package_kind"]
         ))
     }));
@@ -578,6 +683,11 @@ pub(super) fn verify(
         },
     ));
 
+    if version >= 2 {
+        checks.push(notices_check(package, manifest, apk.as_deref(), &bundle));
+        checks.push(disclosures_check(package, manifest, lab));
+    }
+
     let tools = match tools() {
         Ok(tools) => tools,
         Err(problem) => {
@@ -594,6 +704,14 @@ pub(super) fn verify(
     }));
     let expected = Expected {
         app_id: string(manifest, "app_id").unwrap_or_default(),
+        permissions: manifest["android"]["permissions"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|p| p.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default(),
         version_code: manifest["version"]["build"].to_string(),
         version_name: string(&manifest["version"], "marketing").unwrap_or_default(),
         min_sdk: manifest["min_sdk"].to_string(),
@@ -690,6 +808,7 @@ launchable-activity: name='engine.host.EngineActivity'  label='' icon=''
     fn expected(debuggable: bool) -> Expected<'static> {
         Expected {
             app_id: "com.engine.mobilefixture",
+            permissions: Vec::new(),
             version_code: "7".into(),
             version_name: "0.1.0",
             min_sdk: "26".into(),
@@ -855,6 +974,57 @@ launchable-activity: name='engine.host.EngineActivity'  label='' icon=''
                 .unwrap_err()
                 .contains("INTERNET")
         );
+    }
+
+    /// EI-658: the bundle manifest applies the same name-based rule as the APK badging.
+    #[test]
+    fn bundle_manifest_permissions_are_checked_by_name() {
+        let with = |permissions: &str| {
+            format!(
+                r#"<manifest package="com.engine.mobilefixture" android:versionCode="7" android:versionName="0.1.0"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>{permissions}<application android:appCategory="0"/></manifest>"#
+            )
+        };
+        let androidx = r#"<uses-permission android:name="com.engine.mobilefixture.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"/>"#;
+        assert!(check_bundle_manifest(&with(androidx), &expected(false)).is_ok());
+        let internet = r#"<uses-permission android:name="android.permission.INTERNET"/>"#;
+        let problem =
+            check_bundle_manifest(&with(&format!("{androidx}{internet}")), &expected(false))
+                .unwrap_err();
+        assert!(problem.contains("INTERNET"), "{problem}");
+        // The sdk-23 variant is checked by name too, and a merged module permission passes.
+        let sdk23 = r#"<uses-permission-sdk-23 android:name="android.permission.CAMERA"/>"#;
+        assert!(
+            check_bundle_manifest(&with(sdk23), &expected(false))
+                .unwrap_err()
+                .contains("CAMERA")
+        );
+        let mut allowed = expected(false);
+        allowed.permissions = vec![
+            "android.permission.INTERNET".into(),
+            "android.permission.CAMERA".into(),
+        ];
+        assert!(
+            check_bundle_manifest(&with(&format!("{androidx}{internet}{sdk23}")), &allowed).is_ok()
+        );
+        assert_eq!(
+            permission_elements(&with(sdk23)),
+            [("uses-permission-sdk-23", "android.permission.CAMERA")]
+        );
+    }
+
+    #[test]
+    fn disclosures_are_not_applicable_on_lab_and_must_be_declared_on_release_channels() {
+        let merged = br#"{"format":"engine.disclosures@1","host":"android","data_types":[{"type":"device_id","purpose":["analytics"],"linked":false,"tracking":"none"}]}"#;
+        let recorded = digest(merged);
+        let declared = br#"{"format":"engine.declared-disclosures@1","date":"d","data_types":[{"type":"device_id","purpose":["analytics"],"linked":false,"tracking":"none"}],"ads":false,"account_deletion":false}"#;
+        assert!(disclosures_outcome(merged, Some(&recorded), None, true).is_ok());
+        assert!(disclosures_outcome(merged, Some(&recorded), Some(declared), false).is_ok());
+        assert!(disclosures_outcome(merged, Some(&recorded), None, false).is_err());
+        let empty = br#"{"format":"engine.disclosures@1","host":"android","data_types":[]}"#;
+        assert!(disclosures_outcome(empty, Some(&digest(empty)), None, false).is_ok());
+        let none_declared = br#"{"format":"engine.declared-disclosures@1","date":"d","data_types":[],"ads":false,"account_deletion":false}"#;
+        assert!(disclosures_outcome(merged, Some(&recorded), Some(none_declared), false).is_err());
+        assert!(disclosures_outcome(merged, Some("0"), Some(declared), false).is_err());
     }
 
     #[test]

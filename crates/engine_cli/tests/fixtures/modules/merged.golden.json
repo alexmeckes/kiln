@@ -1,0 +1,80 @@
+{
+  "disclosures": [
+    [
+      "crash_logs",
+      [
+        "app_functionality"
+      ],
+      false,
+      "none"
+    ],
+    [
+      "device_id",
+      [
+        "analytics"
+      ],
+      false,
+      "none"
+    ]
+  ],
+  "gradle": [
+    "org.example.fixture:analytics-core:2.0.0",
+    "org.example.fixture:crash-core:1.0.0"
+  ],
+  "gradle_plugins": [
+    [
+      "org.example.plugin",
+      "1.2.3"
+    ]
+  ],
+  "licenses": [
+    [
+      "analytics.beta",
+      "LICENSES/beta.txt"
+    ]
+  ],
+  "manifest_application": [
+    "<meta-data android:name=\"alpha.app_id\" android:value=\"app-1234\" tools:node=\"replace\"/>",
+    "<meta-data android:name=\"beta.package\" android:value=\"${applicationId}\"/>",
+    "<meta-data android:name=\"shared.flag\" android:value=\"on\"/>"
+  ],
+  "modules": [
+    {
+      "files": [
+        "LICENSES/beta.txt",
+        "android/fragment.toml",
+        "android/proguard.pro",
+        "android/src/main/kotlin/com/example/beta/Module.kt",
+        "module.toml"
+      ],
+      "id": "analytics.beta",
+      "register": "com.example.beta.Module",
+      "services": [
+        "analytics"
+      ],
+      "version": 2
+    },
+    {
+      "files": [
+        "android/fragment.toml",
+        "android/src/main/kotlin/com/example/alpha/Module.kt",
+        "module.toml"
+      ],
+      "id": "crash.alpha",
+      "register": "com.example.alpha.Module",
+      "services": [
+        "crash"
+      ],
+      "version": 1
+    }
+  ],
+  "permissions": [
+    "android.permission.INTERNET",
+    "com.example.fixture.permission.BETA"
+  ],
+  "proguard": "# module analytics.beta\n-keep class com.example.beta.** { *; }\n",
+  "sources": [
+    "src/main/kotlin/com/example/alpha/Module.kt",
+    "src/main/kotlin/com/example/beta/Module.kt"
+  ]
+}
