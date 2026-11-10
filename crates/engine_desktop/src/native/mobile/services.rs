@@ -108,6 +108,9 @@ pub(crate) struct Services {
     /// The `saves/` directory that holds the journal.
     saves_dir: PathBuf,
     attached: bool,
+    /// True from a successful `attach` until the first `before_step` has admitted its facts:
+    /// the session's own `begin_away` has measured the time away by then.
+    first_step_pending: bool,
     cold: bool,
     error: Option<String>,
     clock_samples: u32,
@@ -194,6 +197,7 @@ impl Services {
             host: SendHost(host),
             saves_dir,
             attached: false,
+            first_step_pending: false,
             cold: FIRST_HANDLE.swap(false, Ordering::Relaxed),
             error: None,
             clock_samples: 0,
@@ -209,6 +213,7 @@ impl Services {
     /// not satisfy keeps running unattached, with no offline credit.
     pub fn attach(&mut self, world: &EngineWorld, cb: &mut Callbacks) -> Result<()> {
         self.attached = false;
+        self.first_step_pending = false;
         if engine_platform::view(world).is_none() {
             cb.log(
                 EH_LOG_INFO,
@@ -226,6 +231,7 @@ impl Services {
         match self.host.attach(world, launch) {
             Ok(()) => {
                 self.attached = true;
+                self.first_step_pending = true;
                 self.error = None;
             }
             Err(error) => {
@@ -273,6 +279,7 @@ impl Services {
             self.host
                 .before_step(world, input, host_ms)
                 .map_err(|e| e.to_string())?;
+            self.first_step_pending = false;
         }
         Ok(())
     }
@@ -312,10 +319,17 @@ impl Services {
     /// L6: `lifecycle.resumed` makes the world forget its clock sample and measure the time away
     /// from the next `clock.sample` (`engine_platform` `begin_away`), so the fresh sample read at
     /// ACTIVE entry (`hold_clock`) travels after it.
+    ///
+    /// On a cold relaunch the first ACTIVE entry arrives before any step, with the session and
+    /// its sample from `attach` still queued: the session's `begin_away` has measured the away
+    /// from the restored `last_seen`, and a `Resumed` would reset that baseline to the sample, so
+    /// the held sample then travels as a plain clock sample.
     pub fn resumed(&mut self) {
-        self.host.host_fact(HostFact::Resumed {
-            from_notification: None,
-        });
+        if !self.first_step_pending {
+            self.host.host_fact(HostFact::Resumed {
+                from_notification: None,
+            });
+        }
         if let Some(fact) = self.held_clock.take() {
             self.apply_clock(fact);
         }
@@ -356,6 +370,7 @@ impl Services {
     /// counted: the slot write already succeeded, so this never returns an error.
     pub fn write_journal(&mut self) {
         let fresh = self.host.take_journal_write();
+        let failing = self.unwritten.is_some();
         if fresh.is_some() {
             self.unwritten = None;
         }
@@ -383,7 +398,7 @@ impl Services {
                 self.journal_version = Some(image.version);
             }
             Err(error) => {
-                if self.unwritten.is_none() {
+                if !failing {
                     eprintln!("engine-mobile: journal write failed: {error}");
                 }
                 self.journal_failures += 1;

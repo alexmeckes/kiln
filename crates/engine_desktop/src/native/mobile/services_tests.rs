@@ -171,6 +171,39 @@ fn away_after_resume_is_measured() {
 }
 
 #[test]
+fn cold_relaunch_keeps_the_time_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let s0 = sample(1_790_000_000_000, 5_000, "b1");
+    let (mut a, mut engine, mut cb, mut ms) = attached(dir.path(), s0);
+    step(&mut a, &mut engine, &mut cb, &mut ms);
+    let sessions = api::facts(engine.world()).lifecycle.sessions;
+    // The process dies; the next launch binds the restored world, reads S0, then enters ACTIVE.
+    drop(a);
+    let mut cb = callbacks(Some(sample(
+        1_790_000_000_000 + 21 * MIN,
+        5_000 + 21 * MIN as u64,
+        "b1",
+    )));
+    let mut b = Services::new(dir.path(), &info()).expect("services");
+    b.attach(engine.world(), &mut cb).expect("attach");
+    b.lifecycle(Effective::Active);
+    CLOCK.with(|c| {
+        c.set(Some(sample(
+            1_790_000_000_000 + 21 * MIN + 300,
+            5_000 + 21 * MIN as u64 + 300,
+            "b1",
+        )))
+    });
+    b.hold_clock(cb.read_clock());
+    b.resumed();
+    step(&mut b, &mut engine, &mut cb, &mut ms);
+    let facts = api::facts(engine.world());
+    let away = facts.last_away.expect("last_away");
+    assert!(away.ms.abs_diff(21 * MIN as u64) <= 1_000, "{away:?}");
+    assert!(facts.lifecycle.sessions > sessions);
+}
+
+#[test]
 fn clock_fact_conversion() {
     let dir = tempfile::tempdir().unwrap();
     let mut services = Services::new(dir.path(), &info()).expect("services");
