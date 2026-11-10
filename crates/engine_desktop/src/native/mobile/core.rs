@@ -597,6 +597,7 @@ impl Host {
             environment,
             probe: None,
         };
+        host.saves.set_wake(host.cb.wake_handle());
         host.pacing.environment(&environment);
         host.quality.thermal(environment.thermal);
         host.services.environment(&environment);
@@ -1022,6 +1023,9 @@ impl Host {
                 transition.from.name(),
                 transition.to.name()
             ));
+            if saving {
+                self.saves.lifecycle(transition.to);
+            }
             self.write_report();
         }
         Ok(())
@@ -1369,6 +1373,7 @@ impl Host {
         {
             self.cb.log(0, &format!("destroy: {error:?}"));
         }
+        self.saves.drain();
         self.release_devices();
         self.surface.source = None;
     }
@@ -1707,6 +1712,7 @@ impl Host {
             self.cb
                 .log(0, &format!("device_lost: save failed: {error}"));
         }
+        self.saves.drain();
         let message = format!("GPU device lost: {reason}");
         self.fail(FaultCode::DeviceLost, &message, EH_RECOVERY_RESTART);
         // The handle is FAULTED: the caller's own fault is a no-op and the call reports it.

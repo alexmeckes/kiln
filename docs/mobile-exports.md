@@ -202,9 +202,10 @@ slots start fresh. A slot that exists but does not restore (corrupt, incompatibl
 unreadable) is left untouched and enters recovery; the development APK takes the
 host's `START_NEW` itself, moves the slot records to `files/saves/backup-N/` (the
 newest 3 backups are kept), starts a fresh game and logs
-`engine-mobile: restore_failed (...)` to logcat. The exact slot is also written every
-30 s of active time (serialization and the disk write run on a save worker thread), so Android killing the process without a final callback loses at
+`engine-mobile: restore_failed (...)` to logcat. The slots are also written every
+10 s of active time (serialization and the disk write run on a save worker thread), so Android killing the process without a final callback loses at
 most that much play; a failed autosave is logged and retried at the next interval.
+[Saves across updates](#saves-across-updates) covers the full restore order.
 Uninstalling or clearing app data removes saves. No I/O job or device state enters
 a checkpoint. Verified immutable content is staged into a hash-named private
 cache; old host-owned content caches are retired separately from saves.
@@ -215,6 +216,52 @@ presentation counters, device observations, the initial checkpoint, and up to
 not depend on the report. It is local diagnostic data, not a telemetry endpoint.
 CPU content verification and eventual device admission are distinct; an exported
 APK is not evidence that a target device can run all its content.
+
+## Saves across updates
+
+MobileCore implements the restore matrix and writes of
+[mobile-hosts.md](mobile-hosts.md#saves-across-updates) (MH-07). At prepare it continues
+the exact checkpoint when it restores, its generation in `files/saves/mobile-host.json` is at
+least the progress generation, and the package's restore policy is `exact`; otherwise a game
+with a [progress contract](progress-saves.md) restores its `auto` progress slot, then
+`previous`, as a fresh entry (migrations run first). Slot records that nothing restores enter
+recovery (above); progress records of another `game_id` only move to
+`files/saves/foreign/<game_id>/` and the game starts fresh. A progress restore moves the old
+exact slot to `files/saves/superseded/<its build>/` (the newest 3 kept) with the new run's
+first progress write. A game without a progress contract restores its exact checkpoint
+whatever the generations and policy say, or enters recovery. When the exact or a progress slot
+restores, top-level slot records the store cannot read (corrupt, of the wrong identity or with an
+unrecognised name) move to `files/saves/superseded/unknown/`, because one of them fails every
+later write. The development report's `saves` key names the path taken
+(`exact`, `progress`, `previous`, `foreign`, `fresh`, `recovery` or `start_new`), and the host
+logs `engine-mobile: restore_path=<path>`.
+
+`engine export --target android --restore progress_only` (or `exact`, the default) sets the
+policy in the packaged `desktop.json`; the option is refused for other targets. It is the
+interim source until release manifests carry `restore` (REL-4). The autosave cadence is a
+fixed 10 s of active time until then.
+
+Each trigger (10 s of active time, every exit from active, a `persistence.flush` request)
+captures the progress envelope, its platform commit basis and the exact save at one tick
+boundary; the save worker writes `previous`, `auto`, the exact slot and `mobile-host.json` in
+that order and wakes the shell. `EH_STATE_SAVE_IN_FLIGHT` holds from the queueing until the
+completion is processed. A job is reported to the platform host only after its exact slot, or
+a `mobile-host.json` that marks the old exact slot older, is on disk.
+
+On the template route (`--package aab`) the Kotlin fault screen offers Retry, Export save and
+Start new by the fault's recovery options (view tags and content descriptions
+`engine.recovery.retry`, `engine.recovery.export`, `engine.recovery.start_new`). Export save
+copies every file under `files/saves/` (at most 64 files and 64 MiB) into a new
+`cache/engine-export/<millis>/` and shares them through the app's `FileProvider`
+(`${applicationId}.engine.files`) in a chooser. Start new moves the slots to
+`files/saves/backup-N/` and runs a fresh game. The development APK keeps taking Start new
+itself.
+
+The template manifest names `engine_backup_rules.xml` (`fullBackupContent`) and
+`engine_data_extraction_rules.xml` (`dataExtractionRules`); both include only
+`files/saves/` for cloud backup and device transfer, so content caches and exports never
+travel. `android:allowBackup` stays `false` until REL-4's `[android] backup` decides it; with it
+false, the rules govern device transfer on Android 12 and later.
 
 ## Repeatable fixture check
 

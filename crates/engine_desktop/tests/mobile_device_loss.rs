@@ -8,8 +8,84 @@
 #[path = "../../engine_runtime/examples/support/native_player.rs"]
 pub mod fixture;
 
-engine_desktop::engine_host_exports!(Some(fixture::application));
+engine_desktop::engine_host_exports!(Some(application));
 
+/// MH-07: set under `serial()` before writing content and preparing, the factory also registers
+/// a two-version `ProgressContract` and the platform plugin (as `services_tests.rs` does), so the
+/// save jobs write progress slots and the commit barrier sees durable views. Off, it is the shared
+/// fixture unchanged.
+pub static PROGRESS_CONTRACT: AtomicBool = AtomicBool::new(false);
+pub const PROGRESS_GAME: &str = "fixture.mobile-progress";
+const PROGRESS_RESOURCE: &str = "fixture.progress@1";
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Progress {
+    pub level: u32,
+}
+fn validate_progress(value: &Progress) -> Result<(), String> {
+    if value.level <= 1000 {
+        Ok(())
+    } else {
+        Err("level exceeds its bound".into())
+    }
+}
+fn capture_progress(world: &engine_core::EngineWorld) -> Result<Progress, String> {
+    world
+        .resource::<Progress>()
+        .cloned()
+        .ok_or_else(|| "missing progress".into())
+}
+fn resume_progress(value: &Progress) -> Result<ProgressResources, String> {
+    let mut resources = ProgressResources::new();
+    resources.insert(PROGRESS_RESOURCE, value.clone())?;
+    Ok(resources)
+}
+fn validate_v1(value: &Value) -> Result<(), String> {
+    if value.as_object().is_some_and(|v| v.len() == 1) && value["stage"].as_u64().is_some() {
+        Ok(())
+    } else {
+        Err("v1 requires a stage".into())
+    }
+}
+/// The test factory: the shared fixture, plus the contract and the platform plugin when
+/// `PROGRESS_CONTRACT` is set.
+pub fn application() -> Result<engine_core::EngineBuilder, String> {
+    let mut builder = fixture::application()?;
+    if PROGRESS_CONTRACT.load(Ordering::SeqCst) {
+        builder.register_resource(PROGRESS_RESOURCE, Progress::default(), validate_progress)?;
+        let mut contract = ProgressContract::new::<Progress>(
+            PROGRESS_GAME,
+            2,
+            json!({"type":"object","version":2}),
+            validate_progress,
+            capture_progress,
+            resume_progress,
+        )?;
+        contract.add_migration(1, json!({"type":"object","version":1}), validate_v1, |v| {
+            Ok(json!({"level": v["stage"]}))
+        })?;
+        builder.register_progress(contract)?;
+        engine_platform::install(
+            &mut builder,
+            engine_platform::manifest::PlatformManifest::default(),
+        )?;
+    }
+    Ok(builder)
+}
+/// Sets `PROGRESS_CONTRACT` until dropped.
+pub struct ContractOn;
+pub fn contract_on() -> ContractOn {
+    PROGRESS_CONTRACT.store(true, Ordering::SeqCst);
+    ContractOn
+}
+impl Drop for ContractOn {
+    fn drop(&mut self) {
+        PROGRESS_CONTRACT.store(false, Ordering::SeqCst);
+    }
+}
+
+use engine_core::progress::{ProgressContract, ProgressResources};
 use engine_desktop::native::mobile::ffi::{
     EhCallbacks, EhClockSample, EhConfig, EngineHost, debug_fail_readmissions, debug_force_overlay,
     debug_has_devices, debug_lose_device, debug_report,
@@ -20,7 +96,10 @@ use std::{
     ffi::{CString, c_char, c_void},
     path::{Path, PathBuf},
     ptr,
-    sync::{Mutex, MutexGuard},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const EH_OK: u32 = 0;
@@ -98,8 +177,7 @@ fn write_content(root: &Path) {
     let mut scene = fixture::scene(&"a".repeat(64));
     scene.entities.remove(fixture::AUDIO);
     let simulation =
-        engine_runtime::Simulation::from_builder(fixture::application().unwrap(), scene.clone(), 1)
-            .unwrap();
+        engine_runtime::Simulation::from_builder(application().unwrap(), scene.clone(), 1).unwrap();
     let files = [
         ("scene.json", serde_json::to_vec(&scene).unwrap()),
         ("assets.index.json", b"[]".to_vec()),
@@ -303,6 +381,7 @@ fn three_losses_in_60s_recover() {
 #[test]
 fn fourth_loss_in_60s_faults_after_saving() {
     let _serial = serial();
+    let _contract = contract_on();
     let harness = Harness::new(EH_FLAG_DEV_DIAGNOSTICS);
     let host = harness.running();
     let mut t = frames(host, 10., 20, 0.05);
@@ -317,6 +396,13 @@ fn fourth_loss_in_60s_faults_after_saving() {
     assert_eq!(frame(host, t + 1.), EH_FAULTED);
     // The slot was written before the fault, and the fault carries RESTART (F2).
     assert!(harness.saved_files() > before);
+    // MH-07: the drained job wrote the progress `auto` slot too.
+    let auto = format!("desktop:com.engine.mobile-loss:progress:{PROGRESS_GAME}:auto");
+    let auto = harness
+        .data
+        .join("saves")
+        .join(format!("{}.json", hash(auto.as_bytes())));
+    assert!(auto.is_file(), "no progress auto slot");
     assert_eq!(
         harness.faults(),
         [("device_lost".to_owned(), EH_RECOVERY_RESTART)]

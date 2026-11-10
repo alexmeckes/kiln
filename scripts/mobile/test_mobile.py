@@ -203,6 +203,50 @@ class CrashMarkers(unittest.TestCase):
         self.assertEqual(player.count_crashes('I nothing wrong', app), 0)
 
 
+class UpgradeRehearsal(unittest.TestCase):
+    """check-mobile-upgrade.py: the two harness defects of the first rehearsal (EI-714, EI-715)."""
+
+    def test_launch_drops_the_dead_runs_report_before_starting(self):
+        upgrade = load('check-mobile-upgrade.py')
+        device = upgrade.Device('adb', 'EMU', 'com.engine.mobilefixture', Path('.'))
+        device.activity = 'com.engine.mobilefixture/.Main'
+        with unittest.mock.patch.object(upgrade.Device, 'run') as run:
+            device.launch()
+        self.assertEqual([call.args[1:3] for call in run.call_args_list], [('run-as', device.app), ('am', 'start')])
+        self.assertEqual(run.call_args_list[0].args[3:], ('rm', '-f', 'files/mobile-report.json'))
+
+    def test_preparation_is_checked_against_the_apk_profile_and_identity(self):
+        upgrade = load('check-mobile-upgrade.py')
+        calls = []
+
+        def cli(*arguments, **_):
+            calls.append(arguments)
+            if arguments[0] == 'export':
+                return {'manifest': {'build': {'simulation_identity': 'apk'}}}
+            if arguments[0] == 'build':
+                return {'identities': {'simulation': 'cli'}}
+            raise AssertionError(arguments)
+
+        with unittest.mock.patch.object(upgrade, 'cli', cli):
+            apk, identity = upgrade.export(Path('p'), 's', Path('out'), 'b', 'app')
+            self.assertEqual((apk.name, identity), ('game.apk', 'apk'))
+            self.assertEqual(upgrade.prepared_identity_mismatch(Path('p'), Path('out'), identity), ('cli', 'apk'))
+        self.assertEqual(calls[1][calls[1].index('--profile') + 1], 'release')
+
+    def test_kill_stops_the_app_before_reading_the_tick_or_copying_saves(self):
+        upgrade = load('check-mobile-upgrade.py')
+        order = []
+        device = unittest.mock.Mock()
+        device.stop.side_effect = lambda: order.append('stop')
+        device.report.side_effect = lambda: order.append('report') or {'tick': 1500}
+        device.saves_copy.side_effect = lambda _: order.append('copy')
+        device.launch.side_effect = lambda: order.append('launch')
+        device.wait.return_value = {'saves': {'restored_tick': 1400, 'path': 'exact'}}
+        with unittest.mock.patch.object(upgrade.time, 'sleep'), tempfile.TemporaryDirectory() as out:
+            upgrade.kill_phase(device, Path(out))
+        self.assertEqual(order, ['stop', 'report', 'copy', 'launch'])
+
+
 class SignIosDev(unittest.TestCase):
     CERT = b'development-certificate-der'
 
@@ -425,7 +469,7 @@ if a[0] == 'uninstall':
 if a[0] == 'install':
     state['installed'] = True; say('Success\n')
 if a[:3] == ['shell', 'pm', 'clear']:
-    state.update(saved=None); say('Success\n')
+    state.update(saved=None, host_gen=0); say('Success\n')
 if a[:3] == ['shell', 'am', 'get-started-user-state']:
     say(os.environ.get('FAKE_USER_STATE', 'RUNNING_UNLOCKED') + '\n')
 if a[:2] == ['shell', 'am'] and a[2] == 'start':
@@ -437,6 +481,12 @@ if a[:2] == ['shell', 'am'] and a[2] == 'start':
     say()
 if a[:2] == ['shell', 'am'] and a[2] == 'force-stop':
     state.update(running=False, focused=False); say()
+if a[:3] == ['shell', 'run-as', app] and a[-1] == 'files/saves/mobile-host.json':
+    # MH-07: the engine's host-state file. Leaving ACTIVE writes it with `background_saved`; the generation counts those saves.
+    if not state.get('host_gen'):
+        sys.stderr.write('cat: files/saves/mobile-host.json: No such file or directory\n'); sys.exit(1)
+    say(json.dumps({'schema': 'engine.mobile-host@1', 'generations': {'exact': state['host_gen'], 'progress': state['host_gen']},
+                    'run_generation': 1, 'last_exit': 'background_saved'}))
 if a[:3] == ['shell', 'run-as', app]:
     if not state['running']:
         sys.stderr.write('no such file\n'); sys.exit(1)
@@ -454,6 +504,7 @@ if a[:2] == ['shell', 'input']:
         state['points'] = state.get('points', []) + [[int(a[3]), int(a[4])]]
     if a[2] == 'keyevent' and a[3] == 'KEYCODE_HOME':
         state['saved'] = 'h%d' % state['tick']; state.update(focused=False)
+        state['host_gen'] = state.get('host_gen', 0) + 1
     say()
 if a[:2] == ['shell', 'wm']:
     say()

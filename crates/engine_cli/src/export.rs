@@ -184,6 +184,16 @@ impl Orientation {
     }
 }
 
+/// The mobile restore policy (`--restore`, MH-07): the interim source of `DesktopConfig.restore`
+/// until REL-4 maps `release.toml` `restore` onto the same field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreOption {
+    Exact,
+    #[value(name = "progress_only")]
+    ProgressOnly,
+}
+
 /// Largest store build number (Android `versionCode`, iOS `CFBundleVersion`).
 const MAX_BUILD_NUMBER: u64 = 2_100_000_000;
 
@@ -224,6 +234,11 @@ pub struct ExportOptions {
     #[arg(long, value_name = "DIR")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<PathBuf>,
+    /// Android only: the restore policy, `exact` (default: continue the exact checkpoint when
+    /// compatible) or `progress_only` (always restore durable progress).
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restore: Option<RestoreOption>,
     #[arg(long)]
     pub app_name: Option<String>,
     /// Stable reverse-DNS identity for packaged saves, for example com.example.game.
@@ -263,6 +278,7 @@ pub fn options_schema() -> Value {
         "channel":{"type":"string","enum":["lab","panel","internal","store"],"default":"lab","description":"Release channel of a template package; v0 serves lab and internal."},
         "build_number":{"type":"integer","minimum":1,"maximum":2100000000,"description":"Store build number of a template package (Android versionCode). Refused on --package dev; default 1."},
         "orientation":{"type":"string","enum":["portrait","landscape"],"description":"Android only: lock the activity orientation."},
+        "restore":{"type":"string","enum":["exact","progress_only"],"description":"Android only: the mobile restore policy. exact (default) continues the exact checkpoint when compatible; progress_only always restores durable progress."},
         "icon":{"type":"string","description":"Android only: directory of launcher icon PNGs (project-relative over MCP and HTTP; the CLI accepts any path). Dev route reads icon.png (192-1024 px square); aab reads foreground.png and monochrome.png (432-1024 px square) and background.txt (#RRGGBB)."},
         "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
         "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for packaged apps: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
@@ -447,11 +463,11 @@ fn validate_packaging(options: &ExportOptions) -> Result<(), CliError> {
         ));
     }
     if options.target != ExportTarget::Android
-        && (options.orientation.is_some() || options.icon.is_some())
+        && (options.orientation.is_some() || options.icon.is_some() || options.restore.is_some())
     {
         return Err(CliError::new(
             "invalid_export_options",
-            "--orientation and --icon require --target android",
+            "--orientation, --icon and --restore require --target android",
             json!({"target":options.target}),
         ));
     }
@@ -530,6 +546,10 @@ pub(crate) fn desktop_config(
         width: options.width.unwrap_or(1280),
         height: options.height.unwrap_or(720),
         ui_raster: engine_desktop::UiRaster::default(),
+        restore: match options.restore {
+            Some(RestoreOption::ProgressOnly) => engine_desktop::RestorePolicy::ProgressOnly,
+            Some(RestoreOption::Exact) | None => engine_desktop::RestorePolicy::Exact,
+        },
         payloads: Vec::new(),
     };
     // Payload membership is checked after staging. Validate metadata here using
@@ -1348,9 +1368,22 @@ mod tests {
                 assert_eq!(code(options), "invalid_export_options");
             }
         }
+        // --restore is Android only too, with the same error.
+        for restore in [RestoreOption::Exact, RestoreOption::ProgressOnly] {
+            let android = ExportOptions {
+                restore: Some(restore),
+                ..with(ExportTarget::Android, PackageKind::Aab, lab, None)
+            };
+            assert!(validate_packaging(&android).is_ok());
+            let ios = ExportOptions {
+                restore: Some(restore),
+                ..with(ExportTarget::Ios, PackageKind::Dev, lab, None)
+            };
+            assert_eq!(code(ios), "invalid_export_options");
+        }
         // Defaults keep a development request's bytes.
         let defaults = serde_json::to_value(ExportOptions::default()).unwrap();
-        for key in ["package", "orientation", "icon"] {
+        for key in ["package", "orientation", "icon", "restore"] {
             assert_eq!(defaults.get(key), None, "{key}");
         }
     }

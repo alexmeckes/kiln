@@ -623,7 +623,9 @@ fn shell_call_sequence() {
         assert_eq!(engine_host_last_error(ptr::null(), ptr::null_mut(), 0), 0);
     }
     assert!(harness.shell.clocks.load(Ordering::Relaxed) >= 1);
-    assert_eq!(harness.shell.wakes.load(Ordering::Relaxed), 0);
+    // C8: the save worker woke the shell once, for the one save job (the BACKGROUND exit job);
+    // `destroy` drained it.
+    assert_eq!(harness.shell.wakes.load(Ordering::Relaxed), 1);
     // The handle was destroyed, so a new prepare is allowed (A6, the F2 restart path).
     let (status, host, error) = harness.prepare();
     assert_eq!(status, EH_OK, "{error}");

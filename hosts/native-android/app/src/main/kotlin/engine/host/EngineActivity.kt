@@ -86,7 +86,7 @@ class EngineActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val root = FrameLayout(this)
         surfaceView = SurfaceView(this)
-        faultView = FaultView(this) { restart() }
+        faultView = FaultView(this, ::restart, ::exportSaves, ::startNew)
         root.addView(surfaceView, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         root.addView(faultView, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         setContentView(root)
@@ -170,10 +170,10 @@ class EngineActivity : ComponentActivity() {
             }
         }
 
-        override fun onFault(code: String, message: String, restartable: Boolean) {
+        override fun onFault(code: String, message: String, recoveryOptions: Int) {
             presented = true // release the splash so the fault screen is visible
             backCallback.isEnabled = false
-            faultView.show(code, message, restartable)
+            faultView.show(code, message, recoveryOptions)
         }
     }
 
@@ -181,6 +181,16 @@ class EngineActivity : ComponentActivity() {
         faultView.hide()
         presented = true
         host.restart()
+    }
+
+    /** F4: the fault screen stays; the chooser opens over it. */
+    private fun exportSaves() {
+        host.exportSaves(this)
+    }
+
+    /** F4: the slots move to `saves/backup-N/` and a fresh game runs behind the hidden screen. */
+    private fun startNew() {
+        if (host.startNew()) faultView.hide()
     }
 
     private fun scheduleFrame() {
