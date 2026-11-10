@@ -5,6 +5,7 @@ use super::{Check, zip};
 use crate::{export::ReleaseChannel, store::digest};
 use serde_json::Value;
 use std::{
+    collections::BTreeSet,
     fs::File,
     path::{Path, PathBuf},
     process::Command,
@@ -17,7 +18,14 @@ const PERMISSION_ALLOWLIST: [&str; 0] = [];
 /// The compiled value of `android:appCategory="game"`: `ApplicationInfo.CATEGORY_GAME` is 0.
 const CATEGORY_GAME: &str = "0";
 
+/// The exported symbols of ABI v1 (rule W5): `hosts/abi/abi_symbols.txt`, the file `check_abi.py`
+/// reads. Lines for another platform (`ios:`) do not apply.
+const ABI_SYMBOLS: &str = include_str!("../../../../hosts/abi/abi_symbols.txt");
+/// `hosts/abi/engine_host.h`, whose digest the export manifest records as `abi.header_sha256`.
+pub(crate) const ABI_HEADER: &[u8] = include_bytes!("../../../../hosts/abi/engine_host.h");
+
 struct Tools {
+    nm: PathBuf,
     aapt2: PathBuf,
     apksigner: PathBuf,
     readelf: PathBuf,
@@ -55,13 +63,75 @@ fn build_tools_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| format!("no build-tools with aapt2 under {}", root.display()))
 }
 
-fn tools() -> Result<Tools, String> {
-    let build_tools = build_tools_dir()?;
+/// A tool of the NDK's LLVM toolchain (`ANDROID_NDK_HOME`).
+fn ndk_tool(name: &str) -> Result<PathBuf, String> {
     let host = if cfg!(target_os = "macos") {
         "darwin-x86_64"
     } else {
         "linux-x86_64"
     };
+    Ok(env_path("ANDROID_NDK_HOME")?
+        .join("toolchains/llvm/prebuilt")
+        .join(host)
+        .join("bin")
+        .join(name))
+}
+
+/// The symbols a built Android library must define: every `engine_host_*` function and
+/// `JNI_OnLoad`.
+fn expected_abi_symbols() -> BTreeSet<String> {
+    ABI_SYMBOLS
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| match line.split_once(':') {
+            Some(("android", name)) => Some(name.to_string()),
+            Some(_) => None,
+            None => Some(line.to_string()),
+        })
+        .collect()
+}
+
+/// W5 on the output of `llvm-nm -D --defined-only`: the defined `engine_host_*` symbols and
+/// `JNI_OnLoad` equal the ABI list, no more and no fewer.
+fn check_abi_symbols(listing: &str) -> Result<String, String> {
+    let defined: BTreeSet<String> = listing
+        .lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            match parts.as_slice() {
+                [.., kind, name]
+                    if matches!(*kind, "T" | "t")
+                        && (name.starts_with("engine_host_") || *name == "JNI_OnLoad") =>
+                {
+                    Some((*name).to_string())
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    let expected = expected_abi_symbols();
+    let missing: Vec<_> = expected.difference(&defined).collect();
+    let extra: Vec<_> = defined.difference(&expected).collect();
+    if missing.is_empty() && extra.is_empty() {
+        Ok(format!(
+            "exports exactly the {} ABI v1 symbols",
+            expected.len()
+        ))
+    } else {
+        Err(format!("missing {missing:?}, extra {extra:?}"))
+    }
+}
+
+/// W5 on a built library, for the verifier and for export (`abi_symbols`).
+pub(crate) fn library_abi_check(library: &Path) -> Result<String, String> {
+    let nm = ndk_tool("llvm-nm")?;
+    run(Command::new(nm).args(["-D", "--defined-only"]).arg(library))
+        .and_then(|listing| check_abi_symbols(&listing))
+}
+
+fn tools() -> Result<Tools, String> {
+    let build_tools = build_tools_dir()?;
     let java_home = env_path("JAVA_HOME")?;
     let bundletool = std::env::var_os("ENGINE_BUNDLETOOL")
         .map(PathBuf::from)
@@ -73,17 +143,16 @@ fn tools() -> Result<Tools, String> {
             })
         });
     let tools = Tools {
+        nm: ndk_tool("llvm-nm")?,
         aapt2: build_tools.join("aapt2"),
         apksigner: build_tools.join("apksigner"),
-        readelf: env_path("ANDROID_NDK_HOME")?
-            .join("toolchains/llvm/prebuilt")
-            .join(host)
-            .join("bin/llvm-readelf"),
+        readelf: ndk_tool("llvm-readelf")?,
         jarsigner: java_home.join("bin/jarsigner"),
         java: java_home.join("bin/java"),
         bundletool,
     };
     for required in [
+        &tools.nm,
         &tools.aapt2,
         &tools.apksigner,
         &tools.readelf,
@@ -193,10 +262,16 @@ fn check_identity(found: &Identity, expected: &Expected) -> Result<String, Strin
             found.debuggable, expected.debuggable
         ));
     }
+    // androidx.core merges its own signature permission for non-exported receivers; it grants
+    // nothing to other apps.
+    let internal = format!(
+        "{}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+        expected.app_id
+    );
     let extra: Vec<_> = found
         .permissions
         .iter()
-        .filter(|p| !PERMISSION_ALLOWLIST.contains(&p.as_str()))
+        .filter(|p| !PERMISSION_ALLOWLIST.contains(&p.as_str()) && **p != internal)
         .collect();
     if !extra.is_empty() {
         problems.push(format!("permissions outside the allowlist: {extra:?}"));
@@ -510,6 +585,13 @@ pub(super) fn verify(
             return checks;
         }
     };
+    checks.push(Check::from("abi_symbols", {
+        let library = package.join("symbols/libengine_android.so");
+        run(Command::new(&tools.nm)
+            .args(["-D", "--defined-only"])
+            .arg(&library))
+        .and_then(|listing| check_abi_symbols(&listing))
+    }));
     let expected = Expected {
         app_id: string(manifest, "app_id").unwrap_or_default(),
         version_code: manifest["version"]["build"].to_string(),
@@ -591,7 +673,7 @@ minSdkVersion:'26'
 targetSdkVersion:'36'
 application-label:'Mobile Fixture'
 application-debuggable
-launchable-activity: name='android.app.NativeActivity'  label='' icon=''
+launchable-activity: name='engine.host.EngineActivity'  label='' icon=''
 ";
     const XMLTREE: &str = "      E: application (line=4)
         A: http://schemas.android.com/apk/res/android:appCategory(0x010104ed)=0
@@ -717,6 +799,61 @@ launchable-activity: name='android.app.NativeActivity'  label='' icon=''
         assert!(
             checked.iter().all(|c| c.passed) && checked.len() == 2,
             "{checked:?}"
+        );
+    }
+
+    const NM: &str = "0000000000a1b2c0 T JNI_OnLoad
+0000000000a1b300 T engine_host_abi_version
+0000000000a1b310 T engine_host_attach_surface
+0000000000a1b320 T engine_host_audio
+0000000000a1b330 T engine_host_back
+0000000000a1b340 T engine_host_clock_changed
+0000000000a1b350 T engine_host_destroy
+0000000000a1b360 T engine_host_detach_surface
+0000000000a1b370 T engine_host_environment
+0000000000a1b380 T engine_host_frame
+0000000000a1b390 T engine_host_insets
+0000000000a1b3a0 T engine_host_lab_event
+0000000000a1b3b0 T engine_host_last_error
+0000000000a1b3c0 T engine_host_lifecycle
+0000000000a1b3d0 T engine_host_memory_warning
+0000000000a1b3e0 T engine_host_poll
+0000000000a1b3f0 T engine_host_prepare
+0000000000a1b400 T engine_host_recover
+0000000000a1b410 T engine_host_resize
+0000000000a1b420 T engine_host_service_event
+0000000000a1b430 T engine_host_touch
+0000000000a1b440 T android_main
+0000000000a1b450 U engine_host_unrelated_import
+";
+
+    #[test]
+    fn abi_symbols_must_match_the_list_exactly() {
+        let found = check_abi_symbols(NM).unwrap();
+        assert!(found.contains("21 ABI v1"), "{found}");
+        // JNI_OnLoad is part of the Android list; a library without it fails.
+        let without_jni = NM.replace("T JNI_OnLoad", "U JNI_OnLoad");
+        assert!(
+            check_abi_symbols(&without_jni)
+                .unwrap_err()
+                .contains("JNI_OnLoad")
+        );
+        let missing = NM.replace("engine_host_poll", "engine_host_polled");
+        let problem = check_abi_symbols(&missing).unwrap_err();
+        assert!(problem.contains("engine_host_poll\"") && problem.contains("engine_host_polled"));
+    }
+
+    #[test]
+    fn androidx_receiver_permission_is_the_only_extra_permission() {
+        let mut found = parse_badging(BADGING).unwrap();
+        found.permissions =
+            vec!["com.engine.mobilefixture.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION".into()];
+        assert!(check_identity(&found, &expected(true)).is_ok());
+        found.permissions.push("android.permission.INTERNET".into());
+        assert!(
+            check_identity(&found, &expected(true))
+                .unwrap_err()
+                .contains("INTERNET")
         );
     }
 

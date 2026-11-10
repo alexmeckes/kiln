@@ -177,6 +177,10 @@ pub(super) fn run(
     if channel == ReleaseChannel::Lab {
         ensure_lab_keystore(lab_keystore)?;
         command.env(LAB_KEYSTORE_VARIABLE, lab_keystore);
+        // The development key is also kept inside the project (`build.gradle` falls back to it), so
+        // the retained project builds and runs its instrumented tests offline by itself.
+        let copy = project.join("lab.keystore");
+        fs::copy(lab_keystore, &copy).map_err(|e| CliError::io(&copy, e))?;
     }
     let output = fs::File::create(log).map_err(|e| CliError::io(log, e))?;
     let status = command

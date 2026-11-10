@@ -40,7 +40,7 @@ SCHEMAS = HERE / 'schemas'
 FIXED_APP_IDS = ('com.engine.mobilefixture', 'com.engine.w64spike')
 MAX_REQUEST_BYTES = 8 * 1024
 PLATFORMS = ('android', 'ios-device', 'ios-sim')
-ACTIVITY = 'android.app.NativeActivity'
+ACTIVITY = 'android.app.NativeActivity'  # the development APK's launcher; the template build's is resolved by scripts/mobile/launcher.py
 LAB_DIR_ANDROID = '/sdcard/Android/data/{app}/files/engine-lab'
 LAB_DIR_IOS = 'Documents/engine-lab'  # in the app's data container, on the iPhone and the Simulator
 # A run's outputs and the writer's temporary files: the list `Lab::open_with` (native/mobile/lab.rs)
@@ -262,6 +262,16 @@ def is_placeholder(report):
     return report == PLACEHOLDER_REPORT
 
 
+def launch_component(device, app):
+    """`package/Class` of the app's launcher activity on an Android device (NativeActivity when the device cannot say)."""
+    sys.path.insert(0, str(HERE.parent / 'mobile'))
+    try:
+        import launcher
+        return launcher.component(adb_binary(), device, app)
+    finally:
+        sys.path.pop(0)
+
+
 def plan(platform, device, app, b64, request, files, placeholder):
     """The commands of a launch as (description, argv, extra environment) steps; nothing runs here.
 
@@ -277,7 +287,7 @@ def plan(platform, device, app, b64, request, files, placeholder):
         for local, relative in uploads:
             steps.append(('create the lab directory', adb + ['shell', 'mkdir', '-p', f'{base}/{relative.rsplit("/", 1)[0]}'], None))
             steps.append((f'push {relative}', adb + ['push', str(local), f'{base}/{relative}'], None))
-        steps.append(('launch', adb + ['shell', 'am', 'start', '-n', f'{app}/{ACTIVITY}', '--es', 'engine.lab', b64], None))
+        steps.append(('launch', adb + ['shell', 'am', 'start', '-n', launch_component(device, app), '--es', 'engine.lab', b64], None))
     elif platform == 'ios-device':
         devicectl = ['xcrun', 'devicectl', 'device']
         for local, relative in uploads:

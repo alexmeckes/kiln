@@ -39,6 +39,7 @@ from build_storage import finish_proof
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'mobile'))
 from fixture_ids import resolve  # noqa: E402
+import launcher  # noqa: E402
 
 TAP_PERIOD_S = 0.5
 WAIT_S = 90  # how long one step waits for the app's report
@@ -167,19 +168,20 @@ def main():
         # for arbitrary user applications as a side effect of verification.
         adb('shell', 'pm', 'clear', app)
         report['stage'] = 'initial'
-        adb('shell', 'am', 'start', '-n', app + '/android.app.NativeActivity')
+        activity = launcher.component(args.adb, args.serial, app)  # EngineActivity on the template route, NativeActivity on the development APK
+        adb('shell', 'am', 'start', '-n', activity)
         initial = wait_report(lambda r: (r.get('presented_frames') or 0) >= 1 and r.get('focused'), 'initial')
         report['stage'] = 'touched'
         scale = initial['viewport']['scale']
         windows = adb('shell', 'dumpsys', 'window', 'windows')
-        section = windows.split(app + '/android.app.NativeActivity}:', 1)[1].split('\n  Window #', 1)[0]
+        section = windows.split(activity + '}:', 1)[1].split('\n  Window #', 1)[0]
         frame = re.search(r'Frames:.*? frame=\[(-?\d+),(-?\d+)\]', section)
         if frame is None:
             raise AssertionError('Cannot locate the actual app surface origin')
         left, top = map(int, frame.groups())
         report['surface_origin'] = [left, top]
         # The UI lays out inside the content rectangle (surface pixels), not the whole surface: on the Gradle route
-        # EngineApplication reports the system-bar and cutout insets of the edge-to-edge window (EI-627).
+        # the host reports the system-bar and cutout insets of the edge-to-edge window (EI-627).
         rect = initial['viewport']['content_rect']
         report['content_origin'] = rect[:2]
         x, y = round(95 * scale + left + rect[0]), round(200 * scale + top + rect[1])
@@ -201,7 +203,7 @@ def main():
         if background_advance != 0:
             raise AssertionError('Background advanced simulation')
         report['stage'] = 'resumed'
-        adb('shell', 'am', 'start', '-n', app + '/android.app.NativeActivity')
+        adb('shell', 'am', 'start', '-n', activity)
         resumed = wait_report(lambda r: r.get('resumes', 0) > initial['resumes'] and (r.get('presented_frames') or 0) >= 1 and r.get('focused') and r['tick'] > background['tick'], 'resumed')
         if resumed['action_samples'] != background['action_samples']:
             raise AssertionError('Held touch survived suspension')
@@ -210,7 +212,7 @@ def main():
         saved = wait_report(lambda r: not r.get('focused') and r.get('renderer') is None and r['tick'] >= resumed['tick'], 'saved')
         report['stage'] = 'relaunched'
         adb('shell', 'am', 'force-stop', app)
-        adb('shell', 'am', 'start', '-n', app + '/android.app.NativeActivity')
+        adb('shell', 'am', 'start', '-n', activity)
         relaunched = wait_report(lambda r: r.get('loaded_save') and (r.get('presented_frames') or 0) >= 1 and r.get('focused'), 'relaunched')
         if relaunched['restored_checkpoint_hash'] != saved['checkpoint_hash']:
             raise AssertionError('Relaunch did not restore the exact saved checkpoint')

@@ -21,6 +21,7 @@ sys.path.insert(0, str(MOBILE))
 sys.path.insert(0, str(SCRIPTS))
 import android_sdk  # noqa: E402
 import fixture_ids  # noqa: E402
+import launcher  # noqa: E402
 
 
 def load(name):
@@ -154,6 +155,36 @@ class PackageAndroid(unittest.TestCase):
             self.assertRegex(tree, r'screenOrientation\(\w+\)=\(type 0x10\)0x1')
             badging = subprocess.run([tools / 'aapt', 'dump', 'badging', root / 'out/game.apk'], capture_output=True, text=True, check=True).stdout
             self.assertIn("application-icon-640:'res/mipmap-xxxhdpi-v4/ic_launcher.png'", badging)
+
+
+class Launcher(unittest.TestCase):
+    """scripts/mobile/launcher.py (MH-04a): the activity `am start -n` names."""
+
+    APP = 'com.engine.mobilefixture'
+    BRIEF = 'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n'
+
+    def test_the_last_line_of_a_recorded_resolve_activity_answer_is_the_component(self):
+        self.assertEqual(launcher.parse(self.BRIEF + self.APP + '/engine.host.EngineActivity\n', self.APP), self.APP + '/engine.host.EngineActivity')
+        self.assertEqual(launcher.parse(self.BRIEF + self.APP + '/android.app.NativeActivity\n', self.APP), self.APP + '/android.app.NativeActivity')
+        self.assertEqual(launcher.parse(self.BRIEF + self.APP + '/.Main\n', self.APP), self.APP + '/' + self.APP + '.Main')
+
+    def test_an_answer_that_is_not_this_apps_component_is_unusable(self):
+        for output in ('', 'No activity found\n', self.BRIEF + 'com.other/engine.host.EngineActivity\n', self.BRIEF + 'no component here\n'):
+            self.assertIsNone(launcher.parse(output, self.APP), output)
+
+    def test_component_asks_the_device_and_falls_back(self):
+        def ran(stdout, code=0):
+            return unittest.mock.patch('subprocess.run', return_value=subprocess.CompletedProcess([], code, stdout, ''))
+        with ran(self.BRIEF + self.APP + '/engine.host.EngineActivity\n') as run:
+            self.assertEqual(launcher.component('adb', 'EMU', self.APP), self.APP + '/engine.host.EngineActivity')
+        command = run.call_args.args[0]
+        self.assertEqual(command[:3], ['adb', '-s', 'EMU'])
+        self.assertIn('resolve-activity', command)
+        self.assertIn('android.intent.category.LAUNCHER', command)
+        with ran('', 1):
+            self.assertEqual(launcher.component('adb', 'EMU', self.APP), self.APP + '/android.app.NativeActivity')
+        with unittest.mock.patch('subprocess.run', side_effect=OSError('no adb')):
+            self.assertEqual(launcher.component('adb', 'EMU', self.APP), self.APP + '/android.app.NativeActivity')
 
 
 class CrashMarkers(unittest.TestCase):
@@ -384,7 +415,9 @@ if a[:3] == ['shell', 'getconf', 'PAGE_SIZE']:
 if a[:3] == ['shell', 'dumpsys', 'SurfaceFlinger']:
     say('Build configuration: [sf]\nGLES: ARM, Mali-G715, OpenGL ES 3.2\nother\n')
 if a[:3] == ['shell', 'dumpsys', 'window']:
-    say('  Window #0 x\n  Window #1 Window{1 u0 %s/android.app.NativeActivity}:\n    Frames: parent=[0,0][1080,2400] frame=[0,48][1080,2400]\n  Window #2 y\n' % app)
+    say('  Window #0 x\n  Window #1 Window{1 u0 %s/%s}:\n    Frames: parent=[0,0][1080,2400] frame=[0,48][1080,2400]\n  Window #2 y\n' % (app, os.environ.get('FAKE_ACTIVITY', 'android.app.NativeActivity')))
+if a[:5] == ['shell', 'cmd', 'package', 'resolve-activity', '--brief'] and os.environ.get('FAKE_ACTIVITY'):
+    say('priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n%s/%s\n' % (app, os.environ['FAKE_ACTIVITY']))
 if a[:3] == ['shell', 'pm', 'list']:
     say('package:%s\n' % app if state['installed'] else '')
 if a[0] == 'uninstall':
@@ -396,6 +429,7 @@ if a[:3] == ['shell', 'pm', 'clear']:
 if a[:3] == ['shell', 'am', 'get-started-user-state']:
     say(os.environ.get('FAKE_USER_STATE', 'RUNNING_UNLOCKED') + '\n')
 if a[:2] == ['shell', 'am'] and a[2] == 'start':
+    state['components'] = state.get('components', []) + [a[4]]
     if not state['running']:
         state.update(running=True, focused=True, tick=0, resumes=0, loaded=state['saved'] is not None)
     elif not state['focused']:
@@ -448,7 +482,7 @@ class AndroidDeviceFlow(unittest.TestCase):
 
     BEFORE, AFTER = 1, 10**10  # logcat timestamps (epoch seconds) before and after the fake device's clock (about 1,000 when a run starts)
 
-    def run_flow(self, *extra, truncate=False, logcat=None, user_state=None, unplug_at=None, logcat_fails=False, broken_storage=False):
+    def run_flow(self, *extra, truncate=False, logcat=None, user_state=None, unplug_at=None, logcat_fails=False, broken_storage=False, activity=None):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -473,6 +507,8 @@ class AndroidDeviceFlow(unittest.TestCase):
             env['FAKE_UNPLUG_AT'] = unplug_at
         if logcat_fails:
             env['FAKE_LOGCAT_FAILS'] = '1'
+        if activity:
+            env['FAKE_ACTIVITY'] = activity
         if broken_storage:
             # build_storage.finish_proof refuses a project whose .engine is a symlink: its cleanup fails, the run's own steps do not
             (out / 'engine.toml').write_text('')
@@ -480,6 +516,17 @@ class AndroidDeviceFlow(unittest.TestCase):
         done = subprocess.run([sys.executable, SCRIPTS / 'check-mobile-player.py', '--output', out, '--adb', adb, '--serial', 'PHONE123', *extra],
                               capture_output=True, text=True, env=env, timeout=180, cwd=SCRIPTS)
         return done, out, json.loads(state.read_text())
+
+    def test_the_launcher_activity_is_resolved_on_the_device_and_falls_back_to_native_activity(self):
+        app = 'com.engine.mobilefixture'
+        done, _, state = self.run_flow(activity='engine.host.EngineActivity')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(set(state['components']), {app + '/engine.host.EngineActivity'})
+        self.assertEqual(len(state['components']), 3)
+        # A device that cannot answer (or a development APK without one) keeps the old component.
+        done, _, state = self.run_flow()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(set(state['components']), {app + '/android.app.NativeActivity'})
 
     def test_default_run_holds_once_and_records_the_device_facts(self):
         done, out, state = self.run_flow()

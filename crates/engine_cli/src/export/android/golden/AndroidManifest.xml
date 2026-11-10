@@ -2,18 +2,19 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00401000" android:required="true" />
     <application
-        android:name="engine.host.EngineApplication"
         android:label="Mobile Fixture"
         android:hasCode="true"
         android:allowBackup="false"
         android:appCategory="game"
-        android:theme="@style/EngineTheme">
+        android:theme="@style/Theme.Engine.Starting">
+        <!-- D1: development diagnostics (mobile-report.json) exist only on the lab channel (EI-011). -->
+        <meta-data android:name="engine.dev_diagnostics" android:value="true" />
         <activity
-            android:name="android.app.NativeActivity"
+            android:name="engine.host.EngineActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|navigation|touchscreen|fontScale|locale|layoutDirection|colorMode|mcc|mnc|fontWeightAdjustment|grammaticalGender"
             android:resizeableActivity="true">
-            <meta-data android:name="android.app.lib_name" android:value="engine_android" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

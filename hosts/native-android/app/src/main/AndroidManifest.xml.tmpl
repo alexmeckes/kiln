@@ -2,7 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00401000" android:required="true" />
     <application
-        android:name="engine.host.EngineApplication"
         android:label="{{app_name}}"
         android:hasCode="true"
         android:allowBackup="false"
@@ -10,19 +9,21 @@
 {{#if icon}}
         android:icon="@mipmap/ic_launcher"
 {{/if}}
-        android:theme="@style/EngineTheme">
+        android:theme="@style/Theme.Engine.Starting">
 {{#if orientation}}
         <property android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY" android:value="true" />
 {{/if}}
+        <!-- D1: development diagnostics (mobile-report.json) exist only on the lab channel (EI-011). -->
+        <meta-data android:name="engine.dev_diagnostics" android:value="{{dev_diagnostics}}" />
         <activity
-            android:name="android.app.NativeActivity"
+            android:name="engine.host.EngineActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|navigation|touchscreen|fontScale|locale|layoutDirection|colorMode|mcc|mnc|fontWeightAdjustment|grammaticalGender"
 {{#if orientation}}
             android:screenOrientation="{{orientation}}"
 {{/if}}
             android:resizeableActivity="true">
-            <meta-data android:name="android.app.lib_name" android:value="engine_android" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

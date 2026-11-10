@@ -113,12 +113,15 @@ def parse_density_scale(text):
     return int(match.group(1)) / 160.0 if match else None
 
 
-def parse_window_origin(windows, app, activity=L.ACTIVITY):
-    """(left, top) of the app's surface frame in `dumpsys window windows`, or None (check-mobile-player.py's rule)."""
-    marker = f'{app}/{activity}}}:'
-    if marker not in windows:
+def parse_window_origin(windows, app, activity=None):
+    """(left, top) of the app's surface frame in `dumpsys window windows`, or None (check-mobile-player.py's rule).
+
+    `activity` names the window; by default the app's window is found whatever its activity (EngineActivity on the
+    template build, NativeActivity on the development APK)."""
+    found = re.search(re.escape(f'{app}/{activity}' if activity else app + '/') + r'[\w.$]*\}:', windows)
+    if found is None:
         return None
-    section = windows.split(marker, 1)[1].split('\n  Window #', 1)[0]
+    section = windows[found.end():].split('\n  Window #', 1)[0]
     frame = re.search(r'Frames:.*? frame=\[(-?\d+),(-?\d+)\]', section)
     return (int(frame.group(1)), int(frame.group(2))) if frame else None
 
@@ -220,7 +223,7 @@ class Device:
 
     def foreground(self):
         if self.platform == 'android':
-            self.adb('shell', 'am', 'start', '-n', f'{self.app}/{L.ACTIVITY}')
+            self.adb('shell', 'am', 'start', '-n', L.launch_component(self.id, self.app))
         elif self.platform == 'ios-sim':
             self.run(['xcrun', 'simctl', 'launch', self.id, self.app])
         else:

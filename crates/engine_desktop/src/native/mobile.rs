@@ -9,7 +9,8 @@ pub(crate) mod diagnostics;
 pub mod ffi;
 #[cfg(target_os = "ios")]
 mod ios;
-mod jni;
+#[doc(hidden)]
+pub mod jni;
 pub(crate) mod lab;
 mod lab_profile;
 pub(crate) mod lifecycle;

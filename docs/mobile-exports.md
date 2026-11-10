@@ -91,8 +91,9 @@ recreate the activity.
 ## Gradle route (AAB)
 
 `--package aab` (Android only) renders the pinned Gradle project of
-[`hosts/native-android`](../hosts/native-android/README.md) around the same
-`android.app.NativeActivity` and winit entry, and builds a signed bundle:
+[`hosts/native-android`](../hosts/native-android/README.md) around a Kotlin `engine.host.EngineActivity`
+that drives MobileCore through the [Engine Embedding ABI](mobile-hosts.md#jni-binding-android) over a thin
+JNI layer, and builds a signed bundle (`--package dev` keeps the `NativeActivity` and winit entry):
 
 ```sh
 target/debug/engine export --project /absolute/game \
@@ -142,10 +143,27 @@ libraries and assets are stored uncompressed, and every Android build links with
 `-Wl,-z,max-page-size=16384` so the libraries are 16 KB aligned (the development
 route included).
 
-Edge-to-edge is enforced at target 36, so the window spans the screen. The host's
-`EngineApplication` reports the system-bar and cutout insets in physical pixels, and the
-Rust adapter reduces the UI rectangle by them (`content_rect`); the GPU surface stays
-full-bleed. Before the first report the activity's own rectangle is used.
+Edge-to-edge is enforced at target 36, so the window spans the screen. `EngineActivity`
+hides the status bar (transient on a swipe), keeps the navigation bar and reports, on every
+insets change, the union of the system bars and the display cutout as the safe area and the
+system gestures as the gesture area, in surface pixels (`engine_host_insets`); MobileCore
+reduces the UI rectangle by them (`content_rect`) and the GPU surface stays full-bleed. The
+activity is `singleTask` and never recreated (`configChanges`), so there is one engine host
+per process. The shell builds the registered host modules in `onCreate` before the engine is
+prepared; `GeneratedModules.kt` is the only file a module changes ([registration
+seam](mobile-hosts.md#per-service-registration-seam)). The lab channel sets
+`<meta-data engine.dev_diagnostics>` (`EH_FLAG_DEV_DIAGNOSTICS`, `mobile-report.json`); the
+internal channel does not. `check-mobile-player.py` and the device-lab scripts start the
+activity `scripts/mobile/launcher.py` resolves from the installed app, so one script drives the
+template build and the development APK.
+
+Export refuses a release profile with `panic = "abort"` (`android_panic_abort`), because a Rust
+panic must reach the shell as the ABI's `panic` fault. It checks that the built library defines
+exactly the ABI symbols plus `JNI_OnLoad` (`abi_symbols`) and records
+`abi: {version, header_sha256}` in the manifest; `verify-package` repeats the symbol check on
+`symbols/libengine_android.so`. The retained `project/` also holds `lab.keystore` (the
+development key, lab only) so `./gradlew --offline :engine-services:testDebugUnitTest` and
+`:app:connectedLabAndroidTest` run from it.
 
 ```sh
 target/debug/engine verify-package --package /absolute/game/exports/android-aab --expect-channel lab

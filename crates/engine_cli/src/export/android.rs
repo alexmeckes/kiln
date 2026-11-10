@@ -257,8 +257,16 @@ fn package_template(
         fs::create_dir(&symbols).map_err(|e| CliError::io(&symbols, e))?;
         fs::copy(&built.library, symbols.join("libengine_android.so"))
             .map_err(|e| CliError::io(&symbols, e))?;
+        // W5: the built library exports exactly the ABI v1 symbols plus JNI_OnLoad.
+        crate::verify_package::android::library_abi_check(&built.library).map_err(|problem| {
+            CliError::new(
+                "abi_symbols",
+                "The Android library does not export the Engine Embedding ABI",
+                json!({"library":built.library,"problem":problem}),
+            )
+        })?;
         let versions = &rendered.versions;
-        let mut manifest = json!({"format_version":1,"package_kind":"android_bundle","runtime":"native","target":"android","abi":"arm64-v8a","min_sdk":versions.min_sdk,"target_sdk":versions.target_sdk,"signing":"store-upload","certificate_sha256":certificate_sha256(&staged.bundle),"app_id":config.app_id,"app_name":config.app_name,"packaging":"gradle","channel":channel.name(),"bundle":"game.aab","bundle_sha256":digest(&bundle),"version":{"marketing":config.app_version,"build":params.build},"template":{"id":"native-android@0","sha256":rendered.template_sha256},"modules":[],"toolchain":{"agp":versions.agp,"gradle":versions.gradle,"ndk":versions.ndk,"build_tools":versions.build_tools,"jdk":versions.jdk},"symbols":["symbols/libengine_android.so"],"build":built.build,"content":built.exported["manifest"],"acceptance":"not_run"});
+        let mut manifest = json!({"format_version":1,"package_kind":"android_bundle","runtime":"native","target":"android","abi":"arm64-v8a","min_sdk":versions.min_sdk,"target_sdk":versions.target_sdk,"signing":"store-upload","certificate_sha256":certificate_sha256(&staged.bundle),"app_id":config.app_id,"app_name":config.app_name,"packaging":"gradle","channel":channel.name(),"bundle":"game.aab","bundle_sha256":digest(&bundle),"version":{"marketing":config.app_version,"build":params.build},"template":{"id":"native-android@0","sha256":rendered.template_sha256},"abi":{"version":1,"header_sha256":digest(crate::verify_package::android::ABI_HEADER)},"modules":[],"toolchain":{"agp":versions.agp,"gradle":versions.gradle,"ndk":versions.ndk,"build_tools":versions.build_tools,"jdk":versions.jdk},"symbols":["symbols/libengine_android.so"],"build":built.build,"content":built.exported["manifest"],"acceptance":"not_run"});
         if let Some(universal) = &staged.apk {
             let apk = read_bounded(universal, 384 * 1024 * 1024)?;
             // The check scripts of the development route read these keys unchanged.
