@@ -17,7 +17,7 @@ mod window;
 #[cfg(feature = "native")]
 use crate::RendererBackend;
 use crate::{Result, VerifiedPackage};
-pub use runtime::PlayerRuntime;
+pub use runtime::{PlayerRuntime, SlotSave};
 #[cfg(feature = "native")]
 use serde_json::json;
 use std::path::PathBuf;

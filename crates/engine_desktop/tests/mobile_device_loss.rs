@@ -6,7 +6,7 @@
 #![allow(clippy::missing_safety_doc)]
 #[allow(dead_code)]
 #[path = "../../engine_runtime/examples/support/native_player.rs"]
-mod fixture;
+pub mod fixture;
 
 engine_desktop::engine_host_exports!(Some(fixture::application));
 
@@ -36,7 +36,7 @@ const EH_AUDIO_ROUTE_CHANGED: u32 = 2;
 
 /// A6 allows one live handle per process, and tests share a process.
 static SERIAL: Mutex<()> = Mutex::new(());
-fn serial() -> MutexGuard<'static, ()> {
+pub fn serial() -> MutexGuard<'static, ()> {
     SERIAL
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

@@ -102,6 +102,17 @@ impl Diagnostics {
         }
     }
 
+    /// F4 START_NEW: a fresh game replaces the failed restore.
+    pub fn restart(&mut self, initial_checkpoint: engine_core::Checkpoint) {
+        self.loaded = false;
+        self.restored_checkpoint_hash = None;
+        self.initial_checkpoint = initial_checkpoint;
+        self.input_frames.clear();
+        self.trace_bytes = 0;
+        self.trace_truncated = false;
+        self.failure = None;
+    }
+
     /// D1: whether the development report is wanted at all.
     pub fn dev(&self) -> bool {
         self.dev

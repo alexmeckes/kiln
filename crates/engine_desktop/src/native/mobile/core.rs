@@ -1265,6 +1265,9 @@ impl Host {
 
     /// F4. The stub saves report `recovery_unsupported` until MH-07.
     pub fn recover(&mut self, action: u32, dir: Option<&Path>) -> CoreResult<()> {
+        if action == EH_RECOVERY_START_NEW {
+            return self.start_new().map(|_| ());
+        }
         match self.saves.recover(action, dir) {
             Ok(Some(mut runtime)) => {
                 // A recovered runtime keeps the validation policy chosen at prepare.
@@ -1278,6 +1281,43 @@ impl Host {
             Ok(None) => Ok(()),
             Err(message) => arg(message),
         }
+    }
+
+    /// The restore failure while in RECOVERY, for an adapter that takes START_NEW itself.
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    pub fn recovery_reason(&self) -> Option<&str> {
+        if self.phase == HandlePhase::Recovery {
+            self.diag.failure.as_deref()
+        } else {
+            None
+        }
+    }
+
+    /// F4 `START_NEW`: move the slots to `saves/backup-N/` and run a fresh game. Returns
+    /// the backup directory name.
+    pub fn start_new(&mut self) -> CoreResult<String> {
+        if self.phase != HandlePhase::Recovery {
+            return arg("START_NEW is valid only in RECOVERY");
+        }
+        let reason = self.diag.failure.clone().unwrap_or_default();
+        let backup = self.saves.start_new(&reason)?;
+        let mut runtime = PlayerRuntime::from_package(&self.package)?;
+        runtime.set_validation_policy(self.runtime.engine().validation_policy())?;
+        validate(&runtime)?;
+        let checkpoint = runtime.engine().checkpoint()?;
+        self.runtime = runtime;
+        self.diag.restart(checkpoint);
+        self.release_devices();
+        self.ui_scale.invalidate();
+        self.reset_clock();
+        self.active_ms = 0.;
+        if self.surface.source.is_some() && self.lifecycle.effective() != Effective::Background {
+            self.open_devices()?;
+        }
+        self.phase = HandlePhase::Running;
+        self.services.attach(&self.runtime, &mut self.cb)?;
+        self.update_callbacks();
+        Ok(backup)
     }
 
     /// D4: `{"overlay": "shown" | "reward" | "dismissed"}` from a lab module.
@@ -1591,10 +1631,14 @@ impl Host {
         if self.diag.lab.full_report_due(self.diag.frames) {
             self.write_report();
         }
-        if effective == Effective::Active {
+        // Only a running handle autosaves: a RECOVERY handle must not write over the slot.
+        if effective == Effective::Active && self.phase == HandlePhase::Running {
             stage!(self, "H16");
-            self.saves
-                .autosave_due(self.active_ms as u64, &self.runtime, &mut self.services)?;
+            self.saves.autosave_due(
+                self.active_ms as u64,
+                &mut self.runtime,
+                &mut self.services,
+            )?;
         }
         Ok(())
     }
@@ -1643,9 +1687,13 @@ impl Host {
 
     /// F2 `device_lost`: the runtime is healthy, so exact and progress are saved first.
     fn terminal_loss(&mut self, reason: &str) -> Result<()> {
-        if let Err(error) = self
-            .saves
-            .on_exit_active(&mut self.runtime, &mut self.services)
+        // As in `run_transition`: only a Running handle saves. In RECOVERY the runtime is the
+        // fresh game and the slot on disk is the one that failed to restore; writing here
+        // would overwrite it with no backup.
+        if self.phase == HandlePhase::Running
+            && let Err(error) = self
+                .saves
+                .on_exit_active(&mut self.runtime, &mut self.services)
         {
             self.cb
                 .log(0, &format!("device_lost: save failed: {error}"));

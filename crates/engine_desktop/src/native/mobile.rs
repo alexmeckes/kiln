@@ -94,7 +94,17 @@ fn entry(platform: Platform, factory: Option<engine_runtime::ApplicationFactory>
         if matches!(prepared, Prepared::LabComplete) {
             return Ok(None);
         }
-        let host = Host::bind(prepared, ffi::Callbacks::inert())?;
+        let mut host = Host::bind(prepared, ffi::Callbacks::inert())?;
+        // BETA-E2: the dev route takes F4 START_NEW itself (a deviation from F4's "explicit
+        // player decision" and F1's recovery screen, approved by the developer on the PR).
+        if let Some(reason) = host.recovery_reason().map(str::to_owned) {
+            let backup = host.start_new().map_err(|e| match e {
+                CoreError::Arg(m) | CoreError::Fatal(m) => format!("START_NEW failed: {m}"),
+            })?;
+            eprintln!(
+                "engine-mobile: restore_failed ({reason}); dev route took START_NEW, slots moved to saves/{backup}"
+            );
+        }
         let event_loop = platform.event_loop()?;
         let mut player = MobilePlayer {
             platform,
