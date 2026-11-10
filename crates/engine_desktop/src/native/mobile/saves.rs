@@ -42,8 +42,15 @@ impl Saves {
             recovery: None,
         })
     }
-    /// L4: the exact (and, from MH-07, progress) write on leaving ACTIVE.
-    pub fn on_exit_active(&mut self, rt: &PlayerRuntime, _services: &mut Services) -> Result<()> {
+    /// L4: the exact (and, from MH-07, progress) write on leaving ACTIVE. F7: the world is
+    /// fully validated first, so a save is never written from, and never silently skipped
+    /// over, a world complete validation rejects (the failure faults the session).
+    pub fn on_exit_active(
+        &mut self,
+        rt: &mut PlayerRuntime,
+        _services: &mut Services,
+    ) -> Result<()> {
+        rt.validate_full()?;
         rt.write_slot(&self.store, &self.app_id)
     }
     pub fn poll(&mut self, _services: &mut Services) -> Result<()> {

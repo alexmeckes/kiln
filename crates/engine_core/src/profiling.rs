@@ -106,6 +106,17 @@ pub(crate) fn observe_phase<T>(
     observe(profiler, SampleKind::Phase, name, operation)
 }
 
+/// A validation phase the policy skipped this step (`docs/validation-policy.md`): recorded
+/// as 0 ms, so each phase series keeps one sample per profiled step.
+pub(crate) fn skip_phase(profiler: &mut Option<&mut TickProfiler<'_>>, name: &str) {
+    if let Some(profiler) = profiler {
+        profiler.report.phases.push(ProfileSample {
+            name: name.to_owned(),
+            duration_ms: 0.,
+        });
+    }
+}
+
 pub(crate) fn observe_system<T>(
     profiler: &mut Option<&mut TickProfiler<'_>>,
     name: &str,
