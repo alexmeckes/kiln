@@ -124,7 +124,7 @@ def run(args):
         raise TimeoutError(f'{name}: {last and {k: last.get(k) for k in ("error", "presented_frames", "tick", "focused", "touch_events")}}')
 
     def launch():
-        adb('shell', 'am', 'start', '-n', app + '/android.app.NativeActivity')
+        adb('shell', 'am', 'start', '-n', player.launcher.component(args.adb, args.serial, app))
 
     started = None
     try:
@@ -144,7 +144,7 @@ def run(args):
         (out / 'before.png').write_bytes(adb('exec-out', 'screencap', '-p', binary=True))
         report['stage'] = 'touched'
         windows = adb('shell', 'dumpsys', 'window', 'windows')
-        section = windows.split(app + '/android.app.NativeActivity}:', 1)[1].split('\n  Window #', 1)[0]
+        section = windows.split(player.launcher.component(args.adb, args.serial, app) + '}:', 1)[1].split('\n  Window #', 1)[0]
         frame = re.search(r'Frames:.*? frame=\[(-?\d+),(-?\d+)\]', section)
         if frame is None:
             raise AssertionError('Cannot locate the actual app surface origin')

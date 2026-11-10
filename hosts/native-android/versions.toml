@@ -9,3 +9,12 @@ min_sdk = 26
 build_tools = "36.1.0"
 ndk = "29.0.14206865"
 jdk = "17"
+# MH-04a (I-MH2): the Kotlin shell. Kotlin, activity, core and core-splashscreen are the versions
+# already in the Gradle cache; the test artifacts are the ones I-MH2 allows.
+kotlin = "2.1.21"
+activity = "1.8.1"
+core = "1.15.0"
+core_splashscreen = "1.0.1"
+junit = "4.13.2"
+test_runner = "1.6.2"
+test_ext_junit = "1.2.1"

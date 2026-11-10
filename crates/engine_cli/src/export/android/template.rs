@@ -31,6 +31,14 @@ pub(super) struct Versions {
     pub build_tools: String,
     pub ndk: String,
     pub jdk: String,
+    /// Kotlin shell pins (MH-04a, I-MH2).
+    pub kotlin: String,
+    pub activity: String,
+    pub core: String,
+    pub core_splashscreen: String,
+    pub junit: String,
+    pub test_runner: String,
+    pub test_ext_junit: String,
 }
 
 /// The template parameters of one export.
@@ -47,6 +55,17 @@ pub(super) struct Params {
     pub orientation: Option<String>,
     /// The export adds an `ic_launcher` adaptive icon to `res`.
     pub icon: bool,
+}
+
+/// One enabled host module as the merger hands it over (R1, R2): its `module.toml` identity and
+/// the Kotlin class its `register` key names (a class with a constructor taking an
+/// `EngineModuleContext`).
+#[derive(Clone, Debug)]
+pub(super) struct Module {
+    pub id: String,
+    pub version: u32,
+    pub services: Vec<String>,
+    pub register: String,
 }
 
 pub(super) struct RenderedFile {
@@ -77,9 +96,80 @@ fn plain(key: &str, value: &str) -> Result<(), CliError> {
     Ok(())
 }
 
+/// A module identifier, service name or Kotlin class name placed in generated source.
+fn identifier(what: &str, value: &str, extra: &[char]) -> Result<(), CliError> {
+    let ok = !value.is_empty()
+        && value.len() <= 128
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || extra.contains(&c))
+        && !value.starts_with(|c: char| c.is_ascii_digit());
+    if ok {
+        Ok(())
+    } else {
+        Err(error(
+            "A module field is not a plain identifier",
+            json!({"field":what,"value":value}),
+        ))
+    }
+}
+
+/// R2: `GeneratedModules.factories` and `.ids` from the modules in sorted id order.
+fn module_lists(modules: &[Module]) -> Result<(String, String), CliError> {
+    let mut sorted: Vec<&Module> = modules.iter().collect();
+    sorted.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut served: BTreeMap<&str, &str> = BTreeMap::new();
+    for (index, module) in sorted.iter().enumerate() {
+        identifier("id", &module.id, &['.', '-'])?;
+        identifier("register", &module.register, &['.'])?;
+        if index > 0 && sorted[index - 1].id == module.id {
+            return Err(error("Two modules share an id", json!({"id":module.id})));
+        }
+        for service in &module.services {
+            identifier("services", service, &[])?;
+            if let Some(other) = served.insert(service, &module.id) {
+                return Err(error(
+                    "Two modules serve one service on Android",
+                    json!({"service":service,"modules":[other,module.id]}),
+                ));
+            }
+        }
+    }
+    if sorted.is_empty() {
+        return Ok(("emptyList()".into(), "emptyList()".into()));
+    }
+    let factories: String = sorted
+        .iter()
+        .map(|m| format!("        {{ context -> {}(context) }},\n", m.register))
+        .collect();
+    let ids: String = sorted
+        .iter()
+        .map(|m| {
+            let services = if m.services.is_empty() {
+                "emptyList()".to_string()
+            } else {
+                format!(
+                    "listOf({})",
+                    m.services
+                        .iter()
+                        .map(|s| format!("\"{s}\""))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            format!("        Triple(\"{}\", {}, {services}),\n", m.id, m.version)
+        })
+        .collect();
+    Ok((
+        format!("listOf(\n{factories}    )"),
+        format!("listOf(\n{ids}    )"),
+    ))
+}
+
 fn variables(
     params: &Params,
     versions: &Versions,
+    modules: &[Module],
 ) -> Result<BTreeMap<&'static str, String>, CliError> {
     let lab = params.channel == ReleaseChannel::Lab;
     if !lab && params.channel != ReleaseChannel::Internal {
@@ -101,6 +191,13 @@ fn variables(
         ("min_sdk", versions.min_sdk.to_string()),
         ("build_tools", versions.build_tools.clone()),
         ("ndk", versions.ndk.clone()),
+        ("kotlin", versions.kotlin.clone()),
+        ("activity", versions.activity.clone()),
+        ("core", versions.core.clone()),
+        ("core_splashscreen", versions.core_splashscreen.clone()),
+        ("junit", versions.junit.clone()),
+        ("test_runner", versions.test_runner.clone()),
+        ("test_ext_junit", versions.test_ext_junit.clone()),
     ] {
         plain(key, &value)?;
         vars.insert(key, value);
@@ -116,8 +213,11 @@ fn variables(
     }
     vars.insert("orientation", orientation.into());
     vars.insert("icon", if params.icon { "1" } else { "" }.into());
-    // Host modules arrive with the fragment merger; v0 starts none.
-    vars.insert("modules", String::new());
+    // D1, EI-011: development diagnostics only on the lab channel.
+    vars.insert("dev_diagnostics", if lab { "true" } else { "false" }.into());
+    let (factories, ids) = module_lists(modules)?;
+    vars.insert("module_factories", factories);
+    vars.insert("module_ids", ids);
     Ok(vars)
 }
 
@@ -244,8 +344,18 @@ pub(super) fn missing_wrapper(rendered: &Rendered) -> Vec<&'static str> {
 }
 
 pub(super) fn render(template: &Path, params: &Params) -> Result<Rendered, CliError> {
+    render_with_modules(template, params, &[])
+}
+
+/// Renders the template with the enabled host modules in `GeneratedModules.kt` (R2). The module
+/// merger (REL-4) is the caller; with no modules the file holds empty lists.
+pub(super) fn render_with_modules(
+    template: &Path,
+    params: &Params,
+    modules: &[Module],
+) -> Result<Rendered, CliError> {
     let versions = versions(template)?;
-    let vars = variables(params, &versions)?;
+    let vars = variables(params, &versions, modules)?;
     let mut paths = Vec::new();
     collect(template, template, &mut paths)?;
     paths.sort();
@@ -350,6 +460,61 @@ mod tests {
     fn file<'a>(rendered: &'a Rendered, path: &str) -> &'a [u8] {
         &rendered.files[Path::new(path)].bytes
     }
+    fn stub(id: &str, version: u32, services: &[&str]) -> Module {
+        Module {
+            id: id.into(),
+            version,
+            services: services.iter().map(|s| s.to_string()).collect(),
+            register: format!("com.example.{}.Module", id),
+        }
+    }
+
+    /// R2, the registration seam: a module changes `GeneratedModules.kt` and nothing else, so a
+    /// provider never edits the shared shell, manifest or Gradle files.
+    #[test]
+    fn stub_module_changes_no_shared_file() {
+        let template = template_dir();
+        for channel in [ReleaseChannel::Lab, ReleaseChannel::Internal] {
+            let without = render(&template, &params(channel)).unwrap();
+            let with =
+                render_with_modules(&template, &params(channel), &[stub("echo", 1, &["echo"])])
+                    .unwrap();
+            assert!(without.files.keys().eq(with.files.keys()));
+            let changed: Vec<_> = without
+                .files
+                .iter()
+                .filter(|(path, file)| file.bytes != with.files[*path].bytes)
+                .map(|(path, _)| path.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                changed,
+                ["app/src/main/kotlin/engine/host/GeneratedModules.kt"]
+            );
+            let text = String::from_utf8_lossy(file(
+                &with,
+                "app/src/main/kotlin/engine/host/GeneratedModules.kt",
+            ))
+            .into_owned();
+            assert!(text.contains("{ context -> com.example.echo.Module(context) }"));
+            assert!(text.contains(r#"Triple("echo", 1, listOf("echo"))"#));
+            // The template identity is that of the unrendered template: modules do not change it.
+            assert_eq!(without.template_sha256, with.template_sha256);
+        }
+    }
+
+    #[test]
+    fn modules_with_unsafe_names_or_shared_services_are_refused() {
+        let template = template_dir();
+        let render = |modules: &[Module]| {
+            render_with_modules(&template, &params(ReleaseChannel::Lab), modules)
+        };
+        let mut bad = stub("echo", 1, &["echo"]);
+        bad.register = "com.example.Module(context); evil".into();
+        assert_eq!(render(&[bad]).err().unwrap().code, "android_template");
+        assert!(render(&[stub("a", 1, &["ads"]), stub("b", 1, &["ads"])]).is_err());
+        assert!(render(&[stub("a", 1, &[]), stub("a", 2, &[])]).is_err());
+        assert!(render(&[stub("a", 1, &["ads\""])]).is_err());
+    }
 
     #[test]
     fn fixture_render_matches_goldens_and_is_deterministic() {
@@ -357,16 +522,32 @@ mod tests {
         let internal = render(&template_dir(), &params(ReleaseChannel::Internal)).unwrap();
         let manifest = "app/src/main/AndroidManifest.xml";
         golden("AndroidManifest.xml", file(&lab, manifest));
-        assert_eq!(file(&lab, manifest), file(&internal, manifest));
+        // Only the diagnostics meta-data differs between the channels (EI-011).
+        golden("AndroidManifest.internal.xml", file(&internal, manifest));
         golden("app-build.lab.gradle", file(&lab, "app/build.gradle"));
         golden(
             "app-build.internal.gradle",
             file(&internal, "app/build.gradle"),
         );
+        let generated = "app/src/main/kotlin/engine/host/GeneratedModules.kt";
+        golden("GeneratedModules.kt", file(&lab, generated));
+        assert_eq!(file(&lab, generated), file(&internal, generated));
         golden(
-            "EngineModules.java",
-            file(&lab, "app/src/main/java/engine/host/EngineModules.java"),
+            "engine-services-build.gradle",
+            file(&lab, "engine-services/build.gradle"),
         );
+        golden("build.gradle", file(&lab, "build.gradle"));
+        // R2: two synthetic modules, given out of order, render sorted by id.
+        let two = render_with_modules(
+            &template_dir(),
+            &params(ReleaseChannel::Lab),
+            &[
+                stub("zeta", 2, &["review"]),
+                stub("alpha", 1, &["ads", "consent"]),
+            ],
+        )
+        .unwrap();
+        golden("GeneratedModules.two.kt", file(&two, generated));
         let again = render(&template_dir(), &params(ReleaseChannel::Lab)).unwrap();
         assert_eq!(lab.template_sha256, again.template_sha256);
         assert!(lab.files.keys().eq(again.files.keys()));
@@ -473,12 +654,18 @@ mod tests {
         for needle in [
             r#"android:hasCode="true""#,
             r#"android:appCategory="game""#,
-            r#"android:name="engine.host.EngineApplication""#,
-            r#"android:name="android.app.NativeActivity""#,
-            r#"android:value="engine_android""#,
+            r#"android:name="engine.host.EngineActivity""#,
+            r#"android:exported="true""#,
+            r#"android:theme="@style/Theme.Engine.Starting""#,
+            r#"android:name="engine.dev_diagnostics""#,
         ] {
             assert!(text.contains(needle), "{needle}");
         }
+        // The template route runs EngineActivity over the ABI: no NativeActivity, no application class.
+        assert!(
+            !text.contains("NativeActivity") && !text.contains("engine.host.EngineApplication")
+        );
+        assert!(!text.contains("android.app.lib_name"));
         assert!(!text.contains("extractNativeLibs") && !text.contains("OptOutEdgeToEdge"));
         let build = String::from_utf8_lossy(file(&rendered, "app/build.gradle")).into_owned();
         assert!(build.contains("targetSdk 36") && build.contains("minSdk 26"));
@@ -488,6 +675,64 @@ mod tests {
         let internal = render(&template_dir(), &params(ReleaseChannel::Internal)).unwrap();
         let build = String::from_utf8_lossy(file(&internal, "app/build.gradle")).into_owned();
         assert!(build.contains("checkReleaseBuilds false"));
+    }
+
+    #[test]
+    fn diagnostics_meta_data_follows_the_channel() {
+        let manifest = "app/src/main/AndroidManifest.xml";
+        let lab = render(&template_dir(), &params(ReleaseChannel::Lab)).unwrap();
+        let internal = render(&template_dir(), &params(ReleaseChannel::Internal)).unwrap();
+        let value = |rendered: &Rendered| {
+            let text = String::from_utf8_lossy(file(rendered, manifest)).into_owned();
+            let (_, rest) = text
+                .split_once("engine.dev_diagnostics\" android:value=\"")
+                .unwrap();
+            rest.split_once('"').unwrap().0.to_owned()
+        };
+        assert_eq!(value(&lab), "true");
+        assert_eq!(value(&internal), "false");
+    }
+
+    #[test]
+    fn kotlin_shell_wires_the_seam_module_and_the_test_build() {
+        let lab = render(&template_dir(), &params(ReleaseChannel::Lab)).unwrap();
+        let internal = render(&template_dir(), &params(ReleaseChannel::Internal)).unwrap();
+        let text = |rendered: &Rendered, path: &str| {
+            String::from_utf8_lossy(file(rendered, path)).into_owned()
+        };
+        let settings = text(&lab, "settings.gradle");
+        assert!(settings.contains("include ':engine-services'"));
+        let root = text(&lab, "build.gradle");
+        assert!(root.contains("org.jetbrains.kotlin.android' version '2.1.21'"));
+        let lab_app = text(&lab, "app/build.gradle");
+        assert!(lab_app.contains("implementation project(':engine-services')"));
+        assert!(lab_app.contains("testBuildType 'lab'"));
+        assert!(lab_app.contains("androidx.core:core-splashscreen:1.0.1"));
+        assert!(!text(&internal, "app/build.gradle").contains("testBuildType"));
+        let properties = text(&lab, "gradle.properties");
+        assert!(properties.contains("android.useAndroidX=true"));
+        // J1: R8 keeps the natives' class.
+        assert!(text(&lab, "app/proguard-rules.pro").contains("-keep class engine.host.**"));
+        for path in [
+            "engine/host/EngineActivity.kt",
+            "engine/host/EngineNative.kt",
+            "engine/host/EngineCallbacks.kt",
+            "engine/host/EngineConfig.kt",
+            "engine/host/EngineHost.kt",
+            "engine/host/HostClock.kt",
+            "engine/host/FaultView.kt",
+        ] {
+            assert!(
+                lab.files
+                    .contains_key(&Path::new("app/src/main/kotlin").join(path)),
+                "{path}"
+            );
+        }
+        assert!(
+            !lab.files
+                .keys()
+                .any(|p| p.extension().is_some_and(|e| e == "java"))
+        );
     }
 
     #[test]
@@ -510,6 +755,7 @@ mod tests {
         let vars = variables(
             &params(ReleaseChannel::Lab),
             &versions(&template_dir()).unwrap(),
+            &[],
         )
         .unwrap();
         assert!(render_text("t", "{{nope}}", &vars).is_err());

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Edge-to-edge is enforced at targetSdk 36: draw under the cutout in every orientation. -->
-    <style name="EngineTheme" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.Engine" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowLayoutInDisplayCutoutMode">always</item>
     </style>

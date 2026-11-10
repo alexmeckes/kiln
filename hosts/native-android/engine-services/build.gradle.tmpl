@@ -1,0 +1,32 @@
+plugins {
+    id 'com.android.library'
+    id 'org.jetbrains.kotlin.android'
+}
+
+// The per-service registration seam (R3-R5): module and router interfaces, the registry and the
+// table router. Host modules compile into the app and depend on this module only.
+android {
+    namespace 'engine.services'
+    compileSdk {{compile_sdk}}
+    buildToolsVersion '{{build_tools}}'
+
+    defaultConfig {
+        minSdk {{min_sdk}}
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests {
+            // The seam test subclasses Activity and Application, whose stub constructors do nothing.
+            returnDefaultValues = true
+        }
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:{{junit}}'
+}

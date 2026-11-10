@@ -1,5 +1,6 @@
 plugins {
     id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
 }
 
 android {
@@ -14,6 +15,7 @@ android {
         targetSdk {{target_sdk}}
         versionCode {{version_code}}
         versionName '{{version_name}}'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         ndk {
             abiFilters 'arm64-v8a'
             debugSymbolLevel 'FULL'
@@ -38,16 +40,22 @@ android {
 
     // lintVital would resolve com.android.tools.lint:lint-gradle from Google Maven inside
     // bundleInternal. The warm-up builds only the lab variant and never caches it, so the
-    // offline internal export would fail. The host is a few dozen lines of Java.
+    // offline internal export would fail. The host is a few hundred lines of Kotlin.
     lint {
         checkReleaseBuilds false
     }
 
+{{#if lab}}
+    // `connectedLabAndroidTest` runs the instrumented tests against the lab build.
+    testBuildType 'lab'
+
+{{/if}}
     signingConfigs {
 {{#if lab}}
-        // Development key of the exporting project, as for the development APK.
+        // Development key of the exporting project, as for the development APK. Export leaves a
+        // copy in the project (lab.keystore) so the project builds and tests offline by itself.
         lab {
-            storeFile file(System.getenv('ENGINE_ANDROID_LAB_KEYSTORE'))
+            storeFile file(System.getenv('ENGINE_ANDROID_LAB_KEYSTORE') ?: "$rootDir/lab.keystore")
             storePassword 'android'
             keyAlias 'androiddebugkey'
             keyPassword 'android'
@@ -69,15 +77,29 @@ android {
         lab {
             debuggable true
             minifyEnabled false
+            proguardFiles 'proguard-rules.pro'
             signingConfig signingConfigs.lab
+            // engine-services has the stock debug and release variants only.
+            matchingFallbacks = ['debug']
         }
 {{/if}}
 {{#if internal}}
         internal {
             debuggable false
             minifyEnabled false
+            proguardFiles 'proguard-rules.pro'
             signingConfig signingConfigs.internal
+            matchingFallbacks = ['release']
         }
 {{/if}}
     }
+}
+
+dependencies {
+    implementation project(':engine-services')
+    implementation 'androidx.activity:activity:{{activity}}'
+    implementation 'androidx.core:core:{{core}}'
+    implementation 'androidx.core:core-splashscreen:{{core_splashscreen}}'
+    androidTestImplementation 'androidx.test:runner:{{test_runner}}'
+    androidTestImplementation 'androidx.test.ext:junit:{{test_ext_junit}}'
 }

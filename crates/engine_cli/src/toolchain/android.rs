@@ -28,8 +28,26 @@ fn error(message: impl Into<String>) -> CliError {
     CliError::new("android_build", message, json!({}))
 }
 
+/// W2: the generated wrapper's whole source. The macro defines the twenty `engine_host_*` symbols
+/// and `JNI_OnLoad` (and, while the winit host exists, the `android_main` of the development APK).
+const WRAPPER_SOURCE: &str = "engine_desktop::engine_host_exports!(Some(game::application));\n";
+
 fn android_manifest(native: &str) -> Result<String, CliError> {
     let mut manifest: toml::Value = toml::from_str(native).map_err(|e| error(e.to_string()))?;
+    // W3, A11: a Rust panic must become the ABI's `panic` fault, so the profile keeps unwinding.
+    // Export refuses `abort` and never rewrites the profile.
+    let panic = manifest
+        .get("profile")
+        .and_then(|profile| profile.get("release"))
+        .and_then(|release| release.get("panic"))
+        .and_then(toml::Value::as_str);
+    if panic == Some("abort") {
+        return Err(CliError::new(
+            "android_panic_abort",
+            "The release profile sets panic = \"abort\"; the Android host needs panic = \"unwind\" to report faults",
+            json!({"profile":"release","panic":"abort"}),
+        ));
+    }
     let table = manifest
         .as_table_mut()
         .ok_or_else(|| error("Invalid wrapper manifest"))?;
@@ -95,7 +113,7 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
         let directory = project.join(".engine/android-player");
         fs::create_dir_all(directory.join("src")).map_err(|e| CliError::io(&directory, e))?;
         crate::store::atomic_write(&directory.join("Cargo.toml"), manifest.as_bytes())?;
-        crate::store::atomic_write(&directory.join("src/lib.rs"),b"#[unsafe(no_mangle)]\nfn android_main(app:engine_desktop::native::mobile::AndroidApp){engine_desktop::native::mobile::android_entry(app,Some(game::application));}\n")?;
+        crate::store::atomic_write(&directory.join("src/lib.rs"), WRAPPER_SOURCE.as_bytes())?;
         let original = read_bounded(&project.join("Cargo.lock"), 4 * 1024 * 1024)?;
         crate::store::atomic_write(&directory.join("Cargo.lock"), &original)?;
         let mut metadata = Command::new("cargo");
@@ -228,6 +246,50 @@ mod tests {
         let merged = android_rustflags(Some("-C opt-level=3"));
         assert_eq!(android_rustflags(Some(&merged)), merged);
     }
+    const ABORT_MANIFEST: &str = r#"
+[package]
+name="engine_native_application"
+version="0.1.0"
+[[bin]]
+name="engine-native"
+path="src/main.rs"
+[dependencies]
+game={path="/selected/game"}
+engine_desktop={path="/sdk/crates/engine_desktop",features=["native"],default-features=false}
+[profile.release]
+panic="abort"
+"#;
+
+    #[test]
+    fn android_wrapper_exports_abi_and_jni_onload() {
+        // The wrapper source is exactly the macro call (W2); the macro emits the ABI symbols and
+        // JNI_OnLoad (checked against the built library by hosts/abi/check_abi.py --library).
+        assert_eq!(
+            WRAPPER_SOURCE,
+            "engine_desktop::engine_host_exports!(Some(game::application));\n"
+        );
+        let macro_source = include_str!("../../../engine_desktop/src/native/mobile/ffi.rs");
+        let jni_source = include_str!("../../../engine_desktop/src/native/mobile/jni.rs");
+        assert!(macro_source.contains("$crate::__engine_host_jni!($factory);"));
+        assert!(jni_source.contains("pub extern \"system\" fn JNI_OnLoad"));
+        let manifest =
+            android_manifest(ABORT_MANIFEST.replace("abort", "unwind").as_str()).unwrap();
+        let parsed: toml::Value = toml::from_str(&manifest).unwrap();
+        assert_eq!(parsed["lib"]["name"].as_str(), Some("engine_android"));
+        assert_eq!(parsed["lib"]["crate-type"][0].as_str(), Some("cdylib"));
+        assert_eq!(
+            parsed["profile"]["release"]["panic"].as_str(),
+            Some("unwind")
+        );
+        assert_eq!(
+            parsed["dependencies"]["engine_desktop"]["features"][0].as_str(),
+            Some("mobile")
+        );
+        // W3: panic = "abort" is refused, not rewritten.
+        let refused = android_manifest(ABORT_MANIFEST).unwrap_err();
+        assert_eq!(refused.code, "android_panic_abort");
+    }
+
     #[test]
     fn android_wrapper_preserves_game_features_profiles_and_patches() {
         let native = r#"

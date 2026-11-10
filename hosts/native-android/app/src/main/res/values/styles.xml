@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="EngineTheme" parent="android:Theme.Material.NoActionBar">
+    <!-- The window theme after the splash. -->
+    <style name="Theme.Engine" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <!-- The starting theme: the splash is held until the engine presents its first frame (C3). -->
+    <style name="Theme.Engine.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@android:color/black</item>
+        <item name="postSplashScreenTheme">@style/Theme.Engine</item>
     </style>
 </resources>

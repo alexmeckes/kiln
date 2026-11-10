@@ -2,22 +2,27 @@
 
 A pinned Gradle project that `engine export --target android --package aab` renders per game
 (see [mobile exports](../../docs/mobile-exports.md#gradle-route-aab) and the
-[release pipeline](../../docs/release-pipeline.md#android-packaging)). Files ending in `.tmpl` have
+[release pipeline](../../docs/release-pipeline.md#android-packaging)). The shell is Kotlin: an
+`EngineActivity` that drives MobileCore through the [Engine Embedding ABI](../../docs/mobile-hosts.md)
+over the JNI layer of `crates/engine_desktop/src/native/mobile/jni.rs`. Files ending in `.tmpl` have
 `{{name}}` placeholders replaced and `{{#if name}}` blocks kept or dropped; everything else is
 copied as is. `README.md` and `versions.toml` are not copied into the project.
 
 | File | Role |
 | --- | --- |
-| `versions.toml` | Pins: Gradle, AGP, compile/target/min SDK, build-tools, NDK, JDK. Recorded in `export-manifest.json`. |
-| `settings.gradle`, `build.gradle.tmpl`, `gradle.properties` | Root project (Java only: no Kotlin plugin in v0). |
-| `app/build.gradle.tmpl` | `lab` (debuggable, development key) and `internal` (upload key from `ENGINE_ANDROID_UPLOAD_*`) build types, uncompressed native libraries and assets. |
-| `app/src/main/AndroidManifest.xml.tmpl` | `hasCode="true"`, `EngineApplication`, the unchanged `android.app.NativeActivity` with `engine_android`. |
-| `app/src/main/java/engine/host/EngineApplication.java` | Reports system-bar and cutout insets to Rust (`nativeInsets`), then starts `EngineModules`. |
-| `app/src/main/java/engine/host/EngineModules.java.tmpl` | Generated; v0 starts no host module. |
-| `app/src/main/res/values*/styles.xml` | `EngineTheme`; the cutout mode `always` applies from API 30. |
+| `versions.toml` | Pins: Gradle, AGP, compile/target/min SDK, build-tools, NDK, JDK, Kotlin, `androidx.activity`, `androidx.core`, `core-splashscreen`, JUnit and the AndroidX test runner. Recorded in `export-manifest.json`. |
+| `settings.gradle`, `build.gradle.tmpl`, `gradle.properties` | Root project: modules `:app` and `:engine-services`, the Kotlin plugin, AndroidX on. |
+| `app/build.gradle.tmpl` | `lab` (debuggable, development key, `testBuildType`) and `internal` (upload key from `ENGINE_ANDROID_UPLOAD_*`) build types, uncompressed native libraries and assets, the `engine-services` dependency. |
+| `app/proguard-rules.pro` | R8 keeps `engine.host.**` (J1) and `engine.services.**`. |
+| `app/src/main/AndroidManifest.xml.tmpl` | `hasCode="true"`, the exported `singleTask` launcher `engine.host.EngineActivity`, the starting theme, `engine.dev_diagnostics` from the channel. |
+| `app/src/main/kotlin/engine/host/` | `EngineActivity` (surface, frames, insets, back, lifecycle), `EngineHost` (the only caller of `EngineNative`), `EngineNative` (J1/J2), `EngineCallbacks` (J3), `EngineConfig`, `HostClock` (B6), `HostObservers` (environment, clock changes, audio focus), `FaultView`. |
+| `app/src/main/kotlin/engine/host/GeneratedModules.kt.tmpl` | Generated from the enabled modules' `register` keys (sorted ids); empty without modules. Never edited by hand. |
+| `app/src/androidTest/kotlin/engine/host/EngineNativeBindingTest.kt` | Calls every native once against the bundled sample and checks the statuses of A7-A10 (`connectedLabAndroidTest`). |
+| `engine-services/` | The registration seam: `EngineModule`, `EngineModuleContext`, `Registry`, `ServiceRouter`/`TableRouter`; JVM test `RegistrySeamTest`. |
+| `app/src/main/res/values*/styles.xml` | `Theme.Engine.Starting` (splash, `postSplashScreenTheme`) and `Theme.Engine`; the cutout mode is `shortEdges` from API 28 and `always` from API 30. |
 
-The export adds `app/src/main/assets/` (verified content), `app/src/main/jniLibs/arm64-v8a/libengine_android.so`
-and, after the build, removes the `build/` and `.gradle/` directories.
+The export adds `app/src/main/assets/` (verified content), `app/src/main/jniLibs/arm64-v8a/libengine_android.so`,
+a `lab.keystore` copy for the lab channel and, after the build, removes the `build/` and `.gradle/` directories.
 
 ## Gradle wrapper (developer approval I-7)
 
@@ -39,10 +44,11 @@ jar. A change of the `gradle` pin regenerates the wrapper the same way, with the
 
 `cargo run -p engine_cli -- android-gradle-warmup` renders this template into a temporary project, runs its
 wrapper **online** for `bundleLab` and `packageLabUniversalApk` (which downloads the Gradle distribution,
-the Android Gradle Plugin and the task-time tools such as aapt2 and bundletool into `~/.gradle`; this is
-the I-7 download) and discards the result. Set `JAVA_HOME` (JDK 17) and `ANDROID_HOME` first. Running
-`./gradlew help` or `:app:dependencies` here would not do this: the root and app build scripts are only
-`.tmpl` files until rendered, so no plugin is applied and nothing is cached.
+the Android Gradle Plugin, the Kotlin Gradle plugin, AndroidX and the task-time tools such as aapt2 and
+bundletool into `~/.gradle`; this is the I-7 and I-MH2 download) and discards the result. Set `JAVA_HOME`
+(JDK 17) and `ANDROID_HOME` first. Running `./gradlew help` or `:app:dependencies` here would not do this:
+the root and app build scripts are only `.tmpl` files until rendered, so no plugin is applied and nothing is
+cached. The test artifacts (`junit`, `androidx.test`) are only fetched by the test tasks of a rendered project.
 
 After that, every `engine export --package aab` runs `gradlew --no-daemon --offline` and downloads nothing.
 `gradle.properties` sets `android.builder.sdkDownload=false`, so a missing SDK component fails the build
@@ -55,11 +61,26 @@ and by the template identity.
 
 ## Insets
 
-At targetSdk 36 the window is edge-to-edge and the surface is full-bleed. `EngineApplication` sends the
-union of the system bars and the display cutout in physical pixels on every change; the Rust platform
-adapter pads its UI by them (`content_rect`). Before the first report the activity's own rectangle is used.
+At targetSdk 36 the window is edge-to-edge and the surface is full-bleed. `EngineActivity` hides the status
+bar (transient on a swipe), keeps the navigation bar, and on every insets change reports the union of the
+system bars and the display cutout as the safe area, and the system gestures as the gesture area, to
+`engine_host_insets` in surface pixels; MobileCore pads its UI by them (`content_rect`).
 
-## Not in v0
+## Launching
 
-`EngineActivity`, Choreographer pacing, predictive back, the registration seam, the fragment merger,
-host modules (and with them `lab.overlay_proxy`'s Android half), splash and backup rules.
+The launcher activity is `engine.host.EngineActivity`:
+
+```sh
+adb shell am start -n com.example.game/engine.host.EngineActivity
+adb shell am start -n com.example.game/engine.host.EngineActivity --es engine.lab "$REQUEST"
+```
+
+`scripts/mobile/launcher.py` resolves it from the installed app, so the check scripts also run the
+development APK (`android.app.NativeActivity`).
+
+## Not here yet
+
+Predictive back and the 16 KB checks (MH-04b), restore and recovery screens beyond Restart (MH-07),
+pacing policy and thermal-driven rates (MH-08), the production router and service bridge (MH-09), the
+fragment merger and host modules (REL-4; with them `lab.overlay_proxy`'s Android half), crash reporting
+(REL-9).

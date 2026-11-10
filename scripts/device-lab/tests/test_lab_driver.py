@@ -57,6 +57,11 @@ class Readings(unittest.TestCase):
         windows = f'  Window #5 Window{{abc u0 {APP}/android.app.NativeActivity}}:\n    mAttrs=...\n    Frames: parent=[0,0][1080,2400] frame=[0,63][1080,2400] x\n  Window #6 other'
         self.assertEqual(D.parse_window_origin(windows, APP), (0, 63))
         self.assertIsNone(D.parse_window_origin('nothing', APP))
+        # The template build's launcher activity (MH-04a) is found without naming it.
+        engine = windows.replace('android.app.NativeActivity', 'engine.host.EngineActivity')
+        self.assertEqual(D.parse_window_origin(engine, APP), (0, 63))
+        self.assertEqual(D.parse_window_origin(engine, APP, 'engine.host.EngineActivity'), (0, 63))
+        self.assertIsNone(D.parse_window_origin(engine, APP, 'android.app.NativeActivity'))
         self.assertEqual(D.parse_pid('1234 5678\n'), 1234)
         self.assertIsNone(D.parse_pid(''))
         log = (f'E AndroidRuntime: FATAL EXCEPTION: main\nE AndroidRuntime: Process: {APP}, PID: 9\n'

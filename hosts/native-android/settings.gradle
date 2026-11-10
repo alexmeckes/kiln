@@ -13,3 +13,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = 'engine-host'
 include ':app'
+include ':engine-services'
