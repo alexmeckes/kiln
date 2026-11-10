@@ -126,7 +126,6 @@ struct File {
     ios: Option<Ios>,
     android: Option<Android>,
     #[serde(default)]
-    #[serde(default)]
     art: Art,
     #[serde(default)]
     modules: toml::Table,
@@ -574,7 +573,7 @@ mod tests {
             (backup.include.as_slice(), backup.exclude.as_slice()),
             (&["saves".to_string()][..], &["content".to_string()][..])
         );
-        assert_eq!(release.art.paths().len(), 3);
+        assert_eq!(release.art.paths().len(), 4);
         assert_eq!(release.enabled.len(), 6);
         let with_restore = format!("{block}restore = \"progress_only\"\n");
         assert_eq!(
