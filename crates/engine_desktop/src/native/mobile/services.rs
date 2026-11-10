@@ -52,6 +52,16 @@ const MAX_QUEUE_MESSAGES: usize = 256;
 /// B2: the journal beside the slot records.
 const JOURNAL_FILE: &str = "platform.journal";
 
+/// The launch facts of an attach; `previous_exit` stays unknown until MH-07.
+fn launch(cold: bool) -> LaunchInfo {
+    LaunchInfo {
+        cold,
+        from_notification: None,
+        previous_exit: PreviousExit::Unknown,
+        adopted_cloud: false,
+    }
+}
+
 /// True until the first `Services::new` of the process claims it (a cold launch).
 static FIRST_HANDLE: AtomicBool = AtomicBool::new(true);
 
@@ -111,6 +121,14 @@ pub(crate) struct Services {
     /// True from a successful `attach` until the first `before_step` has admitted its facts:
     /// the session's own `begin_away` has measured the time away by then.
     first_step_pending: bool,
+    /// The `cold` value of the pending attach's `LaunchInfo`, kept for a re-attach.
+    attach_cold: bool,
+    /// Set by an ACTIVE entry, before the first step, since the pending attach.
+    entered_active: bool,
+    /// The host left ACTIVE again before the first step (EI-702).
+    left_active: bool,
+    /// `before_step` re-attaches before it admits anything (EI-702).
+    reattach: bool,
     cold: bool,
     error: Option<String>,
     clock_samples: u32,
@@ -205,6 +223,10 @@ impl Services {
             saves_dir,
             attached: false,
             first_step_pending: false,
+            attach_cold: false,
+            entered_active: false,
+            left_active: false,
+            reattach: false,
             cold: FIRST_HANDLE.swap(false, Ordering::Relaxed),
             error: None,
             clock_samples: 0,
@@ -221,6 +243,9 @@ impl Services {
     pub fn attach(&mut self, world: &EngineWorld, cb: &mut Callbacks) -> Result<()> {
         self.attached = false;
         self.first_step_pending = false;
+        self.entered_active = false;
+        self.left_active = false;
+        self.reattach = false;
         if engine_platform::view(world).is_none() {
             cb.log(
                 EH_LOG_INFO,
@@ -229,13 +254,8 @@ impl Services {
             return Ok(());
         }
         self.clock_sample(cb.read_clock());
-        let launch = LaunchInfo {
-            cold: self.cold,
-            from_notification: None,
-            previous_exit: PreviousExit::Unknown,
-            adopted_cloud: false,
-        };
-        match self.host.attach(world, launch) {
+        self.attach_cold = self.cold;
+        match self.host.attach(world, launch(self.cold)) {
             Ok(()) => {
                 self.attached = true;
                 self.first_step_pending = true;
@@ -283,6 +303,11 @@ impl Services {
         host_ms: u64,
     ) -> Result<()> {
         if self.attached {
+            if std::mem::take(&mut self.reattach) {
+                self.host
+                    .attach(world, launch(self.attach_cold))
+                    .map_err(|e| e.to_string())?;
+            }
             self.host
                 .before_step(world, input, host_ms)
                 .map_err(|e| e.to_string())?;
@@ -316,6 +341,13 @@ impl Services {
     }
     /// L4-L6: the effective state changed.
     pub fn lifecycle(&mut self, to: Effective) {
+        if self.first_step_pending {
+            if to == Effective::Active {
+                self.entered_active = true;
+            } else if self.entered_active {
+                self.left_active = true;
+            }
+        }
         self.host.host_fact(HostFact::Lifecycle(match to {
             Effective::Active => Lifecycle::Active,
             Effective::Inactive => Lifecycle::Inactive,
@@ -331,11 +363,18 @@ impl Services {
     /// its sample from `attach` still queued: the session's `begin_away` has measured the away
     /// from the restored `last_seen`, and a `Resumed` would reset that baseline to the sample, so
     /// the held sample then travels as a plain clock sample.
+    ///
+    /// A later ACTIVE entry still before the first step (the host left ACTIVE while loading)
+    /// makes the held sample the driver's clock and re-attaches with the same launch info
+    /// before that step (EI-702): the attach drops the unadmitted session and samples, so the
+    /// world measures one away from the restored `last_seen` to the latest sample.
     pub fn resumed(&mut self) {
         if !self.first_step_pending {
             self.host.host_fact(HostFact::Resumed {
                 from_notification: None,
             });
+        } else if self.left_active {
+            self.reattach = true;
         }
         if let Some(fact) = self.held_clock.take() {
             self.apply_clock(fact);

@@ -13,6 +13,8 @@ use std::ffi::{c_char, c_void};
 const SCENE: &str = "cb000000-0000-4000-8000-0000000000ff";
 const OWNER: &str = "cb000000-0000-4000-8000-000000000001";
 const MIN: i64 = 60_000;
+/// One engine tick (DT), the tolerance of every measured time.
+const TICK_MS: u64 = 17;
 
 thread_local! {
     static CLOCK: Cell<Option<EhClockSample>> = const { Cell::new(None) };
@@ -133,7 +135,10 @@ fn attach_delivers_clock_before_ready() {
     step(&mut services, &mut engine, &mut cb, &mut ms);
     let now = api::now(engine.world()).expect("a clock after the first step");
     let drift = now.utc_ms - 1_790_000_000_000;
-    assert!(drift < 1_000, "one tick of extrapolation, got {drift} ms");
+    assert!(
+        (0..=TICK_MS).contains(&drift),
+        "one tick of extrapolation, got {drift} ms"
+    );
     assert_eq!(now.utc_offset_min, -420);
     assert_eq!(now.trust, Trust::Device);
     assert_eq!(now.boot, services.last_clock.and_then(|c| c.boot));
@@ -191,7 +196,7 @@ fn away_after_resume_is_measured() {
         assert!(resumed < clock, "the sample follows lifecycle.resumed");
         let away = api::elapsed_since(engine.world(), &stamp).expect("elapsed");
         assert_eq!(away.basis, basis);
-        assert!(away.ms.abs_diff(21 * MIN as u64) <= 1_000, "{away:?}");
+        assert!(away.ms.abs_diff(21 * MIN as u64) <= TICK_MS, "{away:?}");
     }
 }
 
@@ -224,8 +229,43 @@ fn cold_relaunch_keeps_the_time_away() {
     step(&mut b, &mut engine, &mut cb, &mut ms);
     let facts = api::facts(engine.world());
     let away = facts.last_away.expect("last_away");
-    assert!(away.ms.abs_diff(21 * MIN as u64) <= 1_000, "{away:?}");
+    assert!(away.ms.abs_diff(21 * MIN as u64) <= TICK_MS, "{away:?}");
     assert!(facts.lifecycle.sessions > sessions);
+}
+
+#[test]
+fn leaving_active_before_the_first_step_keeps_the_whole_away() {
+    // EI-702: a cold relaunch enters ACTIVE, leaves it while still loading (no step has run),
+    // and comes back 30 min later in the same process.
+    let dir = tempfile::tempdir().unwrap();
+    let s0 = sample(1_790_000_000_000, 5_000, "b1");
+    let (mut a, mut engine, mut cb, mut ms) = attached(dir.path(), s0);
+    step(&mut a, &mut engine, &mut cb, &mut ms);
+    let sessions = api::facts(engine.world()).lifecycle.sessions;
+    drop(a);
+    let at = |min: i64| {
+        sample(
+            1_790_000_000_000 + min * MIN,
+            5_000 + (min * MIN) as u64,
+            "b1",
+        )
+    };
+    let mut cb = callbacks(Some(at(21)));
+    let mut b = Services::new(dir.path(), &info()).expect("services");
+    b.attach(engine.world(), &mut cb).expect("attach");
+    b.lifecycle(Effective::Active);
+    b.hold_clock(cb.read_clock());
+    b.resumed();
+    b.lifecycle(Effective::Background);
+    b.lifecycle(Effective::Active);
+    CLOCK.with(|c| c.set(Some(at(51))));
+    b.hold_clock(cb.read_clock());
+    b.resumed();
+    step(&mut b, &mut engine, &mut cb, &mut ms);
+    let facts = api::facts(engine.world());
+    let away = facts.last_away.expect("last_away");
+    assert!(away.ms.abs_diff(51 * MIN as u64) <= TICK_MS, "{away:?}");
+    assert_eq!(facts.lifecycle.sessions, sessions + 1);
 }
 
 #[test]
