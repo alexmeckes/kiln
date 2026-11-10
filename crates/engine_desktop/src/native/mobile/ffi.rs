@@ -174,8 +174,60 @@ mod inert {
         _: usize,
     ) {
     }
-    pub(super) unsafe extern "C" fn clock(_: *mut c_void, _: *mut EhClockSample) -> bool {
-        false
+    /// The dev adapters have no shell, so they act as one (M7) where the OS offers the clocks.
+    pub(super) unsafe extern "C" fn clock(_: *mut c_void, out: *mut EhClockSample) -> bool {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            // SAFETY: `out` is the `EhClockSample` that `Callbacks::read_clock` passes.
+            unsafe { fill_clock(&mut *out) }
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            let _ = out;
+            false
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    unsafe extern "C" {
+        /// Re-reads the zone, so a zone change shows at the next sample (the `libc` crate omits it).
+        fn tzset();
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    unsafe fn fill_clock(sample: &mut EhClockSample) -> bool {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let Ok(since_epoch) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+            return false;
+        };
+        sample.utc_ms = since_epoch.as_millis() as i64;
+        // SAFETY: plain libc time calls on locals; an all-zero `tm` and `timespec` are valid.
+        unsafe {
+            tzset();
+            let now: libc::time_t = libc::time(std::ptr::null_mut());
+            let mut local: libc::tm = std::mem::zeroed();
+            if libc::localtime_r(&now, &mut local).is_null() {
+                return false;
+            }
+            sample.utc_offset_min = (local.tm_gmtoff / 60) as i32;
+            // Android: `elapsedRealtime`, which counts sleep. Darwin's CLOCK_MONOTONIC does too.
+            #[cfg(target_os = "android")]
+            let clock = libc::CLOCK_BOOTTIME;
+            #[cfg(target_os = "ios")]
+            let clock = libc::CLOCK_MONOTONIC;
+            let mut ts: libc::timespec = std::mem::zeroed();
+            if libc::clock_gettime(clock, &mut ts) != 0 {
+                return false;
+            }
+            sample.monotonic_ms = (ts.tv_sec as u64) * 1000 + (ts.tv_nsec as u64) / 1_000_000;
+        }
+        sample.reserved = 0;
+        sample.boot_id = [0; 64];
+        #[cfg(target_os = "android")]
+        if let Ok(id) = std::fs::read_to_string("/proc/sys/kernel/random/boot_id") {
+            for (slot, byte) in sample.boot_id.iter_mut().zip(id.trim().bytes().take(63)) {
+                *slot = byte as c_char;
+            }
+        }
+        true
     }
     pub(super) unsafe extern "C" fn wake(_: *mut c_void) {}
 }
@@ -201,7 +253,7 @@ impl Callbacks {
             log_dropped: 0,
         }
     }
-    /// For hosts with no shell (the winit adapter): every callback is a no-op.
+    /// For hosts with no shell (the winit adapter): every callback is a no-op except the clock.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub fn inert() -> Self {
         Self::new(EhCallbacks {
@@ -307,7 +359,6 @@ impl Callbacks {
         Ok(())
     }
     /// C6/B6: `None` when the shell has no clock or returns an out-of-range sample.
-    #[allow(dead_code)] // MH-09 turns samples into `clock.sample` facts.
     pub fn read_clock(&mut self) -> Option<EhClockSample> {
         let read = self.raw.read_clock?;
         // SAFETY: an all-zero `EhClockSample` is valid.

@@ -194,21 +194,27 @@ impl Saves {
     /// written from, and never silently skipped over, a world complete validation rejects.
     /// `Sync` flushes the worker and writes here; `Background` captures the save and hands
     /// the serialize and write to the save worker.
-    fn write_exact(&mut self, rt: &mut PlayerRuntime, mode: WriteMode) -> Result<()> {
+    fn write_exact(
+        &mut self,
+        rt: &mut PlayerRuntime,
+        mode: WriteMode,
+        services: &mut Services,
+    ) -> Result<()> {
         rt.validate_full()?;
         match mode {
             WriteMode::Sync => {
                 // An earlier autosave must land first so it cannot overwrite this newer record.
                 self.flush();
-                rt.write_slot(&self.store, &self.app_id)
+                rt.write_slot(&self.store, &self.app_id)?;
             }
             WriteMode::Background => {
                 let save = rt.slot_save(&self.app_id)?;
                 self.worker.put(save);
                 self.queued += 1;
-                Ok(())
             }
         }
+        services.write_journal();
+        Ok(())
     }
     /// Wait for every queued autosave write.
     fn flush(&self) {
@@ -222,9 +228,9 @@ impl Saves {
     pub fn on_exit_active(
         &mut self,
         rt: &mut PlayerRuntime,
-        _services: &mut Services,
+        services: &mut Services,
     ) -> Result<()> {
-        self.write_exact(rt, WriteMode::Sync)
+        self.write_exact(rt, WriteMode::Sync, services)
     }
     pub fn poll(&mut self, _services: &mut Services) -> Result<()> {
         Ok(())
@@ -237,7 +243,7 @@ impl Saves {
         &mut self,
         active_ms: u64,
         rt: &mut PlayerRuntime,
-        _services: &mut Services,
+        services: &mut Services,
     ) -> Result<()> {
         if active_ms < self.next_autosave_ms {
             return Ok(());
@@ -247,7 +253,7 @@ impl Saves {
             return Ok(());
         }
         let started = Instant::now();
-        match self.write_exact(rt, WriteMode::Background) {
+        match self.write_exact(rt, WriteMode::Background, services) {
             Ok(()) => self.autosave_ms = Some(started.elapsed().as_secs_f64() * 1000.),
             Err(error) => {
                 eprintln!("engine-mobile: autosave failed: {error}");

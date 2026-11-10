@@ -1,13 +1,38 @@
-//! Platform services (H3, H7.3, H7.6; MH-09). The stub has no provider: inbound port events are
-//! validated, counted and dropped with one log line, and nothing is ever dispatched.
-use super::ffi::{Callbacks, EH_BUSY, EH_LOG_INFO, EH_OK, EhEnvironment};
-use crate::{Result, native::PlayerRuntime};
-use engine_core::InputState;
-use std::path::Path;
+//! Platform services (H3, H7.3, H7.6; MH-09a). One `PlatformHost` with no modules: it delivers
+//! the session, the clock samples and the lifecycle and resumed facts to the world and keeps the
+//! journal at `saves/platform.journal`. Inbound port events are validated, counted and dropped
+//! with one log line, and every request is answered `unsupported(platform)`.
+use super::{
+    ffi::{
+        Callbacks, EH_BUSY, EH_LOG_INFO, EH_LOG_WARN, EH_OK, EH_PLATFORM_ANDROID, EH_PLATFORM_IOS,
+        EhClockSample, EhEnvironment,
+    },
+    lifecycle::Effective,
+};
+use crate::Result;
+use engine_core::{EngineWorld, InputState};
+use engine_platform::wire::{
+    ClockSample, DeviceClass, MAX_INT, Outcome, Platform, PreviousExit, Trust, UnsupportedReason,
+};
+use engine_platform_host::bindings::{Bindings, Channel, Profile};
+use engine_platform_host::host::{INTERNAL_REQUEST_BASE, journal::Journal};
+use engine_platform_host::port::{self, ProviderEvent, ResultEvent};
+use engine_platform_host::{
+    AppInfo, Capabilities, HostConfig, HostFact, HostMode, JournalWrite, LaunchInfo, Lifecycle,
+    PlatformHost, PlatformProvider,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+use uuid::Uuid;
 
 /// What `PlatformHost::new` needs from the configuration (B2).
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // read by MH-09
+#[allow(dead_code)] // `device_model` and `modules_json` are read by MH-09a
 pub(crate) struct HostInfo {
     pub platform: u32,
     pub device_class: u32,
@@ -18,22 +43,201 @@ pub(crate) struct HostInfo {
     pub locale: String,
     pub modules_json: String,
 }
-/// The durable view captured with a progress write (B5); `()` until MH-09.
+/// The durable view captured with a progress write (B5); `()` until MH-07.
 #[allow(dead_code)]
 pub(crate) type CommitBasis = ();
 
 /// B4: the inbound queue holds at most 256 messages and 4 MiB.
 const MAX_QUEUE_MESSAGES: usize = 256;
+/// B2: the journal beside the slot records.
+const JOURNAL_FILE: &str = "platform.journal";
+
+/// True until the first `Services::new` of the process claims it (a cold launch).
+static FIRST_HANDLE: AtomicBool = AtomicBool::new(true);
+
+/// The provider of a host with no SDK modules: no service is available and every request
+/// the game makes is answered `unsupported(platform)`.
+#[derive(Default)]
+struct NoModules {
+    events: Vec<ProviderEvent>,
+}
+impl PlatformProvider for NoModules {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::none()
+    }
+    fn begin_session(&mut self, _: &port::BeginSession) {}
+    fn dispatch(&mut self, r: &port::OutboundRequest) {
+        // The driver finishes its own internal requests itself.
+        if r.id < INTERNAL_REQUEST_BASE {
+            self.events.push(ProviderEvent::Result(ResultEvent {
+                id: r.id,
+                outcome: Outcome::unsupported(UnsupportedReason::Platform),
+            }));
+        }
+    }
+    fn reconcile(&mut self, _: &port::Desired) {}
+    fn effect(&mut self, _: &port::Effect) {}
+    fn refresh(&mut self, _: &port::Refresh) {}
+    fn finish(&mut self, _: &port::Finish) {}
+    fn poll(&mut self, sink: &mut Vec<ProviderEvent>) {
+        sink.append(&mut self.events);
+    }
+}
+
+/// `PlatformHost` owns a `Box<dyn PlatformProvider>` and the trait has no `Send` bound
+/// (EI filed), so the host is not `Send` although the handle moves from the prepare thread to
+/// the binding thread (T2).
+struct SendHost(PlatformHost);
+// SAFETY: the only non-auto-`Send` part of `PlatformHost` is its provider, which here is always
+// `NoModules` (a `Vec` of owned events); the driver holds no `Rc`, cell or raw pointer.
+unsafe impl Send for SendHost {}
+impl std::ops::Deref for SendHost {
+    type Target = PlatformHost;
+    fn deref(&self) -> &PlatformHost {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for SendHost {
+    fn deref_mut(&mut self) -> &mut PlatformHost {
+        &mut self.0
+    }
+}
 
 pub(crate) struct Services {
+    host: SendHost,
+    /// The `saves/` directory that holds the journal.
+    saves_dir: PathBuf,
+    attached: bool,
+    cold: bool,
+    error: Option<String>,
+    clock_samples: u32,
+    last_clock: Option<ClockSample>,
+    held_clock: Option<ClockSample>,
+    /// A journal image whose write failed, kept for the next `write_journal`.
+    unwritten: Option<JournalWrite>,
+    journal_version: Option<u64>,
+    journal_failures: u32,
     dropped: u32,
 }
-impl Services {
-    pub fn new(_data_dir: &Path, _info: &HostInfo) -> Result<Self> {
-        Ok(Self { dropped: 0 })
+
+/// B6: the sample as a `clock.sample` fact, `None` when out of range.
+fn clock_fact(sample: &EhClockSample) -> Option<ClockSample> {
+    let utc_ms = u64::try_from(sample.utc_ms)
+        .ok()
+        .filter(|v| *v <= MAX_INT)?;
+    if sample.monotonic_ms > MAX_INT {
+        return None;
     }
-    /// The binding call (B2): sends `begin_session` to every module.
-    pub fn attach(&mut self, _rt: &PlayerRuntime, _cb: &mut Callbacks) -> Result<()> {
+    // `c_char` is `u8` or `i8` by target.
+    #[allow(clippy::unnecessary_cast)]
+    let id: Vec<u8> = sample
+        .boot_id
+        .iter()
+        .take_while(|c| **c != 0)
+        .map(|c| *c as u8)
+        .collect();
+    let boot = (!id.is_empty()).then(|| {
+        let digest = Sha256::digest(&id);
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        uuid::Builder::from_custom_bytes(bytes).into_uuid()
+    });
+    Some(ClockSample {
+        utc_ms,
+        utc_offset_min: sample.utc_offset_min,
+        monotonic_ms: sample.monotonic_ms,
+        boot,
+        trust: Trust::Device,
+    })
+}
+
+impl Services {
+    pub fn new(data_dir: &Path, info: &HostInfo) -> Result<Self> {
+        let saves_dir = data_dir.join("saves");
+        let config = HostConfig {
+            mode: HostMode::Live,
+            platform: match info.platform {
+                EH_PLATFORM_IOS => Platform::Ios,
+                EH_PLATFORM_ANDROID => Platform::Android,
+                _ => Platform::Desktop,
+            },
+            channel: Channel::Internal,
+            profile: if cfg!(debug_assertions) {
+                Profile::Dev
+            } else {
+                Profile::Release
+            },
+            budget_messages: 8,
+            bindings: Bindings::default(),
+            app: AppInfo {
+                app_version: info.app_version.clone(),
+                build: info.build,
+                os: info.os_version.clone(),
+                device_class: match info.device_class {
+                    1 => DeviceClass::Phone,
+                    2 => DeviceClass::Tablet,
+                    3 => DeviceClass::Desktop,
+                    _ => DeviceClass::Unknown,
+                },
+                locale: info.locale.clone(),
+                test_mode: false,
+            },
+            entropy: *Uuid::new_v4().as_bytes(),
+        };
+        // An unreadable or corrupt journal gives a fresh one inside the driver.
+        let journal = fs::read(saves_dir.join(JOURNAL_FILE)).ok();
+        let mut host = PlatformHost::new(config, journal, Box::new(NoModules::default()))
+            .map_err(|e| e.to_string())?;
+        // L1: a new handle starts INACTIVE.
+        host.host_fact(HostFact::Lifecycle(Lifecycle::Inactive));
+        Ok(Self {
+            host: SendHost(host),
+            saves_dir,
+            attached: false,
+            cold: FIRST_HANDLE.swap(false, Ordering::Relaxed),
+            error: None,
+            clock_samples: 0,
+            last_clock: None,
+            held_clock: None,
+            unwritten: None,
+            journal_version: None,
+            journal_failures: 0,
+            dropped: 0,
+        })
+    }
+    /// The binding call (B2): the clock sample, then the session. A game the empty bindings do
+    /// not satisfy keeps running unattached, with no offline credit.
+    pub fn attach(&mut self, world: &EngineWorld, cb: &mut Callbacks) -> Result<()> {
+        self.attached = false;
+        if engine_platform::view(world).is_none() {
+            cb.log(
+                EH_LOG_INFO,
+                "platform host: the game has no platform plugin",
+            );
+            return Ok(());
+        }
+        self.clock_sample(cb.read_clock());
+        let launch = LaunchInfo {
+            cold: self.cold,
+            from_notification: None,
+            previous_exit: PreviousExit::Unknown,
+            adopted_cloud: false,
+        };
+        match self.host.attach(world, launch) {
+            Ok(()) => {
+                self.attached = true;
+                self.error = None;
+            }
+            Err(error) => {
+                let message = error.to_string();
+                cb.log(
+                    EH_LOG_WARN,
+                    &format!("platform host: attach failed: {message}"),
+                );
+                self.error = Some(message);
+            }
+        }
+        self.cold = false;
         Ok(())
     }
     /// B1, B4: one inbound `engine.platform.port@1` message, already bounded to 64 KiB by the ABI.
@@ -47,52 +251,159 @@ impl Services {
         Ok(EH_OK)
     }
     /// H3: every frame, every state.
-    pub fn pump(&mut self, _rt: &PlayerRuntime, _host_ms: u64, cb: &mut Callbacks) -> Result<()> {
+    pub fn pump(&mut self, world: &EngineWorld, host_ms: u64, cb: &mut Callbacks) -> Result<()> {
         if std::mem::take(&mut self.dropped) > 0 {
             cb.log(
                 EH_LOG_INFO,
                 "port event(s) dropped: no platform provider is registered",
             );
         }
+        if self.attached {
+            self.host.pump(world, host_ms).map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
     pub fn before_step(
         &mut self,
-        _rt: &PlayerRuntime,
-        _input: &mut InputState,
-        _host_ms: u64,
+        world: &EngineWorld,
+        input: &mut InputState,
+        host_ms: u64,
     ) -> Result<()> {
+        if self.attached {
+            self.host
+                .before_step(world, input, host_ms)
+                .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
     pub fn after_step(
         &mut self,
-        _rt: &PlayerRuntime,
-        _host_ms: u64,
+        world: &EngineWorld,
+        host_ms: u64,
         _cb: &mut Callbacks,
     ) -> Result<()> {
+        if self.attached {
+            self.host
+                .after_step(world, host_ms)
+                .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
-    pub fn step_failed(&mut self) {}
-    pub fn suspend(&mut self, _rt: &PlayerRuntime) -> Result<()> {
+    pub fn step_failed(&mut self) {
+        if self.attached {
+            self.host.step_failed();
+        }
+    }
+    pub fn suspend(&mut self, world: &EngineWorld) -> Result<()> {
+        if self.attached {
+            self.host.suspend(world).map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
-    pub fn resumed(&mut self) {}
+    /// L4-L6: the effective state changed.
+    pub fn lifecycle(&mut self, to: Effective) {
+        self.host.host_fact(HostFact::Lifecycle(match to {
+            Effective::Active => Lifecycle::Active,
+            Effective::Inactive => Lifecycle::Inactive,
+            Effective::Obscured => Lifecycle::Obscured,
+            Effective::Background => Lifecycle::Background,
+        }));
+    }
+    /// L6: `lifecycle.resumed` makes the world forget its clock sample and measure the time away
+    /// from the next `clock.sample` (`engine_platform` `begin_away`), so the fresh sample read at
+    /// ACTIVE entry (`hold_clock`) travels after it.
+    pub fn resumed(&mut self) {
+        self.host.host_fact(HostFact::Resumed {
+            from_notification: None,
+        });
+        if let Some(fact) = self.held_clock.take() {
+            self.apply_clock(fact);
+        }
+    }
+    /// B6: a fresh `clock.sample`; a missing or out-of-range sample is dropped.
+    pub fn clock_sample(&mut self, sample: Option<EhClockSample>) {
+        if let Some(fact) = sample.as_ref().and_then(clock_fact) {
+            self.apply_clock(fact);
+        }
+    }
+    /// The sample of an ACTIVE entry, queued by the `resumed` that follows it.
+    pub fn hold_clock(&mut self, sample: Option<EhClockSample>) {
+        self.held_clock = sample.as_ref().and_then(clock_fact);
+    }
+    fn apply_clock(&mut self, fact: ClockSample) {
+        self.host.host_fact(HostFact::Clock(fact));
+        self.clock_samples = self.clock_samples.saturating_add(1);
+        self.last_clock = Some(fact);
+    }
     pub fn environment(&mut self, _env: &EhEnvironment) {}
-    pub fn clock_changed(&mut self) {}
-    /// L2: true while a provider overlay is open. Always false until MH-09 / MH-10.
+    /// L2: true while a provider overlay is open. Always false until MH-09a / MH-10.
     pub fn overlay_open(&self) -> bool {
         false
     }
-    #[allow(dead_code)] // MH-09 / MH-07
+    #[allow(dead_code)] // MH-09a / MH-07
     pub fn take_flush_request(&mut self) -> Option<u64> {
         None
     }
     #[allow(dead_code)] // MH-07
-    pub fn commit_basis(&self, _rt: &PlayerRuntime) -> Result<CommitBasis> {
+    pub fn commit_basis(&self, _world: &EngineWorld) -> Result<CommitBasis> {
         Ok(())
     }
     #[allow(dead_code)] // MH-07
     pub fn committed(&mut self, _slot: u8, _basis: CommitBasis) -> Result<()> {
         Ok(())
     }
+    /// Written after every exact-slot write. A failure keeps the image for the next call and is
+    /// counted: the slot write already succeeded, so this never returns an error.
+    pub fn write_journal(&mut self) {
+        let fresh = self.host.take_journal_write();
+        if fresh.is_some() {
+            self.unwritten = None;
+        }
+        // A fresh journal is not dirty, so the driver never writes the instance id by itself.
+        let seed = || {
+            let mut journal = Journal::fresh(self.host.instance());
+            journal.mark_dirty();
+            journal.take_write()
+        };
+        let Some(image) = fresh.or_else(|| self.unwritten.take()).or_else(|| {
+            (!self.saves_dir.join(JOURNAL_FILE).is_file())
+                .then(seed)
+                .flatten()
+        }) else {
+            return;
+        };
+        let written = fs::create_dir_all(&self.saves_dir)
+            .map_err(|e| e.to_string())
+            .and_then(|()| {
+                crate::lab_core::write_atomic_bytes(&self.saves_dir, JOURNAL_FILE, &image.bytes)
+            });
+        match written {
+            Ok(()) => {
+                self.host.journal_persisted(image.version);
+                self.journal_version = Some(image.version);
+            }
+            Err(error) => {
+                if self.unwritten.is_none() {
+                    eprintln!("engine-mobile: journal write failed: {error}");
+                }
+                self.journal_failures += 1;
+                self.unwritten = Some(image);
+            }
+        }
+    }
+    pub fn report(&self) -> Value {
+        json!({
+            "attached": self.attached,
+            "error": self.error,
+            "instance": self.host.instance().to_string(),
+            "clock_samples": self.clock_samples,
+            "last_clock": self.last_clock,
+            "journal_version": self.journal_version,
+            "journal_failures": self.journal_failures,
+        })
+    }
 }
+
+#[cfg(test)]
+#[path = "services_tests.rs"]
+mod tests;
