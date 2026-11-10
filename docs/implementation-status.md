@@ -1227,3 +1227,7 @@ and upload only the 64x64-pixel tiles that differ, drawing the overlay at an int
 from the safe-area origin. Aliased fonts and nearest images are package settings. The
 `[ui.raster]` release-manifest table waits for the release manifest; until then the setting is
 written by hand in `desktop.json`. Hardware crispness checks on phones are not claimed.
+
+## Platform commit barrier: restorable slots (EI-438-C, Nov 9, 2026)
+
+The `engine_platform_host` driver, the `durable_view_of_progress` helper and the `DeviceLife` mock implement the EI-438 amendment (approved Nov 9, 2026 under the developer's delegation): `committed(&[(slot, &view)])` takes one save job and compacts once, `restorable_slots` replaces the retained set at each launch with views decoded from each slot's own envelope, `slot_retired` follows the slot's removal, and reward compaction is bounded by the running world's mark and waits for `restorable_slots` and `attach`. The mock lost its `unreported_commit` flag; the property gained the `J5` and `J5-live` oracles and three events (`PairSaveKilledBeforeCommit`, `RotatePairSave`, `RetireSlotWhileDown`), and crash windows cw18 and cw19 are in `crates/engine_platform_host/tests/crash_windows.rs`. MobileCore (MH-07 with MH-09a), the desktop player (PS-7) and the web host (PS-8) make the host calls later. Until then `engine_web` never calls `restorable_slots`, so it compacts no rewards, as today.

@@ -28,5 +28,6 @@ pub mod port;
 pub use host::provider::{Capabilities, PlatformProvider};
 pub use host::{
     AppInfo, HostConfig, HostError, HostFact, HostMode, JournalWrite, LaunchInfo, Lifecycle,
-    LiveOps, LoggedRequest, PlatformHost, config_revision, peek_live_ops, transaction_id,
+    LiveOps, LoggedRequest, PlatformHost, config_revision, durable_view_of_progress, peek_live_ops,
+    transaction_id,
 };

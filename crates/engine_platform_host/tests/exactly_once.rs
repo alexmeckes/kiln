@@ -118,7 +118,9 @@ fn assert_clean(tag: Option<&str>) {
                 .iter()
                 .filter(|v| match tag {
                     Some(tag) => v.starts_with(&format!("{tag}:")),
-                    None => !["I3:", "I5:", "I6:"].iter().any(|t| v.starts_with(t)),
+                    None => !["I3:", "I5:", "I6:", "J5:", "J5-live:"]
+                        .iter()
+                        .any(|t| v.starts_with(t)),
                 })
                 .cloned()
                 .collect(),
@@ -239,6 +241,8 @@ fn seeded_schedule_covers_every_event_kind() {
         "ProgressSave",
         "ProgressSaveKilledBeforeWrite",
         "ProgressSaveKilledBeforeCommit",
+        "PairSaveKilledBeforeCommit",
+        "RotatePairSave",
         "ExactSave",
         "RollbackCurrent",
         "RollbackPrevious",
@@ -247,6 +251,7 @@ fn seeded_schedule_covers_every_event_kind() {
         "Away",
         "ReorderCallbacks",
         "RetireSlot",
+        "RetireSlotWhileDown",
         "Reinstall",
     ] {
         assert!(kinds.contains(expected), "no {expected} in {kinds:?}");
@@ -361,7 +366,7 @@ fn unsafe_remote_config_does_not_stall_the_lane() {
 }
 
 /// Regression (EI-435, seed 2796 of the 10,000-case run): a progress write killed before its
-/// commit is still a restorable slot, so the restore from it reports the commit and the
+/// commit is still a restorable slot, so the launch set reports it (EI-438) and the
 /// journal keeps every grant above its mark. A later save, then the loss of that newer save
 /// (rollback to the previous slot), finds the reward granted between them again.
 #[test]
@@ -376,6 +381,95 @@ fn rollback_to_a_slot_whose_commit_was_lost_keeps_later_grants() {
     let report = run_case(2796, &schedule).expect("run");
     assert!(report.violations.is_empty(), "{:#?}", report.violations);
     assert!(report.restores.contains(&Restore::Progress(0)));
+}
+
+/// EI-438, J5(c): a progress write and an exact write of one job land and the process dies
+/// before `committed`. The launch takes the exact path, yet `restorable_slots` lists the
+/// progress slot from its own envelope, so the grants earned afterwards survive an update
+/// and a fallback to that slot.
+#[test]
+fn unreported_slot_behind_an_exact_save_keeps_later_grants() {
+    let schedule: Schedule = vec![
+        press(10, "ask_feast"),
+        press(30, "drain"),
+        at(40, LifeEvent::PairSaveKilledBeforeCommit),
+        press(60, "ask_feast"),
+        press(80, "ask_feast"),
+        press(100, "drain"),
+        at(110, LifeEvent::ProgressSave),
+        at(130, LifeEvent::AppUpdate { to_build: 1 }),
+        at(150, LifeEvent::RollbackPrevious),
+    ];
+    let report = run_case(1, &schedule).expect("run");
+    assert!(report.violations.is_empty(), "{:#?}", report.violations);
+    assert!(
+        report.restores.contains(&Restore::Exact),
+        "{:?}",
+        report.restores
+    );
+    assert!(report.j5_added > 0, "the launch set listed an unknown slot");
+}
+
+/// EI-438, J5 live-world bound: a rotation job after a rollback reports a copied slot and the
+/// capture in one call, before the world has re-injected the journal's later rewards; the
+/// restore of the rotated `auto` afterwards still finds every one.
+#[test]
+fn rotated_copy_above_a_restored_world_keeps_grants() {
+    let schedule: Schedule = vec![
+        at(3, LifeEvent::ProgressSave),
+        press(10, "ask_feast"),
+        at(20, LifeEvent::ProgressSave),
+        press(30, "ask_feast"),
+        at(40, LifeEvent::ProgressSave),
+        press(50, "ask_feast"),
+        at(60, LifeEvent::ProgressSave),
+        press(70, "ask_feast"),
+        at(80, LifeEvent::ProgressSave),
+        press(90, "drain"),
+        at(100, LifeEvent::RollbackPrevious),
+        at(100, LifeEvent::RotatePairSave),
+        press(110, "drain"),
+        at(140, LifeEvent::Kill),
+        press(160, "drain"),
+    ];
+    let report = run_case(1, &schedule).expect("run");
+    assert!(report.violations.is_empty(), "{:#?}", report.violations);
+    assert!(report.j5_rotate > 0, "the rotation reported a copy");
+}
+
+/// EI-438: the J5 oracles over every case. `J5` (safety): no reward above the lowest bound
+/// of the running world, each held slot and the exact slot is ever compacted. `J5-live`
+/// (liveness): no committed reward at or below the lowest driver-visible bound is kept.
+/// Prints how many cases armed each way the oracle can matter.
+#[test]
+fn restorable_slots_bound_compaction() {
+    assert_clean(Some("J5"));
+    assert_clean(Some("J5-live"));
+    let count = |arm: fn(&LifeReport) -> u32| reports().filter(|r| arm(r) > 0).count();
+    let drew = |kind: &str| {
+        all_cases()
+            .iter()
+            .filter(|case| {
+                DeviceLife::seeded_schedule(case.seed, TICKS)
+                    .iter()
+                    .any(|(_, event)| format!("{event:?}").starts_with(kind))
+            })
+            .count()
+    };
+    let added = count(|r| r.j5_added);
+    eprintln!(
+        "EI-438 coverage: cases={} added={added} lowered={} rotate_copy={} world_below={} pair_kill={} rotate={} retire_down={}",
+        all_cases().len(),
+        count(|r| r.j5_lowered),
+        count(|r| r.j5_rotate),
+        count(|r| r.j5_world_below),
+        drew("PairSaveKilledBeforeCommit"),
+        drew("RotatePairSave"),
+        drew("RetireSlotWhileDown"),
+    );
+    if cases() >= 1_000 {
+        assert!(added > 0, "no case armed the launch-set oracle");
+    }
 }
 
 /// EI-436: a game that gathers consent at launch. The driver's own gather carries an id from
