@@ -1,313 +1,381 @@
 {
-  "engine_sha": "60f3d3161a2555f6d207919a322420bd0f9b1d9b",
-  "px18b_sha": "42a21f0d",
-  "base_sha": "2c7d45f0",
-  "base_note": "main advanced to a2bcd19b during the run (12 commits, no engine_core/features/physics/runtime/profile change); not rebased",
+  "engine_sha": "d486f9af12a58e27c4f3a2782336c5a146e63e02",
+  "px18b_sha": "42a21f0db0e2fa73bcdec8921d302bff14521aba",
+  "base_sha": "8aa783c821b9baf6a92247db13e7e730d1e75fbb",
   "before_sha": "1a1ebdf4",
-  "game_sha": "59c198b7",
+  "game_sha": "d831e0cecf38e6c8fd54eac46af8549c7dd77693 + draft-text waiver (scratch copy only)",
   "desktop": {
-    "before_full": {
-      "runs": [
-        {
-          "source": "desk-before-full-1.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/tickdiet-bench/results-1a1ebdf4f936d3c6aa44d4657ceb3eb1258e1beb",
-          "tick_p95_ms": 16.1629,
-          "tick_median_ms": 8.7158,
-          "tick_max_ms": 79.852,
-          "presentation_p95_ms": 0.6469,
-          "component_validation_p95_ms": null,
-          "world_validation_p95_ms": 10.659,
-          "mean_dirty_rows_per_step": null,
-          "full_pass_reasons": null,
-          "catalog_digest": "305d95ab8bc16d8f79b9a702c10636185f51e9551b6e4b1ba3e7d6392a1f9467",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+    "before_full": [
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/tickdiet-bench/results-1a1ebdf4f936d3c6aa44d4657ceb3eb1258e1beb/desk-before-full-1.json",
+        "load_1min": "not recorded (before/after rows)",
+        "tick_p95_ms": 16.163,
+        "tick_median_ms": 8.716,
+        "tick_max_ms": 79.85,
+        "phase_presentation_p95_ms": 0.646874999999909,
+        "phase_component_validation_p95_ms": null,
+        "mode": null,
+        "mean_dirty_rows_per_step": null,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": null,
+        "catalog_digest": "305d95ab8bc16d8f79b9a702c10636185f51e9551b6e4b1ba3e7d6392a1f9467",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      },
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/tickdiet-bench/results-1a1ebdf4f936d3c6aa44d4657ceb3eb1258e1beb/desk-before-full-2.json",
+        "load_1min": "not recorded (before/after rows)",
+        "tick_p95_ms": 24.219,
+        "tick_median_ms": 9.133,
+        "tick_max_ms": 158.26,
+        "phase_presentation_p95_ms": 0.9010000000002947,
+        "phase_component_validation_p95_ms": null,
+        "mode": null,
+        "mean_dirty_rows_per_step": null,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": null,
+        "catalog_digest": "305d95ab8bc16d8f79b9a702c10636185f51e9551b6e4b1ba3e7d6392a1f9467",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      },
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/tickdiet-bench/results-1a1ebdf4f936d3c6aa44d4657ceb3eb1258e1beb/desk-before-full-3.json",
+        "load_1min": "not recorded (before/after rows)",
+        "tick_p95_ms": 35.859,
+        "tick_median_ms": 12.85,
+        "tick_max_ms": 147.45,
+        "phase_presentation_p95_ms": 1.5584160000000224,
+        "phase_component_validation_p95_ms": null,
+        "mode": null,
+        "mean_dirty_rows_per_step": null,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": null,
+        "catalog_digest": "305d95ab8bc16d8f79b9a702c10636185f51e9551b6e4b1ba3e7d6392a1f9467",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      }
+    ],
+    "px18b_after_periodic": [
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/tickdiet-bench/results-1a1ebdf4f936d3c6aa44d4657ceb3eb1258e1beb/desk-after-periodic-1.json",
+        "load_1min": "not recorded (before/after rows)",
+        "tick_p95_ms": 5.189,
+        "tick_median_ms": 0.957,
+        "tick_max_ms": 86.43,
+        "phase_presentation_p95_ms": 1.0899160000000734,
+        "phase_component_validation_p95_ms": 0.3819580000000542,
+        "mode": null,
+        "mean_dirty_rows_per_step": null,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": null,
+        "catalog_digest": "f33e5edd1ab7642b0c9b4c2bd6bf1f2db2a64a4f26152be743fc88748fee1092",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      },
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/tickdiet-bench/results-1a1ebdf4f936d3c6aa44d4657ceb3eb1258e1beb/desk-after-periodic-2.json",
+        "load_1min": "not recorded (before/after rows)",
+        "tick_p95_ms": 1.963,
+        "tick_median_ms": 1.003,
+        "tick_max_ms": 17.76,
+        "phase_presentation_p95_ms": 0.5098330000000146,
+        "phase_component_validation_p95_ms": 0.208500000000015,
+        "mode": null,
+        "mean_dirty_rows_per_step": null,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": null,
+        "catalog_digest": "f33e5edd1ab7642b0c9b4c2bd6bf1f2db2a64a4f26152be743fc88748fee1092",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      },
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/tickdiet-bench/results-1a1ebdf4f936d3c6aa44d4657ceb3eb1258e1beb/desk-after-periodic-3.json",
+        "load_1min": "not recorded (before/after rows)",
+        "tick_p95_ms": 7.14,
+        "tick_median_ms": 1.153,
+        "tick_max_ms": 74.99,
+        "phase_presentation_p95_ms": 1.866291999999703,
+        "phase_component_validation_p95_ms": 0.6139580000000251,
+        "mode": null,
+        "mean_dirty_rows_per_step": null,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": null,
+        "catalog_digest": "f33e5edd1ab7642b0c9b4c2bd6bf1f2db2a64a4f26152be743fc88748fee1092",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      }
+    ],
+    "cont5_periodic_pertick": [
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5-r2/desk-cont5-periodic-pertick-1.json",
+        "load_1min": 82.22,
+        "tick_p95_ms": 2.441,
+        "tick_median_ms": 0.932,
+        "tick_max_ms": 109.92,
+        "phase_presentation_p95_ms": 0.7976670000000468,
+        "phase_component_validation_p95_ms": 0.20762500000000728,
+        "mode": "per_tick",
+        "mean_dirty_rows_per_step": 349.0,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": {
+          "per_tick": 3000
         },
-        {
-          "source": "desk-before-full-2.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/tickdiet-bench/results-1a1ebdf4f936d3c6aa44d4657ceb3eb1258e1beb",
-          "tick_p95_ms": 24.2188,
-          "tick_median_ms": 9.1332,
-          "tick_max_ms": 158.265,
-          "presentation_p95_ms": 0.901,
-          "component_validation_p95_ms": null,
-          "world_validation_p95_ms": 15.9771,
-          "mean_dirty_rows_per_step": null,
-          "full_pass_reasons": null,
-          "catalog_digest": "305d95ab8bc16d8f79b9a702c10636185f51e9551b6e4b1ba3e7d6392a1f9467",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+        "catalog_digest": "5b3027e6afc2bae58c67f7b44108f5f7a64abcbd2d28f277fab8f7aef7b57344",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      },
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5-r2/desk-cont5-periodic-pertick-2.json",
+        "load_1min": 54.08,
+        "tick_p95_ms": 7.798,
+        "tick_median_ms": 0.953,
+        "tick_max_ms": 64.2,
+        "phase_presentation_p95_ms": 1.617291000000023,
+        "phase_component_validation_p95_ms": 0.4090839999998934,
+        "mode": "per_tick",
+        "mean_dirty_rows_per_step": 349.0,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": {
+          "per_tick": 3000
         },
-        {
-          "source": "desk-before-full-3.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/tickdiet-bench/results-1a1ebdf4f936d3c6aa44d4657ceb3eb1258e1beb",
-          "tick_p95_ms": 35.8587,
-          "tick_median_ms": 12.8504,
-          "tick_max_ms": 147.448,
-          "presentation_p95_ms": 1.5584,
-          "component_validation_p95_ms": null,
-          "world_validation_p95_ms": 26.7904,
-          "mean_dirty_rows_per_step": null,
-          "full_pass_reasons": null,
-          "catalog_digest": "305d95ab8bc16d8f79b9a702c10636185f51e9551b6e4b1ba3e7d6392a1f9467",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
-        }
-      ],
-      "tick_p95_median_of_runs_ms": 24.2188,
-      "tick_p95_min_ms": 16.1629,
-      "tick_p95_max_ms": 35.8587
-    },
-    "px18b_after_periodic": {
-      "runs": [
-        {
-          "source": "desk-after-periodic-1.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/tickdiet-bench/results-1a1ebdf4f936d3c6aa44d4657ceb3eb1258e1beb",
-          "tick_p95_ms": 5.1892,
-          "tick_median_ms": 0.9569,
-          "tick_max_ms": 86.428,
-          "presentation_p95_ms": 1.0899,
-          "component_validation_p95_ms": 0.382,
-          "world_validation_p95_ms": 0.0,
-          "mean_dirty_rows_per_step": null,
-          "full_pass_reasons": null,
-          "catalog_digest": "f33e5edd1ab7642b0c9b4c2bd6bf1f2db2a64a4f26152be743fc88748fee1092",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+        "catalog_digest": "5b3027e6afc2bae58c67f7b44108f5f7a64abcbd2d28f277fab8f7aef7b57344",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      },
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5-r2/desk-cont5-periodic-pertick-3.json",
+        "load_1min": 50.55,
+        "tick_p95_ms": 1.874,
+        "tick_median_ms": 0.924,
+        "tick_max_ms": 85.22,
+        "phase_presentation_p95_ms": 0.4517500000000041,
+        "phase_component_validation_p95_ms": 0.17212500000005093,
+        "mode": "per_tick",
+        "mean_dirty_rows_per_step": 349.0,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": {
+          "per_tick": 3000
         },
-        {
-          "source": "desk-after-periodic-2.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/tickdiet-bench/results-1a1ebdf4f936d3c6aa44d4657ceb3eb1258e1beb",
-          "tick_p95_ms": 1.9631,
-          "tick_median_ms": 1.0031,
-          "tick_max_ms": 17.757,
-          "presentation_p95_ms": 0.5098,
-          "component_validation_p95_ms": 0.2085,
-          "world_validation_p95_ms": 0.0,
-          "mean_dirty_rows_per_step": null,
-          "full_pass_reasons": null,
-          "catalog_digest": "f33e5edd1ab7642b0c9b4c2bd6bf1f2db2a64a4f26152be743fc88748fee1092",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+        "catalog_digest": "5b3027e6afc2bae58c67f7b44108f5f7a64abcbd2d28f277fab8f7aef7b57344",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      }
+    ],
+    "cont5_periodic": [
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5-r2/desk-cont5-periodic-1.json",
+        "load_1min": 73.7,
+        "tick_p95_ms": 2.83,
+        "tick_median_ms": 0.813,
+        "tick_max_ms": 55.15,
+        "phase_presentation_p95_ms": 0.7188750000000255,
+        "phase_component_validation_p95_ms": 0.3288750000000391,
+        "mode": "dirty_rows",
+        "mean_dirty_rows_per_step": 116.09333333333333,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": {
+          "world_swapped": 5
         },
-        {
-          "source": "desk-after-periodic-3.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/tickdiet-bench/results-1a1ebdf4f936d3c6aa44d4657ceb3eb1258e1beb",
-          "tick_p95_ms": 7.1401,
-          "tick_median_ms": 1.1534,
-          "tick_max_ms": 74.985,
-          "presentation_p95_ms": 1.8663,
-          "component_validation_p95_ms": 0.614,
-          "world_validation_p95_ms": 0.0,
-          "mean_dirty_rows_per_step": null,
-          "full_pass_reasons": null,
-          "catalog_digest": "f33e5edd1ab7642b0c9b4c2bd6bf1f2db2a64a4f26152be743fc88748fee1092",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
-        }
-      ],
-      "tick_p95_median_of_runs_ms": 5.1892,
-      "tick_p95_min_ms": 1.9631,
-      "tick_p95_max_ms": 7.1401
-    },
-    "cont5_periodic_pertick": {
-      "runs": [
-        {
-          "source": "desk-cont5-periodic-pertick-1.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5",
-          "tick_p95_ms": 2.4429,
-          "tick_median_ms": 0.9264,
-          "tick_max_ms": 130.782,
-          "presentation_p95_ms": 0.7937,
-          "component_validation_p95_ms": 0.2313,
-          "world_validation_p95_ms": 0.0,
-          "mean_dirty_rows_per_step": 349.0,
-          "full_pass_reasons": {
-            "per_tick": 3000
-          },
-          "catalog_digest": "d998826d3aab2a123719dbd00a168ffa41f0f24f7dafc02730ed90101108fc09",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+        "catalog_digest": "5b3027e6afc2bae58c67f7b44108f5f7a64abcbd2d28f277fab8f7aef7b57344",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      },
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5-r2/desk-cont5-periodic-2.json",
+        "load_1min": 55.65,
+        "tick_p95_ms": 2.077,
+        "tick_median_ms": 0.827,
+        "tick_max_ms": 9.26,
+        "phase_presentation_p95_ms": 0.561458000000016,
+        "phase_component_validation_p95_ms": 0.2714170000000138,
+        "mode": "dirty_rows",
+        "mean_dirty_rows_per_step": 116.09333333333333,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": {
+          "world_swapped": 5
         },
-        {
-          "source": "desk-cont5-periodic-pertick-2.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5",
-          "tick_p95_ms": 1.197,
-          "tick_median_ms": 0.9129,
-          "tick_max_ms": 8.637,
-          "presentation_p95_ms": 0.4033,
-          "component_validation_p95_ms": 0.1427,
-          "world_validation_p95_ms": 0.0,
-          "mean_dirty_rows_per_step": 349.0,
-          "full_pass_reasons": {
-            "per_tick": 3000
-          },
-          "catalog_digest": "d998826d3aab2a123719dbd00a168ffa41f0f24f7dafc02730ed90101108fc09",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+        "catalog_digest": "5b3027e6afc2bae58c67f7b44108f5f7a64abcbd2d28f277fab8f7aef7b57344",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      },
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5-r2/desk-cont5-periodic-3.json",
+        "load_1min": 48.38,
+        "tick_p95_ms": 2.357,
+        "tick_median_ms": 0.807,
+        "tick_max_ms": 95.19,
+        "phase_presentation_p95_ms": 0.6376670000000217,
+        "phase_component_validation_p95_ms": 0.2854170000000522,
+        "mode": "dirty_rows",
+        "mean_dirty_rows_per_step": 116.09333333333333,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": {
+          "world_swapped": 5
         },
-        {
-          "source": "desk-cont5-periodic-pertick-3.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5",
-          "tick_p95_ms": 1.0305,
-          "tick_median_ms": 0.8296,
-          "tick_max_ms": 8.072,
-          "presentation_p95_ms": 0.3618,
-          "component_validation_p95_ms": 0.1167,
-          "world_validation_p95_ms": 0.0,
-          "mean_dirty_rows_per_step": 349.0,
-          "full_pass_reasons": {
-            "per_tick": 3000
-          },
-          "catalog_digest": "d998826d3aab2a123719dbd00a168ffa41f0f24f7dafc02730ed90101108fc09",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
-        }
-      ],
-      "tick_p95_median_of_runs_ms": 1.197,
-      "tick_p95_min_ms": 1.0305,
-      "tick_p95_max_ms": 2.4429
-    },
-    "cont5_periodic": {
-      "runs": [
-        {
-          "source": "desk-cont5-periodic-1.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5",
-          "tick_p95_ms": 1.6318,
-          "tick_median_ms": 0.8024,
-          "tick_max_ms": 9.237,
-          "presentation_p95_ms": 0.371,
-          "component_validation_p95_ms": 0.1756,
-          "world_validation_p95_ms": 0.0,
-          "mean_dirty_rows_per_step": 116.09333333333333,
-          "full_pass_reasons": {
-            "world_swapped": 5
-          },
-          "catalog_digest": "d998826d3aab2a123719dbd00a168ffa41f0f24f7dafc02730ed90101108fc09",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+        "catalog_digest": "5b3027e6afc2bae58c67f7b44108f5f7a64abcbd2d28f277fab8f7aef7b57344",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      }
+    ],
+    "cont5_full": [
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5-r2/desk-cont5-full-1.json",
+        "load_1min": 65.21,
+        "tick_p95_ms": 25.835,
+        "tick_median_ms": 8.739,
+        "tick_max_ms": 105.96,
+        "phase_presentation_p95_ms": 0.7932909999999538,
+        "phase_component_validation_p95_ms": null,
+        "mode": "dirty_rows",
+        "mean_dirty_rows_per_step": 116.09333333333333,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": {
+          "world_swapped": 5
         },
-        {
-          "source": "desk-cont5-periodic-2.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5",
-          "tick_p95_ms": 1.0325,
-          "tick_median_ms": 0.7415,
-          "tick_max_ms": 8.187,
-          "presentation_p95_ms": 0.2971,
-          "component_validation_p95_ms": 0.1288,
-          "world_validation_p95_ms": 0.0,
-          "mean_dirty_rows_per_step": 116.09333333333333,
-          "full_pass_reasons": {
-            "world_swapped": 5
-          },
-          "catalog_digest": "d998826d3aab2a123719dbd00a168ffa41f0f24f7dafc02730ed90101108fc09",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+        "catalog_digest": "5b3027e6afc2bae58c67f7b44108f5f7a64abcbd2d28f277fab8f7aef7b57344",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      },
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5-r2/desk-cont5-full-2.json",
+        "load_1min": 48.31,
+        "tick_p95_ms": 27.971,
+        "tick_median_ms": 8.701,
+        "tick_max_ms": 115.97,
+        "phase_presentation_p95_ms": 0.7624159999995754,
+        "phase_component_validation_p95_ms": null,
+        "mode": "dirty_rows",
+        "mean_dirty_rows_per_step": 116.09333333333333,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": {
+          "world_swapped": 5
         },
-        {
-          "source": "desk-cont5-periodic-3.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5",
-          "tick_p95_ms": 1.2255,
-          "tick_median_ms": 0.7511,
-          "tick_max_ms": 22.515,
-          "presentation_p95_ms": 0.314,
-          "component_validation_p95_ms": 0.1447,
-          "world_validation_p95_ms": 0.0,
-          "mean_dirty_rows_per_step": 116.09333333333333,
-          "full_pass_reasons": {
-            "world_swapped": 5
-          },
-          "catalog_digest": "d998826d3aab2a123719dbd00a168ffa41f0f24f7dafc02730ed90101108fc09",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
-        }
-      ],
-      "tick_p95_median_of_runs_ms": 1.2255,
-      "tick_p95_min_ms": 1.0325,
-      "tick_p95_max_ms": 1.6318
-    },
-    "cont5_full": {
-      "runs": [
-        {
-          "source": "desk-cont5-full-1.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5",
-          "tick_p95_ms": 9.6698,
-          "tick_median_ms": 8.0867,
-          "tick_max_ms": 23.217,
-          "presentation_p95_ms": 0.3891,
-          "component_validation_p95_ms": null,
-          "world_validation_p95_ms": 6.377,
-          "mean_dirty_rows_per_step": 116.09333333333333,
-          "full_pass_reasons": {
-            "world_swapped": 5
-          },
-          "catalog_digest": "d998826d3aab2a123719dbd00a168ffa41f0f24f7dafc02730ed90101108fc09",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+        "catalog_digest": "5b3027e6afc2bae58c67f7b44108f5f7a64abcbd2d28f277fab8f7aef7b57344",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      },
+      {
+        "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5-r2/desk-cont5-full-3.json",
+        "load_1min": 48.73,
+        "tick_p95_ms": 29.528,
+        "tick_median_ms": 8.836,
+        "tick_max_ms": 72.9,
+        "phase_presentation_p95_ms": 0.824374999999236,
+        "phase_component_validation_p95_ms": null,
+        "mode": "dirty_rows",
+        "mean_dirty_rows_per_step": 116.09333333333333,
+        "dirty_rows_last_step": "not reported by profile output",
+        "full_pass_reasons": {
+          "world_swapped": 5
         },
-        {
-          "source": "desk-cont5-full-2.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5",
-          "tick_p95_ms": 8.7177,
-          "tick_median_ms": 7.6732,
-          "tick_max_ms": 17.18,
-          "presentation_p95_ms": 0.3665,
-          "component_validation_p95_ms": null,
-          "world_validation_p95_ms": 5.7913,
-          "mean_dirty_rows_per_step": 116.09333333333333,
-          "full_pass_reasons": {
-            "world_swapped": 5
-          },
-          "catalog_digest": "d998826d3aab2a123719dbd00a168ffa41f0f24f7dafc02730ed90101108fc09",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
-        },
-        {
-          "source": "desk-cont5-full-3.json",
-          "source_dir": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5",
-          "tick_p95_ms": 8.6612,
-          "tick_median_ms": 7.7178,
-          "tick_max_ms": 13.58,
-          "presentation_p95_ms": 0.3637,
-          "component_validation_p95_ms": null,
-          "world_validation_p95_ms": 5.7682,
-          "mean_dirty_rows_per_step": 116.09333333333333,
-          "full_pass_reasons": {
-            "world_swapped": 5
-          },
-          "catalog_digest": "d998826d3aab2a123719dbd00a168ffa41f0f24f7dafc02730ed90101108fc09",
-          "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
-          "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
-        }
-      ],
-      "tick_p95_median_of_runs_ms": 8.7177,
-      "tick_p95_min_ms": 8.6612,
-      "tick_p95_max_ms": 9.6698
-    }
+        "catalog_digest": "5b3027e6afc2bae58c67f7b44108f5f7a64abcbd2d28f277fab8f7aef7b57344",
+        "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+        "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+      }
+    ]
   },
   "avd": {
-    "before_full": "BLOCKED",
-    "px18b_after_periodic": "BLOCKED",
-    "cont5_full": "BLOCKED",
-    "cont5_periodic": "BLOCKED",
-    "reason": "PX-18c not merged (no device-profile.py --validation, no acceptance-px18c.json)"
+    "engine_sha": "b22b05b4d25f0e325785c1c934d775e0c10a30ba",
+    "note": "Step 7 on hk_pixel8 (-no-window, -no-snapshot-save): game d831e0ce with the draft-text waiver in the scratch copy, neutral input (no --tape), 600 ticks x 3 runs, seed 17, class mid_android. case.json fails only the 4 ms tick_p95 lab threshold in both rows; headless passed. Emulator numbers: comparative evidence, not an engine.device-acceptance@1 record. The phone report carries no presentation receipt, so dirty-row counts are desktop only.",
+    "before_full": {
+      "passed": true,
+      "tick_p50_ms": 15.017250000000217,
+      "tick_p95_ms": 34.8119999999999,
+      "tick_max_ms": 128.0109169999996,
+      "component_validation_p95_ms": null,
+      "presentation_p95_ms": 1.335207999999966,
+      "world_validation_share": 0.8876211510491286,
+      "validation_policy": null,
+      "phone_state_hash": "e33369ddc5244176dbb95f0432981c4791c86f4352ff5d34985ab81cd26c91e8",
+      "desktop_state_hash": "e33369ddc5244176dbb95f0432981c4791c86f4352ff5d34985ab81cd26c91e8",
+      "load_1min": 40.91,
+      "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/tickdiet-bench/results-1a1ebdf4f936d3c6aa44d4657ceb3eb1258e1beb/acceptance-px18c.json avd.before_full (avd-before-full/headless.json; avd-before-full/lab/report.json headless.statistics)"
+    },
+    "px18b_after_periodic": {
+      "passed": true,
+      "tick_p50_ms": 1.2213960000000093,
+      "tick_p95_ms": 2.7962499999999864,
+      "tick_max_ms": 20.055251,
+      "component_validation_p95_ms": 0.23816699999999713,
+      "presentation_p95_ms": 0.7201660000000061,
+      "world_validation_share": 0.031479123056310544,
+      "validation_policy": {
+        "full_steps": 2,
+        "partial_steps": 598,
+        "policy": {
+          "periodic": 300
+        }
+      },
+      "phone_state_hash": "e33369ddc5244176dbb95f0432981c4791c86f4352ff5d34985ab81cd26c91e8",
+      "desktop_state_hash": "e33369ddc5244176dbb95f0432981c4791c86f4352ff5d34985ab81cd26c91e8",
+      "load_1min": 33.27,
+      "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/tickdiet-bench/results-1a1ebdf4f936d3c6aa44d4657ceb3eb1258e1beb/acceptance-px18c.json avd.after_periodic (avd-after-periodic/headless.json; avd-after-periodic/lab/report.json headless.statistics)"
+    },
+    "cont5_full": {
+      "passed": true,
+      "tick_p50_ms": 13.357208500000297,
+      "tick_p95_ms": 19.476707999999235,
+      "tick_max_ms": 56.33295799999905,
+      "component_validation_p95_ms": null,
+      "presentation_p95_ms": 0.6682909999999538,
+      "world_validation_share": 0.9033240945163549,
+      "validation_policy": {
+        "full_steps": 600,
+        "partial_steps": 0,
+        "policy": "full"
+      },
+      "phone_state_hash": "e33369ddc5244176dbb95f0432981c4791c86f4352ff5d34985ab81cd26c91e8",
+      "desktop_state_hash": "e33369ddc5244176dbb95f0432981c4791c86f4352ff5d34985ab81cd26c91e8",
+      "load_1min": 15.88,
+      "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5-avd/avd-cont5-full/headless.json; /Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5-avd/avd-cont5-full/lab/report.json headless.statistics"
+    },
+    "cont5_periodic": {
+      "passed": true,
+      "tick_p50_ms": 1.6699995000000456,
+      "tick_p95_ms": 5.325957999999673,
+      "tick_max_ms": 34.49087499999996,
+      "component_validation_p95_ms": 0.6479590000000144,
+      "presentation_p95_ms": 1.4598330000000033,
+      "world_validation_share": 0.03570378821524825,
+      "validation_policy": {
+        "full_steps": 2,
+        "partial_steps": 598,
+        "policy": {
+          "periodic": 300
+        }
+      },
+      "phone_state_hash": "e33369ddc5244176dbb95f0432981c4791c86f4352ff5d34985ab81cd26c91e8",
+      "desktop_state_hash": "e33369ddc5244176dbb95f0432981c4791c86f4352ff5d34985ab81cd26c91e8",
+      "load_1min": 11.65,
+      "source": "/Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5-avd/avd-cont5-periodic/headless.json; /Users/alexmeckes/Downloads/hoardkeeper/wt/CONT-5/test-results/cont5-avd/avd-cont5-periodic/lab/report.json headless.statistics"
+    },
+    "phone_hashes_equal": true
   },
   "identities": {
-    "vs_main_2c7d45f0_same_game_copy": {
-      "catalog_digest_equal": true,
-      "state_hash_equal": true,
-      "snapshot_digest_equal": true
-    },
-    "vs_before_1a1ebdf4_rows": {
-      "catalog_digest_equal": false,
+    "vs_before_rows": {
       "state_hash_equal": true,
       "snapshot_digest_equal": true,
-      "note": "catalog digest differs from the before rows; not attributable to CONT-5 without a same-game-copy 1a1ebdf4 build, which was not run"
+      "catalog_digest_equal": false,
+      "note": "catalog digest differs: the game copy is d831e0ce, not 59c198b7; state and snapshot digests match"
+    },
+    "same_build_self_comparison": {
+      "catalog_digest_equal": true,
+      "state_hash_equal": true,
+      "snapshot_digest_equal": true,
+      "same_build_id": true,
+      "note": "Not a CONT-5 vs main comparison: the \"main\" profile ran the same build_id (7d55b68e) as the CONT-5 rows, so it only shows that one build reproduces its own digests run to run. The identity evidence against the pre-tick-diet engine is vs_before_rows."
     }
   },
   "target_met": {
-    "desktop_cont5_periodic_tick_p95_lt_1ms": false,
-    "desktop_note": "load average 21-26 during the runs (brief requires under 5); not a quiet-machine measurement",
-    "avd": "BLOCKED"
-  }
+    "desktop_cont5_periodic_tick_p95_ms": [
+      2.83,
+      2.077,
+      2.357
+    ],
+    "desktop_met": false,
+    "avd_cont5_periodic_tick_p95_ms": 5.325957999999673,
+    "avd_met": false,
+    "note": "Not met on either side. Desktop rows ran on a loaded machine (1-min load 48-82); the AVD rows at 1-min load 12-16. The gate records the remaining top series (decision section 6)."
+  },
+  "engine_sha_note": "desktop rows: engine_sha (pre-rebase tip); avd rows: avd.engine_sha (the same CONT-5 commits rebased onto origin/main d02f2d83, no engine source change)"
 }

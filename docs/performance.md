@@ -2160,11 +2160,17 @@ rows computed earlier, bit for bit. Nothing is cached across a validation result
 this caches presentation rows only, and debug builds still run the full build after
 every step and compare.
 
-Method: `engine profile` on the release-built slice, 600 ticks, seed 17, under
-`"validation": {"periodic": 300}` with `"presentation": "per_tick"` (the full
-build) and with the default `dirty_rows`, plus `dirty_rows` under Full, three
-rounds each; the AVD `hk_pixel8` headless profile under the same policy. The
-report's `presentation` object records the mean dirty rows per step and every full
-pass with its reason. The measured table is
+Method: `engine profile` on the release-built slice, 600 ticks, seed 17. Desktop:
+three rounds, each `"validation": {"periodic": 300}` with `"presentation":
+"per_tick"` (the full build), the same with the default `dirty_rows`, and
+`dirty_rows` under Full; each row records the one-minute load average of a shared
+machine. The before rows are the pre-tick-diet engine under Full and PX-18b under
+the periodic policy, from PX-18b's own run. AVD: the `hk_pixel8` headless profile
+(`device-profile.py --validation`, neutral input), one row under Full and one under
+`periodic:300`, beside PX-18c's before and after rows; emulator numbers are
+comparative, not device acceptance. The report's `presentation` object records the
+mean dirty rows per step and every full pass with its reason. The table's
+`identities` compare the state and snapshot digests with the before rows, and
+`target_met` states which rows meet the target. The measured table is
 `docs/presentation-on-demand-acceptance.json` (target: tick p95 under 1 ms on
 desktop release and on the AVD).
