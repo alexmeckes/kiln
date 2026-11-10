@@ -178,7 +178,11 @@ def main():
             raise AssertionError('Cannot locate the actual app surface origin')
         left, top = map(int, frame.groups())
         report['surface_origin'] = [left, top]
-        x, y = round(95 * scale + left), round(200 * scale + top)
+        # The UI lays out inside the content rectangle (surface pixels), not the whole surface: on the Gradle route
+        # EngineApplication reports the system-bar and cutout insets of the edge-to-edge window (EI-627).
+        rect = initial['viewport']['content_rect']
+        report['content_origin'] = rect[:2]
+        x, y = round(95 * scale + left + rect[0]), round(200 * scale + top + rect[1])
         if args.touch_span_s <= 1:
             adb('shell', 'input', 'swipe', x, y, x, y, round(args.touch_span_s * 1000))
         else:
