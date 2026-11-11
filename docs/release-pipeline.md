@@ -116,6 +116,8 @@ Existing keys stay (`format_version`, `package_kind`, `app_id`, `build`, `conten
 
 `package_kind` is `android_apk` on `lab` (the bundle plus its universal APK) and `android_bundle` on `internal`. The device check scripts accept both `android_apk` and the version 1 `android_player`. `abis` lists the packaged ABIs; `abi` stays the Engine Embedding ABI object. iOS keys (`ios_archive`, `ios_ipa`, `ios_app`, `profile_uuid`, `dsym` symbols) arrive with the iOS fragments.
 
+`package_kind` is `android_project` for `--package project` (MH-04b): `OUTPUT/project/` (the rendered Gradle project for both variants, `lab.keystore` for the lab signing config, `app/src/main/jniLibs/arm64-v8a/libengine_android.so` and the content as `app/src/main/assets`), `OUTPUT/resources/`, `symbols/`, and the manifest keys `project: "project"`, `variants: ["lab","internal"]` and `library` (the `.so` path); there is no `bundle`, `apk` or `certificate_sha256`. The project builds with `./gradlew --offline :app:bundleLab` (the internal variant additionally needs the upload key variables). `verify-package` checks the library hash, `abi_symbols`, `check-16kb.py --so`, the notices and disclosures hashes, and the project's application id, version, `enableOnBackInvokedCallback` and diagnostics placeholder. For the AAB and the APK it runs `scripts/check-16kb.py` (every `PT_LOAD` `p_align` at least 0x4000; APK library entries stored and 16 KB aligned) and reads `enableOnBackInvokedCallback` (true) and the `engine.dev_diagnostics` meta-data (true only on `lab`) from the manifest.
+
 The build number is never part of simulation or checkpoint identity; updates carry progress through `ProgressContract` migrations.
 
 ## Android packaging

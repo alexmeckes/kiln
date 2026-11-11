@@ -125,7 +125,7 @@ impl IosPlatform {
 
 /// Host packaging route of an export. `Dev` is the development packager; the
 /// others render the engine host templates. `App`, `Archive` and `Ipa` are iOS
-/// kinds and `Aab` is Android's; a kind on the wrong target is refused.
+/// kinds and `Aab` and `Project` are Android's; a kind on the wrong target is refused.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PackageKind {
@@ -135,6 +135,8 @@ pub enum PackageKind {
     Archive,
     Ipa,
     Aab,
+    /// The rendered Gradle project of an Android template, stopped before Gradle (MH-04b).
+    Project,
 }
 
 /// Release channel of a template package. v0 serves `Lab` and `Internal`.
@@ -347,12 +349,13 @@ impl Project {
 
         // `release/release.toml` supplies the identity of a template package; a flag that
         // disagrees with it is refused here, before anything is built.
-        let release =
-            if options.target == ExportTarget::Android && options.package == PackageKind::Aab {
-                release_manifest::load(self.root())?.map(|(release, _)| release)
-            } else {
-                None
-            };
+        let release = if options.target == ExportTarget::Android
+            && matches!(options.package, PackageKind::Aab | PackageKind::Project)
+        {
+            release_manifest::load(self.root())?.map(|(release, _)| release)
+        } else {
+            None
+        };
         if let Some(release) = &release {
             release.apply_identity(&mut options)?;
         }
@@ -445,7 +448,7 @@ impl Project {
 fn validate_packaging(options: &ExportOptions) -> Result<(), CliError> {
     let served = match (options.package, options.target) {
         (PackageKind::Dev, _) => true,
-        (PackageKind::Aab, ExportTarget::Android) => true,
+        (PackageKind::Aab | PackageKind::Project, ExportTarget::Android) => true,
         (PackageKind::App | PackageKind::Archive | PackageKind::Ipa, ExportTarget::Ios) => {
             return Err(CliError::new(
                 "package_unsupported",
@@ -1300,13 +1303,22 @@ mod tests {
         assert!(
             validate_packaging(&with(ExportTarget::Android, PackageKind::Dev, lab, None)).is_ok()
         );
-        for package in [PackageKind::Aab, PackageKind::App] {
+        assert!(
+            validate_packaging(&with(
+                ExportTarget::Android,
+                PackageKind::Project,
+                ReleaseChannel::Internal,
+                Some(7)
+            ))
+            .is_ok()
+        );
+        for package in [PackageKind::Aab, PackageKind::Project, PackageKind::App] {
             assert_eq!(
                 code(with(ExportTarget::Web, package, lab, None)),
                 "package_unsupported"
             );
         }
-        for package in [PackageKind::Aab, PackageKind::Ipa] {
+        for package in [PackageKind::Aab, PackageKind::Project, PackageKind::Ipa] {
             assert_eq!(
                 code(with(ExportTarget::Ios, package, lab, None)),
                 "package_unsupported"

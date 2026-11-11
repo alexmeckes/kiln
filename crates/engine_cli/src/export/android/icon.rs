@@ -95,9 +95,9 @@ fn background(dir: &Path) -> Result<String, CliError> {
 }
 
 /// Reads only the files `package` needs from `dir`: `icon.png` for the dev
-/// route; `foreground.png`, `monochrome.png` and `background.txt` for aab.
+/// route; `foreground.png`, `monochrome.png` and `background.txt` for aab and project.
 pub(super) fn read(dir: &Path, package: PackageKind) -> Result<Icon, CliError> {
-    if package == PackageKind::Aab {
+    if matches!(package, PackageKind::Aab | PackageKind::Project) {
         return Ok(Icon::Adaptive {
             foreground: png(dir, "foreground.png", LAYER)?,
             monochrome: png(dir, "monochrome.png", LAYER)?,

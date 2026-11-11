@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.Surface
@@ -47,7 +48,8 @@ class EngineActivity : ComponentActivity() {
     private lateinit var audio: AudioObserver
     private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
-            host.back()
+            // MH-04b: the line scripts/check-android-back.py reads; the callback is enabled only while WANTS_BACK.
+            Log.i(TAG, "engine back consumed=${host.back()}")
         }
     }
 
@@ -348,6 +350,7 @@ class EngineActivity : ComponentActivity() {
     }
 
     private companion object {
+        const val TAG = "EngineActivity"
         const val EXTRA_LAB = "engine.lab"
         const val META_DEV_DIAGNOSTICS = "engine.dev_diagnostics"
     }
