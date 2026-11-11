@@ -1,5 +1,5 @@
 //! Named atlas frames and fixed-tick clips. Authored sprites never become playback state.
-use engine_core::{Component, EngineBuilder};
+use engine_core::{Component, EngineBuilder, PresentationModifierScope};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -124,7 +124,12 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         SPRITE_ANIMATION,
         live_validation::eligible,
     )?;
-    builder
-        .add_presentation_modifier("engine.sprite_animation.presentation@1", runtime::project)?;
+    // RowLocal (CONT-5): `project` reads only the row and its own entity's
+    // `SpriteAnimation` and `SpriteAnimationState` (the source memo is a pure cache).
+    builder.add_scoped_presentation_modifier(
+        "engine.sprite_animation.presentation@1",
+        PresentationModifierScope::RowLocal,
+        runtime::project,
+    )?;
     Ok(())
 }

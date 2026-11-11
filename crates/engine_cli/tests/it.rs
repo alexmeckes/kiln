@@ -70,6 +70,8 @@ pub mod prefab_changes;
 pub mod prefab_composition;
 #[path = "prefab_composition_graph.rs"]
 pub mod prefab_composition_graph;
+#[path = "presentation_on_demand_fixtures.rs"]
+pub mod presentation_on_demand_fixtures;
 #[path = "profiling.rs"]
 pub mod profiling;
 #[path = "progress.rs"]

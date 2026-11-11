@@ -52,6 +52,7 @@ pub mod host_channels;
 pub mod input_contexts;
 pub mod jobs;
 pub mod messages;
+mod on_demand_presentation;
 pub mod processing;
 pub mod queries;
 pub mod random;
@@ -71,6 +72,9 @@ pub mod typed_queries;
 pub mod validation_policy;
 pub mod value_modifiers;
 pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
+pub use on_demand_presentation::{
+    FullPresentationReason, PresentationMode, PresentationModifierScope, PresentationReceipt,
+};
 pub use tick_dirty::ComponentCheck;
 pub use validation_policy::{
     ForcedValidation, ValidationPolicy, ValidationReceipt, ValidationWatermark,
@@ -513,7 +517,7 @@ struct Registry {
     component_names_by_type: BTreeMap<TypeId, String>,
     resource_names_by_type: BTreeMap<TypeId, String>,
     actions: BTreeMap<String, ActionDescriptor>,
-    presentation_modifiers: BTreeMap<String, PresentationModifier>,
+    presentation_modifiers: BTreeMap<String, on_demand_presentation::ScopedModifier>,
     progress: Option<progress::ProgressContract>,
     durable_sections: Vec<progress::DurableSection>,
     component_clocks: BTreeMap<String, ClockFields>,
@@ -953,21 +957,21 @@ impl EngineBuilder {
     /// in name order, including authoring previews and restored candidates. Errors
     /// fail admission or quarantine a stepping engine through its normal path.
     /// Version the name whenever behavior changes in a legacy direct builder.
+    ///
+    /// This is `add_scoped_presentation_modifier` with
+    /// `PresentationModifierScope::World { when_present: None }`: the modifier may read
+    /// anything, so every step that runs it re-derives every published row from its
+    /// cached base row (CONT-5 dirty rows). Declare a narrower scope where the code allows.
     pub fn add_presentation_modifier(
         &mut self,
         name: &str,
         modifier: PresentationModifier,
     ) -> Result<&mut Self, String> {
-        if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
-            return Err("Presentation modifier names must contain 1..128 printable bytes".into());
-        }
-        if self.registry.presentation_modifiers.contains_key(name) {
-            return Err(format!("Duplicate presentation modifier {name}"));
-        }
-        self.registry
-            .presentation_modifiers
-            .insert(name.into(), modifier);
-        Ok(self)
+        self.add_scoped_presentation_modifier(
+            name,
+            PresentationModifierScope::World { when_present: None },
+            modifier,
+        )
     }
     /// Add a complete-world invariant checker. Despite the historical name,
     /// this also runs after startup, each fully validated step (see
@@ -1121,7 +1125,9 @@ impl EngineBuilder {
         for validate in &engine.restore_validators {
             validate(&engine.world)?;
         }
-        engine.presentation = engine.world.presentation()?;
+        engine.presentation = engine
+            .presentation
+            .rebuilt(&engine.world, FullPresentationReason::Build)?;
         engine
             .validation
             .reset(&engine.world, ForcedValidation::Startup);
@@ -1176,7 +1182,7 @@ impl EngineBuilder {
             source_revision: scene.revision(),
             source_id: scene.id,
             source_label: scene.label,
-            presentation: Vec::new(),
+            presentation: on_demand_presentation::OnDemandPresentation::default(),
             fault: None,
             validation: validation_policy::ValidationSchedule::new(self.validation_watermarks),
             component_check: ComponentCheck::default(),
@@ -1966,84 +1972,90 @@ impl EngineWorld {
             scale: s.to_array(),
         })
     }
+    /// The complete presentation: every row, then every modifier in name order. Engines
+    /// publish the same bytes incrementally (`Engine::presentation_ref`, CONT-5).
     pub fn presentation(&self) -> Result<Vec<RenderEntity>, String> {
-        let mut entities = self
-            .entities
-            .iter()
-            .map(|(id, meta)| {
-                // Resolve this immutable entity once. Reuse the exact composed
-                // matrix for decomposition and geometry; never round or regroup
-                // hierarchy multiplication to manufacture matching snapshots.
-                let entity = self.ecs.entity(meta.entity);
-                let matrix = self.world_matrix(id)?;
-                let transform = Self::decompose_world_matrix(id, matrix)?;
-                let shape = entity.get::<Shape>();
-                let material = entity.get::<Material>();
-                let presentation = entity.get::<Presentation>().cloned().unwrap_or_default();
-                Ok(RenderEntity {
-                    id: id.clone(),
-                    label: meta.label.clone(),
-                    kind: shape
-                        .map(|s| s.kind.clone())
-                        .unwrap_or_else(|| "none".into()),
-                    translation: transform.translation,
-                    rotation: transform.rotation,
-                    scale: transform.scale,
-                    color: material
-                        .map(|m| m.color)
-                        .or_else(|| shape.map(|s| s.color))
-                        .unwrap_or([1.0; 3]),
-                    role: presentation.role,
-                    active: presentation.active,
-                    mesh_id: entity.get::<Mesh>().map(|m| m.asset.clone()),
-                    procedural_mesh: entity.get::<ProceduralMesh>().cloned(),
-                    instance_set: entity.get::<instances::InstanceSet>().map(|v| v.0.clone()),
-                    instance_burst: entity
-                        .get::<instances::InstanceBurst>()
-                        .map(|v| v.0.clone()),
-                    gpu_particle_emitter: entity.get::<GpuParticleEmitter>().map(|v| v.0.clone()),
-                    gpu_particle_state: entity.get::<GpuParticleState>().map(|v| v.0.clone()),
-                    terrain: entity.get::<Terrain>().map(|t| t.0.clone()),
-                    decal: entity.get::<Decal>().map(|t| t.0.clone()),
-                    environment_lighting: entity.get::<EnvironmentLighting>().map(|t| t.0.clone()),
-                    reflection_probe: entity.get::<ReflectionProbe>().map(|t| t.0.clone()),
-                    lightmap: entity.get::<Lightmap>().map(|t| t.0.clone()),
-                    debug_draw: entity.get::<DebugDraw>().map(|t| t.0.clone()),
-                    mesh_node: entity.get::<Mesh>().and_then(|m| m.node_index),
-                    skin: skin::presentation(self, id)?,
-                    sprite_skin: sprite_skin2d::presentation(self, id)?,
-                    morph_weights: entity.get::<MorphWeights>().cloned(),
-                    roughness: material.map_or(0.65, |m| m.roughness),
-                    metallic: material.map_or(0., |m| m.metallic),
-                    material_override: material.is_some(),
-                    color_texture: material.and_then(|m| m.color_texture.clone()),
-                    material_features: material.and_then(Material::features),
-                    surface: entity.get::<Surface>().map(|surface| surface.0.clone()),
-                    view_texture: entity.get::<ViewTexture>().map(|binding| binding.0.clone()),
-                    render_pipeline: entity
-                        .get::<RenderPipeline>()
-                        .map(|pipeline| pipeline.0.clone()),
-                    light: entity.get::<Light>().map(|light| light.0.clone()),
-                    light2d: entity.get::<Light2d>().map(|v| v.0.clone()),
-                    light2d_environment: entity.get::<Light2dEnvironment>().map(|v| v.0.clone()),
-                    light2d_receiver: entity.get::<Light2dReceiver>().map(|v| v.0.clone()),
-                    light2d_occluder: entity.get::<Light2dOccluder>().map(|v| v.0.clone()),
-                    lod: entity.get::<Lod>().map(|lod| lod.0.clone()),
-                    mesh_lod: entity.get::<MeshLod>().map(|lod| lod.0.clone()),
-                    pixel_snap: entity.get::<PixelSnap>().map(|v| v.0.clone()),
-                    dither_fade: entity.get::<DitherFade>().map(|v| v.0),
-                    world_matrix: Some(matrix.to_cols_array_2d()),
-                    sprite: entity.get::<Sprite>().cloned(),
-                    tilemap: entity.get::<Tilemap>().cloned(),
-                    camera2d: entity.get::<Camera2d>().cloned(),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        for (name, modifier) in &self.registry.presentation_modifiers {
-            modifier(self, &mut entities)
-                .map_err(|error| format!("Presentation {name}: {error}"))?;
-        }
+        let mut entities = self.base_presentation_rows()?;
+        self.run_presentation_modifiers(&mut entities, |_, _| true)?;
         Ok(entities)
+    }
+    /// Every row before any modifier, in id order.
+    pub(crate) fn base_presentation_rows(&self) -> Result<Vec<RenderEntity>, String> {
+        self.entities
+            .iter()
+            .map(|(id, meta)| self.presentation_row(id, meta))
+            .collect()
+    }
+    /// One entity's row before any modifier: a pure function of its own components, its
+    /// world matrix and its skin joints' or sprite bones' world matrices. The full build and
+    /// the dirty-row step both call this, so their bytes cannot drift.
+    fn presentation_row(&self, id: &str, meta: &EntityMeta) -> Result<RenderEntity, String> {
+        // Resolve this immutable entity once. Reuse the exact composed
+        // matrix for decomposition and geometry; never round or regroup
+        // hierarchy multiplication to manufacture matching snapshots.
+        let entity = self.ecs.entity(meta.entity);
+        let matrix = self.world_matrix(id)?;
+        let transform = Self::decompose_world_matrix(id, matrix)?;
+        let shape = entity.get::<Shape>();
+        let material = entity.get::<Material>();
+        let presentation = entity.get::<Presentation>().cloned().unwrap_or_default();
+        Ok(RenderEntity {
+            id: id.to_owned(),
+            label: meta.label.clone(),
+            kind: shape
+                .map(|s| s.kind.clone())
+                .unwrap_or_else(|| "none".into()),
+            translation: transform.translation,
+            rotation: transform.rotation,
+            scale: transform.scale,
+            color: material
+                .map(|m| m.color)
+                .or_else(|| shape.map(|s| s.color))
+                .unwrap_or([1.0; 3]),
+            role: presentation.role,
+            active: presentation.active,
+            mesh_id: entity.get::<Mesh>().map(|m| m.asset.clone()),
+            procedural_mesh: entity.get::<ProceduralMesh>().cloned(),
+            instance_set: entity.get::<instances::InstanceSet>().map(|v| v.0.clone()),
+            instance_burst: entity
+                .get::<instances::InstanceBurst>()
+                .map(|v| v.0.clone()),
+            gpu_particle_emitter: entity.get::<GpuParticleEmitter>().map(|v| v.0.clone()),
+            gpu_particle_state: entity.get::<GpuParticleState>().map(|v| v.0.clone()),
+            terrain: entity.get::<Terrain>().map(|t| t.0.clone()),
+            decal: entity.get::<Decal>().map(|t| t.0.clone()),
+            environment_lighting: entity.get::<EnvironmentLighting>().map(|t| t.0.clone()),
+            reflection_probe: entity.get::<ReflectionProbe>().map(|t| t.0.clone()),
+            lightmap: entity.get::<Lightmap>().map(|t| t.0.clone()),
+            debug_draw: entity.get::<DebugDraw>().map(|t| t.0.clone()),
+            mesh_node: entity.get::<Mesh>().and_then(|m| m.node_index),
+            skin: skin::presentation(self, id)?,
+            sprite_skin: sprite_skin2d::presentation(self, id)?,
+            morph_weights: entity.get::<MorphWeights>().cloned(),
+            roughness: material.map_or(0.65, |m| m.roughness),
+            metallic: material.map_or(0., |m| m.metallic),
+            material_override: material.is_some(),
+            color_texture: material.and_then(|m| m.color_texture.clone()),
+            material_features: material.and_then(Material::features),
+            surface: entity.get::<Surface>().map(|surface| surface.0.clone()),
+            view_texture: entity.get::<ViewTexture>().map(|binding| binding.0.clone()),
+            render_pipeline: entity
+                .get::<RenderPipeline>()
+                .map(|pipeline| pipeline.0.clone()),
+            light: entity.get::<Light>().map(|light| light.0.clone()),
+            light2d: entity.get::<Light2d>().map(|v| v.0.clone()),
+            light2d_environment: entity.get::<Light2dEnvironment>().map(|v| v.0.clone()),
+            light2d_receiver: entity.get::<Light2dReceiver>().map(|v| v.0.clone()),
+            light2d_occluder: entity.get::<Light2dOccluder>().map(|v| v.0.clone()),
+            lod: entity.get::<Lod>().map(|lod| lod.0.clone()),
+            mesh_lod: entity.get::<MeshLod>().map(|lod| lod.0.clone()),
+            pixel_snap: entity.get::<PixelSnap>().map(|v| v.0.clone()),
+            dither_fade: entity.get::<DitherFade>().map(|v| v.0),
+            world_matrix: Some(matrix.to_cols_array_2d()),
+            sprite: entity.get::<Sprite>().cloned(),
+            tilemap: entity.get::<Tilemap>().cloned(),
+            camera2d: entity.get::<Camera2d>().cloned(),
+        })
     }
 }
 
@@ -2099,7 +2111,8 @@ pub struct Engine {
     source_revision: String,
     source_id: String,
     source_label: String,
-    presentation: Vec<RenderEntity>,
+    // The published rows and the dirty-row cache behind them (CONT-5).
+    presentation: on_demand_presentation::OnDemandPresentation,
     fault: Option<String>,
     validation: validation_policy::ValidationSchedule,
     component_check: ComponentCheck,
@@ -2154,10 +2167,30 @@ impl Engine {
         validate(&self.world)
     }
     pub fn presentation(&self) -> Vec<RenderEntity> {
-        self.presentation.clone()
+        self.presentation.published().to_vec()
     }
+    /// The rows the latest successful step (or build, restore or edit) published, equal
+    /// byte for byte to `EngineWorld::presentation` at that point. `engine_core` maintains
+    /// them by dirty rows at each step (`PresentationMode`): reading this is free, so hosts
+    /// read it every drawn frame and must not cache or rebuild presentation themselves. A
+    /// presentation error quarantines the step that caused it and leaves the last good
+    /// rows here.
     pub fn presentation_ref(&self) -> &[RenderEntity] {
-        &self.presentation
+        self.presentation.published()
+    }
+    /// Choose how steps maintain `presentation_ref`. Host configuration, never catalog
+    /// identity or state, inherited by every engine built from this one. `DirtyRows` (the
+    /// default) and `PerTick` publish identical bytes; `PerTick` is the pre-CONT-5 full
+    /// rebuild, kept as a reference and kill switch.
+    pub fn set_presentation_mode(&mut self, mode: PresentationMode) {
+        self.presentation.set_mode(mode);
+    }
+    pub fn presentation_mode(&self) -> PresentationMode {
+        self.presentation.mode()
+    }
+    /// Rows, dirty rows of the latest step, full passes and the latest full pass's reason.
+    pub fn presentation_receipt(&self) -> PresentationReceipt {
+        self.presentation.receipt()
     }
 
     /// Edit an independent checkpoint-restored candidate without stepping or
@@ -2206,7 +2239,9 @@ impl Engine {
         for validate in &candidate.restore_validators {
             validate(&candidate.world)?;
         }
-        candidate.presentation = candidate.world.presentation()?;
+        candidate.presentation = candidate
+            .presentation
+            .rebuilt(&candidate.world, FullPresentationReason::Edit)?;
         candidate.world.presentation_epoch = self.world.presentation_epoch;
         candidate.world.presentation_reset_epoch = self.world.presentation_reset_epoch;
         candidate.world.mark_presentation_discontinuity();
@@ -2254,7 +2289,8 @@ impl Engine {
             for validate in &self.restore_validators {
                 validate(&self.world)?;
             }
-            self.world.presentation()
+            self.presentation
+                .rebuilt(&self.world, FullPresentationReason::ReplaceResources)
         })();
         match validated {
             Ok(presentation) => {
@@ -2511,9 +2547,11 @@ impl Engine {
             profiling::skip_phase(&mut profiler, "restore_validation");
         }
         self.validation.finish_step(marks);
-        self.presentation =
-            profiling::observe_phase(&mut profiler, "presentation", || self.world.presentation())
-                .inspect_err(|e| self.fault = Some(e.clone()))?;
+        // Dirty rows (CONT-5): recompute the rows this step can have changed, commit only
+        // when every row and modifier succeeded, so a fault keeps the last good list.
+        let (world, presentation) = (&self.world, &mut self.presentation);
+        profiling::observe_phase(&mut profiler, "presentation", || presentation.step(world))
+            .inspect_err(|e| self.fault = Some(e.clone()))?;
         self.world.finish_tick_dirty();
         Ok(())
     }
@@ -2642,7 +2680,10 @@ impl Engine {
         for system in &self.systems {
             processing::validate_system(&candidate, &system.descriptor)?;
         }
-        let presentation = candidate.presentation()?;
+        // Every replacement engine keeps the host's presentation mode and rebuilds every row.
+        let presentation = self
+            .presentation
+            .rebuilt(&candidate, FullPresentationReason::Restore)?;
         candidate.presentation_epoch = self.world.presentation_epoch.wrapping_add(1);
         candidate.presentation_reset_epoch = self.world.presentation_reset_epoch.wrapping_add(1);
         // Every replacement engine (restore, saves, edits, pause toggles) keeps the
@@ -2807,3 +2848,7 @@ mod runtime_validation_tests;
 #[cfg(test)]
 #[path = "validation_policy_tests.rs"]
 mod validation_policy_tests;
+
+#[cfg(test)]
+#[path = "on_demand_presentation_tests.rs"]
+mod on_demand_presentation_tests;

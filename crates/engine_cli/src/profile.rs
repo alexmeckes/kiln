@@ -9,7 +9,9 @@ use crate::scenario::{
     session_fault,
 };
 use crate::{CliError, project::Project};
-use engine_core::{Engine, ForcedValidation, InputState, TickProfile, ValidationPolicy};
+use engine_core::{
+    Engine, ForcedValidation, InputState, PresentationMode, TickProfile, ValidationPolicy,
+};
 use engine_runtime::profile_stats::{Statistics, statistics};
 use engine_runtime::session::WorldSession;
 use serde::{Deserialize, Serialize};
@@ -42,9 +44,18 @@ pub struct ProfileRequest {
     /// also compares the measured policy against Full.
     #[serde(default, skip_serializing_if = "is_full")]
     pub validation: ValidationPolicy,
+    /// Presentation maintenance of the measured runs (CONT-5 evidence): `"dirty_rows"`
+    /// (default; omitted from the request digest) or `"per_tick"`, the full rebuild, so one
+    /// session isolates dirty rows. Both publish identical bytes; the unprofiled reference
+    /// and warmups use the default, so `exact_snapshot_replay` also compares the two.
+    #[serde(default, skip_serializing_if = "is_dirty_rows")]
+    pub presentation: PresentationMode,
 }
 fn is_full(policy: &ValidationPolicy) -> bool {
     *policy == ValidationPolicy::Full
+}
+fn is_dirty_rows(mode: &PresentationMode) -> bool {
+    *mode == PresentationMode::DirtyRows
 }
 fn default_runs() -> u32 {
     3
@@ -78,6 +89,15 @@ impl ProfileRequest {
             return Err(CliError::new(
                 "profile_validation",
                 "World sessions run full validation only; periodic validation profiles a scene",
+                json!({}),
+            ));
+        }
+        if self.presentation != PresentationMode::DirtyRows
+            && self.scenario.mode == ScenarioMode::Session
+        {
+            return Err(CliError::new(
+                "profile_presentation",
+                "World sessions keep the default presentation mode; per_tick profiles a scene",
                 json!({}),
             ));
         }
@@ -156,6 +176,11 @@ pub fn request_schema() -> Value {
                      "properties":{"periodic":{"type":"integer","minimum":1,"maximum":engine_core::validation_policy::MAX_VALIDATION_EVERY}}},
                 ],
             },
+            "presentation": {
+                "description": "Presentation maintenance of the measured runs; the reference and warmups use dirty_rows. per_tick requires a scene scenario.",
+                "default": "dirty_rows",
+                "enum": ["dirty_rows", "per_tick"],
+            },
         },
         "description": "Read-only native elapsed-time profile (including preemption and callback blocking). All runs plus one unprofiled reference must total at most 30000 ticks. Requires a fresh selected application build; never rebuilds or selects.",
     })
@@ -193,6 +218,54 @@ impl EventCounts {
         } else {
             self.failed += 1;
         }
+    }
+}
+
+/// Presentation work of the measured scene steps (additive `presentation` report).
+#[derive(Default)]
+struct PresentationStats {
+    rows: usize,
+    dirty_rows: Vec<f64>,
+    full_pass_steps: u64,
+    reasons: BTreeMap<String, u64>,
+}
+
+impl PresentationStats {
+    fn observe(&mut self, full_passes_before: u64, engine: &Engine) {
+        let receipt = engine.presentation_receipt();
+        self.rows = self.rows.max(receipt.rows);
+        self.dirty_rows.push(receipt.dirty_rows_last_step as f64);
+        if receipt.full_passes > full_passes_before {
+            self.full_pass_steps += 1;
+            let reason = match receipt.last_full_reason {
+                Some(engine_core::FullPresentationReason::Modifier(name)) => {
+                    format!("modifier:{name}")
+                }
+                other => serde_json::to_value(other)
+                    .ok()
+                    .and_then(|value| value["kind"].as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+            };
+            *self.reasons.entry(reason).or_default() += 1;
+        }
+    }
+    fn report(&mut self, mode: PresentationMode) -> Value {
+        let steps = self.dirty_rows.len();
+        let mean = if steps == 0 {
+            0.
+        } else {
+            self.dirty_rows.iter().sum::<f64>() / steps as f64
+        };
+        json!({
+            "mode": mode,
+            "scope": "measured_runs",
+            "reference_and_warmups": PresentationMode::DirtyRows,
+            "rows": self.rows,
+            "mean_dirty_rows_per_step": mean,
+            "dirty_rows": statistics(&mut self.dirty_rows),
+            "full_pass_steps": self.full_pass_steps,
+            "full_pass_reasons": self.reasons,
+        })
     }
 }
 
@@ -497,18 +570,21 @@ fn measure_session_step(
 fn measure_run(
     prepared: &PreparedScenario,
     run_index: u32,
-    max_samples: usize,
-    policy: ValidationPolicy,
+    request: &ProfileRequest,
     measurements: &mut Measurements,
     validation: &mut ValidationStats,
+    presentation: &mut PresentationStats,
 ) -> Result<Value, CliError> {
     let initialization = Instant::now();
     let mut run = prepared.start()?;
     if let ScenarioRuntime::Scene(simulation) = &mut run.runtime {
         simulation
             .engine_mut()
-            .set_validation_policy(policy)
+            .set_validation_policy(request.validation)
             .map_err(crate::runtime_error)?;
+        simulation
+            .engine_mut()
+            .set_presentation_mode(request.presentation);
     }
     measurements.add(
         "outside_tick.initialization".into(),
@@ -523,11 +599,12 @@ fn measure_run(
         let location = SampleLocation {
             run: run_index,
             input_index: input_index as u32,
-            max_samples,
+            max_samples: request.max_samples,
         };
         let result = match &mut run.runtime {
             ScenarioRuntime::Scene(simulation) => {
                 let receipt = simulation.engine().validation_receipt();
+                let full_passes = simulation.engine().presentation_receipt().full_passes;
                 let (result, profile) = simulation
                     .engine_mut()
                     .step_profiled(input.clone(), &mut clock);
@@ -536,6 +613,9 @@ fn measure_run(
                     simulation.engine(),
                     &profile,
                 );
+                if result.is_ok() {
+                    presentation.observe(full_passes, simulation.engine());
+                }
                 measurements.tick(
                     &profile,
                     location.run,
@@ -602,15 +682,16 @@ pub(crate) fn run(project: &Project, mut request: ProfileRequest) -> Result<Valu
     let warmup_ms = elapsed(warmup_start);
     let mut measurements = Measurements::new();
     let mut validation = ValidationStats::default();
+    let mut presentation = PresentationStats::default();
     let mut runs = Vec::new();
     for run_index in 0..request.runs {
         let result = measure_run(
             &prepared,
             run_index,
-            request.max_samples,
-            request.validation,
+            &request,
             &mut measurements,
             &mut validation,
+            &mut presentation,
         )?;
         let replay_start = Instant::now();
         let matches = matches_reference(&result, &reference);
@@ -671,6 +752,7 @@ pub(crate) fn run(project: &Project, mut request: ProfileRequest) -> Result<Valu
         "timings": series,
         "transition_events": measurements.transition_events,
         "validation_policy": validation.report(request.validation),
+        "presentation": presentation.report(request.presentation),
         "slow_ticks": measurements.slow_ticks,
         "outside_measurements": {
             "source_and_identity_setup_ms": setup_ms,

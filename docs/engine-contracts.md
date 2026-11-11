@@ -787,3 +787,25 @@ before advertising readiness; cleanup errors are failures. Runtime requests read
 bounded retained bytes, never live project files. Browser opening is optional and
 its failure leaves a usable URL. Saves use the existing browser origin and scene
 identity; changing ports does not migrate them.
+
+## Presentation
+
+Presentation is a step product maintained by dirty rows (CONT-5,
+`crates/engine_core/src/on_demand_presentation.rs`): each step recomputes only the
+rows whose inputs changed since the previous step (their entity's components, a
+spawn, despawn, reparent or recycle, an own or ancestor `Transform`, a matrix-dirty
+skin joint or sprite bone, a referenced parent, joint or bone that went bad, a
+modifier scope) and publishes every other row unchanged. `presentation_ref()` is
+free to read every drawn frame; hosts never cache or rebuild it. A row is a pure
+function of those inputs (`EngineWorld::presentation_row`, shared with the full
+build), so new row inputs must be registered components or be added to the dirty
+rules. All rows and modifiers of a step run into scratch and commit only on
+success: a presentation error quarantines its tick with the full build's message
+and leaves the last good list. Base rows (before modifiers) are cached apart from
+published rows because modifiers are not idempotent; declare a modifier's
+`PresentationModifierScope` (`RowLocal`, `Rows { reads }`, gated `World`) at
+registration, and remember a `World` modifier re-derives every row whenever it
+runs. Scopes, the mode and the receipt never enter the catalog, a checkpoint or a
+hash. Debug builds compare every step against the full build and fault with
+`presentation cache divergence: <id>`; `PresentationMode::PerTick` is the full
+per-tick build, a reference and kill switch.
