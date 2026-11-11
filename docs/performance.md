@@ -2161,14 +2161,14 @@ this caches presentation rows only, and debug builds still run the full build af
 every step and compare.
 
 Method: `engine profile` on the release-built slice, 600 ticks, seed 17. Desktop, in
-two sessions on the same CONT-5 code: three rounds, each
+three sessions on the same CONT-5 code: three rounds, each
 `"validation": {"periodic": 300}` with `"presentation": "per_tick"` (the full
 build), the same with the default `dirty_rows`, and
 `dirty_rows` under Full; each row records the one-minute load average of a shared
 machine. The before rows are the pre-tick-diet engine under Full and PX-18b under
 the periodic policy, from PX-18b's own run. AVD: the `hk_pixel8` headless profile
 (`device-profile.py --validation`, neutral input), one row under Full and one under
-`periodic:300`, beside PX-18c's before and after rows, in three sessions on the same
+`periodic:300`, beside PX-18c's before and after rows, in four sessions on the same
 CONT-5 code; each row records the one-minute load average and the lab threshold
 verdict next to the functional pass. Emulator numbers are comparative, not device
 acceptance. The report's `presentation` object records the mean dirty rows per step

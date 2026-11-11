@@ -820,5 +820,314 @@
     "desktop_note": "All six cont5_periodic runs across two sessions are under 1.0 ms: fd15e721 0.813/0.821/0.836 at 1-min load 10.38/8.69/7.66 (release build e595aa65); r3 4e16abe5 0.738/0.751/0.747 at 15.53/11.24/8.25 (release build 3f298cbf). Both on a loaded machine; load only inflates times.",
     "avd_note": "Three sessions on identical CONT-5 code: r3 4e16abe5 0.915 ms met; b22b05b4 5.33 ms missed; fd15e721 merge tip 1.356 ms missed. avd_met is false. The real-phone measure decides."
   },
-  "avd_threshold_note": "The lab DL-HEADLESS threshold is tick p95 4 ms. Headless passed is the functional verdict. fd15e721: cont5_full failed the lab threshold (15.695 ms), cont5_periodic passed (1.356 ms). r3: cont5_full failed (14.166 ms), cont5_periodic passed (0.915 ms). b22b05b4: both failed (19.48 and 5.33 ms)."
+  "avd_threshold_note": "The lab DL-HEADLESS threshold is tick p95 4 ms. Headless passed is the functional verdict. fd15e721: cont5_full failed the lab threshold (15.695 ms), cont5_periodic passed (1.356 ms). r3: cont5_full failed (14.166 ms), cont5_periodic passed (0.915 ms). b22b05b4: both failed (19.48 and 5.33 ms).",
+  "session_r4_39e91660": {
+    "engine_sha": "39e91660db1648cad2d00d83eb0df0a03bd9d1dd",
+    "base_sha_main": "c8d00570279fd96c3b3c902cb6ae29b9cda2eed7",
+    "game_sha": "d831e0cecf38e6c8fd54eac46af8549c7dd77693 + draft-text waiver (scratch copy, reverted at cleanup)",
+    "bench_load_1min_per_round": [
+      14.9,
+      13.96,
+      13.41,
+      21.22,
+      38.25,
+      32.56,
+      22.6,
+      22.11,
+      20.43
+    ],
+    "desktop": {
+      "before_full": {
+        "runs": [
+          {
+            "source": "plan/evidence/CONT-5/proof/before/desk-before-full-1.json",
+            "load_1min": null,
+            "tick_p95_ms": 16.163,
+            "tick_median_ms": 8.716,
+            "tick_max_ms": 79.852,
+            "phase_presentation_p95_ms": 0.646874999999909,
+            "phase_component_validation_p95_ms": null,
+            "build_id": "42f97930",
+            "catalog_digest": "305d95ab8bc16d8f79b9a702c10636185f51e9551b6e4b1ba3e7d6392a1f9467",
+            "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+            "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+          },
+          {
+            "source": "plan/evidence/CONT-5/proof/before/desk-before-full-2.json",
+            "load_1min": null,
+            "tick_p95_ms": 24.219,
+            "tick_median_ms": 9.133,
+            "tick_max_ms": 158.265,
+            "phase_presentation_p95_ms": 0.9010000000002947,
+            "phase_component_validation_p95_ms": null,
+            "build_id": "42f97930",
+            "catalog_digest": "305d95ab8bc16d8f79b9a702c10636185f51e9551b6e4b1ba3e7d6392a1f9467",
+            "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+            "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+          },
+          {
+            "source": "plan/evidence/CONT-5/proof/before/desk-before-full-3.json",
+            "load_1min": null,
+            "tick_p95_ms": 35.859,
+            "tick_median_ms": 12.85,
+            "tick_max_ms": 147.448,
+            "phase_presentation_p95_ms": 1.5584160000000224,
+            "phase_component_validation_p95_ms": null,
+            "build_id": "42f97930",
+            "catalog_digest": "305d95ab8bc16d8f79b9a702c10636185f51e9551b6e4b1ba3e7d6392a1f9467",
+            "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+            "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9"
+          }
+        ],
+        "load_1min": "not recorded (PX-18b rows; not re-run here)",
+        "tick_p95_ms_median": 24.219,
+        "tick_median_ms_median": 9.133
+      },
+      "cont5_periodic_pertick": {
+        "runs": [
+          {
+            "source": "plan/evidence/CONT-5/proof/r4-39e91660/desk-cont5-periodic-pertick-1.json",
+            "load_1min": 14.9,
+            "tick_p95_ms": 1.004,
+            "tick_median_ms": 0.85,
+            "tick_max_ms": 8.284,
+            "phase_presentation_p95_ms": 0.3571250000000532,
+            "phase_component_validation_p95_ms": 0.11183400000001598,
+            "build_id": "e595aa65",
+            "catalog_digest": "d9836ee9ab487bf246ce1d2ca3070149568bf39ab0095f1b04a5444bd80a45d6",
+            "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+            "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9",
+            "mode": "per_tick",
+            "mean_dirty_rows_per_step": 349.0,
+            "full_pass_steps": 3000,
+            "full_pass_reasons": {
+              "per_tick": 3000
+            }
+          },
+          {
+            "source": "plan/evidence/CONT-5/proof/r4-39e91660/desk-cont5-periodic-pertick-2.json",
+            "load_1min": 21.22,
+            "tick_p95_ms": 2.058,
+            "tick_median_ms": 0.916,
+            "tick_max_ms": 17.204,
+            "phase_presentation_p95_ms": 0.5342500000000001,
+            "phase_component_validation_p95_ms": 0.1923749999998563,
+            "build_id": "e595aa65",
+            "catalog_digest": "d9836ee9ab487bf246ce1d2ca3070149568bf39ab0095f1b04a5444bd80a45d6",
+            "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+            "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9",
+            "mode": "per_tick",
+            "mean_dirty_rows_per_step": 349.0,
+            "full_pass_steps": 3000,
+            "full_pass_reasons": {
+              "per_tick": 3000
+            }
+          },
+          {
+            "source": "plan/evidence/CONT-5/proof/r4-39e91660/desk-cont5-periodic-pertick-3.json",
+            "load_1min": 22.6,
+            "tick_p95_ms": 0.946,
+            "tick_median_ms": 0.842,
+            "tick_max_ms": 7.803,
+            "phase_presentation_p95_ms": 0.3451249999999959,
+            "phase_component_validation_p95_ms": 0.09958399999999301,
+            "build_id": "e595aa65",
+            "catalog_digest": "d9836ee9ab487bf246ce1d2ca3070149568bf39ab0095f1b04a5444bd80a45d6",
+            "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+            "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9",
+            "mode": "per_tick",
+            "mean_dirty_rows_per_step": 349.0,
+            "full_pass_steps": 3000,
+            "full_pass_reasons": {
+              "per_tick": 3000
+            }
+          }
+        ],
+        "tick_p95_ms_median": 1.004,
+        "tick_median_ms_median": 0.85
+      },
+      "cont5_periodic": {
+        "runs": [
+          {
+            "source": "plan/evidence/CONT-5/proof/r4-39e91660/desk-cont5-periodic-1.json",
+            "load_1min": 13.96,
+            "tick_p95_ms": 0.981,
+            "tick_median_ms": 0.777,
+            "tick_max_ms": 8.292,
+            "phase_presentation_p95_ms": 0.27583299999997735,
+            "phase_component_validation_p95_ms": 0.12254199999999926,
+            "build_id": "e595aa65",
+            "catalog_digest": "d9836ee9ab487bf246ce1d2ca3070149568bf39ab0095f1b04a5444bd80a45d6",
+            "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+            "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9",
+            "mode": "dirty_rows",
+            "mean_dirty_rows_per_step": 116.09,
+            "full_pass_steps": 5,
+            "full_pass_reasons": {
+              "world_swapped": 5
+            }
+          },
+          {
+            "source": "plan/evidence/CONT-5/proof/r4-39e91660/desk-cont5-periodic-2.json",
+            "load_1min": 38.25,
+            "tick_p95_ms": 0.974,
+            "tick_median_ms": 0.773,
+            "tick_max_ms": 8.902,
+            "phase_presentation_p95_ms": 0.2730409999999779,
+            "phase_component_validation_p95_ms": 0.11829200000002515,
+            "build_id": "e595aa65",
+            "catalog_digest": "d9836ee9ab487bf246ce1d2ca3070149568bf39ab0095f1b04a5444bd80a45d6",
+            "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+            "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9",
+            "mode": "dirty_rows",
+            "mean_dirty_rows_per_step": 116.09,
+            "full_pass_steps": 5,
+            "full_pass_reasons": {
+              "world_swapped": 5
+            }
+          },
+          {
+            "source": "plan/evidence/CONT-5/proof/r4-39e91660/desk-cont5-periodic-3.json",
+            "load_1min": 22.11,
+            "tick_p95_ms": 0.848,
+            "tick_median_ms": 0.733,
+            "tick_max_ms": 8.241,
+            "phase_presentation_p95_ms": 0.23833400000000893,
+            "phase_component_validation_p95_ms": 0.09595900000000057,
+            "build_id": "e595aa65",
+            "catalog_digest": "d9836ee9ab487bf246ce1d2ca3070149568bf39ab0095f1b04a5444bd80a45d6",
+            "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+            "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9",
+            "mode": "dirty_rows",
+            "mean_dirty_rows_per_step": 116.09,
+            "full_pass_steps": 5,
+            "full_pass_reasons": {
+              "world_swapped": 5
+            }
+          }
+        ],
+        "tick_p95_ms_median": 0.974,
+        "tick_median_ms_median": 0.773
+      },
+      "cont5_full": {
+        "runs": [
+          {
+            "source": "plan/evidence/CONT-5/proof/r4-39e91660/desk-cont5-full-1.json",
+            "load_1min": 13.41,
+            "tick_p95_ms": 11.592,
+            "tick_median_ms": 8.151,
+            "tick_max_ms": 149.015,
+            "phase_presentation_p95_ms": 0.3898749999998472,
+            "phase_component_validation_p95_ms": null,
+            "build_id": "e595aa65",
+            "catalog_digest": "d9836ee9ab487bf246ce1d2ca3070149568bf39ab0095f1b04a5444bd80a45d6",
+            "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+            "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9",
+            "mode": "dirty_rows",
+            "mean_dirty_rows_per_step": 116.09,
+            "full_pass_steps": 5,
+            "full_pass_reasons": {
+              "world_swapped": 5
+            }
+          },
+          {
+            "source": "plan/evidence/CONT-5/proof/r4-39e91660/desk-cont5-full-2.json",
+            "load_1min": 32.56,
+            "tick_p95_ms": 8.873,
+            "tick_median_ms": 7.27,
+            "tick_max_ms": 23.612,
+            "phase_presentation_p95_ms": 0.36191599999995105,
+            "phase_component_validation_p95_ms": null,
+            "build_id": "e595aa65",
+            "catalog_digest": "d9836ee9ab487bf246ce1d2ca3070149568bf39ab0095f1b04a5444bd80a45d6",
+            "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+            "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9",
+            "mode": "dirty_rows",
+            "mean_dirty_rows_per_step": 116.09,
+            "full_pass_steps": 5,
+            "full_pass_reasons": {
+              "world_swapped": 5
+            }
+          },
+          {
+            "source": "plan/evidence/CONT-5/proof/r4-39e91660/desk-cont5-full-3.json",
+            "load_1min": 20.43,
+            "tick_p95_ms": 8.507,
+            "tick_median_ms": 7.444,
+            "tick_max_ms": 23.972,
+            "phase_presentation_p95_ms": 0.3499160000003485,
+            "phase_component_validation_p95_ms": null,
+            "build_id": "e595aa65",
+            "catalog_digest": "d9836ee9ab487bf246ce1d2ca3070149568bf39ab0095f1b04a5444bd80a45d6",
+            "state_hash": "4d530f67c2a226cdd002bc694998b01457c0aa1325077424781a30d65e7d33e9",
+            "snapshot_digest": "363479bec4dc35f3d5177f8d1017a81d56c2d1e573d749d36a630981d42bf5b9",
+            "mode": "dirty_rows",
+            "mean_dirty_rows_per_step": 116.09,
+            "full_pass_steps": 5,
+            "full_pass_reasons": {
+              "world_swapped": 5
+            }
+          }
+        ],
+        "tick_p95_ms_median": 8.873,
+        "tick_median_ms_median": 7.444
+      }
+    },
+    "avd": {
+      "cont5_full": {
+        "source": "plan/evidence/CONT-5/proof/r4-39e91660/avd-cont5-full/",
+        "load_1min": 24.13,
+        "load_source": "avd-load.txt line 18:28 (1-min average, run start)",
+        "headless_passed": true,
+        "run_id": "spk3-headless-20261110182900",
+        "lab_threshold_verdict": "failed",
+        "lab_threshold_problems": [
+          "tick_p95_ms: 16.416 exceeds 4"
+        ],
+        "lab_threshold_tick_p95_ms": 4,
+        "tick_p50_ms": 11.91,
+        "tick_p95_ms": 16.416,
+        "tick_max_ms": 32.39,
+        "presentation_p95_ms": 0.55,
+        "component_validation_p95_ms": null,
+        "world_validation_share": 0.9004,
+        "phone_state_hash": "e33369ddc5244176dbb95f0432981c4791c86f4352ff5d34985ab81cd26c91e8",
+        "desktop_state_hash": "e33369ddc5244176dbb95f0432981c4791c86f4352ff5d34985ab81cd26c91e8"
+      },
+      "cont5_periodic": {
+        "source": "plan/evidence/CONT-5/proof/r4-39e91660/avd-cont5-periodic/",
+        "load_1min": 15.71,
+        "load_source": "avd-load.txt line 18:29 (1-min average, run start)",
+        "headless_passed": true,
+        "run_id": "spk3-headless-20261110182953",
+        "lab_threshold_verdict": "passed",
+        "lab_threshold_problems": [],
+        "lab_threshold_tick_p95_ms": 4,
+        "tick_p50_ms": 0.815,
+        "tick_p95_ms": 1.009,
+        "tick_max_ms": 15.34,
+        "presentation_p95_ms": 0.309,
+        "component_validation_p95_ms": 0.122,
+        "world_validation_share": 0.042,
+        "phone_state_hash": "e33369ddc5244176dbb95f0432981c4791c86f4352ff5d34985ab81cd26c91e8",
+        "desktop_state_hash": "e33369ddc5244176dbb95f0432981c4791c86f4352ff5d34985ab81cd26c91e8"
+      }
+    },
+    "identities": {
+      "state_hash_equal_before": true,
+      "snapshot_digest_equal_before": true,
+      "catalog_digest_equal_before": false,
+      "phone_desktop_state_hash_equal": true,
+      "note": "catalog_digest differs from the before rows (draft-text waiver scratch copy, EI-643, as in the earlier sessions)."
+    },
+    "target": "tick p95 < 1.0 ms, cont5_periodic, desktop release and AVD",
+    "target_met": {
+      "desktop_met_on_run_numbers": true,
+      "desktop_claimable": false,
+      "desktop_note": "cont5_periodic p95 [0.981, 0.974, 0.848] ms, but every round ran at 1-min load 13.9 to 38.3 (> 5), so no target claim (gate rule).",
+      "avd_met_on_run_number": false,
+      "avd_claimable": false,
+      "avd_note": "cont5_periodic headless tick p95 1.009 ms at load 15.7 to 24 (> 5), so no target claim; lab DL-HEADLESS 4 ms threshold passed. cont5_full 16.416 ms failed the lab threshold."
+    }
+  }
 }
