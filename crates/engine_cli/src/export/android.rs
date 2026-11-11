@@ -7,7 +7,7 @@ use super::{
     release_manifest::{self, Release},
     *,
 };
-use std::{collections::BTreeMap, path::PathBuf, process::Command};
+use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, process::Command};
 mod gradle;
 mod icon;
 mod template;
@@ -37,7 +37,8 @@ pub(super) struct Request<'a> {
 }
 
 /// Exports Android: `--package dev` builds the development APK, `--package aab`
-/// renders the Gradle template of `hosts/native-android`.
+/// renders the Gradle template of `hosts/native-android` and builds it, `--package project`
+/// renders it and stops before Gradle.
 pub(super) fn package(
     project: &Project,
     relative: &str,
@@ -47,7 +48,10 @@ pub(super) fn package(
     sdk: &Path,
     request: &Request,
 ) -> Result<Value, CliError> {
-    if request.options.package == PackageKind::Aab {
+    if matches!(
+        request.options.package,
+        PackageKind::Aab | PackageKind::Project
+    ) {
         return package_template(project, relative, web, output, config, sdk, request);
     }
     package_dev(project, relative, web, output, config, sdk, request.options)
@@ -370,6 +374,28 @@ fn licence_notices(
     ))
 }
 
+/// The native library inside a `--package project` export, relative to the output.
+pub(crate) const PROJECT_LIBRARY: &str =
+    "project/app/src/main/jniLibs/arm64-v8a/libengine_android.so";
+
+/// Copies a directory of regular files and directories.
+fn copy_dir(source: &Path, target: &Path) -> Result<(), CliError> {
+    fs::create_dir_all(target).map_err(|e| CliError::io(target, e))?;
+    for entry in fs::read_dir(source).map_err(|e| CliError::io(source, e))? {
+        let entry = entry.map_err(|e| CliError::io(source, e))?;
+        let kind = entry
+            .file_type()
+            .map_err(|e| CliError::io(&entry.path(), e))?;
+        let to = target.join(entry.file_name());
+        if kind.is_dir() {
+            copy_dir(&entry.path(), &to)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &to).map_err(|e| CliError::io(&to, e))?;
+        }
+    }
+    Ok(())
+}
+
 fn package_template(
     project: &Project,
     relative: &str,
@@ -380,6 +406,7 @@ fn package_template(
     request: &Request,
 ) -> Result<Value, CliError> {
     let Request { options, release } = *request;
+    let project_only = options.package == PackageKind::Project;
     let icon = read_icon(options)?;
     let channel = options.channel;
     let template_dir = sdk.join("hosts/native-android");
@@ -400,6 +427,7 @@ fn package_template(
         orientation: options.orientation.map(|o| o.name().into()),
         icon: icon.is_some(),
         min_sdk: release.and_then(Release::min_sdk),
+        project: project_only,
     };
     let module_list: Vec<template::Module> = merged
         .modules
@@ -431,8 +459,15 @@ fn package_template(
             json!({"missing":missing}),
         ));
     }
-    gradle::require_signing(channel)?;
-    let android_home = gradle::android_home()?;
+    // A project export stops before Gradle: it needs neither the upload key nor the SDK.
+    if !project_only {
+        gradle::require_signing(channel)?;
+    }
+    let android_home = if project_only {
+        OsString::new()
+    } else {
+        gradle::android_home()?
+    };
     stage(output, |staging| {
         let built = build_content(project, relative, web, staging, &mut config, sdk)?;
         // The licence check runs after the Rust build and before Gradle.
@@ -443,8 +478,13 @@ fn package_template(
         if let Some(icon) = &icon {
             icon.write_adaptive(&main.join("res"))?;
         }
-        fs::rename(staging.join("resources"), main.join("assets"))
-            .map_err(|e| CliError::io(&main, e))?;
+        // A project keeps `resources/` beside `project/` for the tests that read the content.
+        if project_only {
+            copy_dir(&staging.join("resources"), &main.join("assets"))?;
+        } else {
+            fs::rename(staging.join("resources"), main.join("assets"))
+                .map_err(|e| CliError::io(&main, e))?;
+        }
         atomic_write_new(
             &staging.join("THIRD_PARTY_NOTICES"),
             notices_text.as_bytes(),
@@ -461,14 +501,19 @@ fn package_template(
         fs::create_dir_all(&jni).map_err(|e| CliError::io(&jni, e))?;
         fs::copy(&built.library, jni.join("libengine_android.so"))
             .map_err(|e| CliError::io(&jni, e))?;
-        let staged = gradle::build_into(
-            &tree,
-            staging,
-            channel,
-            &project.root().join(".engine/android-debug.keystore"),
-            &android_home,
-        )?;
-        let bundle = read_bounded(&staged.bundle, 384 * 1024 * 1024)?;
+        let lab_keystore = project.root().join(".engine/android-debug.keystore");
+        let staged = if project_only {
+            gradle::place_lab_keystore(&tree, &lab_keystore)?;
+            None
+        } else {
+            Some(gradle::build_into(
+                &tree,
+                staging,
+                channel,
+                &lab_keystore,
+                &android_home,
+            )?)
+        };
         let symbols = staging.join("symbols");
         fs::create_dir(&symbols).map_err(|e| CliError::io(&symbols, e))?;
         fs::copy(&built.library, symbols.join("libengine_android.so"))
@@ -485,16 +530,18 @@ fn package_template(
         )?;
         let versions = &rendered.versions;
         let lab = channel == ReleaseChannel::Lab;
-        let certificate = certificate_sha256(&staged.bundle);
         let checks = json!([
             {"id":"licence","passed":true,"detail":format!("{crates} third-party crates pass the allowlist")},
             {"id":"disclosures","passed":true,"detail":if prepared.declared.is_some() {"declared file covers the merged disclosures"} else {"not_applicable"}},
             {"id":"abi_symbols","passed":true,"detail":abi},
         ]);
+        let certificate = staged
+            .as_ref()
+            .and_then(|staged| certificate_sha256(&staged.bundle));
         let mut manifest = json!({
             "format_version":2,"package_kind":"android_bundle","host":"native","channel":channel.name(),
             "version":{"marketing":config.app_version,"build":params.build},
-            "signing":{"kind":if lab {"development"} else {"upload"},"certificate_sha256":certificate},
+            "signing":{"kind":if lab || project_only {"development"} else {"upload"},"certificate_sha256":certificate},
             "template":{"id":"native-android@0","sha256":rendered.template_sha256},
             "abi":{"version":1,"header_sha256":digest(crate::verify_package::android::ABI_HEADER)},
             "abis":["arm64-v8a"],
@@ -509,15 +556,28 @@ fn package_template(
             "acceptance":"not_run",
             // Kept for the readers of the v1 keys: verify-package and the device check scripts.
             "target":"android","runtime":"native","app_id":config.app_id,"app_name":config.app_name,
-            "certificate_sha256":certificate,"bundle":"game.aab","bundle_sha256":digest(&bundle),
             "min_sdk":params.min_sdk.unwrap_or(versions.min_sdk),"target_sdk":versions.target_sdk,
             "packaging":"gradle","build":built.build,"content":built.exported["manifest"],
         });
-        if let Some(universal) = &staged.apk {
-            let apk = read_bounded(universal, 384 * 1024 * 1024)?;
-            manifest["package_kind"] = json!("android_apk");
-            manifest["apk"] = json!("game.apk");
-            manifest["sha256"] = json!(digest(&apk));
+        match &staged {
+            None => {
+                manifest["package_kind"] = json!("android_project");
+                manifest["project"] = json!("project");
+                manifest["variants"] = json!(["lab", "internal"]);
+                manifest["library"] = json!(PROJECT_LIBRARY);
+            }
+            Some(staged) => {
+                let bundle = read_bounded(&staged.bundle, 384 * 1024 * 1024)?;
+                manifest["certificate_sha256"] = json!(certificate);
+                manifest["bundle"] = json!("game.aab");
+                manifest["bundle_sha256"] = json!(digest(&bundle));
+                if let Some(universal) = &staged.apk {
+                    let apk = read_bounded(universal, 384 * 1024 * 1024)?;
+                    manifest["package_kind"] = json!("android_apk");
+                    manifest["apk"] = json!("game.apk");
+                    manifest["sha256"] = json!(digest(&apk));
+                }
+            }
         }
         publish(staging, output, manifest)
     })
@@ -537,6 +597,7 @@ pub(super) fn warm_gradle_cache(sdk: &Path) -> Result<Value, CliError> {
         orientation: None,
         icon: false,
         min_sdk: None,
+        project: false,
     };
     let rendered = template::render(&sdk.join("hosts/native-android"), &params)?;
     let missing = template::missing_wrapper(&rendered);

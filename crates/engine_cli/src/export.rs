@@ -125,7 +125,7 @@ impl IosPlatform {
 
 /// Host packaging route of an export. `Dev` is the development packager; the
 /// others render the engine host templates. `App`, `Archive` and `Ipa` are iOS
-/// kinds and `Aab` is Android's; a kind on the wrong target is refused.
+/// kinds and `Aab` and `Project` are Android's; a kind on the wrong target is refused.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PackageKind {
@@ -135,6 +135,8 @@ pub enum PackageKind {
     Archive,
     Ipa,
     Aab,
+    /// The rendered Gradle project of an Android template, stopped before Gradle (MH-04b).
+    Project,
 }
 
 /// Release channel of a template package. v0 serves `Lab` and `Internal`.
@@ -274,12 +276,12 @@ pub fn options_schema() -> Value {
         "target":{"type":"string","enum":["web","macos","windows","android","ios"],"default":"web"},
         "shell":{"type":"string","enum":["dev","ship"],"default":"dev","description":"Web only. ship writes the shipping player: no development navigation, playtest or progress panels."},
         "ios_platform":{"type":"string","enum":["simulator","device"],"description":"iOS only; defaults to simulator. Device app is unsigned."},
-        "package":{"type":"string","enum":["dev","app","archive","ipa","aab"],"default":"dev","description":"Host packaging route. dev is the development packager; aab renders the Android Gradle template (android only)."},
+        "package":{"type":"string","enum":["dev","app","archive","ipa","aab","project"],"default":"dev","description":"Host packaging route. dev is the development packager; aab renders the Android Gradle template (android only); project writes the rendered Gradle project with both variants (lab and internal) and stops before Gradle (android only)."},
         "channel":{"type":"string","enum":["lab","panel","internal","store"],"default":"lab","description":"Release channel of a template package; v0 serves lab and internal."},
         "build_number":{"type":"integer","minimum":1,"maximum":2100000000,"description":"Store build number of a template package (Android versionCode). Refused on --package dev; default 1."},
         "orientation":{"type":"string","enum":["portrait","landscape"],"description":"Android only: lock the activity orientation."},
         "restore":{"type":"string","enum":["exact","progress_only"],"description":"Android only: the mobile restore policy. exact (default) continues the exact checkpoint when compatible; progress_only always restores durable progress."},
-        "icon":{"type":"string","description":"Android only: directory of launcher icon PNGs (project-relative over MCP and HTTP; the CLI accepts any path). Dev route reads icon.png (192-1024 px square); aab reads foreground.png and monochrome.png (432-1024 px square) and background.txt (#RRGGBB)."},
+        "icon":{"type":"string","description":"Android only: directory of launcher icon PNGs (project-relative over MCP and HTTP; the CLI accepts any path). Dev route reads icon.png (192-1024 px square); aab and project read foreground.png and monochrome.png (432-1024 px square) and background.txt (#RRGGBB)."},
         "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
         "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for packaged apps: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
         "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},
@@ -347,12 +349,13 @@ impl Project {
 
         // `release/release.toml` supplies the identity of a template package; a flag that
         // disagrees with it is refused here, before anything is built.
-        let release =
-            if options.target == ExportTarget::Android && options.package == PackageKind::Aab {
-                release_manifest::load(self.root())?.map(|(release, _)| release)
-            } else {
-                None
-            };
+        let release = if options.target == ExportTarget::Android
+            && matches!(options.package, PackageKind::Aab | PackageKind::Project)
+        {
+            release_manifest::load(self.root())?.map(|(release, _)| release)
+        } else {
+            None
+        };
         if let Some(release) = &release {
             release.apply_identity(&mut options)?;
         }
@@ -445,7 +448,7 @@ impl Project {
 fn validate_packaging(options: &ExportOptions) -> Result<(), CliError> {
     let served = match (options.package, options.target) {
         (PackageKind::Dev, _) => true,
-        (PackageKind::Aab, ExportTarget::Android) => true,
+        (PackageKind::Aab | PackageKind::Project, ExportTarget::Android) => true,
         (PackageKind::App | PackageKind::Archive | PackageKind::Ipa, ExportTarget::Ios) => {
             return Err(CliError::new(
                 "package_unsupported",
@@ -1076,6 +1079,19 @@ mod tests {
             options_schema()["properties"]["shell"]["enum"],
             json!(["dev", "ship"])
         );
+        let kinds: Vec<String> = options_schema()["properties"]["package"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|kind| kind.as_str().unwrap().to_string())
+            .collect();
+        for kind in PackageKind::value_variants() {
+            let name = serde_json::to_value(kind).unwrap();
+            assert!(
+                kinds.contains(&name.as_str().unwrap().to_string()),
+                "package schema omits {name}"
+            );
+        }
 
         let (_directory, project, web) = fixture();
         let output = project.root().join("exports/game");
@@ -1300,13 +1316,22 @@ mod tests {
         assert!(
             validate_packaging(&with(ExportTarget::Android, PackageKind::Dev, lab, None)).is_ok()
         );
-        for package in [PackageKind::Aab, PackageKind::App] {
+        assert!(
+            validate_packaging(&with(
+                ExportTarget::Android,
+                PackageKind::Project,
+                ReleaseChannel::Internal,
+                Some(7)
+            ))
+            .is_ok()
+        );
+        for package in [PackageKind::Aab, PackageKind::Project, PackageKind::App] {
             assert_eq!(
                 code(with(ExportTarget::Web, package, lab, None)),
                 "package_unsupported"
             );
         }
-        for package in [PackageKind::Aab, PackageKind::Ipa] {
+        for package in [PackageKind::Aab, PackageKind::Project, PackageKind::Ipa] {
             assert_eq!(
                 code(with(ExportTarget::Ios, package, lab, None)),
                 "package_unsupported"

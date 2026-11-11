@@ -65,6 +65,7 @@ android {
             minifyEnabled false
             proguardFiles 'proguard-rules.pro'
             signingConfig signingConfigs.lab
+            manifestPlaceholders = [engineDevDiagnostics: 'true']
             // engine-services has the stock debug and release variants only.
             matchingFallbacks = ['debug']
         }

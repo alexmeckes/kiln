@@ -14,8 +14,9 @@ use std::{
     process::Command,
 };
 
-/// Every `LOAD` segment of a native library must be aligned to at least 16 KB.
-const MIN_LOAD_ALIGN: u64 = 0x4000;
+/// `scripts/check-16kb.py` (MH-04b): the static 16 KB rule, run through `python3` on the package's
+/// libraries, so the verifier and the script cannot disagree.
+const CHECK_16KB: &str = include_str!("../../../../scripts/check-16kb.py");
 /// The compiled value of `android:appCategory="game"`: `ApplicationInfo.CATEGORY_GAME` is 0.
 const CATEGORY_GAME: &str = "0";
 
@@ -29,7 +30,6 @@ struct Tools {
     nm: PathBuf,
     aapt2: PathBuf,
     apksigner: PathBuf,
-    readelf: PathBuf,
     jarsigner: PathBuf,
     /// `bundletool` jar or executable, when one is found.
     bundletool: Option<PathBuf>,
@@ -147,18 +147,11 @@ fn tools() -> Result<Tools, String> {
         nm: ndk_tool("llvm-nm")?,
         aapt2: build_tools.join("aapt2"),
         apksigner: build_tools.join("apksigner"),
-        readelf: ndk_tool("llvm-readelf")?,
         jarsigner: java_home.join("bin/jarsigner"),
         java: java_home.join("bin/java"),
         bundletool,
     };
-    for required in [
-        &tools.nm,
-        &tools.aapt2,
-        &tools.apksigner,
-        &tools.readelf,
-        &tools.jarsigner,
-    ] {
+    for required in [&tools.nm, &tools.aapt2, &tools.apksigner, &tools.jarsigner] {
         if !required.is_file() {
             return Err(format!("missing tool {}", required.display()));
         }
@@ -325,26 +318,46 @@ fn check_game_category(xmltree: &str) -> Result<String, String> {
     }
 }
 
-/// `llvm-readelf -lW`: every `LOAD` segment must have `Align` of at least 16 KB.
-fn check_load_alignment(readelf: &str) -> Result<String, String> {
-    let aligns: Vec<u64> = readelf
+/// A boolean attribute value of `aapt2 dump xmltree`: `true`, or the raw `(type 0x12)0xffffffff`.
+fn xmltree_bool(value: &str) -> Option<bool> {
+    match value.split(" (Raw").next().unwrap_or_default().trim() {
+        "true" | "\"true\"" | "(type 0x12)0xffffffff" => Some(true),
+        "false" | "\"false\"" | "(type 0x12)0x0" => Some(false),
+        _ => None,
+    }
+}
+
+/// U4 and D1 on `aapt2 dump xmltree` of a built APK: `enableOnBackInvokedCallback` is true on every
+/// channel, and the `engine.dev_diagnostics` meta-data is true exactly on the lab channel.
+fn check_manifest_flags(xmltree: &str, lab: bool) -> Result<String, String> {
+    let attribute = |line: &str| line.split(")=").nth(1).and_then(xmltree_bool);
+    let back = xmltree
         .lines()
-        .filter(|l| l.trim_start().starts_with("LOAD"))
-        .filter_map(|l| l.split_whitespace().last())
-        .filter_map(|a| u64::from_str_radix(a.trim_start_matches("0x"), 16).ok())
-        .collect();
-    if aligns.is_empty() {
-        return Err("no LOAD segments".into());
+        .find(|l| l.contains(":enableOnBackInvokedCallback("))
+        .and_then(attribute);
+    if back != Some(true) {
+        return Err(format!(
+            "android:enableOnBackInvokedCallback is {back:?}, expected true"
+        ));
     }
-    match aligns.iter().find(|a| **a < MIN_LOAD_ALIGN) {
-        Some(bad) => Err(format!(
-            "LOAD segment aligned to {bad:#x}, need {MIN_LOAD_ALIGN:#x}"
-        )),
-        None => Ok(format!(
-            "{} LOAD segments, all aligned to at least {MIN_LOAD_ALIGN:#x}",
-            aligns.len()
-        )),
+    let mut lines = xmltree.lines();
+    let mut diagnostics = None;
+    while let Some(line) = lines.next() {
+        if line.contains("\"engine.dev_diagnostics\"") {
+            diagnostics = lines
+                .by_ref()
+                .take_while(|l| !l.trim_start().starts_with("E:"))
+                .find(|l| l.contains(":value("))
+                .and_then(attribute);
+            break;
+        }
     }
+    if diagnostics != Some(lab) {
+        return Err(format!(
+            "engine.dev_diagnostics is {diagnostics:?}, expected {lab}"
+        ));
+    }
+    Ok(format!("predictive back on, dev_diagnostics {lab}"))
 }
 
 /// An attribute of the manifest element `bundletool dump manifest` prints as XML.
@@ -373,6 +386,19 @@ fn check_bundle_manifest(xml: &str, expected: &Expected) -> Result<String, Strin
     if category != "game" && category != CATEGORY_GAME {
         problems.push(format!(
             "android:appCategory is '{category}', expected 'game' ({CATEGORY_GAME})"
+        ));
+    }
+    if xml_attr(xml, "android:enableOnBackInvokedCallback") != Some("true") {
+        problems.push("android:enableOnBackInvokedCallback is not true".to_string());
+    }
+    let diagnostics = xml
+        .split('<')
+        .find(|e| e.contains("\"engine.dev_diagnostics\""))
+        .and_then(|e| xml_attr(e, "android:value"));
+    let want = if expected.debuggable { "true" } else { "false" };
+    if diagnostics != Some(want) {
+        problems.push(format!(
+            "engine.dev_diagnostics is {diagnostics:?}, expected {want}"
         ));
     }
     let debuggable = xml_attr(xml, "android:debuggable") == Some("true");
@@ -421,35 +447,34 @@ fn entry_bytes(archive: &Path, file: &mut File, entry: &zip::Entry) -> Result<Ve
     }
 }
 
-/// 16 KB alignment of every native library in `archive` (an APK or an AAB).
-fn alignment_check(id: String, archive: &Path, readelf: &Path) -> Check {
+/// `check-16kb.py --json` on `file`: `flag` is `--apk`, `--aab` or `--so`.
+fn sixteen_kb_check(id: &str, flag: &str, file: &Path) -> Check {
     Check::from(
         id,
         (|| {
-            let mut file = File::open(archive).map_err(|e| e.to_string())?;
-            let libraries: Vec<_> = zip::entries(&mut file)?
-                .into_iter()
-                .filter(|e| is_native_library(&e.name))
-                .collect();
-            if libraries.is_empty() {
-                return Err("no native library".into());
-            }
             let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
-            let mut problems = Vec::new();
-            for (index, entry) in libraries.iter().enumerate() {
-                let path = scratch.path().join(format!("{index}.so"));
-                std::fs::write(&path, entry_bytes(archive, &mut file, entry)?)
-                    .map_err(|e| e.to_string())?;
-                let listing = run(Command::new(readelf).arg("-lW").arg(&path))?;
-                if let Err(problem) = check_load_alignment(&listing) {
-                    problems.push(format!("{}: {problem}", entry.name));
-                }
+            let script = scratch.path().join("check-16kb.py");
+            std::fs::write(&script, CHECK_16KB).map_err(|e| e.to_string())?;
+            let output = Command::new("python3")
+                .arg("-I")
+                .arg(&script)
+                .arg(flag)
+                .arg(file)
+                .arg("--json")
+                .output()
+                .map_err(|e| format!("python3: {e}"))?;
+            let report: Value = serde_json::from_slice(&output.stdout)
+                .map_err(|e| format!("check-16kb.py printed no report: {e}"))?;
+            let libraries = report["libraries"].as_array().cloned().unwrap_or_default();
+            if report["passed"] == true {
+                return Ok(format!("{} native libraries aligned", libraries.len()));
             }
-            if problems.is_empty() {
-                Ok(format!("{} native libraries aligned", libraries.len()))
-            } else {
-                Err(problems.join("; "))
-            }
+            Err(libraries
+                .iter()
+                .filter(|l| l["passed"] != true)
+                .map(|l| format!("{}: {}", l["library"], l["problems"]))
+                .collect::<Vec<_>>()
+                .join("; "))
         })(),
     )
 }
@@ -612,11 +637,153 @@ fn string<'a>(manifest: &'a Value, key: &str) -> Option<&'a str> {
     manifest[key].as_str()
 }
 
+/// The rendered project of an `android_project` package against the manifest's identity and the
+/// shell's U4/D1 contracts: the application id and version, predictive back on, the diagnostics
+/// flag chosen per build type, both variants and the lab signing copy.
+fn check_project_params(project: &Path, manifest: &Value) -> Result<String, String> {
+    let read = |relative: &str| {
+        std::fs::read_to_string(project.join(relative)).map_err(|e| format!("{relative}: {e}"))
+    };
+    let build = read("app/build.gradle")?;
+    let android = read("app/src/main/AndroidManifest.xml")?;
+    let mut problems = Vec::new();
+    let mut need = |what: &str, found: bool| {
+        if !found {
+            problems.push(what.to_string());
+        }
+    };
+    need(
+        "applicationId",
+        build.contains(&format!(
+            "applicationId '{}'",
+            string(manifest, "app_id").unwrap_or_default()
+        )),
+    );
+    need(
+        "versionCode",
+        build.contains(&format!("versionCode {}", manifest["version"]["build"])),
+    );
+    need(
+        "versionName",
+        build.contains(&format!(
+            "versionName '{}'",
+            string(&manifest["version"], "marketing").unwrap_or_default()
+        )),
+    );
+    need(
+        "android:enableOnBackInvokedCallback=\"true\"",
+        android.contains("android:enableOnBackInvokedCallback=\"true\""),
+    );
+    need(
+        "the engineDevDiagnostics manifest placeholder",
+        android.contains("${engineDevDiagnostics}")
+            && build.contains("engineDevDiagnostics: 'true'")
+            && build.contains("engineDevDiagnostics: 'false'"),
+    );
+    need("the lab and internal build types", {
+        build.contains("lab {") && build.contains("internal {")
+    });
+    need("lab.keystore", project.join("lab.keystore").is_file());
+    need("gradlew", project.join("gradlew").is_file());
+    if problems.is_empty() {
+        Ok("project matches the manifest and the shell contracts".into())
+    } else {
+        Err(format!("missing in the project: {}", problems.join(", ")))
+    }
+}
+
+/// Static checks of a `--package project` export (`package_kind: "android_project"`): the project
+/// stops before Gradle, so there is no archive; the native library, the notices and the project's
+/// own files are checked.
+fn verify_project(
+    package: &Path,
+    manifest: &Value,
+    expect_channel: Option<ReleaseChannel>,
+) -> Vec<Check> {
+    let channel = string(manifest, "channel").unwrap_or_default();
+    let mut checks = vec![Check::from(
+        "manifest",
+        if string(manifest, "packaging") == Some("gradle")
+            && string(manifest, "package_kind") == Some("android_project")
+            && manifest["format_version"] == 2
+            && string(manifest, "project") == Some("project")
+            && manifest["variants"] == serde_json::json!(["lab", "internal"])
+        {
+            Ok(format!("gradle project, channel {channel}"))
+        } else {
+            Err(format!(
+                "need packaging gradle, format_version 2, kind android_project, project 'project' and variants lab, internal (found kind {}, project {}, variants {})",
+                manifest["package_kind"], manifest["project"], manifest["variants"]
+            ))
+        },
+    )];
+    if let Some(expected) = expect_channel {
+        checks.push(Check::from(
+            "channel",
+            if expected.name() == channel {
+                Ok(format!("channel {channel}"))
+            } else {
+                Err(format!(
+                    "channel is '{channel}', expected {}",
+                    expected.name()
+                ))
+            },
+        ));
+    }
+    if !checks[0].passed {
+        return checks;
+    }
+    let library = package.join(string(manifest, "library").unwrap_or_default());
+    let symbols = package.join("symbols/libengine_android.so");
+    let recorded = &manifest["build"]["sha256"];
+    let mismatched: Vec<_> = [("library", &library), ("symbols", &symbols)]
+        .into_iter()
+        .filter(|(_, path)| file_digest(path).ok().as_deref() != recorded.as_str())
+        .map(|(name, _)| name)
+        .collect();
+    checks.push(Check::from(
+        "payload_hashes",
+        if mismatched.is_empty() {
+            Ok("library and symbols hashes match".to_string())
+        } else {
+            Err(format!("missing or changed: {mismatched:?}"))
+        },
+    ));
+    checks.push(Check::from(
+        "notices",
+        (|| {
+            let recorded = manifest["notices"]["sha256"]
+                .as_str()
+                .ok_or("the manifest records no notices hash")?;
+            for relative in [
+                "THIRD_PARTY_NOTICES",
+                "project/app/src/main/assets/THIRD_PARTY_NOTICES",
+            ] {
+                if file_digest(&package.join(relative))? != recorded {
+                    return Err(format!("{relative} differs from the recorded hash"));
+                }
+            }
+            Ok(format!("notices {} match", &recorded[..12]))
+        })(),
+    ));
+    checks.push(disclosures_check(package, manifest, channel == "lab"));
+    checks.push(Check::from("abi_symbols", library_abi_check(&library)));
+    checks.push(sixteen_kb_check("library_alignment", "--so", &library));
+    checks.push(Check::from(
+        "project_params",
+        check_project_params(&package.join("project"), manifest),
+    ));
+    checks
+}
+
 pub(super) fn verify(
     package: &Path,
     manifest: &Value,
     expect_channel: Option<ReleaseChannel>,
 ) -> Vec<Check> {
+    if string(manifest, "package_kind") == Some("android_project") {
+        return verify_project(package, manifest, expect_channel);
+    }
     let mut checks = Vec::new();
     let channel = string(manifest, "channel").unwrap_or_default();
     let lab = channel == "lab";
@@ -735,18 +902,21 @@ pub(super) fn verify(
             .and_then(|text| check_game_category(&text)),
         ));
         checks.push(storage_check("apk_storage", apk));
-        checks.push(alignment_check("apk_alignment".into(), apk, &tools.readelf));
+        checks.push(sixteen_kb_check("apk_alignment", "--apk", apk));
+        checks.push(Check::from(
+            "apk_manifest_flags",
+            run(Command::new(&tools.aapt2)
+                .args(["dump", "xmltree", "--file", "AndroidManifest.xml"])
+                .arg(apk))
+            .and_then(|text| check_manifest_flags(&text, expected.debuggable)),
+        ));
         checks.push(Check::from(
             "apk_signature",
             run(Command::new(&tools.apksigner).arg("verify").arg(apk))
                 .map(|_| "apksigner verified".to_string()),
         ));
     }
-    checks.push(alignment_check(
-        "bundle_alignment".into(),
-        &bundle,
-        &tools.readelf,
-    ));
+    checks.push(sixteen_kb_check("bundle_alignment", "--aab", &bundle));
     checks.push(Check::from(
         "bundle_signature",
         run(Command::new(&tools.jarsigner).arg("-verify").arg(&bundle)).and_then(|text| {
@@ -797,14 +967,6 @@ launchable-activity: name='engine.host.EngineActivity'  label='' icon=''
         A: http://schemas.android.com/apk/res/android:appCategory(0x010104ed)=0
         A: http://schemas.android.com/apk/res/android:hasCode(0x0101000c)=true
 ";
-    const READELF: &str = "Program Headers:
-  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
-  PHDR           0x000040 0x0000000000000040 0x0000000000000040 0x0001f8 0x0001f8 R   0x8
-  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x1c7dfe0 0x1c7dfe0 R E 0x4000
-  LOAD           0x1c7dfe0 0x0000000001c81fe0 0x0000000001c81fe0 0x0aa278 0x0ab020 RW  0x4000
-  DYNAMIC        0x1d25650 0x0000000001d29650 0x0000000001d29650 0x0001b0 0x0001b0 RW  0x8
-";
-
     fn expected(debuggable: bool) -> Expected<'static> {
         Expected {
             app_id: "com.engine.mobilefixture",
@@ -846,21 +1008,39 @@ launchable-activity: name='engine.host.EngineActivity'  label='' icon=''
         assert!(check_game_category("nothing").is_err());
     }
 
+    /// Trimmed from `aapt2 dump xmltree` of an exported APK.
+    const FLAGS: &str = "      E: application (line=4)
+        A: http://schemas.android.com/apk/res/android:enableOnBackInvokedCallback(0x01010618)=true
+        E: meta-data (line=18)
+          A: http://schemas.android.com/apk/res/android:name(0x01010003)=\"engine.dev_diagnostics\" (Raw: \"engine.dev_diagnostics\")
+          A: http://schemas.android.com/apk/res/android:value(0x01010024)=true
+        E: activity (line=30)
+          A: http://schemas.android.com/apk/res/android:name(0x01010003)=\"engine.host.EngineActivity\"
+";
+
     #[test]
-    fn load_segments_below_sixteen_kilobytes_fail() {
-        assert!(check_load_alignment(READELF).is_ok());
-        let misaligned = READELF.replacen("RW  0x4000", "RW  0x1000", 1);
-        assert!(
-            check_load_alignment(&misaligned)
-                .unwrap_err()
-                .contains("0x1000")
+    fn predictive_back_and_diagnostics_flags_are_read_from_the_manifest_tree() {
+        assert!(check_manifest_flags(FLAGS, true).is_ok());
+        // Lab only: an internal package with diagnostics on, or a lab one with them off, fails.
+        assert!(check_manifest_flags(FLAGS, false).is_err());
+        let off = FLAGS.replace(
+            ")=true\n        E: activity",
+            ")=false\n        E: activity",
         );
-        assert!(check_load_alignment("no segments").is_err());
+        assert!(check_manifest_flags(&off, false).is_ok());
+        assert!(check_manifest_flags(&off, true).is_err());
+        let no_back = FLAGS.replace("enableOnBackInvokedCallback", "other");
+        assert!(
+            check_manifest_flags(&no_back, true)
+                .unwrap_err()
+                .contains("enableOnBackInvokedCallback")
+        );
+        assert_eq!(xmltree_bool("(type 0x12)0xffffffff"), Some(true));
     }
 
     #[test]
     fn bundle_manifest_attributes_are_checked() {
-        let xml = r#"<manifest package="com.engine.mobilefixture" android:versionCode="7" android:versionName="0.1.0"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/><application android:appCategory="game" android:hasCode="true"/></manifest>"#;
+        let xml = r#"<manifest package="com.engine.mobilefixture" android:versionCode="7" android:versionName="0.1.0"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/><application android:appCategory="game" android:enableOnBackInvokedCallback="true" android:hasCode="true"><meta-data android:name="engine.dev_diagnostics" android:value="false"/></application></manifest>"#;
         assert!(check_bundle_manifest(xml, &expected(false)).is_ok());
         assert!(check_bundle_manifest(xml, &expected(true)).is_err());
         assert!(check_bundle_manifest(&xml.replace("game", "audio"), &expected(false)).is_err());
@@ -869,7 +1049,7 @@ launchable-activity: name='engine.host.EngineActivity'  label='' icon=''
     #[test]
     fn bundle_manifest_accepts_the_compiled_game_category() {
         // `bundletool dump manifest` on a built AAB prints `appCategory` as the enum integer (EI-625).
-        let xml = r#"<manifest package="com.engine.mobilefixture" android:versionCode="7" android:versionName="0.1.0"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/><application android:appCategory="0" android:hasCode="true"/></manifest>"#;
+        let xml = r#"<manifest package="com.engine.mobilefixture" android:versionCode="7" android:versionName="0.1.0"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/><application android:appCategory="0" android:enableOnBackInvokedCallback="true" android:hasCode="true"><meta-data android:name="engine.dev_diagnostics" android:value="false"/></application></manifest>"#;
         assert!(check_bundle_manifest(xml, &expected(false)).is_ok());
         // CATEGORY_AUDIO is 1; other categories and an absent attribute still fail.
         let audio = check_bundle_manifest(
@@ -906,7 +1086,7 @@ launchable-activity: name='engine.host.EngineActivity'  label='' icon=''
         assert!(identity.detail.contains("ENGINE_BUNDLETOOL"));
         // Lab proves identity through its universal APK; only validation is skipped.
         assert!(bundletool_checks(true, &expected(true), None)[0].passed);
-        let xml = r#"<manifest package="com.engine.mobilefixture" android:versionCode="7" android:versionName="0.1.0"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/><application android:appCategory="game"/></manifest>"#;
+        let xml = r#"<manifest package="com.engine.mobilefixture" android:versionCode="7" android:versionName="0.1.0"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/><application android:appCategory="game" android:enableOnBackInvokedCallback="true"><meta-data android:name="engine.dev_diagnostics" android:value="false"/></application></manifest>"#;
         let working = |args: &[&str]| -> Result<String, String> {
             Ok(if args == ["dump", "manifest"] {
                 xml.into()
@@ -981,7 +1161,7 @@ launchable-activity: name='engine.host.EngineActivity'  label='' icon=''
     fn bundle_manifest_permissions_are_checked_by_name() {
         let with = |permissions: &str| {
             format!(
-                r#"<manifest package="com.engine.mobilefixture" android:versionCode="7" android:versionName="0.1.0"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>{permissions}<application android:appCategory="0"/></manifest>"#
+                r#"<manifest package="com.engine.mobilefixture" android:versionCode="7" android:versionName="0.1.0"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>{permissions}<application android:appCategory="0" android:enableOnBackInvokedCallback="true"><meta-data android:name="engine.dev_diagnostics" android:value="false"/></application></manifest>"#
             )
         };
         let androidx = r#"<uses-permission android:name="com.engine.mobilefixture.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"/>"#;
@@ -1025,6 +1205,41 @@ launchable-activity: name='engine.host.EngineActivity'  label='' icon=''
         let none_declared = br#"{"format":"engine.declared-disclosures@1","date":"d","data_types":[],"ads":false,"account_deletion":false}"#;
         assert!(disclosures_outcome(merged, Some(&recorded), Some(none_declared), false).is_err());
         assert!(disclosures_outcome(merged, Some("0"), Some(declared), false).is_err());
+    }
+
+    #[test]
+    fn a_bundle_manifest_needs_predictive_back() {
+        let xml = r#"<manifest package="com.engine.mobilefixture" android:versionCode="7" android:versionName="0.1.0"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/><application android:appCategory="0"><meta-data android:name="engine.dev_diagnostics" android:value="false"/></application></manifest>"#;
+        let problem = check_bundle_manifest(xml, &expected(false)).unwrap_err();
+        assert!(problem.contains("enableOnBackInvokedCallback"), "{problem}");
+    }
+
+    #[test]
+    fn project_params_follow_the_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("app/src/main")).unwrap();
+        for file in ["gradlew", "lab.keystore"] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        std::fs::write(
+            root.join("app/build.gradle"),
+            "applicationId 'com.engine.mobilefixture'\nversionCode 7\nversionName '0.1.0'\nlab {\n manifestPlaceholders = [engineDevDiagnostics: 'true']\n}\ninternal {\n manifestPlaceholders = [engineDevDiagnostics: 'false']\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("app/src/main/AndroidManifest.xml"),
+            r#"<application android:enableOnBackInvokedCallback="true"><meta-data android:value="${engineDevDiagnostics}"/>"#,
+        )
+        .unwrap();
+        let manifest = serde_json::json!({"app_id":"com.engine.mobilefixture","version":{"build":7,"marketing":"0.1.0"}});
+        assert!(check_project_params(root, &manifest).is_ok());
+        let other = serde_json::json!({"app_id":"com.engine.other","version":{"build":7,"marketing":"0.1.0"}});
+        assert!(
+            check_project_params(root, &other)
+                .unwrap_err()
+                .contains("applicationId")
+        );
     }
 
     #[test]

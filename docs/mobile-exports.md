@@ -188,6 +188,24 @@ A game may keep `release/release.toml` (`engine.release@1`; schema in `engine sc
 
 On `internal`, `store` and `panel` a `release.toml` game also needs `release/declared-disclosures.json` (`engine.declared-disclosures@1`): `disclosure_file_missing` without it and `disclosure_undeclared` when an enabled module collects a data type or purpose it does not declare. The export writes `THIRD_PARTY_NOTICES`, `disclosures.json` and the declared file beside the package, and `engine verify-package` re-checks their hashes. [`hosts/modules/README.md`](../hosts/modules/README.md) describes the module format.
 
+### Predictive back, 16 KB checks and the project route (MH-04b)
+
+The template manifest opts into predictive back. The shell's `OnBackPressedCallback` is enabled only while
+the engine wants back (`EH_STATE_WANTS_BACK`, for example an active modal): it consumes the press and logs
+`engine back consumed=<bool>`; otherwise Android 15+ plays the system back-to-home animation.
+`python3 scripts/check-android-back.py --output NEW_DIR --adb ABS_ADB --serial SERIAL --app com.engine.mobilefixture [--expect-consumed]`
+presses Back on the installed fixture and checks the result (`--expect-consumed` with the `--modal` fixture
+of `prepare-mobile-fixture.py`; without it the app must reach BACKGROUND).
+
+`python3 scripts/check-16kb.py --apk FILE | --aab FILE | --so FILE [--json]` checks that every native
+library has `PT_LOAD` `p_align` of at least 16,384 and, in an APK, is stored and starts at a multiple of
+16,384. `engine verify-package` runs it. The dynamic check is `check-mobile-player.py` on a 16 KB-page image
+(`--expect-page-size 16384`).
+
+`--package project` (Android, `--channel lab|internal`) writes `OUTPUT/project/` and stops before Gradle,
+so CI and provider tests can run `./gradlew --offline :app:bundleLab` or `:app:connectedLabAndroidTest`
+in it; see the [export manifest](release-pipeline.md#export-manifest-version-2).
+
 ## Lifecycle, saves and admission
 
 Focus loss clears all device capture and silences the mixer. Suspension drops GPU

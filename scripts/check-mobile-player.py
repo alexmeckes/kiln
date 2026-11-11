@@ -74,6 +74,7 @@ def main():
     parser.add_argument('--serial', required=True)
     parser.add_argument('--app-id', default='com.engine.mobilefixture')
     parser.add_argument('--touch-span-s', type=float, default=1.0)
+    parser.add_argument('--expect-page-size', type=int, help='fail unless the device reports this getconf PAGE_SIZE (16384 on a 16 KB image)')
     args = parser.parse_args()
     if not 0 < args.touch_span_s <= 300:
         raise ValueError('--touch-span-s must be above 0 and at most 300')
@@ -151,6 +152,8 @@ def main():
             report['page_size'] = int(adb('shell', 'getconf', 'PAGE_SIZE').strip())
         except (subprocess.CalledProcessError, ValueError):
             report['page_size'] = None
+        if args.expect_page_size and report['page_size'] != args.expect_page_size:
+            raise AssertionError(f"page size is {report['page_size']}, expected {args.expect_page_size}")
         gles = re.search(r'^GLES: (.+)$', adb('shell', 'dumpsys', 'SurfaceFlinger'), re.MULTILINE)
         report['gpu'] = gles.group(1).strip() if gles else None
         report['emulator'] = prop('ro.kernel.qemu') == '1'

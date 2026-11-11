@@ -57,6 +57,9 @@ pub(super) struct Params {
     pub icon: bool,
     /// A `minSdk` above the `versions.toml` pin (`release.toml` `[android] min_sdk`).
     pub min_sdk: Option<u32>,
+    /// A `--package project` render: both variants, the diagnostics flag chosen per build type by
+    /// the `engineDevDiagnostics` manifest placeholder.
+    pub project: bool,
 }
 
 /// What the module merger adds to the template (REL-4). Every part renders inside a
@@ -306,8 +309,11 @@ fn variables(
         plain(key, &value)?;
         vars.insert(key, value);
     }
-    vars.insert("lab", if lab { "1" } else { "" }.into());
-    vars.insert("internal", if lab { "" } else { "1" }.into());
+    vars.insert("lab", if lab || params.project { "1" } else { "" }.into());
+    vars.insert(
+        "internal",
+        if !lab || params.project { "1" } else { "" }.into(),
+    );
     let orientation = params.orientation.as_deref().unwrap_or_default();
     if !["", "portrait", "landscape"].contains(&orientation) {
         return Err(error(
@@ -318,7 +324,12 @@ fn variables(
     vars.insert("orientation", orientation.into());
     vars.insert("icon", if params.icon { "1" } else { "" }.into());
     // D1, EI-011: development diagnostics only on the lab channel.
-    vars.insert("dev_diagnostics", if lab { "true" } else { "false" }.into());
+    let diagnostics = match (params.project, lab) {
+        (true, _) => "${engineDevDiagnostics}",
+        (false, true) => "true",
+        (false, false) => "false",
+    };
+    vars.insert("dev_diagnostics", diagnostics.into());
     let (factories, ids) = module_lists(modules)?;
     vars.insert("module_factories", factories);
     vars.insert("module_ids", ids);
@@ -573,6 +584,7 @@ mod tests {
             orientation: None,
             icon: false,
             min_sdk: None,
+            project: false,
         }
     }
     fn golden(name: &str, actual: &[u8]) {
@@ -878,6 +890,29 @@ mod tests {
         let internal = render(&template_dir(), &params(ReleaseChannel::Internal)).unwrap();
         let build = String::from_utf8_lossy(file(&internal, "app/build.gradle")).into_owned();
         assert!(build.contains("checkReleaseBuilds false"));
+    }
+
+    #[test]
+    fn a_project_render_carries_both_variants_and_a_per_build_type_diagnostics_flag() {
+        let template = template_dir();
+        let project = Params {
+            project: true,
+            ..params(ReleaseChannel::Lab)
+        };
+        let rendered = render(&template, &project).unwrap();
+        let text = |name: &str| String::from_utf8_lossy(file(&rendered, name)).into_owned();
+        let build = text("app/build.gradle");
+        for needle in [
+            "signingConfigs.lab",
+            "signingConfigs.internal",
+            "engineDevDiagnostics: 'true'",
+            "engineDevDiagnostics: 'false'",
+        ] {
+            assert!(build.contains(needle), "{needle}");
+        }
+        let manifest = text("app/src/main/AndroidManifest.xml");
+        assert!(manifest.contains(r#"android:value="${engineDevDiagnostics}""#));
+        assert!(manifest.contains(r#"android:enableOnBackInvokedCallback="true""#));
     }
 
     #[test]

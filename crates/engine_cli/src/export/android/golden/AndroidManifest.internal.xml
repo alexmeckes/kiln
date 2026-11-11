@@ -8,6 +8,7 @@
         android:fullBackupContent="@xml/engine_backup_rules"
         android:dataExtractionRules="@xml/engine_data_extraction_rules"
         android:appCategory="game"
+        android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.Engine.Starting">
         <!-- D1: development diagnostics (mobile-report.json) exist only on the lab channel (EI-011). -->
         <meta-data android:name="engine.dev_diagnostics" android:value="false" />

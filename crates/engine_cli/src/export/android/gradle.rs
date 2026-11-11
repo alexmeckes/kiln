@@ -143,6 +143,16 @@ pub(super) fn android_home() -> Result<OsString, CliError> {
         .ok_or_else(|| error("Set ANDROID_HOME to the Android SDK", json!({})))
 }
 
+/// Creates the development key if the exporting project has none and keeps a copy inside the
+/// rendered `project` (`build.gradle` falls back to it), so the retained project builds and runs its
+/// instrumented tests offline by itself.
+pub(super) fn place_lab_keystore(project: &Path, lab_keystore: &Path) -> Result<(), CliError> {
+    ensure_lab_keystore(lab_keystore)?;
+    let copy = project.join("lab.keystore");
+    fs::copy(lab_keystore, &copy).map_err(|e| CliError::io(&copy, e))?;
+    Ok(())
+}
+
 /// Builds the bundle (and, on lab, its universal APK) of the rendered `project`.
 /// Gradle's output goes to `log`; the project's `build/` and `.gradle/` stay under
 /// `project` for the caller to remove. An export runs `--offline`; only the
@@ -175,12 +185,8 @@ pub(super) fn run(
         .current_dir(project)
         .env("ANDROID_HOME", android_home);
     if channel == ReleaseChannel::Lab {
-        ensure_lab_keystore(lab_keystore)?;
+        place_lab_keystore(project, lab_keystore)?;
         command.env(LAB_KEYSTORE_VARIABLE, lab_keystore);
-        // The development key is also kept inside the project (`build.gradle` falls back to it), so
-        // the retained project builds and runs its instrumented tests offline by itself.
-        let copy = project.join("lab.keystore");
-        fs::copy(lab_keystore, &copy).map_err(|e| CliError::io(&copy, e))?;
     }
     let output = fs::File::create(log).map_err(|e| CliError::io(log, e))?;
     let status = command
