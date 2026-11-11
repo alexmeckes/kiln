@@ -37,6 +37,11 @@ def consumed_lines(logcat):
     return [m.group(1) == 'true' for m in map(CONSUMED.search, logcat.splitlines()) if m]
 
 
+def remove_stale_report(adb, app):
+    """Delete the previous run's mobile-report.json so the launch wait sees only a fresh one."""
+    adb('shell', 'run-as', app, 'rm', '-f', 'files/mobile-report.json')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--output', type=Path, required=True)
@@ -76,6 +81,9 @@ def main():
         adb('shell', 'wm', 'dismiss-keyguard')
         activity = launcher.component(args.adb, args.serial, app)
         adb('shell', 'am', 'force-stop', app)
+        # A report left by an earlier run (check-mobile-player's cleanup) would satisfy the wait below
+        # before the engine ran a frame; only a report this launch writes may count.
+        remove_stale_report(adb, app)
         adb('shell', 'am', 'start', '-n', activity)
         wait(lambda r: (r.get('presented_frames') or 0) >= 1 and r.get('focused'), 'launch: no presented, focused report')
         adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
