@@ -412,7 +412,8 @@ fn is_configuration(row: &RenderEntity) -> bool {
         || row.light.is_some()
 }
 
-/// Keep a configuration row, but draw nothing from it.
+/// Keep a configuration row, but draw nothing from it. A lightmap is a per-owner material key,
+/// and the renderer rejects one left without 3D geometry, so it goes with the geometry.
 fn strip_drawables(row: &mut RenderEntity) {
     row.mesh_id = None;
     row.procedural_mesh = None;
@@ -428,6 +429,7 @@ fn strip_drawables(row: &mut RenderEntity) {
     row.tilemap = None;
     row.light2d_receiver = None;
     row.sprite_skin = None;
+    row.lightmap = None;
 }
 
 #[cfg(test)]
@@ -754,6 +756,37 @@ mod tests {
         let filtered = faults.filter_rows(&rows, &renderer());
         assert_eq!(filtered.len(), 1, "a configuration row is kept");
         assert!(filtered[0].sprite.is_none() && filtered[0].light2d_receiver.is_none());
+        assert_renderer_accepts(&faults, &rows);
+
+        // A lightmapped owner whose geometry degrades keeps no lightmap: the renderer rejects a
+        // lightmap without 3D geometry (or UV1 without a mesh) as fatal (EI-786).
+        let mut faults = PresentationFaults::default();
+        faults.record(A, "mesh", "decode");
+        faults.record(B, "texture", "decode");
+        let rows = [
+            row(
+                "lit-mesh",
+                json!({"mesh_id": A, "lightmap": {"texture": C, "transform": {"tex_coord": 1}}}),
+            ),
+            row(
+                "lit-terrain",
+                json!({
+                    "kind": "none",
+                    "lightmap": {"texture": C},
+                    "terrain": {"samples": [3, 3], "size": [2, 2],
+                        "heights": [0, 0, 0, 0, 1, 0, 0, 0, 0],
+                        "layers": [{"color": [0, 1, 0], "roughness": 0.8, "metallic": 0,
+                            "texture": {"asset": B, "meters_per_repeat": 1.0}}]},
+                }),
+            ),
+        ];
+        let filtered = faults.filter_rows(&rows, &renderer());
+        assert_eq!(filtered.len(), 2, "lightmap rows are configuration rows");
+        assert!(
+            filtered
+                .iter()
+                .all(|r| r.lightmap.is_none() && r.mesh_id.is_none() && r.terrain.is_none())
+        );
         assert_renderer_accepts(&faults, &rows);
     }
 
