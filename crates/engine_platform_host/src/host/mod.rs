@@ -1017,10 +1017,14 @@ impl PlatformHost {
                     break;
                 }
                 let session = self.session.unwrap_or_default();
-                // EI-425: persisted entries form a seq prefix, so a seq skipped here is one
-                // the journal no longer holds (a superseded redelivery, J11). Floor across it
-                // as J9 does for a gap below the lowest retained seq, or admission stalls.
+                // EI-425 / J9: persisted entries form a seq prefix, so a seq skipped here is one
+                // the journal no longer holds (a superseded redelivery, J11, or J5's cap eviction).
+                // Floor across it only as the first entry of this step: an entry already offered
+                // in this lane may still defer, and a floor would pass over it.
                 if seq > expected {
+                    if injected_up_to != 0 {
+                        break;
+                    }
                     let floor = engine_platform::wire::JournalFloor {
                         instance: self.instance,
                         seq: seq - 1,

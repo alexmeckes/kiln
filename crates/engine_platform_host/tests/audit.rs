@@ -99,11 +99,9 @@ fn reward_repeated_for_one_show_grants_once() {
 
 // ---- EI-425 ---------------------------------------------------------------------------------
 
-/// A redelivery after a fresh world's floor re-journals a transaction under a new seq and
-/// drops the old entry (J11). A world restored below that hole, with a retained grant under it,
-/// must not stall on `deferred_order`: every grant above its mark arrives, each once.
-#[test]
-fn ei425_superseded_redelivery_gap_is_floored() {
+/// The journal of a game whose seq 5 was superseded by a redelivery: entries `[4, 6]`, with
+/// the older progress slot at mark 3. Returns the journal bytes and the install instance.
+fn journal_with_a_hole_at_5() -> (Vec<u8>, uuid::Uuid) {
     let mut first = Rig::attached(Platform::Ios);
     for _ in 0..3 {
         earn_reward(&mut first);
@@ -133,11 +131,20 @@ fn ei425_superseded_redelivery_gap_is_floored() {
     fresh.start();
     assert_eq!(floors(&fresh), [5]);
     assert_eq!(seqs(&journal_of(&mut fresh)), [4, 6], "a hole at seq 5");
+    (fresh.saved_journal.clone().unwrap(), instance)
+}
+
+/// A redelivery after a fresh world's floor re-journals a transaction under a new seq and
+/// drops the old entry (J11). A world restored below that hole, with a retained grant under it,
+/// must not stall on `deferred_order`: every grant above its mark arrives, each once.
+#[test]
+fn ei425_superseded_redelivery_gap_is_floored() {
+    let (journal, instance) = journal_with_a_hole_at_5();
 
     // The player continues the older slot (mark 3): seq 4, then the hole, then seq 6.
     let mut old = Rig::with(
         config(Platform::Ios),
-        fresh.saved_journal.clone(),
+        Some(journal),
         engine_with_mark(instance, 3),
     );
     old.start();
@@ -154,6 +161,104 @@ fn ei425_superseded_redelivery_gap_is_floored() {
     earn_reward(&mut old);
     assert_eq!(old.coins(), 120);
     assert_eq!(old.view().mark(&instance), Some(7));
+}
+
+/// EI-425 / J9: the gap floor never passes a grant that can still defer. Mark 3, journal
+/// `[4, 6]`. The inbox has two free slots, so the driver offers reward 4; two
+/// `purchases.revoked` facts ahead of it in the same lane take both (the driver's free count
+/// does not see them), and reward 4 defers (`deferred_capacity`). A floor at 5 in that step
+/// would raise the mark past reward 4, which would never be offered again.
+#[test]
+fn ei425_gap_floor_never_passes_a_deferred_grant() {
+    let (journal, instance) = journal_with_a_hole_at_5();
+
+    // A world at mark 3 whose inbox holds all but two slots, filled by another install
+    // instance's grants, with two granted transactions the store will then revoke.
+    let mut engine = engine_with_mark(instance, 3);
+    let other = uuid::Uuid::from_u128(0x0123);
+    let session = uuid::Uuid::from_u128(0xfeed);
+    let mut seq = 0;
+    let mut send = |engine: &mut engine_core::Engine, message: HostMessage| {
+        seq += 1;
+        let input = InputState {
+            actions: BTreeMap::new(),
+            messages: vec![message.to_input_message(session, Some((other, seq)))],
+        };
+        engine.step(input).expect("grant from the other instance");
+    };
+    for store_id in ["t1", "t2"] {
+        let tx = ev::transaction(store_id, "com.fixture.coin_pack");
+        send(
+            &mut engine,
+            HostMessage::PurchasesTransaction(PurchasesTransaction {
+                request: None,
+                transaction: Transaction {
+                    id: transaction_id(store_id),
+                    original_id: transaction_id(store_id),
+                    product: Some("coin_pack".into()),
+                    store_product: tx.store_product,
+                    quantity: 1,
+                    purchased_utc_ms: tx.purchased_utc_ms,
+                    environment: tx.environment,
+                    verification: tx.verification,
+                    ownership: tx.ownership,
+                    revoked_utc_ms: None,
+                    revocation: None,
+                    revoked_percent_milli: None,
+                },
+            }),
+        );
+    }
+    while engine_platform::view(engine.world()).unwrap().inbox_free() > 2 {
+        send(
+            &mut engine,
+            HostMessage::AdsReward(AdsReward {
+                request: None,
+                placement: "feast".into(),
+            }),
+        );
+    }
+
+    let mut old = Rig::with(config(Platform::Ios), Some(journal), engine);
+    for store_id in ["t1", "t2"] {
+        let mut revoked = ev::transaction(store_id, "com.fixture.coin_pack");
+        revoked.revoked_utc_ms = Some(1_790_000_500_000);
+        old.script
+            .queue(ProviderEvent::PurchasesTransaction(revoked));
+    }
+    old.start();
+    assert_eq!(
+        old.view().inbox_free(),
+        0,
+        "the revocations took both slots"
+    );
+    assert!(
+        old.carried_rewards().contains(&4),
+        "reward 4 was offered and deferred"
+    );
+    assert_eq!(
+        old.view().mark(&instance),
+        Some(3),
+        "reward 4 is unadmitted"
+    );
+    assert!(
+        floors(&old).is_empty(),
+        "no floor reaches the hole while reward 4 is unadmitted: {:?}",
+        floors(&old)
+    );
+
+    // The game drains the inbox: reward 4 is admitted, then the hole is floored for 6.
+    old.step(&["drain"]).unwrap();
+    let before = old.coins();
+    old.ticks(6);
+    assert_eq!(old.view().mark(&instance), Some(6));
+    assert_eq!(floors(&old), [5], "the hole is floored once reward 4 is in");
+    old.step(&["drain"]).unwrap();
+    assert_eq!(
+        old.coins() - before,
+        110,
+        "the deferred reward and the purchase, each granted once"
+    );
 }
 
 // ---- EI-438 surface -------------------------------------------------------------------------
