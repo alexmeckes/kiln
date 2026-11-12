@@ -329,6 +329,25 @@ fn variables(
         }
         .into(),
     );
+    // `store` collides with `NamedDomainObjectContainer.getStore()` in the Groovy DSL, so every
+    // channel but `internal` (whose render is unchanged) creates and reads its configs by name.
+    let variant = vars["release_variant"].clone();
+    vars.insert(
+        "release_block",
+        if variant == "internal" || variant.is_empty() {
+            variant.clone()
+        } else {
+            format!("create('{variant}')")
+        },
+    );
+    vars.insert(
+        "release_signing",
+        if variant == "internal" || variant.is_empty() {
+            format!("signingConfigs.{variant}")
+        } else {
+            format!("signingConfigs.getByName('{variant}')")
+        },
+    );
     vars.insert(
         "lab_debuggable",
         if params.no_debuggable {
@@ -777,8 +796,14 @@ mod tests {
         for (rendered, name) in [(&store, "store"), (&panel, "panel")] {
             assert_eq!(
                 text(&internal, build)
-                    .replace("        internal {", &format!("        {name} {{"))
-                    .replace("signingConfigs.internal", &format!("signingConfigs.{name}")),
+                    .replace(
+                        "        internal {",
+                        &format!("        create('{name}') {{")
+                    )
+                    .replace(
+                        "signingConfigs.internal",
+                        &format!("signingConfigs.getByName('{name}')")
+                    ),
                 text(rendered, build),
                 "{name}"
             );

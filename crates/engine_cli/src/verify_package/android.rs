@@ -961,18 +961,14 @@ pub(super) fn verify(
             "lab_feature",
             lab_feature_outcome(manifest, lab),
         ));
-        let printed: Vec<_> = std::iter::once(&bundle)
-            .chain(apk.as_ref())
-            .map(|file| {
-                let mut command = Command::new(tools.java.with_file_name("keytool"));
-                command.args(["-printcert", "-jarfile"]).arg(file);
-                let name = file
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                (name, run(&mut command))
-            })
-            .collect();
+        let mut keytool = Command::new(tools.java.with_file_name("keytool"));
+        keytool.args(["-printcert", "-jarfile"]).arg(&bundle);
+        let mut printed = vec![("game.aab".to_string(), run(&mut keytool))];
+        if let Some(apk) = &apk {
+            let mut apksigner = Command::new(&tools.apksigner);
+            apksigner.args(["verify", "--print-certs"]).arg(apk);
+            printed.push(("game.apk".to_string(), run(&mut apksigner)));
+        }
         checks.push(Check::from(
             "signing_kind",
             signing_kind_outcome(manifest, lab, &printed),
@@ -1009,31 +1005,44 @@ fn lab_feature_outcome(manifest: &Value, lab: bool) -> Result<String, String> {
     let has_lab = features.iter().any(|f| f == "lab");
     if has_lab == lab {
         Ok(format!(
-            "features {features:?} on the {} channel",
+            "features {} on the {} channel",
+            feature_list(features),
             if lab { "lab" } else { "release" }
         ))
     } else {
         Err(format!(
-            "toolchain.features {features:?} {} the lab feature, but the channel is {}",
+            "toolchain.features {} {} the lab feature, but the channel is {}",
+            feature_list(features),
             if has_lab { "contains" } else { "lacks" },
             if lab { "lab" } else { "not lab" }
         ))
     }
 }
 
-/// The `Owner:` line and the SHA-256 digest (lowercase hex) of the first certificate in
-/// `keytool -printcert` output.
+fn feature_list(features: &[Value]) -> String {
+    features
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The owner and the SHA-256 digest (lowercase hex) of the first certificate in `keytool
+/// -printcert -jarfile` output (the AAB) or `apksigner verify --print-certs` output (the APK,
+/// which carries only APK signature scheme v2 and later, so keytool cannot read it).
 fn printed_certificate(text: &str) -> Option<(String, String)> {
-    let owner = text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("Owner:"))?
-        .trim()
-        .to_string();
-    let line = text
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("SHA256:"))?;
-    let hex: String = line.chars().filter(char::is_ascii_hexdigit).collect();
-    (hex.len() == 64).then(|| (owner, hex.to_ascii_lowercase()))
+    let owner = text.lines().find_map(|l| {
+        let l = l.trim();
+        l.strip_prefix("Owner:")
+            .or_else(|| l.strip_prefix("Signer #1 certificate DN:"))
+    })?;
+    let digest = text.lines().find_map(|l| {
+        let l = l.trim();
+        l.strip_prefix("SHA256:")
+            .or_else(|| l.strip_prefix("Signer #1 certificate SHA-256 digest:"))
+    })?;
+    let hex: String = digest.chars().filter(char::is_ascii_hexdigit).collect();
+    (hex.len() == 64).then(|| (owner.trim().to_string(), hex.to_ascii_lowercase()))
 }
 
 /// Every file's certificate digest equals `signing.certificate_sha256`. Lab needs
@@ -1511,6 +1520,15 @@ launchable-activity: name='engine.host.EngineActivity'  label='' icon=''
         Ok(format!(
             "Signer #1:\n\nCertificate #1:\nOwner: {owner}\nIssuer: {owner}\nCertificate fingerprints:\n\t SHA1: 00\n\t SHA256: {digest}\n"
         ))
+    }
+
+    #[test]
+    fn apksigner_output_is_read_like_keytool_output() {
+        let text = "Signer #1 certificate DN: CN=Engine Development, O=Development, C=US\nSigner #1 certificate SHA-256 digest: ab1ebbd3efd41a005f668077efed0f4a32bebfd97c1d202bf17db0f678214119\nSigner #1 certificate SHA-1 digest: c99a51fcae74cb23b63a88baceaca84f1ff41341\n";
+        let (owner, digest) = printed_certificate(text).unwrap();
+        assert!(owner.starts_with("CN=Engine Development"));
+        assert_eq!(digest.len(), 64);
+        assert!(printed_certificate("Not a signed jar file").is_none());
     }
 
     #[test]

@@ -47,7 +47,7 @@ android {
 
     signingConfigs {
         // The upload key is read from the environment only; nothing is written to a file.
-        store {
+        create('store') {
             // A project export (`--package project`) configures without the key and fails only when :app:bundleInternal needs it.
             storeFile System.getenv('ENGINE_ANDROID_UPLOAD_KEYSTORE') ? file(System.getenv('ENGINE_ANDROID_UPLOAD_KEYSTORE')) : null
             storePassword System.getenv('ENGINE_ANDROID_UPLOAD_STORE_PASSWORD')
@@ -57,11 +57,11 @@ android {
     }
 
     buildTypes {
-        store {
+        create('store') {
             debuggable false
             minifyEnabled false
             proguardFiles 'proguard-rules.pro'
-            signingConfig signingConfigs.store
+            signingConfig signingConfigs.getByName('store')
             manifestPlaceholders = [engineDevDiagnostics: 'false']
             matchingFallbacks = ['release']
         }
