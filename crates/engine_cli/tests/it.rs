@@ -62,6 +62,8 @@ pub mod network_transport;
 pub mod numeric_scenarios;
 #[path = "perception_template.rs"]
 pub mod perception_template;
+#[path = "platform.rs"]
+pub mod platform;
 #[path = "playtest_scenarios.rs"]
 pub mod playtest_scenarios;
 #[path = "prefab_changes.rs"]

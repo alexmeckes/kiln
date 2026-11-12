@@ -59,7 +59,7 @@ reads the file of that path (relative to `android/`, inside the module). An entr
    (tag and `android:name`, different attributes), a source path with different content. Identical
    duplicates collapse. A permission is a name, so duplicates always collapse.
 3. `${NAME}` (`[A-Z][A-Z0-9_]*`) resolves from `release.toml` `[modules."<id>"]` tables, then the
-   non-secret environment (`platform.toml` bindings join in front with PS-6a). An unresolved name fails
+   non-secret environment (the `platform.toml` bindings come first: `${PLATFORM_ATT_USAGE}` from `att.usage` and `${PLATFORM_ATT_MARKDOWN_USAGE}` from `att.markdown_usage`, which falls back to `att.usage`). An unresolved name fails
    `placeholder_unresolved`; a name with a `KEY`, `TOKEN`, `PASSWORD`, `P8` or `KEYSTORE` segment fails
    `placeholder_secret`. Other `${...}` forms (`${applicationId}`) belong to Gradle and stay as written.
 4. Paths stay inside the module (`module_path`); sources are listed explicitly, with no globs.

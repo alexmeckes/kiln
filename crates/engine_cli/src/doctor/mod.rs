@@ -1,5 +1,6 @@
 //! Read-only aggregation of existing validators. Missing/stale custom builds
 //! stop registry-dependent checks; startup, simulation and automatic repair are absent.
+mod platform;
 mod prerequisites;
 mod report;
 #[cfg(test)]
@@ -82,6 +83,7 @@ impl Project {
                 Err(error) => {
                     report.error("build", None, error);
                     report.coverage.insert("scenes".into(), "not_checked");
+                    report.coverage.insert("platform".into(), "not_checked");
                     report.finish(self.root())
                 }
             };
@@ -292,6 +294,7 @@ impl Project {
                 Err(error) => report.error("declared_suite", None, error),
             }
         }
+        platform::check(self.root(), request, report);
         drop(_guard);
         if let Some(before) = build {
             let after = crate::toolchain::observe_current_build(self.root())?;

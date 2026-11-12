@@ -333,6 +333,7 @@ pub(crate) fn allowed_payload(path: &str) -> bool {
             | "world.json"
             | "assets.index.json"
             | "CREDITS.md"
+            | "platform.json"
     ) {
         return true;
     }
@@ -731,6 +732,7 @@ fn payload_allowlist_covers_exported_asset_formats_without_arbitrary_paths() {
     ] {
         assert!(allowed_payload(&format!("assets/{id}.{extension}")));
     }
+    assert!(allowed_payload("platform.json"));
     for path in [
         format!("assets/{id}.js"),
         format!("assets/{id}.png/other"),

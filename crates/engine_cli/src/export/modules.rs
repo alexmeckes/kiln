@@ -89,8 +89,8 @@ struct AndroidToml {
     disclosures: DisclosureTable,
 }
 
-/// `${NAME}` values: `release.toml` tables, then the non-secret environment. PS-6a puts
-/// `platform.toml` bindings in front.
+/// `${NAME}` values: the `platform.toml` bindings (`PLATFORM_ATT_*`), then `release.toml` tables,
+/// then the non-secret environment.
 pub(crate) trait PlaceholderSource {
     fn get(&self, module: &str, name: &str) -> Option<String>;
 }

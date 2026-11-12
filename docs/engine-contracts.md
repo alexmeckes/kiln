@@ -809,3 +809,9 @@ runs. Scopes, the mode and the receipt never enter the catalog, a checkpoint or 
 hash. Debug builds compare every step against the full build and fault with
 `presentation cache divergence: <id>`; `PresentationMode::PerTick` is the full
 per-tick build, a reference and kill switch.
+
+`platform.toml` bindings are read at export and doctor time, never compiled: they change
+`source_hash` and `identities.presentation`, not `identities.simulation`. `platform.json` has one
+shape on every host (the `Bindings` fields plus `profile` and `channel`), written by
+`engine_cli::export::platform`; see [project doctor](project-doctor.md#platform) and
+[mobile exports](mobile-exports.md#platform-bindings-playerplatformjson).
