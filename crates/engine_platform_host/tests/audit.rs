@@ -164,16 +164,17 @@ fn ei425_superseded_redelivery_gap_is_floored() {
 }
 
 /// EI-425 / J9: the gap floor never passes a grant that can still defer. Mark 3, journal
-/// `[4, 6]`. The inbox has two free slots, so the driver offers reward 4; two
-/// `purchases.revoked` facts ahead of it in the same lane take both (the driver's free count
-/// does not see them), and reward 4 defers (`deferred_capacity`). A floor at 5 in that step
-/// would raise the mark past reward 4, which would never be offered again.
+/// `[4, 6]`. The inbox has three free slots, enough in the driver's count for reward 4 (1) and
+/// purchase 6 (2); three `purchases.revoked` facts ahead of them in the same lane take all
+/// three (the driver's free count does not see them), and reward 4 defers
+/// (`deferred_capacity`). A floor at 5 in that step would raise the mark past reward 4, which
+/// would then never be offered again: an ad reward lost for good.
 #[test]
 fn ei425_gap_floor_never_passes_a_deferred_grant() {
     let (journal, instance) = journal_with_a_hole_at_5();
 
-    // A world at mark 3 whose inbox holds all but two slots, filled by another install
-    // instance's grants, with two granted transactions the store will then revoke.
+    // A world at mark 3 holding three granted transactions (t1..t3, from another install
+    // instance) and a full inbox, so the journal waits.
     let mut engine = engine_with_mark(instance, 3);
     let other = uuid::Uuid::from_u128(0x0123);
     let session = uuid::Uuid::from_u128(0xfeed);
@@ -186,7 +187,13 @@ fn ei425_gap_floor_never_passes_a_deferred_grant() {
         };
         engine.step(input).expect("grant from the other instance");
     };
-    for store_id in ["t1", "t2"] {
+    let reward = || {
+        HostMessage::AdsReward(AdsReward {
+            request: None,
+            placement: "feast".into(),
+        })
+    };
+    for store_id in ["t1", "t2", "t3"] {
         let tx = ev::transaction(store_id, "com.fixture.coin_pack");
         send(
             &mut engine,
@@ -209,32 +216,46 @@ fn ei425_gap_floor_never_passes_a_deferred_grant() {
             }),
         );
     }
-    while engine_platform::view(engine.world()).unwrap().inbox_free() > 2 {
-        send(
-            &mut engine,
-            HostMessage::AdsReward(AdsReward {
-                request: None,
-                placement: "feast".into(),
-            }),
-        );
+    let free =
+        |engine: &engine_core::Engine| engine_platform::view(engine.world()).unwrap().inbox_free();
+    while free(&engine) > 0 {
+        send(&mut engine, reward());
     }
 
     let mut old = Rig::with(config(Platform::Ios), Some(journal), engine);
-    for store_id in ["t1", "t2"] {
+    old.start();
+    assert_eq!(
+        old.view().mark(&instance),
+        Some(3),
+        "a full inbox holds the journal"
+    );
+    // The game drains, then three slots are left free: the driver now counts three free
+    // slots at the start of the next step, in which the store also revokes t1..t3.
+    old.step(&["drain"]).unwrap();
+    while free(&old.engine) > 3 {
+        send(&mut old.engine, reward());
+    }
+    for store_id in ["t1", "t2", "t3"] {
         let mut revoked = ev::transaction(store_id, "com.fixture.coin_pack");
         revoked.revoked_utc_ms = Some(1_790_000_500_000);
         old.script
             .queue(ProviderEvent::PurchasesTransaction(revoked));
     }
-    old.start();
+    old.tick();
+    assert_eq!(
+        old.lane_kinds(),
+        [
+            "purchases.revoked",
+            "purchases.revoked",
+            "purchases.revoked",
+            "ads.reward"
+        ],
+        "the revocations, then reward 4 and nothing that could floor past it"
+    );
     assert_eq!(
         old.view().inbox_free(),
         0,
-        "the revocations took both slots"
-    );
-    assert!(
-        old.carried_rewards().contains(&4),
-        "reward 4 was offered and deferred"
+        "the revocations took all three slots"
     );
     assert_eq!(
         old.view().mark(&instance),
