@@ -595,8 +595,13 @@ fn release_build_writes_no_report() {
     let host = dev.running();
     frames(host, 10., 40, 0.02);
     assert_eq!(unsafe { engine_host_lifecycle(host, 1) }, EH_OK);
-    assert!(dev.report_file().exists());
-    assert!(!report(host)["input_frames"].as_array().unwrap().is_empty());
+    // REL-5: the D1 report and the tape follow the `lab` feature, so a store build (`mobile`
+    // alone) writes neither even with the flag.
+    assert_eq!(dev.report_file().exists(), cfg!(feature = "lab"));
+    assert_eq!(
+        !report(host)["input_frames"].as_array().unwrap().is_empty(),
+        cfg!(feature = "lab")
+    );
     unsafe { engine_host_destroy(host) };
 }
 

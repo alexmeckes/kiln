@@ -36,7 +36,7 @@ pub(super) fn missing_signing_variable(
     channel: ReleaseChannel,
     is_set: impl Fn(&str) -> bool,
 ) -> Option<&'static str> {
-    if channel != ReleaseChannel::Internal {
+    if channel == ReleaseChannel::Lab {
         return None;
     }
     UPLOAD_VARIABLES.into_iter().find(|name| !is_set(name))
@@ -53,7 +53,7 @@ fn check_signing(channel: ReleaseChannel, is_set: impl Fn(&str) -> bool) -> Resu
     match missing_signing_variable(channel, is_set) {
         Some(name) => Err(CliError::new(
             "signing_unavailable",
-            format!("Set {name} to sign the internal channel"),
+            format!("Set {name} to sign the {} channel", channel.name()),
             json!({"variable":name,"channel":channel}),
         )),
         None => Ok(()),
@@ -168,12 +168,8 @@ pub(super) fn run(
     let (variant, tasks): (&str, &[&str]) = match channel {
         ReleaseChannel::Lab => ("lab", &[":app:bundleLab", ":app:packageLabUniversalApk"]),
         ReleaseChannel::Internal => ("internal", &[":app:bundleInternal"]),
-        _ => {
-            return Err(error(
-                "Template packages serve the lab and internal channels",
-                json!({}),
-            ));
-        }
+        ReleaseChannel::Panel => ("panel", &[":app:bundlePanel"]),
+        ReleaseChannel::Store => ("store", &[":app:bundleStore"]),
     };
     let mut command = Command::new(project.join("gradlew"));
     command.args(["--no-daemon", "--console=plain"]);
@@ -284,6 +280,17 @@ mod tests {
             built.join("bundle/internal/app-internal.aab")
         );
         assert!(internal.apk.is_none());
+        for (channel, variant) in [
+            (ReleaseChannel::Panel, "panel"),
+            (ReleaseChannel::Store, "store"),
+        ] {
+            let outputs = output_paths(built, channel, variant);
+            assert_eq!(
+                outputs.bundle,
+                built.join(format!("bundle/{variant}/app-{variant}.aab"))
+            );
+            assert!(outputs.apk.is_none());
+        }
     }
 
     #[test]
@@ -300,6 +307,11 @@ mod tests {
                 .contains("ENGINE_ANDROID_UPLOAD_STORE_PASSWORD")
         );
         assert!(check_signing(ReleaseChannel::Lab, none).is_ok());
+        for channel in [ReleaseChannel::Panel, ReleaseChannel::Store] {
+            let refused = check_signing(channel, none).unwrap_err();
+            assert_eq!(refused.code, "signing_unavailable");
+            assert!(refused.message.contains(channel.name()));
+        }
         assert_eq!(
             missing_signing_variable(ReleaseChannel::Internal, none),
             Some("ENGINE_ANDROID_UPLOAD_KEYSTORE")

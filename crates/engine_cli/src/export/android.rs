@@ -10,6 +10,7 @@ use super::{
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf, process::Command};
 mod gradle;
 mod icon;
+mod resources;
 mod template;
 
 pub(super) fn validate_id(id: &str) -> Result<(), CliError> {
@@ -67,6 +68,30 @@ fn read_icon(options: &ExportOptions) -> Result<Option<icon::Icon>, CliError> {
         .transpose()
 }
 
+/// The launcher icon and splash of an export. `--icon DIR` is the flag form of
+/// `[art].android_adaptive` (`apply_identity` refuses both). The `[art]` files are read only
+/// after `Release::validate` has confirmed that their paths are inside the project.
+fn read_art(
+    root: &Path,
+    release: Option<&Release>,
+    flag_icon: Option<icon::Icon>,
+) -> Result<(Option<icon::Icon>, Option<resources::Splash>), CliError> {
+    let Some(release) = release else {
+        return Ok((flag_icon, None));
+    };
+    let art = release.art();
+    let icon = match (flag_icon, &art.android_adaptive) {
+        (None, Some(adaptive)) => Some(icon::Icon::from_art(root, adaptive)?),
+        (flag, _) => flag,
+    };
+    let splash = art
+        .splash
+        .as_ref()
+        .map(|splash| resources::Splash::read(root, splash))
+        .transpose()?;
+    Ok((icon, splash))
+}
+
 /// A fresh staging directory beside `output`, removed by `stage` unless renamed.
 fn stage<T>(
     output: &Path,
@@ -100,6 +125,7 @@ fn build_content(
     staging: &Path,
     config: &mut engine_desktop::DesktopConfig,
     sdk: &Path,
+    features: &[&str],
 ) -> Result<Built, CliError> {
     if relative.ends_with(".world.json") {
         return Err(CliError::new(
@@ -128,7 +154,7 @@ fn build_content(
         &resources.join("desktop.json"),
         &serde_json::to_vec_pretty(&config).map_err(crate::serialization_error)?,
     )?;
-    let build = crate::toolchain::build_android_player(project.root(), sdk)?;
+    let build = crate::toolchain::build_android_player(project.root(), sdk, features)?;
     if let Some(expected) = exported["manifest"]["application_build"]["source_hash"].as_str()
         && build["application_source_hash"].as_str() != Some(expected)
     {
@@ -181,7 +207,8 @@ fn package_dev(
         _ => None,
     };
     stage(output, |staging| {
-        let built = build_content(project, relative, web, staging, &mut config, sdk)?;
+        let features = crate::toolchain::android_features(PackageKind::Dev, options.channel);
+        let built = build_content(project, relative, web, staging, &mut config, sdk, features)?;
         crate::toolchain::package_android_apk(
             sdk,
             project.root(),
@@ -417,6 +444,9 @@ fn package_template(
         &template::versions(&template_dir)?,
         sdk,
     )?;
+    let (icon, splash) = read_art(project.root(), release, icon)?;
+    let backup = release.and_then(Release::backup);
+    let features = crate::toolchain::android_features(options.package, channel);
     let merged = &prepared.merged;
     let params = template::Params {
         app_id: config.app_id.clone(),
@@ -428,6 +458,10 @@ fn package_template(
         icon: icon.is_some(),
         min_sdk: release.and_then(Release::min_sdk),
         project: project_only,
+        no_debuggable: options.no_debuggable,
+        backup: backup.is_some(),
+        splash_background: splash.is_some(),
+        splash_image: splash.as_ref().is_some_and(|s| s.image.is_some()),
     };
     let module_list: Vec<template::Module> = merged
         .modules
@@ -469,7 +503,7 @@ fn package_template(
         gradle::android_home()?
     };
     stage(output, |staging| {
-        let built = build_content(project, relative, web, staging, &mut config, sdk)?;
+        let built = build_content(project, relative, web, staging, &mut config, sdk, features)?;
         // The licence check runs after the Rust build and before Gradle.
         let (notices_text, crates) = licence_notices(project, sdk, merged)?;
         let tree = staging.join("project");
@@ -477,6 +511,12 @@ fn package_template(
         let main = tree.join("app/src/main");
         if let Some(icon) = &icon {
             icon.write_adaptive(&main.join("res"))?;
+        }
+        if let Some(splash) = &splash {
+            splash.write(&main.join("res"))?;
+        }
+        if let Some(backup) = backup {
+            resources::write_backup(&main.join("res"), backup)?;
         }
         // A project keeps `resources/` beside `project/` for the tests that read the content.
         if project_only {
@@ -548,7 +588,8 @@ fn package_template(
             "modules":merged.modules.iter().map(|m| json!({"id":m.id,"version":m.version,"sha256":m.sha256,"files":m.files})).collect::<Vec<_>>(),
             "merged_sha256":merged.sha256,
             "android":{"permissions":merged.permissions},
-            "toolchain":{"agp":versions.agp,"gradle":versions.gradle,"ndk":versions.ndk,"build_tools":versions.build_tools,"jdk":versions.jdk},
+            "debuggable":lab && !options.no_debuggable,
+            "toolchain":{"agp":versions.agp,"gradle":versions.gradle,"ndk":versions.ndk,"build_tools":versions.build_tools,"jdk":versions.jdk,"features":features},
             "symbols":[{"kind":"elf","path":"symbols/libengine_android.so"}],
             "notices":{"path":"THIRD_PARTY_NOTICES","sha256":digest(notices_text.as_bytes())},
             "disclosures_sha256":digest(&prepared.disclosures),
@@ -598,6 +639,10 @@ pub(super) fn warm_gradle_cache(sdk: &Path) -> Result<Value, CliError> {
         icon: false,
         min_sdk: None,
         project: false,
+        no_debuggable: false,
+        backup: false,
+        splash_background: false,
+        splash_image: false,
     };
     let rendered = template::render(&sdk.join("hosts/native-android"), &params)?;
     let missing = template::missing_wrapper(&rendered);
@@ -644,6 +689,30 @@ mod tests {
         ] {
             assert!(validate_id(id).is_err(), "{id}");
         }
+    }
+
+    /// The fixture's `[art]` files are read after validation: the icon masters, the splash
+    /// colour and image.
+    #[test]
+    fn the_fixture_art_is_read_into_an_icon_and_a_splash() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/android_v1");
+        let release =
+            Release::parse(include_str!("../../tests/fixtures/android_v1/release.toml")).unwrap();
+        release
+            .validate(ReleaseChannel::Store, 26, 36, &root)
+            .unwrap();
+        let (icon, splash) = read_art(&root, Some(&release), None).unwrap();
+        assert!(matches!(
+            icon,
+            Some(icon::Icon::Adaptive {
+                monochrome: Some(_),
+                ..
+            })
+        ));
+        let splash = splash.unwrap();
+        assert!(splash.image.is_some() && splash.background == "#21140c");
+        // Without a release.toml the flag icon passes through.
+        assert!(read_art(&root, None, None).unwrap().0.is_none());
     }
 
     /// The release refusals `export_with_options` runs before dispatching an independent project.

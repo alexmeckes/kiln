@@ -1,7 +1,7 @@
 //! Launcher icon directory of `--icon DIR`. The engine never resizes: each PNG
 //! must already be square and inside its size bounds, so a bad directory is
 //! refused before any build starts.
-use super::super::PackageKind;
+use super::super::{PackageKind, release_manifest::AndroidAdaptive};
 use crate::{
     CliError,
     store::{atomic_write_new, read_bounded},
@@ -22,17 +22,27 @@ const LAYER: (u32, u32) = (432, 1024);
 pub(super) enum Icon {
     /// Dev route: the `icon.png` path, copied to `mipmap-xxxhdpi/ic_launcher.png`.
     Legacy(PathBuf),
-    /// Aab route: two layers and a background color.
+    /// Aab route: the layers and a background color. `--icon DIR` always has a monochrome layer;
+    /// `[art].android_adaptive` may leave it out.
     Adaptive {
         foreground: Vec<u8>,
-        monochrome: Vec<u8>,
+        monochrome: Option<Vec<u8>>,
         /// `#RRGGBB`.
         background: String,
     },
 }
 
 fn refuse(file: &str, message: &str, details: serde_json::Value) -> CliError {
-    CliError::new("android_icon", format!("{file}: {message}"), details)
+    refuse_as("android_icon", file, message, details)
+}
+
+fn refuse_as(
+    code: &'static str,
+    file: &str,
+    message: &str,
+    details: serde_json::Value,
+) -> CliError {
+    CliError::new(code, format!("{file}: {message}"), details)
 }
 
 /// Reads `file` of `dir` as a square PNG whose side is within `bounds`.
@@ -45,27 +55,46 @@ fn png(dir: &Path, file: &str, bounds: (u32, u32)) -> Result<Vec<u8>, CliError> 
             json!({"path":path}),
         ));
     }
-    let bytes = read_bounded(&path, MAX_BYTES)?;
+    png_at("android_icon", &path, file, bounds)
+}
+
+/// The square PNG at `path`, within `bounds`, refused with `code` naming `name` (a file name or
+/// an `art.*` key).
+pub(super) fn png_at(
+    code: &'static str,
+    path: &Path,
+    name: &str,
+    bounds: (u32, u32),
+) -> Result<Vec<u8>, CliError> {
+    let refuse =
+        |message: &str, details: serde_json::Value| refuse_as(code, name, message, details);
+    if !path.is_file() {
+        return Err(refuse("missing from the project", json!({"path":path})));
+    }
+    let bytes = read_bounded(path, MAX_BYTES)?;
     if bytes.len() < 24 || bytes[..8] != *b"\x89PNG\r\n\x1a\n" || bytes[12..16] != *b"IHDR" {
-        return Err(refuse(file, "not a PNG", json!({"path":path})));
+        return Err(refuse("not a PNG", json!({"path":path})));
     }
     let side = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
     let (width, height) = (side(16), side(20));
     if width != height {
         return Err(refuse(
-            file,
             "must be square",
             json!({"path":path,"width":width,"height":height}),
         ));
     }
     if !(bounds.0..=bounds.1).contains(&width) {
         return Err(refuse(
-            file,
             &format!("must be {} to {} px", bounds.0, bounds.1),
             json!({"path":path,"width":width}),
         ));
     }
     Ok(bytes)
+}
+
+/// `#RRGGBB`.
+pub(super) fn is_color(color: &str) -> bool {
+    color.len() == 7 && color.starts_with('#') && color[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// `background.txt`: `#RRGGBB` and an optional final newline.
@@ -81,10 +110,7 @@ fn background(dir: &Path) -> Result<String, CliError> {
     let bytes = read_bounded(&path, MAX_BYTES)?;
     let text = String::from_utf8_lossy(&bytes);
     let color = text.strip_suffix('\n').unwrap_or(&text);
-    let valid = color.len() == 7
-        && color.starts_with('#')
-        && color[1..].bytes().all(|b| b.is_ascii_hexdigit());
-    if !valid {
+    if !is_color(color) {
         return Err(refuse(
             "background.txt",
             "must hold one color as #RRGGBB",
@@ -100,7 +126,7 @@ pub(super) fn read(dir: &Path, package: PackageKind) -> Result<Icon, CliError> {
     if matches!(package, PackageKind::Aab | PackageKind::Project) {
         return Ok(Icon::Adaptive {
             foreground: png(dir, "foreground.png", LAYER)?,
-            monochrome: png(dir, "monochrome.png", LAYER)?,
+            monochrome: Some(png(dir, "monochrome.png", LAYER)?),
             background: background(dir)?,
         });
     }
@@ -112,11 +138,40 @@ const ADAPTIVE_XML: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
     <foreground android:drawable="@mipmap/ic_launcher_foreground" />
-    <monochrome android:drawable="@mipmap/ic_launcher_monochrome" />
-</adaptive-icon>
 "#;
+const MONOCHROME_LINE: &str =
+    "    <monochrome android:drawable=\"@mipmap/ic_launcher_monochrome\" />\n";
 
 impl Icon {
+    /// The adaptive icon of `[art].android_adaptive`; `root` is the project and the paths are
+    /// project-relative (checked inside the project by `Release::validate`).
+    pub(super) fn from_art(root: &Path, art: &AndroidAdaptive) -> Result<Self, CliError> {
+        let layer = |key: &str, relative: &str| {
+            png_at(
+                "android_icon",
+                &root.join(relative),
+                &format!("art.android_adaptive.{key}"),
+                LAYER,
+            )
+        };
+        if !is_color(&art.background) {
+            return Err(refuse(
+                "art.android_adaptive.background",
+                "must hold one color as #RRGGBB",
+                json!({"background":art.background}),
+            ));
+        }
+        Ok(Self::Adaptive {
+            foreground: layer("foreground", &art.foreground)?,
+            monochrome: art
+                .monochrome
+                .as_deref()
+                .map(|path| layer("monochrome", path))
+                .transpose()?,
+            background: art.background.clone(),
+        })
+    }
+
     /// Writes the adaptive icon under the `res` directory of a rendered project.
     /// The dev route's legacy icon is packaged by `package-android.py` instead.
     pub(super) fn write_adaptive(&self, res: &Path) -> Result<(), CliError> {
@@ -128,19 +183,28 @@ impl Icon {
         else {
             return Ok(());
         };
-        for (relative, bytes) in [
-            (
-                "mipmap-anydpi-v26/ic_launcher.xml",
-                ADAPTIVE_XML.as_bytes().to_vec(),
-            ),
+        let xml = format!(
+            "{ADAPTIVE_XML}{}</adaptive-icon>\n",
+            if monochrome.is_some() {
+                MONOCHROME_LINE
+            } else {
+                ""
+            }
+        );
+        let mut files = vec![
+            ("mipmap-anydpi-v26/ic_launcher.xml", xml.into_bytes()),
             (
                 "mipmap-xxxhdpi/ic_launcher_foreground.png",
                 foreground.clone(),
             ),
-            (
+        ];
+        if let Some(monochrome) = monochrome {
+            files.push((
                 "mipmap-xxxhdpi/ic_launcher_monochrome.png",
                 monochrome.clone(),
-            ),
+            ));
+        }
+        files.push(
             (
                 "values/ic_launcher_background.xml",
                 format!(
@@ -148,7 +212,8 @@ impl Icon {
                 )
                 .into_bytes(),
             ),
-        ] {
+        );
+        for (relative, bytes) in files {
             let path = res.join(relative);
             let parent = path.parent().expect("icon files have a parent");
             fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
@@ -220,6 +285,67 @@ mod tests {
             std::fs::write(dir.path().join("background.txt"), good).unwrap();
             assert!(read(dir.path(), PackageKind::Aab).is_ok(), "{good}");
         }
+    }
+
+    /// REL-5: `[art].android_adaptive` may leave the monochrome layer out; the XML then has no
+    /// `<monochrome>` line and no monochrome PNG is written.
+    #[test]
+    fn adaptive_icon_without_monochrome_writes_no_monochrome() {
+        let res = tempfile::tempdir().unwrap();
+        let icon = Icon::Adaptive {
+            foreground: header(432, 432),
+            monochrome: None,
+            background: "#1f1321".into(),
+        };
+        icon.write_adaptive(res.path()).unwrap();
+        let xml =
+            std::fs::read_to_string(res.path().join("mipmap-anydpi-v26/ic_launcher.xml")).unwrap();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/export/android/golden/ic_launcher.nomono.xml");
+        if std::env::var_os("ENGINE_UPDATE_GOLDEN").is_some() {
+            std::fs::write(&path, &xml).unwrap();
+        }
+        assert_eq!(xml, std::fs::read_to_string(&path).unwrap());
+        assert!(!xml.contains("monochrome"));
+        assert!(
+            !res.path()
+                .join("mipmap-xxxhdpi/ic_launcher_monochrome.png")
+                .exists()
+        );
+    }
+
+    /// A bad `[art]` master is refused by its key before any build.
+    #[test]
+    fn art_masters_are_refused_by_key() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("art")).unwrap();
+        std::fs::write(root.path().join("art/fg.png"), header(300, 300)).unwrap();
+        let art = |foreground: &str| AndroidAdaptive {
+            foreground: foreground.into(),
+            background: "#21140c".into(),
+            monochrome: None,
+        };
+        let refused = Icon::from_art(root.path(), &art("art/fg.png"))
+            .err()
+            .unwrap();
+        assert_eq!(refused.code, "android_icon");
+        assert!(
+            refused.message.contains("art.android_adaptive.foreground")
+                && refused.message.contains("432 to 1024"),
+            "{}",
+            refused.message
+        );
+        std::fs::write(root.path().join("art/fg.png"), header(432, 432)).unwrap();
+        assert!(Icon::from_art(root.path(), &art("art/fg.png")).is_ok());
+        let mut bad_colour = art("art/fg.png");
+        bad_colour.background = "red".into();
+        assert!(
+            Icon::from_art(root.path(), &bad_colour)
+                .err()
+                .unwrap()
+                .message
+                .contains("art.android_adaptive.background")
+        );
     }
 
     #[test]

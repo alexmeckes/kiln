@@ -186,8 +186,8 @@ impl Orientation {
     }
 }
 
-/// The mobile restore policy (`--restore`, MH-07): the interim source of `DesktopConfig.restore`
-/// until REL-4 maps `release.toml` `restore` onto the same field.
+/// The mobile restore policy (`--restore`, MH-07): the source of `DesktopConfig.restore`;
+/// `release.toml` `[channels] restore` fills it and a disagreeing flag is refused (REL-5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum RestoreOption {
@@ -218,7 +218,7 @@ pub struct ExportOptions {
     #[serde(skip_serializing_if = "PackageKind::is_dev")]
     pub package: PackageKind,
     /// Release channel of a template package. `lab` carries lab-only modules and
-    /// development signing; `internal` uses store signing from named secrets.
+    /// development signing; `panel`, `internal` and `store` use store signing from named secrets.
     #[arg(long, value_enum, default_value = "lab")]
     #[serde(skip_serializing_if = "ReleaseChannel::is_lab")]
     pub channel: ReleaseChannel,
@@ -241,6 +241,11 @@ pub struct ExportOptions {
     #[arg(long, value_enum)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore: Option<RestoreOption>,
+    /// Android only: render the lab build type with `debuggable false` (`--package aab --channel
+    /// lab`). Lab reports are then pulled from external files, not with `run-as`.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_debuggable: bool,
     #[arg(long)]
     pub app_name: Option<String>,
     /// Stable reverse-DNS identity for packaged saves, for example com.example.game.
@@ -277,10 +282,11 @@ pub fn options_schema() -> Value {
         "shell":{"type":"string","enum":["dev","ship"],"default":"dev","description":"Web only. ship writes the shipping player: no development navigation, playtest or progress panels."},
         "ios_platform":{"type":"string","enum":["simulator","device"],"description":"iOS only; defaults to simulator. Device app is unsigned."},
         "package":{"type":"string","enum":["dev","app","archive","ipa","aab","project"],"default":"dev","description":"Host packaging route. dev is the development packager; aab renders the Android Gradle template (android only); project writes the rendered Gradle project with both variants (lab and internal) and stops before Gradle (android only)."},
-        "channel":{"type":"string","enum":["lab","panel","internal","store"],"default":"lab","description":"Release channel of a template package; v0 serves lab and internal."},
+        "channel":{"type":"string","enum":["lab","panel","internal","store"],"default":"lab","description":"Release channel of a template package."},
         "build_number":{"type":"integer","minimum":1,"maximum":2100000000,"description":"Store build number of a template package (Android versionCode). Refused on --package dev; default 1."},
         "orientation":{"type":"string","enum":["portrait","landscape"],"description":"Android only: lock the activity orientation."},
         "restore":{"type":"string","enum":["exact","progress_only"],"description":"Android only: the mobile restore policy. exact (default) continues the exact checkpoint when compatible; progress_only always restores durable progress."},
+        "no_debuggable":{"type":"boolean","default":false,"description":"Android only, with package aab and channel lab: render the lab build type with debuggable false. Lab reports are pulled from external files."},
         "icon":{"type":"string","description":"Android only: directory of launcher icon PNGs (project-relative over MCP and HTTP; the CLI accepts any path). Dev route reads icon.png (192-1024 px square); aab and project read foreground.png and monochrome.png (432-1024 px square) and background.txt (#RRGGBB)."},
         "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
         "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for packaged apps: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
@@ -465,6 +471,17 @@ fn validate_packaging(options: &ExportOptions) -> Result<(), CliError> {
             json!({"package":options.package,"target":options.target}),
         ));
     }
+    if options.no_debuggable
+        && !(options.package == PackageKind::Aab
+            && options.channel == ReleaseChannel::Lab
+            && options.target == ExportTarget::Android)
+    {
+        return Err(CliError::new(
+            "debuggable_channel",
+            "--no-debuggable requires --target android --package aab --channel lab",
+            json!({"package":options.package,"channel":options.channel,"target":options.target}),
+        ));
+    }
     if options.target != ExportTarget::Android
         && (options.orientation.is_some() || options.icon.is_some() || options.restore.is_some())
     {
@@ -484,13 +501,15 @@ fn validate_packaging(options: &ExportOptions) -> Result<(), CliError> {
         }
         return Ok(());
     }
-    if !matches!(
-        options.channel,
-        ReleaseChannel::Lab | ReleaseChannel::Internal
-    ) {
+    if options.package == PackageKind::Project
+        && !matches!(
+            options.channel,
+            ReleaseChannel::Lab | ReleaseChannel::Internal
+        )
+    {
         return Err(CliError::new(
             "channel_unsupported",
-            "Template packages serve the lab and internal channels",
+            "--package project serves the lab and internal channels",
             json!({"channel":options.channel}),
         ));
     }
@@ -1342,10 +1361,43 @@ mod tests {
             "package_unsupported"
         );
         for channel in [ReleaseChannel::Panel, ReleaseChannel::Store] {
+            assert!(
+                validate_packaging(&with(
+                    ExportTarget::Android,
+                    PackageKind::Aab,
+                    channel,
+                    None
+                ))
+                .is_ok()
+            );
             assert_eq!(
-                code(with(ExportTarget::Android, PackageKind::Aab, channel, None)),
+                code(with(
+                    ExportTarget::Android,
+                    PackageKind::Project,
+                    channel,
+                    None
+                )),
                 "channel_unsupported"
             );
+        }
+        // --no-debuggable: only `--target android --package aab --channel lab`.
+        let nd = |target, package, channel| {
+            let mut options = with(target, package, channel, None);
+            options.no_debuggable = true;
+            options
+        };
+        assert!(validate_packaging(&nd(ExportTarget::Android, PackageKind::Aab, lab)).is_ok());
+        for options in [
+            nd(
+                ExportTarget::Android,
+                PackageKind::Aab,
+                ReleaseChannel::Store,
+            ),
+            nd(ExportTarget::Android, PackageKind::Project, lab),
+            nd(ExportTarget::Android, PackageKind::Dev, lab),
+            nd(ExportTarget::Web, PackageKind::Dev, lab),
+        ] {
+            assert_eq!(code(options), "debuggable_channel");
         }
         assert_eq!(
             code(with(ExportTarget::Android, PackageKind::Dev, lab, Some(2))),
@@ -1408,7 +1460,7 @@ mod tests {
         }
         // Defaults keep a development request's bytes.
         let defaults = serde_json::to_value(ExportOptions::default()).unwrap();
-        for key in ["package", "orientation", "icon", "restore"] {
+        for key in ["package", "orientation", "icon", "restore", "no_debuggable"] {
             assert_eq!(defaults.get(key), None, "{key}");
         }
     }

@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     CliError,
+    export::{PackageKind, ReleaseChannel},
     store::{digest, read_bounded},
 };
 use serde_json::{Value, json};
@@ -32,7 +33,19 @@ fn error(message: impl Into<String>) -> CliError {
 /// and `JNI_OnLoad` (and, while the winit host exists, the `android_main` of the development APK).
 const WRAPPER_SOURCE: &str = "engine_desktop::engine_host_exports!(Some(game::application));\n";
 
-fn android_manifest(native: &str) -> Result<String, CliError> {
+/// The `engine_desktop` features of an Android library (REL-5, D1, D3): the development package
+/// and a lab-channel template package carry the `lab` feature; every other channel compiles the
+/// lab and the D1 report out. `--package project` follows its `--channel`: the one library serves
+/// both rendered variants.
+pub(crate) fn features(package: PackageKind, channel: ReleaseChannel) -> &'static [&'static str] {
+    if package == PackageKind::Dev || channel == ReleaseChannel::Lab {
+        &["mobile", "lab"]
+    } else {
+        &["mobile"]
+    }
+}
+
+fn android_manifest(native: &str, features: &[&str]) -> Result<String, CliError> {
     let mut manifest: toml::Value = toml::from_str(native).map_err(|e| error(e.to_string()))?;
     // W3, A11: a Rust panic must become the ABI's `panic` fault, so the profile keeps unwinding.
     // Export refuses `abort` and never rewrites the profile.
@@ -59,12 +72,20 @@ fn android_manifest(native: &str) -> Result<String, CliError> {
         )
         .map_err(|e| error(e.to_string()))?,
     );
-    manifest["dependencies"]["engine_desktop"]["features"] =
-        toml::Value::Array(vec![toml::Value::String("mobile".into())]);
+    manifest["dependencies"]["engine_desktop"]["features"] = toml::Value::Array(
+        features
+            .iter()
+            .map(|feature| toml::Value::String((*feature).into()))
+            .collect(),
+    );
     toml::to_string(&manifest).map_err(|e| error(e.to_string()))
 }
 
-pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, CliError> {
+pub(crate) fn build_android_player(
+    project: &Path,
+    sdk: &Path,
+    features: &[&str],
+) -> Result<Value, CliError> {
     let project = fs::canonicalize(project).map_err(|e| CliError::io(project, e))?;
     let sdk = fs::canonicalize(sdk).map_err(|e| CliError::io(sdk, e))?;
     let ndk = std::env::var_os("ANDROID_NDK_HOME")
@@ -109,7 +130,8 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
         ));
     }
     let directory = if independent {
-        let manifest = android_manifest(&desktop::native_wrapper_manifest(&project, &sdk)?)?;
+        let manifest =
+            android_manifest(&desktop::native_wrapper_manifest(&project, &sdk)?, features)?;
         let directory = project.join(".engine/android-player");
         fs::create_dir_all(directory.join("src")).map_err(|e| CliError::io(&directory, e))?;
         crate::store::atomic_write(&directory.join("Cargo.toml"), manifest.as_bytes())?;
@@ -154,6 +176,9 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
     ]);
     if !independent {
         command.args(["-p", "engine_android"]);
+        if features.contains(&"lab") {
+            command.args(["--features", "lab"]);
+        }
     }
     command
         .current_dir(&directory)
@@ -272,8 +297,11 @@ panic="abort"
         let jni_source = include_str!("../../../engine_desktop/src/native/mobile/jni.rs");
         assert!(macro_source.contains("$crate::__engine_host_jni!($factory);"));
         assert!(jni_source.contains("pub extern \"system\" fn JNI_OnLoad"));
-        let manifest =
-            android_manifest(ABORT_MANIFEST.replace("abort", "unwind").as_str()).unwrap();
+        let manifest = android_manifest(
+            ABORT_MANIFEST.replace("abort", "unwind").as_str(),
+            &["mobile"],
+        )
+        .unwrap();
         let parsed: toml::Value = toml::from_str(&manifest).unwrap();
         assert_eq!(parsed["lib"]["name"].as_str(), Some("engine_android"));
         assert_eq!(parsed["lib"]["crate-type"][0].as_str(), Some("cdylib"));
@@ -286,7 +314,7 @@ panic="abort"
             Some("mobile")
         );
         // W3: panic = "abort" is refused, not rewritten.
-        let refused = android_manifest(ABORT_MANIFEST).unwrap_err();
+        let refused = android_manifest(ABORT_MANIFEST, &["mobile"]).unwrap_err();
         assert_eq!(refused.code, "android_panic_abort");
     }
 
@@ -313,7 +341,8 @@ opt-level=2
 patched={path="/selected/patched"}
 "#;
         let before: toml::Value = toml::from_str(native).unwrap();
-        let after: toml::Value = toml::from_str(&android_manifest(native).unwrap()).unwrap();
+        let after: toml::Value =
+            toml::from_str(&android_manifest(native, &["mobile", "lab"]).unwrap()).unwrap();
         assert!(after.get("bin").is_none());
         assert_eq!(after["lib"]["name"].as_str(), Some("engine_android"));
         assert_eq!(
@@ -327,12 +356,28 @@ patched={path="/selected/patched"}
         for key in ["workspace", "features", "profile", "patch"] {
             assert_eq!(after[key], before[key]);
         }
-        assert_eq!(
-            after["dependencies"]["engine_desktop"]["features"]
-                .as_array()
-                .unwrap()[0]
-                .as_str(),
-            Some("mobile")
-        );
+        let features: Vec<_> = after["dependencies"]["engine_desktop"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|feature| feature.as_str().unwrap())
+            .collect();
+        assert_eq!(features, ["mobile", "lab"]);
+    }
+
+    #[test]
+    fn lab_feature_follows_package_and_channel() {
+        use ReleaseChannel::{Internal, Lab, Panel, Store};
+        let lab = &["mobile", "lab"][..];
+        let store = &["mobile"][..];
+        for channel in [Lab, Internal, Panel, Store] {
+            assert_eq!(features(PackageKind::Dev, channel), lab, "dev {channel:?}");
+        }
+        for package in [PackageKind::Aab, PackageKind::Project] {
+            assert_eq!(features(package, Lab), lab);
+            for channel in [Internal, Panel, Store] {
+                assert_eq!(features(package, channel), store, "{package:?} {channel:?}");
+            }
+        }
     }
 }

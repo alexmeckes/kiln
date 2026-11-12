@@ -12,6 +12,8 @@ shell = ["dep:wry", "dep:tao"]
 capabilities = ["dep:engine_model", "dep:engine_features", "dep:engine_assets", "dep:ttf-parser"]
 native = ["dep:tao", "dep:gilrs", "player"]
 mobile = ["player", "dep:winit", "dep:engine_platform", "dep:engine_platform_host"]
+# The device lab and the D1 development report. Mobile builds without it ignore lab requests and write no report.
+lab = ["mobile"]
 capture = ["capabilities", "dep:pollster", "dep:engine_core", "dep:engine_runtime", "dep:engine_render", "engine_render/native"]
 player = ["capture", "dep:cpal", "dep:wgpu"]
 

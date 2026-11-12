@@ -27,8 +27,12 @@ fn ios_manifest(native: &str) -> Result<String, CliError> {
                 .map_err(|e| error(e.to_string()))?,
         ]),
     );
-    manifest["dependencies"]["engine_desktop"]["features"] =
-        toml::Value::Array(vec![toml::Value::String("mobile".into())]);
+    // REL-5: iOS keeps today's lab in every build until REL-6 gives it channels.
+    manifest["dependencies"]["engine_desktop"]["features"] = toml::Value::Array(
+        ["mobile", "lab"]
+            .map(|feature| toml::Value::String(feature.into()))
+            .to_vec(),
+    );
     toml::to_string(&manifest).map_err(|e| error(e.to_string()))
 }
 
@@ -118,7 +122,7 @@ pub(crate) fn build_ios_player(
         "--message-format=json",
     ]);
     if !independent {
-        command.args(["-p", "engine_ios"]);
+        command.args(["-p", "engine_ios", "--features", "lab"]);
     }
     command
         .current_dir(&directory)
@@ -192,8 +196,8 @@ mod tests {
         }
         assert_eq!(result["bin"][0]["name"].as_str(), Some("engine-ios"));
         assert_eq!(
-            result["dependencies"]["engine_desktop"]["features"][0].as_str(),
-            Some("mobile")
+            result["dependencies"]["engine_desktop"]["features"],
+            toml::Value::Array(vec!["mobile".into(), "lab".into()])
         );
         assert_ne!(
             IosPlatform::Simulator.triple(),

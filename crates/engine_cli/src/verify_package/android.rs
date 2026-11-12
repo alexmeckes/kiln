@@ -237,7 +237,11 @@ struct Expected<'a> {
     version_name: &'a str,
     min_sdk: String,
     target_sdk: String,
+    /// The package is `android:debuggable`. Read from the manifest's `debuggable` key (REL-5);
+    /// without it, a lab package is debuggable.
     debuggable: bool,
+    /// The lab channel: development diagnostics (`engine.dev_diagnostics`) are on.
+    lab: bool,
 }
 
 fn check_identity(found: &Identity, expected: &Expected) -> Result<String, String> {
@@ -395,7 +399,7 @@ fn check_bundle_manifest(xml: &str, expected: &Expected) -> Result<String, Strin
         .split('<')
         .find(|e| e.contains("\"engine.dev_diagnostics\""))
         .and_then(|e| xml_attr(e, "android:value"));
-    let want = if expected.debuggable { "true" } else { "false" };
+    let want = if expected.lab { "true" } else { "false" };
     if diagnostics != Some(want) {
         problems.push(format!(
             "engine.dev_diagnostics is {diagnostics:?}, expected {want}"
@@ -793,7 +797,7 @@ pub(super) fn verify(
         (version, channel, string(manifest, "package_kind")),
         (1, "lab", Some("android_player"))
             | (2, "lab", Some("android_apk"))
-            | (_, "internal", Some("android_bundle"))
+            | (_, "internal" | "panel" | "store", Some("android_bundle"))
     );
     let certificate = string(manifest, "certificate_sha256")
         .is_some_and(|c| c.len() == 64 && c.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -801,7 +805,7 @@ pub(super) fn verify(
         Ok(format!("gradle package, channel {channel}, kind {}", manifest["package_kind"]))
     } else {
         Err(format!(
-            "need packaging gradle, channel lab with android_player (version 1) or android_apk (version 2) or internal with android_bundle, and a certificate_sha256 (found packaging {}, channel '{channel}', kind {}, certificate {certificate})",
+            "need packaging gradle, channel lab with android_player (version 1) or android_apk (version 2) or internal, panel or store with android_bundle, and a certificate_sha256 (found packaging {}, channel '{channel}', kind {}, certificate {certificate})",
             manifest["packaging"], manifest["package_kind"]
         ))
     }));
@@ -883,7 +887,8 @@ pub(super) fn verify(
         version_name: string(&manifest["version"], "marketing").unwrap_or_default(),
         min_sdk: manifest["min_sdk"].to_string(),
         target_sdk: manifest["target_sdk"].to_string(),
-        debuggable: lab,
+        debuggable: manifest["debuggable"].as_bool().unwrap_or(lab),
+        lab,
     };
     if let Some(apk) = &apk {
         checks.push(Check::from(
@@ -908,7 +913,7 @@ pub(super) fn verify(
             run(Command::new(&tools.aapt2)
                 .args(["dump", "xmltree", "--file", "AndroidManifest.xml"])
                 .arg(apk))
-            .and_then(|text| check_manifest_flags(&text, expected.debuggable)),
+            .and_then(|text| check_manifest_flags(&text, expected.lab)),
         ));
         checks.push(Check::from(
             "apk_signature",
@@ -927,16 +932,19 @@ pub(super) fn verify(
             }
         }),
     ));
+    let bundletool_command = |path: &Path| {
+        if path.extension().is_some_and(|e| e == "jar") {
+            let mut c = Command::new(&tools.java);
+            c.arg("-jar").arg(path);
+            c
+        } else {
+            Command::new(path)
+        }
+    };
     let run_bundletool = tools.bundletool.as_ref().map(|path| {
-        let (java, bundle) = (&tools.java, &bundle);
+        let bundle = &bundle;
         move |args: &[&str]| {
-            let mut command = if path.extension().is_some_and(|e| e == "jar") {
-                let mut c = Command::new(java);
-                c.arg("-jar").arg(path);
-                c
-            } else {
-                Command::new(path)
-            };
+            let mut command = bundletool_command(path);
             command
                 .args(args)
                 .arg(format!("--bundle={}", bundle.display()));
@@ -948,7 +956,237 @@ pub(super) fn verify(
         &expected,
         run_bundletool.as_ref().map(|f| f as RunBundletool),
     ));
+    if version >= 2 {
+        checks.push(Check::from(
+            "lab_feature",
+            lab_feature_outcome(manifest, lab),
+        ));
+        let mut keytool = Command::new(tools.java.with_file_name("keytool"));
+        keytool.args(["-printcert", "-jarfile"]).arg(&bundle);
+        let mut printed = vec![("game.aab".to_string(), run(&mut keytool))];
+        if let Some(apk) = &apk {
+            let mut apksigner = Command::new(&tools.apksigner);
+            apksigner.args(["verify", "--print-certs"]).arg(apk);
+            printed.push(("game.apk".to_string(), run(&mut apksigner)));
+        }
+        checks.push(Check::from(
+            "signing_kind",
+            signing_kind_outcome(manifest, lab, &printed),
+        ));
+        checks.push(Check::from("symbols_full", symbols_outcome(&bundle)));
+        checks.push(Check::from(
+            "billing_major",
+            billing_outcome(&package.join("project/app/build.gradle")),
+        ));
+        if let Some(path) = &tools.bundletool {
+            checks.push(Check::from(
+                "size_budget",
+                size_budget(
+                    &|args: &[&str]| run(bundletool_command(path).args(args)),
+                    &bundle,
+                ),
+            ));
+        }
+    }
     checks
+}
+// ---- production checks (REL-5) ----
+
+/// `toolchain.features` contains `lab` exactly when the channel is lab. A manifest with neither
+/// `debuggable` nor `toolchain.features` was exported before REL-5 and passes `not_applicable`.
+fn lab_feature_outcome(manifest: &Value, lab: bool) -> Result<String, String> {
+    let Some(features) = manifest["toolchain"]["features"].as_array() else {
+        return if manifest.get("debuggable").is_some() {
+            Err("the manifest has `debuggable` but no toolchain.features".into())
+        } else {
+            Ok("not_applicable: exported before toolchain.features".into())
+        };
+    };
+    let has_lab = features.iter().any(|f| f == "lab");
+    if has_lab == lab {
+        Ok(format!(
+            "features {} on the {} channel",
+            feature_list(features),
+            if lab { "lab" } else { "release" }
+        ))
+    } else {
+        Err(format!(
+            "toolchain.features {} {} the lab feature, but the channel is {}",
+            feature_list(features),
+            if has_lab { "contains" } else { "lacks" },
+            if lab { "lab" } else { "not lab" }
+        ))
+    }
+}
+
+fn feature_list(features: &[Value]) -> String {
+    features
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The owner and the SHA-256 digest (lowercase hex) of the first certificate in `keytool
+/// -printcert -jarfile` output (the AAB) or `apksigner verify --print-certs` output (the APK,
+/// which carries only APK signature scheme v2 and later, so keytool cannot read it).
+fn printed_certificate(text: &str) -> Option<(String, String)> {
+    let owner = text.lines().find_map(|l| {
+        let l = l.trim();
+        l.strip_prefix("Owner:")
+            .or_else(|| l.strip_prefix("Signer #1 certificate DN:"))
+    })?;
+    let digest = text.lines().find_map(|l| {
+        let l = l.trim();
+        l.strip_prefix("SHA256:")
+            .or_else(|| l.strip_prefix("Signer #1 certificate SHA-256 digest:"))
+    })?;
+    let hex: String = digest.chars().filter(char::is_ascii_hexdigit).collect();
+    (hex.len() == 64).then(|| (owner.trim().to_string(), hex.to_ascii_lowercase()))
+}
+
+/// Every file's certificate digest equals `signing.certificate_sha256`. Lab needs
+/// `signing.kind` development (a game may install its own development key, so the owner is
+/// recorded, not pinned); any other channel needs `upload` and an owner that is neither of the
+/// engine's development identities. Only the digest and the owner are recorded, never a key.
+fn signing_kind_outcome(
+    manifest: &Value,
+    lab: bool,
+    printed: &[(String, Result<String, String>)],
+) -> Result<String, String> {
+    let kind = manifest["signing"]["kind"].as_str().unwrap_or_default();
+    let want = if lab { "development" } else { "upload" };
+    if kind != want {
+        return Err(format!("signing.kind is '{kind}', expected '{want}'"));
+    }
+    let recorded = manifest["signing"]["certificate_sha256"]
+        .as_str()
+        .ok_or("the manifest records no signing.certificate_sha256")?
+        .to_ascii_lowercase();
+    let mut owners = Vec::new();
+    for (file, text) in printed {
+        let text = text
+            .as_ref()
+            .map_err(|e| format!("keytool on {file}: {e}"))?;
+        let (owner, digest) = printed_certificate(text)
+            .ok_or_else(|| format!("keytool printed no certificate for {file}"))?;
+        if digest != recorded {
+            return Err(format!(
+                "{file} is signed with {digest}, the manifest records {recorded}"
+            ));
+        }
+        if !lab && (owner.contains("CN=Engine Development") || owner.contains("CN=Android Debug")) {
+            return Err(format!(
+                "{file} is signed with a development identity ({owner})"
+            ));
+        }
+        owners.push(owner);
+    }
+    owners.dedup();
+    Ok(format!(
+        "{kind} key {}, owner {}",
+        &recorded[..12],
+        owners.join("; ")
+    ))
+}
+
+const DEBUG_SYMBOLS: &str = "BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/";
+
+/// The AAB carries the full native debug symbols AGP packs for Play.
+fn symbols_outcome(bundle: &Path) -> Result<String, String> {
+    let mut file = File::open(bundle).map_err(|e| e.to_string())?;
+    let entries = zip::entries(&mut file)?;
+    symbols_in(entries.iter().map(|e| e.name.as_str()))
+}
+
+fn symbols_in<'a>(mut names: impl Iterator<Item = &'a str>) -> Result<String, String> {
+    names
+        .find(|name| name.starts_with(DEBUG_SYMBOLS) && !name.ends_with('/'))
+        .map(|name| format!("{name} present"))
+        .ok_or_else(|| format!("no entry under {DEBUG_SYMBOLS}"))
+}
+
+/// The Play Billing Library major version declared in the rendered `build.gradle`: at least 8.
+/// A game without billing passes `not_applicable`.
+fn billing_major(build_gradle: &str) -> Result<String, String> {
+    const COORDINATE: &str = "com.android.billingclient:billing";
+    let Some(at) = build_gradle.find(COORDINATE) else {
+        return Ok("not_applicable: no Play Billing dependency".into());
+    };
+    let version = build_gradle[at + COORDINATE.len()..]
+        .trim_start_matches("-ktx")
+        .strip_prefix(':')
+        .and_then(|v| v.split(['\'', '"']).next())
+        .ok_or("the Play Billing dependency names no version")?;
+    let major: u32 = version
+        .split('.')
+        .next()
+        .and_then(|m| m.parse().ok())
+        .ok_or_else(|| format!("unreadable Play Billing version '{version}'"))?;
+    if major >= 8 {
+        Ok(format!("Play Billing {version}"))
+    } else {
+        Err(format!("Play Billing {version} is below major 8"))
+    }
+}
+
+fn billing_outcome(build_gradle: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(build_gradle) {
+        Ok(text) => billing_major(&text),
+        Err(_) => Ok("not_applicable: the package keeps no project/".into()),
+    }
+}
+
+/// Play's cap on the largest download of an Android game, in decimal bytes (device-lab: 100 MB).
+const SIZE_BUDGET: u64 = 100_000_000;
+
+/// The MAX column of `bundletool get-size total` CSV output (`MIN,MAX` then the values).
+fn parse_max_size(csv: &str) -> Result<u64, String> {
+    let mut lines = csv.lines().map(str::trim).filter(|l| !l.is_empty());
+    let header: Vec<_> = lines
+        .next()
+        .ok_or("empty get-size output")?
+        .split(',')
+        .collect();
+    let values: Vec<_> = lines
+        .next()
+        .ok_or("get-size printed no values")?
+        .split(',')
+        .collect();
+    let at = header
+        .iter()
+        .position(|h| h.trim().eq_ignore_ascii_case("MAX"))
+        .ok_or("get-size printed no MAX column")?;
+    values
+        .get(at)
+        .and_then(|v| v.trim().parse().ok())
+        .ok_or_else(|| format!("unreadable get-size output: {csv}"))
+}
+
+/// `build-apks` for every device, then `get-size total`: the largest download must not exceed
+/// the budget. The number is recorded in the detail.
+fn size_budget(
+    bundletool: &dyn Fn(&[&str]) -> Result<String, String>,
+    bundle: &Path,
+) -> Result<String, String> {
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let apks = scratch.path().join("size.apks");
+    let (bundle_arg, output_arg, apks_arg) = (
+        format!("--bundle={}", bundle.display()),
+        format!("--output={}", apks.display()),
+        format!("--apks={}", apks.display()),
+    );
+    bundletool(&["build-apks", &bundle_arg, &output_arg])?;
+    let max = parse_max_size(&bundletool(&["get-size", "total", &apks_arg])?)?;
+    if max <= SIZE_BUDGET {
+        Ok(format!(
+            "largest download {max} bytes, within {SIZE_BUDGET}"
+        ))
+    } else {
+        Err(format!(
+            "largest download {max} bytes exceeds {SIZE_BUDGET}"
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -976,6 +1214,7 @@ launchable-activity: name='engine.host.EngineActivity'  label='' icon=''
             min_sdk: "26".into(),
             target_sdk: "36".into(),
             debuggable,
+            lab: debuggable,
         }
     }
 
@@ -1240,6 +1479,159 @@ launchable-activity: name='engine.host.EngineActivity'  label='' icon=''
                 .unwrap_err()
                 .contains("applicationId")
         );
+    }
+
+    #[test]
+    fn debuggable_and_lab_are_separate_facts() {
+        // A `--no-debuggable` lab package: diagnostics on (lab), `android:debuggable` off.
+        let mut nodebug = expected(true);
+        nodebug.debuggable = false;
+        let xml = r#"<manifest package="com.engine.mobilefixture" android:versionCode="7" android:versionName="0.1.0"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/><application android:appCategory="0" android:enableOnBackInvokedCallback="true"><meta-data android:name="engine.dev_diagnostics" android:value="true"/></application></manifest>"#;
+        assert!(check_bundle_manifest(xml, &nodebug).is_ok());
+        assert!(check_bundle_manifest(xml, &expected(false)).is_err());
+        assert!(check_manifest_flags(FLAGS, nodebug.lab).is_ok());
+        let release_badging = BADGING.replace("application-debuggable\n", "");
+        assert!(check_identity(&parse_badging(&release_badging).unwrap(), &nodebug).is_ok());
+        assert!(check_identity(&parse_badging(BADGING).unwrap(), &nodebug).is_err());
+    }
+
+    #[test]
+    fn lab_feature_follows_the_channel_and_old_manifests_are_not_applicable() {
+        let manifest = |features: serde_json::Value| serde_json::json!({"debuggable":false,"toolchain":{"features":features}});
+        assert!(lab_feature_outcome(&manifest(serde_json::json!(["mobile", "lab"])), true).is_ok());
+        assert!(lab_feature_outcome(&manifest(serde_json::json!(["mobile"])), false).is_ok());
+        assert!(lab_feature_outcome(&manifest(serde_json::json!(["mobile"])), true).is_err());
+        assert!(
+            lab_feature_outcome(&manifest(serde_json::json!(["mobile", "lab"])), false).is_err()
+        );
+        // `debuggable` without `toolchain.features` fails; neither key is a pre-REL-5 manifest.
+        let half = serde_json::json!({"debuggable":true,"toolchain":{}});
+        assert!(lab_feature_outcome(&half, true).is_err());
+        let old = serde_json::json!({"toolchain":{}});
+        assert!(
+            lab_feature_outcome(&old, false)
+                .unwrap()
+                .contains("not_applicable")
+        );
+    }
+
+    const DIGEST: &str = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99";
+    fn printed(owner: &str, digest: &str) -> Result<String, String> {
+        Ok(format!(
+            "Signer #1:\n\nCertificate #1:\nOwner: {owner}\nIssuer: {owner}\nCertificate fingerprints:\n\t SHA1: 00\n\t SHA256: {digest}\n"
+        ))
+    }
+
+    #[test]
+    fn apksigner_output_is_read_like_keytool_output() {
+        let text = "Signer #1 certificate DN: CN=Engine Development, O=Development, C=US\nSigner #1 certificate SHA-256 digest: ab1ebbd3efd41a005f668077efed0f4a32bebfd97c1d202bf17db0f678214119\nSigner #1 certificate SHA-1 digest: c99a51fcae74cb23b63a88baceaca84f1ff41341\n";
+        let (owner, digest) = printed_certificate(text).unwrap();
+        assert!(owner.starts_with("CN=Engine Development"));
+        assert_eq!(digest.len(), 64);
+        assert!(printed_certificate("Not a signed jar file").is_none());
+    }
+
+    #[test]
+    fn signing_kind_reads_the_printed_certificate() {
+        let lowered = DIGEST.replace(':', "").to_ascii_lowercase();
+        let manifest =
+            |kind: &str| serde_json::json!({"signing":{"kind":kind,"certificate_sha256":lowered}});
+        let files = |owner: &str, digest: &str| {
+            vec![
+                ("game.aab".to_string(), printed(owner, digest)),
+                ("game.apk".to_string(), printed(owner, digest)),
+            ]
+        };
+        // A game's own development key passes on lab; an upload key passes elsewhere.
+        assert!(
+            signing_kind_outcome(
+                &manifest("development"),
+                true,
+                &files("CN=My Game Dev", DIGEST)
+            )
+            .is_ok()
+        );
+        assert!(
+            signing_kind_outcome(&manifest("upload"), false, &files("CN=Upload", DIGEST)).is_ok()
+        );
+        // The engine's development identity on a release channel fails, and so does the wrong kind.
+        for owner in [
+            "CN=Engine Development, O=Development, C=US",
+            "CN=Android Debug, O=Android",
+        ] {
+            assert!(
+                signing_kind_outcome(&manifest("upload"), false, &files(owner, DIGEST)).is_err()
+            );
+        }
+        assert!(
+            signing_kind_outcome(&manifest("development"), false, &files("CN=Upload", DIGEST))
+                .is_err()
+        );
+        // A file signed with another certificate than the manifest records fails.
+        let other = DIGEST.replace("AA:BB", "11:22");
+        let mixed = vec![
+            ("game.aab".to_string(), printed("CN=Upload", DIGEST)),
+            ("game.apk".to_string(), printed("CN=Upload", &other)),
+        ];
+        let problem = signing_kind_outcome(&manifest("upload"), false, &mixed).unwrap_err();
+        assert!(problem.contains("game.apk"), "{problem}");
+    }
+
+    #[test]
+    fn symbols_billing_and_size_checks() {
+        let listing = [
+            "base/lib/arm64-v8a/libengine_android.so",
+            "BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libengine_android.so.sym",
+        ];
+        assert!(symbols_in(listing.into_iter()).is_ok());
+        assert!(symbols_in(listing[..1].iter().copied()).is_err());
+        let gradle = |v: &str| {
+            format!(
+                "dependencies {{\n    implementation 'com.android.billingclient:billing:{v}'\n}}\n"
+            )
+        };
+        assert!(
+            billing_major(&gradle("7.1.1"))
+                .unwrap_err()
+                .contains("below major 8")
+        );
+        assert!(billing_major(&gradle("8.0.0")).is_ok());
+        assert!(
+            billing_major("implementation 'androidx.core:core:1.0'")
+                .unwrap()
+                .contains("not_applicable")
+        );
+        assert_eq!(
+            parse_max_size("MIN,MAX\n41000000,42000000\n"),
+            Ok(42_000_000)
+        );
+        assert!(parse_max_size("nothing").is_err());
+        let sized = |max: u64| {
+            move |args: &[&str]| -> Result<String, String> {
+                Ok(if args[0] == "get-size" {
+                    format!("MIN,MAX\n1,{max}\n")
+                } else {
+                    String::new()
+                })
+            }
+        };
+        assert!(
+            size_budget(&sized(99_999_999), Path::new("game.aab"))
+                .unwrap()
+                .contains("99999999")
+        );
+        assert!(size_budget(&sized(100_000_001), Path::new("game.aab")).is_err());
+    }
+
+    #[test]
+    fn panel_and_store_bundles_are_template_packages() {
+        let manifest = |channel: &str| serde_json::json!({"packaging":"gradle","channel":channel,"package_kind":"android_bundle","format_version":2,"certificate_sha256":"a".repeat(64)});
+        for channel in ["panel", "store", "internal"] {
+            let checks = verify(Path::new("."), &manifest(channel), None);
+            assert!(checks[0].passed, "{channel}: {checks:?}");
+        }
+        let lab = serde_json::json!({"packaging":"gradle","channel":"lab","package_kind":"android_bundle","format_version":2,"certificate_sha256":"a".repeat(64)});
+        assert!(!verify(Path::new("."), &lab, None)[0].passed);
     }
 
     #[test]

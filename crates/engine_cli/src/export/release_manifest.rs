@@ -1,7 +1,7 @@
 //! `release/release.toml` (`engine.release@1`) and `release/history.json`
 //! (`engine.release-history@1`): the game-owned release identity, the enabled host
 //! modules and the freeze rules, all checked before any process starts.
-use super::{ExportOptions, Orientation, ReleaseChannel};
+use super::{ExportOptions, Orientation, ReleaseChannel, RestoreOption};
 use crate::{CliError, store::read_bounded};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -32,7 +32,7 @@ pub(crate) struct App {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // Parsed and validated only; REL-5, REL-6 and REL-7 read the rest.
+#[allow(dead_code)] // Parsed and validated only; REL-6 and REL-7 read the rest.
 pub(crate) struct Android {
     pub min_sdk: Option<u32>,
     pub target_sdk: Option<u32>,
@@ -43,7 +43,6 @@ pub(crate) struct Android {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // Parsed and validated only; REL-5 reads it.
 pub(crate) struct Backup {
     #[serde(default)]
     pub include: Vec<String>,
@@ -53,7 +52,6 @@ pub(crate) struct Backup {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // Parsed and validated only; REL-5 reads it.
 pub(crate) struct AndroidAdaptive {
     pub foreground: String,
     pub background: String,
@@ -62,7 +60,6 @@ pub(crate) struct AndroidAdaptive {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // Parsed and validated only; REL-5 reads it.
 pub(crate) struct Splash {
     pub background: String,
     pub image: Option<String>,
@@ -71,7 +68,7 @@ pub(crate) struct Splash {
 /// `[art]`: `icon` is a path; the adaptive icon and splash are tables.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // Parsed and validated only; REL-5 reads it.
+#[allow(dead_code)] // `icon` is validated only; the Play listing icon is the developer's upload.
 pub(crate) struct Art {
     pub icon: Option<String>,
     pub android_adaptive: Option<AndroidAdaptive>,
@@ -110,7 +107,6 @@ pub(crate) struct Ios {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // Parsed and validated only; REL-5, REL-6 and REL-7 read the rest.
 pub(crate) struct Channel {
     pub signing: Option<String>,
     pub lab: Option<bool>,
@@ -142,7 +138,6 @@ pub(crate) struct Release {
     art: Art,
     channels: BTreeMap<String, Channel>,
     /// `[channels] restore`: `exact_then_progress` (default) or `progress_only`.
-    #[allow(dead_code)] // Parsed and validated only; REL-6 reads it.
     pub restore: Option<String>,
     /// `[modules] enabled`, one list for every channel.
     pub enabled: Vec<String>,
@@ -307,6 +302,21 @@ impl Release {
             if android.abis.as_ref().is_some_and(|a| a != &["arm64-v8a"]) {
                 return Err(unsupported("abis", json!(["arm64-v8a"])));
             }
+            if let Some(backup) = &android.backup {
+                for (key, list) in [("include", &backup.include), ("exclude", &backup.exclude)] {
+                    if let Some(entry) = list.iter().find(|entry| {
+                        entry.is_empty()
+                            || !entry
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    }) {
+                        return Err(invalid(
+                            "android.backup entries are one directory name under files/",
+                            json!({"key":format!("android.backup.{key}"),"entry":entry}),
+                        ));
+                    }
+                }
+            }
         }
         if let Some(ios) = &self.ios {
             let family_ok = ios.device_family.as_ref().is_none_or(|family| {
@@ -335,6 +345,29 @@ impl Release {
                 ));
             }
         }
+        for (name, entry) in &self.channels {
+            let is_lab = name == "lab";
+            if entry.lab.is_some_and(|lab| lab != is_lab) {
+                return Err(CliError::new(
+                    "lab_channel_mismatch",
+                    "channels.<name>.lab must be true on the lab channel and false elsewhere",
+                    json!({"channel":name,"lab":entry.lab}),
+                ));
+            }
+            if let Some(signing) = &entry.signing {
+                let ok = if is_lab {
+                    signing == "development"
+                } else {
+                    matches!(signing.as_str(), "upload" | "store")
+                };
+                if !ok {
+                    return Err(invalid(
+                        "channels.<name>.signing is development on lab and upload or store elsewhere",
+                        json!({"key":format!("channels.{name}.signing"),"signing":signing}),
+                    ));
+                }
+            }
+        }
         if let Some(name) = self
             .channels
             .keys()
@@ -349,6 +382,16 @@ impl Release {
             ));
         }
         Ok(())
+    }
+
+    /// `[art]`, read by the icon and splash writers after `validate`.
+    pub(crate) fn art(&self) -> &Art {
+        &self.art
+    }
+
+    /// `[android].backup`.
+    pub(crate) fn backup(&self) -> Option<&Backup> {
+        self.android.as_ref().and_then(|a| a.backup.as_ref())
     }
 
     /// The effective `minSdk`: the pin, or the higher value `release.toml` asks for.
@@ -398,6 +441,20 @@ impl Release {
                 return Err(conflict("orientation", &flag, &file));
             }
             (None, Some(file)) => options.orientation = file,
+            _ => {}
+        }
+        if options.icon.is_some() && self.art.android_adaptive.is_some() {
+            return Err(conflict("icon", &options.icon, &"art.android_adaptive"));
+        }
+        let restore = self.restore.as_deref().map(|r| match r {
+            "progress_only" => RestoreOption::ProgressOnly,
+            _ => RestoreOption::Exact,
+        });
+        match (options.restore, restore) {
+            (Some(flag), Some(file)) if flag != file => {
+                return Err(conflict("restore", &flag, &file));
+            }
+            (None, Some(file)) => options.restore = Some(file),
             _ => {}
         }
         Ok(())
@@ -547,6 +604,7 @@ pub(crate) fn schemas() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     pub(crate) const FIXTURE: &str = "[app]\nid = \"com.engine.mobilefixture\"\nname = \"Mobile Fixture\"\norientation = \"portrait\"\n[channels]\nlab = {}\ninternal = { signing = \"upload\" }\n[modules]\nenabled = [\"lab.overlay_proxy\"]\n[modules.\"lab.overlay_proxy\"]\nSHOWS = \"3\"\n";
 
@@ -633,6 +691,72 @@ mod tests {
         let declared = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/modules/declared-empty.json");
         super::super::disclosures::parse(&fs::read(declared).unwrap()).unwrap();
+    }
+
+    fn android_v1() -> (PathBuf, &'static str) {
+        (
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/android_v1"),
+            include_str!("../../tests/fixtures/android_v1/release.toml"),
+        )
+    }
+
+    /// REL-5: the channel entries, backup directories and the identity mappings are refused
+    /// before any process starts.
+    #[test]
+    fn release_toml_channels_backup_and_identity_are_checked() {
+        let (root, text) = android_v1();
+        let release = Release::parse(text).unwrap();
+        for channel in [
+            ReleaseChannel::Lab,
+            ReleaseChannel::Panel,
+            ReleaseChannel::Store,
+        ] {
+            release.validate(channel, 26, 36, &root).unwrap();
+        }
+        assert_eq!(release.backup().unwrap().include, ["saves"]);
+        let code = |text: &str| {
+            Release::parse(text)
+                .unwrap()
+                .validate(ReleaseChannel::Store, 26, 36, &root)
+                .unwrap_err()
+                .code
+        };
+        let bad_lab = include_str!("../../tests/fixtures/android_v1/release-badlab.toml");
+        assert_eq!(code(bad_lab), "lab_channel_mismatch");
+        let development = text.replace(
+            "store = { signing = \"store\"",
+            "store = { signing = \"development\"",
+        );
+        assert_eq!(code(&development), "release_invalid");
+        let upload_on_lab = text.replace("signing = \"development\"", "signing = \"upload\"");
+        assert_eq!(code(&upload_on_lab), "release_invalid");
+        let escaping = text.replace("include = [\"saves\"]", "include = [\"../x\"]");
+        assert_eq!(code(&escaping), "release_invalid");
+
+        // --icon beside [art].android_adaptive, and a --restore that disagrees with the file.
+        let conflict = |options: &mut ExportOptions, release: &Release| {
+            release.apply_identity(options).unwrap_err()
+        };
+        let mut options = ExportOptions {
+            icon: Some("icons".into()),
+            ..ExportOptions::default()
+        };
+        let refused = conflict(&mut options, &release);
+        assert_eq!(refused.code, "release_identity_conflict");
+        assert_eq!(refused.details["field"], "icon");
+        let progress = Release::parse(&format!("{text}restore = \"progress_only\"\n")).unwrap();
+        let mut options = ExportOptions {
+            restore: Some(RestoreOption::Exact),
+            ..ExportOptions::default()
+        };
+        let refused = conflict(&mut options, &progress);
+        assert_eq!(refused.details["field"], "restore");
+        // The file fills an unset flag, and an agreeing flag passes.
+        let mut options = ExportOptions::default();
+        progress.apply_identity(&mut options).unwrap();
+        assert_eq!(options.restore, Some(RestoreOption::ProgressOnly));
+        assert_eq!(options.icon, None);
+        progress.apply_identity(&mut options).unwrap();
     }
 
     #[test]

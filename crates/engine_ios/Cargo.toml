@@ -12,3 +12,4 @@ engine_desktop = { workspace = true, features = ["mobile"] }
 [features]
 default = ["bundled-arena"]
 bundled-arena = ["engine_desktop/bundled-arena"]
+lab = ["engine_desktop/lab"]

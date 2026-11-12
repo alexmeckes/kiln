@@ -103,18 +103,19 @@ Existing keys stay (`format_version`, `package_kind`, `app_id`, `build`, `conten
 
 ```json
 {"format_version":2,"package_kind":"android_apk|android_bundle","host":"native",
- "channel":"lab|internal","version":{"marketing":"0.1.0","build":137},
+ "channel":"lab|panel|internal|store","version":{"marketing":"0.1.0","build":137},
  "signing":{"kind":"development|upload","certificate_sha256":"…"},
  "template":{"id":"native-android@0","sha256":"…"},"abi":{"version":1,"header_sha256":"…"},"abis":["arm64-v8a"],
  "modules":[{"id":"lab.overlay_proxy","version":1,"sha256":"…","files":{"module.toml":"…"}}],"merged_sha256":"…",
  "android":{"permissions":[]},
- "toolchain":{"agp":"…","gradle":"…","ndk":"…","build_tools":"…","jdk":"…"},
+ "debuggable":false,
+ "toolchain":{"agp":"…","gradle":"…","ndk":"…","build_tools":"…","jdk":"…","features":["mobile"]},
  "symbols":[{"kind":"elf","path":"symbols/libengine_android.so"}],
  "notices":{"path":"THIRD_PARTY_NOTICES","sha256":"…"},"disclosures_sha256":"…",
  "static_checks":{"passed":true,"checks":[{"id":"licence","passed":true,"detail":"…"}]},"acceptance":"not_run"}
 ```
 
-`package_kind` is `android_apk` on `lab` (the bundle plus its universal APK) and `android_bundle` on `internal`. The device check scripts accept both `android_apk` and the version 1 `android_player`. `abis` lists the packaged ABIs; `abi` stays the Engine Embedding ABI object. iOS keys (`ios_archive`, `ios_ipa`, `ios_app`, `profile_uuid`, `dsym` symbols) arrive with the iOS fragments.
+`package_kind` is `android_apk` on `lab` (the bundle plus its universal APK) and `android_bundle` on `internal`, `panel` and `store`. `debuggable` (REL-5) is whether the packaged application is `android:debuggable`: true on `lab`, false on `lab` exported with `--no-debuggable` and on every other channel. `toolchain.features` lists the `engine_desktop` features of the native library (`["mobile","lab"]` on `lab`, `["mobile"]` elsewhere); an older manifest has neither key and verifies as before. The device check scripts accept both `android_apk` and the version 1 `android_player`. `abis` lists the packaged ABIs; `abi` stays the Engine Embedding ABI object. iOS keys (`ios_archive`, `ios_ipa`, `ios_app`, `profile_uuid`, `dsym` symbols) arrive with the iOS fragments.
 
 `package_kind` is `android_project` for `--package project` (MH-04b): `OUTPUT/project/` (the rendered Gradle project for both variants, `lab.keystore` for the lab signing config, `app/src/main/jniLibs/arm64-v8a/libengine_android.so` and the content as `app/src/main/assets`), `OUTPUT/resources/`, `symbols/`, and the manifest keys `project: "project"`, `variants: ["lab","internal"]` and `library` (the `.so` path); there is no `bundle`, `apk` or `certificate_sha256`. The project builds with `./gradlew --offline :app:bundleLab` (the internal variant additionally needs the upload key variables). `verify-package` checks the library hash, `abi_symbols`, `check-16kb.py --so`, the notices and disclosures hashes, and the project's application id, version, `enableOnBackInvokedCallback` and diagnostics placeholder. For the AAB and the APK it runs `scripts/check-16kb.py` (every `PT_LOAD` `p_align` at least 0x4000; APK library entries stored and 16 KB aligned) and reads `enableOnBackInvokedCallback` (true) and the `engine.dev_diagnostics` meta-data (true only on `lab`) from the manifest.
 
@@ -123,10 +124,10 @@ The build number is never part of simulation or checkpoint identity; updates car
 ## Android packaging
 
 - **Template** `hosts/native-android/`: Gradle project with pinned AGP and Gradle (Kotlin arrives with the `EngineActivity` swap). Version 0 is Java only: an `Application` subclass around today's `NativeActivity` with `hasCode=true` and the winit entry, so the Java side and inset reporting exist immediately; the [mobile hosts](mobile-hosts.md) shell then replaces the activity with `EngineActivity` and the JNI ABI. The Rust cdylib ships in `jniLibs/arm64-v8a/`; verified content ships as uncompressed assets.
-- **Variants per channel:** `lab` (development-signed, debuggable in v0 so the check scripts can `run-as` it (REL-5 adds the non-debuggable variant), `lab` feature on, reports to external app storage pullable by `adb pull`, Firebase Test Lab `TEST_LOOP` filter) and `internal`/`store` (upload-key signed, lab compiled out).
+- **Variants per channel:** `lab` (development-signed, debuggable by default so the check scripts can `run-as` it, or non-debuggable with `--no-debuggable` (REL-5); `lab` feature on, reports to external app storage pullable by `adb pull`; the Firebase Test Lab `TEST_LOOP` filter is LAB-5's) and `internal`/`panel`/`store` (upload-key signed, lab compiled out: the native library is built without the `engine_desktop` `lab` feature, so no lab request is honoured and the D1 report is never written).
 - **Outputs:** `bundleRelease` produces the AAB; `bundletool build-apks --mode=universal` produces the lab APK from the same bundle.
 - **Native libraries** are stored uncompressed and 16 KB page-aligned; the Rust link adds `-Wl,-z,max-page-size=16384` explicitly.
-- **Manifest:** `targetSdk 36`, `minSdk 26`, `appCategory="game"`, configured orientation, the large-screen compatibility property while API 37 allows it, `uses-feature` Vulkan 1.1, merged permissions compared against an allowlist in `release.toml`.
+- **Manifest:** `targetSdk 36`, `minSdk 26`, `appCategory="game"`, configured orientation, the large-screen compatibility property while API 37 allows it, `uses-feature` Vulkan 1.1, merged permissions compared against the merged module permissions (REL-4).
 - **Edge-to-edge (API 36):** the current opt-out is ignored at target 36, so the activity passes `WindowInsets` (system bars ∪ display cutout) to the Rust platform adapter even in version 0.
 - **Versioning:** `versionCode` from the release tool's planned build number; `versionName` from `marketing_version`.
 - **Signing:** Play App Signing is mandatory with an AAB; the developer generates the upload key (RSA ≥ 2048) and keeps an offline backup. The tool never generates release keys.
