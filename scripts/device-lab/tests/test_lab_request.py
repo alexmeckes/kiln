@@ -109,6 +109,15 @@ class RequestSchema(unittest.TestCase):
         self.assertEqual(L.request_problems(request(validation='full')), [])        # Full is the default everywhere
         self.assertNotEqual(L.request_problems(request(validation={'periodic': 300})), [])  # periodic only in headless_profile
 
+    def test_presentation_faults_field(self):
+        for good in (['mesh'], ['mesh', 'texture', 'audio', 'material_program', 'instance_table']):
+            self.assertEqual(L.request_problems(request(presentation_faults=good)), [], good)
+            self.assertEqual(L.request_problems(request(mode='play', presentation_faults=good)), [], good)
+        for bad in ([], ['font'], ['mesh', 'mesh'], 'mesh', ['mesh', 'texture', 'audio', 'material_program', 'instance_table', 'mesh']):
+            self.assertNotEqual(L.request_problems(request(presentation_faults=bad)), [], bad)
+        self.assertNotEqual(L.request_problems(request(mode='fault', fault={'panic_after_s': 5}, presentation_faults=['mesh'])), [])
+        self.assertNotEqual(L.request_problems(request(mode='headless_profile', scenario={'sha256': SHA, 'path': 'scenarios/a.json'}, presentation_faults=['mesh'])), [])
+
     def test_checker_keeps_json_types_apart(self):
         schema = {'type': 'object', 'properties': {'flag': {'const': True}, 'scale': {'enum': [0.5, 1.0]}, 'n': {'type': 'integer'}}}
         self.assertEqual(L.validate({'flag': True, 'scale': 1, 'n': 3}, schema), [])
@@ -147,6 +156,12 @@ class BuildAndLaunch(unittest.TestCase):
         self.assertEqual(built['trace'], {'tape': L.sha256_file(tape), 'path': 'tapes/w64-soak.json'})
         self.assertEqual(built['host'], {'render_scale': 0.5})
         self.assertNotIn('validation', built)
+        self.assertNotIn('presentation_faults', built)
+        code, _, _ = self.build('--mode', 'play', '--duration-s', '60', '--run-id', 'pf', '--presentation-faults', 'mesh,audio', '--out', str(out))
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.read_text())['presentation_faults'], ['mesh', 'audio'])
+        code, _, err = self.build('--mode', 'play', '--duration-s', '60', '--run-id', 'pf', '--presentation-faults', 'mesh,mesh', '--out', str(out))
+        self.assertEqual(code, 1)
         scenario = self.dir / 'headless-60-1.json'
         scenario.write_text('{}')
         for flag, expected in (('full', None), ('periodic:300', {'periodic': 300})):

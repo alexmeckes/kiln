@@ -100,6 +100,7 @@ A lab request with `mode: headless_profile` runs an `engine profile` request (sc
 | `scenario` | optional `{sha256, path}`: an `engine profile` request file, `headless_profile` only |
 | `fault` | optional `{panic_after_s}` or `{abort_after_s}`, 1 to 3,600; lab builds only, rejected otherwise |
 | `validation` | optional `"full"` (default) or `{"periodic": N}`, N 1 to 600, `headless_profile` only: the policy of the measured runs ([validation policy](validation-policy.md)); the reference and warm-ups stay Full, and the report's `headless.validation_policy` carries `{policy, full_steps, partial_steps}` of the last measured run |
+| `presentation_faults` | optional array of 1 to 5 unique kinds from `mesh`, `texture`, `audio`, `material_program` and `instance_table`; `play` and `soak` only, lab builds only (BETA-E5). The mobile host fails the first resource of each listed kind it loads, on purpose, so the real degrade path runs ([F5](mobile-hosts.md#handle-states-and-faults)). The development report (`full-report.json`, never `report.json`) then holds `presentation_faults`, `presentation_faults_dropped` and `presentation_fault_injection: {requested, applied: [{kind, id}]}`; `scripts/check-presentation-faults.py` drives it on a device |
 
 Tapes and scenarios travel as files because an inline 2 MiB tape cannot fit an 8 KiB request. A replayed tape enters the simulation only through the ordinary input lane, exactly like any replay.
 

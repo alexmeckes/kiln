@@ -260,6 +260,18 @@ not depend on the report. It is local diagnostic data, not a telemetry endpoint.
 CPU content verification and eventual device admission are distinct; an exported
 APK is not evidence that a target device can run all its content.
 
+Bad content does not stop a shipped game. A mesh, texture, audio clip, material
+program or instance table that passed prepare and then cannot be loaded (it changed
+on disk, fails decode, is absent from the package index, or this GPU refuses it) is
+logged once as `presentation_fault kind=… id=… action=… reason=…`, listed in the
+development report as `presentation_faults`, and left out of the frame: a row that
+needs it is skipped, a material falls back to its flat colour, a UI image paints
+nothing and a sound is silent. Ticks, input and saves are unchanged. Content that
+fails prepare, any simulation error, fonts and GPU validation errors still show the
+recovery screen, and `check-mobile-player.py` fails a clean run that lists any
+presentation fault. `scripts/check-presentation-faults.py` injects faults on a device
+(`engine.lab-request@1` field `presentation_faults`).
+
 ## Saves across updates
 
 MobileCore implements the restore matrix and writes of

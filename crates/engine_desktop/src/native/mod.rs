@@ -3,6 +3,7 @@ mod admission;
 #[cfg(feature = "native")]
 mod offscreen;
 mod pages;
+mod presentation_faults;
 mod resources;
 pub use pages::PageLoader;
 #[cfg(feature = "mobile")]

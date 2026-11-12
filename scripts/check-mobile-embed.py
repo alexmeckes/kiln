@@ -95,8 +95,15 @@ def check(out, driver, names, expect_no_report=False):
             problems.append(f'{name}: the input trace is truncated')
         if report.get('abi') != 1:
             problems.append(f'{name}: not an ABI v1 report')
+    # BETA-E5 decision 9: a clean tape reports zero presentation faults (at most 6 lines).
+    for name, report in reports.items():
+        faults = report.get('presentation_faults')
+        if not isinstance(faults, list):
+            problems.append(f'{name}: the report has no presentation_faults list')
+        else:
+            problems.extend(f'{name}: presentation fault {entry.get("kind")} {entry.get("id")} {entry.get("reason")}' for entry in faults)
     if problems:
-        return problems
+        return problems[:6]
     if FAULTED in reports:
         return check_loss(reports, driver)
     if not set(LIFECYCLE) <= set(names):

@@ -23,6 +23,21 @@ pub struct NativeUiImage {
     pub height: u32,
     pub rgba: Vec<u8>,
 }
+impl NativeUiImage {
+    /// F5: what a UI texture that degraded after prepare paints as. It has no pixels, so it is
+    /// exempt from the dimension checks (layout and hit rects stay those of the real image) and
+    /// the painter draws nothing for it.
+    pub fn placeholder() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+        }
+    }
+    pub fn is_placeholder(&self) -> bool {
+        self.rgba.is_empty()
+    }
+}
 pub type NativeUiImages = BTreeMap<String, std::sync::Arc<NativeUiImage>>;
 
 const MAX_DIMENSION: u32 = 4096;
@@ -700,8 +715,9 @@ impl NativeUi {
                 let pixels = images
                     .get(&image.texture)
                     .ok_or("UI image was not admitted")?;
-                if image.size != [pixels.width, pixels.height]
-                    || pixels.rgba.len() != pixels.width as usize * pixels.height as usize * 4
+                if !pixels.is_placeholder()
+                    && (image.size != [pixels.width, pixels.height]
+                        || pixels.rgba.len() != pixels.width as usize * pixels.height as usize * 4)
                 {
                     return Err("UI image dimensions differ from immutable texture".into());
                 }
@@ -715,7 +731,7 @@ impl NativeUi {
                 let pixels = images
                     .get(&image.texture)
                     .ok_or("UI face image was not admitted")?;
-                if image.size != [pixels.width, pixels.height] {
+                if !pixels.is_placeholder() && image.size != [pixels.width, pixels.height] {
                     return Err("UI face image dimensions differ".into());
                 }
             }
@@ -723,15 +739,16 @@ impl NativeUi {
                 let atlas = images
                     .get(&bitmap.texture)
                     .ok_or("Bitmap atlas was not admitted")?;
-                if bitmap.size != [atlas.width, atlas.height] {
+                if !atlas.is_placeholder() && bitmap.size != [atlas.width, atlas.height] {
                     return Err("Bitmap atlas dimensions differ".into());
                 }
             }
             if let Some(view) = &resolved.collection {
                 for (id, size) in &view.images {
                     let image = images.get(id).ok_or("Collection image was not admitted")?;
-                    if *size != [image.width, image.height]
-                        || image.rgba.len() != image.width as usize * image.height as usize * 4
+                    if !image.is_placeholder()
+                        && (*size != [image.width, image.height]
+                            || image.rgba.len() != image.width as usize * image.height as usize * 4)
                     {
                         return Err(
                             "Collection image dimensions differ from immutable texture".into()
@@ -2356,6 +2373,9 @@ impl Canvas<'_> {
         clip: [f32; 4],
         solid: bool,
     ) {
+        if image.is_placeholder() {
+            return;
+        }
         // Glyph atlases (`solid` effects and bitmap fonts) are always sampled nearest.
         let linear = !solid && self.raster.linear(&report.texture);
         let clip = self.raster.rect(clip);

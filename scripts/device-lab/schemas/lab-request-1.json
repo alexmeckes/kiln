@@ -47,6 +47,14 @@
         "render_scale": {"enum": [0.5, 1.0]}
       }
     },
+    "presentation_faults": {
+      "description": "Lab builds only (BETA-E5): 1 to 5 unique kinds of package resource whose first loaded instance the mobile host fails on purpose, so the real degrade path (mobile-hosts.md F5) runs. Valid in play and soak only.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "uniqueItems": true,
+      "items": {"enum": ["mesh", "texture", "audio", "material_program", "instance_table"]}
+    },
     "validation": {
       "description": "Validation policy of the measured runs of headless_profile (docs/validation-policy.md): absent or \"full\", or {\"periodic\": 1..600}. Any other mode takes only \"full\".",
       "oneOf": [
@@ -61,6 +69,10 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"mode": {"enum": ["play", "soak"]}}},
+      "else": {"not": {"required": ["presentation_faults"]}}
+    },
     {
       "if": {"properties": {"mode": {"const": "fault"}}},
       "then": {"required": ["fault"]},

@@ -6,7 +6,7 @@ use super::{
     device_loss::{DeviceLoss, LossVerdict},
     diagnostics::{self, Diagnostics, ReportView},
     ffi::{
-        Callbacks, EH_FLAG_DEV_DIAGNOSTICS, EH_PLATFORM_ANDROID, EH_PLATFORM_DESKTOP,
+        Callbacks, EH_FLAG_DEV_DIAGNOSTICS, EH_LOG_WARN, EH_PLATFORM_ANDROID, EH_PLATFORM_DESKTOP,
         EH_PLATFORM_IOS, EH_RECOVERY_EXPORT_SAVES, EH_RECOVERY_RESTART, EH_RECOVERY_START_NEW,
         EH_STATE_KEEP_SCREEN_ON, EH_STATE_PRESENTED, EH_STATE_SAVE_IN_FLIGHT, EH_STATE_WANTS_BACK,
         EH_SURFACE_ANDROID_WINDOW, EH_SURFACE_CA_METAL_LAYER, EhEnvironment,
@@ -24,7 +24,11 @@ use super::{
 };
 use crate::{
     Result, VerifiedPackage,
-    native::{PlayerRuntime, admission, mobile_viewport, resources::Resources},
+    native::{
+        PlayerRuntime, admission, mobile_viewport,
+        presentation_faults::{self as faults, Shared as Faults},
+        resources::Resources,
+    },
     native_audio::NativeAudio,
     native_input::NativeInput,
     native_ui::{NativeUi, TouchPhase},
@@ -243,6 +247,24 @@ pub(crate) struct Ready {
     /// C1: lines logged during prepare, at most 64, delivered at the binding call.
     logs: Vec<(u32, String)>,
     recovery: Option<String>,
+}
+
+/// F5: the lenient audio sync. A voice whose clip is not loaded is silent for the frame; one that
+/// is merely not resident yet is logged once as `not_resident` and plays once it arrives.
+fn sync_audio(
+    audio: &mut NativeAudio,
+    faults: &Faults,
+    world: &engine_core::EngineWorld,
+    paused: bool,
+) -> Result<()> {
+    let skipped = audio.sync_lenient(world, DT, paused)?;
+    if !skipped.is_empty() {
+        let mut faults = faults::lock(faults);
+        for id in skipped {
+            faults.record_not_resident(&id);
+        }
+    }
+    Ok(())
 }
 
 fn fresh_input() -> NativeInput {
@@ -513,6 +535,8 @@ pub(crate) struct Host {
     ui_scale: UiScale,
     share: Share,
     device_loss: DeviceLoss,
+    /// F5: presentation faults of this process; `Resources` records into it.
+    faults: Faults,
     cb: Callbacks,
     devices: Option<Devices>,
     /// L8: audio, UI and input while the renderer could not be re-created.
@@ -573,6 +597,7 @@ impl Host {
             ui_scale: UiScale::new(ui_raster),
             share: Share::new(),
             device_loss: DeviceLoss::new(),
+            faults: faults::shared(),
             cb,
             devices: None,
             parked: None,
@@ -597,6 +622,7 @@ impl Host {
             environment,
             probe: None,
         };
+        faults::lock(&host.faults).inject(&host.diag.lab.presentation_fault_kinds());
         host.saves.set_wake(host.cb.wake_handle());
         host.pacing.environment(&environment);
         host.quality.thermal(environment.thermal);
@@ -676,6 +702,7 @@ impl Host {
             saves: self.saves.report(),
             platform: self.services.report(),
             device_loss: self.device_loss.stats(self.host_ms()),
+            presentation: faults::lock(&self.faults).report_json(),
         });
         // The policy that ran (docs/validation-policy.md); development report only.
         report["validation_receipt"] =
@@ -973,9 +1000,12 @@ impl Host {
                         // instead. H13 rebuilds it from the frozen world on the next admitted
                         // frame, and before the first admission it is already empty.
                         if devices.resources.ledger.ready("active") {
-                            devices
-                                .audio
-                                .sync(self.runtime.engine().world(), DT, true)?;
+                            sync_audio(
+                                &mut devices.audio,
+                                &self.faults,
+                                self.runtime.engine().world(),
+                                true,
+                            )?;
                         } else {
                             devices.audio.reset()?;
                         }
@@ -1009,9 +1039,12 @@ impl Host {
                 // Fresh devices are still loading their clips: H13 syncs once H6 finds them
                 // ready, and a sync before then would fault on a clip that is merely in flight.
                 if devices.resources.ledger.ready("active") {
-                    devices
-                        .audio
-                        .sync(self.runtime.engine().world(), DT, self.runtime.paused())?;
+                    sync_audio(
+                        &mut devices.audio,
+                        &self.faults,
+                        self.runtime.engine().world(),
+                        self.runtime.paused(),
+                    )?;
                 }
             }
         }
@@ -1083,7 +1116,7 @@ impl Host {
             self.runtime.engine().presentation_ref(),
             engine_features::follow_camera_view(self.runtime.engine().world())?,
         );
-        let mut resources = Resources::new(self.package.clone())?;
+        let mut resources = Resources::new_degrading(self.package.clone(), self.faults.clone())?;
         resources.own_engine("active", self.runtime.engine(), &renderer)?;
         resources.own_initial_audio("active", self.runtime.engine())?;
         Ok((renderer, resources))
@@ -1388,10 +1421,21 @@ impl Host {
         }
         self.cb.rearm_wake();
         self.cb.flush_logs();
+        self.flush_fault_lines();
+        faults::lock(&self.faults).set_frame(self.diag.frames);
         self.frame_stages(t)?;
+        self.flush_fault_lines();
         stage!(self, "H17");
         self.update_callbacks();
         Ok(())
+    }
+
+    /// F5: the newly recorded presentation faults, at most 8 lines per frame (C1 allows 50 a second).
+    fn flush_fault_lines(&mut self) {
+        let lines = faults::lock(&self.faults).take_lines();
+        for line in lines {
+            self.cb.log(EH_LOG_WARN, &line);
+        }
     }
 
     fn frame_stages(&mut self, t: f64) -> Result<()> {
@@ -1564,13 +1608,10 @@ impl Host {
         let anchors = world_ui::project(&devices.renderer, engine, &view)?;
         stage!(self, "H10");
         let t = lab.stamp();
-        let paint = self.ui_scale.paint(
-            &mut devices.ui,
-            engine.world(),
-            &view,
-            &anchors,
-            &devices.resources.ui_images,
-        )?;
+        let images = faults::lock(&self.faults).ui_images(&devices.resources.ui_images);
+        let paint =
+            self.ui_scale
+                .paint(&mut devices.ui, engine.world(), &view, &anchors, &images)?;
         lab.time(Phase::Ui, t);
         stage!(self, "H11");
         let t = lab.stamp();
@@ -1599,27 +1640,30 @@ impl Host {
         stage!(self, "H13");
         let t = lab.stamp();
         let draw_start = Instant::now();
-        if !devices
-            .renderer
-            .render_pipeline_ready(engine.presentation_ref())
-        {
-            pollster::block_on(
-                devices
-                    .renderer
-                    .prepare_scene_render_pipeline(engine.presentation_ref())?,
-            )?;
+        // F5: rows, particles and trails that need a degraded resource are left out of the draw;
+        // `presentation_ref` itself, the camera and the UI anchors keep the unfiltered rows.
+        let rows =
+            faults::lock(&self.faults).filter_rows(engine.presentation_ref(), &devices.renderer);
+        if !devices.renderer.render_pipeline_ready(&rows) {
+            pollster::block_on(devices.renderer.prepare_scene_render_pipeline(&rows)?)?;
             self.ui_scale.mark_fit_stale();
         }
-        devices.audio.sync(
+        sync_audio(
+            &mut devices.audio,
+            &self.faults,
             engine.world(),
-            DT,
             effective != Effective::Active || self.runtime.paused(),
         )?;
-        let drawn = devices.renderer.draw_entities_with_trails(
-            engine.presentation_ref(),
-            &engine_features::extract_particles(engine.world())?,
-            &engine_features::extract_trails(engine.world())?,
-        );
+        let mut particles = engine_features::extract_particles(engine.world())?;
+        let mut trails = engine_features::extract_trails(engine.world())?;
+        {
+            let faults = faults::lock(&self.faults);
+            faults.filter_particles(&mut particles);
+            faults.filter_trails(&mut trails);
+        }
+        let drawn = devices
+            .renderer
+            .draw_entities_with_trails(&rows, &particles, &trails);
         if let Err(error) = drawn {
             // A lost device is counted here when the draw is the first to see it; the next frame
             // re-admits (H5). A validation error stays a fault.
