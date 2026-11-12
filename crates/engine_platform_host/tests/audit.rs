@@ -279,7 +279,7 @@ fn cadence_reward_waits_for_the_next_save_job() {
     // MobileCore's cadence starts here: `persist` only where MobileCore writes.
     let mut active_ms = 0u64;
     let mut next_autosave = AUTOSAVE_MS;
-    let mut frame = |rig: &mut Rig, active_ms: &mut u64, next_autosave: &mut u64| {
+    let frame = |rig: &mut Rig, active_ms: &mut u64, next_autosave: &mut u64| {
         rig.pump();
         rig.tick();
         *active_ms += 16;

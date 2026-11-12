@@ -20,7 +20,7 @@ replay checks.
 | --- | --- | --- | --- | --- |
 | I1 | `admission::twice_run_admission_is_identical`; PS-5's `platform_scenarios::resolved_tape_matches_mock_run_native_and_wasm` re-runs after PS-5 merges (not on this base) | `engine_platform/src/ledger.rs` `push_inbox`: the inbox serial also adds the parity of the wall clock's nanoseconds (a nondeterminism source on the admission path; admission has no sorted map to reorder, so this is the equivalent one-line break) | `admission::twice_run_admission_is_identical` | `i1-admission-nondeterminism` |
 | I2 | engine_core `host_channels::host_messages_never_reach_tick_input` | `engine_core/src/host_channels.rs` `partition_and_dispatch`: a host-channel message is also kept in the tick input | `host_messages_never_reach_tick_input` | `i2-skip-partition` |
-| I3 | `requests::outcome_legality_per_kind`; `exactly_once::every_request_terminates_once` | `engine_platform/src/state.rs` `Ctx::resolve`: a record already `Done` accepts a second outcome | `requests::outcome_legality_per_kind` | `i3-second-outcome` |
+| I3 | `requests::outcome_legality_per_kind`; `exactly_once::every_request_terminates_once`; new `engine_platform` `audit::second_result_for_a_done_request_is_an_orphan` | `engine_platform/src/admission.rs` `apply_result`: a record already `Done` takes a second `request.result`. **Finding EI-794:** on main no test failed under this mutant, nor under the same break in `Ctx::resolve` (which `apply_result` shadows): `outcome_legality_per_kind` checks the legality table only, and `every_request_terminates_once` counts the driver's lane. Closed by the new test | `audit::second_result_for_a_done_request_is_an_orphan` | `i3-second-outcome` |
 | I4 | `ledger::grants_cross_sessions_results_do_not` | `engine_platform/src/admission.rs` `dispatch`: `ads.reward` and `purchases.transaction` are fenced by session like `request.result` | `ledger::grants_cross_sessions_results_do_not` | `i4-fence-grants` |
 | I5 | `ledger::contiguous_prefix_never_overtaken`; `exactly_once::no_double_no_skip_with_rollbacks`; `exactly_once::restorable_slots_bound_compaction` | `ledger.rs` `in_order`: admit `seq + 2` before `seq + 1`. Second patch: `admit_transaction` step 4 skips the transaction-id check. The EI-438 mutants (six, `plan/evidence/wave-z2/EI-438-C.md`) are cited, not redone | `ledger::contiguous_prefix_never_overtaken`; `exactly_once::no_double_no_skip_with_rollbacks` | `i5-seq-plus-two`, `i5-txid-check` |
 | I6 | `journal::j03_commit_on_progress_write_only`; `exactly_once::finish_after_commit_under_kills` | `engine_platform_host/src/host/dispatch.rs` `finish_tick`: finish every journaled transaction, not only those a durable save listed (finish on admission) | both | `i6-finish-on-admission` |
@@ -73,7 +73,7 @@ receipt other than launch 1's, and that the mark moved by exactly the appended c
 ## Determinism sweep
 
 `git grep -nP '\b(f32|f64|HashMap|HashSet|SystemTime|Instant|thread|rand)\b|std::(time|fs|env)' -- crates/engine_platform/src`
-prints 14 lines on this base, all safe:
+prints 14 lines on this base, all safe (the simulation-side case lives in `crates/engine_platform/tests/audit.rs`):
 
 | Hit | Why it is safe |
 | --- | --- |
@@ -102,6 +102,7 @@ journal read at `Services::new` and its write).
 | EI-791 MobileCore has no deterministic entropy seam | low | MH-09a | New; M5 proven at the engine level instead |
 | EI-792 I11 tests compare caps against the constants | low | — | New; closed on this branch by the literal pin test |
 | EI-793 MobileCore's lane cannot be widened through the ABI | low | — | New; driver half covers the composition |
+| EI-794 no test caught a second outcome for a done request (I3) | low | — | New; closed on this branch by `engine_platform` `audit::second_result_for_a_done_request_is_an_orphan` |
 
 Notes added (statuses are the orchestrator's): EI-637 fixed by `5c391ca9`
 (`j04_launch_compaction_…`); EI-662 superseded by MH-07's single `Saves::enqueue`; EI-369 fixed

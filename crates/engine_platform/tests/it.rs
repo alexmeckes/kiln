@@ -8,6 +8,8 @@
 pub mod admission;
 #[path = "admission_fuzz.rs"]
 pub mod admission_fuzz;
+#[path = "audit.rs"]
+pub mod audit;
 #[path = "clock.rs"]
 pub mod clock;
 #[path = "crash_windows.rs"]
