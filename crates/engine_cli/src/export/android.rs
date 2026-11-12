@@ -4,6 +4,7 @@ use super::{
     disclosures,
     modules::{self, Environment, ReleaseTables},
     notices,
+    platform::{self, BindingsPlaceholders},
     release_manifest::{self, Release},
     *,
 };
@@ -37,6 +38,16 @@ pub(super) struct Request<'a> {
     pub release: Option<&'a Release>,
 }
 
+/// What the content stage reads: the project, the scene, the web player and the bytes of
+/// `player/platform.json` when the game has bindings.
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    project: &'a Project,
+    relative: &'a str,
+    web: &'a Path,
+    platform_json: Option<&'a [u8]>,
+}
+
 /// Exports Android: `--package dev` builds the development APK, `--package aab`
 /// renders the Gradle template of `hosts/native-android` and builds it, `--package project`
 /// renders it and stops before Gradle.
@@ -49,13 +60,65 @@ pub(super) fn package(
     sdk: &Path,
     request: &Request,
 ) -> Result<Value, CliError> {
+    // Refused before `stage` or any Android compile; a dev APK is always a `lab` build.
+    let platform_json = bindings_file(project, request.options.channel)?;
+    let source = Source {
+        project,
+        relative,
+        web,
+        platform_json: platform_json.as_deref(),
+    };
     if matches!(
         request.options.package,
         PackageKind::Aab | PackageKind::Project
     ) {
-        return package_template(project, relative, web, output, config, sdk, request);
+        return package_template(&source, output, config, sdk, request);
     }
-    package_dev(project, relative, web, output, config, sdk, request.options)
+    package_dev(&source, output, config, sdk, request.options)
+}
+
+/// `player/platform.json` of an export for `channel`: the game's `platform.toml` (or the
+/// defaults when it has none) validated for Android and narrowed to this build. `None` when the
+/// game registers no `engine.platform_manifest@1`, which then also has no file.
+fn bindings_file(project: &Project, channel: ReleaseChannel) -> Result<Option<Vec<u8>>, CliError> {
+    let catalog = engine_runtime::application_catalog().map_err(crate::runtime_error)?;
+    let bytes = platform::read(project.root())?;
+    if crate::toolchain::has_manifest(project.root()) {
+        let build = crate::toolchain::production_build(project.root())?;
+        crate::toolchain::verify_web_binding_input(project.root(), &build, bytes.as_deref())?;
+    }
+    let Some(manifest) = platform::manifest(&catalog) else {
+        return match bytes {
+            None => Ok(None),
+            Some(_) => Err(platform::invalid(
+                "The selected game must register engine.platform_manifest@1",
+            )),
+        };
+    };
+    let bindings = bytes
+        .map(|bytes| platform::parse(&bytes))
+        .transpose()?
+        .unwrap_or_default();
+    let issues = platform::errors(platform::validate(
+        &bindings,
+        manifest,
+        engine_platform_host::bindings::Target::Android,
+    )?);
+    if !issues.is_empty() {
+        return Err(CliError::new(
+            "invalid_platform_bindings",
+            "Invalid Android platform bindings",
+            json!({"path":platform::SOURCE,"target":"android","channel":channel.name(),"issues":issues}),
+        ));
+    }
+    let channel = platform::channel_of(channel);
+    let profile = engine_platform_host::bindings::Profile::Release;
+    platform::platform_json(
+        &platform::narrow(&bindings, profile, channel),
+        profile,
+        channel,
+    )
+    .map(Some)
 }
 
 /// The icon directory of `--icon`, read before any build so that a bad directory
@@ -119,14 +182,18 @@ struct Built {
 }
 
 fn build_content(
-    project: &Project,
-    relative: &str,
-    web: &Path,
+    source: &Source,
     staging: &Path,
     config: &mut engine_desktop::DesktopConfig,
     sdk: &Path,
     features: &[&str],
 ) -> Result<Built, CliError> {
+    let Source {
+        project,
+        relative,
+        web,
+        platform_json,
+    } = *source;
     if relative.ends_with(".world.json") {
         return Err(CliError::new(
             "android_content",
@@ -144,6 +211,9 @@ fn build_content(
             "Initial Android export supports single scenes",
             json!({}),
         ));
+    }
+    if let Some(bytes) = platform_json {
+        atomic_write_new(&player.join("platform.json"), bytes)?;
     }
     prepare_native_content(&player, &exported)?;
     config.payloads = payload_index(&player)?;
@@ -194,9 +264,7 @@ fn publish(staging: &Path, output: &Path, manifest: Value) -> Result<Value, CliE
 }
 
 fn package_dev(
-    project: &Project,
-    relative: &str,
-    web: &Path,
+    source: &Source,
     output: &Path,
     mut config: engine_desktop::DesktopConfig,
     sdk: &Path,
@@ -208,10 +276,10 @@ fn package_dev(
     };
     stage(output, |staging| {
         let features = crate::toolchain::android_features(PackageKind::Dev, options.channel);
-        let built = build_content(project, relative, web, staging, &mut config, sdk, features)?;
+        let built = build_content(source, staging, &mut config, sdk, features)?;
         crate::toolchain::package_android_apk(
             sdk,
-            project.root(),
+            source.project.root(),
             staging,
             &built.library,
             options.orientation.map(Orientation::name),
@@ -271,11 +339,13 @@ fn prepare(
             release_manifest::check_frozen(release, &history)?;
         }
     }
+    let bindings = platform::load(project.root())?.map(|loaded| loaded.bindings);
     let merged = modules::merge(
         &sdk.join("hosts/modules"),
         channel,
         release.map_or(&[][..], |r| &r.enabled),
         &[
+            &BindingsPlaceholders(&bindings.unwrap_or_default().att),
             &ReleaseTables(release.map_or(&empty, |r| &r.module_tables)),
             &Environment,
         ],
@@ -424,14 +494,13 @@ fn copy_dir(source: &Path, target: &Path) -> Result<(), CliError> {
 }
 
 fn package_template(
-    project: &Project,
-    relative: &str,
-    web: &Path,
+    source: &Source,
     output: &Path,
     mut config: engine_desktop::DesktopConfig,
     sdk: &Path,
     request: &Request,
 ) -> Result<Value, CliError> {
+    let project = source.project;
     let Request { options, release } = *request;
     let project_only = options.package == PackageKind::Project;
     let icon = read_icon(options)?;
@@ -503,7 +572,7 @@ fn package_template(
         gradle::android_home()?
     };
     stage(output, |staging| {
-        let built = build_content(project, relative, web, staging, &mut config, sdk, features)?;
+        let built = build_content(source, staging, &mut config, sdk, features)?;
         // The licence check runs after the Rust build and before Gradle.
         let (notices_text, crates) = licence_notices(project, sdk, merged)?;
         let tree = staging.join("project");
@@ -732,5 +801,73 @@ mod tests {
         let refused = preflight(&project, Some(&release), ReleaseChannel::Internal, &sdk);
         assert_eq!(refused.unwrap_err().code, "disclosure_file_missing");
         preflight(&project, Some(&release), ReleaseChannel::Lab, &sdk).unwrap_err();
+    }
+    fn manifest_application() -> Result<engine_core::EngineBuilder, String> {
+        let mut builder = engine_core::EngineBuilder::new();
+        builder.register_extension(
+            "engine.platform_manifest@1",
+            json!({
+                "products":[],"placements":[{"key":"feast","format":"rewarded"}],"remote_config":[],
+                "config_activation":"explicit","experiments":[],"analytics":[],"user_properties":[],
+                "notification_channels":[],"urls":[],"purchases_require_verification":false,
+                "consent":{"gather_on_launch":true}
+            }),
+            (),
+        )?;
+        Ok(builder)
+    }
+
+    /// The file an export writes: the game's defaults without a `platform.toml`, and a `lab`
+    /// file that holds the lab unit only.
+    #[test]
+    fn bindings_file_narrows_for_the_channel() {
+        std::thread::spawn(|| {
+            engine_runtime::install_application(manifest_application).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let project = Project::open(dir.path()).unwrap();
+            let slots = ["dev", "lab", "panel"]
+                .map(|slot| format!("{slot} = 'ca-app-pub-3940256099942544/1'\n"))
+                .concat();
+            let toml = format!(
+                "[placements.feast.android]\n{slots}internal = 'ca-app-pub-1/2'\nstore = 'ca-app-pub-1/3'\n"
+            );
+            assert_eq!(
+                bindings_file(&project, ReleaseChannel::Lab)
+                    .unwrap_err()
+                    .code,
+                "invalid_platform_bindings",
+                "defaults map no ad unit"
+            );
+            fs::write(dir.path().join("platform.toml"), toml).unwrap();
+            let bytes = bindings_file(&project, ReleaseChannel::Internal)
+                .unwrap()
+                .unwrap();
+            let file: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(file["channel"], "internal");
+            assert_eq!(file["profile"], "release");
+            let units = &file["placements"]["feast"]["android"];
+            assert_eq!(units["internal"], "ca-app-pub-1/2");
+            assert!(units["lab"].is_null() && units["store"].is_null());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn bindings_file_is_absent_without_a_manifest_or_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::open(dir.path()).unwrap();
+        assert!(
+            bindings_file(&project, ReleaseChannel::Lab)
+                .unwrap()
+                .is_none()
+        );
+        fs::write(dir.path().join("platform.toml"), "").unwrap();
+        assert_eq!(
+            bindings_file(&project, ReleaseChannel::Lab)
+                .unwrap_err()
+                .code,
+            "invalid_platform_bindings"
+        );
     }
 }

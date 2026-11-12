@@ -88,6 +88,27 @@ The activity handles these configuration changes itself, so none of them recreat
 `fontWeightAdjustment` and `grammaticalGender`. A wallpaper or theme change can still
 recreate the activity.
 
+## Platform bindings (`player/platform.json`)
+
+When the selected game registers `engine.platform_manifest@1`, every Android route (`dev`, `project`,
+`aab`) validates the project's `platform.toml` for Android before staging or compiling, and
+writes `player/platform.json` into the content (`desktop.json` lists its SHA-256, so the device
+verifies it). Without a file the defaults are validated and packaged. A game without the
+manifest writes nothing, and refuses a `platform.toml` it cannot read as a manifest. A refusal is
+`invalid_platform_bindings` with `{path, target:"android", channel, issues}`, and nothing is
+written to the output. A dev APK is always a `lab` build.
+
+The file has the shape the browser host reads: the `Bindings` fields plus `profile` (always
+`release`, the player is a release build) and `channel`, and no other key. It is narrowed to the
+build: Android product ids and `purchase_option_id` only; per placement, the one Android unit
+that `profile` and `channel` select, so a `lab` file holds no live id; this channel's test
+devices only; no `att` or `app_store_id`. `play_license_key` (Play's public key) ships here and
+nowhere else. The mobile host does not read the file yet (MH-09a).
+
+`${PLATFORM_ATT_USAGE}` and `${PLATFORM_ATT_MARKDOWN_USAGE}` in a module fragment resolve from
+`att.usage` and `att.markdown_usage` (falling back to the plain text); see
+[module fragments](../hosts/modules/README.md).
+
 ## Gradle route (AAB)
 
 `--package aab` (Android only) renders the pinned Gradle project of

@@ -23,6 +23,7 @@ mod ios;
 mod modules;
 mod native_check;
 mod notices;
+pub(crate) mod platform;
 mod release_manifest;
 pub(crate) mod web_platform;
 
@@ -801,6 +802,7 @@ fn prepare_native_content(player: &Path, web_export: &Value) -> Result<(), CliEr
             "world.json",
             "export-manifest.json",
             "CREDITS.md",
+            "platform.json",
         ]
         .contains(&entry.file_name().to_string_lossy().as_ref())
         {
