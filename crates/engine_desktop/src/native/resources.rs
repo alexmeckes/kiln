@@ -1044,9 +1044,10 @@ mod mobile_audio_ownership_tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        assert!(
-            error.is_some(),
-            "a mesh that fails decode faults the closed host"
+        assert_eq!(
+            error.as_deref(),
+            Some("glb_size_or_header at : Expected a self-contained GLB of at most 64 MiB"),
+            "a mesh that fails decode faults the closed host with today's decoder error"
         );
     }
 

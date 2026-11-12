@@ -94,12 +94,16 @@ impl PresentationFaults {
     }
 
     /// Degrade `id`. The first record of an id returns its log line (also queued for `take_lines`);
-    /// later records return `None`.
+    /// later records return `None`. A clip already listed as `not_resident` is degraded without a
+    /// second line, so each id keeps exactly one.
     pub fn record(&mut self, id: &str, kind: &str, reason: &str) -> Option<String> {
         if self.degraded.contains_key(id) {
             return None;
         }
         self.degraded.insert(id.to_owned(), kind.to_owned());
+        if self.not_resident.contains(id) {
+            return None;
+        }
         Some(self.log(id, kind, action_of(kind), reason))
     }
     /// An audio clip that is in the package but was not resident when a sync needed it: logged
@@ -222,6 +226,9 @@ impl PresentationFaults {
             self.clear_maps(&mut copy);
             if is_configuration(&copy) {
                 if self.references(renderer, std::slice::from_ref(&copy)) {
+                    self.drop_effects(renderer, &mut copy);
+                }
+                if self.references(renderer, std::slice::from_ref(&copy)) {
                     strip_drawables(&mut copy);
                     lost.insert(copy.id.clone());
                 }
@@ -255,6 +262,39 @@ impl PresentationFaults {
         sets.values()
             .flatten()
             .any(|id| self.degraded.contains_key(id))
+    }
+    /// Drop each post effect whose own references include a degraded id: its program, or a
+    /// texture that program binds. Each effect is probed on a copy of the row that carries
+    /// nothing but that one effect, so an id the row shares elsewhere cannot hide it.
+    fn drop_effects(&self, renderer: &SceneRenderer, row: &mut RenderEntity) {
+        let Some(pipeline) = row.render_pipeline.as_mut() else {
+            return;
+        };
+        let effects = std::mem::take(&mut pipeline.post.effects);
+        let mut probe = row.clone();
+        strip_drawables(&mut probe);
+        probe.color_texture = None;
+        probe.material_features = None;
+        probe.light2d_receiver = None;
+        probe.environment_lighting = None;
+        probe.reflection_probe = None;
+        probe.lightmap = None;
+        let mut kept = Vec::with_capacity(effects.len());
+        for effect in effects {
+            let post = &mut probe
+                .render_pipeline
+                .as_mut()
+                .expect("the probe is a copy of a pipeline row")
+                .post;
+            post.lut = None;
+            post.effects = vec![effect.clone()];
+            if !self.references(renderer, std::slice::from_ref(&probe)) {
+                kept.push(effect);
+            }
+        }
+        if let Some(pipeline) = row.render_pipeline.as_mut() {
+            pipeline.post.effects = kept;
+        }
     }
     fn degraded_opt(&self, id: &mut Option<String>) {
         if id.as_ref().is_some_and(|id| self.degraded.contains_key(id)) {
@@ -434,6 +474,17 @@ mod tests {
         assert!(faults.record_not_resident(B).is_some());
         assert!(faults.record_not_resident(B).is_none());
         assert!(!faults.contains(B));
+        // If that clip later fails, it is degraded without a second line (EI-771).
+        assert!(faults.record(B, "audio", "decode").is_none());
+        assert!(faults.contains(B));
+        assert_eq!(faults.take_lines(50).len(), 1, "only the not_resident line");
+        assert_eq!(
+            faults.report_json()["presentation_faults"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         // The reason is one bounded line.
         let long = "x\n".repeat(200);
         assert!(faults.record(C, "audio", &long).unwrap().len() < 300);
@@ -508,7 +559,21 @@ mod tests {
 
     #[test]
     fn filter_skips_mesh_rows_and_clears_material_maps() {
-        let renderer = renderer();
+        let mut renderer = renderer();
+        // Two resident post-domain programs: one binds the texture that degrades, one binds none.
+        let mut import = |textures: Value| {
+            let bytes = serde_json::to_vec(&json!({
+                "format": "engine-material-program", "version": 1, "domain": "post",
+                "textures": textures,
+                "source": "fn post_effect(input: PostInput) -> vec4<f32> { return screen_color(input.uv); }",
+            }))
+            .unwrap();
+            let id = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&bytes));
+            pollster::block_on(renderer.import_material_program(&id, &bytes).unwrap()).unwrap();
+            id
+        };
+        let binds_b = import(json!({"noise": {"asset": B, "role": "data"}}));
+        let clean = import(json!({}));
         let mut faults = PresentationFaults::default();
         let program = "e".repeat(64);
         for (id, kind) in [(A, "mesh"), (B, "texture"), (C, "instance_table")] {
@@ -523,9 +588,10 @@ mod tests {
         };
         let plain = row(&plain_id, json!({}));
         let lut = serde_json::to_value(
-            engine_model::RenderPipeline::parse_value(
-                json!({"post": {"lut": {"texture": B, "size": 16}}}),
-            )
+            engine_model::RenderPipeline::parse_value(json!({"post": {
+                "lut": {"texture": B, "size": 16},
+                "effects": [{"program": binds_b}, {"program": clean}],
+            }}))
             .unwrap(),
         )
         .unwrap();
@@ -575,10 +641,46 @@ mod tests {
         assert!(filtered[1].color_texture.is_none(), "material map cleared");
         assert!(filtered[1].color == rows[2].color, "flat colour kept");
         let config = &filtered[2];
+        let post = &config.render_pipeline.as_ref().unwrap().post;
         assert!(
-            config.render_pipeline.as_ref().unwrap().post.lut.is_none(),
+            post.lut.is_none(),
             "configuration row kept with its LUT cleared"
         );
+        assert_eq!(
+            post.effects
+                .iter()
+                .map(|e| e.program.as_str())
+                .collect::<Vec<_>>(),
+            [clean.as_str()],
+            "an effect whose program binds a degraded texture is dropped, the other kept"
+        );
+        // Without the effect drop (LUT cleared, effects kept, as before F5's fix) the pipeline
+        // cannot be prepared and the handle would fault; the filtered row prepares.
+        let mut unfixed = config.clone();
+        unfixed.render_pipeline.as_mut().unwrap().post.effects = rows[4]
+            .render_pipeline
+            .as_ref()
+            .unwrap()
+            .post
+            .effects
+            .clone();
+        let error = renderer
+            .prepare_scene_render_pipeline(std::slice::from_ref(&unfixed))
+            .err()
+            .expect("the degraded texture fails the unfixed pipeline");
+        assert!(
+            error.contains(&format!("Texture asset {B} is not loaded")),
+            "{error}"
+        );
+        let config_rows = vec![config.clone()];
+        pollster::block_on(
+            renderer
+                .prepare_scene_render_pipeline(&config_rows)
+                .expect("the filtered pipeline prepares"),
+        )
+        .unwrap();
+        assert!(renderer.render_pipeline_ready(&config_rows));
+        assert!(!renderer.render_pipeline_ready(std::slice::from_ref(&unfixed)));
         // The input is never edited.
         assert!(rows[2].color_texture.is_some());
     }

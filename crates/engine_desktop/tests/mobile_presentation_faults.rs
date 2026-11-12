@@ -324,7 +324,7 @@ fn run_to_tick(host: *mut EngineHost, t: &mut f64, tick: u64) {
     panic!("never reached tick {tick}");
 }
 /// The scripted run: to tick 60, a background and resume, to tick 120. Returns the checkpoint hash
-/// at each of the three ticks.
+/// at each of the two ticks.
 fn script(host: *mut EngineHost) -> Vec<(u64, Value)> {
     let mut t = 10.;
     let mut seen = Vec::new();
@@ -342,6 +342,7 @@ fn script(host: *mut EngineHost) -> Vec<(u64, Value)> {
     t += 5.;
     run_to_tick(host, &mut t, 120);
     seen.push((120, report(host)["checkpoint_hash"].clone()));
+    assert!(seen.iter().all(|(_, hash)| hash.is_string()), "{seen:?}");
     seen
 }
 
