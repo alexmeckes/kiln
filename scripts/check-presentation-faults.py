@@ -70,7 +70,7 @@ def check(sample1, sample2, resume_ticks, sample3, faults, logcat, kinds, requir
             problems.append(f'{name}: error {sample["error"]}')
     if 'runtime_error' in logcat:
         problems.append('logcat holds a runtime_error')
-    if (sample3.get('frames') or {}).get('count', 0) <= 0 or not (faults.get('presented_frames') or 0):
+    if (sample3.get('frames') or {}).get('count', 0) <= 0:
         problems.append('no frames were presented')
     ticks = [s['ticks']['completed'] for s in (sample1, sample2)]
     if ticks[1] - ticks[0] < MIN_TICKS:
@@ -198,11 +198,15 @@ def main(argv=None):
         (out / 'screen.png').write_bytes(adb('exec-out', 'screencap', '-p', binary=True))
         # Background and resume the way check-mobile-player.py does, after the faults were applied.
         before = host_report() or {}
+        frames_before = ((lab_report() or sample2).get('frames') or {}).get('count', 0)
         adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
         wait(host_report, lambda r: not r.get('focused') and r.get('renderer') is None, 'background: the app did not release its devices')
         activity = launcher.component(args.adb, args.serial, app)
         adb('shell', 'am', 'start', '-n', activity)
-        wait(host_report, lambda r: r.get('focused') and (r.get('presented_frames') or 0) >= 1 and r.get('resumes', 0) > before.get('resumes', 0), 'resume')
+        # With a lab request the host report is rewritten only on lifecycle transitions, so its
+        # presented_frames is still 0 here; the lab report shows the new renderer presenting.
+        wait(host_report, lambda r: r.get('focused') and r.get('resumes', 0) > before.get('resumes', 0), 'resume')
+        wait(lab_report, lambda r: ((r.get('frames') or {}).get('count', 0)) > frames_before, 'resume: no frames presented', 60)
         pids.append(pid())
         resume_ticks = (lab_report() or sample2)['ticks']['completed']
         time.sleep(SAMPLE_GAP_S)

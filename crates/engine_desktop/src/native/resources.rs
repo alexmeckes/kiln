@@ -383,12 +383,12 @@ impl Resources {
                 .worker
                 .join()
                 .unwrap_or_else(|_| Err("Resource worker panicked".into()));
-            let result = self.lab_injection(&job.ticket.request.id, result);
             if self.ledger.cancelled(&job.ticket) {
                 drop(result);
                 self.ledger.settle(&job.ticket, Err("Cancelled".into()))?;
             } else {
                 let id = &job.ticket.request.id;
+                let result = self.lab_injection(id, result);
                 let admission = result.and_then(|payload| match payload {
                     Payload::Mesh(mesh) => {
                         renderer.begin_mesh_upload(id, mesh)?;

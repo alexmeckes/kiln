@@ -1421,18 +1421,20 @@ impl Host {
         }
         self.cb.rearm_wake();
         self.cb.flush_logs();
-        self.flush_fault_lines();
         faults::lock(&self.faults).set_frame(self.diag.frames);
-        self.frame_stages(t)?;
+        let staged = self.frame_stages(t);
         self.flush_fault_lines();
+        staged?;
         stage!(self, "H17");
         self.update_callbacks();
         Ok(())
     }
 
-    /// F5: the newly recorded presentation faults, at most 8 lines per frame (C1 allows 50 a second).
+    /// F5: the newly recorded presentation faults, at most 8 lines per frame and no more than C1's
+    /// current 1 s window still allows; the rest wait in the queue for a later frame.
     fn flush_fault_lines(&mut self) {
-        let lines = faults::lock(&self.faults).take_lines();
+        let budget = self.cb.log_budget();
+        let lines = faults::lock(&self.faults).take_lines(budget);
         for line in lines {
             self.cb.log(EH_LOG_WARN, &line);
         }

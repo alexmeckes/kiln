@@ -128,9 +128,10 @@ impl PresentationFaults {
         self.queue.push_back(line.clone());
         line
     }
-    /// Up to `MAX_LINES_PER_FRAME` queued log lines.
-    pub fn take_lines(&mut self) -> Vec<String> {
-        let count = self.queue.len().min(MAX_LINES_PER_FRAME);
+    /// Up to `MAX_LINES_PER_FRAME` queued log lines, and no more than `budget` (what C1's window
+    /// still allows); the rest stay queued for a later frame.
+    pub fn take_lines(&mut self, budget: usize) -> Vec<String> {
+        let count = self.queue.len().min(MAX_LINES_PER_FRAME).min(budget);
         self.queue.drain(..count).collect()
     }
 
@@ -210,6 +211,8 @@ impl PresentationFaults {
             return Cow::Borrowed(rows);
         }
         let mut kept = Vec::with_capacity(rows.len());
+        // Rows that no longer draw: a decal aimed at one of them would fail the frame.
+        let mut lost = BTreeSet::new();
         for row in rows {
             if !self.references(renderer, std::slice::from_ref(row)) {
                 kept.push(row.clone());
@@ -220,10 +223,24 @@ impl PresentationFaults {
             if is_configuration(&copy) {
                 if self.references(renderer, std::slice::from_ref(&copy)) {
                     strip_drawables(&mut copy);
+                    lost.insert(copy.id.clone());
                 }
                 kept.push(copy);
             } else if !self.references(renderer, std::slice::from_ref(&copy)) {
                 kept.push(copy);
+            } else {
+                lost.insert(copy.id.clone());
+            }
+        }
+        if !lost.is_empty() {
+            for row in &mut kept {
+                if row
+                    .decal
+                    .as_ref()
+                    .is_some_and(|d| lost.contains(&d.receiver))
+                {
+                    row.decal = None;
+                }
             }
         }
         Cow::Owned(kept)
@@ -408,8 +425,8 @@ mod tests {
         );
         assert!(faults.record(A, "mesh", "again").is_none());
         assert!(faults.contains(A) && !faults.is_empty());
-        assert_eq!(faults.take_lines().len(), 1);
-        assert!(faults.take_lines().is_empty());
+        assert_eq!(faults.take_lines(50).len(), 1);
+        assert!(faults.take_lines(50).is_empty());
         let report = faults.report_json();
         assert_eq!(report["presentation_faults"].as_array().unwrap().len(), 1);
         assert_eq!(report["presentation_faults_dropped"], 0);
@@ -431,7 +448,28 @@ mod tests {
         let report = faults.report_json();
         assert_eq!(report["presentation_faults"].as_array().unwrap().len(), 64);
         assert_eq!(report["presentation_faults_dropped"], 6);
-        assert_eq!(faults.take_lines().len(), MAX_LINES_PER_FRAME);
+        assert_eq!(faults.take_lines(50).len(), MAX_LINES_PER_FRAME);
+        // A window with little budget left takes only that much and keeps the rest queued.
+        assert_eq!(faults.take_lines(3).len(), 3);
+        assert!(faults.take_lines(0).is_empty());
+        // A burst larger than C1's 50-line window is fully emitted across frames, once each.
+        let mut burst = PresentationFaults::default();
+        for n in 0..120 {
+            burst.record(&format!("{n:064x}"), "texture", "decode");
+        }
+        let mut seen = BTreeSet::new();
+        let mut window = 0;
+        for frame in 0..40 {
+            if frame % 8 == 0 {
+                window = 50; // a new 1 s window
+            }
+            for line in burst.take_lines(window) {
+                window -= 1;
+                assert!(seen.insert(line), "each line goes out once");
+            }
+            assert!(window <= 50);
+        }
+        assert_eq!(seen.len(), 120);
     }
 
     #[test]
@@ -472,10 +510,18 @@ mod tests {
     fn filter_skips_mesh_rows_and_clears_material_maps() {
         let renderer = renderer();
         let mut faults = PresentationFaults::default();
+        let program = "e".repeat(64);
         for (id, kind) in [(A, "mesh"), (B, "texture"), (C, "instance_table")] {
             faults.record(id, kind, "decode");
         }
-        let plain = row("plain", json!({}));
+        faults.record(&program, "material_program", "compile");
+        let mesh_id = "00000000-0000-4000-8000-000000000001".to_owned();
+        let plain_id = "00000000-0000-4000-8000-000000000002".to_owned();
+        let decal = |receiver: &str, texture: &str| {
+            json!({"receiver": receiver, "texture": texture, "size": [1.0, 1.0, 1.0],
+                "color": [1.0, 1.0, 1.0, 1.0], "normal_cos": 0.5, "offset": 0.001})
+        };
+        let plain = row(&plain_id, json!({}));
         let lut = serde_json::to_value(
             engine_model::RenderPipeline::parse_value(
                 json!({"post": {"lut": {"texture": B, "size": 16}}}),
@@ -485,21 +531,42 @@ mod tests {
         .unwrap();
         let rows = vec![
             plain.clone(),
-            row("mesh", json!({"mesh_id": A})),
+            row(&mesh_id, json!({"mesh_id": A})),
             row("tinted", json!({"color_texture": B})),
             row(
                 "table",
                 json!({"instance_set": {"mesh": "d".repeat(64), "mesh_node": 0, "table": C, "visible": [0, 4]}}),
             ),
             row("config", json!({"render_pipeline": lut})),
+            row("shader", json!({"surface": {"program": program}})),
+            // A decal aimed at a skipped mesh row, and one aimed at a kept row.
+            row(
+                "mesh_decal",
+                json!({"decal": decal(&mesh_id, "9".repeat(64).as_str())}),
+            ),
+            row(
+                "plain_decal",
+                json!({"decal": decal(&plain_id, "f".repeat(64).as_str())}),
+            ),
         ];
         let filtered = faults.filter_rows(&rows, &renderer);
         let ids: Vec<_> = filtered.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["plain", "tinted", "config"],
-            "mesh and table rows are skipped"
+            [
+                plain_id.as_str(),
+                "tinted",
+                "config",
+                "mesh_decal",
+                "plain_decal"
+            ],
+            "mesh, table and degraded-program rows are skipped"
         );
+        assert!(
+            filtered[3].decal.is_none(),
+            "a decal whose receiver was skipped is dropped, not left to fail the frame"
+        );
+        assert!(filtered[4].decal.is_some(), "other decals are kept");
         assert_eq!(
             bytes(&filtered[..1]),
             bytes(&rows[..1]),

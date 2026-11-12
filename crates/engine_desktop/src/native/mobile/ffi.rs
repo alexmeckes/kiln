@@ -286,6 +286,11 @@ impl Callbacks {
         self.log_count += 1;
         self.emit_log(level, message);
     }
+    /// How many lines C1's current window still accepts.
+    pub fn log_budget(&mut self) -> usize {
+        self.flush_logs();
+        (Self::MAX_LOGS_PER_SECOND.saturating_sub(self.log_count)) as usize
+    }
     /// C1: once the 1 s window has ended, start the next one and report what the last one dropped.
     /// Runs on every log line and at every frame and poll, so a summary is not held back until
     /// another line arrives.

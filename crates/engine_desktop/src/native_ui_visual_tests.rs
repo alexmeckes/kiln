@@ -219,6 +219,32 @@ fn placeholder_image_paints_nothing_and_keeps_layout() {
 }
 
 #[test]
+fn degraded_bitmap_font_atlas_paints_nothing_and_does_not_fault() {
+    const ATLAS: &str = "acc334cff17808fd40f11032eeb504c588acb22340101e2ebb46f655ae307c8e";
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let scene=serde_json::from_value(json!({"schema_version":1,"id":"d4000000-0000-4000-8000-000000000000","label":"Bitmap fixture","entities":{
+        FONT:{"label":"Font","parent":null,"components":{UI_BITMAP_FONT:{"name":"Fixture","texture":ATLAS,"size":[16,8],"line_height":6,"baseline":5,
+            "glyphs":[{"char":" ","source":[0,0,0,0],"offset":[0,0],"advance":2},{"char":"A","source":[0,0,3,5],"offset":[0,-5],"advance":4}],
+            "kerning":[],"fallback":" ","license":"Fixture authored for engine tests"}}},
+        ID:{"label":"Label","parent":null,"components":{UI:{"kind":"text","text":"A","rect":[4,4,40,12]},UI_TEXT:{"bitmap":{"font":FONT,"scale":2},"line_height":1.0}}}
+    }})).unwrap();
+    let engine = builder.build(scene, 1).unwrap();
+    let placeholder = BTreeMap::from([(
+        ATLAS.to_owned(),
+        std::sync::Arc::new(NativeUiImage::placeholder()),
+    )]);
+    let mut ui = NativeUi::new();
+    let painted = ui
+        .render_with_images(engine.world(), 64, 32, &placeholder)
+        .expect("a degraded atlas must not fault the handle");
+    assert!(
+        painted.rgba.iter().all(|&byte| byte == 0),
+        "no glyph pixels"
+    );
+}
+
+#[test]
 fn touch_widget_release_commits_and_cancellation_does_not() {
     let mut engine = engine(json!({"kind":"toggle","initial":false}));
     let mut ui = NativeUi::new();
