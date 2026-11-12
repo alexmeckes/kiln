@@ -1267,3 +1267,7 @@ Rule F5 of [the mobile host contract](mobile-hosts.md#handle-states-and-faults):
 ## Platform bindings loader, doctor stage and Android `platform.json` (PS-6a, Nov 2026)
 
 `engine_cli::export::platform` is the one `platform.toml` loader (web ship export, Android export, doctor). The doctor adds a `platform` stage with codes derived from the issue path ([project doctor](project-doctor.md#platform)); Android exports validate the bindings before any compile and write the narrowed, flat `player/platform.json` ([mobile exports](mobile-exports.md#platform-bindings-playerplatformjson)); the module merge resolves `PLATFORM_ATT_USAGE` and `PLATFORM_ATT_MARKDOWN_USAGE`. A bindings edit changes `source_hash` and `presentation`, never `identities.simulation` (`platform_identity` test). The mobile host does not read the file yet.
+
+## Exactly-once and determinism audit (PS-10, Nov 2026)
+
+[The PS-10 audit](audits/ps-10-exactly-once.md) maps I1–I13, J8 under PX-18 and MobileCore's commit barrier (M1–M5) to tests with a saved mutation each, attacks the driver (`engine_platform_host/tests/audit.rs`) and MobileCore through the ABI (`engine_desktop/tests/mobile_platform_audit.rs`), and sweeps `engine_platform/src` for nondeterminism. `before_step` now floors across a seq the journal no longer holds, only for the first journal entry of a step (EI-425: a superseded redelivery stalled a restored world), and the `DeviceLife` oracle counts one grant per ad show (EI-442). MobileCore's journal cadence (EI-790, fix package MH-07b) is open.

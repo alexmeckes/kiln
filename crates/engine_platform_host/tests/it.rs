@@ -4,6 +4,8 @@
 //! its own crate. Files that must stay separate binaries are the other [[test]]s in Cargo.toml.
 #![allow(clippy::duplicate_mod)]
 
+#[path = "audit.rs"]
+pub mod audit;
 #[path = "bindings.rs"]
 pub mod bindings;
 #[path = "budget.rs"]

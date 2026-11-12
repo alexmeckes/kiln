@@ -9,6 +9,9 @@ pub mod lab_feature_parity;
 #[path = "mobile_device_loss.rs"]
 pub mod mobile_device_loss;
 
+#[path = "mobile_platform_audit.rs"]
+pub mod mobile_platform_audit;
+
 #[path = "mobile_saves.rs"]
 pub mod mobile_saves;
 

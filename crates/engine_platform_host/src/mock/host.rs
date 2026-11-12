@@ -22,10 +22,13 @@ pub fn host_ms_of_tick(tick: u64) -> u64 {
 }
 
 /// The grants a world's history holds, for the harness's oracles: reward `(instance, seq)`
-/// pairs and the number of times each transaction id was granted.
+/// pairs, the `(session, request)` of each show a granted reward named, and the number of
+/// times each transaction id was granted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lineage {
     pub rewards: BTreeSet<(Uuid, u64)>,
+    /// EI-442: one ad show is granted at most once per timeline (J1).
+    pub reward_shows: BTreeSet<(Uuid, u64)>,
     pub transactions: BTreeMap<String, u32>,
 }
 
