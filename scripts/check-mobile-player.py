@@ -59,6 +59,19 @@ def count_crashes(logcat, app):
     return sum(1 for line in logcat.splitlines() if pattern.search(line))
 
 
+def presentation_fault_problems(reports):
+    """BETA-E5 decision 9: a clean run reports zero presentation faults, so degrade never masks a broken
+    export. At most 6 lines. A report without the key is not from a build that has F5."""
+    problems = []
+    for name, report in reports.items():
+        faults = report.get('presentation_faults')
+        if not isinstance(faults, list):
+            problems.append(f'{name}: the report has no presentation_faults list')
+        else:
+            problems.extend(f'{name}: {entry.get("kind")} {entry.get("id")} {entry.get("reason")}' for entry in faults)
+    return problems[:6]
+
+
 def explain(error):
     """str(error), plus what the failed command printed on stderr."""
     said = getattr(error, 'stderr', None)
@@ -236,6 +249,9 @@ def main():
         relaunched = wait_report(lambda r: r.get('loaded_save') and (r.get('presented_frames') or 0) >= 1 and r.get('focused'), 'relaunched')
         if relaunched['restored_checkpoint_hash'] != saved['checkpoint_hash']:
             raise AssertionError('Relaunch did not restore the exact saved checkpoint')
+        faulted = presentation_fault_problems({'initial': initial, 'touched': moved, 'background': background, 'resumed': resumed, 'saved': saved, 'relaunched': relaunched})
+        if faulted:
+            raise AssertionError('presentation faults in a clean run: ' + '; '.join(faulted))
         report.update(passed=True, trace_frames=len(background['input_frames']), background_advance_ticks=background_advance, restore_exact=True, faults=0, initial_tick=initial['tick'], background_tick=background['tick'], resumed_tick=resumed['tick'], saved_tick=saved['tick'], restored_checkpoint_hash=relaunched['restored_checkpoint_hash'], touch_events=moved['touch_events'], action_samples=moved['action_samples'])
     except BaseException as error:
         report['error'] = explain(error)

@@ -20,7 +20,7 @@ use engine_features::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::{Display, Write},
     sync::{
         Arc, Mutex,
@@ -95,12 +95,12 @@ impl NativeAudioAssets {
             if let Some(value) = entity.components.get(AUDIO_MIXER) {
                 let mixer: AudioMixer =
                     serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-                validate_mixer(&self.clips, &mixer, fixed_dt)?;
+                validate_mixer(&self.clips, &mixer, fixed_dt, &mut Skips::strict())?;
             }
             if let Some(value) = entity.components.get(AUDIO_SOURCE) {
                 let source: AudioSource =
                     serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-                validate_source(&self.clips, &source, fixed_dt)?;
+                validate_source(&self.clips, &source, fixed_dt, &mut Skips::strict())?;
             }
         }
         Ok(())
@@ -108,6 +108,43 @@ impl NativeAudioAssets {
 
     pub fn validate_world(&self, world: &EngineWorld, fixed_dt: f64) -> Result<(), String> {
         prepare(&self.clips, world, fixed_dt, false).map(|_| ())
+    }
+}
+
+/// F5: the projection of a world on a device whose clips may be missing. A voice, cue variant or
+/// source whose clip is not loaded is skipped and its id recorded, instead of failing the
+/// projection. Strict projection (desktop's `sync`, `prepare`, admission) keeps its errors.
+pub(crate) struct Skips {
+    lenient: bool,
+    ids: BTreeSet<String>,
+}
+impl Skips {
+    fn strict() -> Self {
+        Self {
+            lenient: false,
+            ids: BTreeSet::new(),
+        }
+    }
+    fn lenient() -> Self {
+        Self {
+            lenient: true,
+            ids: BTreeSet::new(),
+        }
+    }
+    /// The loaded clip, or `None` for a skipped one; a strict projection errors instead.
+    fn clip<'a>(
+        &mut self,
+        clips: &'a BTreeMap<String, Arc<Clip>>,
+        asset: &str,
+    ) -> Result<Option<&'a Arc<Clip>>, String> {
+        match clips.get(asset) {
+            Some(clip) => Ok(Some(clip)),
+            None if self.lenient => {
+                self.ids.insert(asset.to_owned());
+                Ok(None)
+            }
+            None => Err(format!("Native audio clip {asset} was not preloaded")),
+        }
     }
 }
 
@@ -362,6 +399,30 @@ impl NativeAudio {
     }
 
     pub fn sync(&mut self, world: &EngineWorld, fixed_dt: f64, paused: bool) -> Result<(), String> {
+        self.sync_with(world, fixed_dt, paused, &mut Skips::strict())
+    }
+
+    /// MobileCore's sync (F5): every voice whose clip is not loaded is silent for this frame, and
+    /// its id is returned. It keeps no state, so `reopen()` and a re-admission lose nothing; the
+    /// voice plays on the first sync after the clip arrives.
+    pub fn sync_lenient(
+        &mut self,
+        world: &EngineWorld,
+        fixed_dt: f64,
+        paused: bool,
+    ) -> Result<BTreeSet<String>, String> {
+        let mut skips = Skips::lenient();
+        self.sync_with(world, fixed_dt, paused, &mut skips)?;
+        Ok(skips.ids)
+    }
+
+    fn sync_with(
+        &mut self,
+        world: &EngineWorld,
+        fixed_dt: f64,
+        paused: bool,
+        skips: &mut Skips,
+    ) -> Result<(), String> {
         if let Some(message) = self.counters.take_error_notice(&mut self.error_reported) {
             // Report once per stream so a disconnected device cannot flood the
             // log. Full error count/latest diagnostic remain inspectable. Audio
@@ -373,7 +434,14 @@ impl NativeAudio {
         // A rolling stream miss is a device underrun, not failed world admission.
         // Admission uses strict prepare above; normal playback recovers when the
         // worker publishes PCM without mutating or stopping logical transport.
-        let frame = prepare_at_rate(&self.clips, world, fixed_dt, paused, self.sample_rate)?;
+        let frame = prepare_with(
+            &self.clips,
+            world,
+            fixed_dt,
+            paused,
+            self.sample_rate,
+            skips,
+        )?;
         self.commit(frame)
     }
 
@@ -501,17 +569,37 @@ fn insert_clip(
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_world(
     clips: &BTreeMap<String, Arc<Clip>>,
     world: &EngineWorld,
     fixed_dt: f64,
 ) -> Result<(), String> {
+    validate_world_with(clips, world, fixed_dt, &mut Skips::strict())
+}
+
+fn validate_world_with(
+    clips: &BTreeMap<String, Arc<Clip>>,
+    world: &EngineWorld,
+    fixed_dt: f64,
+    skips: &mut Skips,
+) -> Result<(), String> {
     validate_tick_duration(fixed_dt)?;
     for id in world.query::<AudioMixer>() {
-        validate_mixer(clips, world.get::<AudioMixer>(&id).unwrap(), fixed_dt)?;
+        validate_mixer(
+            clips,
+            world.get::<AudioMixer>(&id).unwrap(),
+            fixed_dt,
+            skips,
+        )?;
     }
     for id in world.query::<AudioSource>() {
-        validate_source(clips, world.get::<AudioSource>(&id).unwrap(), fixed_dt)?;
+        validate_source(
+            clips,
+            world.get::<AudioSource>(&id).unwrap(),
+            fixed_dt,
+            skips,
+        )?;
     }
     Ok(())
 }
@@ -527,11 +615,14 @@ fn validate_mixer(
     clips: &BTreeMap<String, Arc<Clip>>,
     source: &AudioMixer,
     fixed_dt: f64,
+    skips: &mut Skips,
 ) -> Result<(), String> {
     for (name, cue) in &source.cues {
         crate::capabilities::audio_cue(name, cue)?;
         for variant in &cue.variants {
-            let clip = clip_for(clips, &variant.asset)?;
+            let Some(clip) = skips.clip(clips, &variant.asset)? else {
+                continue;
+            };
             duration_end(clip, Some(f64::from(variant.duration_ticks) * fixed_dt))?;
         }
     }
@@ -542,8 +633,11 @@ fn validate_source(
     clips: &BTreeMap<String, Arc<Clip>>,
     source: &AudioSource,
     fixed_dt: f64,
+    skips: &mut Skips,
 ) -> Result<(), String> {
-    let clip = clip_for(clips, &source.asset)?;
+    let Some(clip) = skips.clip(clips, &source.asset)? else {
+        return Ok(());
+    };
     duration_end(
         clip,
         source
@@ -551,15 +645,6 @@ fn validate_source(
             .map(|ticks| f64::from(ticks) * fixed_dt),
     )?;
     Ok(())
-}
-
-fn clip_for<'a>(
-    clips: &'a BTreeMap<String, Arc<Clip>>,
-    asset: &str,
-) -> Result<&'a Arc<Clip>, String> {
-    clips
-        .get(asset)
-        .ok_or_else(|| format!("Native audio clip {asset} was not preloaded"))
 }
 
 fn duration_end(clip: &Clip, seconds: Option<f64>) -> Result<f64, String> {
@@ -587,7 +672,25 @@ fn prepare_at_rate(
     paused: bool,
     output_rate: u32,
 ) -> Result<PreparedAudio, String> {
-    validate_world(clips, world, fixed_dt)?;
+    prepare_with(
+        clips,
+        world,
+        fixed_dt,
+        paused,
+        output_rate,
+        &mut Skips::strict(),
+    )
+}
+
+fn prepare_with(
+    clips: &BTreeMap<String, Arc<Clip>>,
+    world: &EngineWorld,
+    fixed_dt: f64,
+    paused: bool,
+    output_rate: u32,
+    skips: &mut Skips,
+) -> Result<PreparedAudio, String> {
+    validate_world_with(clips, world, fixed_dt, skips)?;
     let mix = extract_audio_mix(world)?;
     let listener = match mix.as_ref().and_then(|frame| frame.listener.clone()) {
         Some(listener) => listener,
@@ -605,7 +708,9 @@ fn prepare_at_rate(
                     "Native audio projection requires unsupported speed/DSP/room processing".into(),
                 );
             }
-            let clip = clip_for(clips, &voice.asset)?.clone();
+            let Some(clip) = skips.clip(clips, &voice.asset)?.cloned() else {
+                continue;
+            };
             let end = duration_end(&clip, Some(f64::from(voice.duration_ticks) * fixed_dt))?;
             let position = (f64::from(voice.position_ticks)
                 + f64::from(voice.position_fraction) / 256.)
@@ -660,7 +765,9 @@ fn prepare_at_rate(
             .entity_lifetime(&id)
             .ok_or("Native audio source owner is missing")?
             .generation;
-        let clip = clip_for(clips, &source.asset)?.clone();
+        let Some(clip) = skips.clip(clips, &source.asset)?.cloned() else {
+            continue;
+        };
         let end = duration_end(
             &clip,
             source

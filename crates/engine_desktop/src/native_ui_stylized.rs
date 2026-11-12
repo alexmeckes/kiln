@@ -52,6 +52,9 @@ impl Canvas<'_> {
         let atlas = images
             .get(&text.texture)
             .ok_or("Bitmap font atlas was not admitted")?;
+        if atlas.is_placeholder() {
+            return Ok(()); // a degraded atlas paints nothing (F5)
+        }
         if [atlas.width, atlas.height] != text.size {
             return Err("Bitmap atlas dimensions differ".into());
         }

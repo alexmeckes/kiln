@@ -45,6 +45,9 @@ pub(crate) struct ReportView<'a> {
     pub saves: Value,
     pub platform: Value,
     pub device_loss: Value,
+    /// F5: `presentation_faults`, `presentation_faults_dropped` and, with a lab injection,
+    /// `presentation_fault_injection`.
+    pub presentation: Value,
 }
 
 /// The bound of `mobile-report.json`.
@@ -145,7 +148,7 @@ impl Diagnostics {
     /// D1: a bounded replaceable diagnostic, not game authority. Saves remain in `SaveStore`, with
     /// their original factory/catalog validation on restore.
     pub fn report(&self, view: ReportView<'_>) -> Value {
-        json!({"runtime":self.runtime_name,"paused":view.runtime.paused(),"error":self.failure,
+        let mut report = json!({"runtime":self.runtime_name,"paused":view.runtime.paused(),"error":self.failure,
             "frames":self.frames,"presented_frames":view.renderer.map(|r|r.frame_count()),
             "touch_events":self.touches,"resumes":self.resumes,
             "loaded_save":self.loaded,"restored_checkpoint_hash":self.restored_checkpoint_hash,
@@ -157,7 +160,12 @@ impl Diagnostics {
             "initial_checkpoint":self.initial_checkpoint,"input_frames":self.input_frames,
             "trace_truncated":self.trace_truncated,"state":view.runtime.observation().ok(),
             "effective_state":view.effective,"host_state":view.host_state,"abi":1,
-            "ui":view.ui,"saves":view.saves,"platform":view.platform,"device_loss":view.device_loss})
+            "ui":view.ui,"saves":view.saves,"platform":view.platform,"device_loss":view.device_loss});
+        if let (Some(keys), Some(target)) = (view.presentation.as_object(), report.as_object_mut())
+        {
+            target.extend(keys.clone());
+        }
+        report
     }
 
     /// Write `report` to the path the lab arms for it, else `mobile-report.json` in the data root.

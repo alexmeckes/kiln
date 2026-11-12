@@ -119,6 +119,8 @@ def validate(value, schema, root=None, path='$'):
             problems.append(f'{path}: fewer than {schema["minItems"]} items')
         if len(value) > schema.get('maxItems', len(value)):
             problems.append(f'{path}: more than {schema["maxItems"]} items')
+        if schema.get('uniqueItems') and len({json.dumps(item, sort_keys=True) for item in value}) != len(value):
+            problems.append(f'{path}: items are not unique')
         if 'items' in schema:
             for index, item in enumerate(value):
                 problems.extend(validate(item, schema['items'], root, f'{path}[{index}]'))
@@ -209,6 +211,8 @@ def build_request(args):
     validation = parse_validation(args.validation)
     if validation != 'full':
         request['validation'] = validation
+    if args.presentation_faults is not None:
+        request['presentation_faults'] = args.presentation_faults.split(',')
     return request
 
 
@@ -422,6 +426,7 @@ def parser():
     b.add_argument('--fault-abort-after-s', type=int)
     b.add_argument('--render-scale', type=float, choices=(1.0, 0.5))
     b.add_argument('--validation', default='full', help='full or periodic:N (headless_profile only; default full, omitted from the request)')
+    b.add_argument('--presentation-faults', metavar='K1,K2', help='kinds to fail on purpose (mesh, texture, audio, material_program, instance_table; lab builds, play and soak only)')
     b.add_argument('--out', required=True)
     b.set_defaults(run=build)
     l = commands.add_parser('launch', help='push tapes, print and run the launch command')

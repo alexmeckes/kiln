@@ -177,6 +177,14 @@ impl Lab {
         }
     }
 
+    /// BETA-E5: the kinds the request asks to fail on purpose (empty without one).
+    pub fn presentation_fault_kinds(&self) -> Vec<String> {
+        self.state
+            .as_deref()
+            .and_then(|state| state.core.request().presentation_faults.clone())
+            .unwrap_or_default()
+    }
+
     /// `Some` ends the launch before the event loop: a refused request, or `headless_profile`
     /// (`lab_profile.rs`), which opens no device. The report is complete when this returns.
     pub fn run_headless(&mut self, package: &VerifiedPackage) -> Option<Result<()>> {

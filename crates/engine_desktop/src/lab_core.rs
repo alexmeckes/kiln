@@ -136,7 +136,19 @@ pub struct LabRequest {
     /// Absent is `"full"`; the 1 to 600 bound is `ValidationPolicy`'s own deserialization check.
     #[serde(default, skip_serializing_if = "is_full_validation")]
     pub validation: ValidationPolicy,
+    /// D1, lab builds only: kinds of package resource whose first loaded instance the mobile host
+    /// fails on purpose (`presentation_faults`, BETA-E5). Only `play` and `soak` take it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation_faults: Option<Vec<String>>,
 }
+/// The resource kinds a lab request can inject a presentation fault for.
+pub const PRESENTATION_FAULT_KINDS: [&str; 5] = [
+    "mesh",
+    "texture",
+    "audio",
+    "material_program",
+    "instance_table",
+];
 fn is_full_validation(policy: &ValidationPolicy) -> bool {
     *policy == ValidationPolicy::Full
 }
@@ -223,6 +235,23 @@ impl LabRequest {
         if self.validation != ValidationPolicy::Full && self.mode != LabMode::HeadlessProfile {
             return Err("validation is only valid in headless_profile".into());
         }
+        if let Some(kinds) = &self.presentation_faults {
+            if !matches!(self.mode, LabMode::Play | LabMode::Soak) {
+                return Err("presentation_faults is only valid in play and soak".into());
+            }
+            if !(1..=5).contains(&kinds.len()) {
+                return Err("presentation_faults must list 1 to 5 kinds".into());
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for kind in kinds {
+                if !PRESENTATION_FAULT_KINDS.contains(&kind.as_str()) {
+                    return Err(format!("presentation_faults: unknown kind {kind}"));
+                }
+                if !seen.insert(kind) {
+                    return Err(format!("presentation_faults: duplicate kind {kind}"));
+                }
+            }
+        }
         if let Some(host) = &self.host
             && host.render_scale != 1.0
             && host.render_scale != 0.5
@@ -253,6 +282,7 @@ impl LabRequest {
             fault: None,
             host: None,
             validation: ValidationPolicy::Full,
+            presentation_faults: None,
         }
     }
     /// The injected fault and its delay in seconds, if any.
@@ -1422,6 +1452,49 @@ mod tests {
             });
             start += *interval as u64 * 1000;
         }
+    }
+
+    #[test]
+    fn presentation_faults_field() {
+        let parse = |extra: Value| LabRequest::parse(&request(extra));
+        let ok = parse(json!({"mode": "play", "presentation_faults": ["mesh", "audio"]})).unwrap();
+        assert_eq!(
+            ok.presentation_faults,
+            Some(vec!["mesh".to_owned(), "audio".to_owned()])
+        );
+        assert!(
+            parse(json!({"presentation_faults": ["instance_table"]})).is_ok(),
+            "soak"
+        );
+        assert!(
+            LabRequest::parse(&request(json!({})))
+                .unwrap()
+                .presentation_faults
+                .is_none()
+        );
+        for bad in [
+            json!(["font"]),
+            json!(["mesh", "mesh"]),
+            json!([]),
+            json!([
+                "mesh",
+                "texture",
+                "audio",
+                "material_program",
+                "instance_table",
+                "mesh"
+            ]),
+        ] {
+            assert!(parse(json!({"presentation_faults": bad})).is_err());
+        }
+        assert!(
+            parse(json!({"mode": "fault", "fault": {"panic_after_s": 5}, "presentation_faults": ["mesh"]})).is_err()
+        );
+        let scenario = json!({"path": "scenarios/s.json", "sha256": "a".repeat(64)});
+        assert!(
+            parse(json!({"mode": "headless_profile", "scenario": scenario, "presentation_faults": ["mesh"]}))
+                .is_err()
+        );
     }
 
     #[test]
