@@ -16,6 +16,7 @@ pub mod compatibility;
 pub use compatibility::{InputFrame, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
+pub mod frame_pacer;
 pub mod network;
 pub mod presentation;
 pub mod profile_stats;

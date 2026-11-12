@@ -28,6 +28,8 @@ pub mod effects_preview;
 pub mod entity_lifecycle;
 #[path = "entity_pools.rs"]
 pub mod entity_pools;
+#[path = "frame_pacer.rs"]
+pub mod frame_pacer;
 #[path = "game_flow_recipe.rs"]
 pub mod game_flow_recipe;
 #[path = "interaction_recipe.rs"]
