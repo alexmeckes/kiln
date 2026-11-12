@@ -1018,6 +1018,15 @@ impl DeviceLife {
                                 ),
                             );
                         }
+                        if let Some(request) = reward.request
+                            && !self.lineage.reward_shows.insert((decoded.session, request))
+                        {
+                            self.obs.violate(
+                                tick,
+                                "I5",
+                                format!("ad show {request} was granted twice in one timeline"),
+                            );
+                        }
                     }
                 }
                 HostMessage::PurchasesTransaction(transaction) => {

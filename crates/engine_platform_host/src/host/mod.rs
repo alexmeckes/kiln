@@ -1008,6 +1008,7 @@ impl PlatformHost {
         if self.ready_queued && !blocked {
             let threshold = mark.max(self.pending_floor.unwrap_or(0));
             let mut free = view.inbox_free();
+            let mut expected = threshold + 1;
             for i in self.journal.injectable(threshold) {
                 let entry = &self.journal.entries[i];
                 let Some(seq) = entry.seq else { continue };
@@ -1016,11 +1017,25 @@ impl PlatformHost {
                     break;
                 }
                 let session = self.session.unwrap_or_default();
+                // EI-425: persisted entries form a seq prefix, so a seq skipped here is one
+                // the journal no longer holds (a superseded redelivery, J11). Floor across it
+                // as J9 does for a gap below the lowest retained seq, or admission stalls.
+                if seq > expected {
+                    let floor = engine_platform::wire::JournalFloor {
+                        instance: self.instance,
+                        seq: seq - 1,
+                    };
+                    let floor = HostMessage::JournalFloor(floor).to_input_message(session, None);
+                    if lane.offer(floor) != Offer::Taken {
+                        break;
+                    }
+                }
                 let message = self.grant_message(entry, session);
                 match lane.offer(message) {
                     Offer::Taken => {
                         free -= cost;
                         injected_up_to = seq;
+                        expected = seq + 1;
                     }
                     Offer::Full | Offer::Never => break,
                 }

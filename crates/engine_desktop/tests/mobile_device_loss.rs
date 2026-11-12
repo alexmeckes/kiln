@@ -66,12 +66,33 @@ pub fn application() -> Result<engine_core::EngineBuilder, String> {
             Ok(json!({"level": v["stage"]}))
         })?;
         builder.register_progress(contract)?;
-        engine_platform::install(
-            &mut builder,
-            engine_platform::manifest::PlatformManifest::default(),
-        )?;
+        let mut manifest = engine_platform::manifest::PlatformManifest::default();
+        if REWARD_PLACEMENT.load(Ordering::SeqCst) {
+            manifest
+                .placements
+                .push(engine_platform::manifest::Placement {
+                    key: PLACEMENT.into(),
+                    format: engine_platform::wire::AdFormat::Rewarded,
+                });
+        }
+        engine_platform::install(&mut builder, manifest)?;
     }
     Ok(builder)
+}
+/// PS-10: with `PROGRESS_CONTRACT`, the manifest also declares one rewarded placement, so a
+/// journaled `ads.reward` for it is a real grant. Off, the manifest is unchanged.
+pub static REWARD_PLACEMENT: AtomicBool = AtomicBool::new(false);
+pub const PLACEMENT: &str = "audit_reward";
+/// Sets `REWARD_PLACEMENT` until dropped.
+pub struct PlacementOn;
+pub fn placement_on() -> PlacementOn {
+    REWARD_PLACEMENT.store(true, Ordering::SeqCst);
+    PlacementOn
+}
+impl Drop for PlacementOn {
+    fn drop(&mut self) {
+        REWARD_PLACEMENT.store(false, Ordering::SeqCst);
+    }
 }
 /// Sets `PROGRESS_CONTRACT` until dropped.
 pub struct ContractOn;
