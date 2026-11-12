@@ -304,19 +304,24 @@ impl PresentationFaults {
     /// Clear every degraded material map and configuration texture on a row's copy.
     fn clear_maps(&self, row: &mut RenderEntity) {
         let degraded = |id: &str| self.degraded.contains_key(id);
+        let base_degraded = row.color_texture.as_deref().is_some_and(degraded);
         self.degraded_opt(&mut row.color_texture);
         if let Some(features) = row.material_features.as_mut() {
             self.degraded_opt(&mut features.normal_texture);
             self.degraded_opt(&mut features.metallic_roughness_texture);
             self.degraded_opt(&mut features.emissive_texture);
             self.degraded_opt(&mut features.occlusion_texture);
-            if features
-                .toon
-                .as_ref()
-                .and_then(|toon| toon.palette.as_deref())
-                .is_some_and(degraded)
-            {
+            // A toon row that lost its palette, or its row_index base texture, cannot pass the
+            // renderer's toon validation: it becomes a flat unlit colour instead (decision 3).
+            if features.toon.as_ref().is_some_and(|toon| {
+                toon.palette.as_deref().is_some_and(degraded)
+                    || (base_degraded
+                        && toon.texture_mode == engine_model::ToonTextureMode::RowIndex)
+            }) {
                 features.toon = None;
+                if features.shading == engine_model::MaterialShading::Toon {
+                    features.shading = engine_model::MaterialShading::Unlit;
+                }
             }
         }
         if let Some(receiver) = row.light2d_receiver.as_mut() {
@@ -421,6 +426,8 @@ fn strip_drawables(row: &mut RenderEntity) {
     row.mesh_lod = None;
     row.sprite = None;
     row.tilemap = None;
+    row.light2d_receiver = None;
+    row.sprite_skin = None;
 }
 
 #[cfg(test)]
@@ -683,6 +690,71 @@ mod tests {
         assert!(!renderer.render_pipeline_ready(std::slice::from_ref(&unfixed)));
         // The input is never edited.
         assert!(rows[2].color_texture.is_some());
+    }
+
+    /// The renderer's own validation must accept every filtered row, or the handle faults
+    /// instead of degrading (F5).
+    fn assert_renderer_accepts(faults: &PresentationFaults, rows: &[RenderEntity]) {
+        let mut renderer = renderer();
+        let filtered = faults.filter_rows(rows, &renderer);
+        let owned = filtered.into_owned();
+        pollster::block_on(
+            renderer
+                .prepare_scene_render_pipeline(&owned)
+                .expect("the filtered rows prepare"),
+        )
+        .unwrap();
+        renderer
+            .draw_entities_with_trails(&owned, &[], &[])
+            .expect("the filtered rows draw");
+    }
+
+    #[test]
+    fn degraded_toon_rows_pass_renderer_validation() {
+        let toon = |texture_mode: &str, patch: Value| {
+            let mut value = json!({
+                "material_features": {"shading": "toon", "toon": {
+                    "thresholds": [0.5], "palette": A, "texture_mode": texture_mode,
+                }},
+            });
+            for (key, field) in patch.as_object().unwrap() {
+                value[key] = field.clone();
+            }
+            value
+        };
+        // (a) the palette itself degrades.
+        let mut faults = PresentationFaults::default();
+        faults.record(A, "texture", "decode");
+        assert_renderer_accepts(&faults, &[row("palette", toon("none", json!({})))]);
+        // (b) a row_index row whose base-colour texture degrades.
+        let mut faults = PresentationFaults::default();
+        faults.record(B, "texture", "decode");
+        let rows = [row(
+            "indexed",
+            toon("row_index", json!({"color_texture": B})),
+        )];
+        let filtered = faults.filter_rows(&rows, &renderer());
+        let features = filtered[0].material_features.as_ref().unwrap();
+        assert!(features.toon.is_none() && features.shading != engine_model::MaterialShading::Toon);
+        assert_renderer_accepts(&faults, &rows);
+    }
+
+    #[test]
+    fn degraded_configuration_row_with_receiver_passes_renderer_validation() {
+        let mut faults = PresentationFaults::default();
+        faults.record(B, "texture", "decode");
+        let rows = [row(
+            "config",
+            json!({
+                "render_pipeline": {},
+                "sprite": {"texture": B},
+                "light2d_receiver": {},
+            }),
+        )];
+        let filtered = faults.filter_rows(&rows, &renderer());
+        assert_eq!(filtered.len(), 1, "a configuration row is kept");
+        assert!(filtered[0].sprite.is_none() && filtered[0].light2d_receiver.is_none());
+        assert_renderer_accepts(&faults, &rows);
     }
 
     #[test]
