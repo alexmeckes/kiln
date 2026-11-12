@@ -12,14 +12,14 @@ copied as is. `README.md` and `versions.toml` are not copied into the project.
 | --- | --- |
 | `versions.toml` | Pins: Gradle, AGP, compile/target/min SDK, build-tools, NDK, JDK, Kotlin, `androidx.activity`, `androidx.core`, `core-splashscreen`, JUnit and the AndroidX test runner. Recorded in `export-manifest.json`. |
 | `settings.gradle`, `build.gradle.tmpl`, `gradle.properties` | Root project: modules `:app` and `:engine-services`, the Kotlin plugin, AndroidX on. |
-| `app/build.gradle.tmpl` | `lab` (debuggable, development key, `testBuildType`) and `internal` (upload key from `ENGINE_ANDROID_UPLOAD_*`) build types, uncompressed native libraries and assets, the `engine-services` dependency. |
+| `app/build.gradle.tmpl` | `lab` (debuggable, development key, `testBuildType`) and one release build type named after the channel (`internal`, `panel` or `store`; upload key from `ENGINE_ANDROID_UPLOAD_*`), uncompressed native libraries and assets, the `engine-services` dependency. |
 | `app/proguard-rules.pro` | R8 keeps `engine.host.**` (J1) and `engine.services.**`. |
 | `app/src/main/AndroidManifest.xml.tmpl` | `hasCode="true"`, the exported `singleTask` launcher `engine.host.EngineActivity`, the starting theme, `engine.dev_diagnostics` from the channel. |
 | `app/src/main/kotlin/engine/host/` | `EngineActivity` (surface, frames, insets, back, lifecycle), `EngineHost` (the only caller of `EngineNative`), `EngineNative` (J1/J2), `EngineCallbacks` (J3), `EngineConfig`, `HostClock` (B6), `HostObservers` (environment, clock changes, audio focus), `FaultView`. |
 | `app/src/main/kotlin/engine/host/GeneratedModules.kt.tmpl` | Generated from the enabled modules' `register` keys (sorted ids); empty without modules. Never edited by hand. |
 | `app/src/androidTest/kotlin/engine/host/EngineNativeBindingTest.kt` | Calls every native once against the bundled sample and checks the statuses of A7-A10 (`connectedLabAndroidTest`). |
 | `engine-services/` | The registration seam: `EngineModule`, `EngineModuleContext`, `Registry`, `ServiceRouter`/`TableRouter`; JVM test `RegistrySeamTest`. |
-| `app/src/main/res/values*/styles.xml` | `Theme.Engine.Starting` (splash, `postSplashScreenTheme`) and `Theme.Engine`; the cutout mode is `shortEdges` from API 28 and `always` from API 30. |
+| `app/src/main/res/values/styles.xml.tmpl`, `values-v28/` and `values-v30/` | `Theme.Engine.Starting` (splash, `postSplashScreenTheme`; the colour and image come from `[art].splash`) and `Theme.Engine`; the cutout mode is `shortEdges` from API 28 and `always` from API 30. |
 
 The export adds `app/src/main/assets/` (verified content), `app/src/main/jniLibs/arm64-v8a/libengine_android.so`,
 a `lab.keystore` copy for the lab channel and, after the build, removes the `build/` and `.gradle/` directories.
@@ -82,7 +82,8 @@ development APK (`android.app.NativeActivity`).
 
 Restore and recovery screens beyond Restart (MH-07),
 pacing policy and thermal-driven rates (MH-08), the production router and service bridge (MH-09), crash reporting
-(REL-9).
+(REL-9). Play Billing (MH-13) and the developer's upload key (U-07) are not in the template; `panel` and `store` bundles are built with a
+throwaway key in the proofs and never uploaded.
 
 ## Predictive back and 16 KB (MH-04b)
 
@@ -93,3 +94,15 @@ Android 15+ runs the system back-to-home animation. `scripts/check-16kb.py` chec
 an APK, an AAB or one `.so`, and `engine verify-package` runs it. `engine export --package project`
 writes this template rendered for both variants (`lab` and `internal`) and stops before Gradle; the
 manifest's `engineDevDiagnostics` placeholder gives `lab` the diagnostics meta-data and `internal` none.
+
+## Production packaging (REL-5)
+
+Three template parameters decide the production files: `{{release_variant}}` names the release build
+type and its signing config (`internal`, `panel` or `store`; a `--package project` render keeps
+`internal`), `{{lab_debuggable}}` is `false` only for `--no-debuggable`, and `{{allow_backup}}` is
+`true` only when `release.toml` declares `[android].backup` (the export then rewrites both backup rule
+files). `styles.xml.tmpl` takes `{{splash_background}}` (`@android:color/black` without `[art].splash`)
+and the animated icon only with a splash image; the export writes the colour resource
+`engine_splash_background` and `drawable-xxxhdpi/engine_splash.png`. Without `[art]`, `[android].backup`
+and `--no-debuggable` the rendered files are byte-identical to the REL-4 render. The `lab` Cargo feature
+of the native library is not a template parameter: the export builds the library with or without it.

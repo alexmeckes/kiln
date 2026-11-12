@@ -7,7 +7,9 @@ then checks the development reports the tape snapshots (no error, a complete inp
 background ticks, exact restore; for a tape with a `faulted` snapshot, three recovered GPU losses,
 a terminal fourth with exactly one `device_lost` fault carrying RESTART, and the save it wrote) and
 the expected status of every step. `--release` runs the tape as a release build (`EhConfig.flags`
-0); `--expect-no-report` then asserts that `data/mobile-report.json` never appeared (D1). Wasm
+0) built with `mobile` alone, the store feature set (the lab and the D1 report are compiled out in
+REL-5); `--expect-no-report` then asserts that `data/mobile-report.json` never appeared (D1). Other
+runs build `mobile,lab`. Wasm
 replay of the same reports is
 `scripts/check-mobile-replay.mjs OUT web/pkg`. This is the builders' inner loop and never
 mobile-host evidence (docs/mobile-hosts.md, verification route 3).
@@ -139,7 +141,7 @@ def main():
             workdir = Path(tempfile.mkdtemp(prefix='embed-fixture-', dir=ROOT / '.engine/scratch'))
             content = prepare_content(workdir)
         run(
-            'cargo', 'run', '-p', 'engine_desktop', '--features', 'mobile', '--example', 'mobile_embed_driver',
+            'cargo', 'run', '-p', 'engine_desktop', '--features', 'mobile' if args.release else 'mobile,lab', '--example', 'mobile_embed_driver',
             '--locked', '-j2', '--', '--content', content.resolve(), '--data-dir', out / 'data',
             '--tape', args.tape.resolve(), '--output', out, *(['--release'] if args.release else []),
         )

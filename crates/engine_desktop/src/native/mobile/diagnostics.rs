@@ -125,7 +125,7 @@ impl Diagnostics {
         if input.actions.values().any(|value| *value != 0.) {
             self.action_samples += 1;
         }
-        if !self.dev {
+        if !self.dev || !cfg!(feature = "lab") {
             return Ok(());
         }
         let bytes = serde_json::to_vec(input).map_err(|e| e.to_string())?.len();
@@ -162,7 +162,7 @@ impl Diagnostics {
 
     /// Write `report` to the path the lab arms for it, else `mobile-report.json` in the data root.
     pub fn write(&self, report: &Value) {
-        if !self.dev {
+        if !self.dev || !cfg!(feature = "lab") {
             return;
         }
         match serde_json::to_vec(report) {
@@ -179,6 +179,9 @@ impl Diagnostics {
 /// A failure before a `Host` exists (or a refused launch): `{"error": ...}` at the data root,
 /// as the winit entry always wrote it.
 pub(crate) fn write_error_report(root: &std::path::Path, error: &str) {
+    if !cfg!(feature = "lab") {
+        return;
+    }
     let _ = fs::create_dir_all(root);
     let _ = fs::write(
         root.join("mobile-report.json"),

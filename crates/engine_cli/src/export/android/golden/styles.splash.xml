@@ -6,7 +6,8 @@
     </style>
     <!-- The starting theme: the splash is held until the engine presents its first frame (C3). -->
     <style name="Theme.Engine.Starting" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">@android:color/black</item>
+        <item name="windowSplashScreenBackground">@color/engine_splash_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/engine_splash</item>
         <item name="postSplashScreenTheme">@style/Theme.Engine</item>
     </style>
 </resources>

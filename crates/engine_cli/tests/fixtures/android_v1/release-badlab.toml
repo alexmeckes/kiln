@@ -1,0 +1,19 @@
+format = "engine.release@1"
+
+[app]
+id = "com.engine.mobilefixture"
+name = "Mobile Fixture"
+marketing_version = "1.2.3"
+orientation = "portrait"
+
+[android]
+backup = { include = ["saves"], exclude = ["content"] }
+
+[art]
+android_adaptive = { foreground = "art/foreground.png", monochrome = "art/monochrome.png", background = "#21140c" }
+splash = { background = "#21140c", image = "art/splash.png" }
+
+[channels]
+lab = { signing = "development", lab = true }
+panel = { signing = "upload", lab = false }
+store = { signing = "store", lab = true }

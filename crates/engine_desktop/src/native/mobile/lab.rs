@@ -123,6 +123,10 @@ impl Lab {
         lab_dir: Option<PathBuf>,
         package: &VerifiedPackage,
     ) -> Self {
+        // REL-5: store builds compile the lab out; no request is read and nothing is written.
+        if !cfg!(feature = "lab") {
+            return Self::inactive();
+        }
         Self::open_with(request, || lab_dir, package)
     }
 

@@ -3,6 +3,9 @@
 //! its own copy of the support modules it declares. `mobile_abi` stays a separate [[test]] in
 //! Cargo.toml.
 
+#[path = "lab_feature_parity.rs"]
+pub mod lab_feature_parity;
+
 #[path = "mobile_device_loss.rs"]
 pub mod mobile_device_loss;
 

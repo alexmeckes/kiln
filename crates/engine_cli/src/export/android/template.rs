@@ -60,6 +60,15 @@ pub(super) struct Params {
     /// A `--package project` render: both variants, the diagnostics flag chosen per build type by
     /// the `engineDevDiagnostics` manifest placeholder.
     pub project: bool,
+    /// `--no-debuggable`: the lab build type renders `debuggable false`.
+    pub no_debuggable: bool,
+    /// `[android].backup` is declared: `android:allowBackup="true"`.
+    pub backup: bool,
+    /// `[art].splash.background` is set: the starting theme uses the `engine_splash_background`
+    /// colour resource.
+    pub splash_background: bool,
+    /// `[art].splash.image` is set: the starting theme names the `engine_splash` drawable.
+    pub splash_image: bool,
 }
 
 /// What the module merger adds to the template (REL-4). Every part renders inside a
@@ -276,12 +285,6 @@ fn variables(
     fragment: &Fragment,
 ) -> Result<BTreeMap<&'static str, String>, CliError> {
     let lab = params.channel == ReleaseChannel::Lab;
-    if !lab && params.channel != ReleaseChannel::Internal {
-        return Err(error(
-            "Template packages serve the lab and internal channels",
-            json!({"channel":params.channel}),
-        ));
-    }
     let mut vars = BTreeMap::new();
     for (key, value) in [
         ("app_id", params.app_id.clone()),
@@ -313,6 +316,44 @@ fn variables(
     vars.insert(
         "internal",
         if !lab || params.project { "1" } else { "" }.into(),
+    );
+    // The release build type and its signing config are named after the channel; a project
+    // export keeps `internal` beside `lab`.
+    vars.insert(
+        "release_variant",
+        match params.channel {
+            ReleaseChannel::Lab if !params.project => "",
+            ReleaseChannel::Lab | ReleaseChannel::Internal => "internal",
+            ReleaseChannel::Panel => "panel",
+            ReleaseChannel::Store => "store",
+        }
+        .into(),
+    );
+    vars.insert(
+        "lab_debuggable",
+        if params.no_debuggable {
+            "false"
+        } else {
+            "true"
+        }
+        .into(),
+    );
+    vars.insert(
+        "allow_backup",
+        if params.backup { "true" } else { "false" }.into(),
+    );
+    vars.insert(
+        "splash_background",
+        if params.splash_background {
+            "@color/engine_splash_background"
+        } else {
+            "@android:color/black"
+        }
+        .into(),
+    );
+    vars.insert(
+        "splash_image",
+        if params.splash_image { "1" } else { "" }.into(),
     );
     let orientation = params.orientation.as_deref().unwrap_or_default();
     if !["", "portrait", "landscape"].contains(&orientation) {
@@ -585,6 +626,10 @@ mod tests {
             icon: false,
             min_sdk: None,
             project: false,
+            no_debuggable: false,
+            backup: false,
+            splash_background: false,
+            splash_image: false,
         }
     }
     fn golden(name: &str, actual: &[u8]) {
@@ -711,6 +756,96 @@ mod tests {
                 .all(|(k, v)| v.bytes == again.files[k].bytes)
         );
         assert!(!lab.files.contains_key(Path::new("versions.toml")));
+    }
+
+    /// `res/values/styles.xml` as main rendered it before `[art]`.
+    const PLAIN_STYLES: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <!-- The window theme after the splash. -->\n    <style name=\"Theme.Engine\" parent=\"android:Theme.Material.NoActionBar\">\n        <item name=\"android:windowActionModeOverlay\">true</item>\n    </style>\n    <!-- The starting theme: the splash is held until the engine presents its first frame (C3). -->\n    <style name=\"Theme.Engine.Starting\" parent=\"Theme.SplashScreen\">\n        <item name=\"windowSplashScreenBackground\">@android:color/black</item>\n        <item name=\"postSplashScreenTheme\">@style/Theme.Engine</item>\n    </style>\n</resources>\n";
+
+    /// REL-5: panel and store are copies of internal under their own names; `--no-debuggable`
+    /// flips one line of lab; the splash and backup parameters change only their own files.
+    #[test]
+    fn release_channels_debuggable_splash_and_backup_render() {
+        let text = |rendered: &Rendered, path: &str| {
+            String::from_utf8_lossy(file(rendered, path)).into_owned()
+        };
+        let build = "app/build.gradle";
+        let lab = render(&template_dir(), &params(ReleaseChannel::Lab)).unwrap();
+        let internal = render(&template_dir(), &params(ReleaseChannel::Internal)).unwrap();
+        let store = render(&template_dir(), &params(ReleaseChannel::Store)).unwrap();
+        let panel = render(&template_dir(), &params(ReleaseChannel::Panel)).unwrap();
+        golden("app-build.store.gradle", file(&store, build));
+        for (rendered, name) in [(&store, "store"), (&panel, "panel")] {
+            assert_eq!(
+                text(&internal, build)
+                    .replace("        internal {", &format!("        {name} {{"))
+                    .replace("signingConfigs.internal", &format!("signingConfigs.{name}")),
+                text(rendered, build),
+                "{name}"
+            );
+            assert_eq!(
+                file(rendered, "app/src/main/AndroidManifest.xml"),
+                file(&internal, "app/src/main/AndroidManifest.xml")
+            );
+        }
+        let nodebug = render(
+            &template_dir(),
+            &Params {
+                no_debuggable: true,
+                ..params(ReleaseChannel::Lab)
+            },
+        )
+        .unwrap();
+        golden("app-build.lab-nodebug.gradle", file(&nodebug, build));
+        assert_eq!(
+            text(&lab, build).replace("debuggable true", "debuggable false"),
+            text(&nodebug, build)
+        );
+        assert_eq!(
+            file(&lab, "app/src/main/AndroidManifest.xml"),
+            file(&nodebug, "app/src/main/AndroidManifest.xml")
+        );
+
+        let styles = "app/src/main/res/values/styles.xml";
+        assert_eq!(text(&lab, styles), PLAIN_STYLES);
+        assert_eq!(text(&internal, styles), PLAIN_STYLES);
+        let splash = |background, image| {
+            let rendered = render(
+                &template_dir(),
+                &Params {
+                    splash_background: background,
+                    splash_image: image,
+                    ..params(ReleaseChannel::Lab)
+                },
+            )
+            .unwrap();
+            text(&rendered, styles)
+        };
+        let with_image = splash(true, true);
+        golden("styles.splash.xml", with_image.as_bytes());
+        assert!(with_image.contains("@color/engine_splash_background"));
+        assert!(with_image.contains("windowSplashScreenAnimatedIcon\">@drawable/engine_splash"));
+        let colour_only = splash(true, false);
+        assert!(!colour_only.contains("AnimatedIcon"));
+        assert_eq!(
+            colour_only,
+            PLAIN_STYLES.replace("@android:color/black", "@color/engine_splash_background")
+        );
+
+        let backup = render(
+            &template_dir(),
+            &Params {
+                backup: true,
+                ..params(ReleaseChannel::Lab)
+            },
+        )
+        .unwrap();
+        let manifest = "app/src/main/AndroidManifest.xml";
+        assert_eq!(
+            text(&lab, manifest).replace("allowBackup=\"false\"", "allowBackup=\"true\""),
+            text(&backup, manifest)
+        );
+        let rules = "app/src/main/res/xml/engine_backup_rules.xml";
+        assert_eq!(file(&lab, rules), file(&backup, rules));
     }
 
     /// The merged fragment lands only inside its `{{#if}}` blocks, and an empty one changes nothing.

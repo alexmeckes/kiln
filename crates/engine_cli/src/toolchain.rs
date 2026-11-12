@@ -8,7 +8,7 @@ pub mod feedback;
 pub mod native_authoring;
 mod native_build;
 pub(crate) mod native_play;
-pub(crate) use android::{build_android_player, package_android_apk};
+pub(crate) use android::{build_android_player, features as android_features, package_android_apk};
 mod identity;
 mod settings;
 pub use settings::BuildSettings;

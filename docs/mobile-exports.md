@@ -104,13 +104,19 @@ target/debug/engine export --project /absolute/game \
 ```
 
 `--package dev` is the default and keeps the development APK above. `--channel`
-selects the build type; v0 serves two (`panel` and `store` fail with
-`channel_unsupported`):
+selects the build type; `--package aab` serves all four, `--package project` serves `lab` and
+`internal`:
 
 | Channel | Output | Signing |
 | --- | --- | --- |
-| `lab` | `game.aab` and `game.apk`, a universal APK of the same bundle | Debuggable, signed with `.engine/android-debug.keystore` like the development APK. `package_kind` is `android_apk` (export manifest version 2), and `scripts/check-mobile-player.py`, `check-world-tap.py` and the device-lab acceptance reader accept it beside the version 1 `android_player`. |
-| `internal` | `game.aab` only (`package_kind` `android_bundle`) | Not debuggable. The upload key comes from `ENGINE_ANDROID_UPLOAD_KEYSTORE`, `ENGINE_ANDROID_UPLOAD_STORE_PASSWORD`, `ENGINE_ANDROID_UPLOAD_KEY_ALIAS` and `ENGINE_ANDROID_UPLOAD_KEY_PASSWORD`; a missing name fails with `signing_unavailable` before any build starts and the message names the variable, never a value. |
+| `lab` | `game.aab` and `game.apk`, a universal APK of the same bundle | Debuggable (`--no-debuggable` renders the same build with `debuggable false`; Test Lab and release-like runs pull reports from external files, not with `run-as`), signed with `.engine/android-debug.keystore` like the development APK. `package_kind` is `android_apk` (export manifest version 2), and `scripts/check-mobile-player.py`, `check-world-tap.py` and the device-lab acceptance reader accept it beside the version 1 `android_player`. |
+| `internal`, `panel`, `store` | `game.aab` only (`package_kind` `android_bundle`; the AGP output is `app/build/outputs/bundle/<channel>/app-<channel>.aab`) | Not debuggable. `panel` and `store` are copies of `internal` under their own build type and signing config; Play App Signing binds the first upload key, so only the developer's key may sign a `store` bundle that is uploaded. The upload key comes from `ENGINE_ANDROID_UPLOAD_KEYSTORE`, `ENGINE_ANDROID_UPLOAD_STORE_PASSWORD`, `ENGINE_ANDROID_UPLOAD_KEY_ALIAS` and `ENGINE_ANDROID_UPLOAD_KEY_PASSWORD`; a missing name fails with `signing_unavailable` before any build starts and the message names the variable, never a value. |
+
+Mobile libraries carry the `lab` Cargo feature of `engine_desktop` (the device lab and the D1
+development report) exactly on `--package dev` and on `--channel lab`; `internal`, `panel` and `store`
+compile both out, whatever `EH_FLAG_DEV_DIAGNOSTICS` says. `--package project` follows its
+`--channel`, so the one library serves both rendered variants. The export manifest records the
+choice as `toolchain.features` (and `debuggable`).
 
 The engine never generates an upload key. Play App Signing binds the first key
 uploaded, so keep the developer's key out of test runs. `--build-number` is the
@@ -188,6 +194,25 @@ A game may keep `release/release.toml` (`engine.release@1`; schema in `engine sc
 
 On `internal`, `store` and `panel` a `release.toml` game also needs `release/declared-disclosures.json` (`engine.declared-disclosures@1`): `disclosure_file_missing` without it and `disclosure_undeclared` when an enabled module collects a data type or purpose it does not declare. The export writes `THIRD_PARTY_NOTICES`, `disclosures.json` and the declared file beside the package, and `engine verify-package` re-checks their hashes. [`hosts/modules/README.md`](../hosts/modules/README.md) describes the module format.
 
+REL-5 reads the rest of `release.toml` on Android:
+
+- `[art].android_adaptive` is the file form of `--icon DIR` (both fail `release_identity_conflict`); its
+  `monochrome` is optional and without it the icon has no monochrome layer. `[art].splash` sets the
+  starting theme's `windowSplashScreenBackground` (a `values/engine_splash.xml` colour) and, with
+  `image`, its animated icon (`drawable-xxxhdpi/engine_splash.png`, a square PNG of 432 to 1152 px). A
+  master that is not a square PNG of the right size fails `android_icon` or `android_splash` naming the
+  `art.*` key. `[art].icon` is validated only; the Play listing icon is the developer's Console upload.
+- `[android].backup {include, exclude}` renders `android:allowBackup="true"` and rewrites both backup
+  rule files: one `<include>` or `<exclude>` per directory under `files/`
+  (`[A-Za-z0-9_-]+`, else `release_invalid`).
+- `[channels] restore` fills `--restore`; a disagreeing flag fails `release_identity_conflict`.
+- `[channels].<name>.lab` must be true exactly on `lab` (`lab_channel_mismatch`) and
+  `.signing` must be `development` on `lab` and `upload` or `store` elsewhere (`release_invalid`).
+
+`engine verify-package` adds `lab_feature`, `signing_kind`, `symbols_full`, `billing_major` and
+`size_budget` (bundletool `get-size`; the largest download must be at most 100,000,000 bytes) to a
+version 2 Android package.
+
 ### Predictive back, 16 KB checks and the project route (MH-04b)
 
 The template manifest opts into predictive back. The shell's `OnBackPressedCallback` is enabled only while
@@ -256,7 +281,7 @@ logs `engine-mobile: restore_path=<path>`.
 
 `engine export --target android --restore progress_only` (or `exact`, the default) sets the
 policy in the packaged `desktop.json`; the option is refused for other targets. It is the
-interim source until release manifests carry `restore` (REL-4). The autosave cadence is a
+source of the policy; a release manifest's `[channels] restore` fills it (REL-5). The autosave cadence is a
 fixed 10 s of active time until then.
 
 Each trigger (10 s of active time, every exit from active, a `persistence.flush` request)
@@ -278,8 +303,8 @@ itself.
 The template manifest names `engine_backup_rules.xml` (`fullBackupContent`) and
 `engine_data_extraction_rules.xml` (`dataExtractionRules`); both include only
 `files/saves/` for cloud backup and device transfer, so content caches and exports never
-travel. `android:allowBackup` stays `false` until REL-4's `[android] backup` decides it; with it
-false, the rules govern device transfer on Android 12 and later.
+travel. `android:allowBackup` is `false` unless `release.toml` declares `[android].backup` (REL-5);
+with it false, the rules govern device transfer on Android 12 and later.
 
 ## Repeatable fixture check
 
