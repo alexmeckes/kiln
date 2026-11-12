@@ -12,5 +12,7 @@ pub mod mobile_device_loss;
 #[path = "mobile_saves.rs"]
 pub mod mobile_saves;
 
+// REL-5: the lab injection it drives is compiled out of store builds, so the module needs `lab`.
+#[cfg(feature = "lab")]
 #[path = "mobile_presentation_faults.rs"]
 pub mod mobile_presentation_faults;
