@@ -27,6 +27,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -50,6 +51,8 @@ pub(crate) type CommitBasis = engine_platform::durable::DurableView;
 const MAX_QUEUE_MESSAGES: usize = 256;
 /// B2: the journal beside the slot records.
 const JOURNAL_FILE: &str = "platform.journal";
+/// B5: a failed journal image that nothing newer supersedes is retried at most this often.
+const JOURNAL_RETRY: Duration = Duration::from_millis(1_000);
 
 /// The launch facts of an attach; `previous_exit` stays unknown until MH-07.
 fn launch(cold: bool) -> LaunchInfo {
@@ -97,8 +100,10 @@ impl PlatformProvider for NoModules {
 /// (EI-681), so the host is not `Send` although the handle moves from the prepare thread to
 /// the binding thread (T2).
 struct SendHost(PlatformHost);
-// SAFETY: the only non-auto-`Send` part of `PlatformHost` is its provider, which here is always
-// `NoModules` (a `Vec` of owned events); the driver holds no `Rc`, cell or raw pointer.
+// SAFETY: the only non-auto-`Send` part of `PlatformHost` is its provider. Outside tests it is
+// always `NoModules` (a `Vec` of owned events); the driver holds no `Rc`, cell or raw pointer.
+// Under `cfg(test)` it may be a single-threaded mock (`Services::with_provider`), and tests never
+// move `Services` across threads.
 unsafe impl Send for SendHost {}
 impl std::ops::Deref for SendHost {
     type Target = PlatformHost;
@@ -133,10 +138,17 @@ pub(crate) struct Services {
     clock_samples: u32,
     last_clock: Option<ClockSample>,
     held_clock: Option<ClockSample>,
-    /// A journal image whose write failed, kept for the next `write_journal`.
+    /// A journal image whose write failed, kept for the next attempt.
     unwritten: Option<JournalWrite>,
+    /// When the last journal write failed: `flush_journal` retries `unwritten` at most once per
+    /// `JOURNAL_RETRY` after it (B5).
+    failed_at: Option<Instant>,
+    /// The monotonic clock of that throttle; tests inject their own.
+    now: fn() -> Instant,
     journal_version: Option<u64>,
     journal_failures: u32,
+    /// Successful journal writes by this handle, from any path.
+    journal_writes: u64,
     dropped: u32,
 }
 
@@ -173,6 +185,29 @@ fn clock_fact(sample: &EhClockSample) -> Option<ClockSample> {
 
 impl Services {
     pub fn new(data_dir: &Path, info: &HostInfo) -> Result<Self> {
+        Self::build(
+            data_dir,
+            info,
+            Bindings::default(),
+            Box::new(NoModules::default()),
+        )
+    }
+    /// A handle around a test provider (MH-07b), with the bindings its requests resolve through.
+    #[cfg(test)]
+    pub(crate) fn with_provider(
+        data_dir: &Path,
+        info: &HostInfo,
+        bindings: Bindings,
+        provider: Box<dyn PlatformProvider>,
+    ) -> Result<Self> {
+        Self::build(data_dir, info, bindings, provider)
+    }
+    fn build(
+        data_dir: &Path,
+        info: &HostInfo,
+        bindings: Bindings,
+        provider: Box<dyn PlatformProvider>,
+    ) -> Result<Self> {
         let saves_dir = data_dir.join("saves");
         let (platform, platform_name) = match info.platform {
             EH_PLATFORM_IOS => (Platform::Ios, "ios"),
@@ -195,7 +230,7 @@ impl Services {
                 Profile::Release
             },
             budget_messages: 8,
-            bindings: Bindings::default(),
+            bindings,
             app: AppInfo {
                 app_version: info.app_version.clone(),
                 build: info.build,
@@ -213,8 +248,7 @@ impl Services {
         };
         // An unreadable or corrupt journal gives a fresh one inside the driver.
         let journal = fs::read(saves_dir.join(JOURNAL_FILE)).ok();
-        let mut host = PlatformHost::new(config, journal, Box::new(NoModules::default()))
-            .map_err(|e| e.to_string())?;
+        let mut host = PlatformHost::new(config, journal, provider).map_err(|e| e.to_string())?;
         // L1: a new handle starts INACTIVE.
         host.host_fact(HostFact::Lifecycle(Lifecycle::Inactive));
         Ok(Self {
@@ -232,8 +266,11 @@ impl Services {
             last_clock: None,
             held_clock: None,
             unwritten: None,
+            failed_at: None,
+            now: Instant::now,
             journal_version: None,
             journal_failures: 0,
+            journal_writes: 0,
             dropped: 0,
         })
     }
@@ -282,7 +319,8 @@ impl Services {
         self.dropped += 1;
         Ok(EH_OK)
     }
-    /// H3: every frame, every state.
+    /// H3: every frame, every state, and every `engine_host_poll`. A grant the provider delivers
+    /// here is on disk before the call returns (B5).
     pub fn pump(&mut self, world: &EngineWorld, host_ms: u64, cb: &mut Callbacks) -> Result<()> {
         if std::mem::take(&mut self.dropped) > 0 {
             cb.log(
@@ -293,6 +331,7 @@ impl Services {
         if self.attached {
             self.host.pump(world, host_ms).map_err(|e| e.to_string())?;
         }
+        self.flush_journal();
         Ok(())
     }
     pub fn before_step(
@@ -325,12 +364,16 @@ impl Services {
                 .after_step(world, host_ms)
                 .map_err(|e| e.to_string())?;
         }
+        // A grant `before_step` polled mid-frame (B5).
+        self.flush_journal();
         Ok(())
     }
     pub fn step_failed(&mut self) {
         if self.attached {
             self.host.step_failed();
         }
+        // A grant polled by the faulted step's `before_step`: this handle never polls again.
+        self.flush_journal();
     }
     pub fn suspend(&mut self, world: &EngineWorld) -> Result<()> {
         if self.attached {
@@ -454,6 +497,32 @@ impl Services {
         }) else {
             return;
         };
+        self.persist_journal(image, failing);
+    }
+    /// B5: the journal image the driver offers, written before the frame or poll call that
+    /// journaled it returns. It never stats the file and never seeds it (the three MH-07 points
+    /// do); a clean journal costs the driver's dirty check and one `Option` check. A failed image
+    /// is retried when a newer one supersedes it, otherwise at most once per `JOURNAL_RETRY`.
+    fn flush_journal(&mut self) {
+        let failing = self.unwritten.is_some();
+        let fresh = self.host.take_journal_write();
+        if fresh.is_none() && !(failing && self.retry_due()) {
+            return;
+        }
+        // A fresh image supersedes the failed one.
+        let Some(image) = fresh.or_else(|| self.unwritten.take()) else {
+            return;
+        };
+        self.unwritten = None;
+        self.persist_journal(image, failing);
+    }
+    fn retry_due(&self) -> bool {
+        self.failed_at
+            .is_none_or(|at| (self.now)().saturating_duration_since(at) >= JOURNAL_RETRY)
+    }
+    /// Write `image` atomically into `saves/` and record the outcome. A failure keeps the image
+    /// and is counted; only the first failure of a failing run is logged.
+    fn persist_journal(&mut self, image: JournalWrite, failing: bool) {
         let written = fs::create_dir_all(&self.saves_dir)
             .map_err(|e| e.to_string())
             .and_then(|()| {
@@ -463,12 +532,15 @@ impl Services {
             Ok(()) => {
                 self.host.journal_persisted(image.version);
                 self.journal_version = Some(image.version);
+                self.journal_writes += 1;
+                self.failed_at = None;
             }
             Err(error) => {
                 if !failing {
                     eprintln!("engine-mobile: journal write failed: {error}");
                 }
                 self.journal_failures += 1;
+                self.failed_at = Some((self.now)());
                 self.unwritten = Some(image);
             }
         }
@@ -482,6 +554,7 @@ impl Services {
             "last_clock": self.last_clock,
             "journal_version": self.journal_version,
             "journal_failures": self.journal_failures,
+            "journal_writes": self.journal_writes,
         })
     }
 }

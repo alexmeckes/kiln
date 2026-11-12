@@ -98,7 +98,7 @@ journal read at `Services::new` and its write).
 | --- | --- | --- | --- |
 | EI-425 superseded-redelivery seq gap stalls a restored world | high (re-rated) | MH-11, MH-13 rules | Fixed on this branch; contract note on J9's wording |
 | EI-442 property oracle blind to a double reward per show | low | — | Oracle fixed on this branch (note added) |
-| EI-790 MobileCore journal cadence: unbounded wait outside ACTIVE, reward lost on a kill | high | MH-07b, MH-09a, MH-11, MH-13 | New; fix package MH-07b (`services.rs` is frozen `src` here) |
+| EI-790 MobileCore journal cadence: unbounded wait outside ACTIVE, reward lost on a kill | high | MH-07b, MH-09a, MH-11, MH-13 | New; fix package MH-07b (`services.rs` is frozen `src` here). Fixed by MH-07b. |
 | EI-791 MobileCore has no deterministic entropy seam | low | MH-09a | New; M5 proven at the engine level instead |
 | EI-792 I11 tests compare caps against the constants | low | — | New; closed on this branch by the literal pin test |
 | EI-793 MobileCore's lane cannot be widened through the ABI | low | — | New; driver half covers the composition |
