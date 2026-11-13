@@ -1969,7 +1969,20 @@ impl NativeUi {
         }
     }
 
+    /// One step's UI input with the whole input lane: 31 messages and 48 KiB.
     pub fn take_input(&mut self, world: &EngineWorld) -> Result<InputState, String> {
+        self.take_input_capped(world, 31, 48 * 1024)
+    }
+
+    /// `take_input` with an explicit message and byte budget for the drag and widget messages.
+    /// MobileCore passes 23 messages and 40 KiB while a host channel is registered (the platform
+    /// reserves 8 messages and 16 KiB, `docs/mobile-hosts.md` B4).
+    pub fn take_input_capped(
+        &mut self,
+        world: &EngineWorld,
+        messages: usize,
+        bytes: usize,
+    ) -> Result<InputState, String> {
         let mut layout = engine_features::resolve_world_ui_layout_projected(
             world,
             &UiLayoutRequest {
@@ -2087,8 +2100,8 @@ impl NativeUi {
             .map_err(|error| error.to_string())?
             .len();
         input.messages.extend(self.widgets.messages(
-            31 - input.messages.len(),
-            (48 * 1024usize).saturating_sub(drag_bytes),
+            messages.saturating_sub(input.messages.len()),
+            bytes.saturating_sub(drag_bytes),
         )?);
         input.validate()?;
         self.pending_controls.clear();

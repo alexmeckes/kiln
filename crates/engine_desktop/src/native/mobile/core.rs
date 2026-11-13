@@ -16,7 +16,7 @@ use super::{
     pacing::{FrameDecision, Pacing},
     quality::{Quality, QualityFrame},
     saves::{Restored, Saves},
-    services::{HostInfo, Services},
+    services::{HostInfo, Services, entropy_override},
     share::Share,
     touch,
     ui_scale::UiScale,
@@ -237,6 +237,19 @@ pub(crate) enum Prepared {
     /// A headless lab run finished inside prepare (F1).
     LabComplete,
 }
+impl Prepared {
+    /// B10 (`debug_platform_mock`): rebuild the prepared handle's platform services before the
+    /// binding call.
+    pub(crate) fn debug_platform_mock(&mut self, json: &str) -> Result<()> {
+        match self {
+            Prepared::Ready(ready) => {
+                ready.services = ready.services.debug_mock(json)?;
+                Ok(())
+            }
+            Prepared::LabComplete => Err("the lab run completed in prepare".into()),
+        }
+    }
+}
 pub(crate) struct Ready {
     config: Config,
     package: VerifiedPackage,
@@ -315,6 +328,15 @@ fn validation_policy(dev: bool) -> Result<ValidationPolicy> {
     }
 }
 
+/// EI-791, same gate as `validation_policy`: with development diagnostics on,
+/// `ENGINE_PLATFORM_ENTROPY` (32 hex digits) fixes the platform driver's entropy.
+fn platform_entropy(dev: bool) -> Result<Option<[u8; 16]>> {
+    entropy_override(
+        dev,
+        std::env::var("ENGINE_PLATFORM_ENTROPY").ok().as_deref(),
+    )
+}
+
 /// A7: everything `engine_host_prepare` does after the configuration is validated. Runs on any
 /// thread and fires no callback.
 pub(crate) fn prepare(config: Config) -> Result<Prepared> {
@@ -372,6 +394,19 @@ fn prepare_in(mut config: Config, root: &Path) -> Result<Prepared> {
         device_model: config.device_model.clone(),
         locale: config.locale.clone(),
         modules_json: config.modules_json.clone(),
+        // PS-6a: an allowed payload, hash-checked with the rest of the package.
+        platform_json: if package
+            .config
+            .payloads
+            .iter()
+            .any(|p| p.path == "platform.json")
+        {
+            Some(package.read_payload("platform.json")?.to_vec())
+        } else {
+            None
+        },
+        previous_exit: saves.previous_exit().map(str::to_owned),
+        entropy: platform_entropy(config.flags & EH_FLAG_DEV_DIAGNOSTICS != 0)?,
     };
     let services = Services::new(root, &info)?;
     let initial_checkpoint = runtime.engine().checkpoint()?;
@@ -560,6 +595,8 @@ pub(crate) struct Host {
     last_render_at: Option<Instant>,
     environment: EhEnvironment,
     probe: Option<Vec<&'static str>>,
+    /// F3, EI-801: the quarantine came from a panic, so `poll` no longer pumps the services.
+    panicked: bool,
 }
 
 impl Host {
@@ -621,6 +658,7 @@ impl Host {
             last_render_at: None,
             environment,
             probe: None,
+            panicked: false,
         };
         faults::lock(&host.faults).inject(&host.diag.lab.presentation_fault_kinds());
         host.saves.set_wake(host.cb.wake_handle());
@@ -672,6 +710,9 @@ impl Host {
     /// F2: quarantine the runtime. The report is written first, then the devices are released and
     /// the shell is told once.
     pub fn fail(&mut self, code: FaultCode, message: &str, options: u32) {
+        if matches!(code, FaultCode::Panic) {
+            self.panicked = true;
+        }
         if self.phase == HandlePhase::Faulted {
             return;
         }
@@ -989,7 +1030,8 @@ impl Host {
                 }
                 Step::SuspendServices => {
                     if saving {
-                        self.services.suspend(self.runtime.engine().world())?;
+                        self.services
+                            .suspend(self.runtime.engine().world(), &mut self.cb)?;
                     }
                 }
                 Step::SetMixer => {
@@ -1390,10 +1432,23 @@ impl Host {
         self.cb.rearm_wake();
         self.cb.flush_logs();
         let host_ms = self.last_frame_s.map_or(0, |t| (t * 1000.) as u64);
-        if self.phase != HandlePhase::Faulted {
+        // F3, EI-801: after a `runtime_error` the queue still drains and grants are journaled;
+        // a faulted runtime is never saved (F2). After a panic nothing runs.
+        if !self.panicked {
             self.services
                 .pump(self.runtime.engine().world(), host_ms, &mut self.cb)?;
+        }
+        if self.phase != HandlePhase::Faulted {
             self.saves.poll(&mut self.services)?;
+        }
+        // L2: in OBSCURED no frames run, so the overlay closes (or opens) here.
+        if self.overlay_open() != (self.lifecycle.effective() == Effective::Obscured) {
+            let transition = self.lifecycle.transition(
+                self.lifecycle.os(),
+                self.overlay_open(),
+                self.surface.source.is_some(),
+            );
+            self.run_transition(transition)?;
         }
         self.update_callbacks();
         Ok(())
@@ -1539,7 +1594,14 @@ impl Host {
             stage!(self, "H7");
             stage!(self, "H7.1");
             touch::refresh(devices, &view, self.runtime.paused())?;
-            let ui = devices.ui.take_input(self.runtime.engine().world())?;
+            // B4: native UI keeps to 23 messages and 40 KiB beside the platform reservation.
+            let ui = if self.runtime.engine().host_channels().is_empty() {
+                devices.ui.take_input(self.runtime.engine().world())?
+            } else {
+                devices
+                    .ui
+                    .take_input_capped(self.runtime.engine().world(), 23, 40 * 1024)?
+            };
             devices.input.set_modal_captured(devices.ui.modal_active());
             let sampled = devices.input.sample(
                 self.runtime.engine().world(),
