@@ -566,7 +566,8 @@ pub(crate) struct Host {
     diag: Diagnostics,
     lifecycle: Lifecycle,
     pacing: Pacing,
-    /// `UiPaint.changed` of this callback's rendered frame; `None` on a Skip frame.
+    /// `UiPaint.changed` of this callback's rendered frame; `None` when it presented nothing (a
+    /// Skip frame or an early return). Reset at H2.
     ui_changed: Option<bool>,
     quality: Quality,
     ui_scale: UiScale,
@@ -706,6 +707,12 @@ impl Host {
     /// re-admission is parked and H5 retries it each frame (L8).
     pub fn has_devices(&self) -> bool {
         self.devices.is_some() || self.parked.is_some()
+    }
+    /// Whether the latest `frame` presented: the winit dev route has no display link, so it
+    /// bounds the callbacks that did not (MH-08 R1).
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    pub fn frame_presented(&self) -> bool {
+        self.ui_changed.is_some()
     }
 
     // ---- faults and reports -------------------------------------------------------------
@@ -1483,7 +1490,7 @@ impl Host {
         self.pacing.observe(
             t,
             engine_features::presentation_activity::mode(self.runtime.engine().world()),
-            self.ui_changed.take(),
+            self.ui_changed,
         );
         self.update_callbacks();
         Ok(())
