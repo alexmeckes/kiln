@@ -27,6 +27,7 @@ pub mod navigation;
 pub mod navigation2d;
 pub mod network;
 mod network_proxy;
+pub mod platform;
 pub mod play;
 pub mod profile;
 pub mod progress;
@@ -145,6 +146,13 @@ pub enum Command {
     },
     /// Inspect, migrate or verify durable progress in an isolated current runtime.
     Progress {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// Inspect the platform-services contract, bindings and mock device of the selected application.
+    Platform {
         #[arg(long, default_value = ".")]
         project: PathBuf,
         #[arg(long)]
@@ -628,6 +636,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "profile_limits": profile::limits(),
             "progress_limits": progress::limits(),
             "progress_schema": progress::request_schema(),
+            "platform_limits": platform::limits(),
+            "platform_schema": platform::request_schema(),
             "native_authoring_schema": toolchain::native_authoring::request_schema(),
             "transaction_limits": transaction::limits(),
             "validation_catalog": catalog_revision(),
@@ -688,6 +698,13 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "progress.prepare",
                 "progress.verify",
                 "progress.capture",
+                "platform.catalog",
+                "platform.schema",
+                "platform.inspect",
+                "platform.validate_event",
+                "platform.bindings_template",
+                "platform.journal",
+                "platform.simulate",
                 "audio.inspect",
                 "audio.preview",
                 "sequence.inspect",
@@ -843,6 +860,12 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::Progress { project, request } => {
             project::Project::open(&project)?.progress(progress::ProgressRequest::from_json(
                 &read_bounded(&request, progress::MAX_REQUEST_BYTES as u64)?,
+            )?)
+        }
+        Command::Platform { project, request } => {
+            project::Project::open(&project)?.platform(platform::PlatformRequest::from_json(
+                &read_bounded(&request, platform::MAX_REQUEST_BYTES as u64)
+                    .map_err(platform::oversize)?,
             )?)
         }
         Command::Audio { project, request } => project::Project::open(&project)?.audio(

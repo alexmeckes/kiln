@@ -1298,16 +1298,17 @@ impl DeviceLife {
 
     /// Stop the faults and let the game and the driver finish: drain the inbox, save so the
     /// driver can finish what was granted, and wait until nothing is left to do. Then run the
-    /// final checks.
+    /// final checks. The `drain` press is the stand-in game's: it is pressed only on frames
+    /// where the running engine registers that action (EI-844).
     pub fn settle(&mut self) -> Result<(), MockError> {
         self.ensure_running()?;
         let mut settled = false;
         for i in 0..SETTLE_LIMIT {
-            let actions: &[String] = if i % 2 == 0 {
-                &["drain".to_owned()]
-            } else {
-                &[]
-            };
+            let drain = i % 2 == 0
+                && self
+                    .engine()
+                    .is_some_and(|engine| engine.world().has_action("drain"));
+            let actions: &[String] = if drain { &["drain".to_owned()] } else { &[] };
             if i % 24 == 6 {
                 self.capture(SaveMode::Commit);
             }

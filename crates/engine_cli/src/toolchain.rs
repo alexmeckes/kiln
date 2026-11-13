@@ -1499,6 +1499,9 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         "progress" => {
             project.progress(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
+        "platform" => {
+            project.platform(serde_json::from_value(args).map_err(crate::serialization_error)?)
+        }
         "profile" => {
             project.profile(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }

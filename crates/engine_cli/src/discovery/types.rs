@@ -13,6 +13,8 @@ pub enum DiscoveryKind {
     Operation,
     Recipe,
     NumericType,
+    HostChannel,
+    Extension,
 }
 
 /// Page position in one exact catalog and selection. This is not a scene guard.
