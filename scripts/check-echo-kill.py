@@ -7,13 +7,15 @@
 `APK` is a lab export of the platform fixture with `core.router` and `lab.echo` enabled. The script
 installs it, taps `Watch ad` once, presses HOME as soon as `lab.echo` logs the show, and then asserts:
 
-  * the reward the echo module sends while the app is in BACKGROUND is journaled there: the journal's
-    `next_seq` (it grows only when a grant is journaled) rises within 2 s of the `sent` line, after the
-    exit save landed;
+  * the reward the echo module sends while the app is in the OS background is journaled there: the
+    journal's `next_seq` (it grows only when a grant is journaled; baseline taken right after HOME, with
+    no `sent` line yet) rises within 2 s of the `sent` line. The open show holds the overlay, so the host is
+    OBSCURED and runs no frame: the growth is the shell's poll after the delivered batch. The exit save
+    (last_exit background_saved, renderer null, coins 0) is observed after the reward;
   * after a force-stop and relaunch the coins are 10, and still 10 three seconds later (granted once).
 
-Exit codes: 0 passed, 1 failed, 2 a device problem or an inconclusive run (the reward was sent before
-the baseline: rerun with a longer --delay-ms). Writes report.json, the report snapshots and logcat.txt
+Exit codes: 0 passed, 1 failed, 2 a device problem or an inconclusive run (the reward was already sent at
+the HOME baseline: rerun with a longer --delay-ms). Writes report.json, the report snapshots and logcat.txt
 to NEW_DIR. Only the allowlisted fixture app id is installed, cleared or uninstalled.
 """
 import argparse
@@ -178,25 +180,17 @@ def main():
             raise AssertionError('the tap did not reach lab.echo: no ads.show line within 15 s')
         adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
         report['home_after_ms'] = round((time.monotonic() - seen) * 1000)
-        report['stage'] = 'background'
-        background = wait_report(lambda r: not r.get('focused') and r.get('renderer') is None, 'background')
-        if coins_of(background) != 0:
-            raise AssertionError(f'coins {coins_of(background)} at background, expected 0 (the reward was not yet sent)')
-
-        report['stage'] = 'journal'
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            if host_state().get('last_exit') == 'background_saved':
-                break
-            time.sleep(0.25)
-        else:
-            raise TimeoutError('the exit save did not land within 10 s')
-        if SENT_LINE in logcat_since():
-            report['blocked'] = 'inconclusive'
-            report['stage'] = 'baseline'
-            raise Blocked('inconclusive', 'the reward was sent before the baseline; rerun with a longer --delay-ms')
+        report['stage'] = 'baseline'
+        wait_report(lambda r: not r.get('focused'), 'home')
+        # Only Journal::add_grant raises next_seq, so the exit save cannot move the baseline. The open show
+        # holds the L2 overlay, so the host stays OBSCURED (no frame, no exit save) until the reward lands.
         baseline = journal_seq()
         report['journal_seq']['baseline'] = baseline
+        if SENT_LINE in logcat_since():
+            report['blocked'] = 'inconclusive'
+            raise Blocked('inconclusive', 'the reward was sent before the baseline; rerun with a longer --delay-ms')
+
+        report['stage'] = 'journal'
         sent = wait_line(SENT_LINE, args.delay_ms / 1000 + 5)
         if sent is None:
             raise AssertionError('lab.echo never sent the reward')
@@ -212,6 +206,12 @@ def main():
         report['journal_seq']['after'] = grown if grown is not None else journal_seq()
         if grown is None:
             raise AssertionError('the BACKGROUND reward was not journaled (B5)')
+
+        report['stage'] = 'background'
+        background = wait_report(lambda r: not r.get('focused') and r.get('renderer') is None
+                                 and host_state().get('last_exit') == 'background_saved', 'background', 15)
+        if coins_of(background) != 0:
+            raise AssertionError(f'coins {coins_of(background)} at background, expected 0 (no frame runs there)')
 
         report['stage'] = 'relaunch'
         adb('shell', 'am', 'force-stop', app)
