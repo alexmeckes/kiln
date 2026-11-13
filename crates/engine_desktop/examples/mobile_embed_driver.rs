@@ -5,12 +5,20 @@
 //! It is the builders' inner loop and never mobile-host evidence.
 //!
 //! `cargo run -p engine_desktop --features mobile --example mobile_embed_driver -- --content DIR
-//! --data-dir DIR --tape FILE --output NEW_DIR [--release]`
+//! --data-dir DIR --tape FILE --output NEW_DIR [--release] [--factory arena|platform-mobile]`
 //!
 //! `EhConfig.flags` comes from the tape's `flags` (default `EH_FLAG_DEV_DIAGNOSTICS`, so the
 //! development reports exist); `--release` passes 0, a release build, which writes no report.
+//!
+//! `--factory` picks the game factory once, before the first prepare (W7): `arena` (default) is
+//! the bundled Arena, `platform-mobile` the game of `examples/platform-fixture-mobile/`. A tape's
+//! optional `platform_mock` (a `{policy, platform}` JSON file beside the tape) is applied with
+//! `debug_platform_mock` after every prepare, before the binding call (B10); its optional
+//! `entropy` (32 hex digits) becomes `ENGINE_PLATFORM_ENTROPY` before every prepare, with the
+//! prepare ordinal XORed into the last byte so a relaunch gets a new session id (EI-791).
 use engine_desktop::native::mobile::ffi::{
-    EhCallbacks, EhClockSample, EhConfig, EngineHost, debug_lose_device, debug_report,
+    EhCallbacks, EhClockSample, EhConfig, EngineHost, debug_lose_device, debug_platform_mock,
+    debug_report,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,10 +27,36 @@ use std::{
     fs,
     path::{Path, PathBuf},
     ptr,
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 
-engine_desktop::engine_host_exports!(None);
+#[allow(dead_code)]
+#[path = "../../../examples/platform-fixture-mobile/game/src/lib.rs"]
+mod platform_mobile;
+
+/// `--factory platform-mobile`: set once, before the first prepare.
+static PLATFORM_MOBILE: OnceLock<bool> = OnceLock::new();
+/// The exported package's `application_identity`: `engine build` compiles the project's game with
+/// `ENGINE_PROJECT_BUILD_ID`, which this example's `#[path]` copy of the game never sees.
+static IDENTITY: OnceLock<String> = OnceLock::new();
+/// The mobile fixture's factory under the package's application identity.
+fn platform_mobile_application() -> Result<engine_core::EngineBuilder, String> {
+    let mut builder = platform_mobile::application()?;
+    if let Some(identity) = IDENTITY.get() {
+        builder.set_application_identity(identity)?;
+    }
+    Ok(builder)
+}
+/// One factory per run (W7): the mobile fixture's, or none (the bundled Arena).
+fn factory() -> Option<engine_runtime::ApplicationFactory> {
+    PLATFORM_MOBILE
+        .get()
+        .copied()
+        .unwrap_or(false)
+        .then_some(platform_mobile_application as engine_runtime::ApplicationFactory)
+}
+
+engine_desktop::engine_host_exports!(factory());
 
 const MAX_TAPE_BYTES: u64 = 1024 * 1024;
 const MAX_STEPS: usize = 100_000;
@@ -50,6 +84,12 @@ struct Tape {
     #[serde(default = "dev_diagnostics")]
     flags: u32,
     surface: Surface,
+    /// A `{policy, platform}` JSON file, relative to the tape, for `debug_platform_mock`.
+    #[serde(default)]
+    platform_mock: Option<PathBuf>,
+    /// 32 hex digits for `ENGINE_PLATFORM_ENTROPY`.
+    #[serde(default)]
+    entropy: Option<String>,
     steps: Vec<Value>,
 }
 fn dev_diagnostics() -> u32 {
@@ -269,10 +309,19 @@ fn run() -> Result<bool, String> {
     let mut args = std::env::args().skip(1);
     let (mut content, mut data, mut tape_path, mut output) = (None, None, None, None);
     let mut release = false;
+    let mut platform_mobile = false;
     while let Some(arg) = args.next() {
         let slot = match arg.as_str() {
             "--release" => {
                 release = true;
+                continue;
+            }
+            "--factory" => {
+                platform_mobile = match args.next().as_deref() {
+                    Some("arena") => false,
+                    Some("platform-mobile") => true,
+                    other => return Err(format!("unknown factory {other:?}")),
+                };
                 continue;
             }
             "--content" => &mut content,
@@ -299,11 +348,38 @@ fn run() -> Result<bool, String> {
     if tape.format != "engine.embed-tape@1" || tape.steps.len() > MAX_STEPS {
         return Err("unsupported tape format or too many steps".into());
     }
+    let _ = PLATFORM_MOBILE.set(platform_mobile);
+    let platform_mock = match &tape.platform_mock {
+        Some(path) => {
+            let path = tape_path.parent().unwrap_or(Path::new(".")).join(path);
+            Some(fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?)
+        }
+        None => None,
+    };
+    let entropy = match &tape.entropy {
+        Some(hex) if hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            Some(hex.to_ascii_lowercase())
+        }
+        Some(_) => return Err("tape entropy must be 32 hex digits".into()),
+        None => None,
+    };
+    let mut prepares: u8 = 0;
     fs::create_dir_all(&output).map_err(|e| e.to_string())?;
     let output = fs::canonicalize(output).map_err(|e| e.to_string())?;
     let content = fs::canonicalize(content).map_err(|e| e.to_string())?;
     fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     copy_dir(&content, &output.join("export/resources"))?;
+    if platform_mobile {
+        let manifest: Value = serde_json::from_slice(
+            &fs::read(content.join("player/export-manifest.json")).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        if let Some(identity) =
+            manifest["game_module_bindings"]["catalog"]["application_identity"].as_str()
+        {
+            let _ = IDENTITY.set(identity.to_owned());
+        }
+    }
 
     let shell = Box::<Shell>::default();
     let strings: Vec<CString> = [
@@ -361,12 +437,27 @@ fn run() -> Result<bool, String> {
         let status = unsafe {
             match op {
                 Op::Prepare => {
+                    if let Some(hex) = &entropy {
+                        let last = u8::from_str_radix(&hex[30..], 16).unwrap_or(0) ^ prepares;
+                        // SAFETY: this driver is single-threaded; prepare reads it on this thread.
+                        std::env::set_var(
+                            "ENGINE_PLATFORM_ENTROPY",
+                            format!("{}{last:02x}", &hex[..30]),
+                        );
+                    }
+                    prepares = prepares.wrapping_add(1);
                     let mut error = [0 as c_char; 512];
                     let mut out = ptr::null_mut();
-                    let status =
+                    let mut status =
                         engine_host_prepare(&config, &mut out, error.as_mut_ptr(), error.len());
                     if status == 0 {
                         host = out;
+                        if let Some(json) = &platform_mock
+                            && !debug_platform_mock(host, json)
+                        {
+                            eprintln!("platform_mock: {}", last_error(host));
+                            status = 1;
+                        }
                     } else {
                         if expect == 0 {
                             eprintln!("prepare: {}", text(error.as_ptr()));
