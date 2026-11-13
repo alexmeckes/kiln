@@ -184,6 +184,11 @@ lines, but does not allocate paint fragments or report strings. Public text/layo
 queries still return complete reports. Shaped and bitmap text retain their full
 measurement path; no layout result is cached across queries or ticks.
 
+Bundled span normalization borrows the source string when it contains no carriage
+returns or tabs. Otherwise it runs only the required replacements, folding CRLF/CR
+to LF and expanding tabs to four spaces. The existing control-character and expanded
+byte-limit checks still run in the same order; normalization retains no state.
+
 `measure_ui_text` returns font identity, plain text, intrinsic size, unwrapped
 width, line count, truncation, missing-glyph count and positioned styled fragments.
 Resolved UI elements include this `text` report with padding and scroll applied

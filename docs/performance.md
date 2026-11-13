@@ -1,5 +1,41 @@
 # Web packaging and performance evidence
 
+## Borrowed text normalization — 2026-11-13
+
+Bundled scalar text no longer creates three intermediate normalization strings
+for every measured span. Text without CR or tabs borrows its original bytes;
+changed text runs only the required replacements. CRLF/CR, tabs, Unicode and
+validation order retain the original behavior. The optimization applies to full reports and
+internal dimensions-only measurement, without adding retained state.
+
+The comparison reuses the same four-node UI fixture and
+`scripts/compare-ui-text-work.py` protocol described below. Baseline and candidate
+binaries use identical fixture sources. Allocation instrumentation is separate
+from timing; complete reports and initial/final checkpoints must match. Native
+and Wasm conformance also compares all 12 layout reports, 12 text measurements
+and six saved-continuation checkpoints. The normalization oracle compares the
+original three replacements against all 19,608 short strings over ASCII,
+Unicode, CR/LF, tab and control characters, plus long and expanded-byte boundaries.
+
+Five alternating pairs with the final standard-library search path measured:
+
+| Operation | Allocation calls before → after | Requested bytes before → after |
+| --- | --- | --- |
+| World validation | 481 → 469 | 86,096 → 85,652 |
+| Complete layout query | 257 → 224 | 105,086 → 103,796 |
+| Ordinary tick | 2,485 → 2,473 | 280,201 → 279,757 |
+
+Layout's median elapsed time fell 4.9% (0.109791 to 0.104417 ms), improving in four
+of five pairs. Validation's median rose 3.0%; the tick median fell 0.4%, with
+individual regressions in both. These busy-host results establish lower allocation
+work and exact output, not a general frame-time improvement. Ordinary unchanged
+spans are the fast path; CR/tab-heavy text is not promised a speedup.
+
+The [acceptance record](ui-normalization-acceptance.json) identifies the final
+sources and executable pair, summarizes every pair and points to full retained
+samples. The isolated normalization probe is diagnostic only; it does not measure
+whole-frame or GPU performance.
+
 ## Dimensions-only text sizing — 2026-11-13
 
 Intrinsic UI sizing and automatic height now request only dimensions for bundled

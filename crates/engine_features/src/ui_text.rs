@@ -6,6 +6,7 @@ use serde_json::json;
 mod font_metrics;
 #[cfg(test)]
 mod metrics_tests;
+mod normalize;
 use font_metrics::bundled_metrics;
 
 pub const UI_TEXT: &str = "engine.ui_text@1";
@@ -272,11 +273,7 @@ fn measure<const REPORT: bool>(
         // as the authored leading. Each run retains its own glyph metrics.
         let natural = f32::from(metrics.line_units) * scale;
         let line_height = (size * text.line_height).max(natural);
-        let normalized = span
-            .text
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .replace('\t', "    ");
+        let normalized = normalize::normalize(&span.text);
         if normalized.chars().any(|ch| ch.is_control() && ch != '\n') {
             return Err("UI text contains unsupported control characters".into());
         }
