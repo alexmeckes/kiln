@@ -1,6 +1,51 @@
 use super::*;
 
 #[test]
+fn borrowed_plain_text_matches_an_explicit_default_span() {
+    for plain in ["", "\n", "two words\r\n\t\n", "Ω café e\u{301} \u{10ffff}"] {
+        let explicit = UiText {
+            spans: vec![UiTextSpan {
+                text: plain.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for width in [0., 43.25, 32768.] {
+            let fallback =
+                measure_ui_text(&UiText::default(), plain, 19.5, [1.; 4], width).unwrap();
+            let span = measure_ui_text(&explicit, "unused", 19.5, [1.; 4], width).unwrap();
+            assert_eq!(
+                serde_json::to_value(fallback).unwrap(),
+                serde_json::to_value(span).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_spans_ignore_plain_content_but_preserve_its_input_bound() {
+    let text = UiText {
+        spans: vec![UiTextSpan {
+            text: "authored span".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let report = measure_ui_text(&text, "\0", 20., [1.; 4], 100.).unwrap();
+    let expected = measure_ui_text(&text, "", 20., [1.; 4], 100.).unwrap();
+    assert_eq!(
+        serde_json::to_value(report).unwrap(),
+        serde_json::to_value(expected).unwrap()
+    );
+    for measure in [measure::<true>, measure::<false>] {
+        assert_eq!(
+            measure(&text, &"x".repeat(8193), 20., [1.; 4], 100.).unwrap_err(),
+            "Invalid text measurement input"
+        );
+    }
+}
+
+#[test]
 fn dimensions_match_full_reports_at_every_wrap_and_style_boundary() {
     let texts = [
         UiText::default(),

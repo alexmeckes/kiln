@@ -251,17 +251,15 @@ fn measure<const REPORT: bool>(
     {
         return Err("Invalid text measurement input".into());
     }
-    let fallback = [UiTextSpan {
-        text: plain.into(),
-        ..Default::default()
-    }];
-    let spans = if text.spans.is_empty() {
+    let fallback = [UiTextSpan::default()];
+    let use_plain = text.spans.is_empty();
+    let spans = if use_plain {
         &fallback[..]
     } else {
         &text.spans
     };
     let mut glyphs = Vec::new();
-    let mut styles = Vec::new();
+    let mut styles = Vec::with_capacity(spans.len());
     let mut missing = 0;
     let mut plain_text = String::new();
     let mut expanded_bytes = 0;
@@ -273,7 +271,9 @@ fn measure<const REPORT: bool>(
         // as the authored leading. Each run retains its own glyph metrics.
         let natural = f32::from(metrics.line_units) * scale;
         let line_height = (size * text.line_height).max(natural);
-        let normalized = normalize::normalize(&span.text);
+        // The fallback supplies style defaults; its text stays borrowed from the caller.
+        let content = if use_plain { plain } else { &span.text };
+        let normalized = normalize::normalize(content);
         if normalized.chars().any(|ch| ch.is_control() && ch != '\n') {
             return Err("UI text contains unsupported control characters".into());
         }
@@ -281,6 +281,8 @@ fn measure<const REPORT: bool>(
         if REPORT {
             plain_text.push_str(&normalized);
         }
+        // Reserve scalar slots, not UTF-8 bytes, before appending this span's glyphs.
+        glyphs.reserve(normalized.chars().count());
         for character in normalized.chars() {
             let (character, advance) = if character == '\n' {
                 (character, 0.)

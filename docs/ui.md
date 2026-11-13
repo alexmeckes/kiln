@@ -188,6 +188,10 @@ Bundled span normalization borrows the source string when it contains no carriag
 returns or tabs. Otherwise it runs only the required replacements, folding CRLF/CR
 to LF and expanding tabs to four spaces. The existing control-character and expanded
 byte-limit checks still run in the same order; normalization retains no state.
+Plain labels also borrow their fallback text instead of copying it into a span.
+Temporary glyph storage reserves the normalized span's Unicode scalar count,
+and style storage reserves the selected span count. These buffers live only for
+the measurement call; they do not retain text or layout across calls.
 
 `measure_ui_text` returns font identity, plain text, intrinsic size, unwrapped
 width, line count, truncation, missing-glyph count and positioned styled fragments.

@@ -1,5 +1,33 @@
 # Web packaging and performance evidence
 
+## Text measurement scratch buffers — 2026-11-13
+
+Bundled scalar measurement now borrows plain fallback text, reserves glyph slots
+from each normalized span's Unicode scalar count and reserves style slots from
+the selected span count. This avoids per-character vector growth and unnecessary
+fallback copies. Buffers remain local to each call; validation, line breaking,
+floating-point ordering and public reports are unchanged.
+
+Five alternating pairs of the existing four-node UI fixture, using
+`scripts/compare-ui-text-work.py`, passed complete-output and allocation gates:
+
+| Operation | Allocation calls before → after | Requested bytes before → after |
+| --- | --- | --- |
+| World validation | 469 → 457 | 85,652 → 79,253 |
+| Complete layout query | 224 → 191 | 103,796 → 85,033 |
+| Ordinary tick | 2,473 → 2,461 | 279,757 → 273,358 |
+
+Layout requested 18.1% fewer bytes. Elapsed results were mixed: median validation
+time rose 10.2% (0.322583 to 0.355334 ms), layout fell 0.1% (0.161375 to 0.161167 ms)
+and tick time fell 5.0% (0.821000 to 0.779584 ms). Each operation regressed in at
+least one pair. This is an allocation-work improvement on a busy native dev host,
+not an established CPU, live-memory, GPU or frame-rate improvement.
+
+The [acceptance record](ui-scratch-acceptance.json) records every pair, source and
+binary hashes, complete native/Wasm reports and save-continuation checks. The
+comparison uses identical fixture sources and separate allocation/timing samples;
+the dimensions-only section below documents the repeatable build procedure.
+
 ## Borrowed text normalization — 2026-11-13
 
 Bundled scalar text no longer creates three intermediate normalization strings
