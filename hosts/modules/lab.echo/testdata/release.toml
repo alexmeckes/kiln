@@ -1,0 +1,12 @@
+# MH-09b proof: the platform fixture's lab build with the production router and the echo module.
+# Copied into a scratch copy of the platform fixture when the fixture has no release.toml.
+[app]
+id = "com.engine.mobilefixture"
+name = "Mobile Fixture"
+orientation = "portrait"
+
+[channels]
+lab = { lab = true }
+
+[modules]
+enabled = ["core.router", "lab.echo"]

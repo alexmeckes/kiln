@@ -10,9 +10,9 @@ import android.os.Looper
 import android.util.Log
 import android.view.Surface
 import androidx.core.content.FileProvider
+import engine.services.RouterQueue
 import engine.services.ServiceRouter
 import java.io.File
-import java.util.ArrayDeque
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -22,8 +22,9 @@ import java.util.concurrent.TimeUnit
  * a new instance first closes the previous one on the main thread and its prepare waits until the
  * previous prepare, if any, has settled ([takeOver]). It prepares
  * on a single-thread executor (T3), makes `poll` the binding call on the main thread (T2, A9),
- * replays the state the activity reported while prepare ran, and re-posts `EH_BUSY` calls with
- * `Handler.post` (T5, B4). Every method except [send], [postLab] and [Callbacks.wake] runs on the
+ * replays the state the activity reported while prepare ran, and carries module events to the
+ * engine through a [RouterQueue]: send order, `EH_BUSY` retried after a poll, one poll after each
+ * delivered batch (T5, B4, B5). Every method except [send], [postLab] and [Callbacks.wake] runs on the
  * main thread, which is the engine thread (T1).
  */
 internal class EngineHost(
@@ -57,8 +58,22 @@ internal class EngineHost(
     private var insets: Pair<FloatArray, FloatArray>? = null
     private var lifecycle = Eh.INACTIVE
     private var lifecycleSent = -1
-    private val inbound = ArrayDeque<ByteArray>()
-    private var draining = false
+    private val inbound = RouterQueue(
+        deliver = { bytes ->
+            when (val status = EngineNative.serviceEvent(handle, bytes)) {
+                Eh.OK -> RouterQueue.Delivery.ACCEPTED
+                Eh.BUSY -> RouterQueue.Delivery.BUSY
+                else -> {
+                    write(Eh.LOG_WARN, "service event refused ($status)")
+                    RouterQueue.Delivery.REJECTED
+                }
+            }
+        },
+        post = { main.post(it) },
+        poll = { EngineNative.poll(handle) },
+        ready = { phase == Phase.READY },
+        log = { write(Eh.LOG_WARN, it) },
+    )
     private var previousSettled: CountDownLatch? = null
 
     private val callbacks = object : EngineCallbacks {
@@ -149,7 +164,7 @@ internal class EngineHost(
         lifecycleSent = -1
         sendLifecycle()
         // R3: events sent before READY (modules built in onCreate, SDK callbacks) go out now, in order.
-        drain()
+        inbound.drain()
     }
 
     /** A6 belongs to the shell: the previous live instance is closed here, on the main thread, before this one prepares. */
@@ -315,41 +330,14 @@ internal class EngineHost(
 
     // ---- module traffic (R3) -----------------------------------------------------------------
 
-    /** Any thread: events reach the engine in send order; `EH_BUSY` re-posts (B4). */
+    /** Any thread: events reach the engine in send order; `EH_BUSY` is retried after a poll (B4, B5). */
     fun send(message: ByteArray) {
-        main.post {
-            inbound.addLast(message)
-            drain()
-        }
-    }
-
-    private fun drain() {
-        if (phase != Phase.READY) return
-        while (true) {
-            val next = inbound.peekFirst() ?: return
-            when (EngineNative.serviceEvent(handle, next)) {
-                Eh.OK -> inbound.removeFirst()
-                Eh.BUSY -> {
-                    if (!draining) {
-                        draining = true
-                        main.post {
-                            draining = false
-                            drain()
-                        }
-                    }
-                    return
-                }
-                else -> {
-                    write(Eh.LOG_WARN, "service event dropped")
-                    inbound.removeFirst()
-                }
-            }
-        }
+        main.post { inbound.offer(message) }
     }
 
     internal val isReady get() = phase == Phase.READY
 
-    internal val pendingInbound get() = inbound.size
+    internal val pendingInbound get() = inbound.pending
 
     /** R7, D4: a lab module's event. */
     fun postLab(event: ByteArray) {

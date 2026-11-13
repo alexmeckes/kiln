@@ -1,0 +1,5 @@
+sources = ["src/main/kotlin/engine/modules/router/CoreRouter.kt"]
+register = "engine.modules.router.CoreRouter"
+
+[disclosures]
+data_types = []

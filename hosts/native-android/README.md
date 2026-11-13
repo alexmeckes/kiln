@@ -18,7 +18,7 @@ copied as is. `README.md` and `versions.toml` are not copied into the project.
 | `app/src/main/kotlin/engine/host/` | `EngineActivity` (surface, frames, insets, back, lifecycle), `EngineHost` (the only caller of `EngineNative`), `EngineNative` (J1/J2), `EngineCallbacks` (J3), `EngineConfig`, `HostClock` (B6), `HostObservers` (environment, clock changes, audio focus), `FaultView`. |
 | `app/src/main/kotlin/engine/host/GeneratedModules.kt.tmpl` | Generated from the enabled modules' `register` keys (sorted ids); empty without modules. Never edited by hand. |
 | `app/src/androidTest/kotlin/engine/host/EngineNativeBindingTest.kt` | Calls every native once against the bundled sample and checks the statuses of A7-A10 (`connectedLabAndroidTest`). |
-| `engine-services/` | The registration seam: `EngineModule`, `EngineModuleContext`, `Registry`, `ServiceRouter`/`TableRouter`; JVM test `RegistrySeamTest`. |
+| `engine-services/` | The registration seam: `EngineModule`, `EngineModuleContext`, `Registry`, `ServiceRouter`/`TableRouter`, `RouterQueue` (the inbound FIFO: send order, `EH_BUSY` retried after a poll); JVM tests `RegistrySeamTest`, `RouterQueueTest`, `RouterFactorySeamTest`. |
 | `app/src/main/res/values/styles.xml.tmpl`, `values-v28/` and `values-v30/` | `Theme.Engine.Starting` (splash, `postSplashScreenTheme`; the colour and image come from `[art].splash`) and `Theme.Engine`; the cutout mode is `shortEdges` from API 28 and `always` from API 30. |
 
 The export adds `app/src/main/assets/` (verified content), `app/src/main/jniLibs/arm64-v8a/libengine_android.so`,
@@ -81,7 +81,7 @@ development APK (`android.app.NativeActivity`).
 ## Not here yet
 
 Restore and recovery screens beyond Restart (MH-07),
-pacing policy and thermal-driven rates (MH-08), the production router and service bridge (MH-09), crash reporting
+pacing policy and thermal-driven rates (MH-08), the Swift half of the production router and service bridge (MH-09; the Android half is done), crash reporting
 (REL-9). Play Billing (MH-13) and the developer's upload key (U-07) are not in the template; `panel` and `store` bundles are built with a
 throwaway key in the proofs and never uploaded.
 
