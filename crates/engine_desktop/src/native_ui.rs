@@ -1969,7 +1969,20 @@ impl NativeUi {
         }
     }
 
+    /// One step's UI input with the whole input lane: 31 messages and 48 KiB.
     pub fn take_input(&mut self, world: &EngineWorld) -> Result<InputState, String> {
+        self.take_input_capped(world, 31, 48 * 1024)
+    }
+
+    /// `take_input` with an explicit message and byte budget for the drag and widget messages.
+    /// MobileCore passes 23 messages and 40 KiB while a host channel is registered (the platform
+    /// reserves 8 messages and 16 KiB, `docs/mobile-hosts.md` B4).
+    pub fn take_input_capped(
+        &mut self,
+        world: &EngineWorld,
+        messages: usize,
+        bytes: usize,
+    ) -> Result<InputState, String> {
         let mut layout = engine_features::resolve_world_ui_layout_projected(
             world,
             &UiLayoutRequest {
@@ -2087,8 +2100,8 @@ impl NativeUi {
             .map_err(|error| error.to_string())?
             .len();
         input.messages.extend(self.widgets.messages(
-            31 - input.messages.len(),
-            (48 * 1024usize).saturating_sub(drag_bytes),
+            messages.saturating_sub(input.messages.len()),
+            bytes.saturating_sub(drag_bytes),
         )?);
         input.validate()?;
         self.pending_controls.clear();
@@ -2764,6 +2777,64 @@ mod tests {
             .filter(|message| message.channel == engine_features::UI_DRAG_CHANNEL)
             .map(|message| message.payload["kind"].as_str().unwrap())
             .collect()
+    }
+
+    /// MH-09a: a drag in flight and more pending widget edits than the 23-message cap admits
+    /// beside a host channel; the capped frame, the capture reset and a full platform batch
+    /// (8 messages, 16 KiB) fill the 32-message lane exactly and step.
+    #[test]
+    fn capped_frame_with_a_drag_leaves_room_for_the_platform_batch() {
+        let mut engine = drag_engine()
+            .edited_candidate(|world| {
+                for n in 0..30u32 {
+                    world.spawn(
+                        &format!("d2000000-0000-4000-8000-0000000001{n:02}"),
+                        engine_model::EntityDef {
+                            label: "Text".into(),
+                            parent: None,
+                            components: [
+                                (
+                                    UI.into(),
+                                    json!({"rect":[(n % 10) * 31, 125 + (n / 10) * 15, 30, 14]}),
+                                ),
+                                (
+                                    engine_features::UI_WIDGET.into(),
+                                    json!({"control":{"kind":"text_entry","initial":"","max_bytes":64}}),
+                                ),
+                                (UI_TEXT.into(), json!({})),
+                            ]
+                            .into(),
+                        },
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let mut ui = NativeUi::new();
+        ui.render(engine.world(), 320, 180).unwrap();
+        for _ in 0..40 {
+            ui.key("Tab", true, false, false);
+            ui.text_input("x");
+        }
+        ui.pointer_move([20., 90.]);
+        assert!(ui.pointer_button(true));
+        ui.pointer_move([205., 90.]);
+        let frame = ui.take_input_capped(engine.world(), 23, 40 * 1024).unwrap();
+        let bytes = serde_json::to_vec(&frame.messages).unwrap().len();
+        assert_eq!(frame.messages.len(), 23, "more than 23 were pending");
+        assert!(bytes <= 40 * 1024, "{bytes}");
+        assert!(!drag_kinds(&frame).is_empty(), "the drag rides first");
+        let mut lane = vec![engine_core::input_contexts::capture_reset_message()];
+        lane.extend((0..8).map(|n| engine_core::InputMessage {
+            channel: "engine.platform@1".into(),
+            entity: DRAG_SOURCE.into(),
+            payload: json!({"pad": "p".repeat(1900), "n": n}),
+        }));
+        let mut full = frame.clone();
+        full.messages.extend(lane);
+        assert_eq!(full.messages.len(), 32);
+        full.validate().expect("the full lane validates");
+        engine.step(frame).expect("the capped frame steps");
     }
 
     #[test]

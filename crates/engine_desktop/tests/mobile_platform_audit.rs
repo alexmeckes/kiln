@@ -6,6 +6,9 @@
 //! inbox of the next saved slot's durable section. The ABI symbols, the fixture and its
 //! switches come from `mobile_device_loss`; the harness below is this file's own copy.
 use super::mobile_device_loss::{
+    ADS_SHOW, FAIL_STEP, engine_host_service_event, engine_host_touch,
+};
+use super::mobile_device_loss::{
     PLACEMENT, PROGRESS_GAME, application, contract_on, fixture, placement_on, serial,
 };
 use super::mobile_device_loss::{
@@ -15,7 +18,8 @@ use super::mobile_device_loss::{
 
 use engine_core::progress::ProgressSave;
 use engine_desktop::native::mobile::ffi::{
-    EhCallbacks, EhClockSample, EhConfig, EngineHost, debug_report,
+    EhCallbacks, EhClockSample, EhConfig, EngineHost, debug_inject_panic, debug_platform_mock,
+    debug_report,
 };
 use engine_desktop::{SaveStore, SlotRevisionGuard, StorageRequest};
 use engine_platform::durable::{SECTION_NAME, Section};
@@ -49,6 +53,8 @@ const INSTANCE: Uuid = Uuid::from_u128(0x5010_0000_0000_4000_8000_0000_0000_0001
 #[derive(Default)]
 struct Shell {
     faults: Mutex<Vec<(String, u32)>>,
+    /// MH-09a: every `service_request` (service, message), as the modules receive them.
+    requests: Mutex<Vec<(String, Value)>>,
 }
 unsafe fn shell<'a>(user: *mut c_void) -> &'a Shell {
     unsafe { &*(user as *const Shell) }
@@ -75,7 +81,22 @@ unsafe extern "C" fn on_fault(
 }
 unsafe extern "C" fn on_host_state(_: *mut c_void, _: u32) {}
 unsafe extern "C" fn on_rate(_: *mut c_void, _: f32, _: f32, _: f32) {}
-unsafe extern "C" fn on_request(_: *mut c_void, _: *const c_char, _: *const u8, _: usize) {}
+unsafe extern "C" fn on_request(
+    user: *mut c_void,
+    service: *const c_char,
+    json: *const u8,
+    len: usize,
+) {
+    let bytes = unsafe { std::slice::from_raw_parts(json, len) };
+    let message = serde_json::from_slice(bytes).unwrap_or(Value::Null);
+    unsafe {
+        shell(user)
+            .requests
+            .lock()
+            .unwrap()
+            .push((text(service), message))
+    };
+}
 unsafe extern "C" fn on_clock(_: *mut c_void, out: *mut EhClockSample) -> bool {
     let out = unsafe { &mut *out };
     out.utc_ms = 1_793_000_000_000;
@@ -875,4 +896,202 @@ fn lane_fact_bursts_through_mobilecore_before_step() {
     assert!(now["tick"].as_u64().unwrap() > 60, "{now}");
     assert!(harness.faults().is_empty(), "{:?}", harness.faults());
     unsafe { engine_host_destroy(host) };
+}
+
+// ---- MH-09a: the service bridge through the real ABI (MH-07b's hand-off, EI-801) -------------
+
+const EH_FAULTED: u32 = 3;
+const AD_UNIT: &str = "ca-app-pub-3940256099942544/5224354917";
+
+/// Sets an MH-09a factory switch of `mobile_device_loss` until dropped; tests hold `serial()`.
+struct Switch(&'static std::sync::atomic::AtomicBool);
+impl Switch {
+    fn on(flag: &'static std::sync::atomic::AtomicBool) -> Self {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        Self(flag)
+    }
+}
+impl Drop for Switch {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Harness {
+    /// The content gains a `player/platform.json` mapping the placement on Android for `lab`,
+    /// and a module serves `ads`.
+    fn with_ads() -> Self {
+        let mut harness = Self::new();
+        let content = harness.data.parent().unwrap().join("content");
+        let platform = json!({"profile": "release", "channel": "lab",
+            "placements": {PLACEMENT: {"android": {"dev": AD_UNIT, "lab": AD_UNIT}}}});
+        let bytes = serde_json::to_vec(&platform).unwrap();
+        std::fs::write(content.join("player").join("platform.json"), &bytes).unwrap();
+        let path = content.join("desktop.json");
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        config["payloads"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path": "platform.json", "bytes": bytes.len(), "sha256": hash(&bytes)}));
+        std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        harness.config.modules_json =
+            harness.cstr(r#"{"modules":[{"id":"ads.fixture","version":"1","services":["ads"]}]}"#);
+        harness
+    }
+    fn requests(&self) -> Vec<(String, Value)> {
+        self.shell.requests.lock().unwrap().clone()
+    }
+}
+
+/// Prepare, rebuild the services for the Android `lab` bindings (`debug_platform_mock(host,
+/// "{}")`), then the binding poll.
+fn relaunch_bridged(harness: &Harness) -> *mut EngineHost {
+    let mut host = ptr::null_mut();
+    let mut error = [0 as c_char; 256];
+    let status =
+        unsafe { engine_host_prepare(&harness.config, &mut host, error.as_mut_ptr(), 256) };
+    assert_eq!(status, EH_OK, "{}", unsafe { text(error.as_ptr()) });
+    assert!(
+        unsafe { debug_platform_mock(host, "{}") },
+        "{}",
+        last_error(host)
+    );
+    poll(host);
+    host
+}
+/// Press and release a fixture button (logical point), with frames in between.
+fn tap(host: *mut EngineHost, t: f64, logical: [f32; 2]) -> f64 {
+    let [x, y] = [logical[0] * 2., logical[1] * 2.];
+    assert_eq!(unsafe { engine_host_touch(host, 1, 0, x, y) }, EH_OK);
+    let t = frames(host, t, 3, 0.05);
+    assert_eq!(unsafe { engine_host_touch(host, 1, 2, x, y) }, EH_OK);
+    t
+}
+/// The game asks for a show (the Native button) and the `ads` module receives it.
+fn show(harness: &Harness, host: *mut EngineHost, t: f64) -> (u64, f64) {
+    let t = tap(host, t, [110., 91.]);
+    let t = frames(host, t, 6, 0.05);
+    let (_, request) = harness
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|(service, m)| service == "ads" && m["kind"] == "ads.show")
+        .unwrap_or_else(|| panic!("ads.show reached the module: {:?}", harness.requests()));
+    assert_eq!(request["params"]["unit_id"], AD_UNIT);
+    (request["id"].as_u64().unwrap(), t)
+}
+fn post(host: *mut EngineHost, kind: &str, data: Value) -> u32 {
+    let bytes =
+        serde_json::to_vec(&json!({"port":1,"type":"event","kind":kind,"data":data})).unwrap();
+    unsafe { engine_host_service_event(host, bytes.as_ptr(), bytes.len()) }
+}
+/// The journal's reward entries above `seq`.
+fn rewards_above(harness: &Harness, seq: u64) -> usize {
+    harness
+        .journal()
+        .entries
+        .iter()
+        .filter(|e| e.is_reward() && e.seq.is_some_and(|s| s > seq))
+        .count()
+}
+
+#[test]
+fn mh09a_obscured_reward_on_disk_when_poll_returns() {
+    let _serial = serial();
+    let _contract = contract_on();
+    let _placement = placement_on();
+    let _ads = Switch::on(&ADS_SHOW);
+    let harness = Harness::with_ads();
+    first_launch(&harness);
+    let head = harness.journal().next_seq - 1;
+    let host = relaunch_bridged(&harness);
+    attach_active(host);
+    let t = frames(host, 10., 20, 0.05);
+    let (id, _) = show(&harness, host, t);
+    assert_eq!(post(host, "ads.presented", json!({"id": id})), EH_OK);
+    assert_eq!(unsafe { engine_host_lifecycle(host, EH_INACTIVE) }, EH_OK);
+    poll(host);
+    let platform = report(host)["platform"].clone();
+    assert_eq!(platform["overlay_open"], true, "{platform}");
+    assert_eq!(report(host)["effective_state"], "obscured");
+    assert_eq!(
+        post(host, "ads.reward", json!({"id": id, "unit_id": AD_UNIT})),
+        EH_OK
+    );
+    assert_eq!(post(host, "ads.dismissed", json!({"id": id})), EH_OK);
+    poll(host);
+    // On disk when the poll returned; the process then dies with no further call.
+    assert_eq!(
+        rewards_above(&harness, head),
+        1,
+        "{:?}",
+        harness.journal().entries
+    );
+    unsafe { engine_host_destroy(host) };
+    let (auto, _) = relaunch_and_save(&harness);
+    assert_eq!(reward_grants(&auto), 1, "granted exactly once");
+    assert_eq!(mark_of(&auto), head + 1);
+    let (auto, _) = relaunch_and_save(&harness);
+    assert_eq!(reward_grants(&auto), 1, "never granted again");
+    assert!(harness.faults().is_empty(), "{:?}", harness.faults());
+}
+
+#[test]
+fn mh09a_runtime_error_still_journals_rewards() {
+    let _serial = serial();
+    let _contract = contract_on();
+    let _placement = placement_on();
+    let _ads = Switch::on(&ADS_SHOW);
+    let _fail = Switch::on(&FAIL_STEP);
+    let harness = Harness::with_ads();
+    first_launch(&harness);
+    let head = harness.journal().next_seq - 1;
+    let host = relaunch_bridged(&harness);
+    attach_active(host);
+    let t = frames(host, 10., 20, 0.05);
+    let (id, t) = show(&harness, host, t);
+    // The Open modal button fails the step: `runtime_error`.
+    let [x, y] = [300. * 2., 91. * 2.];
+    assert_eq!(unsafe { engine_host_touch(host, 2, 0, x, y) }, EH_OK);
+    let mut t = frames(host, t, 2, 0.05);
+    assert_eq!(unsafe { engine_host_touch(host, 2, 2, x, y) }, EH_OK);
+    let mut faulted = false;
+    for _ in 0..6 {
+        t += 0.05;
+        if unsafe { engine_host_frame(host, t) } == EH_FAULTED {
+            faulted = true;
+            break;
+        }
+    }
+    assert!(faulted, "the step fault quarantines the runtime");
+    assert_eq!(
+        harness.faults().first().map(|f| f.0.as_str()),
+        Some("runtime_error")
+    );
+    // F3, EI-801: the reward still queues, and the poll journals it.
+    assert_eq!(post(host, "ads.presented", json!({"id": id})), EH_OK);
+    assert_eq!(
+        post(host, "ads.reward", json!({"id": id, "unit_id": AD_UNIT})),
+        EH_OK
+    );
+    assert_eq!(post(host, "ads.dismissed", json!({"id": id})), EH_OK);
+    poll(host);
+    assert_eq!(
+        rewards_above(&harness, head),
+        1,
+        "{:?}",
+        harness.journal().entries
+    );
+    // After a panic nothing is queued any more.
+    unsafe { debug_inject_panic(host) };
+    assert_eq!(unsafe { engine_host_poll(host) }, EH_FAULTED);
+    assert_eq!(
+        post(host, "ads.reward", json!({"id": id, "unit_id": AD_UNIT})),
+        EH_FAULTED
+    );
+    unsafe { engine_host_destroy(host) };
+    let (auto, _) = relaunch_and_save(&harness);
+    assert_eq!(reward_grants(&auto), 1, "granted exactly once");
+    let (auto, _) = relaunch_and_save(&harness);
+    assert_eq!(reward_grants(&auto), 1, "never granted again");
 }

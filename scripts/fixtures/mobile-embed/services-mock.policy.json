@@ -1,0 +1,29 @@
+{
+ "policy": {
+  "ads": {
+   "rewarded": {
+    "fill": "always",
+    "outcome": "reward",
+    "latency_ticks": 30
+   }
+  }
+ },
+ "platform": {
+  "profile": "release",
+  "channel": "lab",
+  "placements": {
+   "feast": {
+    "android": {
+     "lab": "ca-app-pub-3940256099942544/5224354917"
+    },
+    "ios": {
+     "lab": "ca-app-pub-3940256099942544/1712485313"
+    }
+   }
+  },
+  "ads_policy": {
+   "max_ad_content_rating": "G",
+   "age_treatment": "unspecified"
+  }
+ }
+}

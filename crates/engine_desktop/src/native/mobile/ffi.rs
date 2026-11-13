@@ -1297,6 +1297,28 @@ pub unsafe fn debug_force_overlay(host: *mut EngineHost, open: bool) -> bool {
     }
 }
 
+/// Test hook (not part of the ABI, B10): rebuild a PREPARED handle's platform services before
+/// the binding call. `json` is `{"policy"?: <MockPolicy>, "platform"?: <platform.json>,
+/// "utc_ms"?: u64}`: with `policy` the shared `MockProvider` runs on `Platform::Mock` with the
+/// `platform` bindings (required); without it the `PortProvider` stays and the services resolve
+/// bindings for Android (`platform`, else the packaged `player/platform.json`). Returns false if
+/// the handle is not PREPARED or any part is invalid.
+#[doc(hidden)]
+pub unsafe fn debug_platform_mock(host: *mut EngineHost, json: &str) -> bool {
+    // SAFETY: a handle from `prepare`, before its binding call, on the calling thread.
+    let handle = unsafe { &mut *host };
+    match &mut handle.state {
+        State::Prepared(prepared) => match prepared.debug_platform_mock(json) {
+            Ok(()) => true,
+            Err(error) => {
+                handle.set_error(error);
+                false
+            }
+        },
+        _ => false,
+    }
+}
+
 /// Test hook (not part of the ABI): record frame-stage calls (H1-H17) and drain them.
 #[doc(hidden)]
 pub unsafe fn debug_stages(host: *mut EngineHost, enable: bool) -> Vec<&'static str> {

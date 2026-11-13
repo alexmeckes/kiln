@@ -1424,13 +1424,13 @@ Chromium and 12 GiB free; the fixture project's build cache is the runner's to r
 `finish_proof`.
 
 `python3 scripts/check-mobile-embed.py --output NEW_DIR --tape scripts/fixtures/mobile-embed/lifecycle.tape.json
-[--content RESOURCES_DIR]` drives MobileCore on macOS through the exported `engine_host_*` ABI
+[--content RESOURCES_DIR] [--factory arena|platform-mobile]` drives MobileCore on macOS through the exported `engine_host_*` ABI
 (`crates/engine_desktop/examples/mobile_embed_driver.rs`, an `engine.embed-tape@1` tape, a headless surface):
 prepare, attach, lifecycle, frames, touch, save and relaunch. It checks the reports the tape snapshots (no
 error, complete trace, frozen background ticks, exact restore) and every step's expected status, and writes
 `NEW_DIR/check.json`; `node scripts/check-mobile-replay.mjs NEW_DIR web/pkg` then replays the same reports in
 Wasm. Without `--content` it exports the Arena fixture for macOS (needs `target/debug/engine` and `web/`) and
-tears that fixture down with `finish_proof`. `--tape scripts/fixtures/mobile-embed/device-loss.tape.json` loses the GPU device three times (recovered) and a fourth time (a `device_lost` fault carrying RESTART after the exact save) and checks both; `--release` runs a tape as a release build (`EhConfig.flags` 0) and `--expect-no-report` asserts that `data/mobile-report.json` never appeared (D1). It is the builders' inner loop and never mobile-host evidence.
+tears that fixture down with `finish_proof`. `--tape scripts/fixtures/mobile-embed/device-loss.tape.json` loses the GPU device three times (recovered) and a fourth time (a `device_lost` fault carrying RESTART after the exact save) and checks both; `--release` runs a tape as a release build (`EhConfig.flags` 0) and `--expect-no-report` asserts that `data/mobile-report.json` never appeared (D1). It is the builders' inner loop and never mobile-host evidence. `--factory platform-mobile` runs the game of `examples/platform-fixture-mobile/` instead of the bundled Arena (MH-09a); its `services-mock.tape.json` applies a `MockProvider` policy and fixed entropy from the tape header.
 
 `scripts/check-mobile-player.py`, `scripts/check-world-tap.py` and `scripts/device-lab/acceptance.py` accept an export manifest whose `package_kind` is `android_apk` (version 2, REL-4) beside the version 1 `android_player`.
 

@@ -11,6 +11,7 @@ use engine_platform::state::{Grant, InboxItem, PlatformState};
 use engine_platform::wire::{AdFormat, PlatformRequest, ReceiptCode};
 use engine_platform_host::bindings::{PlacementBinding, PlatformUnits};
 use engine_platform_host::mock::{MockHandle, MockPolicy, MockProvider};
+use engine_platform_host::port::{self, ProviderEvent};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void};
@@ -94,6 +95,9 @@ fn info() -> HostInfo {
         device_model: "test".into(),
         locale: "en-US".into(),
         modules_json: String::new(),
+        platform_json: None,
+        previous_exit: None,
+        entropy: None,
     }
 }
 
@@ -797,4 +801,1092 @@ fn ei790_failed_write_retry_is_throttled() {
     assert!(run.services.unwritten.is_none());
     assert!(run.services.journal_version.expect("written") > version);
     reward_seq(&std::fs::read(run.journal_path()).unwrap());
+}
+
+// ------------------------------------------------- MH-09a: the service bridge (B1-B10, L2, E1)
+
+use super::port_provider::{PortProvider, lock};
+use engine_platform::state::{RequestId, RequestState};
+use engine_platform::wire::{
+    Effect as WireEffect, HapticPattern, Outcome, RequestKind, Service, UnsupportedReason,
+};
+use engine_platform_host::port::{Desired, EffectBody, RefreshWhat};
+use std::cell::RefCell;
+
+thread_local! {
+    /// Every `service_request` the fake shell received: (service, message).
+    static SENT: RefCell<Vec<(String, Value)>> = const { RefCell::new(Vec::new()) };
+    /// `read_clock` calls of the counting clock.
+    static READS: Cell<u32> = const { Cell::new(0) };
+}
+unsafe extern "C" fn record(_: *mut c_void, service: *const c_char, json: *const u8, len: usize) {
+    // SAFETY: the callback's contract: a C string and `len` readable bytes.
+    let (service, bytes) = unsafe {
+        (
+            std::ffi::CStr::from_ptr(service)
+                .to_string_lossy()
+                .into_owned(),
+            std::slice::from_raw_parts(json, len),
+        )
+    };
+    let message = serde_json::from_slice(bytes).expect("outbound JSON");
+    SENT.with(|sent| sent.borrow_mut().push((service, message)));
+}
+unsafe extern "C" fn counting(user: *mut c_void, out: *mut EhClockSample) -> bool {
+    READS.with(|reads| reads.set(reads.get() + 1));
+    // SAFETY: forwarded.
+    unsafe { fake(user, out) }
+}
+/// The callbacks of a shell whose modules record every `service_request`.
+fn shell() -> Callbacks {
+    SENT.with(|sent| sent.borrow_mut().clear());
+    READS.with(|reads| reads.set(0));
+    CLOCK.with(|c| c.set(Some(sample(1_790_000_000_000, 5_000, "b1"))));
+    Callbacks::new(EhCallbacks {
+        user: std::ptr::null_mut(),
+        log: None,
+        fault: None,
+        host_state: None,
+        set_frame_rate: None,
+        service_request: Some(record),
+        read_clock: Some(counting),
+        wake: None,
+    })
+}
+fn sent() -> Vec<(String, Value)> {
+    SENT.with(|sent| sent.borrow().clone())
+}
+fn take_sent() -> Vec<(String, Value)> {
+    SENT.with(|sent| std::mem::take(&mut *sent.borrow_mut()))
+}
+fn modules(services: &[&str]) -> String {
+    json!({"modules": [{"id": "fixture", "version": "1", "services": services}]}).to_string()
+}
+/// `player/platform.json` of a `lab` build: the placement's bindings plus channel and profile.
+fn lab_platform_json() -> Vec<u8> {
+    let mut value = serde_json::to_value(rewarded_bindings()).expect("bindings");
+    value["channel"] = json!("lab");
+    value["profile"] = json!("release");
+    serde_json::to_vec(&value).expect("json")
+}
+fn bridge_info(served: &[&str]) -> HostInfo {
+    HostInfo {
+        modules_json: modules(served),
+        platform_json: Some(lab_platform_json()),
+        ..info()
+    }
+}
+/// A port event as the shell's router posts it.
+fn port_event(kind: &str, data: Value) -> Vec<u8> {
+    serde_json::to_vec(&json!({"port": 1, "type": "event", "kind": kind, "data": data}))
+        .expect("json")
+}
+/// The MH-07b game plus a `flush` action that requests `persistence.flush`.
+fn bridge_builder() -> EngineBuilder {
+    let mut builder = rewarded_builder();
+    builder
+        .register_action("flush", "MH-09a fixture action", 0., 1.)
+        .expect("action");
+    builder
+        .add_system(SystemDescriptor::new("mh09a.flush"), |world, tick| {
+            if tick.input.action("flush") > 0. {
+                api::request(
+                    world,
+                    PlatformRequest::PersistenceFlush {
+                        reason: "test".into(),
+                    },
+                    None,
+                )
+                .map_err(|e| format!("persistence.flush: {e:?}"))?;
+            }
+            Ok(())
+        })
+        .expect("system");
+    builder
+}
+
+/// MobileCore's calls around one world with the `PortProvider` and a recording shell.
+struct Bridged {
+    services: Services,
+    engine: Engine,
+    cb: Callbacks,
+    ms: u64,
+    dir: PathBuf,
+}
+impl Bridged {
+    /// A first launch on `dir` serving `served`: the session admitted in ACTIVE.
+    fn launch(dir: &Path, served: &[&str]) -> Bridged {
+        let mut services = Services::new(dir, &bridge_info(served)).expect("services");
+        services.restorable_slots(&[]).expect("restorable_slots");
+        let engine = bridge_builder().build(scene(), 1).expect("engine");
+        let mut cb = shell();
+        services.attach(engine.world(), &mut cb).expect("attach");
+        assert!(services.attached, "{:?}", services.error);
+        services.lifecycle(Effective::Active);
+        let mut run = Bridged {
+            services,
+            engine,
+            cb,
+            ms: 0,
+            dir: dir.to_owned(),
+        };
+        for _ in 0..8 {
+            run.frame(&[]).expect("frame");
+        }
+        assert!(api::session_ready(run.engine.world()), "session admitted");
+        run
+    }
+    fn pump(&mut self) {
+        self.ms += 16;
+        self.services
+            .pump(self.engine.world(), self.ms, &mut self.cb)
+            .expect("pump");
+    }
+    fn step(&mut self, actions: &[&str]) -> std::result::Result<Vec<String>, String> {
+        let mut input = InputState {
+            actions: actions.iter().map(|a| ((*a).to_owned(), 1.)).collect(),
+            messages: Vec::new(),
+        };
+        self.services
+            .before_step(self.engine.world(), &mut input, self.ms)
+            .expect("before_step");
+        let carried = input
+            .messages
+            .iter()
+            .map(|m| serde_json::to_string(m).expect("json"))
+            .collect();
+        self.engine.step(input)?;
+        self.services
+            .after_step(self.engine.world(), self.ms, &mut self.cb)
+            .expect("after_step");
+        Ok(carried)
+    }
+    fn frame(&mut self, actions: &[&str]) -> std::result::Result<Vec<String>, String> {
+        self.pump();
+        self.step(actions)
+    }
+    fn post(&mut self, kind: &str, data: Value) -> u32 {
+        self.services
+            .enqueue(&port_event(kind, data))
+            .expect("enqueue")
+    }
+    /// The game asks for a show; the `ads` module receives it: the request id and unit.
+    fn show(&mut self) -> (u64, String) {
+        self.frame(&["ask"]).expect("ask");
+        let (_, request) = sent()
+            .into_iter()
+            .rev()
+            .find(|(service, m)| service == "ads" && m["kind"] == "ads.show")
+            .expect("ads.show reached the ads module");
+        let unit = request["params"]["unit_id"].as_str().expect("unit");
+        (request["id"].as_u64().expect("id"), unit.to_owned())
+    }
+    /// The module's whole show: presented, reward, dismissed (the driver closes it, J7).
+    fn rewarded(&mut self, (id, unit): &(u64, String)) {
+        self.post("ads.presented", json!({"id": id}));
+        self.post("ads.reward", json!({"id": id, "unit_id": unit}));
+        self.post("ads.dismissed", json!({"id": id}));
+    }
+    fn journal(&self) -> Journal {
+        let bytes = std::fs::read(self.dir.join("saves").join(JOURNAL_FILE)).expect("journal");
+        Journal::load(&bytes).expect("journal decodes")
+    }
+    fn rewards_on_disk(&self) -> usize {
+        self.journal()
+            .entries
+            .iter()
+            .filter(|e| e.is_reward())
+            .count()
+    }
+    fn state(&self) -> &PlatformState {
+        self.engine
+            .world()
+            .resource::<PlatformState>()
+            .expect("state")
+    }
+    /// The outcome of the game's latest request of `kind`, once resolved.
+    fn outcome(&self, kind: RequestKind) -> Option<Outcome> {
+        self.state()
+            .requests
+            .records
+            .values()
+            .rev()
+            .find(|r| r.kind() == kind)
+            .and_then(|r| match &r.state {
+                RequestState::Done { outcome } => Some(outcome.clone()),
+                RequestState::Pending => None,
+            })
+    }
+    fn granted(&self) -> usize {
+        self.state()
+            .inbox
+            .items
+            .iter()
+            .filter(|e| matches!(&e.item, InboxItem::Grant(Grant::AdReward { .. })))
+            .count()
+    }
+}
+
+/// A provider result that resolves an `ads.show` at once (`closed` is the driver's own, J7).
+static NO_FILL: std::sync::LazyLock<Value> =
+    std::sync::LazyLock::new(|| json!({"status": "failed", "reason": "no_fill"}));
+
+/// B3, the closed table of version 1 by wire name.
+const B3_REQUESTS: &[(&str, Option<Service>)] = &[
+    ("ads.show", Some(Service::Ads)),
+    ("purchases.buy", Some(Service::Purchases)),
+    ("purchases.restore", Some(Service::Purchases)),
+    ("purchases.refresh_catalog", Some(Service::Purchases)),
+    ("consent.gather", Some(Service::Consent)),
+    ("consent.privacy_options", Some(Service::Consent)),
+    ("tracking.authorize", Some(Service::Tracking)),
+    ("notifications.authorize", Some(Service::Notifications)),
+    ("remote_config.fetch", Some(Service::RemoteConfig)),
+    ("review.request", Some(Service::Review)),
+    ("share.image", Some(Service::Share)),
+    ("persistence.flush", None),
+    ("system.open_store_page", Some(Service::StorePage)),
+    ("cloud.upload", Some(Service::Cloud)),
+    ("cloud.download", Some(Service::Cloud)),
+    ("cloud.adopt", Some(Service::Cloud)),
+];
+
+#[test]
+fn routing_table_covers_every_kind() {
+    // Requests: every wire kind exactly once.
+    assert_eq!(B3_REQUESTS.len(), RequestKind::ALL.len());
+    for kind in RequestKind::ALL {
+        let row = B3_REQUESTS
+            .iter()
+            .find(|(name, _)| *name == kind.name())
+            .unwrap_or_else(|| panic!("{} has no B3 row", kind.name()));
+        assert_eq!(route::request(*kind), row.1, "{}", kind.name());
+    }
+    // Effects, including the forwarded `ads.paid`.
+    let paid = port::AdsPaidEffect {
+        format: AdFormat::Rewarded,
+        placement: PLACEMENT.into(),
+        unit_id: REWARD_UNIT.into(),
+        value_micros: 1,
+        currency: "USD".into(),
+        precision: engine_platform::wire::Precision::Estimated,
+    };
+    for (effect, service) in [
+        (
+            EffectBody::World(WireEffect::HapticsPlay {
+                pattern: HapticPattern::Selection,
+            }),
+            Service::Haptics,
+        ),
+        (
+            EffectBody::World(WireEffect::AnalyticsEvent {
+                name: "level_up".into(),
+                params: BTreeMap::new(),
+            }),
+            Service::Analytics,
+        ),
+        (
+            EffectBody::World(WireEffect::SystemOpenUrl { url: "help".into() }),
+            Service::OpenUrl,
+        ),
+        (
+            EffectBody::World(WireEffect::PlatformReceipt {
+                kind: "ads.show".into(),
+                code: ReceiptCode::LateReward,
+            }),
+            Service::Analytics,
+        ),
+        (EffectBody::ads_paid(paid), Service::Analytics),
+    ] {
+        assert_eq!(route::effect(&effect), service, "{effect:?}");
+    }
+    // Refreshes and finish.
+    for (what, service) in [
+        (RefreshWhat::Catalog, Service::Purchases),
+        (RefreshWhat::Entitlements, Service::Purchases),
+        (RefreshWhat::Unfinished, Service::Purchases),
+        (RefreshWhat::ConsentInfo, Service::Consent),
+        (RefreshWhat::RemoteConfig, Service::RemoteConfig),
+    ] {
+        assert_eq!(route::refresh(what), service, "{what:?}");
+    }
+    assert_eq!(route::FINISH, Service::Purchases);
+    // Every `Desired` field goes to exactly one service, with the same revision.
+    let plan = serde_json::from_value(json!({"key": "daily", "fire": {"at": {"utc_ms": 5}},
+        "window_min": 0, "channel": "reminders", "title": "t", "body": "b"}))
+    .expect("plan entry");
+    let full = Desired {
+        revision: 9,
+        notifications: Some(vec![plan]),
+        user_properties: Some(BTreeMap::from([("tier".to_owned(), "gold".to_owned())])),
+        ads_preload: Some(vec![AdFormat::Rewarded]),
+        ads_request_configuration: Some(Bindings::default().ads_policy.policy()),
+        consent_mode: Some(engine_platform_host::consent::ConsentMode::DENIED),
+        crash_collection: Some(port::CrashCollection {
+            enabled: true,
+            delete_unsent: false,
+        }),
+    };
+    let fields: BTreeMap<Service, Vec<String>> = route::reconcile(&full)
+        .into_iter()
+        .map(|(service, part)| {
+            let value = serde_json::to_value(&part).expect("json");
+            assert_eq!(value["revision"], 9);
+            let keys = value
+                .as_object()
+                .expect("object")
+                .keys()
+                .filter(|k| *k != "revision")
+                .cloned()
+                .collect();
+            (service, keys)
+        })
+        .collect();
+    let expected: BTreeMap<Service, Vec<String>> = [
+        (
+            Service::Ads,
+            vec!["ads_preload", "ads_request_configuration"],
+        ),
+        (Service::Analytics, vec!["consent_mode", "user_properties"]),
+        (Service::Crash, vec!["crash_collection"]),
+        (Service::Notifications, vec!["notifications"]),
+    ]
+    .into_iter()
+    .map(|(s, keys)| (s, keys.into_iter().map(str::to_owned).collect()))
+    .collect();
+    assert_eq!(fields, expected);
+    let count: usize = expected.values().map(Vec::len).sum();
+    assert_eq!(count, 6, "every Desired field but the revision is routed");
+}
+
+#[test]
+fn begin_session_and_reconcile_split_per_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = Bridged::launch(dir.path(), &["ads", "analytics"]);
+    let begins: Vec<(String, Value)> = sent()
+        .into_iter()
+        .filter(|(_, m)| m["type"] == "begin_session")
+        .collect();
+    assert_eq!(begins.len(), 2, "{begins:?}");
+    for (service, message) in &begins {
+        let keys: Vec<&String> = message["services"]
+            .as_object()
+            .expect("services")
+            .keys()
+            .collect();
+        assert_eq!(keys, vec![service], "{service}: only its own entry");
+    }
+    let services: BTreeSet<&str> = begins.iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(services, BTreeSet::from(["ads", "analytics"]));
+
+    // A reconcile with an ads and an analytics field: one message each, same revision.
+    let mut provider = PortProvider(run.services.bridge.clone());
+    lock(&run.services.bridge).outbox.clear();
+    provider.reconcile(&Desired {
+        revision: 4,
+        notifications: None,
+        user_properties: Some(BTreeMap::from([("tier".to_owned(), "gold".to_owned())])),
+        ads_preload: Some(vec![AdFormat::Rewarded]),
+        ads_request_configuration: None,
+        consent_mode: None,
+        crash_collection: None,
+    });
+    let out: Vec<(Service, Value)> = lock(&run.services.bridge)
+        .outbox
+        .iter()
+        .map(|(s, b)| (*s, serde_json::from_slice(b).expect("json")))
+        .collect();
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(out[0].0, Service::Ads);
+    assert_eq!(out[0].1["ads_preload"], json!(["rewarded"]));
+    assert!(out[0].1.get("user_properties").is_none());
+    assert_eq!(out[1].0, Service::Analytics);
+    assert_eq!(out[1].1["user_properties"], json!({"tier": "gold"}));
+    assert!(out[1].1.get("ads_preload").is_none());
+    assert!(
+        out.iter()
+            .all(|(_, m)| m["revision"] == 4 && m["type"] == "reconcile")
+    );
+}
+
+#[test]
+fn unserved_service_reports_unsupported_platform() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["analytics", "cloud"]);
+    run.frame(&["ask"]).expect("ask");
+    for _ in 0..3 {
+        run.frame(&[]).expect("frame");
+    }
+    assert_eq!(
+        run.outcome(RequestKind::AdsShow),
+        Some(Outcome::unsupported(UnsupportedReason::Platform))
+    );
+    assert!(
+        sent()
+            .iter()
+            .all(|(service, _)| service != "ads" && service != "cloud"),
+        "{:?}",
+        sent()
+    );
+    for service in [Service::Ads, Service::Cloud] {
+        let capability = api::capabilities(run.engine.world(), service);
+        assert!(!capability.available, "{service:?}");
+        assert_eq!(capability.reason, Some(UnsupportedReason::Platform));
+    }
+    // A module claiming `cloud` and `ads` changes nothing in the next session (START_NEW).
+    run.post(
+        "capabilities",
+        json!({"services": {"cloud": {"available": true}, "ads": {"available": true}}}),
+    );
+    run.pump();
+    let fresh = bridge_builder().build(scene(), 1).expect("engine");
+    run.engine = fresh;
+    run.services
+        .attach(run.engine.world(), &mut run.cb)
+        .expect("attach");
+    for _ in 0..4 {
+        run.frame(&[]).expect("frame");
+    }
+    for service in [Service::Ads, Service::Cloud] {
+        let capability = api::capabilities(run.engine.world(), service);
+        assert!(
+            !capability.available,
+            "{service:?} after the module's report"
+        );
+        assert_eq!(capability.reason, Some(UnsupportedReason::Platform));
+    }
+    assert!(api::capabilities(run.engine.world(), Service::Analytics).available);
+}
+
+/// EI-822: reports from different modules merge; the last one does not erase the first.
+#[test]
+fn module_capability_reports_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads", "analytics"]);
+    run.post(
+        "capabilities",
+        json!({"services": {"ads": {"available": false, "reason": "platform"}}}),
+    );
+    run.post(
+        "capabilities",
+        json!({"services": {"analytics": {"available": true}}}),
+    );
+    run.pump();
+    run.engine = bridge_builder().build(scene(), 1).expect("engine");
+    run.services
+        .attach(run.engine.world(), &mut run.cb)
+        .expect("attach");
+    for _ in 0..4 {
+        run.frame(&[]).expect("frame");
+    }
+    let ads = api::capabilities(run.engine.world(), Service::Ads);
+    assert!(!ads.available, "the ads report survives the analytics one");
+    assert_eq!(ads.reason, Some(UnsupportedReason::Platform));
+    assert!(api::capabilities(run.engine.world(), Service::Analytics).available);
+}
+
+#[test]
+fn inbound_queue_bounds_return_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut services = Services::new(dir.path(), &bridge_info(&["ads"])).expect("services");
+    let result = |id: u64| port_event("result", json!({"id": id, "outcome": NO_FILL.clone()}));
+    for id in 1..=256 {
+        assert_eq!(
+            services.enqueue(&result(id)).unwrap(),
+            EH_OK,
+            "message {id}"
+        );
+    }
+    assert_eq!(services.enqueue(&result(257)).unwrap(), EH_BUSY);
+    // The driver receives them in enqueue order.
+    let mut provider = PortProvider(services.bridge.clone());
+    let mut sink = Vec::new();
+    provider.poll(&mut sink);
+    let ids: Vec<u64> = sink
+        .iter()
+        .map(|e| match e {
+            ProviderEvent::Result(r) => r.id,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(ids, (1..=256).collect::<Vec<_>>());
+    assert_eq!(
+        services.enqueue(&result(258)).unwrap(),
+        EH_OK,
+        "accepts again"
+    );
+    // Bytes: 64 messages of 64 KiB fill 4 MiB exactly; one more byte is refused.
+    let mut cb = shell();
+    let engine = engine(false);
+    services.pump(engine.world(), 0, &mut cb).expect("pump");
+    let head = br#"{"pad":""#;
+    let pad = "x".repeat(64 * 1024 - head.len() - 2);
+    let big = format!(r#"{{"pad":"{pad}"}}"#).into_bytes();
+    assert_eq!(big.len(), 64 * 1024);
+    for n in 0..64 {
+        assert_eq!(services.enqueue(&big).unwrap(), EH_OK, "big {n}");
+    }
+    assert_eq!(services.enqueue(b"1").unwrap(), EH_BUSY);
+    services.pump(engine.world(), 16, &mut cb).expect("pump");
+    assert_eq!(
+        services.enqueue(b"1").unwrap(),
+        EH_OK,
+        "an unattached pump empties it"
+    );
+    assert_eq!(services.report()["inbound"]["busy"], 2);
+    assert_eq!(services.report()["inbound"]["discarded"], 65);
+}
+
+#[test]
+fn no_delivery_unless_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads"]);
+    for (n, state) in [
+        Effective::Inactive,
+        Effective::Obscured,
+        Effective::Background,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let show = run.show();
+        run.services.lifecycle(state);
+        run.rewarded(&show);
+        // H3 in that state: no step runs there (core.rs runs H7 only in ACTIVE).
+        run.pump();
+        assert_eq!(
+            run.rewards_on_disk(),
+            n + 1,
+            "{state:?}: journaled by its pump"
+        );
+        assert_eq!(run.granted(), n, "{state:?}: nothing reached the world");
+        run.services.lifecycle(Effective::Active);
+        let first = run.step(&[]).expect("step");
+        let carried = first.iter().filter(|m| m.contains("ads.reward")).count();
+        assert_eq!(carried, 1, "{state:?}: the first ACTIVE step carries it");
+        for _ in 0..3 {
+            let later = run.frame(&[]).expect("frame");
+            assert!(!later.iter().any(|m| m.contains("ads.reward")), "{state:?}");
+        }
+        assert_eq!(run.granted(), n + 1, "{state:?}: granted once");
+    }
+}
+
+#[test]
+fn overflow_carries_to_next_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads"]);
+    let mut shows = Vec::new();
+    for _ in 0..20 {
+        let show = run.show();
+        run.post("result", json!({"id": show.0, "outcome": NO_FILL.clone()}));
+        run.frame(&[]).expect("frame");
+        shows.push(show);
+    }
+    // Twenty grants arrive in one poll: 8 per step (D9), in order, none lost.
+    for (id, unit) in &shows {
+        run.post("ads.reward", json!({"id": id, "unit_id": unit}));
+    }
+    run.pump();
+    assert_eq!(run.rewards_on_disk(), 20);
+    let mut per_step = Vec::new();
+    let mut seqs = Vec::new();
+    for _ in 0..4 {
+        let carried = run.step(&[]).expect("step");
+        assert!(carried.len() <= 8, "{carried:?}");
+        let rewards: Vec<&String> = carried
+            .iter()
+            .filter(|m| m.contains("ads.reward"))
+            .collect();
+        per_step.push(rewards.len());
+        for message in rewards {
+            let value: Value = serde_json::from_str(message).expect("json");
+            seqs.push(find_seq(&value).expect("a reward carries its seq"));
+        }
+    }
+    assert_eq!(per_step, [8, 8, 4, 0]);
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "in order: {seqs:?}");
+    assert_eq!(run.granted(), 20);
+}
+fn find_seq(value: &Value) -> Option<u64> {
+    match value {
+        Value::Object(map) => map
+            .get("seq")
+            .and_then(Value::as_u64)
+            .or_else(|| map.values().find_map(find_seq)),
+        Value::Array(items) => items.iter().find_map(find_seq),
+        Value::String(text) => serde_json::from_str::<Value>(text)
+            .ok()
+            .filter(|v| v.is_object())
+            .and_then(|v| find_seq(&v)),
+        _ => None,
+    }
+}
+
+#[test]
+fn restore_baseline_from_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads", "remote_config"]);
+    run.post(
+        "remote_config.values",
+        json!({"source": "network", "fetched_utc_ms": 9, "values": {"engine_min_build": 5}}),
+    );
+    run.pump();
+    let show = run.show();
+    let saved = {
+        let save = run.engine.capture_progress("mh09a").expect("capture");
+        let basis = run.services.basis_of_progress(&save).expect("basis");
+        (save, basis)
+    };
+    run.rewarded(&show);
+    run.pump();
+    let instance = run.services.host.instance();
+    let live_ops = run.services.host.live_ops().clone();
+    assert_eq!(live_ops.min_build, Some(5));
+    let seq = reward_seq(&std::fs::read(run.dir.join("saves").join(JOURNAL_FILE)).unwrap());
+    drop(run);
+    // The next handle restores live-ops (J12) and the instance whose marks the cursor uses (J9).
+    let next = Services::new(dir.path(), &bridge_info(&["ads"])).expect("services");
+    assert_eq!(next.host.instance(), instance);
+    assert_eq!(next.host.live_ops(), &live_ops);
+    drop(next);
+    relaunch_grants_once(dir.path(), saved, seq);
+}
+
+#[test]
+fn stale_generation_grants_journaled_before_reattach() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads"]);
+    let show = run.show();
+    run.rewarded(&show);
+    // RECOVERY polls before START_NEW's attach: the grant is on disk first.
+    run.pump();
+    assert_eq!(run.rewards_on_disk(), 1);
+    run.engine = bridge_builder().build(scene(), 1).expect("engine");
+    run.services
+        .attach(run.engine.world(), &mut run.cb)
+        .expect("attach");
+    run.services.lifecycle(Effective::Active);
+    let mut carried = Vec::new();
+    for _ in 0..4 {
+        carried.extend(run.frame(&[]).expect("frame"));
+    }
+    let session = carried
+        .iter()
+        .position(|m| m.contains("host.session"))
+        .expect("the new world's session");
+    assert!(
+        carried[..session].iter().all(|m| !m.contains("ads.")),
+        "nothing reaches the new world before its session: {carried:?}"
+    );
+    assert_eq!(run.rewards_on_disk(), 1, "journaled once");
+}
+
+#[test]
+fn duplicate_reward_is_journaled_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads"]);
+    let (id, unit) = run.show();
+    run.post("ads.presented", json!({"id": id}));
+    run.post("ads.reward", json!({"id": id, "unit_id": unit}));
+    run.post("ads.reward", json!({"id": id, "unit_id": unit}));
+    run.post("ads.dismissed", json!({"id": id}));
+    run.pump();
+    assert_eq!(run.rewards_on_disk(), 1);
+    for _ in 0..4 {
+        run.frame(&[]).expect("frame");
+    }
+    assert_eq!(run.granted(), 1);
+}
+
+#[test]
+fn reservation_never_exceeded() {
+    use engine_core::InputMessage;
+    // The lane of one step at its limits: the capture reset, a maximal native UI frame (the 23
+    // messages and 40 KiB `take_input_capped` admits beside a host channel) and a full platform
+    // batch (8 messages, inside 16 KiB) validate and step together.
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads"]);
+    let mut lane = vec![engine_core::input_contexts::capture_reset_message()];
+    let pad = "u".repeat(40 * 1024 / 23 - 24);
+    lane.extend((0..23).map(|n| InputMessage {
+        channel: "fixture.ui@1".into(),
+        entity: OWNER.into(),
+        payload: json!({"pad": pad, "n": n}),
+    }));
+    let ui_bytes: usize = lane[1..]
+        .iter()
+        .map(|m| serde_json::to_vec(&m.payload).unwrap().len())
+        .sum();
+    assert!(ui_bytes <= 40 * 1024 && ui_bytes > 39 * 1024, "{ui_bytes}");
+    let mut shows = Vec::new();
+    for _ in 0..8 {
+        let show = run.show();
+        run.post("result", json!({"id": show.0, "outcome": NO_FILL.clone()}));
+        run.frame(&[]).expect("frame");
+        shows.push(show);
+    }
+    for (id, unit) in &shows {
+        run.post("ads.reward", json!({"id": id, "unit_id": unit}));
+    }
+    run.pump();
+    let mut input = InputState {
+        actions: BTreeMap::new(),
+        messages: lane,
+    };
+    run.services
+        .before_step(run.engine.world(), &mut input, run.ms)
+        .expect("before_step");
+    assert_eq!(
+        input.messages.len(),
+        1 + 23 + 8,
+        "the full platform batch rides along"
+    );
+    let platform_bytes: usize = input.messages[24..]
+        .iter()
+        .map(|m| serde_json::to_vec(&m.payload).unwrap().len())
+        .sum();
+    assert!(platform_bytes <= 16 * 1024, "{platform_bytes}");
+    input.validate().expect("the lane validates");
+    run.engine.step(input).expect("the step admits it");
+    assert_eq!(run.granted(), 8);
+}
+
+#[test]
+fn clock_sample_every_60s_of_active_stepping() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads"]);
+    let reads = || READS.with(Cell::get);
+    let at = |run: &mut Bridged, ms: u64| {
+        run.ms = ms;
+        run.step(&[]).expect("step");
+    };
+    // A sample (`clock_changed`) restarts the count at the next step.
+    run.services.clock_sample(run.cb.read_clock());
+    let before = reads();
+    at(&mut run, 1_000_000);
+    at(&mut run, 1_059_999);
+    assert_eq!(reads(), before, "59,999 ms of stepping reads no clock");
+    at(&mut run, 1_060_000);
+    assert_eq!(reads(), before + 1, "60,000 ms reads one");
+    at(&mut run, 1_100_000);
+    // BACKGROUND time between two steps never counts; the ACTIVE entry restarts the count.
+    run.services.lifecycle(Effective::Background);
+    run.services.lifecycle(Effective::Active);
+    let before = reads();
+    at(&mut run, 9_000_000);
+    at(&mut run, 9_059_999);
+    assert_eq!(reads(), before, "time away does not count");
+    at(&mut run, 9_060_000);
+    assert_eq!(reads(), before + 1);
+}
+
+#[test]
+fn environment_fact_on_change_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads"]);
+    let env = |thermal: u32, flags: u32, scale: u32| EhEnvironment {
+        thermal,
+        flags,
+        text_scale_percent: scale,
+        reserved: 0,
+    };
+    let facts = |run: &mut Bridged, e: EhEnvironment| {
+        run.services.environment(&e);
+        run.frame(&[])
+            .expect("frame")
+            .iter()
+            .filter(|m| m.contains("host.environment"))
+            .count()
+    };
+    assert_eq!(facts(&mut run, env(0, 0, 100)), 1, "the first call sends");
+    assert_eq!(facts(&mut run, env(0, 0, 100)), 0, "a repeat sends none");
+    assert_eq!(
+        facts(&mut run, env(2, 0, 100)),
+        0,
+        "thermal is never a fact"
+    );
+    assert_eq!(facts(&mut run, env(2, EH_ENV_LOW_POWER, 100)), 1);
+    assert_eq!(
+        facts(
+            &mut run,
+            env(2, EH_ENV_LOW_POWER | EH_ENV_REDUCE_MOTION, 100)
+        ),
+        1
+    );
+    assert_eq!(
+        facts(
+            &mut run,
+            env(2, EH_ENV_LOW_POWER | EH_ENV_REDUCE_MOTION, 130)
+        ),
+        1
+    );
+}
+
+#[test]
+fn overlay_follows_l2() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads"]);
+    for closer in [
+        "ads.dismissed",
+        "ads.surface_cleared",
+        "ads.show_failed",
+        "result",
+    ] {
+        let (id, _) = run.show();
+        assert!(!run.services.overlay_open(), "dispatched is not open");
+        run.post("ads.presented", json!({"id": id}));
+        run.pump();
+        assert!(run.services.overlay_open(), "presented opens");
+        let data = match closer {
+            "ads.show_failed" => json!({"id": id, "code": "internal"}),
+            "result" => json!({"id": id, "outcome": NO_FILL.clone()}),
+            _ => json!({"id": id}),
+        };
+        run.post(closer, data);
+        run.pump();
+        assert!(!run.services.overlay_open(), "{closer} closes");
+        run.post("result", json!({"id": id, "outcome": NO_FILL.clone()}));
+        run.frame(&[]).expect("frame");
+    }
+    // INACTIVE while a show is dispatched and unresolved opens it; BACKGROUND too.
+    for state in [Effective::Inactive, Effective::Background] {
+        let (id, _) = run.show();
+        run.services.lifecycle(state);
+        assert!(
+            run.services.overlay_open(),
+            "{state:?} with a pending show opens"
+        );
+        run.post("result", json!({"id": id, "outcome": NO_FILL.clone()}));
+        run.pump();
+        assert!(!run.services.overlay_open());
+        run.services.lifecycle(Effective::Active);
+        run.frame(&[]).expect("frame");
+    }
+    // `ads.presented` for an id never dispatched opens nothing.
+    run.post("ads.presented", json!({"id": 9_999}));
+    run.pump();
+    assert!(!run.services.overlay_open());
+    // Every attach clears it.
+    let (id, _) = run.show();
+    run.post("ads.presented", json!({"id": id}));
+    run.pump();
+    assert!(run.services.overlay_open());
+    run.services
+        .attach(run.engine.world(), &mut run.cb)
+        .expect("attach");
+    assert!(!run.services.overlay_open(), "attach clears");
+    // No show dispatched: INACTIVE is just INACTIVE.
+    run.services.lifecycle(Effective::Inactive);
+    assert!(!run.services.overlay_open());
+}
+
+/// EI-821: the driver's 120 s watchdog resolves a show without a provider event; a later
+/// INACTIVE must not treat it as unresolved.
+#[test]
+fn overlay_ignores_a_show_the_watchdog_timed_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads"]);
+    let (id, _) = run.show();
+    run.frame(&[]).expect("frame");
+    run.ms += 121_000;
+    for _ in 0..3 {
+        run.frame(&[]).expect("frame");
+    }
+    assert!(
+        matches!(
+            api::request_state(run.engine.world(), RequestId(id)).map(|r| &r.state),
+            Some(RequestState::Done { .. })
+        ),
+        "the watchdog resolved the show"
+    );
+    run.services.lifecycle(Effective::Inactive);
+    assert!(
+        !run.services.overlay_open(),
+        "INACTIVE with no unresolved show"
+    );
+    run.services.lifecycle(Effective::Active);
+    assert!(!run.services.overlay_open());
+}
+
+#[test]
+fn outbox_leaves_at_suspend() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads", "analytics"]);
+    for _ in 0..4 {
+        run.frame(&[]).expect("frame");
+    }
+    take_sent();
+    run.services.lifecycle(Effective::Inactive);
+    run.services
+        .suspend(run.engine.world(), &mut run.cb)
+        .expect("suspend");
+    let reconciles: Vec<(String, Value)> = take_sent()
+        .into_iter()
+        .filter(|(_, m)| m["type"] == "reconcile")
+        .collect();
+    assert!(
+        reconciles.iter().any(|(s, _)| s == "ads")
+            && reconciles.iter().any(|(s, _)| s == "analytics"),
+        "the forced full reconcile left before suspend returned: {reconciles:?}"
+    );
+}
+
+#[test]
+fn persistence_flush_is_served_by_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads", "analytics"]);
+    let unrouted = run.services.report()["outbound"]["unrouted"].clone();
+    take_sent();
+    run.frame(&["flush"]).expect("flush");
+    assert!(
+        take_sent()
+            .iter()
+            .all(|(_, m)| m["kind"] != "persistence.flush"),
+        "never routed to a module"
+    );
+    assert_eq!(run.services.report()["outbound"]["unrouted"], unrouted);
+    let id = run
+        .services
+        .take_flush_request()
+        .expect("the saves take it");
+    assert_eq!(run.services.take_flush_request(), None, "once");
+    let tick = run.engine.tick();
+    run.services.flush_settled(id, Ok(tick));
+    for _ in 0..2 {
+        run.frame(&[]).expect("frame");
+    }
+    assert_eq!(
+        run.outcome(RequestKind::PersistenceFlush),
+        Some(Outcome::Committed {
+            tick: Some(tick),
+            remote_revision: None
+        })
+    );
+    run.frame(&["flush"]).expect("flush");
+    let id = run.services.take_flush_request().expect("second flush");
+    run.services.flush_settled(id, Err(()));
+    for _ in 0..2 {
+        run.frame(&[]).expect("frame");
+    }
+    assert_eq!(
+        run.outcome(RequestKind::PersistenceFlush),
+        Some(Outcome::Failed {
+            reason: engine_platform::wire::FailReason::Io
+        })
+    );
+    assert_eq!(
+        run.services.report()["flush"],
+        json!({"requested": 2, "committed": 1, "failed": 1})
+    );
+}
+
+#[test]
+fn packaged_bindings_select_channel_and_test_mode() {
+    // `lab`: test mode on, the placement resolves Google's test unit.
+    let dir = tempfile::tempdir().unwrap();
+    let mut services = Services::new(dir.path(), &bridge_info(&["ads"])).expect("services");
+    let engine = bridge_builder().build(scene(), 1).expect("engine");
+    let mut cb = shell();
+    services.attach(engine.world(), &mut cb).expect("attach");
+    let mut run = Bridged {
+        services,
+        engine,
+        cb,
+        ms: 0,
+        dir: dir.path().to_owned(),
+    };
+    run.services.lifecycle(Effective::Active);
+    let first = run.frame(&[]).expect("frame");
+    let session = first
+        .iter()
+        .find(|m| m.contains("host.session"))
+        .expect("session");
+    assert!(
+        session.contains(r#"\"test_mode\":true"#) || session.contains(r#""test_mode":true"#),
+        "{session}"
+    );
+    for _ in 0..6 {
+        run.frame(&[]).expect("frame");
+    }
+    run.show();
+    let report = run.services.report();
+    assert_eq!(report["channel"], "lab");
+    assert_eq!(report["profile"], "release");
+    let request = &report["requests"][0];
+    assert_eq!(request["kind"], "ads.show");
+    assert_eq!(request["unit_id"], REWARD_UNIT);
+    assert_eq!(request["test_unit"], true);
+
+    // No packaged file: MH-09a1's defaults.
+    let dir = tempfile::tempdir().unwrap();
+    let services = Services::new(dir.path(), &info()).expect("services");
+    assert_eq!(services.report()["channel"], "internal");
+    assert_eq!(
+        services.report()["profile"],
+        if cfg!(debug_assertions) {
+            "dev"
+        } else {
+            "release"
+        }
+    );
+    // A malformed file fails prepare (content admission is fail-closed).
+    for bad in [
+        &b"{\"channel\":\"lab\",\"bogus\":1}"[..],
+        b"[]",
+        b"{\"channel\":\"nope\"}",
+        b"\xff",
+    ] {
+        let error = Services::new(
+            dir.path(),
+            &HostInfo {
+                platform_json: Some(bad.to_vec()),
+                ..info()
+            },
+        )
+        .err()
+        .expect("malformed");
+        assert!(error.starts_with("invalid player/platform.json"), "{error}");
+    }
+}
+
+#[test]
+fn entropy_override_is_dev_only() {
+    let hex = "00112233445566778899aabbccddeeff";
+    let fixed = entropy_override(true, Some(hex)).expect("valid");
+    assert_eq!(fixed.map(|b| b[15]), Some(0xff));
+    assert_eq!(entropy_override(false, Some(hex)).expect("ignored"), None);
+    assert_eq!(entropy_override(true, None).expect("unset"), None);
+    assert!(entropy_override(true, Some("00112233")).is_err());
+    assert!(entropy_override(true, Some(&"g".repeat(32))).is_err());
+    let session = |entropy: Option<[u8; 16]>| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut services = Services::new(
+            dir.path(),
+            &HostInfo {
+                entropy,
+                ..bridge_info(&["ads"])
+            },
+        )
+        .expect("services");
+        let engine = engine(true);
+        let mut cb = shell();
+        services.attach(engine.world(), &mut cb).expect("attach");
+        let (_, begin) = sent()
+            .into_iter()
+            .find(|(_, m)| m["type"] == "begin_session")
+            .expect("begin_session");
+        (begin["session"].clone(), services.host.instance())
+    };
+    assert_eq!(
+        session(fixed),
+        session(fixed),
+        "the same session id in two handles"
+    );
+    let dev_off = entropy_override(false, Some(hex)).unwrap();
+    assert_ne!(
+        session(dev_off),
+        session(dev_off),
+        "release builds stay random"
+    );
 }

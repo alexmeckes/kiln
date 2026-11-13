@@ -1,39 +1,55 @@
-//! Platform services (H3, H7.3, H7.6; MH-09a). One `PlatformHost` with no modules: it delivers
-//! the session, the clock samples and the lifecycle and resumed facts to the world and keeps the
-//! journal at `saves/platform.journal`. Inbound port events are validated, counted and dropped
-//! with one log line, and every request is answered `unsupported(platform)`.
+//! Platform services (H3, H7.3, H7.6; MH-09a1, MH-09a). One `PlatformHost` whose provider is
+//! the shell's SDK modules over the Engine Embedding ABI: outbound port messages leave through
+//! `service_request`, one service each (B1, B3), and inbound events wait in a bounded queue
+//! (B4) that the driver drains at every frame and poll. It delivers the session, the clock
+//! samples and the lifecycle, resumed and environment facts to the world, keeps the journal at
+//! `saves/platform.journal`, tracks the provider overlay (L2) and hands `persistence.flush` to
+//! the saves.
+mod overlay;
+mod port_provider;
+mod route;
+
+#[cfg(test)]
+mod fuzz;
+
 use super::{
     ffi::{
-        Callbacks, EH_BUSY, EH_LOG_INFO, EH_LOG_WARN, EH_OK, EH_PLATFORM_ANDROID, EH_PLATFORM_IOS,
-        EhClockSample, EhEnvironment,
+        Callbacks, EH_BUSY, EH_ENV_LOW_POWER, EH_ENV_REDUCE_MOTION, EH_LOG_INFO, EH_LOG_WARN,
+        EH_OK, EH_PLATFORM_ANDROID, EH_PLATFORM_IOS, EhClockSample, EhEnvironment,
     },
     lifecycle::Effective,
 };
 use crate::Result;
 use engine_core::{EngineWorld, InputState, progress::ProgressSave};
 use engine_platform::wire::{
-    ClockSample, DeviceClass, MAX_INT, Outcome, Platform, PreviousExit, Trust, UnsupportedReason,
+    ClockSample, DeviceClass, HostEnvironment, MAX_INT, Platform, PreviousExit, Service, Trust,
 };
 use engine_platform_host::bindings::{Bindings, Channel, Profile};
-use engine_platform_host::host::{INTERNAL_REQUEST_BASE, journal::Journal};
-use engine_platform_host::port::{self, ProviderEvent, ResultEvent};
+use engine_platform_host::host::journal::Journal;
+use engine_platform_host::mock::{MockHandle, MockPolicy, MockProvider};
 use engine_platform_host::{
-    AppInfo, Capabilities, HostConfig, HostFact, HostMode, JournalWrite, LaunchInfo, Lifecycle,
-    PlatformHost, PlatformProvider,
+    AppInfo, HostConfig, HostFact, HostMode, JournalWrite, LaunchInfo, Lifecycle, PlatformHost,
+    PlatformProvider,
 };
+use port_provider::{Bridge, PortProvider, Shared, lock, service_name};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use uuid::Uuid;
 
-/// What `PlatformHost::new` needs from the configuration (B2).
+/// What `PlatformHost::new` needs from the configuration and the package (B2).
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // `device_model` and `modules_json` are read by MH-09a
+#[allow(dead_code)] // `device_model` is read by MH-15b's share sheet
 pub(crate) struct HostInfo {
     pub platform: u32,
     pub device_class: u32,
@@ -43,90 +59,199 @@ pub(crate) struct HostInfo {
     pub device_model: String,
     pub locale: String,
     pub modules_json: String,
+    /// The verified package's `player/platform.json` (PS-6a), when it has one.
+    pub platform_json: Option<Vec<u8>>,
+    /// `saves/mobile-host.json`'s `last_exit` at prepare (B7).
+    pub previous_exit: Option<String>,
+    /// EI-791: `ENGINE_PLATFORM_ENTROPY` of a development build, else a fresh random value.
+    pub entropy: Option<[u8; 16]>,
 }
 /// The durable view captured with a progress write (B5, J3): the commit basis of that slot.
 pub(crate) type CommitBasis = engine_platform::durable::DurableView;
 
-/// B4: the inbound queue holds at most 256 messages and 4 MiB.
-const MAX_QUEUE_MESSAGES: usize = 256;
 /// B2: the journal beside the slot records.
 const JOURNAL_FILE: &str = "platform.journal";
 /// B5: a failed journal image that nothing newer supersedes is retried at most this often.
 const JOURNAL_RETRY: Duration = Duration::from_millis(1_000);
+/// B6: ACTIVE stepping between two clock samples.
+const CLOCK_CADENCE_MS: u64 = 60_000;
+/// B10: the wall clock of a mock tape's first pump unless the hook names one.
+const MOCK_UTC_MS: u64 = 1_767_225_600_000;
+const MAX_PLATFORM_JSON: usize = 1024 * 1024;
 
-/// The launch facts of an attach; `previous_exit` stays unknown until MH-07.
-fn launch(cold: bool) -> LaunchInfo {
+/// The launch facts of an attach.
+fn launch(cold: bool, previous_exit: PreviousExit) -> LaunchInfo {
     LaunchInfo {
         cold,
         from_notification: None,
-        previous_exit: PreviousExit::Unknown,
+        previous_exit,
         adopted_cloud: false,
     }
+}
+
+/// B7: `last_exit` of `saves/mobile-host.json` as `launch.previous_exit`.
+fn previous_exit(last_exit: Option<&str>) -> PreviousExit {
+    match last_exit {
+        Some("background_saved") => PreviousExit::Clean,
+        _ => PreviousExit::Unknown,
+    }
+}
+
+/// EI-791: with development diagnostics, `ENGINE_PLATFORM_ENTROPY` (exactly 32 hex digits)
+/// replaces the random entropy of `HostConfig`; release builds ignore it.
+pub(crate) fn entropy_override(dev: bool, value: Option<&str>) -> Result<Option<[u8; 16]>> {
+    let Some(text) = value.filter(|_| dev) else {
+        return Ok(None);
+    };
+    let invalid = || format!("ENGINE_PLATFORM_ENTROPY must be 32 hex digits, got {text:?}");
+    if text.len() != 32 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid());
+    }
+    let mut bytes = [0u8; 16];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).map_err(|_| invalid())?;
+    }
+    Ok(Some(bytes))
+}
+
+/// The bindings, channel and profile of `player/platform.json` (PS-6a): the `Bindings` fields
+/// plus `profile` and `channel`, parsed like the web host's.
+struct Packaged {
+    bindings: Bindings,
+    channel: Channel,
+    profile: Profile,
+}
+fn parse_platform_json(bytes: &[u8]) -> Result<Packaged> {
+    let invalid = |e: String| format!("invalid player/platform.json: {e}");
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid("not UTF-8".into()))?;
+    let mut value = engine_model::parse_unique_json(text, MAX_PLATFORM_JSON).map_err(invalid)?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| invalid("not an object".into()))?;
+    let profile = object
+        .remove("profile")
+        .map(serde_json::from_value::<Profile>)
+        .transpose()
+        .map_err(|e| invalid(format!("profile: {e}")))?;
+    let channel = object
+        .remove("channel")
+        .map(serde_json::from_value::<Channel>)
+        .transpose()
+        .map_err(|e| invalid(format!("channel: {e}")))?;
+    let bindings: Bindings =
+        serde_json::from_value(value).map_err(|e| invalid(format!("bindings: {e}")))?;
+    Ok(Packaged {
+        bindings,
+        profile: profile.unwrap_or(Profile::Release),
+        channel: channel.unwrap_or(Channel::Store),
+    })
+}
+
+/// B8, R4: the services `modules_json` (already shape-checked by the ABI) lists. A name that is
+/// not a service is noted and ignored; `cloud` and `network_time` are never served on mobile in
+/// version 1.
+fn served_services(modules_json: &str, notes: &mut Vec<String>) -> BTreeSet<Service> {
+    let mut served = BTreeSet::new();
+    if modules_json.trim().is_empty() {
+        return served;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(modules_json) else {
+        notes.push("modules_json is not JSON: no module is served".into());
+        return served;
+    };
+    let names = value["modules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|module| module["services"].as_array().into_iter().flatten());
+    for name in names {
+        match serde_json::from_value::<Service>(name.clone()) {
+            Ok(Service::Cloud | Service::NetworkTime) => notes.push(format!(
+                "module service {name} is unsupported on mobile in version 1"
+            )),
+            Ok(service) => {
+                served.insert(service);
+            }
+            Err(_) => notes.push(format!("module service {name} is not a platform service")),
+        }
+    }
+    served
 }
 
 /// True until the first `Services::new` of the process claims it (a cold launch).
 static FIRST_HANDLE: AtomicBool = AtomicBool::new(true);
 
-/// The provider of a host with no SDK modules: no service is available and every request
-/// the game makes is answered `unsupported(platform)`.
-#[derive(Default)]
-struct NoModules {
-    events: Vec<ProviderEvent>,
-}
-impl PlatformProvider for NoModules {
-    fn capabilities(&self) -> Capabilities {
-        Capabilities::none()
-    }
-    fn begin_session(&mut self, _: &port::BeginSession) {}
-    fn dispatch(&mut self, r: &port::OutboundRequest) {
-        // The driver finishes its own internal requests itself.
-        if r.id < INTERNAL_REQUEST_BASE {
-            self.events.push(ProviderEvent::Result(ResultEvent {
-                id: r.id,
-                outcome: Outcome::unsupported(UnsupportedReason::Platform),
-            }));
-        }
-    }
-    fn reconcile(&mut self, _: &port::Desired) {}
-    fn effect(&mut self, _: &port::Effect) {}
-    fn refresh(&mut self, _: &port::Refresh) {}
-    fn finish(&mut self, _: &port::Finish) {}
-    fn poll(&mut self, sink: &mut Vec<ProviderEvent>) {
-        sink.append(&mut self.events);
-    }
+/// B10: a mock tape's provider clock; `latency_ticks` counts pumps.
+struct MockClock {
+    handle: MockHandle,
+    pumps: u64,
+    utc_ms: u64,
 }
 
 /// `PlatformHost` owns a `Box<dyn PlatformProvider>` and the trait has no `Send` bound
 /// (EI-681), so the host is not `Send` although the handle moves from the prepare thread to
 /// the binding thread (T2).
-struct SendHost(PlatformHost);
-// SAFETY: the only non-auto-`Send` part of `PlatformHost` is its provider. Outside tests it is
-// always `NoModules` (a `Vec` of owned events); the driver holds no `Rc`, cell or raw pointer.
-// Under `cfg(test)` it may be a single-threaded mock (`Services::with_provider`), and tests never
-// move `Services` across threads.
+struct SendHost {
+    host: PlatformHost,
+    mock: Option<MockClock>,
+}
+// SAFETY: the only non-auto-`Send` parts are the provider and the mock clock. Outside tests the
+// provider is `PortProvider`, whose shared state is an `Arc<Mutex<Bridge>>` (`Send`); the driver
+// holds no `Rc`, cell or raw pointer. A `MockProvider` and its `Rc` `MockHandle` (kept here) are
+// installed only by the `#[doc(hidden)]` `debug_platform_mock` hook, in the single-threaded embed
+// driver and test binary, before the binding call; and under `cfg(test)`
+// (`Services::with_provider`), whose tests never move `Services` across threads.
 unsafe impl Send for SendHost {}
 impl std::ops::Deref for SendHost {
     type Target = PlatformHost;
     fn deref(&self) -> &PlatformHost {
-        &self.0
+        &self.host
     }
 }
 impl std::ops::DerefMut for SendHost {
     fn deref_mut(&mut self) -> &mut PlatformHost {
-        &mut self.0
+        &mut self.host
     }
+}
+
+/// How a handle's driver is set up: the platform it resolves bindings for and its provider.
+struct Setup {
+    platform: Platform,
+    packaged: Packaged,
+    provider: Option<Box<dyn PlatformProvider>>,
+    mock: Option<MockClock>,
+}
+
+/// The JSON of `debug_platform_mock` (B10).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MockRequest {
+    policy: Option<Value>,
+    platform: Option<Value>,
+    utc_ms: Option<u64>,
 }
 
 pub(crate) struct Services {
     host: SendHost,
+    /// What prepare passed, kept for `debug_platform_mock`.
+    info: HostInfo,
+    data_dir: PathBuf,
     /// The `saves/` directory that holds the journal.
     saves_dir: PathBuf,
+    /// Shared with the `PortProvider` (unused with a test or mock provider).
+    bridge: Shared,
+    channel: Channel,
+    profile: Profile,
     attached: bool,
     /// True from a successful `attach` until the first `before_step` has admitted its facts:
     /// the session's own `begin_away` has measured the time away by then.
     first_step_pending: bool,
     /// The `cold` value of the pending attach's `LaunchInfo`, kept for a re-attach.
     attach_cold: bool,
+    /// B7: `previous_exit` of the first attach of this handle; later attaches send `unknown`.
+    previous_exit: PreviousExit,
+    /// The `previous_exit` of the pending attach, kept for the EI-702 re-attach.
+    attach_exit: PreviousExit,
     /// Set by an ACTIVE entry, before the first step, since the pending attach.
     entered_active: bool,
     /// The host left ACTIVE again before the first step (EI-702).
@@ -138,6 +263,10 @@ pub(crate) struct Services {
     clock_samples: u32,
     last_clock: Option<ClockSample>,
     held_clock: Option<ClockSample>,
+    /// B6: `host_ms` of the first `after_step` since the last sample; `None` until it runs.
+    cadence_from: Option<u64>,
+    /// E1: the environment fact last sent.
+    environment: Option<HostEnvironment>,
     /// A journal image whose write failed, kept for the next attempt.
     unwritten: Option<JournalWrite>,
     /// When the last journal write failed: `flush_journal` retries `unwritten` at most once per
@@ -149,7 +278,6 @@ pub(crate) struct Services {
     journal_failures: u32,
     /// Successful journal writes by this handle, from any path.
     journal_writes: u64,
-    dropped: u32,
 }
 
 /// B6: the sample as a `clock.sample` fact, `None` when out of range.
@@ -185,11 +313,32 @@ fn clock_fact(sample: &EhClockSample) -> Option<ClockSample> {
 
 impl Services {
     pub fn new(data_dir: &Path, info: &HostInfo) -> Result<Self> {
+        let packaged = match &info.platform_json {
+            Some(bytes) => parse_platform_json(bytes)?,
+            None => Packaged {
+                bindings: Bindings::default(),
+                channel: Channel::Internal,
+                profile: if cfg!(debug_assertions) {
+                    Profile::Dev
+                } else {
+                    Profile::Release
+                },
+            },
+        };
+        let platform = match info.platform {
+            EH_PLATFORM_IOS => Platform::Ios,
+            EH_PLATFORM_ANDROID => Platform::Android,
+            _ => Platform::Desktop,
+        };
         Self::build(
             data_dir,
             info,
-            Bindings::default(),
-            Box::new(NoModules::default()),
+            Setup {
+                platform,
+                packaged,
+                provider: None,
+                mock: None,
+            },
         )
     }
     /// A handle around a test provider (MH-07b), with the bindings its requests resolve through.
@@ -200,19 +349,91 @@ impl Services {
         bindings: Bindings,
         provider: Box<dyn PlatformProvider>,
     ) -> Result<Self> {
-        Self::build(data_dir, info, bindings, provider)
+        let platform = match info.platform {
+            EH_PLATFORM_IOS => Platform::Ios,
+            EH_PLATFORM_ANDROID => Platform::Android,
+            _ => Platform::Desktop,
+        };
+        Self::build(
+            data_dir,
+            info,
+            Setup {
+                platform,
+                packaged: Packaged {
+                    bindings,
+                    channel: Channel::Internal,
+                    profile: if cfg!(debug_assertions) {
+                        Profile::Dev
+                    } else {
+                        Profile::Release
+                    },
+                },
+                provider: Some(provider),
+                mock: None,
+            },
+        )
     }
-    fn build(
-        data_dir: &Path,
-        info: &HostInfo,
-        bindings: Bindings,
-        provider: Box<dyn PlatformProvider>,
-    ) -> Result<Self> {
+    /// B10 (`debug_platform_mock`): this handle rebuilt before the binding call, in
+    /// `HostMode::Live` on the same journal. With `policy`, the shared `MockProvider` on
+    /// `Platform::Mock` with the given `platform` bindings; without, the `PortProvider` on
+    /// `Platform::Android` with `platform` or the packaged bindings.
+    pub fn debug_mock(&self, json: &str) -> Result<Self> {
+        let value = engine_model::parse_unique_json(json, 2 * MAX_PLATFORM_JSON)?;
+        let request: MockRequest =
+            serde_json::from_value(value).map_err(|e| format!("platform mock: {e}"))?;
+        let platform = request
+            .platform
+            .map(|value| parse_platform_json(&serde_json::to_vec(&value).unwrap_or_default()))
+            .transpose()?;
+        let setup = match request.policy {
+            Some(policy) => {
+                let policy =
+                    MockPolicy::from_json(&serde_json::to_vec(&policy).unwrap_or_default())
+                        .map_err(|e| e.to_string())?;
+                let packaged = platform.ok_or("platform mock: a policy needs `platform`")?;
+                let (provider, handle) = MockProvider::new(policy).map_err(|e| e.to_string())?;
+                Setup {
+                    platform: Platform::Mock,
+                    packaged,
+                    provider: Some(Box::new(provider)),
+                    mock: Some(MockClock {
+                        handle,
+                        pumps: 0,
+                        utc_ms: request.utc_ms.unwrap_or(MOCK_UTC_MS),
+                    }),
+                }
+            }
+            None => {
+                let packaged = match platform {
+                    Some(packaged) => packaged,
+                    None => match &self.info.platform_json {
+                        Some(bytes) => parse_platform_json(bytes)?,
+                        None => Packaged {
+                            bindings: Bindings::default(),
+                            channel: self.channel,
+                            profile: self.profile,
+                        },
+                    },
+                };
+                Setup {
+                    platform: Platform::Android,
+                    packaged,
+                    provider: None,
+                    mock: None,
+                }
+            }
+        };
+        let mut rebuilt = Self::build(&self.data_dir, &self.info, setup)?;
+        rebuilt.cold = self.cold;
+        Ok(rebuilt)
+    }
+    fn build(data_dir: &Path, info: &HostInfo, setup: Setup) -> Result<Self> {
         let saves_dir = data_dir.join("saves");
-        let (platform, platform_name) = match info.platform {
-            EH_PLATFORM_IOS => (Platform::Ios, "ios"),
-            EH_PLATFORM_ANDROID => (Platform::Android, "android"),
-            _ => (Platform::Desktop, "desktop"),
+        let platform_name = match setup.platform {
+            Platform::Ios => "ios",
+            Platform::Android => "android",
+            Platform::Mock => "mock",
+            _ => "desktop",
         };
         // `host.session` requires a non-empty `os`; the winit dev route leaves it empty.
         let os = if info.os_version.is_empty() {
@@ -220,15 +441,25 @@ impl Services {
         } else {
             info.os_version.clone()
         };
+        let Packaged {
+            bindings,
+            channel,
+            profile,
+        } = setup.packaged;
+        let mut notes = Vec::new();
+        let bridge: Shared = Arc::new(Mutex::new(Bridge {
+            served: served_services(&info.modules_json, &mut notes),
+            notes,
+            ..Bridge::default()
+        }));
+        let provider = setup
+            .provider
+            .unwrap_or_else(|| Box::new(PortProvider(bridge.clone())));
         let config = HostConfig {
             mode: HostMode::Live,
-            platform,
-            channel: Channel::Internal,
-            profile: if cfg!(debug_assertions) {
-                Profile::Dev
-            } else {
-                Profile::Release
-            },
+            platform: setup.platform,
+            channel,
+            profile,
             budget_messages: 8,
             bindings,
             app: AppInfo {
@@ -242,9 +473,9 @@ impl Services {
                     _ => DeviceClass::Unknown,
                 },
                 locale: info.locale.clone(),
-                test_mode: false,
+                test_mode: matches!(channel, Channel::Lab | Channel::Panel),
             },
-            entropy: *Uuid::new_v4().as_bytes(),
+            entropy: info.entropy.unwrap_or_else(|| *Uuid::new_v4().as_bytes()),
         };
         // An unreadable or corrupt journal gives a fresh one inside the driver.
         let journal = fs::read(saves_dir.join(JOURNAL_FILE)).ok();
@@ -252,11 +483,21 @@ impl Services {
         // L1: a new handle starts INACTIVE.
         host.host_fact(HostFact::Lifecycle(Lifecycle::Inactive));
         Ok(Self {
-            host: SendHost(host),
+            host: SendHost {
+                host,
+                mock: setup.mock,
+            },
+            info: info.clone(),
+            data_dir: data_dir.to_owned(),
             saves_dir,
+            bridge,
+            channel,
+            profile,
             attached: false,
             first_step_pending: false,
             attach_cold: false,
+            previous_exit: previous_exit(info.previous_exit.as_deref()),
+            attach_exit: PreviousExit::Unknown,
             entered_active: false,
             left_active: false,
             reattach: false,
@@ -265,33 +506,39 @@ impl Services {
             clock_samples: 0,
             last_clock: None,
             held_clock: None,
+            cadence_from: None,
+            environment: None,
             unwritten: None,
             failed_at: None,
             now: Instant::now,
             journal_version: None,
             journal_failures: 0,
             journal_writes: 0,
-            dropped: 0,
         })
     }
-    /// The binding call (B2): the clock sample, then the session. A game the empty bindings do
-    /// not satisfy keeps running unattached, with no offline credit.
+    /// The binding call (B2): the clock sample, then the session. A game the bindings do not
+    /// satisfy keeps running unattached, with no offline credit. Every attach closes the
+    /// overlay (L2); the `begin_session` messages leave before it returns.
     pub fn attach(&mut self, world: &EngineWorld, cb: &mut Callbacks) -> Result<()> {
         self.attached = false;
         self.first_step_pending = false;
         self.entered_active = false;
         self.left_active = false;
         self.reattach = false;
+        lock(&self.bridge).overlay.attach();
         if engine_platform::view(world).is_none() {
             cb.log(
                 EH_LOG_INFO,
                 "platform host: the game has no platform plugin",
             );
+            self.log_notes(cb);
             return Ok(());
         }
         self.clock_sample(cb.read_clock());
         self.attach_cold = self.cold;
-        match self.host.attach(world, launch(self.cold)) {
+        // B7: only the first attach of the launch reports the previous exit (Optional 9).
+        self.attach_exit = std::mem::replace(&mut self.previous_exit, PreviousExit::Unknown);
+        match self.host.attach(world, launch(self.cold, self.attach_exit)) {
             Ok(()) => {
                 self.attached = true;
                 self.first_step_pending = true;
@@ -307,31 +554,40 @@ impl Services {
             }
         }
         self.cold = false;
+        self.log_notes(cb);
+        self.drain_outbox(cb);
         Ok(())
     }
     /// B1, B4: one inbound `engine.platform.port@1` message, already bounded to 64 KiB by the ABI.
+    /// `EH_BUSY` past 256 pending messages or 4 MiB.
     pub fn enqueue(&mut self, json: &[u8]) -> Result<u32> {
         let text = std::str::from_utf8(json).map_err(|_| "service event is not UTF-8")?;
         engine_model::parse_unique_json(text, 64 * 1024)?;
-        if self.dropped as usize >= MAX_QUEUE_MESSAGES {
-            return Ok(EH_BUSY);
-        }
-        self.dropped += 1;
-        Ok(EH_OK)
+        Ok(if lock(&self.bridge).enqueue(json) {
+            EH_OK
+        } else {
+            EH_BUSY
+        })
     }
-    /// H3: every frame, every state, and every `engine_host_poll`. A grant the provider delivers
-    /// here is on disk before the call returns (B5).
+    /// H3: every frame, every state, and every `engine_host_poll`. The inbound queue drains into
+    /// the driver, and a grant it delivers here is on disk before the call returns (B5). With no
+    /// attached session the queue is discarded and counted.
     pub fn pump(&mut self, world: &EngineWorld, host_ms: u64, cb: &mut Callbacks) -> Result<()> {
-        if std::mem::take(&mut self.dropped) > 0 {
-            cb.log(
-                EH_LOG_INFO,
-                "port event(s) dropped: no platform provider is registered",
-            );
+        if let Some(clock) = self.host.mock.as_mut() {
+            clock.pumps += 1;
+            clock
+                .handle
+                .set_clock(clock.pumps, clock.utc_ms + clock.pumps * 1000 / 60);
         }
         if self.attached {
             self.host.pump(world, host_ms).map_err(|e| e.to_string())?;
+            lock(&self.bridge).overlay.prune(world);
+        } else {
+            lock(&self.bridge).discard_inbox();
         }
         self.flush_journal();
+        self.log_notes(cb);
+        self.drain_outbox(cb);
         Ok(())
     }
     pub fn before_step(
@@ -343,7 +599,7 @@ impl Services {
         if self.attached {
             if std::mem::take(&mut self.reattach) {
                 self.host
-                    .attach(world, launch(self.attach_cold))
+                    .attach(world, launch(self.attach_cold, self.attach_exit))
                     .map_err(|e| e.to_string())?;
             }
             self.host
@@ -357,15 +613,27 @@ impl Services {
         &mut self,
         world: &EngineWorld,
         host_ms: u64,
-        _cb: &mut Callbacks,
+        cb: &mut Callbacks,
     ) -> Result<()> {
         if self.attached {
             self.host
                 .after_step(world, host_ms)
                 .map_err(|e| e.to_string())?;
+            lock(&self.bridge).overlay.prune(world);
+            // B6: a fresh sample every 60 s of ACTIVE stepping, measured on host time.
+            match self.cadence_from {
+                None => self.cadence_from = Some(host_ms),
+                Some(from) if host_ms.saturating_sub(from) >= CLOCK_CADENCE_MS => {
+                    self.clock_sample(cb.read_clock());
+                    self.cadence_from = None;
+                }
+                Some(_) => {}
+            }
         }
         // A grant `before_step` polled mid-frame (B5).
         self.flush_journal();
+        self.log_notes(cb);
+        self.drain_outbox(cb);
         Ok(())
     }
     pub fn step_failed(&mut self) {
@@ -375,11 +643,44 @@ impl Services {
         // A grant polled by the faulted step's `before_step`: this handle never polls again.
         self.flush_journal();
     }
-    pub fn suspend(&mut self, world: &EngineWorld) -> Result<()> {
+    /// L4: the forced full reconcile of every exit from ACTIVE leaves before this returns.
+    pub fn suspend(&mut self, world: &EngineWorld, cb: &mut Callbacks) -> Result<()> {
         if self.attached {
             self.host.suspend(world).map_err(|e| e.to_string())?;
         }
+        self.drain_outbox(cb);
         Ok(())
+    }
+    /// B1: every queued outbound message through `service_request`, in order. A failed call is
+    /// logged and counted, never a fault.
+    fn drain_outbox(&mut self, cb: &mut Callbacks) {
+        let messages: Vec<(Service, Vec<u8>)> = lock(&self.bridge).outbox.drain(..).collect();
+        if messages.is_empty() {
+            return;
+        }
+        let (mut sent, mut failed) = (0, 0);
+        for (service, bytes) in messages {
+            match cb.service_request(&service_name(service), &bytes) {
+                Ok(()) => sent += 1,
+                Err(error) => {
+                    failed += 1;
+                    cb.log(
+                        EH_LOG_WARN,
+                        &format!("service_request {}: {error}", service_name(service)),
+                    );
+                }
+            }
+        }
+        let mut bridge = lock(&self.bridge);
+        bridge.counts.sent += sent;
+        bridge.counts.failed += failed;
+    }
+    /// The bridge's notes (rejected events, ignored capabilities), one log line each.
+    fn log_notes(&mut self, cb: &mut Callbacks) {
+        let notes = std::mem::take(&mut lock(&self.bridge).notes);
+        for note in notes {
+            cb.log(EH_LOG_INFO, &format!("platform host: {note}"));
+        }
     }
     /// L4-L6: the effective state changed.
     pub fn lifecycle(&mut self, to: Effective) {
@@ -390,6 +691,11 @@ impl Services {
                 self.left_active = true;
             }
         }
+        if to == Effective::Active {
+            // B6: time outside ACTIVE never counts towards the cadence.
+            self.cadence_from = None;
+        }
+        lock(&self.bridge).overlay.lifecycle(to);
         self.host.host_fact(HostFact::Lifecycle(match to {
             Effective::Active => Lifecycle::Active,
             Effective::Inactive => Lifecycle::Inactive,
@@ -434,16 +740,36 @@ impl Services {
     }
     fn apply_clock(&mut self, fact: ClockSample) {
         self.host.host_fact(HostFact::Clock(fact));
+        // B6: the cadence counts from the next step after any sample.
+        self.cadence_from = None;
         self.clock_samples = self.clock_samples.saturating_add(1);
         self.last_clock = Some(fact);
     }
-    pub fn environment(&mut self, _env: &EhEnvironment) {}
-    /// L2: true while a provider overlay is open. Always false until MH-09a / MH-10.
-    pub fn overlay_open(&self) -> bool {
-        false
+    /// E1: the `host.environment` fact, sent when low power, reduced motion or the text scale
+    /// changed (the first call always sends). Thermal state never becomes a fact.
+    pub fn environment(&mut self, env: &EhEnvironment) {
+        let fact = HostEnvironment {
+            reduce_motion: env.flags & EH_ENV_REDUCE_MOTION != 0,
+            text_scale_percent: env.text_scale_percent.clamp(50, 400) as u16,
+            low_power: env.flags & EH_ENV_LOW_POWER != 0,
+        };
+        if self.environment != Some(fact) {
+            self.environment = Some(fact);
+            self.host.host_fact(HostFact::Environment(fact));
+        }
     }
+    /// L2: true while a provider overlay is open.
+    pub fn overlay_open(&self) -> bool {
+        lock(&self.bridge).overlay.open()
+    }
+    /// B3 last row: the id of a dispatched `persistence.flush`, once.
     pub fn take_flush_request(&mut self) -> Option<u64> {
-        None
+        lock(&self.bridge).flush.take()
+    }
+    /// The save job of a `persistence.flush` finished: `committed{tick}` with the capture's tick,
+    /// or `failed{io}`; the next `pump` resolves it.
+    pub fn flush_settled(&mut self, id: u64, tick: std::result::Result<u64, ()>) {
+        lock(&self.bridge).flush_settled(id, tick);
     }
     /// The basis of a progress capture, from the same world; `None` without the platform plugin.
     pub fn commit_basis(&self, world: &EngineWorld) -> Option<CommitBasis> {
@@ -546,6 +872,17 @@ impl Services {
         }
     }
     pub fn report(&self) -> Value {
+        let bridge = lock(&self.bridge);
+        let counts = bridge.counts;
+        let requests: Vec<Value> = self
+            .host
+            .request_log()
+            .iter()
+            .map(|r| {
+                json!({"id": r.id, "kind": r.kind, "placement": r.placement,
+                    "unit_id": r.unit_id, "test_unit": r.test_unit})
+            })
+            .collect();
         json!({
             "attached": self.attached,
             "error": self.error,
@@ -555,6 +892,16 @@ impl Services {
             "journal_version": self.journal_version,
             "journal_failures": self.journal_failures,
             "journal_writes": self.journal_writes,
+            "channel": self.channel,
+            "profile": self.profile,
+            "served": bridge.served.iter().map(|s| service_name(*s)).collect::<Vec<_>>(),
+            "requests": requests,
+            "inbound": {"accepted": counts.accepted, "rejected": counts.rejected,
+                "busy": counts.busy, "discarded": counts.discarded},
+            "outbound": {"sent": counts.sent, "unrouted": counts.unrouted, "failed": counts.failed},
+            "overlay_open": bridge.overlay.open(),
+            "flush": {"requested": counts.flush_requested, "committed": counts.flush_committed,
+                "failed": counts.flush_failed},
         })
     }
 }

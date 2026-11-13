@@ -68,7 +68,8 @@ pub(crate) struct Restored {
 enum Trigger {
     Autosave,
     Exit,
-    Flush,
+    /// A `persistence.flush` request (its id).
+    Flush(u64),
 }
 
 /// The state `saves/mobile-host.json` records. The worker is its only writer.
@@ -151,6 +152,9 @@ struct Superseded {
 /// One save job: everything the engine thread captured at one tick boundary.
 struct SaveJob {
     trigger: Trigger,
+    /// The `persistence.flush` this job settles (its id, the capture's tick), own or carried
+    /// over from a job it replaced.
+    flush: Option<(u64, u64)>,
     progress: Option<(ProgressSave, Option<CommitBasis>)>,
     exact: SlotSave,
 }
@@ -177,6 +181,7 @@ struct JobDone {
     generations: (u64, u64),
     superseded: Option<String>,
     errors: Vec<String>,
+    flush: Option<(u64, u64)>,
 }
 
 /// What the worker keeps between jobs. Locked by the worker while a job runs and by the engine
@@ -202,6 +207,7 @@ impl Disk {
             generations: (self.host.exact, self.host.progress),
             superseded: None,
             errors: Vec::new(),
+            flush: job.flush,
         };
         if let Some((save, basis)) = job.progress {
             if let Some(last) = self.last_auto.clone() {
@@ -437,12 +443,20 @@ impl Worker {
         lock(&self.shared.queue).jobs.push_back(job);
         self.shared.ready.notify_one();
     }
-    /// Remove a queued save job that has not started; host-state items stay in place.
-    fn replace_queued_save(&self) -> bool {
+    /// Remove a queued save job that has not started; host-state items stay in place. Returns
+    /// whether one was removed and the `persistence.flush` id it carried.
+    fn replace_queued_save(&self) -> (bool, Option<u64>) {
         let mut queue = lock(&self.shared.queue);
         let before = queue.jobs.len();
-        queue.jobs.retain(|job| !matches!(job, Job::Save(_)));
-        queue.jobs.len() != before
+        let mut flush = None;
+        queue.jobs.retain(|job| match job {
+            Job::Save(save) => {
+                flush = flush.or(save.flush.map(|(id, _)| id));
+                false
+            }
+            _ => true,
+        });
+        (queue.jobs.len() != before, flush)
     }
     fn flush(&self) {
         let (reply, done) = channel();
@@ -586,7 +600,8 @@ pub(crate) struct Saves {
     outstanding: u64,
     /// The progress slots on disk, reported by the next `poll` (J5(a)).
     launch_set: Option<Vec<(u8, ProgressSave)>>,
-    flush_requested: bool,
+    /// The id of a `persistence.flush` the next H16 saves.
+    flush_requested: Option<u64>,
     path: &'static str,
     loaded: bool,
     restored_tick: Option<u64>,
@@ -648,7 +663,7 @@ impl Saves {
             replaced: 0,
             outstanding: 0,
             launch_set: None,
-            flush_requested: false,
+            flush_requested: None,
             path: "fresh",
             loaded: false,
             restored_tick: None,
@@ -924,13 +939,23 @@ impl Saves {
             None => None,
         };
         let exact = rt.slot_save(&self.app_id)?;
-        // Exit and flush jobs replace a queued save job that has not started.
-        if trigger != Trigger::Autosave && self.worker.replace_queued_save() {
-            self.replaced += 1;
-            self.outstanding -= 1;
+        let mut flush = match trigger {
+            Trigger::Flush(id) => Some(id),
+            _ => None,
+        };
+        // Exit and flush jobs replace a queued save job that has not started; a flush that job
+        // carried moves to this one.
+        if trigger != Trigger::Autosave {
+            let (replaced, carried) = self.worker.replace_queued_save();
+            if replaced {
+                self.replaced += 1;
+                self.outstanding -= 1;
+            }
+            flush = flush.or(carried);
         }
         self.worker.push(Job::Save(Box::new(SaveJob {
             trigger,
+            flush: flush.map(|id| (id, rt.engine().tick())),
             progress,
             exact,
         })));
@@ -991,6 +1016,16 @@ impl Saves {
             if !done.errors.is_empty() {
                 self.last_error = Some(done.errors.join("; "));
             }
+            if let Some((id, tick)) = done.flush {
+                services.flush_settled(
+                    id,
+                    if done.errors.is_empty() {
+                        Ok(tick)
+                    } else {
+                        Err(())
+                    },
+                );
+            }
             // EI-438: the exact slot on disk could still restore below this job's progress
             // slots; those slots stay on disk, so a later report or launch set covers them.
             if !done.settled || self.game_id.is_none() {
@@ -1019,8 +1054,8 @@ impl Saves {
     /// H7.7: a `persistence.flush` request is saved at this frame's H16 boundary, where the
     /// runtime can be validated (F7).
     pub fn after_tick(&mut self, _rt: &PlayerRuntime, services: &mut Services) -> Result<()> {
-        if services.take_flush_request().is_some() {
-            self.flush_requested = true;
+        if let Some(id) = services.take_flush_request() {
+            self.flush_requested = Some(id);
         }
         Ok(())
     }
@@ -1032,11 +1067,12 @@ impl Saves {
         rt: &mut PlayerRuntime,
         services: &mut Services,
     ) -> Result<()> {
-        if std::mem::take(&mut self.flush_requested)
-            && let Err(error) = self.enqueue(rt, services, Trigger::Flush)
+        if let Some(id) = self.flush_requested.take()
+            && let Err(error) = self.enqueue(rt, services, Trigger::Flush(id))
         {
             eprintln!("engine-mobile: flush save failed: {error}");
             self.last_error = Some(error);
+            services.flush_settled(id, Err(()));
         }
         if active_ms < self.next_autosave_ms {
             return Ok(());

@@ -133,6 +133,8 @@ def main():
     parser.add_argument('--tape', type=Path, required=True)
     parser.add_argument('--content', type=Path)
     parser.add_argument('--release', action='store_true', help='run as a release build: EhConfig.flags 0')
+    parser.add_argument('--factory', choices=('arena', 'platform-mobile'), default='arena',
+                        help="the driver's game factory: the bundled Arena or examples/platform-fixture-mobile")
     parser.add_argument('--expect-no-report', action='store_true',
                         help='assert that data/mobile-report.json never appeared (use with --release)')
     args = parser.parse_args()
@@ -150,7 +152,8 @@ def main():
         run(
             'cargo', 'run', '-p', 'engine_desktop', '--features', 'mobile' if args.release else 'mobile,lab', '--example', 'mobile_embed_driver',
             '--locked', '-j2', '--', '--content', content.resolve(), '--data-dir', out / 'data',
-            '--tape', args.tape.resolve(), '--output', out, *(['--release'] if args.release else []),
+            '--tape', args.tape.resolve(), '--output', out, '--factory', args.factory,
+            *(['--release'] if args.release else []),
         )
         driver = json.loads((out / 'embed-report.json').read_text())
         problems = check(out, driver, snapshot_names(args.tape), args.expect_no_report)

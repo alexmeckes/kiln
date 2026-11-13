@@ -1,0 +1,23 @@
+# Android-valid platform services for the mobile fixture (MH-09a). Google's published rewarded
+# test units on dev, lab and panel. `engine doctor --target android` requires every slot mapped,
+# so internal and store carry a clearly fake id that serves nothing. No analytics section.
+ads_policy = { max_ad_content_rating = "G", age_treatment = "unspecified" }
+
+[placements.feast.android]
+dev = "ca-app-pub-3940256099942544/5224354917"
+lab = "ca-app-pub-3940256099942544/5224354917"
+panel = "ca-app-pub-3940256099942544/5224354917"
+internal = "ca-app-pub-0000000000000000/0000000000"
+store = "ca-app-pub-0000000000000000/0000000000"
+
+[placements.feast.ios]
+dev = "ca-app-pub-3940256099942544/1712485313"
+lab = "ca-app-pub-3940256099942544/1712485313"
+panel = "ca-app-pub-3940256099942544/1712485313"
+internal = "ca-app-pub-0000000000000000/0000000000"
+store = "ca-app-pub-0000000000000000/0000000000"
+
+[consent]
+sheet_regime = "gdpr"
+sheet_text = "The fixture shows test ads. Accept to personalize them."
+debug_geography = "eea"

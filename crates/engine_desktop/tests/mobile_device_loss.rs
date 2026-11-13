@@ -77,8 +77,45 @@ pub fn application() -> Result<engine_core::EngineBuilder, String> {
         }
         engine_platform::install(&mut builder, manifest)?;
     }
+    if ADS_SHOW.load(Ordering::SeqCst) {
+        builder.add_system(
+            engine_core::SystemDescriptor::new("fixture.ads_show"),
+            |world, tick| {
+                if tick.input.action("confirm") > 0.5 {
+                    // A show already pending (or no platform plugin) is not this fixture's error.
+                    let _ = engine_platform::api::request(
+                        world,
+                        engine_platform::wire::PlatformRequest::AdsShow {
+                            format: engine_platform::wire::AdFormat::Rewarded,
+                            placement: PLACEMENT.into(),
+                        },
+                        None,
+                    );
+                }
+                Ok(())
+            },
+        )?;
+    }
+    if FAIL_STEP.load(Ordering::SeqCst) {
+        builder.add_system(
+            engine_core::SystemDescriptor::new("fixture.fail_step"),
+            |_, tick| {
+                if tick.input.action("modal_open") > 0.5 {
+                    Err("fixture: the step fails".into())
+                } else {
+                    Ok(())
+                }
+            },
+        )?;
+    }
     Ok(builder)
 }
+/// MH-09a: while set (under `serial()`), the factory adds a system that requests
+/// `ads.show {rewarded, PLACEMENT}` while `confirm` (the Native button) is pressed.
+pub static ADS_SHOW: AtomicBool = AtomicBool::new(false);
+/// MH-09a: while set (under `serial()`), the factory adds a system whose step fails while
+/// `modal_open` (the Open modal button) is pressed.
+pub static FAIL_STEP: AtomicBool = AtomicBool::new(false);
 /// PS-10: with `PROGRESS_CONTRACT`, the manifest also declares one rewarded placement, so a
 /// journaled `ads.reward` for it is a real grant. Off, the manifest is unchanged.
 pub static REWARD_PLACEMENT: AtomicBool = AtomicBool::new(false);
