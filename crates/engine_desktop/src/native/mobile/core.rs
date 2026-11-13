@@ -566,6 +566,9 @@ pub(crate) struct Host {
     diag: Diagnostics,
     lifecycle: Lifecycle,
     pacing: Pacing,
+    /// `UiPaint.changed` of this callback's rendered frame; `None` when it presented nothing (a
+    /// Skip frame or an early return). Reset at H2.
+    ui_changed: Option<bool>,
     quality: Quality,
     ui_scale: UiScale,
     share: Share,
@@ -630,6 +633,7 @@ impl Host {
             diag,
             lifecycle: Lifecycle::new(),
             pacing: Pacing::new(),
+            ui_changed: None,
             quality: Quality::new(),
             ui_scale: UiScale::new(ui_raster),
             share: Share::new(),
@@ -704,6 +708,12 @@ impl Host {
     pub fn has_devices(&self) -> bool {
         self.devices.is_some() || self.parked.is_some()
     }
+    /// Whether the latest `frame` presented: the winit dev route has no display link, so it
+    /// bounds the callbacks that did not (MH-08 R1).
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    pub fn frame_presented(&self) -> bool {
+        self.ui_changed.is_some()
+    }
 
     // ---- faults and reports -------------------------------------------------------------
 
@@ -744,6 +754,7 @@ impl Host {
             platform: self.services.report(),
             device_loss: self.device_loss.stats(self.host_ms()),
             presentation: faults::lock(&self.faults).report_json(),
+            pacing: self.pacing.report(),
         });
         // The policy that ran (docs/validation-policy.md); development report only.
         report["validation_receipt"] =
@@ -801,16 +812,11 @@ impl Host {
 
     /// C3 and C4: recompute and send what changed.
     fn update_callbacks(&mut self) {
-        let [min, max, preferred] = if self.phase == HandlePhase::Running {
-            let state = if self.inactive_frame_pending {
-                Effective::Active
-            } else {
-                self.lifecycle.effective()
-            };
-            self.pacing.policy(state)
-        } else {
-            [0.; 3]
-        };
+        // A pending INACTIVE frame still renders, so it keeps the pacer awake (L3).
+        let awake = self.phase == HandlePhase::Running
+            && (self.inactive_frame_pending || self.lifecycle.effective() == Effective::Active);
+        self.pacing.set_suspended(!awake);
+        let [min, max, preferred] = if awake { self.pacing.policy() } else { [0.; 3] };
         self.cb.set_frame_rate(min, max, preferred);
         let flags = self.host_state_flags();
         self.cb.host_state(flags);
@@ -1481,6 +1487,11 @@ impl Host {
         self.flush_fault_lines();
         staged?;
         stage!(self, "H17");
+        self.pacing.observe(
+            t,
+            engine_features::presentation_activity::mode(self.runtime.engine().world()),
+            self.ui_changed,
+        );
         self.update_callbacks();
         Ok(())
     }
@@ -1506,9 +1517,9 @@ impl Host {
             .lab
             .frame_begin(Instant::now(), elapsed, self.accumulator);
         stage!(self, "H2");
-        if matches!(self.pacing.vsync(t), FrameDecision::Skip) {
-            return Ok(());
-        }
+        // A Skip frame still admits its own elapsed time and runs every stage but H8-H14.
+        let skip = matches!(self.pacing.vsync(t), FrameDecision::Skip);
+        self.ui_changed = None;
         stage!(self, "H3");
         self.services
             .pump(self.runtime.engine().world(), host_ms, &mut self.cb)?;
@@ -1583,7 +1594,10 @@ impl Host {
         validate(&self.runtime)?;
         let ticking = effective == Effective::Active && devices.admitted;
         if ticking {
-            let cap = f64::from(self.pacing.tick_cap()) * DT;
+            let cap = f64::from(self.pacing.tick_cap(t)) * DT;
+            if self.accumulator + elapsed > cap {
+                self.pacing.overloaded();
+            }
             self.accumulator = (self.accumulator + elapsed).min(cap);
             self.active_ms += elapsed * 1000.;
         } else {
@@ -1634,6 +1648,47 @@ impl Host {
             self.saves.after_tick(&self.runtime, &mut self.services)?;
             self.accumulator -= DT;
         }
+        if !skip {
+            match self.render_frame(&view, effective, t, host_ms)? {
+                None => return Ok(()),
+                Some(changed) => self.ui_changed = Some(changed),
+            }
+        }
+        let Some(devices) = self.devices.as_ref() else {
+            return Ok(());
+        };
+        stage!(self, "H15");
+        self.diag.frames += 1;
+        self.diag
+            .lab
+            .frame_end(self.accumulator, || devices.renderer.capabilities_json());
+        if self.diag.lab.full_report_due(self.diag.frames) {
+            self.write_report();
+        }
+        // Only a running handle autosaves: a RECOVERY handle must not write over the slot.
+        if effective == Effective::Active && self.phase == HandlePhase::Running {
+            stage!(self, "H16");
+            self.saves.autosave_due(
+                self.active_ms as u64,
+                &mut self.runtime,
+                &mut self.services,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// H8-H14: resource start, the draw and the share capture. `None` is an early return (the
+    /// frame is not counted at H15); `Some(changed)` is `UiPaint.changed` of a drawn frame.
+    fn render_frame(
+        &mut self,
+        view: &UiViewport,
+        effective: Effective,
+        frame_t: f64,
+        host_ms: u64,
+    ) -> Result<Option<bool>> {
+        let Some(devices) = self.devices.as_mut() else {
+            return Ok(None);
+        };
         // H8: resource start.
         stage!(self, "H8");
         devices
@@ -1654,7 +1709,7 @@ impl Host {
             .start(&mut devices.renderer, &mut devices.audio)?;
         if !devices.resources.ready("active")? {
             self.accumulator = 0.;
-            return Ok(());
+            return Ok(None);
         }
         let engine = self.runtime.engine();
         let lab = &mut self.diag.lab;
@@ -1669,13 +1724,13 @@ impl Host {
         )?;
         lab.time(Phase::Render, t_camera);
         stage!(self, "H9");
-        let anchors = world_ui::project(&devices.renderer, engine, &view)?;
+        let anchors = world_ui::project(&devices.renderer, engine, view)?;
         stage!(self, "H10");
         let t = lab.stamp();
         let images = faults::lock(&self.faults).ui_images(&devices.resources.ui_images);
         let paint =
             self.ui_scale
-                .paint(&mut devices.ui, engine.world(), &view, &anchors, &images)?;
+                .paint(&mut devices.ui, engine.world(), view, &anchors, &images)?;
         lab.time(Phase::Ui, t);
         stage!(self, "H11");
         let t = lab.stamp();
@@ -1690,7 +1745,7 @@ impl Host {
                     .last_render_at
                     .map_or(0., |at| now.duration_since(at).as_secs_f64() * 1000.),
                 render_ms: self.last_render_ms,
-                target_ms: 1000. / f64::from(self.pacing.preferred_rate()),
+                target_ms: 1000. / f64::from(self.pacing.preferred_rate(frame_t)),
             },
         );
         self.last_render_at = Some(now);
@@ -1732,7 +1787,7 @@ impl Host {
             // A lost device is counted here when the draw is the first to see it; the next frame
             // re-admits (H5). A validation error stays a fault.
             if let RenderStatus::Lost { reason } = devices.renderer.status() {
-                return self.count_loss(host_ms, &reason);
+                return self.count_loss(host_ms, &reason).map(|()| None);
             }
             return Err(error.to_string());
         }
@@ -1745,24 +1800,7 @@ impl Host {
         stage!(self, "H14");
         self.share
             .capture(&mut devices.renderer, &mut self.services);
-        stage!(self, "H15");
-        self.diag.frames += 1;
-        self.diag
-            .lab
-            .frame_end(self.accumulator, || devices.renderer.capabilities_json());
-        if self.diag.lab.full_report_due(self.diag.frames) {
-            self.write_report();
-        }
-        // Only a running handle autosaves: a RECOVERY handle must not write over the slot.
-        if effective == Effective::Active && self.phase == HandlePhase::Running {
-            stage!(self, "H16");
-            self.saves.autosave_due(
-                self.active_ms as u64,
-                &mut self.runtime,
-                &mut self.services,
-            )?;
-        }
-        Ok(())
+        Ok(Some(paint.changed))
     }
 
     fn device_loss_pending(&self) -> bool {

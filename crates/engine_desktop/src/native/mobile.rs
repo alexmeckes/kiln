@@ -26,6 +26,7 @@ mod world_ui;
 use android::Platform;
 #[cfg(target_os = "ios")]
 use ios::Platform;
+use std::time::{Duration, Instant};
 #[cfg(target_os = "android")]
 pub use winit::platform::android::activity::AndroidApp;
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -33,14 +34,10 @@ use {
     self::core::{Config, ContentSource, CoreError, FaultCode, Host, Prepared, SurfaceSource},
     self::lifecycle::OsState,
     crate::native_ui::TouchPhase,
-    std::{
-        fs,
-        sync::Arc,
-        time::{Duration, Instant},
-    },
+    std::{fs, sync::Arc},
     winit::{
         application::ApplicationHandler,
-        event::{TouchPhase as DeviceTouch, WindowEvent},
+        event::{StartCause, TouchPhase as DeviceTouch, WindowEvent},
         event_loop::{ActiveEventLoop, ControlFlow},
         window::{Window, WindowId},
     },
@@ -59,6 +56,45 @@ fn is_back_press(
         winit::keyboard::Key::Named(winit::keyboard::NamedKey::BrowserBack)
     ) && state == winit::event::ElementState::Pressed
         && !repeat
+}
+
+/// About one display interval: how long the dev route waits after a callback that presented
+/// nothing (MH-08 R1).
+const UNPRESENTED_WAIT: Duration = Duration::from_micros(16_667);
+
+/// When the dev route asks winit for its next callback. winit Android polls with a zero timeout
+/// while a redraw is pending, so `WaitUntil` alone never bounds the loop; only the swapchain's
+/// Fifo present does. A callback that presented is followed at once (Fifo keeps the Active
+/// cadence at the display's); any other callback (a pacing Skip, INACTIVE after its frame, a
+/// frame still loading) holds the next request about 1/60 s, or the loop would re-run H1-H17
+/// back to back between rendered frames.
+#[derive(Default)]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+struct RedrawCadence {
+    not_before: Option<Instant>,
+}
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+enum Redraw {
+    Now,
+    At(Instant),
+}
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+impl RedrawCadence {
+    /// After each `host.frame`, at the time it returned.
+    fn after_frame(&mut self, now: Instant, presented: bool) {
+        self.not_before = (!presented).then(|| now + UNPRESENTED_WAIT);
+    }
+    /// `Now` once the hold has passed (or none was set); otherwise the deadline to wait for.
+    fn next(&mut self, now: Instant) -> Redraw {
+        match self.not_before {
+            Some(at) if now < at => Redraw::At(at),
+            _ => {
+                self.not_before = None;
+                Redraw::Now
+            }
+        }
+    }
 }
 
 /// Android supplies the activity; UIKit enters from the executable's main thread.
@@ -114,6 +150,7 @@ fn entry(platform: Platform, factory: Option<engine_runtime::ApplicationFactory>
             retained_window: None,
             attached: false,
             start: Instant::now(),
+            cadence: RedrawCadence::default(),
         };
         // A fault has already written the full report; the loop just ends. A panic out of the
         // loop is faulted here, and `fail` writes the full report, so it never goes via `result`.
@@ -163,6 +200,7 @@ struct MobilePlayer {
     retained_window: Option<Arc<Window>>,
     attached: bool,
     start: Instant,
+    cadence: RedrawCadence,
 }
 #[cfg(any(target_os = "android", target_os = "ios"))]
 impl MobilePlayer {
@@ -291,6 +329,8 @@ impl ApplicationHandler for MobilePlayer {
                 WindowEvent::RedrawRequested => {
                     self.sync_insets()?;
                     self.host.frame(self.start.elapsed().as_secs_f64())?;
+                    self.cadence
+                        .after_frame(Instant::now(), self.host.frame_presented());
                 }
                 _ => {}
             }
@@ -298,14 +338,26 @@ impl ApplicationHandler for MobilePlayer {
         })();
         self.check(event_loop, result);
     }
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        // The hold set after an unpresented callback has run out: this iteration draws.
+        if let (StartCause::ResumeTimeReached { .. }, Some(window)) = (cause, &self.window)
+            && self.host.has_devices()
+            && self.cadence.next(Instant::now()) == Redraw::Now
+        {
+            window.request_redraw();
+        }
+    }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         match &self.window {
-            Some(window) if self.host.has_devices() => {
-                window.request_redraw();
-                event_loop.set_control_flow(ControlFlow::WaitUntil(
-                    Instant::now() + Duration::from_millis(16),
-                ));
-            }
+            Some(window) if self.host.has_devices() => match self.cadence.next(Instant::now()) {
+                Redraw::Now => {
+                    window.request_redraw();
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(
+                        Instant::now() + Duration::from_millis(16),
+                    ));
+                }
+                Redraw::At(at) => event_loop.set_control_flow(ControlFlow::WaitUntil(at)),
+            },
             _ => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
@@ -313,7 +365,7 @@ impl ApplicationHandler for MobilePlayer {
 
 #[cfg(test)]
 mod tests {
-    use super::is_back_press;
+    use super::{Duration, Instant, Redraw, RedrawCadence, is_back_press};
     use winit::{
         event::ElementState::{Pressed, Released},
         keyboard::{Key, NamedKey},
@@ -351,5 +403,46 @@ mod tests {
             false
         ));
         assert!(!is_back_press(&Key::Character("b".into()), Pressed, false));
+    }
+
+    /// MH-08 R1: winit's loop re-asked at once after every callback. A Skip frame presents
+    /// nothing, so nothing throttled the loop; over one simulated second of 1 ms callbacks that
+    /// never present, the cadence must allow about 60, not about 1000.
+    #[test]
+    fn unpresented_callbacks_are_bounded_to_the_display_rate() {
+        let start = Instant::now();
+        let mut now = start;
+        let mut cadence = RedrawCadence::default();
+        let mut callbacks = 0;
+        while now < start + Duration::from_secs(1) {
+            match cadence.next(now) {
+                Redraw::Now => {
+                    callbacks += 1;
+                    now += Duration::from_millis(1);
+                    cadence.after_frame(now, false);
+                }
+                Redraw::At(at) => {
+                    assert!(at > now);
+                    now = at;
+                }
+            }
+        }
+        // 1 ms of work plus the 16.7 ms hold: 57 callbacks.
+        assert!((55..=61).contains(&callbacks), "{callbacks} callbacks");
+    }
+
+    /// A presented callback is followed at once (Fifo throttles it); a wake before the hold ends
+    /// (a touch) keeps waiting for the same deadline.
+    #[test]
+    fn presented_callbacks_redraw_at_once_and_early_wakes_keep_the_hold() {
+        let now = Instant::now();
+        let mut cadence = RedrawCadence::default();
+        cadence.after_frame(now, true);
+        assert_eq!(cadence.next(now), Redraw::Now);
+        cadence.after_frame(now, false);
+        let at = now + super::UNPRESENTED_WAIT;
+        assert_eq!(cadence.next(now + Duration::from_millis(5)), Redraw::At(at));
+        assert_eq!(cadence.next(at), Redraw::Now);
+        assert_eq!(cadence.next(at), Redraw::Now);
     }
 }

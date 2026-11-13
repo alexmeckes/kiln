@@ -48,6 +48,8 @@ pub(crate) struct ReportView<'a> {
     /// F5: `presentation_faults`, `presentation_faults_dropped` and, with a lab injection,
     /// `presentation_fault_injection`.
     pub presentation: Value,
+    /// MH-08: `FramePacer::report()`.
+    pub pacing: Value,
 }
 
 /// The bound of `mobile-report.json`.
@@ -160,7 +162,7 @@ impl Diagnostics {
             "initial_checkpoint":self.initial_checkpoint,"input_frames":self.input_frames,
             "trace_truncated":self.trace_truncated,"state":view.runtime.observation().ok(),
             "effective_state":view.effective,"host_state":view.host_state,"abi":1,
-            "ui":view.ui,"saves":view.saves,"platform":view.platform,"device_loss":view.device_loss});
+            "ui":view.ui,"pacing":view.pacing,"saves":view.saves,"platform":view.platform,"device_loss":view.device_loss});
         if let (Some(keys), Some(target)) = (view.presentation.as_object(), report.as_object_mut())
         {
             target.extend(keys.clone());

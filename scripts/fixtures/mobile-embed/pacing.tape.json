@@ -1,0 +1,444 @@
+{
+ "format": "engine.embed-tape@1",
+ "surface": {
+  "width_px": 780,
+  "height_px": 1688,
+  "scale": 2.0
+ },
+ "steps": [
+  {
+   "op": "prepare"
+  },
+  {
+   "op": "prepare",
+   "expect": "EH_ERR"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "insets",
+   "safe": [
+    0,
+    94,
+    0,
+    68
+   ],
+   "gesture": [
+    0,
+    0,
+    0,
+    68
+   ]
+  },
+  {
+   "op": "attach"
+  },
+  {
+   "op": "environment",
+   "thermal": 0,
+   "flags": 0,
+   "text_scale_percent": 100
+  },
+  {
+   "op": "clock",
+   "utc_ms": 1793000000000,
+   "monotonic_ms": 5000,
+   "utc_offset_min": -420,
+   "boot_id": "c0ffee00-0000-4000-8000-000000000000"
+  },
+  {
+   "op": "lifecycle",
+   "state": 0
+  },
+  {
+   "op": "lifecycle",
+   "state": 2,
+   "expect": "EH_ERR"
+  },
+  {
+   "op": "service_event",
+   "json": "{\"kind\":\"capabilities\"}",
+   "pad_bytes": 65536,
+   "expect": "EH_ERR"
+  },
+  {
+   "op": "frames",
+   "count": 120,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "touch",
+   "id": 1,
+   "phase": 0,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "frames",
+   "count": 30,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "snapshot",
+   "name": "touched"
+  },
+  {
+   "op": "lifecycle",
+   "state": 1
+  },
+  {
+   "op": "lifecycle",
+   "state": 3
+  },
+  {
+   "op": "touch",
+   "id": 2,
+   "phase": 0,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "detach"
+  },
+  {
+   "op": "snapshot",
+   "name": "background"
+  },
+  {
+   "op": "frames",
+   "count": 60,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "snapshot",
+   "name": "frozen"
+  },
+  {
+   "op": "attach"
+  },
+  {
+   "op": "lifecycle",
+   "state": 0
+  },
+  {
+   "op": "frames",
+   "count": 60,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "snapshot",
+   "name": "resumed"
+  },
+  {
+   "op": "lifecycle",
+   "state": 1
+  },
+  {
+   "op": "lifecycle",
+   "state": 3
+  },
+  {
+   "op": "snapshot",
+   "name": "saved"
+  },
+  {
+   "op": "destroy"
+  },
+  {
+   "op": "prepare"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "attach"
+  },
+  {
+   "op": "lifecycle",
+   "state": 0
+  },
+  {
+   "op": "frames",
+   "count": 30,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "snapshot",
+   "name": "relaunched"
+  },
+  {
+   "op": "touch",
+   "id": 101,
+   "phase": 0,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "touch",
+   "id": 101,
+   "phase": 2,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "frames",
+   "count": 119,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "pre-idle"
+  },
+  {
+   "op": "frames",
+   "count": 2,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "idle"
+  },
+  {
+   "op": "touch",
+   "id": 102,
+   "phase": 0,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "touch",
+   "id": 102,
+   "phase": 2,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "frames",
+   "count": 10,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "active"
+  },
+  {
+   "op": "frames",
+   "count": 115,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "idle-2"
+  },
+  {
+   "op": "frames",
+   "count": 3475,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "pre-deep"
+  },
+  {
+   "op": "frames",
+   "count": 2,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "deep"
+  },
+  {
+   "op": "frames",
+   "count": 180,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "deep-2"
+  },
+  {
+   "op": "destroy"
+  },
+  {
+   "op": "prepare"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "insets",
+   "safe": [
+    0,
+    94,
+    0,
+    68
+   ],
+   "gesture": [
+    0,
+    0,
+    0,
+    68
+   ]
+  },
+  {
+   "op": "attach"
+  },
+  {
+   "op": "lifecycle",
+   "state": 0
+  },
+  {
+   "op": "frames",
+   "count": 10,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "fresh"
+  },
+  {
+   "op": "touch",
+   "id": 103,
+   "phase": 0,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "touch",
+   "id": 103,
+   "phase": 2,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "environment",
+   "thermal": 0,
+   "flags": 1,
+   "text_scale_percent": 100
+  },
+  {
+   "op": "frames",
+   "count": 100,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "lp-active"
+  },
+  {
+   "op": "frames",
+   "count": 25,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "lp-deep"
+  },
+  {
+   "op": "environment",
+   "thermal": 0,
+   "flags": 0,
+   "text_scale_percent": 100
+  },
+  {
+   "op": "touch",
+   "id": 104,
+   "phase": 0,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "touch",
+   "id": 104,
+   "phase": 2,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "frames",
+   "count": 10,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "environment",
+   "thermal": 2,
+   "flags": 0,
+   "text_scale_percent": 100
+  },
+  {
+   "op": "frames",
+   "count": 90,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "thermal-active"
+  },
+  {
+   "op": "frames",
+   "count": 30,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "thermal-deep"
+  },
+  {
+   "op": "environment",
+   "thermal": 0,
+   "flags": 0,
+   "text_scale_percent": 100
+  },
+  {
+   "op": "touch",
+   "id": 105,
+   "phase": 0,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "touch",
+   "id": 105,
+   "phase": 2,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "frames",
+   "count": 10,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "pre-inactive"
+  },
+  {
+   "op": "lifecycle",
+   "state": 1
+  },
+  {
+   "op": "frames",
+   "count": 3,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "inactive"
+  },
+  {
+   "op": "lifecycle",
+   "state": 0
+  },
+  {
+   "op": "frames",
+   "count": 10,
+   "dt_s": 0.016667
+  },
+  {
+   "op": "snapshot",
+   "name": "reactive"
+  }
+ ]
+}

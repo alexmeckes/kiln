@@ -162,6 +162,7 @@ class EngineActivity : ComponentActivity() {
 
         override fun onFrameRate(minHz: Float, maxHz: Float, preferredHz: Float) {
             this@EngineActivity.preferredHz = preferredHz
+            Log.i(TAG, "setFrameRate $preferredHz")
             framesWanted = minHz > 0f || maxHz > 0f || preferredHz > 0f
             applyFrameRate()
             if (framesWanted) {
