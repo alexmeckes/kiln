@@ -59,3 +59,65 @@ fixture with keyboard, wheel and XZ-pointer bindings. It compares raw and logica
 holds, runs profiling, and checks exact native/Wasm save continuation through the
 public CLI. Build the current SDK CLI and Wasm first. The check creates only a
 small temporary scene fixture and evidence, with no game crate or compiler cache.
+
+## Platform section
+
+A scene-mode scenario may carry `platform` to run the shared `PlatformHost` in Mock mode
+around every input frame, so days of device life (away jumps, rewarded ads, purchases, remote
+config) compress into one deterministic run:
+
+```json
+"platform": {
+  "policy":   { "lifecycle": [{"at": 600, "away_ms": 28800000}], "ads": {"rewarded": {"outcome": "reward"}} },
+  "bindings": { },
+  "channel":  "lab"
+}
+```
+
+`policy` is a `MockPolicy` (at most 256 KiB; [platform services](platform-services.md#mock-provider-scenarios-and-simulators)).
+`channel` is `lab` (default) or `panel`. `bindings` is the `platform.toml` model as JSON; omitted,
+it is `Bindings::default()` and `platform.toml` is never loaded. With the policy's `host.platform`
+left at its default `mock`, every `ads.show` and `purchases.buy` resolves to `mock/<placement>` and
+`mock.<product>` without a binding. With `ios` or `android` they resolve `rejected` unless the
+scenario carries bindings that cover them.
+
+Admission refuses (`invalid_platform_scenario`) `platform` with `playtest` (a recorded tape already
+carries its platform messages), with `device_inputs` (physical frames map through the live world and
+cannot be merged into `actions`), with `mode: "session"`, with a bad policy, bindings or channel, and
+an authored `actions` message on `engine.platform@1`, because the mock owns that channel. A request
+without `platform` keeps accepting such messages. An application that registers no
+`engine.platform@1` host channel fails with `platform_unregistered`. `engine change` refuses a case
+whose scenario has `platform` (`change_platform`), and profiling refuses it (`profile_platform`):
+evaluate or profile the scenario's `resolved_request` instead.
+
+**Execution.** One mock pass steps the application through the ordinary scenario step (page
+admission and fault handling included). Per frame it composes the authored actions, the kernel
+messages (`engine.input_capture_reset@1`), the messages the driver injects (including the away
+jump's `clock.sample` and `lifecycle.resumed`, and clock samples at the policy's cadence) and then
+the authored messages, in that order. A frame that fails `InputState::validate` ends the run with
+`platform_lane_overflow`; a driver error ends it with `platform_host_error`. The journal is
+persisted in memory after every frame, as `mock::drive` does.
+
+**Resolved tape.** The result carries `resolved_request`: the authored request without `platform`,
+whose `actions` are those composed frames (consecutive equal frames with no messages are held; the
+empty tail is dropped). Assertions, `ui_observations`, `checkpoint_at` continuation and
+native/Wasm parity all run on that tape, and `engine verify` replays it in Wasm. The mock pass's
+final snapshot must equal the resolved run's; if not, the scenario fails with
+`platform_mock_divergence` in `fault` and `platform.divergence`. A tape past the 16 MiB or 100,000
+frame admission bounds fails with `platform_tape_too_large`. A mock-pass fault returns the mock
+run's result (assertion rows all failed, `platform` present, no tape).
+
+**Result.** `platform` has bounded lists, newest last, each with a `truncated` count: `requests`
+(the world's request table), `effects` (at most 128), `receipts` (32), `inbox_history` (grants
+admitted per tick), `dispatched` (256), plus `desired`, `ledger`, `injected_messages` and
+`mock_hash`. `resolved_request_sha256` is the SHA-256 of the compact JSON of `resolved_request`
+(with `hold`). Compact output (64 KiB) carries `platform_summary` (`requests`, `grants`,
+`receipts`, `divergence`) and the hash, never `platform` or `resolved_request`; rerun with full
+output to fetch the tape. Verification reads `resolved_request` from the full native output and
+does not recompute the hash.
+
+**Accepted limit.** A platform scenario has no save cadence, so the commit barrier never fires:
+purchases stay in `ledger.finish_queue` and are never finished, and rewards are never compacted.
+`platform.ledger` shows this state. Save and kill behaviour belongs to `DeviceLife` and
+`engine platform simulate`, not to scenarios. Wasm grant parity (rewarded and purchase) is not
+proven by the fixture's scenario; PS-9's conformance fixture covers it.

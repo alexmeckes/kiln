@@ -1,6 +1,11 @@
 // Negative controls for the comparison harness. Real native/Wasm proofs are separate.
 import assert from 'node:assert/strict';
-import { same, replayCase, verifySuiteSources } from './verify-simulation.mjs';
+import {
+  same,
+  replayCase,
+  resolvedReplayRequest,
+  verifySuiteSources,
+} from './verify-simulation.mjs';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,6 +54,30 @@ const native = {
   continuation: { passed: true, checkpoint_at: 2, save: saved, restored_snapshot: snapshot },
 };
 assert(replayCase(Simulation, '{}', request, native, () => {}).passed);
+// A platform scenario replays the native run's resolved tape, not the authored request: the
+// tape carries the moves the mock host merged in. Replaying the authored request alone
+// diverges from the native snapshot.
+{
+  const authored = { ...request, platform: { policy: {} } };
+  // The tape merges platform moves (1 + 4 + 5) into frames the authored request lacks.
+  const merged = structuredClone(native);
+  merged.continuation.save = { tick: 2, resources: { n: 5 } };
+  merged.resolved_request = {
+    ticks: 4,
+    checkpoint_at: 2,
+    seed: 1,
+    actions: [{ actions: { move: 1 } }, { actions: { move: 4 } }, { actions: { move: 5 } }],
+  };
+  const replay = resolvedReplayRequest(authored, merged);
+  assert.deepEqual(replay.actions, merged.resolved_request.actions);
+  assert.equal(replay.checkpoint_at, authored.checkpoint_at);
+  assert.equal(replay.platform, undefined);
+  assert(replayCase(Simulation, '{}', replay, merged, () => {}).passed);
+  assert.throws(() => replayCase(Simulation, '{}', authored, merged, () => {}), /mismatch/);
+  // Without a platform section, or without a tape, the request is replayed as authored.
+  assert.equal(resolvedReplayRequest(request, merged), request);
+  assert.equal(resolvedReplayRequest(authored, native), authored);
+}
 const retained = [];
 assert.throws(
   () =>

@@ -1,0 +1,27 @@
+{
+  "path": "scenes/main.scene.json",
+  "mode": "scene",
+  "ticks": 1200,
+  "seed": 17,
+  "checkpoint_at": 300,
+  "actions": [{ "actions": {}, "hold": 1200 }],
+  "platform": {
+    "policy": {
+      "consent": {
+        "regime": "gdpr",
+        "outcome": "obtained",
+        "purposes": [1, 7, 8, 9, 10],
+        "google_vendor": true
+      },
+      "clock": { "start_utc_ms": 1793000000000, "sample_every_ticks": 300 },
+      "lifecycle": [{ "at": 600, "away_ms": 28800000 }]
+    }
+  },
+  "assertions": [
+    { "path": "/tick", "op": "eq", "value": 1200 },
+    { "path": "/resources/engine.platform@1/facts/consent/analytics", "op": "eq", "value": "allowed" },
+    { "path": "/resources/engine.platform@1/effects/serial", "op": "gt", "value": 0 },
+    { "path": "/resources/engine.platform@1/facts/lifecycle/resumes", "op": "eq", "value": 1 },
+    { "path": "/resources/engine.platform@1/facts/clock/sample/utc_ms", "op": "gte", "value": 1793028800000 }
+  ]
+}

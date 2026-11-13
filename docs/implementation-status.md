@@ -1271,3 +1271,7 @@ Rule F5 of [the mobile host contract](mobile-hosts.md#handle-states-and-faults):
 ## Exactly-once and determinism audit (PS-10, Nov 2026)
 
 [The PS-10 audit](audits/ps-10-exactly-once.md) maps I1–I13, J8 under PX-18 and MobileCore's commit barrier (M1–M5) to tests with a saved mutation each, attacks the driver (`engine_platform_host/tests/audit.rs`) and MobileCore through the ABI (`engine_desktop/tests/mobile_platform_audit.rs`), and sweeps `engine_platform/src` for nondeterminism. `before_step` now floors across a seq the journal no longer holds, only for the first journal entry of a step (EI-425: a superseded redelivery stalled a restored world), and the `DeviceLife` oracle counts one grant per ad show (EI-442). MobileCore's journal cadence (EI-790, fix package MH-07b) is open.
+
+## Scenario `platform` section and resolved tapes (PS-5, Nov 2026)
+
+`ScenarioRequest.platform` runs the mock `PlatformHost` around every frame in `engine_cli/src/scenario/platform.rs` and returns the resolved tape; assertions, continuation and `engine verify` parity run on it ([scenario inputs](scenario-inputs.md#platform-section)). `engine change` and profiling refuse such scenarios. The fixture's `tests/platform-session.scenario.json` is the Wasm half of I1 (consent, clock, lifecycle, analytics); Wasm grant parity moves to PS-9.

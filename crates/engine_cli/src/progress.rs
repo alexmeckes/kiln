@@ -381,6 +381,7 @@ impl Project {
                     ticks: 0,
                     checkpoint_at: None,
                     playtest: None,
+                    platform: None,
                     seed: 1,
                     actions: vec![],
                     device_inputs: None,

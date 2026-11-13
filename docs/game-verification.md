@@ -294,6 +294,8 @@ immediately, then replays the same remaining input frames. Every final snapshot
 must match exactly; there are no ignored fields or numeric tolerances. First
 mismatch paths and both snapshots are retained on failure.
 
+A scenario with a `platform` section runs its mock host natively only: parity and save continuation replay the native result's `resolved_request` (the same scenario with the mock's messages merged into `actions`), and the verifier retains it as `case-N-resolved-request.json`. See [scenario inputs](scenario-inputs.md#platform-section).
+
 Scene and world-session scenarios are supported, including admitted travel.
 At least one declared case must continue after its checkpoint. Choose additional
 cases or explicit boundaries for moving physics, held buttons, pause, active

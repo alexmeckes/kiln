@@ -95,6 +95,15 @@ pub(crate) fn validate_cases(cases: &[EvaluationCase]) -> Result<(), CliError> {
             ));
         }
         crate::scenario::validate_request(&case.scenario)?;
+        // The debug worker copies only actions, device_inputs, ticks and seed, so a
+        // platform section would be dropped silently with its mock. Fail closed.
+        if case.scenario.platform.is_some() {
+            return Err(CliError::new(
+                "change_platform",
+                "Change plans run ordinary scenarios; evaluate the platform scenario's `resolved_request`",
+                json!({"case":case.name}),
+            ));
+        }
         if case.scenario.ticks as usize > crate::debug::types::MAX_TICKS {
             return Err(error(
                 "change_tick_limit",
@@ -566,6 +575,17 @@ mod tests {
             "name":"ticks", "scenario":{"path":"main.scene.json","ticks":5,"assertions":[{"path":"/tick","op":"eq","value":5}]},
             "invariants":[{"path":"/tick","op":"lte","value":2}]
         })).unwrap()
+    }
+
+    #[test]
+    fn a_platform_scenario_is_refused_rather_than_run_without_its_mock() {
+        let mut case = case();
+        case.scenario = serde_json::from_value(json!({"path":"main.scene.json","ticks":5,
+            "assertions":[{"path":"/tick","op":"eq","value":5}],"platform":{"policy":{}}}))
+        .unwrap();
+        let refusal = validate_cases(&[case]).unwrap_err();
+        assert_eq!(refusal.code, "change_platform");
+        assert_eq!(refusal.details, json!({"case":"ticks"}));
     }
 
     #[test]

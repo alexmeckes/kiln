@@ -8,10 +8,12 @@ use std::sync::Arc;
 
 pub(crate) mod device;
 mod numeric;
+mod platform;
 mod preparation;
 mod response;
 mod ui;
 pub use numeric::NumericMode;
+pub use platform::PlatformScenario;
 pub use response::ScenarioResponse;
 pub use ui::UiObservation;
 
@@ -44,6 +46,10 @@ pub struct ScenarioRequest {
     /// Opt-in browser recording. Exact checkpoints retain normal compatibility guards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playtest: Option<PlaytestScenario>,
+    /// The mock platform host around every input frame. The result carries the resolved
+    /// tape; assertions, continuation and parity run on it (`docs/scenario-inputs.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<PlatformScenario>,
     /// Output selection never changes execution, assertions or continuation checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ScenarioResponse>,
@@ -205,6 +211,7 @@ pub(crate) fn validate_request(request: &ScenarioRequest) -> Result<(), CliError
             json!({}),
         ));
     }
+    platform::validate(request)?;
     device::validate_tape(
         request.device_inputs.as_deref(),
         &request.actions,
@@ -390,6 +397,11 @@ impl PreparedScenario {
         &self,
         observer: &mut impl FnMut(u32, &ScenarioRuntime) -> Result<(), CliError>,
     ) -> Result<Value, CliError> {
+        // Every scenario caller converges here. The mock pass runs on its own run; the
+        // observer, UI observations, assertions and continuation belong to the resolved run.
+        if let Some(platform) = &self.request.platform {
+            return platform::execute(self, platform, observer);
+        }
         let mut run = self.start()?;
         let mut continuation: Option<ScenarioRun> = None;
         let mut save = Value::Null;
@@ -1003,6 +1015,7 @@ pub fn request_schema() -> Value {
         "JSON pointer into the complete live UI layout report, e.g. /elements/<uuid>/text/plain_text, /elements/<uuid>/visible, /elements/<uuid>/clip or /elements/<uuid>/interactive"
     );
     schema["properties"]["ui_observations"] = ui::request_schema(assertions);
+    schema["properties"]["platform"] = platform::schema();
     schema
 }
 
