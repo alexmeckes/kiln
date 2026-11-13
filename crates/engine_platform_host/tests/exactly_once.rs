@@ -227,17 +227,9 @@ fn ei797_start_new_then_continue_older_floors_the_gap() {
     assert_eq!(report.start_new, 1);
     assert_eq!(report.continue_older, 1);
     assert!(report.gap_floors >= 1, "{}", report.gap_floors);
-    let fresh = report
-        .restores
-        .iter()
-        .position(|r| *r == Restore::Fresh)
-        .expect("a fresh launch");
-    assert!(
-        report.restores[fresh..]
-            .iter()
-            .any(|r| matches!(r, Restore::Progress(_))),
-        "{:?}",
-        report.restores
+    assert_eq!(
+        report.restores,
+        [Restore::Fresh, Restore::Fresh, Restore::Progress(0)]
     );
     assert_eq!(report.lineage_rewards, 1);
     assert_eq!(report.grants_per_transaction.len(), 1);
@@ -395,7 +387,7 @@ fn unsafe_remote_config_does_not_stall_the_lane() {
         press(40, "ask_feast"),
         press(120, "drain"),
     ];
-    let report = device.run(&schedule, 250).expect("run");
+    let report = device.run(&schedule, 200).expect("run");
     assert!(report.violations.is_empty(), "{:?}", report.violations);
     assert_eq!(coins(&device), 10, "the reward was granted once");
     let world = device.engine().expect("process").world();
