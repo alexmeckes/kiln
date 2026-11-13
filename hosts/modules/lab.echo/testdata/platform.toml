@@ -1,0 +1,22 @@
+# MH-09b proof fallback: Android-valid platform bindings for a scratch copy of the web platform fixture,
+# used only when the source fixture own platform.toml cannot export for Android. Never merged into an export.
+ads_policy = { max_ad_content_rating = "G", age_treatment = "unspecified" }
+
+[placements.feast.android]
+dev = "ca-app-pub-3940256099942544/5224354917"
+lab = "ca-app-pub-3940256099942544/5224354917"
+panel = "ca-app-pub-3940256099942544/5224354917"
+internal = "ca-app-pub-0000000000000000/0000000000"
+store = "ca-app-pub-0000000000000000/0000000000"
+
+[placements.feast.ios]
+dev = "ca-app-pub-3940256099942544/1712485313"
+lab = "ca-app-pub-3940256099942544/1712485313"
+panel = "ca-app-pub-3940256099942544/1712485313"
+internal = "ca-app-pub-0000000000000000/0000000000"
+store = "ca-app-pub-0000000000000000/0000000000"
+
+[consent]
+sheet_regime = "gdpr"
+sheet_text = "The fixture shows test ads. Accept to personalize them."
+debug_geography = "eea"

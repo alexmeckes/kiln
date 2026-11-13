@@ -83,3 +83,5 @@ rendered file is byte-identical to the unmerged template.
 `lab.overlay_proxy` is the first module: a full-screen stand-in for an ad that the lab device checks
 use. It is idle unless the activity is launched with the `engine.lab.overlay` extra (see the Kotlin
 source for its `key=value` list).
+
+`core.router` is on every channel and supplies the production outbound router through `ServiceRouterFactory`; enable it beside any provider module. `lab.echo` is lab only and serves every PS-0 service, so it cannot be enabled next to a real provider (`module_service_conflict`); it answers each request through the port (an `ads.show` gets presented, impression, reward and dismissed after a delay set by the `engine.lab.echo` extra, `delay_ms=N`). It never sends `ads.loaded`, so a game that gates its ad button on `ads.availability` cannot be driven by it.
