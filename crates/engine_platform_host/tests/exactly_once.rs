@@ -7,7 +7,9 @@
 //! callbacks, steps, durable commits (exact and progress writes separately), process kills
 //! at every journal window, rollbacks to the current and previous progress slot, app updates
 //! that invalidate the exact slot, store redeliveries, out-of-order callbacks, a full inbox
-//! of mixed kinds, seq gaps and journal floors, and ends with a settle and the final checks.
+//! of mixed kinds, seq gaps and journal floors, a start-new arm (a fresh world while an older
+//! slot stays held, then the older game continued: the state the EI-425 gap floor exists
+//! for, EI-797) and ends with a settle and the final checks.
 //! A failure prints its seed and a minimal schedule.
 #[path = "support/life.rs"]
 mod life;
@@ -187,6 +189,59 @@ fn no_double_no_skip_with_rollbacks() {
         );
         assert!(reports().map(|r| r.rewards_granted).sum::<u32>() > 0);
     }
+    // EI-797: the start-new arm builds the state EI-425's gap floor exists for.
+    let start_new: u32 = reports().map(|r| r.start_new).sum();
+    let continue_older: u32 = reports().map(|r| r.continue_older).sum();
+    let gap_floors: u32 = reports().map(|r| r.gap_floors).sum();
+    let gap_floor_cases = reports().filter(|r| r.gap_floors > 0).count();
+    println!(
+        "EI-425 coverage: cases={cases} start_new={start_new} continue_older={continue_older} \
+         gap_floor_cases={gap_floor_cases} gap_floors={gap_floors}"
+    );
+    if cases >= 1_000 {
+        assert!(
+            gap_floor_cases * 100 >= cases,
+            "EI-797: gap floor reached in {gap_floor_cases} of {cases} cases (need >= 1%)"
+        );
+    }
+}
+
+/// EI-797 / EI-425, scripted: an older slot, a rewarded show and a purchase, then a new game
+/// (fresh world, slot held; its attach redelivers the unfinished purchase above the floor and
+/// leaves a hole), then the older game continued. The driver floors across the hole, the
+/// world catches up, and the purchase and the reward are each granted once in the final
+/// timeline.
+#[test]
+fn ei797_start_new_then_continue_older_floors_the_gap() {
+    let mut device = life(policy());
+    let schedule: Schedule = vec![
+        at(40, LifeEvent::ProgressSave),
+        press(43, "ask_feast"),
+        press(46, "buy_pack"),
+        at(100, LifeEvent::StartNew),
+        at(102, LifeEvent::Redeliver),
+        at(115, LifeEvent::ContinueOlder),
+    ];
+    let report = device.run(&schedule, 250).expect("run");
+    assert!(report.violations.is_empty(), "{:?}", report.violations);
+    assert_eq!(report.start_new, 1);
+    assert_eq!(report.continue_older, 1);
+    assert!(report.gap_floors >= 1, "{}", report.gap_floors);
+    let fresh = report
+        .restores
+        .iter()
+        .position(|r| *r == Restore::Fresh)
+        .expect("a fresh launch");
+    assert!(
+        report.restores[fresh..]
+            .iter()
+            .any(|r| matches!(r, Restore::Progress(_))),
+        "{:?}",
+        report.restores
+    );
+    assert_eq!(report.lineage_rewards, 1);
+    assert_eq!(report.grants_per_transaction.len(), 1);
+    assert_eq!(coins(&device), 100 + 10);
 }
 
 /// I6: the store is told to finish a transaction only after a durable progress save listed
@@ -253,6 +308,8 @@ fn seeded_schedule_covers_every_event_kind() {
         "RetireSlot",
         "RetireSlotWhileDown",
         "Reinstall",
+        "StartNew",
+        "ContinueOlder",
     ] {
         assert!(kinds.contains(expected), "no {expected} in {kinds:?}");
     }
@@ -338,7 +395,7 @@ fn unsafe_remote_config_does_not_stall_the_lane() {
         press(40, "ask_feast"),
         press(120, "drain"),
     ];
-    let report = device.run(&schedule, 200).expect("run");
+    let report = device.run(&schedule, 250).expect("run");
     assert!(report.violations.is_empty(), "{:?}", report.violations);
     assert_eq!(coins(&device), 10, "the reward was granted once");
     let world = device.engine().expect("process").world();
