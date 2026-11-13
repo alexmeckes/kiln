@@ -353,6 +353,18 @@ fn rewarded_grant_and_dismiss() {
         .unwrap();
         assert_eq!(result["passed"], true, "{result}");
         assert_eq!(result["platform_summary"]["grants"], 2);
+        // Both requests are visible with their outcomes, though the game took its results.
+        assert_eq!(result["platform_summary"]["requests"], 2);
+        let requests = result["platform"]["requests"]["items"].as_array().unwrap();
+        let show = requests.iter().find(|r| r["kind"] == "ads.show").unwrap();
+        assert_eq!(show["placement"], "feast");
+        assert_eq!(show["outcome"]["status"], "closed", "{show}");
+        assert_eq!(show["outcome"]["rewarded"], true);
+        let buy = requests
+            .iter()
+            .find(|r| r["kind"] == "purchases.buy")
+            .unwrap();
+        assert!(buy["outcome"]["status"].is_string(), "{buy}");
         let history = result["platform"]["inbox_history"]["items"]
             .as_array()
             .unwrap();
@@ -390,6 +402,15 @@ fn rewarded_grant_and_dismiss() {
         .unwrap();
         assert_eq!(result["passed"], true, "{result}");
         assert_eq!(result["platform_summary"]["grants"], 1);
+        assert_eq!(result["platform_summary"]["requests"], 2);
+        let show = result["platform"]["requests"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["kind"] == "ads.show")
+            .unwrap()
+            .clone();
+        assert_eq!(show["outcome"]["rewarded"], false, "{show}");
         assert_eq!(
             result["snapshot"]["resources"][STATE]["log"],
             json!(["purchase:coin_packx1"])
@@ -590,14 +611,40 @@ fn lane_never_overflows() {
         let frames: Vec<_> = (0..40)
             .map(|_| json!({"actions":{},"messages":ui}))
             .collect();
-        let mut authored = request(40, json!({}), passes(&[("/tick", json!(40))]));
+        // Twelve scripted port events at one tick: the driver fills its whole reservation of
+        // 8 messages in that frame and carries the rest to the next.
+        let script: Vec<_> = (0..12)
+            .map(|n| {
+                json!({"at":10,"event":{"kind":"ads.loaded",
+                "data":{"format":"rewarded","unit_id":format!("mock/unit{n}")}}})
+            })
+            .collect();
+        let mut authored = request(
+            40,
+            json!({"script":script}),
+            passes(&[("/tick", json!(40))]),
+        );
         authored["actions"] = json!(frames);
         let result = run(project, authored).unwrap();
         assert_eq!(result["passed"], true, "{result}");
         let tape = admitted(&result["resolved_request"]);
         assert!(tape.actions.iter().all(|frame| frame.validate().is_ok()));
-        assert!(platform_messages(&tape) > 0);
-        assert!(tape.actions.iter().all(|frame| frame.messages.len() <= 32));
+        let per_frame: Vec<usize> = tape
+            .actions
+            .iter()
+            .map(|frame| {
+                frame
+                    .messages
+                    .iter()
+                    .filter(|message| message.channel == PLATFORM_CHANNEL)
+                    .count()
+            })
+            .collect();
+        assert_eq!(per_frame.iter().max(), Some(&8), "{per_frame:?}");
+        assert_eq!(
+            tape.actions.iter().map(|frame| frame.messages.len()).max(),
+            Some(31)
+        );
     });
 }
 

@@ -24,6 +24,7 @@ use engine_platform_host::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 const MAX_POLICY_BYTES: usize = 256 * 1024;
 const MAX_EFFECTS: usize = 128;
@@ -160,6 +161,9 @@ struct Pass {
     dispatched: Vec<Value>,
     receipts: Vec<Value>,
     inbox_history: Vec<Value>,
+    /// Every request by id: the request log's entry joined with the outcome of the
+    /// `request.result` the driver injected, and the records the world still holds.
+    requests: BTreeMap<u64, Value>,
     admission_serial: u64,
     grants: u64,
 }
@@ -224,6 +228,20 @@ fn frame(
             .push(json!({"id":logged.id,"kind":logged.kind,
             "placement":logged.placement,"unit_id":logged.unit_id,"test_unit":logged.test_unit,
             "host_ms":logged.host_ms}));
+        pass.requests.entry(logged.id).or_insert_with(|| {
+            json!({"id":logged.id,"kind":logged.kind,"placement":logged.placement,
+                "unit_id":logged.unit_id,"dispatched_tick":t})
+        });
+    }
+    // A result is injected after its request is logged, in this frame or a later one.
+    for message in prepared.injected() {
+        if message.payload["kind"] == "request.result"
+            && let Some(id) = message.payload["data"]["request"].as_u64()
+        {
+            let row = pass.requests.entry(id).or_insert_with(|| json!({"id":id}));
+            row["outcome"] = message.payload["data"]["outcome"].clone();
+            row["result_tick"] = json!(t);
+        }
     }
     if let Some(state) = engine_of(&run.runtime).world().resource::<PlatformState>() {
         for receipt in &state.receipts.ring {
@@ -252,23 +270,23 @@ fn newest(mut rows: Vec<Value>, max: usize) -> Value {
     json!({"items":rows,"truncated":truncated})
 }
 
-/// The final world's platform tables, read before the mock run is finished.
-fn world_tables(engine: &Engine) -> (Vec<Value>, Value, Value) {
+/// The final world's platform tables, read before the mock run is finished. Games take
+/// their results, which drops the world's record, so the records still held (pending or not
+/// yet taken) only add rows the request log and the injected results did not already give.
+fn world_tables(engine: &Engine, requests: &mut BTreeMap<u64, Value>) -> (Value, Value) {
     let Some(state) = engine.world().resource::<PlatformState>() else {
-        return (vec![], Value::Null, Value::Null);
+        return (Value::Null, Value::Null);
     };
-    let requests = state
-        .requests
-        .records
-        .iter()
-        .map(|(id, record)| json!({"id":id,"record":record}))
-        .collect();
+    for (id, record) in &state.requests.records {
+        let row = requests.entry(*id).or_insert_with(|| json!({"id":id}));
+        row["kind"] = json!(record.kind().name());
+        row["in_world"] = serde_json::to_value(&record.state).unwrap_or(Value::Null);
+    }
     // Scenarios have no save cadence, so no commit barrier: purchases stay in the finish
     // queue and rewards are never compacted. This block shows that state.
     let ledger = json!({"admission_serial":state.ledger.admission_serial,
         "transactions":state.ledger.transactions.len(),"finish_queue":state.ledger.finish_queue});
     (
-        requests,
         serde_json::to_value(&state.desired).unwrap_or(Value::Null),
         ledger,
     )
@@ -276,11 +294,12 @@ fn world_tables(engine: &Engine) -> (Vec<Value>, Value, Value) {
 
 fn report(
     pass: Pass,
-    tables: (Vec<Value>, Value, Value),
+    tables: (Value, Value),
     mock_hash: &Value,
     divergence: Value,
 ) -> (Value, Value) {
-    let (requests, desired, ledger) = tables;
+    let (desired, ledger) = tables;
+    let requests: Vec<Value> = pass.requests.into_values().collect();
     let summary = json!({"requests":requests.len(),"grants":pass.grants,
         "receipts":pass.receipts.len(),"divergence":!divergence.is_null()});
     let platform = json!({
@@ -389,7 +408,7 @@ pub(super) fn execute(
             break;
         }
     }
-    let tables = world_tables(engine_of(&run.runtime));
+    let tables = world_tables(engine_of(&run.runtime), &mut pass.requests);
     let mock_result = run.finish(request)?;
     let mock_hash = mock_result["state_hash"].clone();
 

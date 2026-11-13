@@ -108,10 +108,10 @@ frame admission bounds fails with `platform_tape_too_large`. A mock-pass fault r
 run's result (assertion rows all failed, `platform` present, no tape).
 
 **Result.** `platform` has bounded lists, newest last, each with a `truncated` count: `requests`
-(the world's request table), `effects` (at most 128), `receipts` (32), `inbox_history` (grants
+(each request with its outcome and tick, from the request log, the injected `request.result` messages and the records the world still holds; 64), `effects` (at most 128), `receipts` (32), `inbox_history` (grants
 admitted per tick), `dispatched` (256), plus `desired`, `ledger`, `injected_messages` and
 `mock_hash`. `resolved_request_sha256` is the SHA-256 of the compact JSON of `resolved_request`
-(with `hold`). Compact output (64 KiB) carries `platform_summary` (`requests`, `grants`,
+(with `hold`; the hash covers the tape's `response` field as authored). Compact output (64 KiB) carries `platform_summary` (`requests`, `grants`,
 `receipts`, `divergence`) and the hash, never `platform` or `resolved_request`; rerun with full
 output to fetch the tape. Verification reads `resolved_request` from the full native output and
 does not recompute the hash.
