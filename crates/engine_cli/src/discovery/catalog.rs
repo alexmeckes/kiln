@@ -144,6 +144,43 @@ impl Catalog {
                 )?;
             }
         }
+        // Opt-in: only applications that register a host channel list them, each with the
+        // channel table's shared admission facts.
+        if let Some(channels) = runtime.get_mut("host_channels").map(Value::take) {
+            let reserved = channels["reserved"].as_array().cloned().unwrap_or_default();
+            let registered = channels["channels"].as_array().cloned().unwrap_or_default();
+            for (names, is_reserved) in [(registered, false), (reserved, true)] {
+                for name in names.iter().filter_map(Value::as_str) {
+                    if entries.contains_key(&(DiscoveryKind::HostChannel, name.to_owned())) {
+                        continue;
+                    }
+                    let descriptor = json!({
+                        "name":name,"reserved":is_reserved,"entity":channels["entity"],
+                        "max_messages_per_step":channels["max_messages_per_step"],
+                        "admission":channels["admission"],
+                    });
+                    insert(
+                        &mut entries,
+                        DiscoveryKind::HostChannel,
+                        name,
+                        descriptor,
+                        None,
+                    )?;
+                }
+            }
+        }
+        // Opt-in: only applications that register an extension list them.
+        if let Some(Value::Object(extensions)) = runtime.get_mut("extensions").map(Value::take) {
+            for (name, descriptor) in extensions {
+                insert(
+                    &mut entries,
+                    DiscoveryKind::Extension,
+                    &name,
+                    descriptor,
+                    None,
+                )?;
+            }
+        }
         // Schema changes can occur without changing the application's runtime
         // catalog. Include operation contracts and the discovery protocol itself
         // so pagination cannot silently cross either boundary.

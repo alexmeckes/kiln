@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 pub(crate) mod device;
 mod numeric;
-mod platform;
+pub(crate) mod platform;
 mod preparation;
 mod response;
 mod ui;

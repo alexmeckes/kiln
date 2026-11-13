@@ -61,10 +61,10 @@ pub(super) fn schema() -> Value {
             "channel":{"enum":["lab","panel"],"default":"lab"}}})
 }
 
-struct Admitted {
-    policy: MockPolicy,
-    bindings: Bindings,
-    channel: Channel,
+pub(crate) struct Admitted {
+    pub(crate) policy: MockPolicy,
+    pub(crate) bindings: Bindings,
+    pub(crate) channel: Channel,
 }
 
 fn invalid(message: impl Into<String>, details: Value) -> CliError {
@@ -72,7 +72,7 @@ fn invalid(message: impl Into<String>, details: Value) -> CliError {
 }
 
 impl PlatformScenario {
-    fn admit(&self) -> Result<Admitted, CliError> {
+    pub(crate) fn admit(&self) -> Result<Admitted, CliError> {
         let bytes = serde_json::to_vec(&self.policy).map_err(serialization_error)?;
         if bytes.len() > MAX_POLICY_BYTES {
             return Err(invalid(

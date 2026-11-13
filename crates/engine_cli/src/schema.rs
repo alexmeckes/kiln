@@ -15,8 +15,8 @@ struct OperationContract {
 fn contracts() -> Vec<OperationContract> {
     use crate::{
         asset_pipeline, audio, behavior, changes, character, collider, debug, discovery, effects,
-        material, navigation, navigation2d, profile, progress, query, scenario, sequence, sprites,
-        store, tiles, trails, transaction, ui, world,
+        material, navigation, navigation2d, platform, profile, progress, query, scenario, sequence,
+        sprites, store, tiles, trails, transaction, ui, world,
     };
     let legacy = [
         (
@@ -59,6 +59,7 @@ fn contracts() -> Vec<OperationContract> {
             asset_pipeline::request_schema,
         ),
         ("progress", "progress_schema", progress::request_schema),
+        ("platform", "platform_schema", platform::request_schema),
         ("query", "query_schema", query::request_schema),
         ("change", "change_schema", changes::request_schema),
         ("world", "world_schema", world::request_schema),
@@ -139,6 +140,9 @@ pub(crate) fn operation_description(name: &str) -> Option<&'static str> {
             "Inspect asset dependencies and prepare or publish reviewed source reimports."
         }
         "progress" => "Inspect, prepare migrations or verify durable game progress saves.",
+        "platform" => {
+            "Inspect the platform-services contract, bindings and mock device, and validate host events."
+        }
         "query" => "Find authored entities and asset consumers with complete original read guards.",
         "change" => "Prepare, evaluate and publish tested changes with fixed regression evidence.",
         "world" => "Inspect a world graph or resolve its pinned multi-scene campaign bundle.",

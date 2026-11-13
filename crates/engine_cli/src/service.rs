@@ -406,6 +406,11 @@ impl ProjectService {
                     read_json_bounded(request, crate::asset_pipeline::MAX_REQUEST_BYTES as u64)?;
                 Ok(Reply::Json(self.project.asset_pipeline(body)?))
             }
+            ("POST", "/api/platform") => {
+                let body: crate::platform::PlatformRequest =
+                    read_json_bounded(request, crate::platform::MAX_REQUEST_BYTES as u64)?;
+                Ok(Reply::Json(self.project.platform(body)?))
+            }
             ("POST", "/api/progress") => {
                 let body: crate::progress::ProgressRequest =
                     read_json_bounded(request, crate::progress::MAX_REQUEST_BYTES as u64)?;

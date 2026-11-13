@@ -271,6 +271,14 @@ Use the [shared pause/resume/save flow](player-controls.md). Exact checkpoint
 restoration preserves input-edge history; it does not rerun startup. Cross-version
 progress uses explicit [progress migrations](progress-saves.md).
 
+## Platform services
+
+`engine platform --project . --request request.json` (MCP `engine_platform`, `POST /api/platform`) is the agent
+surface of [platform services](platform-services.md#agent-discovery). Actions: `catalog` (contract, manifest, bindings
+validated per target, provider support, packaging requirements, one example per action), `schema` (one contract schema
+in 64 KiB pages), `inspect`, `validate_event`, `bindings_template`, `journal` and `simulate` (mock device faults, in
+memory). It needs a fresh build of a project that installs `engine_platform`; otherwise `platform_unregistered`.
+
 ## Verify the intended player
 
 Follow [target-aware verification](game-verification.md#target-selection) for
