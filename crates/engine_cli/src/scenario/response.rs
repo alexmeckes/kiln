@@ -202,6 +202,8 @@ pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Resul
         "scene_revision",
         "world_id",
         "world_revision",
+        "platform_summary",
+        "resolved_request_sha256",
     ] {
         if let Some(value) = full.get(name) {
             result[name] = value.clone();
@@ -273,6 +275,14 @@ pub(super) fn select(full: Value, selection: Option<&ScenarioResponse>) -> Resul
         "scenes",
         "session_status"
     ]);
+    for name in ["platform", "resolved_request"] {
+        if full.get(name).is_some() {
+            result["response"]["omitted_state"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(name));
+        }
+    }
     if full.get("ui_observations").is_some() {
         result["response"]["omitted_state"]
             .as_array_mut()
@@ -341,6 +351,26 @@ mod tests {
             full
         );
         assert_eq!(select(full.clone(), None).unwrap(), full);
+    }
+
+    #[test]
+    fn platform_summary_and_hash_survive_compact_and_the_big_fields_are_named_as_omitted() {
+        let full = json!({"passed":false,"assertions":[],"snapshot":{},
+            "fault":{"code":"platform_mock_divergence","mock":"a","resolved":"b"},
+            "platform_summary":{"requests":1,"grants":1,"receipts":0,"divergence":true},
+            "resolved_request_sha256":"f".repeat(64),
+            "platform":{"requests":{"items":vec!["x".repeat(1000); 100],"truncated":0}},
+            "resolved_request":{"actions":[]}});
+        let compact = select(full, Some(&ScenarioResponse::Compact { paths: vec![] })).unwrap();
+        assert_eq!(compact["passed"], false);
+        assert_eq!(compact["fault"]["code"], "platform_mock_divergence");
+        assert_eq!(compact["platform_summary"]["divergence"], true);
+        assert_eq!(compact["resolved_request_sha256"], "f".repeat(64));
+        assert!(compact.get("platform").is_none() && compact.get("resolved_request").is_none());
+        let omitted = compact["response"]["omitted_state"].as_array().unwrap();
+        assert!(
+            omitted.contains(&json!("platform")) && omitted.contains(&json!("resolved_request"))
+        );
     }
 
     #[test]

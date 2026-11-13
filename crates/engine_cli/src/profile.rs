@@ -110,6 +110,13 @@ impl ProfileRequest {
                 json!({}),
             ));
         }
+        if self.scenario.platform.is_some() {
+            return Err(CliError::new(
+                "profile_platform",
+                "Profile the scenario's resolved_request: profiling requires an ordinary scenario",
+                json!({}),
+            ));
+        }
         let executions = self
             .runs
             .checked_add(self.warmup_runs)
