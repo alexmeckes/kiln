@@ -1717,13 +1717,13 @@ impl Host {
         )?;
         lab.time(Phase::Render, t_camera);
         stage!(self, "H9");
-        let anchors = world_ui::project(&devices.renderer, engine, &view)?;
+        let anchors = world_ui::project(&devices.renderer, engine, view)?;
         stage!(self, "H10");
         let t = lab.stamp();
         let images = faults::lock(&self.faults).ui_images(&devices.resources.ui_images);
         let paint =
             self.ui_scale
-                .paint(&mut devices.ui, engine.world(), &view, &anchors, &images)?;
+                .paint(&mut devices.ui, engine.world(), view, &anchors, &images)?;
         lab.time(Phase::Ui, t);
         stage!(self, "H11");
         let t = lab.stamp();

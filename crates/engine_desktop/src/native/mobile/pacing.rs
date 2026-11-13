@@ -21,7 +21,7 @@ pub(crate) struct Pacing {
 impl Pacing {
     pub fn new() -> Self {
         Self {
-            pacer: FramePacer::new(TICK_HZ as u32),
+            pacer: FramePacer::new(TICK_HZ),
             last_vsync_t: None,
             prev_changed: false,
         }
