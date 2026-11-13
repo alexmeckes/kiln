@@ -177,6 +177,13 @@ use direct glyph lookup on the same parsed face. Text, layout, input and world
 state are never cached here; the metric tables are absent from saves. Scaling,
 spacing, replacement-glyph reporting and validation retain their original order.
 
+Intrinsic sizing and automatic height use an internal dimensions-only path for
+bundled scalar text. It runs the same validation, glyph measurement and line
+breaking as the full report, including expanded-text limits and empty/trailing
+lines, but does not allocate paint fragments or report strings. Public text/layout
+queries still return complete reports. Shaped and bitmap text retain their full
+measurement path; no layout result is cached across queries or ticks.
+
 `measure_ui_text` returns font identity, plain text, intrinsic size, unwrapped
 width, line count, truncation, missing-glyph count and positioned styled fragments.
 Resolved UI elements include this `text` report with padding and scroll applied

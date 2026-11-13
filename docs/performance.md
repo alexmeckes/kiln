@@ -1,5 +1,52 @@
 # Web packaging and performance evidence
 
+## Dimensions-only text sizing — 2026-11-13
+
+Intrinsic UI sizing and automatic height now request only dimensions for bundled
+scalar text. They use the same validation, glyph metrics, line breaking and
+floating-point operations as full measurement, while omitting paint fragments,
+plain-text output and font identity strings. Public layout/text reports remain
+complete. Shaped and bitmap text retain their original full-measurement path.
+There is no new cache or retained scene state.
+
+The existing four-node `ui_text` fixture measures world validation, a complete
+layout query and an ordinary tick. Build the example on each revision with
+`cargo build -p engine_features --example ui_text --locked -j2`, retain the two
+executables, then use `scripts/compare-ui-text-work.py` as described in the
+[scripts guide](../scripts/README.md). Both executables must include the same
+fixture/benchmark source. Stop competing builds before the comparison.
+
+The comparison runs three alternating pairs, each with five warmups and 50 timing
+samples per operation. A separate single call measures requested allocations;
+allocation instrumentation is disabled during timing. Complete initial/final
+checkpoints, full final layout and all ordinary fixture output must match across
+runs. Allocation calls and requested bytes must decrease in all three operations;
+elapsed timings are informational on a busy host. This is a native dev CPU
+measurement, not a release-player, GPU, live-memory or FPS claim.
+
+
+Measured allocation counts and requested bytes were identical across all three
+pairs:
+
+| Operation | Allocation calls before → after | Requested bytes before → after |
+| --- | --- | --- |
+| World validation | 497 → 481 | 87,475 → 86,096 |
+| Complete layout query | 294 → 257 | 107,960 → 105,086 |
+| Ordinary tick | 2,501 → 2,485 | 281,580 → 280,201 |
+
+Median elapsed time fell 6.1% for validation, 11.4% for layout and 2.7% for the
+tick. Validation and tick timings regressed in individual pairs; only layout
+improved in every pair. The firm result is reduced allocation work with exact
+outputs, not a general frame-time improvement. The
+[acceptance record](ui-text-dimensions-acceptance.json) retains every sample,
+source/executable hashes, complete-output comparison scope and cleanup details.
+
+Verification covers 1,620 dimensions/full-report combinations, invalid inputs,
+43 UI integration tests, 54 host checks and native/Wasm Clippy. Both native
+versions and Wasm agree on all 12 layout reports, 12 measurement reports and six
+complete saved-continuation checkpoints. Reverse-performance and changed-state
+controls are rejected by the comparison command.
+
 ## Bundled UI font metrics — 2026-11-07
 
 Workshop attribution put roughly 60% of sampled Wasm tick time in world

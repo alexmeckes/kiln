@@ -4,6 +4,8 @@ use engine_core::{Component, EngineBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 mod font_metrics;
+#[cfg(test)]
+mod metrics_tests;
 use font_metrics::bundled_metrics;
 
 pub const UI_TEXT: &str = "engine.ui_text@1";
@@ -204,6 +206,35 @@ pub fn measure_ui_text(
     color: [f32; 4],
     width: f32,
 ) -> Result<UiTextReport, String> {
+    measure::<true>(text, plain, font_size, color, width)
+        .map(|(_, report)| report.expect("Full measurement emits a report"))
+}
+
+/// Internal dimensions only. This shares all validation, line breaking and
+/// floating-point operations with full measurement, but retains no paint data.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct UiTextMetrics {
+    pub size: [f32; 2],
+    pub unwrapped_width: f32,
+}
+
+pub(crate) fn measure_ui_text_metrics(
+    text: &UiText,
+    plain: &str,
+    font_size: f32,
+    color: [f32; 4],
+    width: f32,
+) -> Result<UiTextMetrics, String> {
+    measure::<false>(text, plain, font_size, color, width).map(|(metrics, _)| metrics)
+}
+
+fn measure<const REPORT: bool>(
+    text: &UiText,
+    plain: &str,
+    font_size: f32,
+    color: [f32; 4],
+    width: f32,
+) -> Result<(UiTextMetrics, Option<UiTextReport>), String> {
     validate_ui_text(text)?;
     if text.shaping.is_some() {
         return Err("Shaped measurement requires its explicit font bytes; use measure_shaped_text or scene/world layout".into());
@@ -232,6 +263,7 @@ pub fn measure_ui_text(
     let mut styles = Vec::new();
     let mut missing = 0;
     let mut plain_text = String::new();
+    let mut expanded_bytes = 0;
     for (index, span) in spans.iter().enumerate() {
         let metrics = bundled_metrics(span.italic, span.bold)?;
         let size = span.font_size.unwrap_or(font_size);
@@ -248,7 +280,10 @@ pub fn measure_ui_text(
         if normalized.chars().any(|ch| ch.is_control() && ch != '\n') {
             return Err("UI text contains unsupported control characters".into());
         }
-        plain_text.push_str(&normalized);
+        expanded_bytes += normalized.len();
+        if REPORT {
+            plain_text.push_str(&normalized);
+        }
         for character in normalized.chars() {
             let (character, advance) = if character == '\n' {
                 (character, 0.)
@@ -278,7 +313,7 @@ pub fn measure_ui_text(
             underline: span.underline,
         });
     }
-    if plain_text.len() > 8192 {
+    if expanded_bytes > 8192 {
         return Err("Expanded UI text exceeds 8192 bytes".into());
     }
     let unwrapped_width = glyphs
@@ -339,49 +374,56 @@ pub fn measure_ui_text(
             .iter()
             .map(|g| g.line_height)
             .fold(empty_height, f32::max);
-        let mut x = match text.align {
-            UiTextAlign::Start => 0.,
-            UiTextAlign::Center => (width - line_width).max(0.) / 2.,
-            UiTextAlign::End => (width - line_width).max(0.),
-        };
-        let mut cursor = *start;
-        while cursor < *end {
-            let span = glyphs[cursor].span;
-            let next = (cursor..*end)
-                .find(|i| glyphs[*i].span != span)
-                .unwrap_or(*end);
-            let run = &glyphs[cursor..next];
-            let run_width = run.iter().map(|g| g.advance).sum();
-            let style = &styles[span];
-            fragments.push(UiTextFragment {
-                text: run.iter().map(|g| g.character).collect(),
-                position: [x, height],
-                size: [run_width, line_height],
-                color: style.color,
-                font_size: style.size,
-                bold: style.bold,
-                italic: style.italic,
-                underline: style.underline,
-            });
-            x += run_width;
-            cursor = next;
+        if REPORT {
+            let mut x = match text.align {
+                UiTextAlign::Start => 0.,
+                UiTextAlign::Center => (width - line_width).max(0.) / 2.,
+                UiTextAlign::End => (width - line_width).max(0.),
+            };
+            let mut cursor = *start;
+            while cursor < *end {
+                let span = glyphs[cursor].span;
+                let next = (cursor..*end)
+                    .find(|i| glyphs[*i].span != span)
+                    .unwrap_or(*end);
+                let run = &glyphs[cursor..next];
+                let run_width = run.iter().map(|g| g.advance).sum();
+                let style = &styles[span];
+                fragments.push(UiTextFragment {
+                    text: run.iter().map(|g| g.character).collect(),
+                    position: [x, height],
+                    size: [run_width, line_height],
+                    color: style.color,
+                    font_size: style.size,
+                    bold: style.bold,
+                    italic: style.italic,
+                    underline: style.underline,
+                });
+                x += run_width;
+                cursor = next;
+            }
         }
         max_width = max_width.max(line_width);
         height += line_height;
     }
-    Ok(UiTextReport {
+    let metrics = UiTextMetrics {
+        size: [max_width, height],
+        unwrapped_width,
+    };
+    let report = REPORT.then(|| UiTextReport {
         bitmap: None,
         shaped: None,
         font: ui_font_family().into(),
         plain_text,
-        size: [max_width, height],
+        size: metrics.size,
         unwrapped_width,
         line_count: lines.len(),
         truncated,
         missing_glyphs: missing,
         letter_spacing: text.letter_spacing,
         fragments,
-    })
+    });
+    Ok((metrics, report))
 }
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {

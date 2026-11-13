@@ -521,7 +521,7 @@ impl<'a> Tree<'a> {
             let intrinsic = text
                 .as_ref()
                 .map(|text| {
-                    measure_text(
+                    measure_text_metrics(
                         text,
                         &plain_text,
                         ui.font_size,
@@ -885,6 +885,29 @@ fn measure_text(
         measure_ui_text(text, plain, size, color, width)
     }
 }
+// Intrinsic sizing only consumes dimensions. Shaped/bitmap text retains its
+// full measurement path; only bundled scalar text has a dimensions-only path.
+fn measure_text_metrics(
+    text: &UiText,
+    plain: &str,
+    size: f32,
+    color: [f32; 4],
+    width: f32,
+    font: Option<&(String, std::sync::Arc<Vec<u8>>)>,
+    bitmap_font: Option<&crate::UiBitmapFont>,
+) -> Result<crate::ui_text::UiTextMetrics, String> {
+    if bitmap_font.is_some() || font.is_some() {
+        measure_text(text, plain, size, color, width, font, bitmap_font).map(|report| {
+            crate::ui_text::UiTextMetrics {
+                size: report.size,
+                unwrapped_width: report.unwrapped_width,
+            }
+        })
+    } else {
+        crate::ui_text::measure_ui_text_metrics(text, plain, size, color, width)
+    }
+}
+
 fn height_at_width(
     tree: &Tree,
     node: &Node,
@@ -909,7 +932,7 @@ fn height_at_width(
             .text
             .as_ref()
             .map(|text| {
-                measure_text(
+                measure_text_metrics(
                     text,
                     &node.plain_text,
                     node.ui.font_size,
