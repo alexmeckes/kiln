@@ -408,7 +408,8 @@ impl ProjectService {
             }
             ("POST", "/api/platform") => {
                 let body: crate::platform::PlatformRequest =
-                    read_json_bounded(request, crate::platform::MAX_REQUEST_BYTES as u64)?;
+                    read_json_bounded(request, crate::platform::MAX_REQUEST_BYTES as u64)
+                        .map_err(crate::platform::oversize)?;
                 Ok(Reply::Json(self.project.platform(body)?))
             }
             ("POST", "/api/progress") => {

@@ -864,7 +864,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         }
         Command::Platform { project, request } => {
             project::Project::open(&project)?.platform(platform::PlatformRequest::from_json(
-                &read_bounded(&request, platform::MAX_REQUEST_BYTES as u64)?,
+                &read_bounded(&request, platform::MAX_REQUEST_BYTES as u64)
+                    .map_err(platform::oversize)?,
             )?)
         }
         Command::Audio { project, request } => project::Project::open(&project)?.audio(

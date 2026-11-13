@@ -428,6 +428,40 @@ fn inspect_reads_progress_save_snapshot_and_mobile_report() {
             json!({"action":"inspect","scene":"main.scene.json","mobile_report":{}}),
         );
         assert_eq!(error.details["field"], "mobile_report");
+        // A report over the request bound names initial_checkpoint as the way out.
+        let huge = json!({"initial_checkpoint":checkpoint,"filler":"x".repeat(8 * 1024 * 1024)});
+        let error = refused(
+            project,
+            json!({"action":"inspect","scene":"main.scene.json","mobile_report":huge}),
+        );
+        assert_eq!(
+            (error.code.as_str(), error.details["field"].as_str()),
+            ("invalid_platform_request", Some("mobile_report"))
+        );
+        assert!(error.message.contains("initial_checkpoint"));
+    });
+}
+
+#[test]
+fn oversize_request_file_is_a_platform_refusal_with_the_checkpoint_hint() {
+    with_application(application, |project| {
+        let file = project.root().join("big-request.json");
+        fs::write(&file, vec![b' '; 9 * 1024 * 1024]).unwrap();
+        let cli = <engine_cli::Cli as clap::Parser>::try_parse_from([
+            "engine",
+            "platform",
+            "--project",
+            project.root().to_str().unwrap(),
+            "--request",
+            file.to_str().unwrap(),
+        ])
+        .unwrap();
+        let error = engine_cli::execute(cli).unwrap_err();
+        assert_eq!(
+            (error.code.as_str(), error.details["field"].as_str()),
+            ("invalid_platform_request", Some("/"))
+        );
+        assert!(error.message.contains("initial_checkpoint"));
     });
 }
 

@@ -819,6 +819,6 @@ shape on every host (the `Bindings` fields plus `profile` and `channel`), writte
 `engine platform` (CLI, MCP `engine_platform`, `POST /api/platform`) is read-only over the selected
 application: it dispatches to the current worker before any lock (a stale build is `build_not_fresh`,
 never rebuilt), refuses `platform_unregistered` unless the installed factory registers the
-`engine.platform@1` channel and manifest, and never reads the bundled registry. Only `simulate` runs
-game code, in memory, and writes nothing. Answers are at most 1 MiB, lists 256 rows and schema pages
+`engine.platform@1` channel and manifest, and never reads the bundled registry. Only `simulate` steps
+the game; the other actions build and restore it. All run in memory and write nothing. Answers are at most 1 MiB, lists 256 rows and schema pages
 64 KiB; see [platform services](platform-services.md#agent-discovery).

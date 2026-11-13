@@ -103,18 +103,53 @@ impl PlatformRequest {
         {
             simulate::check_bounds(*ticks, schedule.as_deref())?;
         }
+        if let Self::Inspect {
+            mobile_report: Some(report),
+            ..
+        } = self
+        {
+            let bytes = serde_json::to_vec(report)
+                .map_err(crate::serialization_error)?
+                .len();
+            if bytes > MAX_REQUEST_BYTES {
+                return Err(CliError::new(
+                    "invalid_platform_request",
+                    OVERSIZE_MESSAGE,
+                    json!({"field":"mobile_report","bytes":bytes,"maximum_bytes":MAX_REQUEST_BYTES}),
+                ));
+            }
+        }
         let bytes = serde_json::to_vec(self)
             .map_err(crate::serialization_error)?
             .len();
         if bytes > MAX_REQUEST_BYTES {
             return Err(CliError::new(
                 "invalid_platform_request",
-                "The platform request exceeds its transport limit",
+                OVERSIZE_MESSAGE,
                 json!({"field":"/","bytes":bytes,"maximum_bytes":MAX_REQUEST_BYTES}),
             ));
         }
         Ok(())
     }
+}
+
+const OVERSIZE_MESSAGE: &str = "The platform request exceeds its 8 MiB bound; for inspect with a large mobile_report, pass the report's initial_checkpoint as checkpoint";
+
+/// Maps a transport `size_limit` refusal to the platform's own bounds refusal.
+pub(crate) fn oversize(error: CliError) -> CliError {
+    if error.code != "size_limit" {
+        return error;
+    }
+    let maximum = error
+        .details
+        .get("maximum")
+        .cloned()
+        .unwrap_or_else(|| json!(MAX_REQUEST_BYTES));
+    CliError::new(
+        "invalid_platform_request",
+        OVERSIZE_MESSAGE,
+        json!({"field":"/","maximum_bytes":maximum}),
+    )
 }
 
 /// A shape or bounds refusal; `field` names the offending request field.
