@@ -276,6 +276,10 @@ pub struct PlatformHost {
 
     outbox: Vec<Queued>,
     pending_floor: Option<u64>,
+    /// EI-425 floors `before_step` offered to a step's lane across a seq the journal no longer
+    /// holds, in this process; diagnostics only (a frame killed before persist or inject, or a
+    /// failed step, counts a floor the world never admitted; the next process offers it again).
+    gap_floors: u64,
     ready_queued: bool,
     /// The `host_ms` of the first driver call after the attach (the 10 s consent clock).
     attach_ms: Option<u64>,
@@ -383,6 +387,7 @@ impl PlatformHost {
             caps_overlay: None,
             outbox: Vec::new(),
             pending_floor: None,
+            gap_floors: 0,
             ready_queued: false,
             attach_ms: None,
             handled: BTreeSet::new(),
@@ -435,6 +440,10 @@ impl PlatformHost {
     /// Host-side log lines (dropped events, synthesized dismissals, bound hits).
     pub fn host_log(&self) -> &[String] {
         &self.log
+    }
+    /// EI-425 gap floors offered in this process (diagnostics; see the field).
+    pub fn gap_floors(&self) -> u64 {
+        self.gap_floors
     }
 
     pub(crate) fn note(&mut self, line: String) {
@@ -1033,6 +1042,7 @@ impl PlatformHost {
                     if lane.offer(floor) != Offer::Taken {
                         break;
                     }
+                    self.gap_floors += 1;
                 }
                 let message = self.grant_message(entry, session);
                 match lane.offer(message) {

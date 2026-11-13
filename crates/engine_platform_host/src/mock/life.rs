@@ -21,6 +21,11 @@
 //! * A relaunch builds a new driver from the persisted journal and restores the engine from
 //!   the exact slot when the installed build matches and the checkpoint admits, otherwise
 //!   from the newest restorable progress slot, otherwise from a fresh world.
+//! * [`LifeEvent::StartNew`] relaunches with a fresh world while the progress slots stay
+//!   held, and [`LifeEvent::ContinueOlder`] later restores the newest slot from before it.
+//!   Between them the fresh world's attach redelivers an unfinished transaction above its
+//!   head floor, so the journal has a seq hole under a retained grant of the older slot:
+//!   the state EI-425's gap floor exists for (EI-797).
 //! * The mock store keeps unfinished transactions across kills and redelivers them at the
 //!   next attach (and on [`LifeEvent::Redeliver`]) until finished. An ask-to-buy purchase
 //!   (`BuyOutcome::Pending`) is held as an approval, which also survives kills, and becomes
@@ -114,6 +119,17 @@ pub enum LifeEvent {
     RetireSlotWhileDown(u8),
     /// App data cleared: journal and saves gone, the store keeps what the player bought.
     Reinstall,
+    /// The player starts a new game while the old game's progress slots stay on the device
+    /// and restorable (J5(a): every parseable slot is listed): kill, relaunch with a fresh
+    /// world. Every held slot stays on disk and in the launch set; the exact slot is dropped
+    /// as on any non-exact restore. The generation at this moment is remembered for
+    /// `ContinueOlder` (EI-797).
+    StartNew,
+    /// The player continues the game they had before the last `StartNew`: kill, relaunch
+    /// from the newest held slot whose generation is at or below the remembered one (exact
+    /// skipped). Does nothing, and does not kill, when no `StartNew` happened or no such
+    /// slot is held. A slot that does not prepare falls back to the normal launch order.
+    ContinueOlder,
 }
 
 /// Where the engine of a launch came from.
@@ -153,6 +169,13 @@ pub struct LifeReport {
     pub j5_rotate: u32,
     /// Calls where the running world's mark was below every held slot's mark.
     pub j5_world_below: u32,
+    /// `StartNew` launches (EI-797).
+    pub start_new: u32,
+    /// Launches that restored a slot from before the last `StartNew` (`ContinueOlder`).
+    pub continue_older: u32,
+    /// EI-425 gap floors the driver offered, summed over every process of the case
+    /// (`PlatformHost::gap_floors`).
+    pub gap_floors: u32,
 }
 
 enum KillPoint {
@@ -180,6 +203,11 @@ struct PendingSave {
 enum Pref {
     Normal,
     SkipExact,
+    /// A fresh world although progress slots are held (`StartNew`).
+    Fresh,
+    /// Restore this slot first, exact skipped; if it does not prepare, the normal order
+    /// (`ContinueOlder`).
+    Slot(u8),
 }
 
 struct Process {
@@ -211,6 +239,10 @@ struct Observer {
     j5_lowered: u32,
     j5_rotate: u32,
     j5_world_below: u32,
+    start_new: u32,
+    continue_older: u32,
+    /// Gap floors of the processes that have ended; the running one is added in `report()`.
+    gap_floors: u32,
 }
 impl Observer {
     /// Record a broken invariant. `tag` names it (`I3`, `I5`, `I6`, `liveness`, `step`).
@@ -248,6 +280,8 @@ pub struct DeviceLife {
     trace: Option<Vec<Carried>>,
     started: bool,
     adopted_cloud: bool,
+    /// The generation when the last `StartNew` happened (EI-797).
+    start_new_generation: Option<u64>,
 }
 
 fn restore_engine(
@@ -258,7 +292,29 @@ fn restore_engine(
     pref: Pref,
 ) -> (Engine, Restore, Lineage) {
     let build = device.build;
-    if pref == Pref::Normal
+    let fresh = |build: usize| {
+        builds[build]()
+            .build(scene.clone(), seed & 0xffff_ffff)
+            .unwrap_or_else(|error| panic!("the build does not start a fresh world: {error}"))
+    };
+    if pref == Pref::Fresh {
+        return (fresh(build), Restore::Fresh, Lineage::default());
+    }
+    if let Pref::Slot(slot) = pref
+        && let Some(Some(saved)) = device.storage.slots.get(usize::from(slot))
+    {
+        let builder = builds[build]();
+        if let Ok(prepared) = builder.prepare_progress(&saved.save)
+            && let Ok(engine) = builder.build_with_resources(
+                scene.clone(),
+                u64::from(saved.save.seed),
+                prepared.resource_seeds,
+            )
+        {
+            return (engine, Restore::Progress(slot), saved.lineage.clone());
+        }
+    }
+    if matches!(pref, Pref::Normal | Pref::Slot(_))
         && let Some(exact) = &device.storage.exact
         && exact.build == build
         && let Ok(engine) =
@@ -286,10 +342,7 @@ fn restore_engine(
             return (engine, Restore::Progress(slot as u8), saved.lineage.clone());
         }
     }
-    let engine = builds[build]()
-        .build(scene.clone(), seed & 0xffff_ffff)
-        .unwrap_or_else(|error| panic!("the build does not start a fresh world: {error}"));
-    (engine, Restore::Fresh, Lineage::default())
+    (fresh(build), Restore::Fresh, Lineage::default())
 }
 
 impl DeviceLife {
@@ -323,6 +376,7 @@ impl DeviceLife {
             trace: None,
             started: false,
             adopted_cloud: false,
+            start_new_generation: None,
         })
     }
 
@@ -462,6 +516,14 @@ impl DeviceLife {
             j5_lowered: self.obs.j5_lowered,
             j5_rotate: self.obs.j5_rotate,
             j5_world_below: self.obs.j5_world_below,
+            start_new: self.obs.start_new,
+            continue_older: self.obs.continue_older,
+            gap_floors: self
+                .obs
+                .gap_floors
+                .saturating_add(self.process.as_ref().map_or(0, |p| {
+                    u32::try_from(p.host.host().gap_floors()).unwrap_or(u32::MAX)
+                })),
         }
     }
 
@@ -505,6 +567,9 @@ impl DeviceLife {
             // What the process sent its provider since the last check (an attach's finishes
             // when it dies before its first frame) is checked before it is gone.
             self.check_provider(&process.host, process.host.tick());
+            self.obs.gap_floors = self.obs.gap_floors.saturating_add(
+                u32::try_from(process.host.host().gap_floors()).unwrap_or(u32::MAX),
+            );
             self.dead = Some(process.host.into_device());
         }
     }
@@ -522,6 +587,11 @@ impl DeviceLife {
             pref,
         );
         self.obs.restores.push(restore);
+        if let Pref::Slot(slot) = pref
+            && restore == Restore::Progress(slot)
+        {
+            self.obs.continue_older += 1;
+        }
         self.obs.rejected_reported = 0;
         self.lineage = lineage;
         // The new timeline did not start from the exact slot, so the slot belongs to a
@@ -701,6 +771,28 @@ impl DeviceLife {
                     device.storage.exact = None;
                 }
                 self.launch(Pref::Normal)?;
+            }
+            LifeEvent::StartNew => {
+                self.kill();
+                self.start_new_generation = Some(self.generation);
+                self.obs.start_new += 1;
+                self.launch(Pref::Fresh)?;
+            }
+            LifeEvent::ContinueOlder => {
+                let older = self.start_new_generation.and_then(|limit| {
+                    self.device()
+                        .storage
+                        .slots
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(slot, saved)| Some((slot, saved.as_ref()?.generation)))
+                        .filter(|(_, generation)| *generation <= limit)
+                        .max_by_key(|(_, generation)| *generation)
+                        .map(|(slot, _)| slot as u8)
+                });
+                if let Some(slot) = older {
+                    self.kill_and_relaunch(Pref::Slot(slot))?;
+                }
             }
             LifeEvent::Reinstall => {
                 self.kill();
@@ -1471,8 +1563,9 @@ impl Dice {
 /// A seeded fault schedule from the engine's `RandomStream` and nothing else: the game's
 /// presses (asks, purchases, drains), saves, kills at every journal window, rollbacks, app
 /// updates, redeliveries, time away, out-of-order callbacks, step faults, retired slots and
-/// the odd reinstall, over `ticks` host ticks. Events are sorted by tick; ties keep the
-/// order they were drawn in.
+/// the odd reinstall, over `ticks` host ticks, plus the start-new arm of EI-797 in about one
+/// seed in five. Events are sorted by tick; ties keep the order they were drawn in, and the
+/// arm's events come after the base events of the same tick.
 pub fn seeded_schedule(seed: u64, ticks: u64) -> Vec<(u64, LifeEvent)> {
     let mut dice = Dice(RandomStream::seeded(
         seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x5c4e_d01e,
@@ -1556,5 +1649,42 @@ pub fn seeded_schedule(seed: u64, ticks: u64) -> Vec<(u64, LifeEvent)> {
         }
         out.extend(events.into_iter().map(|event| (t, event)));
     }
+    start_new_arm(seed, ticks, &mut out);
     out
 }
+
+/// EI-797: in about one seed in five, build the state EI-425 needs. An older slot is saved, a
+/// rewarded show and a purchase follow it, the player starts a new game (fresh world, the
+/// slot still held; the fresh launch's attach redelivers the unfinished purchase above the
+/// floor and leaves a hole), and later continues the older game, whose mark is below the hole
+/// with a retained reward between. The draws come from a second `Dice`, after the main loop,
+/// so a seed that does not draw the arm keeps its schedule.
+fn start_new_arm(seed: u64, ticks: u64, out: &mut Vec<(u64, LifeEvent)>) {
+    let mut dice = Dice(RandomStream::seeded(
+        seed.wrapping_mul(0xd1b5_4a32_d192_ed03) ^ 0x57a2_7e0e,
+    ));
+    if ticks < 240 || !dice.one_in(ARM_ONE_IN) {
+        return;
+    }
+    let t0 = 40 + u64::from(dice.below(u32::try_from(ticks - 240).unwrap_or(u32::MAX)));
+    out.extend([
+        (t0, LifeEvent::ProgressSave),
+        (t0 + ARM_ASK, LifeEvent::Press("ask_feast".to_owned())),
+        (t0 + ARM_BUY, LifeEvent::Press("buy_pack".to_owned())),
+        (t0 + ARM_START_NEW, LifeEvent::StartNew),
+        (t0 + ARM_START_NEW + 2, LifeEvent::Redeliver),
+        (t0 + ARM_START_NEW + ARM_CONTINUE, LifeEvent::ContinueOlder),
+    ]);
+    // Stable: base events stay ahead of the arm's on the same tick.
+    out.sort_by_key(|(tick, _)| *tick);
+}
+
+/// The arm is drawn in one seed in this many.
+const ARM_ONE_IN: u32 = 5;
+/// Offsets from the arm's first tick (the older slot's save), in host ticks.
+const ARM_ASK: u64 = 3;
+const ARM_BUY: u64 = 6;
+const ARM_START_NEW: u64 = 60;
+/// Ticks from `StartNew` to `ContinueOlder`: at least one poll, so the fresh launch's
+/// redelivery has re-journalled the purchase.
+const ARM_CONTINUE: u64 = 12;
