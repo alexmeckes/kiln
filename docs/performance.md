@@ -62,9 +62,23 @@ three measured runs and one warmup; omit `checkpoint_at` and `ui_observations`
 from that profiling request only. Keep the original save/UI assertions in the
 separate full-suite verification. The owned proof removed 8.24 GiB of compiler
 cache and obsolete publications through `finish_proof`, preserving both measured
-builds, sources, reports and saves.
+builds, sources, reports and saves. Cleanup happened before the keep/revert
+decision in this trial, so the rollback incurred a cold build. Future trials
+should keep one project-private cache through the decision and any restoration,
+then call `finish_proof` from the overall trial's `finally` block. Do not create
+extra caches for each comparison or leave the investigation cache indefinitely.
 
-The next performance target is the scene projection and component-validation
+The restored baseline has the same source hash, publication ID, native bytes and
+Wasm bytes as the original. Despite that, rollback compiled Wasm for 297.8 s and
+native code for 373.3 s: build reuse currently checks the saved publication for
+that profile, not an older matching publication. A concrete edit-loop follow-up
+is verified historical-publication reuse, with complete input/target/profile
+identity, payload verification and a final source recheck before selection.
+The final cleanup removed the regenerated 6.19 GiB private cache and 519 MiB of
+completed SDK test executables. Reports, saves and measured publications remain;
+total evidence usage is under its 8 GiB budget.
+
+The next runtime performance target is the scene projection and component-validation
 path within world validation. Measure copies and repeated work there before
 changing validation frequency or weakening admission checks.
 
