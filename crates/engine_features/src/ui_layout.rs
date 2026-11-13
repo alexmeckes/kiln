@@ -646,9 +646,10 @@ impl<'a> Tree<'a> {
             .iter()
             .map(|(id, node)| (id.clone(), node.layout.order))
             .collect::<BTreeMap<_, _>>();
-        roots.sort_by_key(|id| (order[id], id.clone()));
+        roots.sort_by(|a, b| (order[a], a).cmp(&(order[b], b)));
         for node in nodes.values_mut() {
-            node.children.sort_by_key(|id| (order[id], id.clone()));
+            node.children
+                .sort_by(|a, b| (order[a], a).cmp(&(order[b], b)));
         }
         let mut tree = Self {
             nodes,
@@ -982,11 +983,11 @@ fn height_at_width(
     }
 }
 
-fn child_rects(
+fn child_rects<'node>(
     tree: &Tree,
-    node: &Node,
+    node: &'node Node,
     inner: [f32; 4],
-) -> Result<Vec<(String, [f32; 4])>, String> {
+) -> Result<Vec<(&'node str, [f32; 4])>, String> {
     if node.layout.direction == UiDirection::Overlay {
         return node
             .children
@@ -998,7 +999,7 @@ fn child_rects(
                 let mut rect = crate::ui::anchored_rect(&child.ui, [inner[2], inner[3]], size);
                 rect[0] += inner[0];
                 rect[1] += inner[1];
-                Ok((id.clone(), rect))
+                Ok((id.as_str(), rect))
             })
             .collect();
     }
@@ -1008,11 +1009,11 @@ fn child_rects(
     flow_rects(tree, node, inner)
 }
 
-fn grid_rects(
+fn grid_rects<'node>(
     tree: &Tree,
-    node: &Node,
+    node: &'node Node,
     inner: [f32; 4],
-) -> Result<Vec<(String, [f32; 4])>, String> {
+) -> Result<Vec<(&'node str, [f32; 4])>, String> {
     let columns = node.layout.columns.len();
     let available = (inner[2] - node.layout.gap * columns.saturating_sub(1) as f32).max(0.);
     let weight: f32 = node.layout.columns.iter().sum();
@@ -1022,7 +1023,7 @@ fn grid_rects(
         .iter()
         .map(|value| available * (*value / weight))
         .collect();
-    let mut output = Vec::new();
+    let mut output = Vec::with_capacity(node.children.len());
     let mut y = inner[1];
     for row in node.children.chunks(columns) {
         let heights: Vec<f32> = row
@@ -1055,7 +1056,7 @@ fn grid_rects(
                 _ => 0.,
             };
             output.push((
-                id.clone(),
+                id.as_str(),
                 [
                     x + offset + child.ui.rect[0],
                     y + child.ui.rect[1],
@@ -1070,17 +1071,20 @@ fn grid_rects(
     Ok(output)
 }
 
-fn flow_rects(
+fn flow_rects<'node>(
     tree: &Tree,
-    node: &Node,
+    node: &'node Node,
     inner: [f32; 4],
-) -> Result<Vec<(String, [f32; 4])>, String> {
+) -> Result<Vec<(&'node str, [f32; 4])>, String> {
     let axis = usize::from(node.layout.direction == UiDirection::Column);
     let cross = 1 - axis;
     let stretch_cross = !node.layout.wrap && node.layout.align == UiAlign::Stretch;
-    let mut lines: Vec<Vec<String>> = vec![Vec::new()];
+    // Wrapping partitions the already ordered child list into contiguous slices.
+    // Both line grouping and rectangle placement can borrow IDs for this call.
+    let mut lines = Vec::with_capacity(1);
+    let mut line_start = 0;
     let mut used = 0.;
-    for id in &node.children {
+    for (index, id) in node.children.iter().enumerate() {
         let child = &tree.nodes[id];
         let basis = if [child.layout.width, child.layout.height][axis]
             .is_some_and(|l| l.kind == UiLengthKind::Fill)
@@ -1092,26 +1096,28 @@ fn flow_rects(
         } else {
             dimension(child, axis, inner[axis + 2], false)
         };
-        let line = lines.last_mut().unwrap();
-        if node.layout.wrap && !line.is_empty() && used + node.layout.gap + basis > inner[axis + 2]
+        if node.layout.wrap
+            && index > line_start
+            && used + node.layout.gap + basis > inner[axis + 2]
         {
-            lines.push(vec![id.clone()]);
+            lines.push(&node.children[line_start..index]);
+            line_start = index;
             used = basis;
         } else {
-            if !line.is_empty() {
+            if index > line_start {
                 used += node.layout.gap;
             }
-            line.push(id.clone());
             used += basis;
         }
     }
+    lines.push(&node.children[line_start..]);
     let wrapped = node.layout.wrap;
-    let mut output = Vec::new();
+    let mut output = Vec::with_capacity(node.children.len());
     let mut line_offset = 0.;
     for line in lines {
         let mut sizes = flow_sizes(
             tree,
-            &line,
+            line,
             axis,
             inner[axis + 2],
             inner[cross + 2],
@@ -1175,7 +1181,7 @@ fn flow_rects(
             rect[cross] = inner[cross] + line_offset + offset + child.ui.rect[cross];
             rect[axis + 2] = sizes[index];
             rect[cross + 2] = cross_size;
-            output.push((id.clone(), rect));
+            output.push((id.as_str(), rect));
             cursor += sizes[index] + gap;
         }
         line_offset += line_cross + node.layout.gap;
@@ -1220,7 +1226,7 @@ fn geometry(
         union(inner, [inner[0], inner[1], text.size[0], text.size[1]])
     });
     for (child, rect) in child_rects(tree, node, inner)? {
-        extent = union(extent, geometry(tree, &child, rect, output)?);
+        extent = union(extent, geometry(tree, child, rect, output)?);
     }
     let content_size = [
         (extent[0] + extent[2] - inner[0]).max(inner[2]),

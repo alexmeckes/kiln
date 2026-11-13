@@ -1,5 +1,33 @@
 # Web packaging and performance evidence
 
+## Borrowed layout traversal — 2026-11-13
+
+Child sorting compares borrowed IDs instead of constructing owned sort keys.
+Overlay, grid and flow rectangle lists borrow IDs from the current tree, and
+wrapped flow lines borrow contiguous child slices. Grid/flow output reserves
+space for the known child count. Public reports retain owned IDs; ordering,
+wrap boundaries and floating-point calculations are unchanged.
+
+Five alternating pairs on the existing four-node grid/text fixture passed the
+default strict allocation gates and complete report/checkpoint comparison:
+
+| Operation | Allocation calls before → after | Requested bytes before → after |
+| --- | --- | --- |
+| World validation | 457 → 453 | 79,253 → 79,109 |
+| Complete layout query | 170 → 164 | 83,739 → 83,427 |
+| Ordinary tick | 2,461 → 2,457 | 273,358 → 273,214 |
+
+This is a small allocation reduction. Median validation/layout times fell about
+0.3% (0.246250 to 0.245459 ms and 0.126083 to 0.125750 ms); tick time rose 2.4%
+(0.479708 to 0.491292 ms). Busy-host native dev timings do not establish a CPU or
+FPS improvement. The benchmark exercises grid/overlay placement; native regression
+tests additionally cover empty, exact-fit and wrapped row/column placement.
+
+The [acceptance record](ui-traversal-acceptance.json) preserves source/binary
+identities, every paired measurement, complete native/Wasm fixture output and
+save continuation. Reproduce with the paired build procedure below and
+`scripts/compare-ui-text-work.py` without a stage override.
+
 ## Move measured text into layout reports — 2026-11-13
 
 Layout resolution transfers the temporary geometry's text report into its final

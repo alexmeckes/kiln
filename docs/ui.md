@@ -17,6 +17,10 @@ report and applies padding, alignment and scrolling. Each node is published once
 per observation; popup placement rebuilds its detached geometry before publication.
 This avoids copying scalar fragments and shaped/bitmap glyph arrays. Every new
 query rebuilds its own temporary geometry, so querying never consumes saved state.
+Internal child-rectangle lists borrow entity IDs from that observation's tree.
+Wrapped flow lines are contiguous slices of the ordered child list; sorting still
+uses `(order, UUID)` and the public report owns all of its IDs. No borrowed tree
+data survives the query.
 
 `engine.ui@1` still supplies text, resource binding, color, font, anchor and the
 legacy rectangle. Existing scenes without a layout component retain that layout.

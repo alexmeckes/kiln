@@ -63,6 +63,46 @@ fn resolve(scene: &Scene, viewport: [f32; 2]) -> UiLayoutReport {
 }
 
 #[test]
+fn wrapped_rows_and_columns_keep_exact_fit_boundaries_and_uuid_ties() {
+    for direction in ["row", "column"] {
+        let mut scene = scene();
+        add(
+            &mut scene,
+            1,
+            [0., 0., 100., 100.],
+            Some(json!({
+                "direction":direction,"wrap":true,"gap":10
+            })),
+        );
+        let empty = resolve(&scene, [200., 200.]);
+        assert_eq!(empty.elements.len(), 1);
+        assert_eq!(empty.elements[&id(1)].content_size, [100., 100.]);
+        for index in [4, 3, 2] {
+            add(
+                &mut scene,
+                index,
+                [0., 0., 45., 45.],
+                Some(json!({
+                    "parent":id(1),"order":if index == 3 { 0 } else { 1 }
+                })),
+            );
+        }
+        let before = scene.clone();
+        let report = resolve(&scene, [200., 200.]);
+        let positions = if direction == "row" {
+            [[0., 0.], [55., 0.], [0., 55.]]
+        } else {
+            [[0., 0.], [0., 55.], [55., 0.]]
+        };
+        for (index, [x, y]) in [3, 2, 4].into_iter().zip(positions) {
+            assert_eq!(report.elements[&id(index)].rect, [x, y, 45., 45.]);
+        }
+        assert_eq!(report, resolve(&scene, [200., 200.]));
+        assert_eq!(scene, before);
+    }
+}
+
+#[test]
 fn legacy_anchors_and_fitting_are_exact_and_query_is_immutable() {
     let mut scene = scene();
     for (index, anchor) in [
