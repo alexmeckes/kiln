@@ -116,6 +116,48 @@ fn font() -> UiBitmapFont {
     serde_json::from_value(json!({"name":"Fixture","texture":"a".repeat(64),"size":[8,8],"line_height":8,"baseline":7,"glyphs":[{"char":" ","source":[0,0,0,0],"offset":[0,0],"advance":2},{"char":"?","source":[0,0,2,3],"offset":[0,-3],"advance":3},{"char":"A","source":[2,0,3,4],"offset":[0,-4],"advance":4},{"char":"V","source":[5,0,3,4],"offset":[0,-4],"advance":4}],"kerning":[{"left":"A","right":"V","adjust":-1}],"fallback":"?","license":"Fixture authored for engine tests"})).unwrap()
 }
 #[test]
+fn bitmap_layout_preserves_glyphs_and_offsets_across_queries() {
+    let mut scene = scene();
+    let text = UiText {
+        bitmap: Some(UiBitmapText {
+            font: FONT.into(),
+            scale: 2,
+        }),
+        ..Default::default()
+    };
+    scene.entities.insert(
+        FONT.into(),
+        EntityDef {
+            label: "Bitmap font".into(),
+            parent: None,
+            components: BTreeMap::from([(
+                UI_BITMAP_FONT.into(),
+                serde_json::to_value(font()).unwrap(),
+            )]),
+        },
+    );
+    let node = scene.entities.get_mut(NODE).unwrap();
+    node.components
+        .insert(UI_TEXT.into(), serde_json::to_value(&text).unwrap());
+    node.components.get_mut(UI_LAYOUT).unwrap()["padding"] = json!([2, 3, 4, 5]);
+    // The fixture's selected style supplies green text, including bitmap glyphs.
+    let mut expected = measure_bitmap_text(&text, "A", [0., 1., 0., 1.], 92., &font()).unwrap();
+    for glyph in &mut expected.bitmap.as_mut().unwrap().glyphs {
+        glyph.position[0] += 5.;
+        glyph.position[1] += 2.;
+    }
+    for fragment in &mut expected.fragments {
+        fragment.position[0] += 5.;
+        fragment.position[1] += 2.;
+    }
+    let before = serde_json::to_value(&scene).unwrap();
+    let first = resolve(&scene);
+    assert_eq!(first.elements[NODE].text.as_ref().unwrap(), &expected);
+    assert_eq!(first, resolve(&scene));
+    assert_eq!(serde_json::to_value(&scene).unwrap(), before);
+}
+
+#[test]
 fn bitmap_metrics_kerning_fallback_wrapping_and_color_only_spans() {
     let f = font();
     validate_ui_bitmap_font(&f).unwrap();

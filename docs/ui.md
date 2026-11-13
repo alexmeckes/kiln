@@ -12,6 +12,12 @@ on every render, including when ticks repeat; it only skips DOM writes whose
 values are unchanged. Resize, scrolling, restore and runtime replacement do not
 depend on a tick-based cache.
 
+The geometry pass owns measured text until the resolver moves it into the final
+report and applies padding, alignment and scrolling. Each node is published once
+per observation; popup placement rebuilds its detached geometry before publication.
+This avoids copying scalar fragments and shaped/bitmap glyph arrays. Every new
+query rebuilds its own temporary geometry, so querying never consumes saved state.
+
 `engine.ui@1` still supplies text, resource binding, color, font, anchor and the
 legacy rectangle. Existing scenes without a layout component retain that layout.
 `engine.ui_state@1` supplies current bound text and visibility. Layout and device

@@ -1,5 +1,38 @@
 # Web packaging and performance evidence
 
+## Move measured text into layout reports — 2026-11-13
+
+Layout resolution transfers the temporary geometry's text report into its final
+element instead of cloning strings, fragments and shaped/bitmap glyph arrays.
+Padding, alignment and scroll translation run on the transferred report in their
+original order. Popup placement rebuilds its geometry before publication; every
+new observation has fresh temporary geometry. No scene or checkpoint is consumed.
+
+Five alternating pairs on the unchanged four-node UI fixture passed the complete
+output and allocation gates:
+
+| Operation | Allocation calls before → after | Requested bytes before → after |
+| --- | --- | --- |
+| World validation | 457 → 457 | 79,253 → 79,253 |
+| Complete layout query | 191 → 170 | 85,033 → 83,739 |
+| Ordinary tick | 2,461 → 2,461 | 273,358 → 273,358 |
+
+Layout makes 11.0% fewer allocations and requests 1.5% fewer bytes. Median layout
+time rose 0.7% (0.170375 to 0.171500 ms), improving in three of five pairs.
+Validation and tick medians rose 27.3% and 9.5%, despite unchanged allocation
+work in those paths. These busy-host native dev timings do not establish a CPU
+speedup; the demonstrated gain is avoiding report-copy allocations.
+
+Use `scripts/compare-ui-text-work.py --improve-stage layout` with the same paired
+build procedure below. Both layout allocation metrics must strictly improve;
+validation and tick metrics must not regress. Omitting this flag retains the
+original strict improvement requirement for all three stages. Negative controls
+run with `python3 scripts/test_compare_ui_text_work.py`.
+
+The [acceptance record](ui-report-transfer-acceptance.json) retains every pair and
+source/binary identities, with complete scalar native/Wasm reports and saved
+continuation, shaped text conformance, and popup/bitmap repeated-query tests.
+
 ## Text measurement scratch buffers — 2026-11-13
 
 Bundled scalar measurement now borrows plain fallback text, reserves glyph slots

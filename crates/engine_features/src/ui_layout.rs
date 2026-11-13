@@ -1278,7 +1278,7 @@ fn translated(mut rect: [f32; 4], offset: [f32; 2]) -> [f32; 4] {
 
 struct Resolver<'a, 'data> {
     tree: &'a Tree<'data>,
-    geometry: &'a BTreeMap<String, Geometry>,
+    geometry: &'a mut BTreeMap<String, Geometry>,
     request: &'a UiLayoutRequest,
     report: UiLayoutReport,
 }
@@ -1309,7 +1309,10 @@ impl Resolver<'_, '_> {
     ) {
         let tree = self.tree;
         let node = &tree.nodes[id];
-        let geometry = &self.geometry[id];
+        let geometry = self
+            .geometry
+            .get_mut(id)
+            .expect("Every resolved UI node has measured geometry");
         let offset = [offset[0] - node.motion[0], offset[1] - node.motion[1]];
         let mut rect = translated(geometry.rect, offset);
         let mut inner = translated(geometry.inner, offset);
@@ -1402,7 +1405,9 @@ impl Resolver<'_, '_> {
                 collection: None,
                 widget: node.widget_state.clone(),
                 localization: node.localization.clone(),
-                text: geometry.text.clone().map(|mut text| {
+                // Each node is published once per observation. Move its measured
+                // report; popup placement rebuilds its own geometry before publication.
+                text: geometry.text.take().map(|mut text| {
                     // Only surplus space aligns. Overflow retains its leading edge and
                     // the same scroll extent; measurement and automatic sizing stay unchanged.
                     let surplus = (inner[3] - text.size[1]).max(0.);
@@ -1628,7 +1633,7 @@ fn resolve_from_source_projected(
     }
     let mut resolver = Resolver {
         tree: &tree,
-        geometry: &boxes,
+        geometry: &mut boxes,
         request,
         report: UiLayoutReport {
             grid,
@@ -1680,7 +1685,7 @@ fn resolve_from_source_projected(
     }
     let mut resolver = Resolver {
         tree: &tree,
-        geometry: &boxes,
+        geometry: &mut boxes,
         request,
         report,
     };

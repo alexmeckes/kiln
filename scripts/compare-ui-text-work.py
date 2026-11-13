@@ -18,18 +18,33 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def check_allocations(baseline, candidate, improve_stages):
+    """Every stage is bounded; selected stages must strictly improve both metrics."""
+    for stage in ('validation', 'layout', 'tick'):
+        for metric in ('allocation_calls', 'requested_bytes'):
+            before = baseline[stage][metric]
+            after = candidate[stage][metric]
+            assert after <= before, f'{stage}/{metric} regressed'
+            if stage in improve_stages:
+                assert after < before, f'{stage}/{metric} did not improve'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline', required=True, type=Path)
     parser.add_argument('--candidate', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--pairs', type=int, choices=range(1, 6), default=3)
+    parser.add_argument('--improve-stage', action='append', choices=('validation', 'layout', 'tick'),
+                        help='Require strict allocation improvement for these stages (default: all); other stages must not regress')
     args = parser.parse_args()
+    improve_stages = args.improve_stage or ['validation', 'layout', 'tick']
     args.output.mkdir(parents=False, exist_ok=False)
     binaries = {side: getattr(args, side).resolve() for side in ('baseline', 'candidate')}
     report = {'passed': False, 'host': platform.platform(), 'runs': [],
               'scope': 'Native dev ui_text fixture, exact complete outputs/checkpoints; requested allocations, not live memory. Elapsed CPU work includes preemption; no GPU/FPS claim.',
-              'binaries': {side: digest(path) for side, path in binaries.items()}}
+              'binaries': {side: digest(path) for side, path in binaries.items()},
+              'strict_allocation_stages': improve_stages}
 
     def run(side, name, *flags):
         path = args.output / (name + '.json')
@@ -56,10 +71,7 @@ def main():
                 report['runs'].append({'pair': pair, 'side': side,
                                        **{stage: value[stage] for stage in ('validation', 'layout', 'tick')}})
             current = {row['side']: row for row in report['runs'] if row['pair'] == pair}
-            for stage in ('validation', 'layout', 'tick'):
-                for metric in ('allocation_calls', 'requested_bytes'):
-                    assert current['candidate'][stage][metric] < current['baseline'][stage][metric], (
-                        f'{stage}/{metric} did not improve')
+            check_allocations(current['baseline'], current['candidate'], improve_stages)
             print(f'Pair {pair + 1}/{args.pairs}: exact output and allocation gates passed', flush=True)
         report['median_ms'] = {
             stage: {side: statistics.median(row[stage]['median_ms'] for row in report['runs']

@@ -74,6 +74,46 @@ fn layout_detaches_from_flow_flips_clamps_and_preserves_local_geometry() {
     assert_eq!(r.elements[&id(1)].content_size, [300., 200.]);
 }
 #[test]
+fn measured_text_survives_popup_repositioning_and_repeated_observations() {
+    let mut scene = fixture("manual");
+    let anchor = scene.entities.get_mut(&id(2)).unwrap();
+    anchor.components.get_mut(UI).unwrap()["text"] = json!("Anchor");
+    anchor.components.insert(UI_TEXT.into(), json!({}));
+    let child = scene.entities.get_mut(&id(4)).unwrap();
+    child.components.insert(UI_TEXT.into(), json!({}));
+    child.components.get_mut(UI_LAYOUT).unwrap()["padding"] = json!([2, 3, 4, 5]);
+    let before = serde_json::to_value(&scene).unwrap();
+    let first = report(&scene);
+    assert_eq!(
+        first.elements[&id(2)].text.as_ref().unwrap().plain_text,
+        "Anchor"
+    );
+    let mut expected = measure_ui_text(&UiText::default(), "Details", 16., [1.; 4], 92.).unwrap();
+    for fragment in &mut expected.fragments {
+        fragment.position[0] += 5.;
+        fragment.position[1] += 2.;
+    }
+    assert_eq!(
+        serde_json::to_value(first.elements[&id(4)].text.as_ref().unwrap()).unwrap(),
+        serde_json::to_value(expected).unwrap()
+    );
+    resolve_ui_layout(
+        &scene,
+        &UiLayoutRequest {
+            device: None,
+            viewport: [200., 180.],
+            scroll: BTreeMap::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(report(&scene)).unwrap(),
+        serde_json::to_value(first).unwrap()
+    );
+    assert_eq!(serde_json::to_value(&scene).unwrap(), before);
+}
+
+#[test]
 fn hover_focus_delay_and_departure_are_transient_and_do_not_tick() {
     let mut r = report(&fixture("tooltip"));
     let original = serde_json::to_value(&r).unwrap();
