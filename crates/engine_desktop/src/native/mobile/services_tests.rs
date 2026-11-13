@@ -806,7 +806,7 @@ fn ei790_failed_write_retry_is_throttled() {
 // ------------------------------------------------- MH-09a: the service bridge (B1-B10, L2, E1)
 
 use super::port_provider::{PortProvider, lock};
-use engine_platform::state::RequestState;
+use engine_platform::state::{RequestId, RequestState};
 use engine_platform::wire::{
     Effect as WireEffect, HapticPattern, Outcome, RequestKind, Service, UnsupportedReason,
 };
@@ -1258,6 +1258,33 @@ fn unserved_service_reports_unsupported_platform() {
     assert!(api::capabilities(run.engine.world(), Service::Analytics).available);
 }
 
+/// EI-822: reports from different modules merge; the last one does not erase the first.
+#[test]
+fn module_capability_reports_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads", "analytics"]);
+    run.post(
+        "capabilities",
+        json!({"services": {"ads": {"available": false, "reason": "platform"}}}),
+    );
+    run.post(
+        "capabilities",
+        json!({"services": {"analytics": {"available": true}}}),
+    );
+    run.pump();
+    run.engine = bridge_builder().build(scene(), 1).expect("engine");
+    run.services
+        .attach(run.engine.world(), &mut run.cb)
+        .expect("attach");
+    for _ in 0..4 {
+        run.frame(&[]).expect("frame");
+    }
+    let ads = api::capabilities(run.engine.world(), Service::Ads);
+    assert!(!ads.available, "the ads report survives the analytics one");
+    assert_eq!(ads.reason, Some(UnsupportedReason::Platform));
+    assert!(api::capabilities(run.engine.world(), Service::Analytics).available);
+}
+
 #[test]
 fn inbound_queue_bounds_return_busy() {
     let dir = tempfile::tempdir().unwrap();
@@ -1636,6 +1663,10 @@ fn overlay_follows_l2() {
         run.services.lifecycle(Effective::Active);
         run.frame(&[]).expect("frame");
     }
+    // `ads.presented` for an id never dispatched opens nothing.
+    run.post("ads.presented", json!({"id": 9_999}));
+    run.pump();
+    assert!(!run.services.overlay_open());
     // Every attach clears it.
     let (id, _) = run.show();
     run.post("ads.presented", json!({"id": id}));
@@ -1647,6 +1678,34 @@ fn overlay_follows_l2() {
     assert!(!run.services.overlay_open(), "attach clears");
     // No show dispatched: INACTIVE is just INACTIVE.
     run.services.lifecycle(Effective::Inactive);
+    assert!(!run.services.overlay_open());
+}
+
+/// EI-821: the driver's 120 s watchdog resolves a show without a provider event; a later
+/// INACTIVE must not treat it as unresolved.
+#[test]
+fn overlay_ignores_a_show_the_watchdog_timed_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Bridged::launch(dir.path(), &["ads"]);
+    let (id, _) = run.show();
+    run.frame(&[]).expect("frame");
+    run.ms += 121_000;
+    for _ in 0..3 {
+        run.frame(&[]).expect("frame");
+    }
+    assert!(
+        matches!(
+            api::request_state(run.engine.world(), RequestId(id)).map(|r| &r.state),
+            Some(RequestState::Done { .. })
+        ),
+        "the watchdog resolved the show"
+    );
+    run.services.lifecycle(Effective::Inactive);
+    assert!(
+        !run.services.overlay_open(),
+        "INACTIVE with no unresolved show"
+    );
+    run.services.lifecycle(Effective::Active);
     assert!(!run.services.overlay_open());
 }
 

@@ -44,6 +44,9 @@ pub(super) struct Bridge {
     /// The id of a dispatched `persistence.flush` the saves have not taken yet.
     pub flush: Option<u64>,
     pub overlay: Overlay,
+    /// The modules' `capabilities` reports merged per service, latest entry wins (B8): the
+    /// driver keeps only the last event, so every forwarded report carries the whole map.
+    pub reported: Capabilities,
     pub counts: Counts,
 }
 
@@ -99,6 +102,13 @@ impl Bridge {
         };
         self.events
             .push(ProviderEvent::Result(ResultEvent { id, outcome }));
+    }
+    /// Fold one report into the merged map and rewrite it to the merged map.
+    fn merge(&mut self, capabilities: &mut Capabilities) {
+        self.reported
+            .services
+            .extend(std::mem::take(&mut capabilities.services));
+        capabilities.services = self.reported.services.clone();
     }
     /// B6 ruling: a module's `capabilities` report only speaks for the services it serves,
     /// and never makes `cloud` or `network_time` available.
@@ -185,6 +195,7 @@ impl PlatformProvider for PortProvider {
                 Ok(mut event) => {
                     if let ProviderEvent::Capabilities(capabilities) = &mut event {
                         bridge.clamp(capabilities);
+                        bridge.merge(capabilities);
                     }
                     bridge.overlay.event(&event);
                     bridge.counts.accepted += 1;

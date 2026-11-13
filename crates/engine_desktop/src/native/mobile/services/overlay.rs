@@ -3,6 +3,8 @@
 //! `ads.dismissed`, `ads.surface_cleared`, `ads.show_failed` and `result` for it closes it, and
 //! every attach clears it.
 use super::Effective;
+use engine_core::EngineWorld;
+use engine_platform::state::{RequestId, RequestState};
 use engine_platform_host::port::ProviderEvent;
 use std::collections::BTreeSet;
 
@@ -25,7 +27,9 @@ impl Overlay {
     pub fn event(&mut self, event: &ProviderEvent) {
         match event {
             ProviderEvent::AdsPresented(show) => {
-                self.open = Some(show.id);
+                if self.shows.contains(&show.id) {
+                    self.open = Some(show.id);
+                }
             }
             ProviderEvent::AdsDismissed(show) | ProviderEvent::AdsSurfaceCleared(show) => {
                 self.close(show.id)
@@ -38,6 +42,18 @@ impl Overlay {
     fn close(&mut self, id: u64) {
         self.shows.remove(&id);
         if self.open == Some(id) {
+            self.open = None;
+        }
+    }
+    /// EI-821: the driver resolves a show without a provider event (the 120 s watchdog), so
+    /// shows whose request is no longer pending in the world are dropped.
+    pub fn prune(&mut self, world: &EngineWorld) {
+        let pending = |id: u64| {
+            engine_platform::api::request_state(world, RequestId(id))
+                .is_some_and(|record| matches!(record.state, RequestState::Pending))
+        };
+        self.shows.retain(|id| pending(*id));
+        if self.open.is_some_and(|id| !pending(id)) {
             self.open = None;
         }
     }

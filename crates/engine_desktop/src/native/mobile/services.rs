@@ -581,6 +581,7 @@ impl Services {
         }
         if self.attached {
             self.host.pump(world, host_ms).map_err(|e| e.to_string())?;
+            lock(&self.bridge).overlay.prune(world);
         } else {
             lock(&self.bridge).discard_inbox();
         }
@@ -618,6 +619,7 @@ impl Services {
             self.host
                 .after_step(world, host_ms)
                 .map_err(|e| e.to_string())?;
+            lock(&self.bridge).overlay.prune(world);
             // B6: a fresh sample every 60 s of ACTIVE stepping, measured on host time.
             match self.cadence_from {
                 None => self.cadence_from = Some(host_ms),
