@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare retained release CLIs on a bundled fixture; never compile during timing.
+"""Compare retained native CLIs on a non-manifest fixture; never compile during timing.
 
 Manifest projects dispatch both CLIs to one selected worker, so are rejected.
 Passing means equivalent workload/state and valid timing evidence, not a speedup.
@@ -88,7 +88,7 @@ def main():
         parser.error('Use a bundled non-manifest fixture; project dispatch would measure the same worker')
     args.output.mkdir(parents=False, exist_ok=False)
     binaries = {side: getattr(args, side).resolve() for side in ('baseline', 'candidate')}
-    report = {'passed': False, 'scope': 'Alternating native release CPU profiles; no GPU or display timing',
+    report = {'passed': False, 'scope': 'Alternating native CPU profiles; build configuration supplied by caller; no GPU or display timing',
               'platform': platform.platform(), 'executables': {s: digest(p) for s, p in binaries.items()},
               'request_sha256': digest(args.request), 'pairs': []}
     reference = None

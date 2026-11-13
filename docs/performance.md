@@ -1,5 +1,73 @@
 # Web packaging and performance evidence
 
+## Workshop validation profile and rejected theme cache — 2026-11-13
+
+**The runtime optimization from this pass was rejected.** Eight alternating
+Node-Wasm comparisons did not establish a speedup. The baseline implementation
+is retained; this section records the bottleneck and the unsuccessful experiment.
+
+Profiling the existing Workshop game found world validation accounted for about
+60% of tick time and restore validation another 23–24% in native dev runs.
+The idle and completion scenarios had median ticks of 0.918 and 0.894 ms.
+Physics accounted for about 4–5% and the UI system under 2%. These are instrumented
+CPU timings on a busy machine; do not add the profiler's `outside_tick` series
+to tick totals or interpret these figures as rendered frame times.
+
+A CPU sample located repeated shared-theme decoding within scene validation.
+The prototype decoded each referenced theme once per immutable authored layout
+read instead of once per consumer, and borrowed JSON instead of cloning it.
+It retained every rule validation and discarded the cache after the read.
+The two added tests covered edits/deletion and invalid unused rules. Correctness
+passed, but the resulting whole-suite measurements did not justify retaining it:
+
+| Comparison | Baseline median | Prototype median |
+| --- | --- | --- |
+| First three pairs | 12.166 s | 14.491 s |
+| Five-pair confirmation | 14.055 s | 13.805 s |
+| All eight pairs | 12.937 s | 13.986 s |
+
+The prototype was slower in six of eight pairs; the combined median was 8.1%
+higher. Host variation is substantial (one baseline run took 18.6 s), so this is
+not a universal regression estimate. It is sufficient reason not to ship the
+prototype as a performance improvement. Its patch and both sets of measurements
+are preserved in the [acceptance record](workshop-theme-performance.json).
+
+Both builds passed all 12 declared Workshop native/Wasm scenarios: exact
+snapshots, native and Wasm JSON save continuation, native saves loaded in Wasm,
+and declared live UI observations. Cross-build comparisons also matched complete
+native snapshots and UI reports. The prototype passed 71 focused UI tests,
+native/Wasm feature Clippy, formatting and 54 host checks. No GPU, browser-pixel,
+shipping-release or FPS improvement is claimed.
+
+The strict native profile comparison correctly rejected these project builds:
+their application and catalog identities change with SDK source changes. Its
+guards remain intact. Separate native profiles provide attribution, not a paired
+speedup claim. Use the retained-build replay helper for this case; it checks
+same-build saves and complete cross-build state, not cross-build save migration.
+
+To reproduce, retain fresh dev builds of Workshop before/after a change and the
+same `engine test-suite --project examples/workshop-game` result. Run
+`scripts/verify-simulation.mjs` for each build, retaining its build JSON and output
+folder. After compilation stops:
+
+```sh
+node scripts/compare-runtime-replay.mjs --project examples/workshop-game \
+  --baseline BASELINE_BUILD.json --candidate CANDIDATE_BUILD.json \
+  --baseline-evidence BASELINE_SIMULATION --candidate-evidence CANDIDATE_SIMULATION \
+  --output NEW_DIRECTORY --pairs 3
+```
+
+For native attribution use `engine profile` with the idle/completion scenario,
+three measured runs and one warmup; omit `checkpoint_at` and `ui_observations`
+from that profiling request only. Keep the original save/UI assertions in the
+separate full-suite verification. The owned proof removed 8.24 GiB of compiler
+cache and obsolete publications through `finish_proof`, preserving both measured
+builds, sources, reports and saves.
+
+The next performance target is the scene projection and component-validation
+path within world validation. Measure copies and repeated work there before
+changing validation frequency or weakening admission checks.
+
 ## Borrowed layout traversal — 2026-11-13
 
 Child sorting compares borrowed IDs instead of constructing owned sort keys.
