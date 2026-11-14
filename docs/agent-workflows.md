@@ -365,6 +365,8 @@ Start at the response's `error`. Build failures wrap the underlying error in `de
 | --- | --- |
 | `manifest_input_missing` | `details.field` and `details.path` identify a declared input that must exist before compilation; create it or correct the manifest entry |
 | `build_inputs_changed` (possibly under `build_failed`) | Source changed during compilation/publication; finish edits, then rerun verification into a fresh evidence directory rather than accepting earlier test results |
+| `inputs_changed` (verify) | An authored file changed while verify ran; logs and data files under tool-output directories, including `test-results/`, do not count (code-bearing files and symlinks there still do); finish edits and rerun into a new output directory |
+| `verification_output_exists` | The `--output` directory already exists; choose a new `--output` or move the old one aside |
 | `test_failed`, phase `rust_tests` | `details.stdout` includes retained assertion/test output; `details.diagnostics` contains compiler messages and source spans when available |
 | `build_failed`, phase `native_build` or `wasm_build` | The underlying error's `details.diagnostics`, `stdout`, `stderr` and `exit_code` identify which target failed |
 | `server_exit` or `dev_server_exit` | On Unix, `details.child_error` preserves the child's `code`, `message` and `details`; `child_protocol_error` explains why a complete child response was unavailable or invalid |

@@ -151,6 +151,13 @@ pub fn run(args: VerifyArgs) -> Result<Value, CliError> {
             json!({"target":args.target.as_str(),"backend":backend}),
         ));
     }
+    if std::fs::symlink_metadata(&args.output).is_ok() {
+        return Err(CliError::new(
+            "verification_output_exists",
+            "Verification needs a new output directory; choose another --output or move the old one aside",
+            json!({"path": args.output}),
+        ));
+    }
     let (root, manifest) = toolchain::manifest(&args.project)?;
     let script = manifest.engine_path.join("scripts/verify-game.py");
     if !script.is_file() {
@@ -218,6 +225,7 @@ pub fn run(args: VerifyArgs) -> Result<Value, CliError> {
 mod tests {
     use super::*;
     use clap::Parser;
+    use std::path::Path;
 
     fn suite_fixture(count: usize, ticks: u32) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
@@ -396,6 +404,46 @@ mod tests {
                 panic!("Wrong command")
             };
             assert_eq!(args.mode.as_str(), mode);
+        }
+    }
+
+    #[test]
+    fn existing_output_directory_is_refused_before_launch() {
+        let parse = |output: &Path| {
+            let output = output.to_str().unwrap();
+            let crate::Command::Verify(args) = crate::Cli::try_parse_from([
+                "engine",
+                "verify",
+                "--project",
+                "missing",
+                "--python",
+                "/nonexistent/python3",
+                "--output",
+                output,
+            ])
+            .unwrap()
+            .command
+            else {
+                panic!("Wrong command")
+            };
+            args
+        };
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("evidence");
+        std::fs::create_dir(&output).unwrap();
+        let error = run(parse(&output)).unwrap_err();
+        assert_eq!(error.code, "verification_output_exists");
+        assert_eq!(error.details["path"], output.to_str().unwrap());
+        assert_eq!(std::fs::read_dir(&output).unwrap().count(), 0);
+
+        #[cfg(unix)]
+        {
+            let dangling = root.path().join("dangling");
+            std::os::unix::fs::symlink(root.path().join("nowhere"), &dangling).unwrap();
+            assert_eq!(
+                run(parse(&dangling)).unwrap_err().code,
+                "verification_output_exists"
+            );
         }
     }
 }

@@ -242,6 +242,15 @@ build/export publication guards remain authoritative. Keep source quiescent whil
 running acceptance. Hidden/generated directories are excluded from the additional
 content inventory; the engine independently tracks its declared build inputs.
 
+The source guard also skips the tool-output directories `target/`, `node_modules/`,
+`exports/`, `dist/`, `pkg/` and `test-results/`, and project discovery skips
+`test-results/` as well, so logs and data files (for example `.log`, `.json`, `.txt`,
+`.png`) may be written under `test-results/` while verify runs. Code-bearing files
+(`.rs`, `.toml`, `.lock`, `.js`, `.mjs`, `.css`, `.html`, `.wgsl`) and symlinks there are
+still build inputs and fail verify. Scenes and `engine.toml` inputs placed under these
+directories are neither discovered as authored content nor guarded. A reused `--output`
+is refused as `verification_output_exists` before anything runs.
+
 ## Project configuration and UI checks
 
 The command automatically reads authored `verification.json` if present. `--config`
