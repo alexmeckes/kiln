@@ -1370,7 +1370,7 @@ pub(crate) fn collect_files(
         if name.starts_with('.')
             || matches!(
                 name.as_str(),
-                "target" | "node_modules" | "dist" | "exports"
+                "target" | "node_modules" | "dist" | "exports" | "test-results"
             )
         {
             continue;
@@ -1570,5 +1570,38 @@ mod payload_tests {
         };
         assert_eq!(entry(WebShell::Dev), "player.html");
         assert_eq!(entry(WebShell::Ship), "ship/index.html");
+    }
+}
+
+#[cfg(test)]
+mod collect_files_tests {
+    use super::*;
+
+    fn write_many(dir: &Path, count: usize) {
+        fs::create_dir_all(dir).unwrap();
+        for i in 0..=count {
+            fs::write(dir.join(format!("s{i}.json")), "{}").unwrap();
+        }
+    }
+
+    #[test]
+    fn test_results_is_tool_output() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        fs::write(root.join("main.scene.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("test-results/x")).unwrap();
+        fs::write(root.join("test-results/x/copied.scene.json"), "{}").unwrap();
+        write_many(&root.join("test-results/kstages"), MAX_PROJECT_FILES);
+        let mut files = Vec::new();
+        collect_files(root, root, &mut files, true).unwrap();
+        assert_eq!(files, vec![root.join("main.scene.json")]);
+    }
+
+    #[test]
+    fn authored_files_keep_the_limit() {
+        let root = tempfile::tempdir().unwrap();
+        write_many(&root.path().join("kstages"), MAX_PROJECT_FILES);
+        let error = collect_files(root.path(), root.path(), &mut Vec::new(), true).unwrap_err();
+        assert_eq!(error.code, "file_limit");
     }
 }

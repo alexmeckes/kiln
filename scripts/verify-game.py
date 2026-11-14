@@ -2,7 +2,8 @@
 """Sequential target-aware build/test/export/player acceptance for a trusted manifest project.
 
 Requires Python 3.9+, the engine CLI and Node; full mode also needs Playwright/Chromium. Never repairs
-source or retries a changed input. Each invocation requires a new evidence directory.
+source or retries a changed input. Each invocation requires a new evidence directory. Tool-output directories
+(the EXCLUDED names, including test-results/) are not source inputs.
 """
 import argparse
 import hashlib
@@ -17,7 +18,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
-EXCLUDED = {"target", "node_modules", "exports", "dist", "pkg", "__pycache__"}
+EXCLUDED = {"target", "node_modules", "exports", "dist", "pkg", "test-results", "__pycache__"}
 HEARTBEAT_SECONDS = 15
 
 
