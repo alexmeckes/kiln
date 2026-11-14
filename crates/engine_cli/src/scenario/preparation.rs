@@ -25,6 +25,7 @@ impl PreparedScenario {
                     request,
                     source: original.source.clone(),
                     metadata: original.metadata.clone(),
+                    validation: engine_core::ValidationPolicy::Full,
                 }
             } else {
                 let original = Self::observe(project, request)?;
