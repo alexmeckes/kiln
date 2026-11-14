@@ -460,6 +460,9 @@ pub enum Command {
         /// Entire game worker deadline (including every batch case); compilation is outside it.
         #[arg(long)]
         timeout_ms: Option<u64>,
+        /// Validation policy of every case: full (default) or periodic:N (scene scenarios; N in 1..=600).
+        #[arg(long)]
+        validation: Option<String>,
     },
     #[command(hide = true)]
     FeedbackWorker {
@@ -803,7 +806,14 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             timeout_ms,
             batch,
             captures,
+            validation,
         } => {
+            let validation = validation
+                .map(|text| {
+                    engine_core::ValidationPolicy::parse(&text)
+                        .map_err(|error| CliError::new("invalid_request", error, json!({})))
+                })
+                .transpose()?;
             let bytes = read_bounded(&request, MAX_DOCUMENT_BYTES)?;
             if batch {
                 if captures.is_some() {
@@ -818,6 +828,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                         CliError::new("invalid_request", error.to_string(), json!({}))
                     })?;
                 request.timeout_ms = timeout_ms.unwrap_or(request.timeout_ms);
+                request.validation = validation.unwrap_or(request.validation);
                 return project::Project::open(&project)?.feedback_batch(request);
             }
             let scenario = serde_json::from_slice(&bytes)
@@ -834,6 +845,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 scenario,
                 captures,
                 timeout_ms: timeout_ms.unwrap_or(10_000),
+                validation: validation.unwrap_or_default(),
             })
         }
         Command::FeedbackWorker { .. } => Err(CliError::new(

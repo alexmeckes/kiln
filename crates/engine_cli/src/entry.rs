@@ -208,6 +208,7 @@ mod tests {
                 timeout_ms: Some(1000),
                 batch: false,
                 captures: None,
+                validation: None,
             },
         };
         assert!(execute_with_application(cli, Some(forbidden_factory)).is_err());

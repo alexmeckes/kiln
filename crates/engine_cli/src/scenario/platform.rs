@@ -432,6 +432,7 @@ pub(super) fn execute(
         request: readmitted,
         source: prepared.source.clone(),
         metadata: prepared.metadata.clone(),
+        validation: engine_core::ValidationPolicy::Full,
     }
     .execute_observed(observer)?;
 
