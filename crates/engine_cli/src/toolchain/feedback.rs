@@ -27,6 +27,8 @@ pub struct FeedbackRequest {
 fn default_timeout() -> u64 {
     10_000
 }
+/// Native feedback worker deadline ceiling: 30 min of wall clock over the whole worker.
+pub(crate) const MAX_TIMEOUT_MS: u64 = 1_800_000;
 
 /// One explicit scenario in a batch; IDs are caller-owned result correlation keys.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -85,10 +87,10 @@ impl FeedbackBatchRequest {
 }
 
 fn validate_timeout(timeout_ms: u64) -> Result<(), CliError> {
-    if !(100..=120_000).contains(&timeout_ms) {
+    if !(100..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
         return Err(CliError::new(
             "invalid_timeout",
-            "Native feedback timeout must be 100–120000 milliseconds",
+            format!("Native feedback timeout must be 100–{MAX_TIMEOUT_MS} milliseconds"),
             json!({}),
         ));
     }
@@ -99,7 +101,7 @@ pub fn request_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["scenario"],"properties":{
         "scenario":crate::scenario::request_schema(),
         "captures":capture::schema(),
-        "timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"default":10000}}})
+        "timeout_ms":{"type":"integer","minimum":100,"maximum":MAX_TIMEOUT_MS,"default":10000}}})
 }
 
 pub fn batch_schema() -> Value {
@@ -108,7 +110,7 @@ pub fn batch_schema() -> Value {
             "type":"object","additionalProperties":false,"required":["id","scenario"],"properties":{
                 "id":{"type":"string","minLength":1,"maxLength":128},
                 "scenario":crate::scenario::request_schema()}}},
-        "timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"default":10000}}})
+        "timeout_ms":{"type":"integer","minimum":100,"maximum":MAX_TIMEOUT_MS,"default":10000}}})
 }
 
 #[derive(Deserialize, Serialize)]
@@ -192,7 +194,7 @@ fn run_cases(
         "feedback-worker",
         &worker,
         timeout_ms,
-        120_000,
+        MAX_TIMEOUT_MS,
         Some(&mut |_| Ok(crate::debug::process::WorkerControl::Continue)),
     )?;
     let worker_roundtrip_ms = execution_started.elapsed().as_secs_f64() * 1000.;
@@ -437,7 +439,7 @@ mod tests {
         fs::create_dir_all(temporary.path().join(".engine")).unwrap();
         let selection = temporary.path().join(".engine/build-status.json");
         fs::write(&selection, b"retained selected publication").unwrap();
-        for timeout_ms in [0, 99, 120_001] {
+        for timeout_ms in [0, 99, 1_800_001] {
             let scenario =
                 serde_json::from_value(json!({"path":"main.scene.json","ticks":1,"assertions":[{"path":"/tick","op":"eq","value":1}]}))
                     .unwrap();
@@ -458,6 +460,33 @@ mod tests {
             assert!(!temporary.path().join(".engine/target").exists());
         }
     }
+    #[test]
+    fn ei443_feedback_deadline_ceiling_is_thirty_minutes() {
+        validate_timeout(120_001).unwrap();
+        validate_timeout(1_800_000).unwrap();
+        assert_eq!(
+            validate_timeout(1_800_001).unwrap_err().code,
+            "invalid_timeout"
+        );
+        FeedbackBatchRequest {
+            cases: vec![FeedbackCase {
+                id: "one".into(),
+                scenario: request(1, 1),
+            }],
+            timeout_ms: 1_800_000,
+        }
+        .validate()
+        .unwrap();
+        assert_eq!(
+            request_schema()["properties"]["timeout_ms"]["maximum"],
+            1_800_000
+        );
+        assert_eq!(
+            batch_schema()["properties"]["timeout_ms"]["maximum"],
+            1_800_000
+        );
+    }
+
     fn request(ticks: u32, expected: u32) -> ScenarioRequest {
         serde_json::from_value(json!({"path":"main.scene.json","ticks":ticks,
             "checkpoint_at":ticks / 2,

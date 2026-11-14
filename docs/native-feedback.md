@@ -17,9 +17,13 @@ and `continuation` when requested. `scope:"native_feedback"` and
 
 MCP `engine_feedback` and HTTP `POST /api/feedback` call the same `Project` method.
 Their request is `{"scenario": SCENARIO_REQUEST, "timeout_ms": 10000}`; the deadline
-is optional and accepts 100–120000 milliseconds. HTTP retains the 10000-tick cap.
+is optional and accepts 100–1800000 milliseconds. HTTP retains the 10000-tick cap.
 The deadline covers game registration, validation, startup and stepping in the
 worker, including source rechecks. Cargo compilation is outside this deadline.
+The deadline is wall-clock time over the whole worker, and a dev worker slows
+several-fold on a loaded host, so budget a long batch or replay for the loaded rate
+rather than the unloaded one. While the worker runs it holds the project's build
+selection, so a long deadline also delays other builds of the same project.
 Game code remains trusted Rust; process supervision is not a security sandbox.
 
 Add [scenario `ui_observations`](scenario-feedback.md#observe-live-ui-at-input-boundaries)
@@ -91,7 +95,7 @@ scenario files. This explicitly selected batch does **not** claim coverage of
 `engine.toml.tests`; full verification still pins the declared suite separately.
 
 Bounds: 1–50 cases, unique nonblank IDs of at most 128 UTF-8 bytes, at most 100000
-total requested input ticks (10000 over HTTP), and a 100–120000 ms worker deadline.
+total requested input ticks (10000 over HTTP), and a 100–1800000 ms worker deadline.
 Save continuation may execute additional simulation steps. Retained case evidence
 is limited to 96 MiB; use compact responses for large batches. Oversized evidence
 fails the batch instead of dropping cases or claiming partial success.
