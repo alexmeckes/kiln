@@ -63,6 +63,7 @@
       "p99": 0.0
     },
     "share_over_2x_target": 0.0,
+    "skipped": 0,
     "stalls_over_100ms": 0,
     "target_ms": 16.7,
     "warmup_excluded_s": 10
@@ -70,6 +71,7 @@
   "headless": null,
   "host": {
     "kind": "native",
+    "pacing": "auto",
     "render_scale": 1.0,
     "render_scale_applied": true
   },
