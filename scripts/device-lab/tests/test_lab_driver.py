@@ -209,6 +209,23 @@ class DryRuns(unittest.TestCase):
             self.assertIn('tapes/soak.json', run_main(PERF, ['--case', 'soak', '--platform', 'android', '--device', 'emulator-5554', '--app', APP,
                                                              '--out', str(Path(tmp) / 'again'), '--tape', str(tape), '--dry-run'])[1])
 
+    def test_mobile_perf_soak_pins_pacing_active(self):
+        # EN-34: a DL-PERF soak holds the pacer Active by default; `--pacing auto` is recorded, never judged.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = ['--platform', 'android', '--device', 'emulator-5554', '--app', APP, '--duration-s', '80', '--dry-run']
+            out = Path(tmp) / 'active'
+            self.assertEqual(run_main(PERF, ['--case', 'soak', '--out', str(out), *base])[0], 0)
+            self.assertEqual(json.loads((out / 'request.json').read_text())['pacing'], 'active')
+            self.assertIn('"pacing":"active"', (out / 'request.json').read_text())
+            out = Path(tmp) / 'auto'
+            self.assertEqual(run_main(PERF, ['--case', 'soak', '--out', str(out), '--pacing', 'auto', *base])[0], 0)
+            self.assertNotIn('pacing', json.loads((out / 'request.json').read_text()))
+            for argv in (['--case', 'soak', '--pacing', 'auto', '--judge'], ['--case', 'touch', '--pacing', 'auto']):
+                with self.assertRaises(SystemExit) as raised:
+                    run_main(PERF, [*argv, '--out', str(Path(tmp) / 'refused'), *base])
+                self.assertEqual(raised.exception.code, 2, argv)
+                self.assertFalse((Path(tmp) / 'refused').exists())
+
     def test_mobile_perf_refuses_a_used_output_an_unknown_app_and_a_bad_range(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / 'used').mkdir()

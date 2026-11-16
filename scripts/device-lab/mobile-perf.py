@@ -4,7 +4,7 @@
     mobile-perf.py --case launch|soak|lifecycle|touch --platform android|ios-device|ios-sim --device ID --app APP
                    --out NEW_DIR [--class iphone|mid_android|low_android] [--tape FILE] [--duration-s N]
                    [--cycles N] [--render-scale 1|0.5] [--export DIR] [--web-pkg DIR] [--install PACKAGE]
-                   [--tap-x X --tap-y Y] [--judge] [--dry-run]
+                   [--tap-x X --tap-y Y] [--pacing active|auto] [--judge] [--dry-run]
                    [--record FILE --device-id ID [--run-dir DIR]]
 
 Every device command goes through `heavy_lock.py run --device ID --device-only` (lab_driver.py), and the
@@ -19,7 +19,11 @@ directories are under `lab/` or `runs/`.
   soak       One `soak` request of `--duration-s` (default 610: 10 s warm-up plus 10 minutes), replaying
              `--tape` when given. Every 10 s the driver samples the battery (Android `dumpsys battery`; iOS is
              assisted: not sampled) and `dumpsys thermalservice` (used when the report's `thermal_api` is
-             `none`); at the end it reads `dumpsys meminfo <app>`, pulls and checks the report.
+             `none`); at the end it reads `dumpsys meminfo <app>`, pulls and checks the report. `--pacing`
+             (soak only) is the request's `pacing`: `active` (default) holds the frame pacer Active for the whole
+             run, so the frame rows measure the Active rate whatever the input; `auto` lets an untouched run
+             idle down (DL-PERF-IDLE-30, MH-08's idle-power follow-up) and is recorded, never judged: with
+             `--judge` or `--record` it is an argument error.
   lifecycle  One `play` request spanning `--cycles` (default 20) background/foreground cycles (Android HOME key
              and `am start`; iOS launches com.apple.Preferences and the app), counting crashes (a changed
              process id or a crash marker in logcat, whichever is more) and `background_ticks` from the
@@ -177,7 +181,7 @@ def case_soak(ctx):
     a, device = ctx.args, ctx.device
     tape = ctx.tape()
     request = ctx.out / 'request.json'
-    D.write_request(request, ctx.run_id, 'soak', a.duration_s, tape=tape, render_scale=a.render_scale)
+    D.write_request(request, ctx.run_id, 'soak', a.duration_s, tape=tape, render_scale=a.render_scale, pacing=a.pacing)
     start = time.monotonic()
     device.launch_lab(request, files=[tape[0]] if tape else [])
     battery, thermal = [], []
@@ -208,7 +212,7 @@ def case_soak(ctx):
     extra = {'battery': battery, 'thermal_status': thermal}
     return conclude(ctx, 'DL-PERF-SOAK-10', report, extra, problems, evidence=evidence,
                     automation='auto' if android else 'assisted', meminfo_total_pss_mb=meminfo, battery_samples=len(battery),
-                    render_scale=a.render_scale, tape=a.tape)
+                    render_scale=a.render_scale, tape=a.tape, pacing=a.pacing)
 
 
 # -- lifecycle -------------------------------------------------------------------------------
@@ -352,7 +356,8 @@ def dry_run(ctx):
     mode, duration = {'launch': ('play', LAUNCH_PLAY_S), 'soak': ('soak', a.duration_s), 'lifecycle': ('play', min(7200, max(30, a.cycles * CYCLE_S + 45))),
                       'touch': ('play', TOUCH_RUN_S)}[a.case]
     request = ctx.out / 'request.json'
-    D.write_request(request, ctx.run_id, mode, duration, tape=tape if a.case == 'soak' else None, render_scale=a.render_scale)
+    D.write_request(request, ctx.run_id, mode, duration, tape=tape if a.case == 'soak' else None, render_scale=a.render_scale,
+                    pacing=a.pacing)
     print(f'# {a.case}: {CASE_IDS[a.case]} on {device.id} ({ctx.cls}); request {request}')
     print('\n'.join(device.launch_plan(request, files=[tape[0]] if tape and a.case == 'soak' else [])))
     print(f'# then: pull_report.py --out {ctx.out}/lab --wait-complete N, check-lab-report.py, metrics.py case_metrics({CASE_IDS[a.case]!r}), case.json')
@@ -380,6 +385,7 @@ def parse(argv=None):
     p.add_argument('--record', help='an engine.device-acceptance@1 record to add the case to (physical devices only)')
     p.add_argument('--device-id', help="the device's id in the record")
     p.add_argument('--run-dir', help="the run directory evidence paths are relative to (default: the parent of --out)")
+    p.add_argument('--pacing', choices=('active', 'auto'), help='soak only: the request\'s pacing (default active; auto is recorded, never judged)')
     p.add_argument('--judge', action='store_true', help='exit 1 when a metric misses its host-viability threshold')
     p.add_argument('--wait-max', type=int, default=200, help='seconds to wait for the device lock before exit 75')
     p.add_argument('--dry-run', action='store_true')
@@ -388,6 +394,13 @@ def parse(argv=None):
         p.error('--duration-s must be 1 to 7200')
     if not 1 <= args.cycles <= 200:
         p.error('--cycles must be 1 to 200')
+    if args.case != 'soak':
+        if args.pacing is not None:
+            p.error('--pacing is only valid with --case soak')
+    elif args.pacing is None:
+        args.pacing = 'active'
+    elif args.pacing == 'auto' and (args.judge or args.record):
+        p.error('--pacing auto is not a DL-PERF-SOAK run: it is recorded, never judged')
     return args
 
 

@@ -1489,7 +1489,11 @@ impl Host {
         stage!(self, "H17");
         self.pacing.observe(
             t,
-            engine_features::presentation_activity::mode(self.runtime.engine().world()),
+            if self.diag.lab.pins_active() {
+                engine_features::presentation_activity::ActivityMode::Active
+            } else {
+                engine_features::presentation_activity::mode(self.runtime.engine().world())
+            },
             self.ui_changed,
         );
         self.update_callbacks();
@@ -1595,6 +1599,7 @@ impl Host {
         let ticking = effective == Effective::Active && devices.admitted;
         if ticking {
             let cap = f64::from(self.pacing.tick_cap(t)) * DT;
+            self.diag.lab.tick_cap(cap);
             if self.accumulator + elapsed > cap {
                 self.pacing.overloaded();
             }
@@ -1659,9 +1664,9 @@ impl Host {
         };
         stage!(self, "H15");
         self.diag.frames += 1;
-        self.diag
-            .lab
-            .frame_end(self.accumulator, || devices.renderer.capabilities_json());
+        self.diag.lab.frame_end(self.accumulator, !skip, || {
+            devices.renderer.capabilities_json()
+        });
         if self.diag.lab.full_report_due(self.diag.frames) {
             self.write_report();
         }

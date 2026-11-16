@@ -19,3 +19,8 @@ pub mod mobile_saves;
 #[cfg(feature = "lab")]
 #[path = "mobile_presentation_faults.rs"]
 pub mod mobile_presentation_faults;
+
+// EN-34: lab requests and their reports exist only in lab builds.
+#[cfg(feature = "lab")]
+#[path = "lab_pacing.rs"]
+pub mod lab_pacing;
