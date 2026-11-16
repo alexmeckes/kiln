@@ -12,8 +12,8 @@
 //! so a test that needs the run to end keeps calling frames until `frames.bin` appears.
 use super::mobile_device_loss::{
     application, engine_host_attach_surface, engine_host_destroy, engine_host_environment,
-    engine_host_frame, engine_host_lifecycle, engine_host_poll, engine_host_prepare, fixture,
-    serial,
+    engine_host_frame, engine_host_lifecycle, engine_host_poll, engine_host_prepare,
+    engine_host_touch, fixture, serial,
 };
 use engine_desktop::native::mobile::ffi::{
     EH_ENV_LOW_POWER, EhCallbacks, EhClockSample, EhConfig, EngineHost, debug_report,
@@ -78,6 +78,16 @@ fn write_content(root: &Path) {
     std::fs::create_dir_all(&player).unwrap();
     let mut scene = fixture::scene(&"a".repeat(64));
     scene.entities.remove(fixture::AUDIO);
+    // The fixture rewrites its collection's price label every tick, and that UI motion holds the
+    // pacer Active. Its button pauses the runtime here instead (`pause`), which freezes the
+    // schedule, so a paused run with no touch idles down while its loop still ticks.
+    scene
+        .entities
+        .get_mut(fixture::BUTTON)
+        .unwrap()
+        .components
+        .get_mut("engine.ui@1")
+        .unwrap()["action"] = json!("pause");
     let simulation =
         engine_runtime::Simulation::from_builder(application().unwrap(), scene.clone(), 1).unwrap();
     let files = [
@@ -229,6 +239,18 @@ fn until_ticking(host: *mut EngineHost, mut t: f64) -> f64 {
     panic!("the host never ticked");
 }
 
+/// Tap the fixture button, which pauses the runtime here (`write_content`). The tap is a touch, so
+/// the pacer's 2 s touch hold restarts.
+fn pause(host: *mut EngineHost, t: f64) -> f64 {
+    let [x, y] = [110. * 2., 91. * 2.];
+    assert_eq!(unsafe { engine_host_touch(host, 1, 0, x, y) }, EH_OK);
+    let t = frames(host, t, 3);
+    assert_eq!(unsafe { engine_host_touch(host, 1, 2, x, y) }, EH_OK);
+    let t = frames(host, t, 3);
+    assert_eq!(report(host)["paused"], true, "the button did not pause");
+    t
+}
+
 /// H17: `pacing: active` hints `ActivityMode::Active` while the run records, so 3 s without a
 /// touch stay Active at 60; the same run with `auto` has idled down to 30.
 #[test]
@@ -237,7 +259,8 @@ fn ei836_lab_pin_holds_active() {
     for (request, state, rate) in [(PIN, "active", 60), (AUTO, "idle", 30)] {
         let harness = Harness::new(request);
         let host = harness.running();
-        frames(host, 10., 180);
+        let t = pause(host, until_ticking(host, 10.));
+        frames(host, t, 180);
         let pacing = report(host)["pacing"].clone();
         unsafe { engine_host_destroy(host) };
         assert_eq!(
@@ -258,7 +281,7 @@ fn ei836_skipped_callbacks_write_no_record() {
     let host = harness.running();
     // Inside the touch hold every callback that reaches H15 presents, so the records so far are
     // the callbacks so far.
-    let mut t = until_ticking(host, 10.);
+    let mut t = pause(host, until_ticking(host, 10.));
     let at_start = report(host);
     let (records_before, renders_before) = (
         at_start["frames"].as_u64().unwrap(),
@@ -310,7 +333,7 @@ fn ei836_lab_discards_follow_the_tick_cap() {
         unsafe { engine_host_environment(host, &environment) },
         EH_OK
     );
-    let mut t = until_ticking(host, 10.);
+    let mut t = pause(host, until_ticking(host, 10.));
     t = frames(host, t, 150);
     let pacing = report(host)["pacing"].clone();
     assert_eq!(pacing["state"], "deep_idle", "{pacing}");

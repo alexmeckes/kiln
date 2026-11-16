@@ -2033,13 +2033,13 @@ mod tests {
         assert_eq!(active_s, r3(120. * DT));
         assert_eq!(ticks["expected"], (60. * active_s).round() as u64);
         assert_eq!(ticks["overload_discards"], 1);
-        // The overloaded skip is callback 41; the next record is callback 42's, the 22nd.
         let flagged: Vec<_> = records
             .iter()
             .map(|r| r.flags & flag::OVERLOAD_DISCARD != 0)
             .collect();
         assert_eq!(flagged.iter().filter(|f| **f).count(), 1);
-        assert!(flagged[(overloaded as usize + 1) / 2]);
+        // The overloaded skip is callback 41; the next record, the 22nd, is callback 42's.
+        assert!(flagged[21]);
     }
 
     /// EI-836 part 3: H7 clamps at the pacer's tick cap (5 ticks at 20 fps), so the lab tests for
