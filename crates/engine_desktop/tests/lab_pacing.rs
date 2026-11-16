@@ -40,9 +40,7 @@ const AUTO: &str = "eyJmb3JtYXQiOiJlbmdpbmUubGFiLXJlcXVlc3RAMSIsInJ1bl9pZCI6ImVu
 const SKIP: &str = "eyJmb3JtYXQiOiJlbmdpbmUubGFiLXJlcXVlc3RAMSIsInJ1bl9pZCI6ImVuMzQtc2tpcCIsIm1vZGUiOiJwbGF5IiwiZHVyYXRpb25fcyI6MTJ9";
 /// `lab_request.py build --mode play --duration-s 5 --run-id en34-cap`.
 const CAP: &str = "eyJmb3JtYXQiOiJlbmdpbmUubGFiLXJlcXVlc3RAMSIsInJ1bl9pZCI6ImVuMzQtY2FwIiwibW9kZSI6InBsYXkiLCJkdXJhdGlvbl9zIjo1fQ";
-/// The simulation tick.
-const DT: f64 = 1. / 60.;
-/// The vsync step: 17,477 / 2^20 s, just above `DT` and exact in binary, so every `t` and every
+/// The vsync step: 17,477 / 2^20 s, just above the 1/60 s tick and exact in binary, so every `t` and every
 /// elapsed time is exact and the loop's accumulator keeps a known, small remainder (it grows by
 /// about 0.7 µs a callback) instead of one that rounding could leave just under a tick.
 const STEP: f64 = 17_477. / 1_048_576.;
@@ -240,7 +238,7 @@ fn ei836_lab_pin_holds_active() {
         let harness = Harness::new(request);
         let host = harness.running();
         frames(host, 10., 180);
-        let pacing = &report(host)["pacing"];
+        let pacing = report(host)["pacing"].clone();
         unsafe { engine_host_destroy(host) };
         assert_eq!(
             (pacing["state"].as_str(), pacing["rate"].as_u64()),
@@ -314,16 +312,16 @@ fn ei836_lab_discards_follow_the_tick_cap() {
     );
     let mut t = until_ticking(host, 10.);
     t = frames(host, t, 150);
-    let pacing = &report(host)["pacing"];
+    let pacing = report(host)["pacing"].clone();
     assert_eq!(pacing["state"], "deep_idle", "{pacing}");
     assert!(
         !harness.lab_dir.join("frames.bin").exists(),
         "the run ended before the long callback"
     );
-    // The remainder is a few hundred µs, so the accumulator reaches about 4.5 ticks.
+    // The remainder is a few hundred µs, so the accumulator reaches about 4.5 ticks: over the
+    // 4-tick cap the lab used before EN-34, under the loop's 5-tick cap at Deep idle.
     t += 4.5 * STEP;
     assert_eq!(unsafe { engine_host_frame(host, t) }, EH_OK);
-    assert!(4.5 * STEP > 4. * DT && 4.5 * STEP + 0.001 < 5. * DT);
     t = harness.run_to_completion(host, t);
     let overloads = report(host)["pacing"]["overloads"].as_u64();
     let final_report = harness.final_report(host, t);

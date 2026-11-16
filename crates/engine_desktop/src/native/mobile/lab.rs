@@ -282,10 +282,10 @@ impl Lab {
             return;
         };
         let t = state.now_ns();
-        if !presented {
-            state.core.frame_skipped(t, accumulator);
-        } else {
+        if presented {
             state.core.frame_end(t, accumulator);
+        } else {
+            state.core.frame_skipped(t, accumulator);
         }
         if presented && !state.core.has_gpu() {
             let capabilities: Value = serde_json::from_str(&gpu()).unwrap_or(Value::Null);
