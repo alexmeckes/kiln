@@ -245,7 +245,11 @@ mod input_frame_tests {
                 .iter()
                 .find(|item| item["properties"]["action"]["const"] == operation)
                 .unwrap();
-            assert_eq!(schema["properties"]["actions"], ordinary);
+            assert_eq!(
+                schema["properties"]["actions"],
+                input_frames_schema(crate::progress::MAX_TICKS as usize)
+            );
+            assert_eq!(schema["properties"]["actions"]["items"], ordinary["items"]);
         }
         let scenario = crate::scenario::request_schema();
         assert_eq!(scenario["properties"]["actions"]["maxItems"], 100_000);

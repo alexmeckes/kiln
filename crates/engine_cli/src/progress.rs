@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-pub const MAX_TICKS: u32 = 10_000;
+/// Ticks a `capture` or `verify` may play: the same 100,000 as scenarios and feedback
+/// batches, bounded because progress runs without deadline supervision.
+pub const MAX_TICKS: u32 = 100_000;
 pub const MAX_SAVE_BYTES: usize = 1024 * 1024;
 pub const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_REPORT_BYTES: usize = 4 * 1024 * 1024;
@@ -128,7 +130,9 @@ impl ProgressRequest {
         if ticks > MAX_TICKS || actions.len() > ticks as usize {
             return Err(invalid(
                 "progress_limit",
-                "Progress experiments allow at most 10000 ticks and no extra action frames",
+                format!(
+                    "Progress experiments allow at most {MAX_TICKS} ticks and no extra action frames"
+                ),
                 "/ticks",
                 json!({"ticks":ticks,"action_frames":actions.len(),"limits":limits()}),
             ));
