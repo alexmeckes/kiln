@@ -24,3 +24,7 @@ pub mod mobile_presentation_faults;
 #[cfg(feature = "lab")]
 #[path = "lab_pacing.rs"]
 pub mod lab_pacing;
+
+// EN-35: launch and resume pacing; it needs no lab request.
+#[path = "launch_pacing.rs"]
+pub mod launch_pacing;

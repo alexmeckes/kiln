@@ -569,6 +569,8 @@ pub(crate) struct Host {
     /// `UiPaint.changed` of this callback's rendered frame; `None` when it presented nothing (a
     /// Skip frame or an early return). Reset at H2.
     ui_changed: Option<bool>,
+    /// This callback returned at a resource readiness wait (H6 or H8); nothing drew. Reset at H2.
+    loading: bool,
     quality: Quality,
     ui_scale: UiScale,
     share: Share,
@@ -634,6 +636,7 @@ impl Host {
             lifecycle: Lifecycle::new(),
             pacing: Pacing::new(),
             ui_changed: None,
+            loading: false,
             quality: Quality::new(),
             ui_scale: UiScale::new(ui_raster),
             share: Share::new(),
@@ -713,6 +716,11 @@ impl Host {
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub fn frame_presented(&self) -> bool {
         self.ui_changed.is_some()
+    }
+    /// Whether the latest `frame` waited on resource readiness: the dev route follows it at once.
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    pub fn frame_loading(&self) -> bool {
+        self.loading
     }
 
     // ---- faults and reports -------------------------------------------------------------
@@ -1524,6 +1532,7 @@ impl Host {
         // A Skip frame still admits its own elapsed time and runs every stage but H8-H14.
         let skip = matches!(self.pacing.vsync(t), FrameDecision::Skip);
         self.ui_changed = None;
+        self.loading = false;
         stage!(self, "H3");
         self.services
             .pump(self.runtime.engine().world(), host_ms, &mut self.cb)?;
@@ -1593,6 +1602,7 @@ impl Host {
             .poll(&mut devices.renderer, &mut devices.audio)?;
         if !devices.resources.ready("active")? {
             self.accumulator = 0.;
+            self.loading = true;
             return Ok(());
         }
         validate(&self.runtime)?;
@@ -1714,6 +1724,7 @@ impl Host {
             .start(&mut devices.renderer, &mut devices.audio)?;
         if !devices.resources.ready("active")? {
             self.accumulator = 0.;
+            self.loading = true;
             return Ok(None);
         }
         let engine = self.runtime.engine();

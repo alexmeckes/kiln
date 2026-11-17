@@ -314,7 +314,7 @@ A pure Rust `FramePacer` (PX-16, `crates/engine_runtime/src/frame_pacer.rs`) dec
 
 | State | Rate | Entered when |
 | --- | --- | --- |
-| Active | 60 fps (capped at 60 on 90/120 Hz panels) | Touch within the last 2 s, UI animation running, or activity hint `active` |
+| Active | 60 fps (capped at 60 on 90/120 Hz panels) | Touch within the last 2 s, UI animation running, activity hint `active`, from launch or a return to an awake effective state until the first presented frame (that frame counts as a touch: the 2 s touch window and the 60 s Deep-idle clock run from it), or a lab run with `pacing: active` ([device lab](device-lab.md)) |
 | Idle | 30 fps | Otherwise |
 | Deep idle | 20 fps | 60 s without touch, Low Power Mode, or thermal state `EH_THERMAL_SERIOUS` or above; never below 15 |
 | Suspended | 0 | Any non-ACTIVE effective state |
@@ -600,3 +600,4 @@ The draft's open questions are settled for version 1:
 - PX-17, developer-approved Oct 29, 2026 (in-place amendment): H12 becomes `quality.apply(renderer, &QualityFrame{…})`, feeding `pacing.set_frame_cap` and `ui_scale.set_quality_divisor`.
 - EI-438, approved Nov 9, 2026 under the developer's delegation (in-place amendment): the Writes commit-barrier bullet and B2 (one `committed` per save job, `restorable_slots` at the first poll after each restore); MH-07 and MH-09a implement it.
 - EI-790, approved Nov 12, 2026 under the developer's Nov 9 delegation: B5's journal writes are synchronous on the engine thread, at the end of the call that journaled the grant (no I/O-worker hand-off); MH-07b implements it.
+- EN-35 (EI-868), approved Nov 17, 2026 under the developer's Nov 9 delegation (in-place amendment): the Frame pacer's Active row adds launch and every return to an awake effective state until the first presented frame, and that frame counts as a touch, so a wake now restarts the 60 s Deep-idle clock; the row also cross-references the lab's `pacing: active` pin (EN-34).
