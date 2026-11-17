@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://engine.local/schemas/lab-request-1.json",
   "title": "engine.lab-request@1",
-  "description": "Request that starts a lab run on a mobile host (device-lab.md v1 fields and bounds, plus the spike's `host.render_scale`). Sent as unpadded base64url of the JSON bytes (at most 8 KiB): Android intent extra `engine.lab`, iOS environment variable `ENGINE_LAB`. Unknown fields are rejected on both sides (scripts/device-lab/lab_request.py and crates/engine_desktop/src/lab_core.rs). A `trace` tape or `scenario` file is pushed into the lab directory before launch and checked against its sha256. `scenario` belongs to headless_profile (and is required there); `fault` belongs to fault mode (and is required there) with exactly one of its two members.",
+  "description": "Request that starts a lab run on a mobile host (device-lab.md v1 fields and bounds, plus the spike's `host.render_scale`). Sent as unpadded base64url of the JSON bytes (at most 8 KiB): Android intent extra `engine.lab`, iOS environment variable `ENGINE_LAB`. Unknown fields are rejected on both sides (scripts/device-lab/lab_request.py and crates/engine_desktop/src/lab_core.rs). A `trace` tape or `scenario` file is pushed into the lab directory before launch and checked against its sha256. `scenario` belongs to headless_profile (and is required there); `fault` belongs to fault mode (and is required there) with exactly one of its two members. `pacing` (play and soak only) is `auto` (default, the app's own frame pacing) or `active` (the frame pacer held Active while the run records; DL-PERF frame rows are judged only on such runs).",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "run_id", "mode", "duration_s"],
@@ -46,9 +46,41 @@
       "properties": {
         "render_scale": {"enum": [0.5, 1.0]}
       }
+    },
+    "presentation_faults": {
+      "description": "Lab builds only (BETA-E5): 1 to 5 unique kinds of package resource whose first loaded instance the mobile host fails on purpose, so the real degrade path (mobile-hosts.md F5) runs. Valid in play and soak only.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "uniqueItems": true,
+      "items": {"enum": ["mesh", "texture", "audio", "material_program", "instance_table"]}
+    },
+    "pacing": {
+      "description": "EN-34, play and soak only: \"auto\" (default; writers leave it out) keeps the app's own frame pacing, so an untouched run presents at the Idle and Deep idle rates; \"active\" holds the frame pacer Active while the run records, through the same input as a game's engine.presentation_activity@1 active hint. The report echoes it as host.pacing.",
+      "enum": ["auto", "active"]
+    },
+    "validation": {
+      "description": "Validation policy of the measured runs of headless_profile (docs/validation-policy.md): absent or \"full\", or {\"periodic\": 1..600}. Any other mode takes only \"full\".",
+      "oneOf": [
+        {"const": "full"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["periodic"],
+          "properties": {"periodic": {"type": "integer", "minimum": 1, "maximum": 600}}
+        }
+      ]
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"mode": {"enum": ["play", "soak"]}}},
+      "else": {"not": {"required": ["presentation_faults"]}}
+    },
+    {
+      "if": {"properties": {"mode": {"enum": ["play", "soak"]}}},
+      "else": {"not": {"required": ["pacing"]}}
+    },
     {
       "if": {"properties": {"mode": {"const": "fault"}}},
       "then": {"required": ["fault"]},
@@ -57,7 +89,7 @@
     {
       "if": {"properties": {"mode": {"const": "headless_profile"}}},
       "then": {"required": ["scenario"], "not": {"required": ["trace"]}},
-      "else": {"not": {"required": ["scenario"]}}
+      "else": {"not": {"required": ["scenario"]}, "properties": {"validation": {"const": "full"}}}
     }
   ]
 }

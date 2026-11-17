@@ -4,7 +4,10 @@ mod process;
 pub(super) use process::Resident;
 pub(crate) use process::worker;
 
-use super::{FeedbackCase, FeedbackRequest, execute_build, validate_timeout};
+use super::{
+    ExecutionOptions, FeedbackCase, FeedbackRequest, execute_build, validate_timeout,
+    validate_validation,
+};
 use crate::{
     CliError,
     project::Project,
@@ -86,6 +89,7 @@ struct Session {
 
 impl Session {
     fn check(&mut self, project: &Project, request: FeedbackRequest) -> Result<Value, CliError> {
+        validate_validation(request.validation, [&request.scenario])?;
         validate_timeout(request.timeout_ms)?;
         crate::scenario::validate_request(&request.scenario)?;
         if !request.captures.is_empty() {
@@ -130,9 +134,12 @@ impl Session {
                 id: "scenario".into(),
                 scenario: request.scenario,
             }],
-            false,
-            Vec::new(),
-            request.timeout_ms,
+            ExecutionOptions {
+                batch: false,
+                captures: Vec::new(),
+                timeout_ms: request.timeout_ms,
+                validation: request.validation,
+            },
             started,
             Some(&mut self.resident),
         );

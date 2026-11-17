@@ -408,14 +408,41 @@ impl SaveStore {
         Ok(item)
     }
 
+    /// Top-level slot records `items()` would reject (corrupt, wrong identity, unrecognised
+    /// name). One of them fails every later `Put`, so a mobile launch moves them aside.
+    #[cfg(feature = "mobile")]
+    pub(crate) fn unreadable_records(&self) -> Result<Vec<PathBuf>> {
+        let mut bad = Vec::new();
+        for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path();
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !name.ends_with(".json") || name == MOBILE_HOST_STATE {
+                continue;
+            }
+            let named = name.len() == 69
+                && name[..64]
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+            if !named || self.read_item(&path, None).is_err() {
+                bad.push(path);
+            }
+        }
+        Ok(bad)
+    }
+
     fn items(&self) -> Result<Vec<Value>> {
         let mut items = Vec::new();
         for entry in fs::read_dir(&self.root).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let name = entry.file_name();
             let name = name.to_str().ok_or("Invalid save filename")?;
-            // Atomic-write temporary files and the lock are not published slots.
-            if !name.ends_with(".json") {
+            // Atomic-write temporary files and the lock are not published slots, nor is the
+            // mobile host's own state file beside them (`docs/mobile-hosts.md` Slots).
+            if !name.ends_with(".json") || name == MOBILE_HOST_STATE {
                 continue;
             }
             if name.len() != 69
@@ -460,6 +487,9 @@ fn sync_directory(path: &Path) -> Result<()> {
     let _ = path;
     Ok(())
 }
+
+/// The mobile host's state file (`saves/mobile-host.json`, MH-07): never a slot record.
+pub(crate) const MOBILE_HOST_STATE: &str = "mobile-host.json";
 
 #[cfg(test)]
 pub(crate) fn test_item(id: &str, tick: u64) -> Value {
@@ -829,5 +859,30 @@ mod tests {
         let linked = store.root.with_file_name("linked");
         symlink(&store.root, &linked).unwrap();
         assert!(SaveStore::open(&linked, "com.example.game").is_err());
+    }
+    #[test]
+    fn host_state_file_is_not_a_slot() {
+        let (_directory, store) = store();
+        let item = test_item("desktop:com.example.game:scene:quick", 3);
+        store
+            .execute(serde_json::from_value(json!({"action":"put","item":item})).unwrap())
+            .unwrap();
+        fs::write(
+            store.root.join(MOBILE_HOST_STATE),
+            br#"{"format":"engine.mobile-host@1"}"#,
+        )
+        .unwrap();
+        let all = store
+            .execute(serde_json::from_value(json!({"action":"get_all"})).unwrap())
+            .unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
+        // Any other non-digest JSON name is still an error.
+        fs::write(store.root.join("other.json"), b"{}").unwrap();
+        assert_eq!(
+            store
+                .execute(serde_json::from_value(json!({"action":"get_all"})).unwrap())
+                .unwrap_err(),
+            "Unrecognized save filename"
+        );
     }
 }

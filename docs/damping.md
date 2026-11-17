@@ -179,7 +179,7 @@ records angle/quaternion and constraint checks; neither establishes later builds
 
 ```sh
 CARGO_BUILD_JOBS=2 cargo test -p engine_core --test damping --test angular_damping --locked
-CARGO_BUILD_JOBS=2 cargo test -p engine_features --test transform_constraints --locked
+CARGO_BUILD_JOBS=2 cargo test -p engine_features --test it --locked -- transform_constraints::
 node crates/engine_features/examples/verify_transform_constraints.mjs NEW_DIRECTORY
 ```
 

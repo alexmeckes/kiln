@@ -1,6 +1,6 @@
 // Replay recorded mobile device input through the matching bundled Wasm runtime.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [outputArg, pkgArg] = process.argv.slice(2);
@@ -10,7 +10,21 @@ const bindings = await import(pathToFileURL(join(pkg, 'engine_web.js')));
 bindings.initSync({ module: readFileSync(join(pkg, 'engine_web_bg.wasm')) });
 const scene = readFileSync(join(output, 'export/resources/player/scene.json'), 'utf8');
 const reports = [];
-for (const name of ['background', 'resumed', 'relaunched']) {
+// The lifecycle tapes replay their three named reports. Any other tape (ui-idle) replays every
+// snapshot it wrote, and must have written at least one.
+const lifecycle = existsSync(join(output, 'background.json'));
+const names = lifecycle
+  ? ['background', 'resumed', 'relaunched']
+  : readdirSync(output)
+      .filter((file) => file.endsWith('.json'))
+      .map((file) => file.slice(0, -5))
+      .filter((name) => {
+        const report = JSON.parse(readFileSync(join(output, `${name}.json`)));
+        return Array.isArray(report.input_frames) && report.initial_checkpoint !== undefined;
+      })
+      .sort();
+assert.ok(names.length > 0, `No device reports to replay in ${output}`);
+for (const name of names) {
   const report = JSON.parse(readFileSync(join(output, `${name}.json`)));
   assert.equal(report.error, null);
   assert.equal(report.trace_truncated, false, 'Complete device trace is required');

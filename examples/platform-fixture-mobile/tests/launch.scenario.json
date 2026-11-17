@@ -1,0 +1,379 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 120,
+  "seed": 17,
+  "actions": [
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/tick",
+      "op": "eq",
+      "value": 120
+    },
+    {
+      "path": "/resources/fixture.coins@1",
+      "op": "eq",
+      "value": 0
+    }
+  ]
+}

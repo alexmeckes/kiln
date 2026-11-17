@@ -51,8 +51,8 @@ pub(crate) fn build_shell(project: &Path, sdk: &Path) -> Result<Value, CliError>
         ])
         .arg("--target")
         .arg(&host)
-        .current_dir(&sdk)
-        .env("CARGO_TARGET_DIR", &target);
+        .current_dir(&sdk);
+    super::cargo::target_dir(&mut command, &target);
     settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
@@ -103,6 +103,23 @@ pub(crate) fn build_shell(project: &Path, sdk: &Path) -> Result<Value, CliError>
         "cargo_output":artifacts.report.summary(),"diagnostics":diagnostics,
         "identity_scope":"SDK shell sources, workspace manifests and lock, Cargo configuration and declared compiler environment"
     }))
+}
+
+/// The most bytes the packager reads, hashes, copies and indexes for one player
+/// executable. The executable is listed in the package manifest's `payloads`
+/// under this bound, while every other package file keeps the 128 MiB per-file
+/// bound of `docs/desktop-exports.md`; the whole package may hold this bound plus
+/// 256 MiB of player content. A release player keeps 128 MiB (a 384 MiB package).
+/// A dev player is built with `BuildProfile::Dev.environment()` (opt-level 0, 256
+/// codegen units) and keeps its symbol table, so a real game's exceeds that
+/// (Hoardkeeper's is 164 MB); its bound is 256 MiB (a 512 MiB package) instead of
+/// stripping symbols, which would remove backtrace names. The profile is not set
+/// through `CARGO_PROFILE_*` here: those variables are identity inputs.
+pub(crate) fn executable_limit(profile: super::BuildProfile) -> u64 {
+    match profile {
+        super::BuildProfile::Release => 128 * 1024 * 1024,
+        super::BuildProfile::Dev => 256 * 1024 * 1024,
+    }
 }
 
 /// An explicit target wins over CARGO_BUILD_TARGET and configured defaults.
@@ -569,6 +586,16 @@ pub(super) fn native_sdk_inputs(
     Ok(files)
 }
 
+/// Write a generated wrapper file only when its bytes differ. Cargo decides
+/// whether the wrapper's bin target is stale from the mtime of `src/main.rs`,
+/// so replacing identical bytes would recompile the player on every relaunch.
+fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    match fs::read(path) {
+        Ok(current) if current == bytes => Ok(()),
+        _ => crate::store::atomic_write(path, bytes),
+    }
+}
+
 fn generated_inputs(directory: &Path) -> Result<BTreeMap<String, String>, CliError> {
     let mut files = BTreeMap::new();
     for name in ["Cargo.toml", "Cargo.lock", "src/main.rs"] {
@@ -594,9 +621,71 @@ pub(super) fn confined_executable(executable: &Path, target: &Path) -> Result<Pa
     Ok(executable)
 }
 
+/// Everything a native player's identity depends on except the Cargo artifacts.
+/// The profile is part of it: a dev and a release player are different builds.
+fn player_digest(
+    sdk: &BTreeMap<String, String>,
+    wrapper: Option<&BTreeMap<String, String>>,
+    expected: Option<&ExpectedBuild>,
+    host: &str,
+    profile: super::BuildProfile,
+) -> Result<String, CliError> {
+    Ok(digest(
+        &serde_json::to_vec(&json!({
+            "sdk":sdk,"wrapper":wrapper,
+            "simulation_identity":expected.map_or("", |e| e.simulation.as_str()),
+            "authoring_identity":expected.map_or("", |e| e.authoring.as_str()),
+            "project_source_hash":expected.map(|e| e.source_hash.as_str()),
+            "target":host,"profile":profile.name(),"features":["native"]
+        }))
+        .map_err(crate::serialization_error)?,
+    ))
+}
+
+/// The application a native player must be compiled against: the source hash
+/// and identities the player's content and worker were admitted with.
+pub(crate) struct ExpectedBuild {
+    pub(crate) profile: super::BuildProfile,
+    pub(crate) source_hash: String,
+    pub(crate) simulation: String,
+    pub(crate) authoring: String,
+}
+
+/// The selected release publication, which export packages. It must be ready
+/// and current: export never compiles a stale application's player.
+fn selected_release(project: &Path) -> Result<ExpectedBuild, CliError> {
+    let observation = super::status(project)?;
+    let release = &observation["retained_profiles"]["release"];
+    let text = |value: &Value| value.as_str().unwrap_or("").to_owned();
+    let expected = ExpectedBuild {
+        profile: super::BuildProfile::Release,
+        source_hash: text(&release["source_hash"]),
+        simulation: text(&release["identities"]["simulation"]),
+        authoring: text(&release["identities"]["authoring"]),
+    };
+    if expected.simulation.is_empty() || release["status"] != "ready" || release["stale"] != false {
+        return Err(CliError::new(
+            "native_identity_missing",
+            "Build the project's release application before native export",
+            json!({}),
+        ));
+    }
+    Ok(expected)
+}
+
 /// Compile one native player against the selected project's same application
 /// factory. The generated wrapper is build input, never authored game content.
-pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, CliError> {
+///
+/// An independent project's player is built for `expected` (play passes its own
+/// worker's build; `None` selects the release publication, as export does) into
+/// the profile's own target directory. A scene-only project has no expectation
+/// and uses the SDK's shared target.
+pub(crate) fn build_native_player(
+    project: &Path,
+    sdk: &Path,
+    profile: super::BuildProfile,
+    expected: Option<&ExpectedBuild>,
+) -> Result<Value, CliError> {
     let sdk_directory = fs::canonicalize(sdk).map_err(|e| CliError::io(sdk, e))?;
     let project_directory = fs::canonicalize(project).map_err(|e| CliError::io(project, e))?;
     let sdk = sdk_directory.as_path();
@@ -618,31 +707,26 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
         .open(&lock_path)
         .map_err(|e| CliError::io(&lock_path, e))?;
     fs2::FileExt::lock_exclusive(&lock).map_err(|e| CliError::io(&lock_path, e))?;
-    let observation = if independent {
-        super::status(project)?
-    } else {
-        Value::Null
+    let selected;
+    let expected = match expected {
+        Some(expected) => Some(expected),
+        None if independent => {
+            selected = selected_release(project)?;
+            Some(&selected)
+        }
+        None => None,
     };
-    let release = &observation["retained_profiles"]["release"];
-    let identity = release["identities"]["simulation"].as_str().unwrap_or("");
-    let authoring_identity = release["identities"]["authoring"].as_str().unwrap_or("");
-    if independent
-        && (identity.is_empty() || release["status"] != "ready" || release["stale"] != false)
-    {
-        return Err(CliError::new(
-            "native_identity_missing",
-            "Build the project's release application before native export",
-            json!({}),
-        ));
-    }
+    debug_assert!(expected.is_none_or(|expected| expected.profile == profile));
+    let identity = expected.map_or("", |expected| expected.simulation.as_str());
+    let authoring_identity = expected.map_or("", |expected| expected.authoring.as_str());
     let settings = super::BuildSettings::for_project(project)?;
     let files = native_sdk_inputs(sdk, settings)?;
     let directory = if independent {
         let manifest = native_wrapper_manifest(project, sdk)?;
         let directory = project.join(".engine/native-player");
         fs::create_dir_all(directory.join("src")).map_err(|e| CliError::io(&directory, e))?;
-        crate::store::atomic_write(&directory.join("Cargo.toml"), manifest.as_bytes())?;
-        crate::store::atomic_write(
+        write_if_changed(&directory.join("Cargo.toml"), manifest.as_bytes())?;
+        write_if_changed(
             &directory.join("src/main.rs"),
             b"fn main() { engine_desktop::native::main_entry(Some(game::application)); }\n",
         )?;
@@ -650,7 +734,7 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
         // below. Follow Cargo's network/offline policy so a first native export
         // can fetch host dependencies without requiring a separate warmup build.
         let source_lock = read_bounded(&project.join("Cargo.lock"), 4 * 1024 * 1024)?;
-        crate::store::atomic_write(&directory.join("Cargo.lock"), &source_lock)?;
+        write_if_changed(&directory.join("Cargo.lock"), &source_lock)?;
         let mut command = Command::new("cargo");
         command
             .args([
@@ -685,17 +769,18 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
     let wrapper_inputs = independent
         .then(|| generated_inputs(&directory))
         .transpose()?;
-    let before = digest(&serde_json::to_vec(&json!({"sdk":files,"wrapper":wrapper_inputs,"simulation_identity":identity,"authoring_identity":authoring_identity,"project_source_hash":release["source_hash"],"target":host,"profile":"release","features":["native"]})).map_err(crate::serialization_error)?);
+    let before = player_digest(&files, wrapper_inputs.as_ref(), expected, &host, profile)?;
     let mut command = Command::new("cargo");
     command.args([
         crate::toolchain::prerequisites::rust_selector(),
         "build",
         "--locked",
-        "--release",
-        "--bin",
-        "engine-native",
-        "--message-format=json",
     ]);
+    command.args(match profile {
+        super::BuildProfile::Release => ["--release"],
+        super::BuildProfile::Dev => ["--profile=dev"],
+    });
+    command.args(["--bin", "engine-native", "--message-format=json"]);
     if !independent {
         command.args(["-p", "engine_desktop", "--features", "native"]);
     }
@@ -703,9 +788,10 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
         .arg("--target")
         .arg(&host)
         .current_dir(&directory)
-        .env("CARGO_TARGET_DIR", &target)
         .env("ENGINE_PROJECT_BUILD_ID", identity)
-        .env("ENGINE_PROJECT_AUTHORING_ID", authoring_identity);
+        .env("ENGINE_PROJECT_AUTHORING_ID", authoring_identity)
+        .envs(profile.environment());
+    super::cargo::target_dir(&mut command, &target);
     settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
@@ -720,9 +806,13 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
     let after_files = native_sdk_inputs(sdk, super::BuildSettings::for_project(project)?)?;
     if files != after_files
         || (independent && Some(generated_inputs(&directory)?) != wrapper_inputs)
-        || (independent
-            && super::status(project)?["retained_profiles"]["release"]["current_source_hash"]
-                != release["current_source_hash"])
+        || match expected {
+            Some(expected) => {
+                super::status(project)?["retained_profiles"][profile.name()]["current_source_hash"]
+                    != expected.source_hash
+            }
+            None => false,
+        }
     {
         return Err(CliError::new(
             "build_inputs_changed",
@@ -730,14 +820,14 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
             json!({}),
         ));
     }
-    let bytes = read_bounded(&executable, 128 * 1024 * 1024)?;
+    let bytes = read_bounded(&executable, executable_limit(profile))?;
     let sha256 = digest(&bytes);
     let frozen = project.join(".engine/desktop-builds").join(&sha256);
     fs::create_dir_all(&frozen).map_err(|e| CliError::io(&frozen, e))?;
     let path = frozen.join(super::executable_name("engine-native"));
     if !path.exists() {
         crate::store::atomic_write_new(&path, &bytes)?;
-    } else if read_bounded(&path, 128 * 1024 * 1024)? != bytes {
+    } else if read_bounded(&path, executable_limit(profile))? != bytes {
         return Err(CliError::new(
             "native_snapshot_corrupt",
             "Native artifact snapshot differs",
@@ -745,7 +835,7 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
         ));
     }
     Ok(
-        json!({"format_version":1,"executable":path,"sha256":sha256,"bytes":bytes.len(),"source_hash":before,"simulation_identity":identity,"target_os":std::env::consts::OS,"target_arch":std::env::consts::ARCH,"target_triple":host,"toolchain":crate::toolchain::prerequisites::rust_channel(),"profile":"release","features":["native"],"runtime":"native","cargo_target_scope":if independent{"project_private_desktop"}else{"shared_sdk"},"lock_sha256":digest(&read_bounded(&directory.join("Cargo.lock"),4*1024*1024)?),"wrapper_inputs":wrapper_inputs,"cargo_output":artifacts.report.summary(),"diagnostics":diagnostics}),
+        json!({"format_version":1,"executable":path,"sha256":sha256,"bytes":bytes.len(),"source_hash":before,"simulation_identity":identity,"target_os":std::env::consts::OS,"target_arch":std::env::consts::ARCH,"target_triple":host,"toolchain":crate::toolchain::prerequisites::rust_channel(),"profile":profile.name(),"features":["native"],"runtime":"native","cargo_target_scope":if independent{"project_private_desktop"}else{"shared_sdk"},"lock_sha256":digest(&read_bounded(&directory.join("Cargo.lock"),4*1024*1024)?),"wrapper_inputs":wrapper_inputs,"cargo_output":artifacts.report.summary(),"diagnostics":diagnostics}),
     )
 }
 
@@ -766,6 +856,54 @@ mod tests {
         );
         assert!(parse_compiler_host("host: ../../invalid").is_err());
         assert!(parse_compiler_host("release: 1.98.1").is_err());
+    }
+
+    #[test]
+    fn generated_wrapper_files_keep_their_mtime_when_the_bytes_are_unchanged() {
+        let directory =
+            std::env::temp_dir().join(format!("engine-wrapper-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("main.rs");
+        write_if_changed(&path, b"fn main() {}\n").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        write_if_changed(&path, b"fn main() {}\n").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), old);
+        write_if_changed(&path, b"fn main() { }\n").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"fn main() { }\n");
+        assert_ne!(fs::metadata(&path).unwrap().modified().unwrap(), old);
+        fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn dev_player_executable_bound_exceeds_release_and_covers_a_real_dev_game() {
+        use crate::toolchain::BuildProfile;
+        assert_eq!(executable_limit(BuildProfile::Release), 128 * 1024 * 1024);
+        // Hoardkeeper's dev player is 164,062,688 bytes (EI-458).
+        assert!(executable_limit(BuildProfile::Dev) > 164_062_688);
+        assert!(executable_limit(BuildProfile::Dev) <= 256 * 1024 * 1024);
+    }
+
+    #[test]
+    fn player_digest_separates_dev_and_release_for_the_same_inputs() {
+        use crate::toolchain::BuildProfile;
+        let sdk = BTreeMap::from([("sdk/Cargo.toml".to_owned(), "a".to_owned())]);
+        let expected = |profile| ExpectedBuild {
+            profile,
+            source_hash: "s".into(),
+            simulation: "i".into(),
+            authoring: "a".into(),
+        };
+        let digest_for =
+            |profile| player_digest(&sdk, None, Some(&expected(profile)), "host", profile).unwrap();
+        let release = digest_for(BuildProfile::Release);
+        assert_ne!(release, digest_for(BuildProfile::Dev));
+        assert_eq!(release, digest_for(BuildProfile::Release));
     }
 
     #[test]

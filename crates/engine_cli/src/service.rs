@@ -406,9 +406,25 @@ impl ProjectService {
                     read_json_bounded(request, crate::asset_pipeline::MAX_REQUEST_BYTES as u64)?;
                 Ok(Reply::Json(self.project.asset_pipeline(body)?))
             }
+            ("POST", "/api/platform") => {
+                let body: crate::platform::PlatformRequest =
+                    read_json_bounded(request, crate::platform::MAX_REQUEST_BYTES as u64)
+                        .map_err(crate::platform::oversize)?;
+                Ok(Reply::Json(self.project.platform(body)?))
+            }
             ("POST", "/api/progress") => {
                 let body: crate::progress::ProgressRequest =
                     read_json_bounded(request, crate::progress::MAX_REQUEST_BYTES as u64)?;
+                if let crate::progress::ProgressRequest::Capture { ticks, .. }
+                | crate::progress::ProgressRequest::Verify { ticks, .. } = &body
+                    && *ticks > 10000
+                {
+                    return Err(CliError::new(
+                        "tick_limit",
+                        "HTTP progress experiments are limited to 10000 ticks",
+                        json!({"maximum":10000}),
+                    ));
+                }
                 Ok(Reply::Json(self.project.progress(body)?))
             }
             ("POST", "/api/profile") => {
@@ -432,8 +448,15 @@ impl ProjectService {
                 )?))
             }
             ("POST", "/api/export") => {
-                let body: ExportBody = read_json(request)?;
+                let mut body: ExportBody = read_json(request)?;
                 let output = confined_path(self.project.root(), &body.output, true)?;
+                if let Some(icon) = &body.options.icon {
+                    body.options.icon = Some(confined_path(
+                        self.project.root(),
+                        &icon.to_string_lossy(),
+                        false,
+                    )?);
+                }
                 Ok(Reply::Json(self.project.export_with_options(
                     &body.path,
                     &self.web,

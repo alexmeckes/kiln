@@ -13,6 +13,7 @@ const measuredFonts = new Map();
 let uiImageSequence = 0;
 const UI = 'engine.ui@1';
 const LAYOUT = 'engine.ui_layout@1';
+const FOCUS_SCOPE = 'engine.ui_focus_scope@1';
 const CONTROL = 'engine.ui_control@1';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const consume = (event) => {
@@ -1803,6 +1804,9 @@ export class GameHostUi {
   keyDown(event) {
     if (!this.enabled) return false;
     if (this.modalActive() && event.code === 'Escape') {
+      const modal = this.report.routing.active_modal;
+      const action = this.scene?.entities[modal]?.components[FOCUS_SCOPE]?.back_action;
+      if (action && !event.repeat && !this.dragState.source) this.pulse(action);
       consume(event);
       return true;
     }

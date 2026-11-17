@@ -312,6 +312,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     behavior_animation::validate_world(world)?;
     super::ui_bundle::validate_controls(world)?;
     ui::validate_actions(world)?;
+    crate::ui_focus::validate_actions(world)?;
     input::validate_actions(world)?;
     ui_control::validate_actions(world)
 }
@@ -323,6 +324,7 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
     paths::initialize(world)?;
     super::ui_bundle::initialize_controls(world)?;
     ui::validate_actions(world)?;
+    crate::ui_focus::validate_actions(world)?;
     input::validate_actions(world)?;
     ui_control::validate_actions(world)?;
     animation::initialize(world, context)?;

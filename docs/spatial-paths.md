@@ -121,7 +121,7 @@ outside this first slice.
 
 ```sh
 CARGO_BUILD_JOBS=2 cargo test -p engine_features --locked --lib paths::geometry
-CARGO_BUILD_JOBS=2 cargo test -p engine_features --locked --test spatial_paths --test paths_transform
+CARGO_BUILD_JOBS=2 cargo test -p engine_features --locked --test it -- spatial_paths:: paths_transform::
 node scripts/check-spatial-paths.mjs test-results/NEW-SPATIAL-PATHS
 ```
 

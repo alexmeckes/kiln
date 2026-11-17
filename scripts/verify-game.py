@@ -2,7 +2,8 @@
 """Sequential target-aware build/test/export/player acceptance for a trusted manifest project.
 
 Requires Python 3.9+, the engine CLI and Node; full mode also needs Playwright/Chromium. Never repairs
-source or retries a changed input. Each invocation requires a new evidence directory.
+source or retries a changed input. Each invocation requires a new evidence directory. Tool-output directories
+(the EXCLUDED names, including test-results/) are not source inputs.
 """
 import argparse
 import hashlib
@@ -157,6 +158,7 @@ class Runner:
         self.args = args
         self.stage = "preflight"
         self.receipts = None
+        self.fixture_ownership_admitted = False
         coverage = {name: "not_completed" for name in (
             "development_build", "declared_tests", "authored_ui", "simulation_parity_and_saves",
             "release_export", "browser", "final_freshness")}
@@ -350,6 +352,24 @@ class Runner:
             "remediation": {"summary": "Inspect this stage's retained report/logs, fix the cause, then rerun into a fresh output directory."},
         })
 
+    def finish_owned_fixture(self):
+        if not self.args.owned_fixture:
+            return
+        if not self.fixture_ownership_admitted:
+            self.report["cache_cleanup"] = {"skipped": "Fixture ownership was not admitted"}
+            return
+        # Called after run_lock is released and command() has reaped its children.
+        # A valid failure lease keeps the warm cache; cleanup still checks artifacts.
+        from build_storage import finish_proof
+        cleanup = finish_proof(self.args.project)
+        self.report["cache_cleanup"] = cleanup
+        if "cleanup_failed" in cleanup:
+            primary = self.report.get("error")
+            self.stage = "cleanup"
+            self.record_failure({"code": "cache_cleanup_failed", "message": cleanup["cleanup_failed"]})
+            if primary is not None:
+                self.report["error"] = primary
+
     def run(self):
         args = self.args
         if args.target == "macos" and platform.system() != "Darwin":
@@ -358,6 +378,7 @@ class Runner:
         if self.receipts:
             self.receipts.observe(status)
             self.receipts.lease()
+            self.fixture_ownership_admitted = bool(args.owned_fixture)
         development = status.get("retained_profiles", {}).get("dev", status)
         self.report["development_plan"] = development.get("rebuild_plan")
         progress(stage="build", status="planned", profile="dev",
@@ -639,19 +660,14 @@ def main():
             if runner.report["passed"] and runner.receipts:
                 runner.receipts.recheck_tools()
                 runner.receipts.release_lease()
-        if args.owned_fixture and runner.report["passed"]:
-            from build_storage import finish_proof
-            cleanup = finish_proof(args.project)
-            runner.report["cache_cleanup"] = cleanup
-            if "cleanup_failed" in cleanup:
-                runner.report["passed"] = False
-                runner.record_failure({"code": "cache_cleanup_failed", "message": cleanup["cleanup_failed"]})
     except ResumeError as error:
         runner.record_failure({"code": "resume_rejected", "message": str(error)})
     except Failure as error:
         runner.record_failure(error.evidence)
     except (OSError, ValueError, KeyError, KeyboardInterrupt) as error:
         runner.record_failure({"code": "workflow_error", "message": str(error)[:2000]})
+    finally:
+        runner.finish_owned_fixture()
     runner.checkpoint()
     print(json.dumps(runner.summary()))
     return 0 if runner.report["passed"] else 1

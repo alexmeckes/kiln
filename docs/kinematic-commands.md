@@ -180,7 +180,7 @@ this catalog change. Slide receipts also validate their retained segment decisio
 and all historical hits without resampling current geometry.
 
 ```sh
-cargo test --locked -p engine_runtime --test kinematic_commands --test kinematic_sweeps
+cargo test --locked -p engine_runtime --test it -- kinematic_commands:: kinematic_sweeps::
 node crates/engine_runtime/examples/verify_kinematic_commands.mjs test-results/kinematic-proof
 node crates/engine_runtime/examples/verify_kinematic_sweeps.mjs test-results/sweep-proof
 ```

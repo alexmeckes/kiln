@@ -1,6 +1,6 @@
-//! Bundled Android application. Independent exports link their own game factory.
+//! Bundled Android library: the Engine Embedding ABI plus `JNI_OnLoad` over the bundled sample.
+//! Independent exports link their own game factory through the same macro (W2).
+// The dependency is Android-only (Cargo.toml), so the exports exist only there; host workspace builds
+// compile this crate empty (EI-711).
 #[cfg(target_os = "android")]
-#[unsafe(no_mangle)]
-fn android_main(app: engine_desktop::native::mobile::AndroidApp) {
-    engine_desktop::native::mobile::android_entry(app, None);
-}
+engine_desktop::engine_host_exports!(None);

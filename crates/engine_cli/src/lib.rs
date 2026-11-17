@@ -27,6 +27,7 @@ pub mod navigation;
 pub mod navigation2d;
 pub mod network;
 mod network_proxy;
+pub mod platform;
 pub mod play;
 pub mod profile;
 pub mod progress;
@@ -45,6 +46,7 @@ pub mod trails;
 pub mod transaction;
 pub mod ui;
 pub mod verification;
+pub mod verify_package;
 pub mod world;
 
 use clap::{Parser, Subcommand};
@@ -85,6 +87,18 @@ pub enum Command {
     },
     /// Verify a web or native macOS project; full mode exports and checks its player.
     Verify(verification::VerifyArgs),
+    /// Statically check an exported mobile package; exits 1 when any check fails.
+    VerifyPackage {
+        /// The export output directory (holds `export-manifest.json`).
+        #[arg(long)]
+        package: PathBuf,
+        /// Fail unless the package was built for this channel (lab or internal).
+        #[arg(long, value_enum)]
+        expect_channel: Option<export::ReleaseChannel>,
+    },
+    /// One online Gradle build of the Android template that fills `~/.gradle` for the
+    /// offline `engine export --package aab` (developer-approved setup I-7).
+    AndroidGradleWarmup,
     /// Observe every declared regression scenario without building or running gameplay.
     TestSuite {
         #[arg(long, default_value = ".")]
@@ -132,6 +146,13 @@ pub enum Command {
     },
     /// Inspect, migrate or verify durable progress in an isolated current runtime.
     Progress {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// Inspect the platform-services contract, bindings and mock device of the selected application.
+    Platform {
         #[arg(long, default_value = ".")]
         project: PathBuf,
         #[arg(long)]
@@ -442,6 +463,9 @@ pub enum Command {
         /// Entire game worker deadline (including every batch case); compilation is outside it.
         #[arg(long)]
         timeout_ms: Option<u64>,
+        /// Validation policy of every case: full (default) or periodic:N (scene scenarios; N in 1..=600).
+        #[arg(long)]
+        validation: Option<String>,
     },
     /// Check successive scene edits. Send one feedback request per stdin line; close stdin to finish.
     FeedbackSession {
@@ -535,6 +559,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             Ok(json!({"assets": project::Project::open(&project)?.assets()?}))
         }
         Command::Verify(args) => verification::run(args),
+        Command::VerifyPackage {
+            package,
+            expect_channel,
+        } => verify_package::verify(&package, expect_channel),
+        Command::AndroidGradleWarmup => export::android_gradle_warmup(),
         Command::Doctor { project, options } => project::Project::open(&project)?.doctor(options),
         Command::TestSuite { project } => project::Project::open(&project)?.verification_suite(),
         Command::Change { project, request } => {
@@ -623,6 +652,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "profile_limits": profile::limits(),
             "progress_limits": progress::limits(),
             "progress_schema": progress::request_schema(),
+            "platform_limits": platform::limits(),
+            "platform_schema": platform::request_schema(),
             "native_authoring_schema": toolchain::native_authoring::request_schema(),
             "transaction_limits": transaction::limits(),
             "validation_catalog": catalog_revision(),
@@ -683,6 +714,13 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "progress.prepare",
                 "progress.verify",
                 "progress.capture",
+                "platform.catalog",
+                "platform.schema",
+                "platform.inspect",
+                "platform.validate_event",
+                "platform.bindings_template",
+                "platform.journal",
+                "platform.simulate",
                 "audio.inspect",
                 "audio.preview",
                 "sequence.inspect",
@@ -781,7 +819,14 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             timeout_ms,
             batch,
             captures,
+            validation,
         } => {
+            let validation = validation
+                .map(|text| {
+                    engine_core::ValidationPolicy::parse(&text)
+                        .map_err(|error| CliError::new("invalid_request", error, json!({})))
+                })
+                .transpose()?;
             let bytes = read_bounded(&request, MAX_DOCUMENT_BYTES)?;
             if batch {
                 if captures.is_some() {
@@ -796,6 +841,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                         CliError::new("invalid_request", error.to_string(), json!({}))
                     })?;
                 request.timeout_ms = timeout_ms.unwrap_or(request.timeout_ms);
+                request.validation = validation.unwrap_or(request.validation);
                 return project::Project::open(&project)?.feedback_batch(request);
             }
             let scenario = serde_json::from_slice(&bytes)
@@ -812,6 +858,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 scenario,
                 captures,
                 timeout_ms: timeout_ms.unwrap_or(10_000),
+                validation: validation.unwrap_or_default(),
             })
         }
         Command::FeedbackSession { project } => toolchain::feedback::session::run(&project),
@@ -841,6 +888,12 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::Progress { project, request } => {
             project::Project::open(&project)?.progress(progress::ProgressRequest::from_json(
                 &read_bounded(&request, progress::MAX_REQUEST_BYTES as u64)?,
+            )?)
+        }
+        Command::Platform { project, request } => {
+            project::Project::open(&project)?.platform(platform::PlatformRequest::from_json(
+                &read_bounded(&request, platform::MAX_REQUEST_BYTES as u64)
+                    .map_err(platform::oversize)?,
             )?)
         }
         Command::Audio { project, request } => project::Project::open(&project)?.audio(

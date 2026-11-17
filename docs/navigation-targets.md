@@ -137,7 +137,7 @@ target UUID. It checks actual completed passages, stable tickets, bounded update
 inside cancellation, pause and cold JSON continuation under native and Wasm.
 
 ```sh
-cargo test --locked -j2 -p engine_physics --test navigation_targets
+cargo test --locked -j2 -p engine_physics --test it -- navigation_targets::
 node scripts/check-navigation-targets.mjs test-results/navigation-targets-RUN
 ```
 

@@ -114,9 +114,9 @@ explicit statuses rather than events in the diagnostic ring.
 ## Repeatable verification
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo test -p engine_features --test transform_constraints --locked
-CARGO_BUILD_JOBS=2 cargo test -p engine_physics --test transform_constraints --locked
-CARGO_BUILD_JOBS=2 cargo test -p engine_physics2d --test transform_constraints --locked
+CARGO_BUILD_JOBS=2 cargo test -p engine_features --test it --locked -- transform_constraints::
+CARGO_BUILD_JOBS=2 cargo test -p engine_physics --test it --locked -- transform_constraints::
+CARGO_BUILD_JOBS=2 cargo test -p engine_physics2d --test it --locked -- transform_constraints::
 node crates/engine_features/examples/verify_transform_constraints.mjs NEW_DIRECTORY
 ```
 

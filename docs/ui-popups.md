@@ -126,7 +126,7 @@ modal exclusion, delayed cleanup, generation/source changes, monotonic-clock bou
 and checkpoint immutability:
 
 ```sh
-cargo test -p engine_features --test ui_popup --test ui_layout --test ui_focus --test ui_drag --locked -j 2
+cargo test -p engine_features --test it --locked -j 2 -- ui_popup:: ui_layout:: ui_focus:: ui_drag::
 cargo clippy -p engine_features --all-targets --locked -j 2 -- -D warnings
 ```
 

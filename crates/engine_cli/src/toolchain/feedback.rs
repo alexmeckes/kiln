@@ -14,9 +14,10 @@ use super::{
 use crate::{
     CliError,
     project::Project,
-    scenario::{PreparedScenario, ScenarioRequest},
+    scenario::{PreparedScenario, ScenarioMode, ScenarioRequest},
     store::file_digest,
 };
+use engine_core::{ValidationPolicy, validation_policy::MAX_VALIDATION_EVERY};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::PathBuf, time::Instant};
@@ -29,10 +30,20 @@ pub struct FeedbackRequest {
     pub captures: Vec<FeedbackCapture>,
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
+    /// Validation policy of every scene run (`docs/validation-policy.md`): `"full"`
+    /// (default; omitted when serialized) or `{"periodic": N}`, N in 1..=600. A
+    /// non-Full scene run ends with one complete-world check before its result is read.
+    #[serde(default, skip_serializing_if = "is_full")]
+    pub validation: ValidationPolicy,
+}
+fn is_full(policy: &ValidationPolicy) -> bool {
+    *policy == ValidationPolicy::Full
 }
 fn default_timeout() -> u64 {
     10_000
 }
+/// Native feedback worker deadline ceiling: 30 min of wall clock over the whole worker.
+pub(crate) const MAX_TIMEOUT_MS: u64 = 1_800_000;
 
 /// One explicit scenario in a batch; IDs are caller-owned result correlation keys.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -49,11 +60,18 @@ pub struct FeedbackBatchRequest {
     /// One deadline for registration, admission, all cases and final validation.
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
+    /// Validation policy of every case; see [`FeedbackRequest::validation`].
+    #[serde(default, skip_serializing_if = "is_full")]
+    pub validation: ValidationPolicy,
 }
 
 impl FeedbackBatchRequest {
     pub fn validate(&self) -> Result<(), CliError> {
         validate_timeout(self.timeout_ms)?;
+        validate_validation(
+            self.validation,
+            self.cases.iter().map(|case| &case.scenario),
+        )?;
         if self.cases.is_empty() || self.cases.len() > 50 {
             return Err(CliError::new(
                 "invalid_feedback_batch",
@@ -91,21 +109,73 @@ impl FeedbackBatchRequest {
 }
 
 fn validate_timeout(timeout_ms: u64) -> Result<(), CliError> {
-    if !(100..=120_000).contains(&timeout_ms) {
+    if !(100..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
         return Err(CliError::new(
             "invalid_timeout",
-            "Native feedback timeout must be 100–120000 milliseconds",
+            format!("Native feedback timeout must be 100–{MAX_TIMEOUT_MS} milliseconds"),
             json!({}),
         ));
     }
     Ok(())
 }
 
+fn applied_echo(worker_result: &Value) -> Value {
+    worker_result
+        .get("validation")
+        .cloned()
+        .unwrap_or_else(|| json!(ValidationPolicy::Full))
+}
+
+/// Periodic validation needs a bound `every`, scene scenarios and no platform pass.
+fn validate_validation<'a>(
+    policy: ValidationPolicy,
+    scenarios: impl IntoIterator<Item = &'a ScenarioRequest>,
+) -> Result<(), CliError> {
+    policy.check().map_err(|message| {
+        CliError::new(
+            "feedback_validation",
+            message,
+            json!({"maximum":MAX_VALIDATION_EVERY}),
+        )
+    })?;
+    if policy == ValidationPolicy::Full {
+        return Ok(());
+    }
+    for scenario in scenarios {
+        let reason = if scenario.mode == ScenarioMode::Session {
+            "World sessions run full validation only; periodic validation applies to scene scenarios"
+        } else if scenario.platform.is_some() {
+            "Platform scenarios run full validation only"
+        } else {
+            continue;
+        };
+        return Err(CliError::new(
+            "feedback_validation",
+            reason,
+            json!({"path":scenario.path}),
+        ));
+    }
+    Ok(())
+}
+
+fn validation_schema() -> Value {
+    json!({
+        "description": "Validation policy of every scene run: full (default) or periodic with a complete-world check before each result. Periodic requires scene scenarios without platform.",
+        "default": "full",
+        "oneOf": [
+            {"const": "full"},
+            {"type":"object","additionalProperties":false,"required":["periodic"],
+             "properties":{"periodic":{"type":"integer","minimum":1,"maximum":MAX_VALIDATION_EVERY}}},
+        ],
+    })
+}
+
 pub fn request_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["scenario"],"properties":{
         "scenario":crate::scenario::request_schema(),
         "captures":capture::schema(),
-        "timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"default":10000}}})
+        "timeout_ms":{"type":"integer","minimum":100,"maximum":MAX_TIMEOUT_MS,"default":10000},
+        "validation":validation_schema()}})
 }
 
 pub fn batch_schema() -> Value {
@@ -114,7 +184,8 @@ pub fn batch_schema() -> Value {
             "type":"object","additionalProperties":false,"required":["id","scenario"],"properties":{
                 "id":{"type":"string","minLength":1,"maxLength":128},
                 "scenario":crate::scenario::request_schema()}}},
-        "timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"default":10000}}})
+        "timeout_ms":{"type":"integer","minimum":100,"maximum":MAX_TIMEOUT_MS,"default":10000},
+        "validation":validation_schema()}})
 }
 
 #[derive(Deserialize, Serialize)]
@@ -128,9 +199,13 @@ struct WorkerRequest {
     cases: Vec<FeedbackCase>,
     batch: bool,
     captures: Vec<FeedbackCapture>,
+    /// Absent from a coordinator without EN-32; the worker then runs Full.
+    #[serde(default)]
+    validation: ValidationPolicy,
 }
 
 pub fn run(project: &Project, request: FeedbackRequest) -> Result<Value, CliError> {
+    validate_validation(request.validation, [&request.scenario])?;
     crate::scenario::validate_request(&request.scenario)?;
     validate_timeout(request.timeout_ms)?;
     capture::validate(&request.captures, request.scenario.ticks)?;
@@ -143,12 +218,20 @@ pub fn run(project: &Project, request: FeedbackRequest) -> Result<Value, CliErro
         request.timeout_ms,
         false,
         request.captures,
+        request.validation,
     )
 }
 
 pub fn run_batch(project: &Project, request: FeedbackBatchRequest) -> Result<Value, CliError> {
     request.validate()?;
-    run_cases(project, request.cases, request.timeout_ms, true, vec![])
+    run_cases(
+        project,
+        request.cases,
+        request.timeout_ms,
+        true,
+        vec![],
+        request.validation,
+    )
 }
 
 fn run_cases(
@@ -157,6 +240,7 @@ fn run_cases(
     timeout_ms: u64,
     batch: bool,
     captures: Vec<FeedbackCapture>,
+    validation: ValidationPolicy,
 ) -> Result<Value, CliError> {
     if !super::has_manifest(project.root()) {
         return Err(CliError::new(
@@ -189,23 +273,37 @@ fn run_cases(
     execute_build(
         &build.artifact,
         cases,
-        batch,
-        captures,
-        timeout_ms,
+        ExecutionOptions {
+            batch,
+            captures,
+            timeout_ms,
+            validation,
+        },
         started,
         None,
     )
 }
 
-fn execute_build(
-    build: &super::native_build::NativeArtifact,
-    cases: Vec<FeedbackCase>,
+struct ExecutionOptions {
     batch: bool,
     captures: Vec<FeedbackCapture>,
     timeout_ms: u64,
+    validation: ValidationPolicy,
+}
+
+fn execute_build(
+    build: &super::native_build::NativeArtifact,
+    cases: Vec<FeedbackCase>,
+    options: ExecutionOptions,
     started: Instant,
     resident: Option<&mut session::Resident>,
 ) -> Result<Value, CliError> {
+    let ExecutionOptions {
+        batch,
+        captures,
+        timeout_ms,
+        validation,
+    } = options;
     let root = &build.root;
     let inputs = &build.sources.inputs;
     let native = &build.native;
@@ -245,6 +343,7 @@ fn execute_build(
         cases,
         batch,
         captures,
+        validation,
     };
     let execution_started = Instant::now();
     let result = if let Some(resident) = resident {
@@ -256,7 +355,7 @@ fn execute_build(
             "feedback-worker",
             &worker,
             timeout_ms,
-            120_000,
+            MAX_TIMEOUT_MS,
             Some(&mut |_| Ok(crate::debug::process::WorkerControl::Continue)),
         )?
     };
@@ -303,6 +402,8 @@ fn execute_build(
             "coordinator_integrity":integrity_ms,"worker_roundtrip":worker_roundtrip_ms,
             "worker":result["timings_ms"],
             "scenario":execution_started.elapsed().as_secs_f64()*1000.,"total":started.elapsed().as_secs_f64()*1000.}});
+    // The policy the worker applied; a worker without EN-32 reports none and ran Full.
+    response["validation"] = applied_echo(&result);
     if let Some(id) = &build.publication_id {
         response["build_id"] = json!(id);
     }
@@ -435,7 +536,7 @@ fn execute_request(
         identity_ms += started.elapsed().as_secs_f64() * 1000.;
         result
     };
-    let (prepared, preparation_ms, admission_recheck_ms) = {
+    let (prepared, applied_validation, preparation_ms, admission_recheck_ms) = {
         let _guard = project.observation_guard()?;
         let sources = verify_build_boundary(
             warm,
@@ -466,9 +567,10 @@ fn execute_request(
         }
         verify_identity()?;
         let preparation_started = Instant::now();
-        let prepared = PreparedScenario::observe_batch(
+        let (prepared, applied) = prepare_cases(
             &project,
             request.cases.iter().map(|case| case.scenario.clone()),
+            request.validation,
         )?;
         let preparation_ms = preparation_started.elapsed().as_secs_f64() * 1000.;
         verify_build_boundary(warm, || sources.verify(), binaries)?;
@@ -476,7 +578,7 @@ fn execute_request(
         let recheck_started = Instant::now();
         verify_sources(&project, &prepared)?;
         let recheck_ms = recheck_started.elapsed().as_secs_f64() * 1000.;
-        (prepared, preparation_ms, recheck_ms)
+        (prepared, applied, preparation_ms, recheck_ms)
     };
     let admission_ms = admission_started.elapsed().as_secs_f64() * 1000.;
     // A fresh Simulation/WorldSession is created per case by PreparedScenario.
@@ -502,10 +604,24 @@ fn execute_request(
     }
     Ok(
         json!({"passed":cases.iter().all(|case| case["result"]["passed"] == true),
-        "verified_cargo_sha256":request.executable_hash,"cases":cases,"captures":capture_receipts,"renderer_capabilities":captures.capabilities()?,"timings_ms":{"registration":registration_ms,"admission":admission_ms,
+        "validation":applied_validation,"verified_cargo_sha256":request.executable_hash,"cases":cases,"captures":capture_receipts,"renderer_capabilities":captures.capabilities()?,"timings_ms":{"registration":registration_ms,"admission":admission_ms,
             "preparation":preparation_ms,"admission_source_recheck":admission_recheck_ms,"application_identity":identity_ms,
             "execution":execution_ms,"source_recheck":recheck_started.elapsed().as_secs_f64()*1000.}}),
     )
+}
+
+/// Observe the batch and set the policy on every prepared scenario before any case runs.
+/// Returns the policy applied: the worker reports it and the coordinator echoes it.
+fn prepare_cases(
+    project: &Project,
+    scenarios: impl IntoIterator<Item = ScenarioRequest>,
+    policy: ValidationPolicy,
+) -> Result<(Vec<PreparedScenario>, ValidationPolicy), CliError> {
+    let mut prepared = PreparedScenario::observe_batch(project, scenarios)?;
+    for scenario in &mut prepared {
+        scenario.set_validation(policy);
+    }
+    Ok((prepared, policy))
 }
 
 fn verify_sources(project: &Project, prepared: &[PreparedScenario]) -> Result<(), CliError> {
@@ -592,6 +708,7 @@ mod tests {
                     scenario: request(1, 1),
                     captures,
                     timeout_ms: 1000,
+                    validation: ValidationPolicy::Full,
                 },
             )
             .unwrap_err();
@@ -614,6 +731,7 @@ mod tests {
                     scenario: request(1, 1),
                 }],
                 timeout_ms: 1000,
+                validation: ValidationPolicy::Full,
             },
         )
         .unwrap_err();
@@ -628,7 +746,7 @@ mod tests {
         fs::create_dir_all(temporary.path().join(".engine")).unwrap();
         let selection = temporary.path().join(".engine/build-status.json");
         fs::write(&selection, b"retained selected publication").unwrap();
-        for timeout_ms in [0, 99, 120_001] {
+        for timeout_ms in [0, 99, 1_800_001] {
             let scenario =
                 serde_json::from_value(json!({"path":"main.scene.json","ticks":1,"assertions":[{"path":"/tick","op":"eq","value":1}]}))
                     .unwrap();
@@ -638,6 +756,7 @@ mod tests {
                     scenario,
                     captures: vec![],
                     timeout_ms,
+                    validation: ValidationPolicy::Full,
                 },
             )
             .unwrap_err();
@@ -649,6 +768,34 @@ mod tests {
             assert!(!temporary.path().join(".engine/target").exists());
         }
     }
+    #[test]
+    fn ei443_feedback_deadline_ceiling_is_thirty_minutes() {
+        validate_timeout(120_001).unwrap();
+        validate_timeout(1_800_000).unwrap();
+        assert_eq!(
+            validate_timeout(1_800_001).unwrap_err().code,
+            "invalid_timeout"
+        );
+        FeedbackBatchRequest {
+            cases: vec![FeedbackCase {
+                id: "one".into(),
+                scenario: request(1, 1),
+            }],
+            timeout_ms: 1_800_000,
+            validation: ValidationPolicy::Full,
+        }
+        .validate()
+        .unwrap();
+        assert_eq!(
+            request_schema()["properties"]["timeout_ms"]["maximum"],
+            1_800_000
+        );
+        assert_eq!(
+            batch_schema()["properties"]["timeout_ms"]["maximum"],
+            1_800_000
+        );
+    }
+
     fn request(ticks: u32, expected: u32) -> ScenarioRequest {
         serde_json::from_value(json!({"path":"main.scene.json","ticks":ticks,
             "checkpoint_at":ticks / 2,
@@ -695,7 +842,8 @@ mod tests {
                     &project,
                     FeedbackBatchRequest {
                         cases,
-                        timeout_ms: 1000
+                        timeout_ms: 1000,
+                        validation: ValidationPolicy::Full,
                     }
                 )
                 .is_err()
@@ -705,6 +853,7 @@ mod tests {
         let mut unknown = serde_json::to_value(FeedbackBatchRequest {
             cases: vec![valid],
             timeout_ms: 1000,
+            validation: ValidationPolicy::Full,
         })
         .unwrap();
         unknown["unrecognized"] = json!(true);
@@ -760,5 +909,224 @@ mod tests {
             verify_sources(&project, &prepared).unwrap_err().code,
             "feedback_source_changed"
         );
+    }
+
+    fn fixture_project() -> (tempfile::TempDir, Project) {
+        let directory = tempfile::tempdir().unwrap();
+        let scene =
+            json!({"schema_version":1,"id":uuid::Uuid::new_v4(),"label":"Policy","entities":{}});
+        fs::write(
+            directory.path().join("main.scene.json"),
+            serde_json::to_vec(&scene).unwrap(),
+        )
+        .unwrap();
+        let project = Project::open(directory.path()).unwrap();
+        (directory, project)
+    }
+
+    fn periodic(every: u32) -> ValidationPolicy {
+        ValidationPolicy::Periodic { every }
+    }
+
+    #[test]
+    fn ei443_periodic_feedback_replays_identically() {
+        let (_directory, project) = fixture_project();
+        let cases = vec![
+            FeedbackCase {
+                id: "plain".into(),
+                scenario: request(20, 20),
+            },
+            FeedbackCase {
+                id: "failed".into(),
+                scenario: request(9, 99),
+            },
+            FeedbackCase {
+                id: "checkpoint".into(),
+                scenario: request(30, 30),
+            },
+        ];
+        let strip = |mut reports: Vec<Value>| {
+            for report in &mut reports {
+                report.as_object_mut().unwrap().remove("elapsed_ms");
+            }
+            reports
+        };
+        let run_under = |policy| {
+            let (prepared, applied) = prepare_cases(
+                &project,
+                cases.iter().map(|case| case.scenario.clone()),
+                policy,
+            )
+            .unwrap();
+            assert_eq!(applied, policy);
+            (execute_cases(&cases, &prepared, true).unwrap(), prepared)
+        };
+        let (full, full_prepared) = run_under(ValidationPolicy::Full);
+        let (periodic_reports, periodic_prepared) = run_under(periodic(7));
+        assert_eq!(strip(full.clone()), strip(periodic_reports));
+        assert_eq!(full[2]["result"]["continuation"]["passed"], true);
+        // Equal results alone would also hold if the policy were never applied.
+        let receipt = |prepared: &PreparedScenario| {
+            let mut run = prepared.start().unwrap();
+            for _ in 0..prepared.request.ticks {
+                assert!(run.step(Default::default()));
+            }
+            let crate::scenario::ScenarioRuntime::Scene(simulation) = &run.runtime else {
+                unreachable!()
+            };
+            simulation.engine().validation_receipt()
+        };
+        assert!(receipt(&periodic_prepared[0]).partial_steps > 0);
+        assert_eq!(receipt(&full_prepared[0]).partial_steps, 0);
+    }
+
+    #[test]
+    fn feedback_prepare_cases_applies_policy() {
+        let (_directory, project) = fixture_project();
+        let scenarios = || [request(3, 3), request(4, 4)];
+        let (prepared, applied) = prepare_cases(&project, scenarios(), periodic(300)).unwrap();
+        assert_eq!(applied, periodic(300));
+        assert_eq!(prepared.len(), 2);
+        for scenario in &prepared {
+            let run = scenario.start().unwrap();
+            let crate::scenario::ScenarioRuntime::Scene(simulation) = &run.runtime else {
+                unreachable!()
+            };
+            assert_eq!(simulation.engine().validation_policy(), periodic(300));
+        }
+        let (prepared, applied) =
+            prepare_cases(&project, scenarios(), ValidationPolicy::Full).unwrap();
+        assert_eq!(applied, ValidationPolicy::Full);
+        for scenario in &prepared {
+            let run = scenario.start().unwrap();
+            let crate::scenario::ScenarioRuntime::Scene(simulation) = &run.runtime else {
+                unreachable!()
+            };
+            assert_eq!(
+                simulation.engine().validation_policy(),
+                ValidationPolicy::Full
+            );
+        }
+        // The echo is the worker's value; a worker without the field ran Full.
+        assert_eq!(
+            applied_echo(&json!({"validation":{"periodic":300}})),
+            json!({"periodic":300})
+        );
+        assert_eq!(applied_echo(&json!({})), json!("full"));
+    }
+
+    #[test]
+    fn feedback_validation_defaults_to_full_and_is_omitted() {
+        let request: FeedbackRequest = serde_json::from_value(
+            json!({"scenario":{"path":"main.scene.json","ticks":1,"assertions":[]}}),
+        )
+        .unwrap();
+        assert_eq!(request.validation, ValidationPolicy::Full);
+        assert!(
+            serde_json::to_value(&request)
+                .unwrap()
+                .get("validation")
+                .is_none()
+        );
+        let batch: FeedbackBatchRequest = serde_json::from_value(json!({"cases":[]})).unwrap();
+        assert_eq!(batch.validation, ValidationPolicy::Full);
+        assert!(
+            serde_json::to_value(&batch)
+                .unwrap()
+                .get("validation")
+                .is_none()
+        );
+        let periodic: FeedbackBatchRequest =
+            serde_json::from_value(json!({"cases":[],"validation":{"periodic":300}})).unwrap();
+        assert_eq!(
+            periodic.validation,
+            ValidationPolicy::Periodic { every: 300 }
+        );
+        assert_eq!(
+            request_schema()["properties"]["validation"]["default"],
+            "full"
+        );
+        assert_eq!(
+            batch_schema()["properties"]["validation"]["default"],
+            "full"
+        );
+    }
+
+    #[test]
+    fn feedback_validation_refusals_happen_before_building() {
+        let temporary = tempfile::tempdir().unwrap();
+        let project = Project::open(temporary.path()).unwrap();
+        let mut session = request(1, 1);
+        session.mode = ScenarioMode::Session;
+        let mut platform = request(1, 1);
+        platform.platform = Some(serde_json::from_value(json!({"policy":{}})).unwrap());
+        for (policy, scenario) in [
+            (periodic(0), request(1, 1)),
+            (periodic(601), request(1, 1)),
+            (periodic(7), session),
+            (periodic(7), platform),
+        ] {
+            let error = run(
+                &project,
+                FeedbackRequest {
+                    scenario: scenario.clone(),
+                    captures: vec![],
+                    timeout_ms: 1000,
+                    validation: policy,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "feedback_validation");
+            let error = run_batch(
+                &project,
+                FeedbackBatchRequest {
+                    cases: vec![FeedbackCase {
+                        id: "one".into(),
+                        scenario,
+                    }],
+                    timeout_ms: 1000,
+                    validation: policy,
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "feedback_validation");
+            assert!(!temporary.path().join(".engine").exists());
+        }
+    }
+
+    #[test]
+    fn feedback_cli_validation_flag_parses_and_rejects() {
+        use clap::Parser;
+        let parse = |value: &str| {
+            crate::Cli::try_parse_from([
+                "engine",
+                "feedback",
+                "--request",
+                "request.json",
+                "--validation",
+                value,
+            ])
+            .unwrap()
+        };
+        let crate::Command::Feedback { validation, .. } = parse("periodic:300").command else {
+            unreachable!()
+        };
+        assert_eq!(
+            ValidationPolicy::parse(&validation.unwrap()).unwrap(),
+            periodic(300)
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let cli = crate::Cli::try_parse_from([
+            "engine",
+            "feedback",
+            "--project",
+            directory.path().to_str().unwrap(),
+            "--request",
+            "missing.json",
+            "--validation",
+            "sometimes",
+        ])
+        .unwrap();
+        assert_eq!(crate::execute(cli).unwrap_err().code, "invalid_request");
     }
 }

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Fast failure-path tests for verification receipts, locks and cache retention."""
 import importlib.util
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -310,6 +312,46 @@ print(json.dumps({'ok':True,'result':result}))
             self.assertEqual(third.returncode, 0, third.stderr.decode() + third.stdout.decode())
             self.assertEqual(json.loads((root/'third/report.json').read_text())['reused_stages'],
                              ['native-feedback','build','test','ui','simulation'])
+
+
+class OwnedCleanupTests(unittest.TestCase):
+    def test_main_finally_checks_cleanup_and_preserves_original_failure(self):
+        for outcome in ('success', 'failure', 'interrupted', 'unowned'):
+            for cleanup_failure in (False, True):
+                with self.subTest(outcome=outcome, cleanup_failure=cleanup_failure), tempfile.TemporaryDirectory() as temp:
+                    root = Path(temp).resolve()
+                    project = root / 'project'
+                    project.mkdir()
+                    output = root / 'evidence'
+                    def run(runner):
+                        runner.fixture_ownership_admitted = outcome != 'unowned'
+                        if outcome == 'success':
+                            runner.report['passed'] = True
+                        elif outcome == 'interrupted':
+                            raise KeyboardInterrupt('cancelled')
+                        else:
+                            raise workflow.Failure('native_failed', 'original gameplay failure')
+                    def cleanup(path):
+                        # The verifier's run lock must be released before cleanup.
+                        with run_lock(path):
+                            pass
+                        return {'cleanup_failed': 'cache busy'} if cleanup_failure else {'removed': []}
+                    arguments = ['verify-game.py', '--project', str(project), '--output', str(output),
+                                 '--engine', sys.executable, '--owned-fixture', '--mode', 'iteration']
+                    with patch.object(sys, 'argv', arguments), patch.object(workflow.Runner, 'initialize_receipts'), \
+                         patch.object(workflow.Runner, 'run', run), patch.object(build_storage, 'finish_proof', side_effect=cleanup) as finish, \
+                         patch.object(workflow.signal, 'signal'), contextlib.redirect_stdout(io.StringIO()):
+                        code = workflow.main()
+                    report = json.loads((output / 'report.json').read_text())
+                    self.assertEqual(finish.call_count, int(outcome != 'unowned'))
+                    self.assertEqual(code, 0 if outcome == 'success' and not cleanup_failure else 1)
+                    if outcome in ('failure', 'unowned'):
+                        self.assertEqual(report['error']['code'], 'native_failed')
+                    if outcome == 'interrupted':
+                        self.assertEqual(report['error']['code'], 'workflow_error')
+                    if outcome != 'unowned' and cleanup_failure:
+                        self.assertEqual(report['cache_cleanup']['cleanup_failed'], 'cache busy')
+                        self.assertTrue(any(row['code'] == 'cache_cleanup_failed' for row in report['findings']))
 
 
 if __name__ == '__main__':

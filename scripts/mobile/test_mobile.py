@@ -21,6 +21,7 @@ sys.path.insert(0, str(MOBILE))
 sys.path.insert(0, str(SCRIPTS))
 import android_sdk  # noqa: E402
 import fixture_ids  # noqa: E402
+import launcher  # noqa: E402
 
 
 def load(name):
@@ -130,6 +131,60 @@ class PackageAndroid(unittest.TestCase):
             self.assertIn("targetSdkVersion:'35'", badging)
             self.assertIn("sdkVersion:'26'", badging)
             subprocess.run([tools / 'apksigner', 'verify', root / 'out/game.apk'], check=True, capture_output=True)
+            tree = subprocess.run([tools / 'aapt', 'dump', 'xmltree', root / 'out/game.apk', 'AndroidManifest.xml'], capture_output=True, text=True, check=True).stdout
+            self.assertNotIn('screenOrientation', tree)
+            self.assertNotIn('android:icon', tree)
+
+    @unittest.skipUnless((sdk / 'build-tools').is_dir() and os.environ.get('JAVA_HOME'), 'needs the Android SDK and JAVA_HOME (source scripts/mobile/env.sh)')
+    def test_portrait_icon_and_full_config_changes_pass_aapt(self):
+        choice = android_sdk.choose(self.sdk)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'res').mkdir()
+            (root / 'out').mkdir()
+            (root / 'res/desktop.json').write_text(json.dumps({'app_id': 'com.engine.mobilefixture', 'app_version': '0.1.0', 'app_name': 'Fixture'}))
+            (root / 'lib.so').write_bytes(b'\0' * 2048)
+            subprocess.run([sys.executable, SCRIPTS / 'package-android.py', '--resources', root / 'res', '--library', root / 'lib.so',
+                            '--output', root / 'out/game.apk', '--keystore', root / 'out/dev.keystore', '--orientation', 'portrait',
+                            '--icon', SCRIPTS / 'fixtures/android-icon/icon.png'], check=True, capture_output=True, timeout=120,
+                           env=dict(os.environ, ANDROID_HOME=str(self.sdk)), cwd=SCRIPTS)
+            tools = self.sdk / 'build-tools' / choice['build_tools']
+            tree = subprocess.run([tools / 'aapt', 'dump', 'xmltree', root / 'out/game.apk', 'AndroidManifest.xml'], capture_output=True, text=True, check=True).stdout
+            # aapt prints `android:configChanges(0x0101001f)=(type 0x11)0x5000ffff`
+            self.assertRegex(tree, r'configChanges\(\w+\)=\(type 0x11\)0x5000ffff')
+            self.assertRegex(tree, r'screenOrientation\(\w+\)=\(type 0x10\)0x1')
+            badging = subprocess.run([tools / 'aapt', 'dump', 'badging', root / 'out/game.apk'], capture_output=True, text=True, check=True).stdout
+            self.assertIn("application-icon-640:'res/mipmap-xxxhdpi-v4/ic_launcher.png'", badging)
+
+
+class Launcher(unittest.TestCase):
+    """scripts/mobile/launcher.py (MH-04a): the activity `am start -n` names."""
+
+    APP = 'com.engine.mobilefixture'
+    BRIEF = 'priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n'
+
+    def test_the_last_line_of_a_recorded_resolve_activity_answer_is_the_component(self):
+        self.assertEqual(launcher.parse(self.BRIEF + self.APP + '/engine.host.EngineActivity\n', self.APP), self.APP + '/engine.host.EngineActivity')
+        self.assertEqual(launcher.parse(self.BRIEF + self.APP + '/android.app.NativeActivity\n', self.APP), self.APP + '/android.app.NativeActivity')
+        self.assertEqual(launcher.parse(self.BRIEF + self.APP + '/.Main\n', self.APP), self.APP + '/' + self.APP + '.Main')
+
+    def test_an_answer_that_is_not_this_apps_component_is_unusable(self):
+        for output in ('', 'No activity found\n', self.BRIEF + 'com.other/engine.host.EngineActivity\n', self.BRIEF + 'no component here\n'):
+            self.assertIsNone(launcher.parse(output, self.APP), output)
+
+    def test_component_asks_the_device_and_falls_back(self):
+        def ran(stdout, code=0):
+            return unittest.mock.patch('subprocess.run', return_value=subprocess.CompletedProcess([], code, stdout, ''))
+        with ran(self.BRIEF + self.APP + '/engine.host.EngineActivity\n') as run:
+            self.assertEqual(launcher.component('adb', 'EMU', self.APP), self.APP + '/engine.host.EngineActivity')
+        command = run.call_args.args[0]
+        self.assertEqual(command[:3], ['adb', '-s', 'EMU'])
+        self.assertIn('resolve-activity', command)
+        self.assertIn('android.intent.category.LAUNCHER', command)
+        with ran('', 1):
+            self.assertEqual(launcher.component('adb', 'EMU', self.APP), self.APP + '/android.app.NativeActivity')
+        with unittest.mock.patch('subprocess.run', side_effect=OSError('no adb')):
+            self.assertEqual(launcher.component('adb', 'EMU', self.APP), self.APP + '/android.app.NativeActivity')
 
 
 class CrashMarkers(unittest.TestCase):
@@ -146,6 +201,50 @@ class CrashMarkers(unittest.TestCase):
         ''')
         self.assertEqual(player.count_crashes(log, app), 3)
         self.assertEqual(player.count_crashes('I nothing wrong', app), 0)
+
+
+class UpgradeRehearsal(unittest.TestCase):
+    """check-mobile-upgrade.py: the two harness defects of the first rehearsal (EI-714, EI-715)."""
+
+    def test_launch_drops_the_dead_runs_report_before_starting(self):
+        upgrade = load('check-mobile-upgrade.py')
+        device = upgrade.Device('adb', 'EMU', 'com.engine.mobilefixture', Path('.'))
+        device.activity = 'com.engine.mobilefixture/.Main'
+        with unittest.mock.patch.object(upgrade.Device, 'run') as run:
+            device.launch()
+        self.assertEqual([call.args[1:3] for call in run.call_args_list], [('run-as', device.app), ('am', 'start')])
+        self.assertEqual(run.call_args_list[0].args[3:], ('rm', '-f', 'files/mobile-report.json'))
+
+    def test_preparation_is_checked_against_the_apk_profile_and_identity(self):
+        upgrade = load('check-mobile-upgrade.py')
+        calls = []
+
+        def cli(*arguments, **_):
+            calls.append(arguments)
+            if arguments[0] == 'export':
+                return {'manifest': {'build': {'simulation_identity': 'apk'}}}
+            if arguments[0] == 'build':
+                return {'identities': {'simulation': 'cli'}}
+            raise AssertionError(arguments)
+
+        with unittest.mock.patch.object(upgrade, 'cli', cli):
+            apk, identity = upgrade.export(Path('p'), 's', Path('out'), 'b', 'app')
+            self.assertEqual((apk.name, identity), ('game.apk', 'apk'))
+            self.assertEqual(upgrade.prepared_identity_mismatch(Path('p'), Path('out'), identity), ('cli', 'apk'))
+        self.assertEqual(calls[1][calls[1].index('--profile') + 1], 'release')
+
+    def test_kill_stops_the_app_before_reading_the_tick_or_copying_saves(self):
+        upgrade = load('check-mobile-upgrade.py')
+        order = []
+        device = unittest.mock.Mock()
+        device.stop.side_effect = lambda: order.append('stop')
+        device.report.side_effect = lambda: order.append('report') or {'tick': 1500}
+        device.saves_copy.side_effect = lambda _: order.append('copy')
+        device.launch.side_effect = lambda: order.append('launch')
+        device.wait.return_value = {'saves': {'restored_tick': 1400, 'path': 'exact'}}
+        with unittest.mock.patch.object(upgrade.time, 'sleep'), tempfile.TemporaryDirectory() as out:
+            upgrade.kill_phase(device, Path(out))
+        self.assertEqual(order, ['stop', 'report', 'copy', 'launch'])
 
 
 class SignIosDev(unittest.TestCase):
@@ -360,7 +459,9 @@ if a[:3] == ['shell', 'getconf', 'PAGE_SIZE']:
 if a[:3] == ['shell', 'dumpsys', 'SurfaceFlinger']:
     say('Build configuration: [sf]\nGLES: ARM, Mali-G715, OpenGL ES 3.2\nother\n')
 if a[:3] == ['shell', 'dumpsys', 'window']:
-    say('  Window #0 x\n  Window #1 Window{1 u0 %s/android.app.NativeActivity}:\n    Frames: parent=[0,0][1080,2400] frame=[0,48][1080,2400]\n  Window #2 y\n' % app)
+    say('  Window #0 x\n  Window #1 Window{1 u0 %s/%s}:\n    Frames: parent=[0,0][1080,2400] frame=[0,48][1080,2400]\n  Window #2 y\n' % (app, os.environ.get('FAKE_ACTIVITY', 'android.app.NativeActivity')))
+if a[:5] == ['shell', 'cmd', 'package', 'resolve-activity', '--brief'] and os.environ.get('FAKE_ACTIVITY'):
+    say('priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true\n%s/%s\n' % (app, os.environ['FAKE_ACTIVITY']))
 if a[:3] == ['shell', 'pm', 'list']:
     say('package:%s\n' % app if state['installed'] else '')
 if a[0] == 'uninstall':
@@ -368,10 +469,11 @@ if a[0] == 'uninstall':
 if a[0] == 'install':
     state['installed'] = True; say('Success\n')
 if a[:3] == ['shell', 'pm', 'clear']:
-    state.update(saved=None); say('Success\n')
+    state.update(saved=None, host_gen=0); say('Success\n')
 if a[:3] == ['shell', 'am', 'get-started-user-state']:
     say(os.environ.get('FAKE_USER_STATE', 'RUNNING_UNLOCKED') + '\n')
 if a[:2] == ['shell', 'am'] and a[2] == 'start':
+    state['components'] = state.get('components', []) + [a[4]]
     if not state['running']:
         state.update(running=True, focused=True, tick=0, resumes=0, loaded=state['saved'] is not None)
     elif not state['focused']:
@@ -379,6 +481,12 @@ if a[:2] == ['shell', 'am'] and a[2] == 'start':
     say()
 if a[:2] == ['shell', 'am'] and a[2] == 'force-stop':
     state.update(running=False, focused=False); say()
+if a[:3] == ['shell', 'run-as', app] and a[-1] == 'files/saves/mobile-host.json':
+    # MH-07: the engine's host-state file. Leaving ACTIVE writes it with `background_saved`; the generation counts those saves.
+    if not state.get('host_gen'):
+        sys.stderr.write('cat: files/saves/mobile-host.json: No such file or directory\n'); sys.exit(1)
+    say(json.dumps({'schema': 'engine.mobile-host@1', 'generations': {'exact': state['host_gen'], 'progress': state['host_gen']},
+                    'run_generation': 1, 'last_exit': 'background_saved'}))
 if a[:3] == ['shell', 'run-as', app]:
     if not state['running']:
         sys.stderr.write('no such file\n'); sys.exit(1)
@@ -387,14 +495,16 @@ if a[:3] == ['shell', 'run-as', app]:
     report = {'error': None, 'frames': state['tick'], 'presented_frames': 10 if state['focused'] else None, 'touch_events': state['touches'],
               'resumes': state['resumes'], 'loaded_save': state['loaded'], 'restored_checkpoint_hash': state['saved'] if state['loaded'] else None,
               'checkpoint_hash': 'h%d' % state['tick'], 'action_samples': state['samples'], 'focused': state['focused'], 'tick': state['tick'],
-              'viewport': {'scale': 2.0}, 'renderer': {'backend': 'Vulkan'} if state['focused'] else None, 'initial_checkpoint': {},
+              'viewport': {'scale': 2.0, 'content_rect': [0, 66, 1080, 2304]}, 'renderer': {'backend': 'Vulkan'} if state['focused'] else None, 'initial_checkpoint': {},
               'input_frames': [{}] * (4097 if os.environ.get('FAKE_TRUNCATE') else state['tick']), 'trace_truncated': bool(os.environ.get('FAKE_TRUNCATE')), 'state': {}}
     say(json.dumps(report))
 if a[:2] == ['shell', 'input']:
     if a[2] in ('swipe', 'tap'):
         state['touches'] += 2; state['samples'] += 3; state['events'] = state.get('events', []) + [a[2]]
+        state['points'] = state.get('points', []) + [[int(a[3]), int(a[4])]]
     if a[2] == 'keyevent' and a[3] == 'KEYCODE_HOME':
         state['saved'] = 'h%d' % state['tick']; state.update(focused=False)
+        state['host_gen'] = state.get('host_gen', 0) + 1
     say()
 if a[:2] == ['shell', 'wm']:
     say()
@@ -423,7 +533,7 @@ class AndroidDeviceFlow(unittest.TestCase):
 
     BEFORE, AFTER = 1, 10**10  # logcat timestamps (epoch seconds) before and after the fake device's clock (about 1,000 when a run starts)
 
-    def run_flow(self, *extra, truncate=False, logcat=None, user_state=None, unplug_at=None, logcat_fails=False, broken_storage=False):
+    def run_flow(self, *extra, truncate=False, logcat=None, user_state=None, unplug_at=None, logcat_fails=False, broken_storage=False, activity=None):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -448,6 +558,8 @@ class AndroidDeviceFlow(unittest.TestCase):
             env['FAKE_UNPLUG_AT'] = unplug_at
         if logcat_fails:
             env['FAKE_LOGCAT_FAILS'] = '1'
+        if activity:
+            env['FAKE_ACTIVITY'] = activity
         if broken_storage:
             # build_storage.finish_proof refuses a project whose .engine is a symlink: its cleanup fails, the run's own steps do not
             (out / 'engine.toml').write_text('')
@@ -455,6 +567,17 @@ class AndroidDeviceFlow(unittest.TestCase):
         done = subprocess.run([sys.executable, SCRIPTS / 'check-mobile-player.py', '--output', out, '--adb', adb, '--serial', 'PHONE123', *extra],
                               capture_output=True, text=True, env=env, timeout=180, cwd=SCRIPTS)
         return done, out, json.loads(state.read_text())
+
+    def test_the_launcher_activity_is_resolved_on_the_device_and_falls_back_to_native_activity(self):
+        app = 'com.engine.mobilefixture'
+        done, _, state = self.run_flow(activity='engine.host.EngineActivity')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(set(state['components']), {app + '/engine.host.EngineActivity'})
+        self.assertEqual(len(state['components']), 3)
+        # A device that cannot answer (or a development APK without one) keeps the old component.
+        done, _, state = self.run_flow()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(set(state['components']), {app + '/android.app.NativeActivity'})
 
     def test_default_run_holds_once_and_records_the_device_facts(self):
         done, out, state = self.run_flow()
@@ -467,6 +590,8 @@ class AndroidDeviceFlow(unittest.TestCase):
         self.assertEqual((report['crashes'], report['faults'], report['background_advance_ticks'], report['restore_exact']), (0, 0, 0, True))
         self.assertEqual((report['stage'], 'blocked' in report, 'error' in report), ('relaunched', False, False))
         self.assertEqual(state['events'], ['swipe'])
+        # logical (95, 200) at scale 2, offset by the surface origin (0, 48) and the content rectangle's corner (0, 66) (EI-627)
+        self.assertEqual((report['surface_origin'], report['content_origin'], state['points']), ([0, 48], [0, 66], [[190, 514]]))
         for name in ('initial', 'touched', 'background', 'resumed', 'saved', 'relaunched'):
             self.assertTrue((out / f'{name}.json').is_file())
         self.assertTrue((out / 'android.png').is_file() and (out / 'logcat.txt').is_file())
@@ -475,6 +600,7 @@ class AndroidDeviceFlow(unittest.TestCase):
         done, out, state = self.run_flow('--touch-span-s', '2')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(state['events'], ['tap'] * 4)
+        self.assertEqual(state['points'], [[190, 514]] * 4)
         report = json.loads((out / 'report.json').read_text())
         self.assertEqual(report['touch_span_s'], 2.0)
         self.assertEqual(report['trace_frames'], len(json.loads((out / 'background.json').read_text())['input_frames']))

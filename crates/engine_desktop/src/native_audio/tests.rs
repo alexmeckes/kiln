@@ -758,3 +758,28 @@ fn stream_underrun_silences_ringing_but_advances_dsp_before_recovery() {
     assert_eq!(recovered, expected.process(&config, [0.5; 2]));
     assert_ne!(recovered, frozen.process(&config, [0.5; 2]));
 }
+
+#[test]
+fn lenient_sync_skips_unloaded_clips() {
+    let (id, clips) = asset_cache();
+    let missing = "e".repeat(64);
+    let mut engine = source_engine(&missing, 1);
+    engine.step(InputState::default()).unwrap();
+    // MobileCore's projection: the voice is silent and its clip is named.
+    let mut skips = Skips::lenient();
+    let frame = prepare_with(&clips, engine.world(), 1. / 60., false, 8000, &mut skips).unwrap();
+    assert!(frame.voices.is_empty());
+    assert_eq!(skips.ids, BTreeSet::from([missing.clone()]));
+    // Desktop's strict projection still faults on the same world.
+    let error = prepare_at_rate(&clips, engine.world(), 1. / 60., false, 8000)
+        .err()
+        .expect("strict projection errors");
+    assert!(error.contains("was not preloaded"), "{error}");
+    // A loaded clip is not skipped.
+    let mut engine = source_engine(&id, 1);
+    engine.step(InputState::default()).unwrap();
+    let mut skips = Skips::lenient();
+    let frame = prepare_with(&clips, engine.world(), 1. / 60., false, 8000, &mut skips).unwrap();
+    assert_eq!(frame.voices.len(), 1);
+    assert!(skips.ids.is_empty());
+}

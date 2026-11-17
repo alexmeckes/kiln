@@ -126,6 +126,30 @@ impl Report {
         details: Value,
     ) {
         self.coverage.insert(stage.into(), "blocked");
+        self.push(stage, scene, "error", code, pointer, message, details);
+    }
+    /// A finding that neither blocks its stage nor fails the report.
+    pub(super) fn warning(
+        &mut self,
+        stage: &str,
+        code: &str,
+        pointer: &str,
+        message: &str,
+        details: Value,
+    ) {
+        self.push(stage, None, "warning", code, pointer, message, details);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn push(
+        &mut self,
+        stage: &str,
+        scene: Option<&str>,
+        severity: &'static str,
+        code: &str,
+        pointer: &str,
+        message: &str,
+        details: Value,
+    ) {
         if self.findings.len() >= MAX_FINDINGS {
             self.truncated = true;
             return;
@@ -159,13 +183,16 @@ impl Report {
             "target" => {
                 json!({"summary":"Use supported content or choose a compatible export host; rerun the original validators after a guarded edit.","command":["engine","inspect","--source-only","--project","PROJECT",scene.unwrap_or("SCENE")],"guide":"docs/project-doctor.md"})
             }
+            "platform" => {
+                json!({"summary":"Fix platform.toml or the game's platform manifest, run engine build (a bindings edit changes the source hash), then rerun doctor.","guide":"docs/project-doctor.md"})
+            }
             _ => {
                 json!({"summary":"Inspect the original source and component contract, then prepare a guarded repair; do not refresh guards blindly.","command":["engine","inspect","--source-only","--project","PROJECT",scene.unwrap_or("SCENE")],"discover":component.as_ref().map(|name|json!({"operation":"get","kind":"component","name":name})),"guide":"docs/agent-quickstart.md"})
             }
         };
         self.findings.push(Finding {
             code: clip(code),
-            severity: "error",
+            severity,
             stage: stage.into(),
             scene: scene.map(str::to_owned),
             entity,

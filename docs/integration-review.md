@@ -61,7 +61,7 @@ stages, with real HTTP asset fetching between them:
 Run the focused native checks first:
 
 ```sh
-cargo test -p engine_runtime --test sessions --test network_world --test network_pages --test network_lifecycle --locked
+cargo test -p engine_runtime --test it --locked -- sessions:: network_world:: network_pages:: network_lifecycle::
 node scripts/check-network-lifecycle.mjs test-results/NEW_DIRECTORY
 ```
 

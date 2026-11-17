@@ -136,9 +136,9 @@ scratch, shared receiver lookup and exact work-count regression checks.
 ## Verification
 
 ```sh
-cargo test -p engine_features --test particles_expansion --test particles --test particles_shapes --locked
-cargo test -p engine_physics -p engine_physics2d --test particle_collisions --locked
-cargo test -p engine_model --test decals --locked
+cargo test -p engine_features --test it --locked -- particles_expansion:: particles:: particles_shapes::
+cargo test -p engine_physics -p engine_physics2d --test it --locked -- particle_collisions::
+cargo test -p engine_model --test it --locked -- decals::
 cargo test -p engine_render --features native --lib --test decal_work --locked -j2
 cargo test -p engine_cli --test project_service decals_and_dormant_mesh_particles --locked
 node scripts/check-particle-collisions.mjs NEW_DIRECTORY engine_physics

@@ -212,7 +212,7 @@ live targets and preview stimulus restoration. Runtime tests cover ordering with
 both physics plugins, rig/IK and world travel. Run:
 
 ```sh
-cargo test -p engine_features --test trails --locked
+cargo test -p engine_features --test it --locked -- trails::
 node crates/engine_features/examples/verify_trails.mjs
 ```
 

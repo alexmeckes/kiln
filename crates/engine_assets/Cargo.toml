@@ -1,5 +1,6 @@
 [package]
 name = "engine_assets"
+autotests = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,3 +22,7 @@ opus-rs = "=0.1.37"
 [dev-dependencies]
 sha2.workspace = true
 wasm-bindgen.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

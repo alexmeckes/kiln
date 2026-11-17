@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://engine.local/schemas/input-tape-1.json",
+  "title": "engine.input-tape@1",
+  "description": "Tick-indexed input a lab run replays through the ordinary input lane in place of live touches (spikes.md 3.4). `frames` are sorted by `tick` with unique ticks (the parsers check the order, which a schema cannot state) and each `input` is an engine_core InputState; a tick with no frame is neutral input, as `engine profile` expands omitted frames. At most 4,096 frames and 2 MiB. With `loop_ticks` the tape repeats for the whole run and every frame tick is below it; without it the tape plays once. Checked by crates/engine_desktop/src/lab_tape.rs (`InputTape::parse`) and scripts/device-lab/device-profile.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "tick_hz", "frames"],
+  "properties": {
+    "format": {"const": "engine.input-tape@1"},
+    "tick_hz": {"const": 60},
+    "loop_ticks": {"type": "integer", "minimum": 1, "maximum": 432000},
+    "frames": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tick", "input"],
+        "properties": {
+          "tick": {"type": "integer", "minimum": 0, "maximum": 431999},
+          "input": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["actions"],
+            "properties": {
+              "actions": {"type": "object"},
+              "messages": {"type": "array", "maxItems": 32}
+            }
+          }
+        }
+      }
+    }
+  }
+}

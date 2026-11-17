@@ -40,7 +40,12 @@ final class Driver: XCTestCase {
     let rect = try XCTUnwrap(viewport["content_rect"] as? [Double])
     let scale = try XCTUnwrap(viewport["scale"] as? Double)
     let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
-    let control = origin.withOffset(CGVector(dx: 95 + rect[0] / scale, dy: 200 + rect[1] / scale))
+    var tap = [95.0, 200.0]
+    if let text = environment["ENGINE_ACCEPTANCE_TAP"] {
+      tap = text.split(separator: ",").compactMap { Double($0) }
+      XCTAssertEqual(tap.count, 2, "ENGINE_ACCEPTANCE_TAP is X,Y")
+    }
+    let control = origin.withOffset(CGVector(dx: tap[0] + rect[0] / scale, dy: tap[1] + rect[1] / scale))
     control.press(forDuration: 0.5)
     let touched = try wait("touched") {
       self.number($0, "touch_events") >= 2 && self.number($0, "action_samples") > 0

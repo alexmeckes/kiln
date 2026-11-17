@@ -23,6 +23,21 @@ pub struct NativeUiImage {
     pub height: u32,
     pub rgba: Vec<u8>,
 }
+impl NativeUiImage {
+    /// F5: what a UI texture that degraded after prepare paints as. It has no pixels, so it is
+    /// exempt from the dimension checks (layout and hit rects stay those of the real image) and
+    /// the painter draws nothing for it.
+    pub fn placeholder() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+        }
+    }
+    pub fn is_placeholder(&self) -> bool {
+        self.rgba.is_empty()
+    }
+}
 pub type NativeUiImages = BTreeMap<String, std::sync::Arc<NativeUiImage>>;
 
 const MAX_DIMENSION: u32 = 4096;
@@ -39,6 +54,24 @@ pub struct NativeUiFrame {
     /// Straight-alpha sRGB pixels, row-major, for the renderer overlay.
     pub rgba: Vec<u8>,
     pub layout: UiLayoutReport,
+    /// Raster pixels per layout point (1 for every `render*` caller and for grid frames, whose
+    /// units are already pixels). `width` and `height` are raster pixels.
+    pub raster_scale: f32,
+    /// Identifies what was painted: equal for two renders of the same state (the second paints
+    /// nothing), different after the display list, an image, or the raster parameters changed.
+    pub paint_key: [u8; 32],
+}
+
+/// How a raster differs from a plain one-pixel-per-point paint. The default is that plain paint.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RasterOptions {
+    /// Text whose `UiTextReport.font` is listed paints with coverage 0 or 255 on integer rows.
+    pub aliased_fonts: BTreeSet<String>,
+    /// `UiImage.texture` values listed are sampled nearest at any scale; others are filtered
+    /// bilinearly when the raster scale is not 1 and `snap` is off.
+    pub nearest_images: BTreeSet<String>,
+    /// Snap rect edges, nine-slice borders and text baselines to whole raster pixels.
+    pub snap: bool,
 }
 
 /// A grid frame above this surface is not expanded on the CPU.
@@ -199,6 +232,8 @@ pub enum TouchPhase {
 }
 
 pub struct NativeUi {
+    paint_epoch: u64,
+    painted_raster: Option<(u32, RasterOptions, u64)>,
     device: Option<engine_features::UiLayoutDevice>,
     bitmap_text_nonintegral: usize,
     grid_frame_oversized: bool,
@@ -225,6 +260,7 @@ pub struct NativeUi {
     key_owner: Option<(String, String)>,
     pending_controls: BTreeMap<String, [f32; 2]>,
     pulses: BTreeSet<String>,
+    back: Option<(String, u64)>,
 }
 
 impl Default for NativeUi {
@@ -266,6 +302,8 @@ impl NativeUi {
     }
     pub fn new() -> Self {
         Self {
+            paint_epoch: 0,
+            painted_raster: None,
             device: None,
             bitmap_text_nonintegral: 0,
             grid_frame_oversized: false,
@@ -291,6 +329,8 @@ impl NativeUi {
                     popups: Default::default(),
                     popup_hover_surfaces: Default::default(),
                 },
+                raster_scale: 1.,
+                paint_key: [0; 32],
             },
             world_projections: BTreeMap::new(),
             scroll: BTreeMap::new(),
@@ -307,6 +347,7 @@ impl NativeUi {
             key_owner: None,
             pending_controls: BTreeMap::new(),
             pulses: BTreeSet::new(),
+            back: None,
         }
     }
 
@@ -396,6 +437,7 @@ impl NativeUi {
         self.released.clear();
         self.pending_controls.clear();
         self.pulses.clear();
+        self.back = None;
     }
 
     pub fn render(
@@ -437,6 +479,31 @@ impl NativeUi {
         )
     }
 
+    /// Lay out in points exactly as `render*` does, then paint at `raster_scale` raster pixels per
+    /// point (`width` and `height` of the frame are raster pixels). A grid frame ignores the
+    /// scale: its units are the pixels. Hit testing and touch stay in points.
+    pub fn render_scaled(
+        &mut self,
+        world: &EngineWorld,
+        size_pt: [u32; 2],
+        raster_scale: f32,
+        options: &RasterOptions,
+        images: &NativeUiImages,
+        projections: &engine_features::UiWorldProjections,
+    ) -> Result<&NativeUiFrame, String> {
+        self.render_raster(
+            world,
+            size_pt,
+            (raster_scale, options),
+            images,
+            projections,
+            self.presentation_started
+                .elapsed()
+                .as_millis()
+                .min(9_007_199_254_740_991) as u64,
+        )
+    }
+
     // Presentation time deliberately follows a monotonic device clock, never
     // simulation ticks: a paused runtime can still reveal a delayed tooltip.
     // Explicit elapsed time keeps the adapter's observation/painting tests exact.
@@ -449,7 +516,29 @@ impl NativeUi {
         projections: &engine_features::UiWorldProjections,
         elapsed_ms: u64,
     ) -> Result<&NativeUiFrame, String> {
+        self.render_raster(
+            world,
+            [width, height],
+            (1., &RasterOptions::default()),
+            images,
+            projections,
+            elapsed_ms,
+        )
+    }
+
+    fn render_raster(
+        &mut self,
+        world: &EngineWorld,
+        [width, height]: [u32; 2],
+        (raster_scale, options): (f32, &RasterOptions),
+        images: &NativeUiImages,
+        projections: &engine_features::UiWorldProjections,
+        elapsed_ms: u64,
+    ) -> Result<&NativeUiFrame, String> {
         Self::validate(world)?;
+        if !raster_scale.is_finite() || raster_scale <= 0. || raster_scale > 16. {
+            return Err("Native UI raster scale must be above 0 and at most 16".into());
+        }
         if width == 0
             || height == 0
             || width > MAX_DIMENSION
@@ -476,6 +565,24 @@ impl NativeUi {
             .grid
             .as_ref()
             .map_or([width, height], |g| g.viewport.map(|v| v as u32));
+        // Grid units are already pixels; everything else paints `raster_scale` per point.
+        let grid_frame = report.grid.is_some();
+        let raster_scale = if grid_frame { 1. } else { raster_scale };
+        let [raster_width, raster_height] = [width, height].map(|points| {
+            if raster_scale == 1. {
+                points
+            } else {
+                (points as f32 * raster_scale - 1e-3).ceil().max(1.) as u32
+            }
+        });
+        // A grid frame keeps its own unbounded-pixel path (`surface_overlay` subsamples it).
+        if !grid_frame
+            && (raster_width > MAX_DIMENSION
+                || raster_height > MAX_DIMENSION
+                || raster_width as usize * raster_height as usize > MAX_PIXELS)
+        {
+            return Err("Native UI raster exceeds 4096 pixels per side or 32 MiB overlay".into());
+        }
         self.released
             .retain(|id, deadline| *deadline > elapsed_ms && report.elements.contains_key(id));
         self.focus_state.focused = self.focused.clone();
@@ -542,7 +649,12 @@ impl NativeUi {
             .collect::<Vec<_>>();
         let bitmap_text = !bitmap_labels.is_empty();
         self.bitmap_text_nonintegral = if report.grid.is_none() {
-            let scale = self.device.as_ref().map_or(1., |d| d.scale);
+            // A device-scale raster is drawn 1:1 (or exactly ×d); a point-sized one is stretched.
+            let scale = if raster_scale == 1. {
+                self.device.as_ref().map_or(1., |d| d.scale)
+            } else {
+                raster_scale
+            };
             bitmap_labels
                 .iter()
                 .filter(|b| (scale * f32::from(b.scale)).fract() != 0.)
@@ -603,8 +715,9 @@ impl NativeUi {
                 let pixels = images
                     .get(&image.texture)
                     .ok_or("UI image was not admitted")?;
-                if image.size != [pixels.width, pixels.height]
-                    || pixels.rgba.len() != pixels.width as usize * pixels.height as usize * 4
+                if !pixels.is_placeholder()
+                    && (image.size != [pixels.width, pixels.height]
+                        || pixels.rgba.len() != pixels.width as usize * pixels.height as usize * 4)
                 {
                     return Err("UI image dimensions differ from immutable texture".into());
                 }
@@ -618,7 +731,7 @@ impl NativeUi {
                 let pixels = images
                     .get(&image.texture)
                     .ok_or("UI face image was not admitted")?;
-                if image.size != [pixels.width, pixels.height] {
+                if !pixels.is_placeholder() && image.size != [pixels.width, pixels.height] {
                     return Err("UI face image dimensions differ".into());
                 }
             }
@@ -626,15 +739,16 @@ impl NativeUi {
                 let atlas = images
                     .get(&bitmap.texture)
                     .ok_or("Bitmap atlas was not admitted")?;
-                if bitmap.size != [atlas.width, atlas.height] {
+                if !atlas.is_placeholder() && bitmap.size != [atlas.width, atlas.height] {
                     return Err("Bitmap atlas dimensions differ".into());
                 }
             }
             if let Some(view) = &resolved.collection {
                 for (id, size) in &view.images {
                     let image = images.get(id).ok_or("Collection image was not admitted")?;
-                    if *size != [image.width, image.height]
-                        || image.rgba.len() != image.width as usize * image.height as usize * 4
+                    if !image.is_placeholder()
+                        && (*size != [image.width, image.height]
+                            || image.rgba.len() != image.width as usize * image.height as usize * 4)
                     {
                         return Err(
                             "Collection image dimensions differ from immutable texture".into()
@@ -955,22 +1069,32 @@ impl NativeUi {
         if self.key_owner.as_ref().is_some_and(|(_, id)| !eligible(id)) {
             self.key_owner = None;
         }
+        let options = RasterOptions {
+            snap: options.snap && !grid_frame,
+            ..options.clone()
+        };
+        let raster = (raster_scale.to_bits(), options, images_fingerprint(images));
         let changed = self.nodes != nodes
-            || self.frame.width != width
-            || self.frame.height != height
+            || self.frame.width != raster_width
+            || self.frame.height != raster_height
+            || self.painted_raster.as_ref() != Some(&raster)
             || self.painted_focus != self.focused
             || self.painted_drag != self.drag.feedback;
         self.nodes = nodes;
         self.frame.layout = report;
         if changed {
-            let mut pixels = vec![0; width as usize * height as usize * 4];
+            let mut pixels = vec![0; raster_width as usize * raster_height as usize * 4];
             let mut ordered: Vec<_> = self.nodes.iter().collect();
             ordered.sort_by_key(|(id, node)| (node.resolved.z_index, *id));
             let mut canvas = Canvas {
                 masks: &[],
-                width,
-                height,
+                width: raster_width,
+                height: raster_height,
                 pixels: &mut pixels,
+                raster: Raster {
+                    scale: raster_scale,
+                    options: &raster.1,
+                },
             };
             for (id, node) in ordered {
                 canvas.masks = &node.resolved.clip_masks;
@@ -1226,10 +1350,15 @@ impl NativeUi {
             }
             self.painted_drag = self.drag.feedback.clone();
             self.frame.bitmap_text = bitmap_text;
-            self.frame.width = width;
-            self.frame.height = height;
+            self.frame.width = raster_width;
+            self.frame.height = raster_height;
+            self.frame.raster_scale = raster_scale;
             self.frame.rgba = pixels;
             self.painted_focus = self.focused.clone();
+            self.paint_epoch += 1;
+            self.frame.paint_key =
+                paint_key(self.paint_epoch, [raster_width, raster_height], &raster);
+            self.painted_raster = Some(raster);
         }
         Ok(&self.frame)
     }
@@ -1675,8 +1804,26 @@ impl NativeUi {
             }
             return true;
         }
+        if code == "Escape"
+            && let Some(modal) = self.frame.layout.routing.active_modal.clone()
+        {
+            // Back: the modal consumes Escape and may pulse its back_action.
+            if down && !repeat {
+                self.back = self
+                    .frame
+                    .layout
+                    .routing
+                    .lifetimes
+                    .get(&modal)
+                    .map(|generation| (modal, *generation));
+            }
+            if down {
+                self.key_owner = None;
+            }
+            return true;
+        }
         let Some(id) = self.focused.clone() else {
-            return self.modal_active();
+            return false;
         };
         match code {
             "Escape" => {
@@ -1822,7 +1969,20 @@ impl NativeUi {
         }
     }
 
+    /// One step's UI input with the whole input lane: 31 messages and 48 KiB.
     pub fn take_input(&mut self, world: &EngineWorld) -> Result<InputState, String> {
+        self.take_input_capped(world, 31, 48 * 1024)
+    }
+
+    /// `take_input` with an explicit message and byte budget for the drag and widget messages.
+    /// MobileCore passes 23 messages and 40 KiB while a host channel is registered (the platform
+    /// reserves 8 messages and 16 KiB, `docs/mobile-hosts.md` B4).
+    pub fn take_input_capped(
+        &mut self,
+        world: &EngineWorld,
+        messages: usize,
+        bytes: usize,
+    ) -> Result<InputState, String> {
         let mut layout = engine_features::resolve_world_ui_layout_projected(
             world,
             &UiLayoutRequest {
@@ -1926,13 +2086,22 @@ impl NativeUi {
                 input.actions.insert(action.clone(), 1.);
             }
         }
+        if let Some((modal, generation)) = self.back.take()
+            && self.frame.layout.routing.active_modal.as_ref() == Some(&modal)
+            && world.entity_lifetime(&modal).map(|l| l.generation) == Some(generation)
+            && let Some(action) = world
+                .get::<engine_features::UiFocusScope>(&modal)
+                .and_then(|scope| scope.back_action.clone())
+        {
+            input.actions.insert(action, 1.);
+        }
         input.messages = self.drag.messages(&self.frame.layout, world.tick());
         let drag_bytes = serde_json::to_vec(&input.messages)
             .map_err(|error| error.to_string())?
             .len();
         input.messages.extend(self.widgets.messages(
-            31 - input.messages.len(),
-            (48 * 1024usize).saturating_sub(drag_bytes),
+            messages.saturating_sub(input.messages.len()),
+            bytes.saturating_sub(drag_bytes),
         )?);
         input.validate()?;
         self.pending_controls.clear();
@@ -2011,14 +2180,102 @@ fn contains(rect: [f32; 4], point: [f32; 2]) -> bool {
         && point[1] < rect[1] + rect[3]
 }
 
+/// What an image fingerprint hashes: the admitted pixels' identity, not their bytes (images
+/// are immutable once admitted; a re-admission is a new allocation).
+fn images_fingerprint(images: &NativeUiImages) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for (name, image) in images {
+        (
+            name,
+            std::sync::Arc::as_ptr(image) as usize,
+            image.width,
+            image.height,
+        )
+            .hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn paint_key(epoch: u64, size: [u32; 2], raster: &(u32, RasterOptions, u64)) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(epoch.to_le_bytes());
+    for value in size {
+        hash.update(value.to_le_bytes());
+    }
+    hash.update(raster.0.to_le_bytes());
+    hash.update([u8::from(raster.1.snap)]);
+    for names in [&raster.1.aliased_fonts, &raster.1.nearest_images] {
+        for name in names {
+            hash.update((name.len() as u32).to_le_bytes());
+            hash.update(name.as_bytes());
+        }
+        hash.update([0xff]);
+    }
+    hash.update(raster.2.to_le_bytes());
+    hash.finalize().into()
+}
+
+/// The painter's scale. Callers give every coordinate in layout points; the canvas converts
+/// to raster pixels where it touches them.
+#[derive(Clone, Copy)]
+struct Raster<'a> {
+    scale: f32,
+    options: &'a RasterOptions,
+}
+#[cfg(test)]
+static PLAIN_OPTIONS: RasterOptions = RasterOptions {
+    aliased_fonts: BTreeSet::new(),
+    nearest_images: BTreeSet::new(),
+    snap: false,
+};
+#[cfg(test)]
+impl Raster<'static> {
+    const PLAIN: Self = Self {
+        scale: 1.,
+        options: &PLAIN_OPTIONS,
+    };
+}
+impl Raster<'_> {
+    /// A rectangle in raster pixels. Plain paint (scale 1, no snapping) returns it untouched.
+    fn rect(&self, rect: [f32; 4]) -> [f32; 4] {
+        let s = self.scale;
+        if s == 1. && !self.options.snap {
+            return rect;
+        }
+        let snap = |v: f32| if self.options.snap { v.round() } else { v };
+        let (x0, y0) = (snap(rect[0] * s), snap(rect[1] * s));
+        let (x1, y1) = (snap((rect[0] + rect[2]) * s), snap((rect[1] + rect[3]) * s));
+        [x0, y0, x1 - x0, y1 - y0]
+    }
+    fn aliased(&self, font: &str) -> bool {
+        self.options.aliased_fonts.contains(font)
+    }
+    /// Text rows land on whole raster pixels in snapped and aliased painting.
+    fn baseline(&self, y: f32, aliased: bool) -> f32 {
+        let y = y * self.scale;
+        if self.options.snap || aliased {
+            y.round()
+        } else {
+            y
+        }
+    }
+    fn linear(&self, texture: &str) -> bool {
+        self.scale != 1. && !self.options.snap && !self.options.nearest_images.contains(texture)
+    }
+}
+
 struct Canvas<'a> {
     width: u32,
     height: u32,
     pixels: &'a mut [u8],
     masks: &'a [engine_features::UiResolvedMask],
+    raster: Raster<'a>,
 }
 impl Canvas<'_> {
     fn clear_region(&mut self, rect: [f32; 4], clip: [f32; 4]) {
+        let (rect, clip) = (self.raster.rect(rect), self.raster.rect(clip));
         let left = rect[0].max(clip[0]).max(0.).floor() as u32;
         let top = rect[1].max(clip[1]).max(0.).floor() as u32;
         let right = (rect[0] + rect[2])
@@ -2036,7 +2293,7 @@ impl Canvas<'_> {
                 let point = [x as f32 + 0.5, y as f32 + 0.5];
                 if contains(rect, point)
                     && contains(clip, point)
-                    && engine_features::ui_masks_contain(self.masks, point)
+                    && engine_features::ui_masks_contain(self.masks, self.point(point))
                 {
                     let start = ((y * self.width + x) * 4) as usize;
                     self.pixels[start..start + 4].fill(0);
@@ -2044,8 +2301,15 @@ impl Canvas<'_> {
             }
         }
     }
+    /// A raster-pixel position in layout points, for masks.
+    fn point(&self, point: [f32; 2]) -> [f32; 2] {
+        point.map(|v| v / self.raster.scale)
+    }
     fn pixel(&mut self, x: u32, y: u32, color: [f32; 4], coverage: f32) {
-        if !engine_features::ui_masks_contain(self.masks, [x as f32 + 0.5, y as f32 + 0.5]) {
+        if !engine_features::ui_masks_contain(
+            self.masks,
+            self.point([x as f32 + 0.5, y as f32 + 0.5]),
+        ) {
             return;
         }
         let offset = ((y * self.width + x) * 4) as usize;
@@ -2086,6 +2350,7 @@ impl Canvas<'_> {
         if color[3] == 0. {
             return;
         }
+        let (rect, clip) = (self.raster.rect(rect), self.raster.rect(clip));
         let [x, y, end_x, end_y] = self.bounds(rect, clip);
         for py in y..end_y {
             for px in x..end_x {
@@ -2121,24 +2386,36 @@ impl Canvas<'_> {
         clip: [f32; 4],
         solid: bool,
     ) {
+        if image.is_placeholder() {
+            return;
+        }
+        // Glyph atlases (`solid` effects and bitmap fonts) are always sampled nearest.
+        let linear = !solid && self.raster.linear(&report.texture);
+        let clip = self.raster.rect(clip);
         for quad in &report.quads {
             let [qx, qy, w, h] = quad.rect;
-            let rect = [origin[0] + qx, origin[1] + qy, w, h];
+            let rect = self.raster.rect([origin[0] + qx, origin[1] + qy, w, h]);
+            let (w, h) = (rect[2], rect[3]);
             let [x, y, ex, ey] = self.bounds(rect, clip);
             for py in y..ey {
                 for px in x..ex {
                     let u = ((px as f32 + 0.5 - rect[0]) / w).clamp(0., 0.999999);
                     let v = ((py as f32 + 0.5 - rect[1]) / h).clamp(0., 0.999999);
-                    let sx = (quad.source[0] + u * quad.source[2]).floor() as u32;
-                    let sy = (quad.source[1] + v * quad.source[3]).floor() as u32;
-                    let offset = ((sy.min(image.height - 1) * image.width
-                        + sx.min(image.width - 1))
-                        * 4) as usize;
+                    let texel = if linear {
+                        bilinear(image, quad.source, [u, v])
+                    } else {
+                        let sx = (quad.source[0] + u * quad.source[2]).floor() as u32;
+                        let sy = (quad.source[1] + v * quad.source[3]).floor() as u32;
+                        let offset = ((sy.min(image.height - 1) * image.width
+                            + sx.min(image.width - 1))
+                            * 4) as usize;
+                        std::array::from_fn(|i| image.rgba[offset + i] as f32 / 255.)
+                    };
                     let color = std::array::from_fn(|i| {
                         if solid && i < 3 {
                             report.tint[i]
                         } else {
-                            image.rgba[offset + i] as f32 / 255. * report.tint[i]
+                            texel[i] * report.tint[i]
                         }
                     });
                     let coverage = ((px as f32 + 1.)
@@ -2163,17 +2440,22 @@ impl Canvas<'_> {
         face: &Face<'_>,
         origin: [f32; 2],
         clip: [f32; 4],
+        aliased: bool,
     ) -> Result<(), String> {
+        let s = self.raster.scale;
         for glyph in &report.glyphs {
             let mut outline = Outline::new(
-                [origin[0] + glyph.position[0], origin[1] + glyph.position[1]],
-                glyph.scale,
+                [
+                    (origin[0] + glyph.position[0]) * s,
+                    self.raster.baseline(origin[1] + glyph.position[1], aliased),
+                ],
+                glyph.scale * s,
             );
             face.outline_glyph(ttf_parser::GlyphId(glyph.glyph), &mut outline);
             if outline.overflow {
                 return Err("Native shaped glyph exceeds 8192 edges".into());
             }
-            self.outline(&outline, clip, glyph.color);
+            self.outline(&outline, clip, glyph.color, aliased);
         }
         for decoration in &report.decorations {
             let mut rect = decoration.rect;
@@ -2189,6 +2471,8 @@ impl Canvas<'_> {
         origin: [f32; 2],
         clip: [f32; 4],
     ) -> Result<(), String> {
+        let aliased = self.raster.aliased(&report.font);
+        let s = self.raster.scale;
         for fragment in &report.fragments {
             let mut face =
                 Face::parse(ui_font_bytes(fragment.italic), 0).map_err(|e| e.to_string())?;
@@ -2208,12 +2492,13 @@ impl Canvas<'_> {
                     .glyph_index(character)
                     .or_else(|| face.glyph_index('\u{fffd}'))
                     .ok_or("Native font has no replacement glyph")?;
-                let mut outline = Outline::new([x, baseline], scale);
+                let mut outline =
+                    Outline::new([x * s, self.raster.baseline(baseline, aliased)], scale * s);
                 face.outline_glyph(glyph, &mut outline);
                 if outline.overflow {
                     return Err("Native font glyph exceeds 8192 outline edges".into());
                 }
-                self.outline(&outline, clip, fragment.color);
+                self.outline(&outline, clip, fragment.color, aliased);
                 x += f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale
                     + report.letter_spacing;
             }
@@ -2233,10 +2518,12 @@ impl Canvas<'_> {
         Ok(())
     }
 
-    fn outline(&mut self, outline: &Outline, clip: [f32; 4], color: [f32; 4]) {
+    /// `outline` is already in raster pixels; `clip` is in points.
+    fn outline(&mut self, outline: &Outline, clip: [f32; 4], color: [f32; 4], aliased: bool) {
         if outline.edges.is_empty() || color[3] == 0. {
             return;
         }
+        let clip = self.raster.rect(clip);
         let [min, max] = outline.bounds;
         let [x, y, end_x, end_y] =
             self.bounds([min[0], min[1], max[0] - min[0], max[1] - min[1]], clip);
@@ -2282,11 +2569,50 @@ impl Canvas<'_> {
             }
             for (column, coverage) in coverage.iter().enumerate() {
                 if *coverage > 0. {
-                    self.pixel(x + column as u32, py, color, coverage.min(1.));
+                    let coverage = coverage.min(1.);
+                    if aliased {
+                        if coverage >= 0.5 {
+                            self.pixel(x + column as u32, py, color, 1.);
+                        }
+                    } else {
+                        self.pixel(x + column as u32, py, color, coverage);
+                    }
                 }
             }
         }
     }
+}
+
+/// Bilinear sample of a quad's source rectangle at `uv` (0..1 across the quad), clamped to the
+/// rectangle so a nine-slice neighbour never bleeds in, interpolated premultiplied.
+fn bilinear(image: &NativeUiImage, source: [f32; 4], uv: [f32; 2]) -> [f32; 4] {
+    let at = |texel: [u32; 2]| -> [f32; 4] {
+        let x = texel[0].min(image.width - 1);
+        let y = texel[1].min(image.height - 1);
+        let offset = ((y * image.width + x) * 4) as usize;
+        std::array::from_fn(|i| image.rgba[offset + i] as f32 / 255.)
+    };
+    let position: [f32; 2] = std::array::from_fn(|i| source[i] + uv[i] * source[2 + i] - 0.5);
+    let low: [f32; 2] = std::array::from_fn(|i| source[i].max(0.));
+    let high: [f32; 2] = std::array::from_fn(|i| (source[i] + source[2 + i] - 1.).max(low[i]));
+    let first: [f32; 2] = std::array::from_fn(|i| position[i].floor().clamp(low[i], high[i]));
+    let second: [f32; 2] = std::array::from_fn(|i| (first[i] + 1.).min(high[i]));
+    let weight: [f32; 2] = std::array::from_fn(|i| (position[i] - first[i]).clamp(0., 1.));
+    let mut sum = [0f32; 4];
+    for (dx, wx) in [(first[0], 1. - weight[0]), (second[0], weight[0])] {
+        for (dy, wy) in [(first[1], 1. - weight[1]), (second[1], weight[1])] {
+            let texel = at([dx as u32, dy as u32]);
+            let w = wx * wy;
+            for channel in 0..3 {
+                sum[channel] += texel[channel] * texel[3] * w;
+            }
+            sum[3] += texel[3] * w;
+        }
+    }
+    if sum[3] <= 0. {
+        return [0.; 4];
+    }
+    [sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3], sum[3]]
 }
 
 /// Font curves are flattened only for painting, never measurement. Fixed
@@ -2393,6 +2719,7 @@ mod tests {
         builder
             .register_action("confirm", "Confirm", 0., 1.)
             .unwrap();
+        builder.register_action("back", "Back", 0., 1.).unwrap();
         builder.build(serde_json::from_value(json!({"schema_version":1,"id":"d2000000-0000-4000-8000-000000000099","label":"Native UI fixture","entities":{
             BUTTON:{"label":"Button","parent":null,"components":{
                 UI:{"kind":"button","text":"Native button","rect":[8,8,180,48],"background":[0.1,0.2,0.3,0.8],"action":"confirm"},
@@ -2450,6 +2777,64 @@ mod tests {
             .filter(|message| message.channel == engine_features::UI_DRAG_CHANNEL)
             .map(|message| message.payload["kind"].as_str().unwrap())
             .collect()
+    }
+
+    /// MH-09a: a drag in flight and more pending widget edits than the 23-message cap admits
+    /// beside a host channel; the capped frame, the capture reset and a full platform batch
+    /// (8 messages, 16 KiB) fill the 32-message lane exactly and step.
+    #[test]
+    fn capped_frame_with_a_drag_leaves_room_for_the_platform_batch() {
+        let mut engine = drag_engine()
+            .edited_candidate(|world| {
+                for n in 0..30u32 {
+                    world.spawn(
+                        &format!("d2000000-0000-4000-8000-0000000001{n:02}"),
+                        engine_model::EntityDef {
+                            label: "Text".into(),
+                            parent: None,
+                            components: [
+                                (
+                                    UI.into(),
+                                    json!({"rect":[(n % 10) * 31, 125 + (n / 10) * 15, 30, 14]}),
+                                ),
+                                (
+                                    engine_features::UI_WIDGET.into(),
+                                    json!({"control":{"kind":"text_entry","initial":"","max_bytes":64}}),
+                                ),
+                                (UI_TEXT.into(), json!({})),
+                            ]
+                            .into(),
+                        },
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let mut ui = NativeUi::new();
+        ui.render(engine.world(), 320, 180).unwrap();
+        for _ in 0..40 {
+            ui.key("Tab", true, false, false);
+            ui.text_input("x");
+        }
+        ui.pointer_move([20., 90.]);
+        assert!(ui.pointer_button(true));
+        ui.pointer_move([205., 90.]);
+        let frame = ui.take_input_capped(engine.world(), 23, 40 * 1024).unwrap();
+        let bytes = serde_json::to_vec(&frame.messages).unwrap().len();
+        assert_eq!(frame.messages.len(), 23, "more than 23 were pending");
+        assert!(bytes <= 40 * 1024, "{bytes}");
+        assert!(!drag_kinds(&frame).is_empty(), "the drag rides first");
+        let mut lane = vec![engine_core::input_contexts::capture_reset_message()];
+        lane.extend((0..8).map(|n| engine_core::InputMessage {
+            channel: "engine.platform@1".into(),
+            entity: DRAG_SOURCE.into(),
+            payload: json!({"pad": "p".repeat(1900), "n": n}),
+        }));
+        let mut full = frame.clone();
+        full.messages.extend(lane);
+        assert_eq!(full.messages.len(), 32);
+        full.validate().expect("the full lane validates");
+        engine.step(frame).expect("the capped frame steps");
     }
 
     #[test]
@@ -2698,6 +3083,181 @@ mod tests {
         ui.render(outer.world(), 400, 240).unwrap();
         ui.render(engine.world(), 400, 240).unwrap();
         assert_eq!(ui.focused(), None);
+    }
+
+    const BACK_MODAL: &str = "d2000000-0000-4000-8000-000000000030";
+
+    fn back_modal(
+        engine: &engine_core::Engine,
+        scope: serde_json::Value,
+        drag: bool,
+    ) -> engine_core::Engine {
+        engine
+            .edited_candidate(|world| {
+                world.spawn(
+                    BACK_MODAL,
+                    engine_model::EntityDef {
+                        label: "Back modal".into(),
+                        parent: None,
+                        components: [
+                            (UI.into(), if drag { json!({"kind":"panel","rect":[0,0,320,180]}) } else { json!({"kind":"button","text":"Modal","rect":[0,0,320,180],"action":"confirm"}) }),
+                            (engine_features::UI_FOCUS_SCOPE.into(), scope),
+                        ]
+                        .into(),
+                    },
+                )?;
+                if drag {
+                    for (id, rect, declaration) in [
+                        (DRAG_SOURCE, [8, 75, 80, 40], (engine_features::UI_DRAG_SOURCE, json!({"payload":{"kind":"fixture","value":"card"},"threshold":8}))),
+                        (DROP_TARGET, [180, 75, 100, 40], (engine_features::UI_DROP_TARGET, json!({"accepts":["fixture"]}))),
+                    ] {
+                        world.spawn(
+                            id,
+                            engine_model::EntityDef {
+                                label: "Drag surface".into(),
+                                parent: None,
+                                components: [
+                                    (UI.into(), json!({"kind":"panel","rect":rect})),
+                                    (UI_LAYOUT.into(), json!({"parent":BACK_MODAL})),
+                                    (declaration.0.into(), declaration.1),
+                                ]
+                                .into(),
+                            },
+                        )?;
+                    }
+                }
+                Ok(())
+            })
+            .unwrap()
+    }
+
+    fn esc(ui: &mut NativeUi) -> bool {
+        let down = ui.key("Escape", true, false, false);
+        ui.key("Escape", false, false, false) && down
+    }
+
+    #[test]
+    fn modal_back_pulses_its_action_for_one_tick_and_clear_drops_it() {
+        let modal = back_modal(&engine(), json!({"back_action":"back"}), false);
+        let mut ui = NativeUi::new();
+        ui.render(modal.world(), 400, 240).unwrap();
+        assert!(esc(&mut ui));
+        assert_eq!(ui.take_input(modal.world()).unwrap().actions["back"], 1.);
+        assert!(
+            !ui.take_input(modal.world())
+                .unwrap()
+                .actions
+                .contains_key("back")
+        );
+        assert!(ui.key("Escape", true, true, false));
+        assert!(ui.key("Escape", false, false, false));
+        assert!(
+            !ui.take_input(modal.world())
+                .unwrap()
+                .actions
+                .contains_key("back")
+        );
+        assert!(ui.key("Escape", true, false, false));
+        ui.clear_input();
+        assert!(
+            !ui.take_input(modal.world())
+                .unwrap()
+                .actions
+                .contains_key("back")
+        );
+    }
+
+    #[test]
+    fn modal_back_with_focused_control_pulses_and_keeps_focus() {
+        let modal = back_modal(
+            &engine(),
+            json!({"back_action":"back","default_focus":BACK_MODAL}),
+            false,
+        );
+        let mut ui = NativeUi::new();
+        ui.render(modal.world(), 400, 240).unwrap();
+        assert_eq!(ui.focused(), Some(BACK_MODAL));
+        assert!(esc(&mut ui));
+        assert_eq!(ui.focused(), Some(BACK_MODAL));
+        assert_eq!(ui.take_input(modal.world()).unwrap().actions["back"], 1.);
+    }
+
+    #[test]
+    fn modal_back_never_pulses_for_a_captured_drag_or_a_modal_without_back_action() {
+        let modal = back_modal(&engine(), json!({"back_action":"back"}), true);
+        let mut ui = NativeUi::new();
+        ui.render(modal.world(), 320, 180).unwrap();
+        ui.pointer_move([20., 90.]);
+        ui.pointer_button(true);
+        ui.pointer_move([205., 90.]);
+        let started = ui.take_input(modal.world()).unwrap();
+        assert!(drag_kinds(&started).contains(&"start"));
+        assert!(ui.drag.captured());
+        assert!(esc(&mut ui));
+        let input = ui.take_input(modal.world()).unwrap();
+        assert!(drag_kinds(&input).contains(&"cancel"));
+        assert!(!input.actions.contains_key("back"));
+        let plain = back_modal(&engine(), json!({}), false);
+        ui.render(plain.world(), 400, 240).unwrap();
+        assert!(esc(&mut ui));
+        assert!(ui.take_input(plain.world()).unwrap().actions.is_empty());
+    }
+
+    #[test]
+    fn modal_back_is_dropped_when_the_modal_changes_and_works_before_a_repaint() {
+        let base = engine();
+        let modal = back_modal(&base, json!({"back_action":"back"}), false);
+        let mut ui = NativeUi::new();
+        ui.render(modal.world(), 400, 240).unwrap();
+        assert!(esc(&mut ui));
+        let closed = modal
+            .edited_candidate(|world| {
+                world
+                    .get_mut::<engine_features::UiFocusScope>(BACK_MODAL)
+                    .unwrap()
+                    .active = false;
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            !ui.take_input(closed.world())
+                .unwrap()
+                .actions
+                .contains_key("back")
+        );
+        assert!(!ui.modal_active());
+        ui.render(modal.world(), 400, 240).unwrap();
+        assert!(esc(&mut ui));
+        let replaced = modal
+            .edited_candidate(|world| {
+                world.despawn(BACK_MODAL)?;
+                world.spawn(
+                    BACK_MODAL,
+                    engine_model::EntityDef {
+                        label: "Back modal".into(),
+                        parent: None,
+                        components: [
+                            (UI.into(), json!({"kind":"button","text":"Modal","rect":[0,0,320,180],"action":"confirm"})),
+                            (engine_features::UI_FOCUS_SCOPE.into(), json!({"back_action":"back"})),
+                        ]
+                        .into(),
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            !ui.take_input(replaced.world())
+                .unwrap()
+                .actions
+                .contains_key("back")
+        );
+        // The modal became active in a take_input with no paint after it.
+        let mut ui = NativeUi::new();
+        ui.render(base.world(), 400, 240).unwrap();
+        ui.take_input(modal.world()).unwrap();
+        assert!(esc(&mut ui));
+        assert_eq!(ui.take_input(modal.world()).unwrap().actions["back"], 1.);
     }
 
     #[cfg(feature = "native")]
@@ -3052,3 +3612,7 @@ mod collection_tests;
 #[cfg(test)]
 #[path = "native_ui_grid_tests.rs"]
 mod grid_tests;
+
+#[cfg(test)]
+#[path = "native_ui_raster_tests.rs"]
+mod raster_tests;

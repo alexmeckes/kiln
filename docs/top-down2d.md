@@ -137,7 +137,7 @@ parented motion, initial overlap, slide-budget exhaustion, invalid ownership and
 tampered saves:
 
 ```sh
-cargo test -p engine_physics2d --test top_down --locked
+cargo test -p engine_physics2d --test it --locked -- top_down::
 node crates/engine_physics2d/examples/verify_physics2d.mjs
 ```
 

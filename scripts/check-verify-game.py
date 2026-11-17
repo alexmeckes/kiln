@@ -56,6 +56,12 @@ class FakeRunner(workflow.Runner):
         self.calls.append(name)
         self.stage = name
         if name == "test":
+            if self.fault == "runner_log":
+                log = self.args.project / "test-results" / "proof" / "verify.log"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text("line\n")
+                with log.open("a") as handle:
+                    handle.write("more\n")
             if self.fault == "source_edit":
                 (self.args.project / "test.json").write_text('{"changed":true}')
             output = self.args.output / "test"
@@ -217,6 +223,37 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse((self.output / 'player').exists())
         self.assertFalse((self.output / 'browser').exists())
         self.assertEqual(runner.calls, ['preflight', 'ui-policy', 'suite', 'native-feedback', 'suite-after-native', 'build', 'doctor', 'discovery', 'suite-after-build', 'test', 'before-ui', 'ui', 'before-simulation', 'simulation', 'final-status'])
+
+    def test_logs_under_test_results_are_not_source_inputs(self):
+        self.args.mode = 'iteration'
+        runner = FakeRunner(self.args, 'runner_log')
+        runner.run()
+        self.assertTrue(runner.summary()['passed'])
+        self.assertTrue((self.project / 'test-results' / 'proof' / 'verify.log').is_file())
+        guard = json.loads((self.output / 'source-guard.json').read_text())
+        self.assertFalse(any(key.startswith('test-results') for key in guard))
+
+    def test_inventory_skips_test_results_but_keeps_bounds_and_symlink_refusal(self):
+        root = Path(self.temp.name) / 'inv'
+        (root / 'test-results' / 'kstages').mkdir(parents=True)
+        (root / 'main.json').write_text('{}')
+        for i in range(10001):
+            (root / 'test-results' / 'kstages' / f's{i}.json').write_text('{}')
+        self.assertEqual(list(workflow.inventory(root)), ['main.json'])
+        (root / 'test-results' / 'link').symlink_to(root / 'main.json')
+        self.assertEqual(list(workflow.inventory(root)), ['main.json'])
+        (root / 'authored').mkdir()
+        (root / 'authored' / 'link').symlink_to(root / 'main.json')
+        with self.assertRaises(workflow.Failure) as raised:
+            workflow.inventory(root)
+        self.assertEqual(raised.exception.evidence['code'], 'source_symlink')
+        many = Path(self.temp.name) / 'many'
+        many.mkdir()
+        for i in range(10001):
+            (many / f'a{i}.json').write_text('{}')
+        with self.assertRaises(workflow.Failure) as raised:
+            workflow.inventory(many)
+        self.assertEqual(raised.exception.evidence['code'], 'source_limit')
 
     def test_iteration_rejects_failures_including_edits_during_simulation(self):
         self.args.mode = 'iteration'

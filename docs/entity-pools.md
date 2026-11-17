@@ -96,7 +96,7 @@ scene resources/components, not session transfers or durable progress saves.
 
 ```sh
 cargo test -p engine_core --test entity_pools --test entity_lifecycle --locked -j2
-cargo test -p engine_runtime --test entity_pools --locked -j2
+cargo test -p engine_runtime --test it --locked -j2 -- entity_pools::
 node scripts/check-entity-pools.mjs test-results/NEW-POOL-PROOF
 ```
 

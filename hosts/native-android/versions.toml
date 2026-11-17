@@ -1,0 +1,20 @@
+# Pins of the Android host template (`native-android@0`). `engine export` reads this file,
+# renders the values into the Gradle project and records them in `export-manifest.json`.
+# AGP 8.13.0 is the oldest AGP whose compatibility table lists API 36.1; it needs Gradle 8.13.
+gradle = "8.13"
+agp = "8.13.0"
+compile_sdk = 36
+target_sdk = 36
+min_sdk = 26
+build_tools = "36.1.0"
+ndk = "29.0.14206865"
+jdk = "17"
+# MH-04a (I-MH2): the Kotlin shell. Kotlin, activity, core and core-splashscreen are the versions
+# already in the Gradle cache; the test artifacts are the ones I-MH2 allows.
+kotlin = "2.1.21"
+activity = "1.8.1"
+core = "1.15.0"
+core_splashscreen = "1.0.1"
+junit = "4.13.2"
+test_runner = "1.6.2"
+test_ext_junit = "1.2.1"

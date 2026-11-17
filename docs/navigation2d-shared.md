@@ -130,8 +130,8 @@ later real gameplay boundary, under the ordinary live-grid travel rules.
 ## Checks
 
 ```sh
-cargo test -p engine_features --test navigation2d_destination_field --locked
-cargo test -p engine_physics2d --test navigation2d --test navigation2d_budgeted --test navigation2d_shared --test navigation2d_shared_fixture --locked
+cargo test -p engine_features --test it --locked -- navigation2d_destination_field::
+cargo test -p engine_physics2d --test it --locked -- navigation2d:: navigation2d_budgeted:: navigation2d_shared:: navigation2d_shared_fixture::
 node scripts/check-navigation2d-shared.mjs test-results/shared-navigation-NEW
 ```
 

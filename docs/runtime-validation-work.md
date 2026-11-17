@@ -39,7 +39,7 @@ Run focused correctness checks first:
 cargo test --locked -j2 -p engine_core --test canonical_hash
 cargo test --locked -j2 -p engine_core --test canonical_hash --features serde_json/preserve_order
 cargo test --locked -j2 -p engine_features --lib sprite_animation::live_validation
-cargo test --locked -j2 -p engine_features --test sprite_animation --test runtime_tweens
+cargo test --locked -j2 -p engine_features --test it -- sprite_animation:: runtime_tweens::
 ```
 
 The hash test compares against a frozen implementation of the old encoding,

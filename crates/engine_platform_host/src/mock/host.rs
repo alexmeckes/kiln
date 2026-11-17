@@ -22,10 +22,13 @@ pub fn host_ms_of_tick(tick: u64) -> u64 {
 }
 
 /// The grants a world's history holds, for the harness's oracles: reward `(instance, seq)`
-/// pairs and the number of times each transaction id was granted.
+/// pairs, the `(session, request)` of each show a granted reward named, and the number of
+/// times each transaction id was granted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lineage {
     pub rewards: BTreeSet<(Uuid, u64)>,
+    /// EI-442: one ad show is granted at most once per timeline (J1).
+    pub reward_shows: BTreeSet<(Uuid, u64)>,
     pub transactions: BTreeMap<String, u32>,
 }
 
@@ -36,11 +39,6 @@ pub struct SavedProgress {
     /// Newer saves have higher numbers.
     pub generation: u64,
     pub lineage: Lineage,
-    /// The view of a save whose write completed but whose commit the process never reported
-    /// (killed in between). The slot is restorable all the same, so the shell reports the
-    /// commit with this view when it restores from it; until then the journal does not know
-    /// the slot and would compact past its mark (J5).
-    pub unreported_commit: Option<DurableView>,
 }
 /// An exact checkpoint and the build that wrote it.
 #[derive(Clone)]
@@ -49,6 +47,8 @@ pub struct SavedExact {
     pub build: usize,
     pub generation: u64,
     pub lineage: Lineage,
+    /// The durable view of the checkpointed world, for the J5 oracle's exact-slot bound.
+    pub view: Option<DurableView>,
 }
 
 /// Everything a device keeps when a process dies: the journal file, up to four progress

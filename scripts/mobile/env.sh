@@ -2,8 +2,8 @@
 # Phone bring-up environment (SPK-1). Source it from zsh or bash, from any engine worktree:
 #     . scripts/mobile/env.sh
 # It exports the names plan/runner-env.sh exports (same values by default; a value already set in the
-# shell wins for ANDROID_HOME, ANDROID_NDK_HOME, JAVA_HOME, WASM_BINDGEN, HL, SIM_UDID and AVD), its six
-# hk_* helpers (defined, never run here), and ENGINE_ANDROID_BUILD_TOOLS / ENGINE_ANDROID_PLATFORM: the highest installed
+# shell wins for ANDROID_HOME, ANDROID_NDK_HOME, JAVA_HOME, WASM_BINDGEN, HL, SIM_UDID, HK_SIM_UDID, AVD
+# and the sccache names), its seven hk_* helpers (defined, never run here), and ENGINE_ANDROID_BUILD_TOOLS / ENGINE_ANDROID_PLATFORM: the highest installed
 # build-tools >= 35.0.0 and platform >= android-35 (scripts/mobile/android_sdk.py; REL-1 moves the Gradle
 # host to 36 while the APK keeps targetSdk 35). It installs nothing.
 #     scripts/mobile/env.sh --check
@@ -30,6 +30,7 @@ export WASM_BINDGEN="${WASM_BINDGEN:-$_hk_root/tools/wasm-bindgen-0.2.129/bin/wa
 export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
 export HL="${HL:-$_hk_root/plan/heavy_lock.py}"
 export SIM_UDID="${SIM_UDID:-61C164D3-4E15-4F30-B277-E87E5E5BE7FE}"   # the developer's booted iPhone 17 Simulator: never boot, erase or shut down
+export HK_SIM_UDID="${HK_SIM_UDID:-C9E101A0-C357-4561-8CC6-54A6AECA01AC}"   # the program's own iPhone 17 Simulator (hk_iphone17): boot it only under its device lock, never erase
 export AVD="${AVD:-hk_pixel8}"                                        # the program's own lock-free test AVD (android-36 Pixel 8): start it with -no-window -no-snapshot-save
 _hk_ndk_bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$_hk_ndk_bin/aarch64-linux-android26-clang"
@@ -38,6 +39,12 @@ export CXX_aarch64_linux_android="$_hk_ndk_bin/aarch64-linux-android26-clang++"
 export AR_aarch64_linux_android="$_hk_ndk_bin/llvm-ar"
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
 export BLENDER=/Applications/Blender.app/Contents/MacOS/Blender
+# The build cache, as plan/runner-env.sh sets it once sccache is installed. sccache hashes every CARGO_*
+# variable, so this shell shares cache entries with the lanes only when CARGO_NET_OFFLINE matches too.
+if [ -x /opt/homebrew/bin/sccache ]; then
+  export RUSTC_WRAPPER="${RUSTC_WRAPPER:-/opt/homebrew/bin/sccache}" SCCACHE_DIR="${SCCACHE_DIR:-$_hk_root/.sccache}"
+  export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-20G}" CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE:-true}"
+fi
 
 # Which build-tools and platform package-android.py and the doctor will use (an exported override wins).
 _hk_choice="$(python3 "$_hk_dir/android_sdk.py" 2>/dev/null)"
@@ -85,6 +92,16 @@ hk_wait_emulator() {
   done
   echo "emulator not booted yet" >&2; return 1
 }
+# hk_build CMD...: run one compile under a build-pool slot of $HL (HK_WAIT_MAX=200 for a foreground call;
+# exit 75 means busy, retry). Exported in bash so a wrapped `sh -c` chain can call it.
+hk_build() {
+  if [ -n "${HK_WAIT_MAX:-}" ]; then
+    python3 "$HL" run --pool build --wait-max "$HK_WAIT_MAX" --label "${HK_LABEL:-hk_build}" -- "$@"
+  else
+    python3 "$HL" run --pool build --label "${HK_LABEL:-hk_build}" -- "$@"
+  fi
+}
+[ -n "${BASH_VERSION:-}" ] && export -f hk_build
 
 _hk_status=
 case "${1:-}" in

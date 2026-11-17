@@ -123,7 +123,7 @@ checks prefix observations at boundaries, decimal cell sizes and distant origins
 Scene admission checks joint source/frame bounds and complete-grid capacity.
 
 ```sh
-cargo test -p engine_features --test navigation2d --test grid --locked
+cargo test -p engine_features --test it --locked -- navigation2d:: grid::
 node crates/engine_features/examples/verify_navigation2d.mjs
 ```
 

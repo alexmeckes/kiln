@@ -1,12 +1,13 @@
 //! Host-only immutable resource residency. Workers never touch simulation or GPU
 //! state. Tickets retain their reservations until joined, even after cancellation.
+use super::presentation_faults::{self, Shared as Faults};
 use crate::{
     Result, VerifiedPackage,
     native_audio::{NativeAudio, NativeAudioAssets, PreparedClip},
 };
 use engine_assets::resource_loading::{Budget, Request, ResourceLedger, Ticket};
 use engine_core::Engine;
-use engine_render::{PreparedMesh, PreparedTexture, SceneRenderer};
+use engine_render::{PreparedMesh, PreparedTexture, RenderStatus, SceneRenderer};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -42,7 +43,7 @@ pub(super) struct Resources {
     package: Arc<VerifiedPackage>,
     assets: BTreeMap<String, Asset>,
     dependencies: BTreeMap<String, BTreeSet<String>>,
-    #[cfg_attr(not(feature = "native"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "native", feature = "mobile")), allow(dead_code))]
     audio_metadata: NativeAudioAssets,
     audio_reservations: BTreeMap<String, u64>,
     pub ledger: ResourceLedger,
@@ -58,9 +59,24 @@ pub(super) struct Resources {
     reported_audio_failures: BTreeSet<String>,
     pub max_upload_ms: f64,
     pub loads: BTreeMap<String, u64>,
+    /// F5: with a fault set, a presentation fault degrades the resource instead of failing the
+    /// caller. Without one (the desktop window) every error stays fatal.
+    degrade: Option<Faults>,
+    /// Kinds of ids a frame referenced, for the log line of an id the package does not hold.
+    hints: BTreeMap<String, &'static str>,
 }
 impl Resources {
+    #[cfg_attr(not(feature = "native"), allow(dead_code))]
     pub fn new(package: VerifiedPackage) -> Result<Self> {
+        Self::build(package, None)
+    }
+    /// F5: resources in degrade mode (MobileCore). The fault set outlives them, so a device loss
+    /// neither forgets a fault nor logs it again.
+    #[cfg(feature = "mobile")]
+    pub fn new_degrading(package: VerifiedPackage, faults: Faults) -> Result<Self> {
+        Self::build(package, Some(faults))
+    }
+    fn build(package: VerifiedPackage, degrade: Option<Faults>) -> Result<Self> {
         let entries: Vec<Asset> = serde_json::from_slice(package.file("assets.index.json")?)
             .map_err(|e| e.to_string())?;
         if entries.len() > 4096 {
@@ -71,28 +87,39 @@ impl Resources {
         let mut audio_metadata = NativeAudioAssets::default();
         let mut audio_reservations = BTreeMap::new();
         for asset in entries {
-            if asset.kind == "audio" {
-                let bytes = package.read_payload(&asset.path)?;
-                crate::capabilities::audio_bytes(&bytes)?;
-                audio_metadata.insert_metadata_asset(&asset.asset_id, &bytes)?;
-                let reserved =
-                    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
-                        bytes.len() as u64
-                    } else {
-                        engine_assets::audio::inspect_audio(&bytes)
-                            .map_err(|error| error.message)?
-                            .decoded_bytes
-                    };
-                audio_reservations.insert(asset.asset_id.clone(), reserved);
-            }
-            if asset.kind == "material_program" {
-                let bytes = package.read_payload(&asset.path)?;
-                let program =
-                    engine_assets::MaterialProgram::parse(&bytes).map_err(|e| format!("{e:?}"))?;
-                dependencies.insert(
-                    asset.asset_id.clone(),
-                    program.texture_dependencies().into_iter().collect(),
-                );
+            // A payload that changed on disk after prepare fails here. In degrade mode the asset
+            // stays in `assets` (later lookups must not panic) and `own_ids` drops it.
+            let admitted = (|| -> Result<()> {
+                if asset.kind == "audio" {
+                    let bytes = package.read_payload(&asset.path)?;
+                    crate::capabilities::audio_bytes(&bytes)?;
+                    audio_metadata.insert_metadata_asset(&asset.asset_id, &bytes)?;
+                    let reserved =
+                        if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
+                            bytes.len() as u64
+                        } else {
+                            engine_assets::audio::inspect_audio(&bytes)
+                                .map_err(|error| error.message)?
+                                .decoded_bytes
+                        };
+                    audio_reservations.insert(asset.asset_id.clone(), reserved);
+                }
+                if asset.kind == "material_program" {
+                    let bytes = package.read_payload(&asset.path)?;
+                    let program = engine_assets::MaterialProgram::parse(&bytes)
+                        .map_err(|e| format!("{e:?}"))?;
+                    dependencies.insert(
+                        asset.asset_id.clone(),
+                        program.texture_dependencies().into_iter().collect(),
+                    );
+                }
+                Ok(())
+            })();
+            if let Err(error) = admitted {
+                let Some(faults) = &degrade else {
+                    return Err(error);
+                };
+                presentation_faults::lock(faults).record(&asset.asset_id, &asset.kind, &error);
             }
             if assets.insert(asset.asset_id.clone(), asset).is_some() {
                 return Err("Duplicate resource ID".into());
@@ -121,7 +148,29 @@ impl Resources {
             reported_audio_failures: BTreeSet::new(),
             max_upload_ms: 0.,
             loads: BTreeMap::new(),
+            degrade,
+            hints: BTreeMap::new(),
         })
+    }
+    /// Degrade `id` (F5): record it once, then drop it from every ledger owner so no failed entry
+    /// holds readiness false and `ready` cannot fall through to the budget error.
+    fn degrade(&mut self, id: &str, kind: &str, reason: &str) -> Result<()> {
+        if let Some(faults) = &self.degrade {
+            presentation_faults::lock(faults).record(id, kind, reason);
+        }
+        for owner in ["active", "candidate", "audio-output"] {
+            let owned = self.ledger.ids(owner);
+            if owned.contains(id) {
+                let requests = owned
+                    .iter()
+                    .filter(|other| other.as_str() != id)
+                    .map(|other| self.request(other))
+                    .collect::<Result<Vec<_>>>()?;
+                self.ledger.own(owner, requests, 0)?;
+            }
+        }
+        self.ledger.trim();
+        Ok(())
     }
     fn request(&self, id: &str) -> Result<Request> {
         let asset = self
@@ -145,16 +194,36 @@ impl Resources {
         })
     }
     pub fn own_ids(&mut self, owner: &str, mut ids: BTreeSet<String>, priority: u8) -> Result<()> {
+        self.drop_unavailable(&mut ids);
         for id in ids.clone() {
             if let Some(textures) = self.dependencies.get(&id) {
                 ids.extend(textures.iter().cloned());
             }
         }
+        self.drop_unavailable(&mut ids);
         let requests = ids
             .iter()
             .map(|id| self.request(id))
             .collect::<Result<Vec<_>>>()?;
         self.ledger.own(owner, requests, priority)
+    }
+    /// F5: leave out ids that already degraded, and record those the package does not hold.
+    fn drop_unavailable(&mut self, ids: &mut BTreeSet<String>) {
+        let Some(faults) = &self.degrade else {
+            return;
+        };
+        let mut faults = presentation_faults::lock(faults);
+        ids.retain(|id| {
+            if faults.contains(id) {
+                return false;
+            }
+            if self.assets.contains_key(id) {
+                return true;
+            }
+            let kind = self.hints.get(id).copied().unwrap_or("unknown");
+            faults.record(id, kind, "missing_from_package");
+            false
+        });
     }
     pub fn own_engine(
         &mut self,
@@ -169,8 +238,26 @@ impl Resources {
         let references: BTreeMap<String, Vec<String>> =
             serde_json::from_str(&renderer.render_asset_ids(engine.presentation_ref(), textures))
                 .map_err(|e| e.to_string())?;
+        if self.degrade.is_some() {
+            self.hints.clear();
+            for (set, kind) in [
+                ("meshes", "mesh"),
+                ("textures", "texture"),
+                ("programs", "material_program"),
+                ("instance_tables", "instance_table"),
+            ] {
+                for id in references.get(set).into_iter().flatten() {
+                    self.hints.insert(id.clone(), kind);
+                }
+            }
+        }
         ids.extend(references.into_values().flatten());
         if let Some(mix) = engine_features::extract_audio_mix(engine.world())? {
+            if self.degrade.is_some() {
+                for voice in &mix.voices {
+                    self.hints.insert(voice.asset.clone(), "audio");
+                }
+            }
             ids.extend(mix.voices.into_iter().map(|v| v.asset));
         }
         self.own_ids(owner, ids, 0)?;
@@ -185,22 +272,17 @@ impl Resources {
         Ok(())
     }
     /// Add the first bounded stream window to a candidate's admission pins.
-    #[cfg(feature = "native")]
+    #[cfg(any(feature = "native", feature = "mobile"))]
     pub fn own_initial_audio(&mut self, owner: &str, engine: &Engine) -> Result<()> {
         let mut ids = self.ledger.ids(owner);
-        ids.extend(
-            self.audio_metadata
-                .required_assets(engine.world(), 1. / 60.)?,
-        );
+        ids.extend(self.required_audio(engine)?);
         self.own_ids(owner, ids, 0)
     }
     /// Callback phase can lag simulation phase. Pin both windows until the
     /// callback has moved on; cancellation settles workers before reclaiming bytes.
-    #[cfg(feature = "native")]
+    #[cfg(any(feature = "native", feature = "mobile"))]
     pub fn own_audio(&mut self, engine: &Engine, audio: &NativeAudio) -> Result<()> {
-        let mut ids = self
-            .audio_metadata
-            .required_assets(engine.world(), 1. / 60.)?;
+        let mut ids = self.required_audio(engine)?;
         ids.extend(audio.callback_assets()?);
         self.own_ids("audio-output", ids, 0)?;
         self.ledger.trim();
@@ -230,6 +312,18 @@ impl Resources {
             }
         }
         Ok(())
+    }
+    /// The clips the world needs. In degrade mode a voice whose clip has no metadata (it degraded at
+    /// construction) is skipped instead of failing.
+    #[cfg(any(feature = "native", feature = "mobile"))]
+    fn required_audio(&self, engine: &Engine) -> Result<BTreeSet<String>> {
+        if self.degrade.is_some() {
+            self.audio_metadata
+                .required_assets_lenient(engine.world(), 1. / 60.)
+        } else {
+            self.audio_metadata
+                .required_assets(engine.world(), 1. / 60.)
+        }
     }
     #[cfg(feature = "native")]
     pub fn promote(&mut self) -> Result<()> {
@@ -294,6 +388,7 @@ impl Resources {
                 self.ledger.settle(&job.ticket, Err("Cancelled".into()))?;
             } else {
                 let id = &job.ticket.request.id;
+                let result = self.lab_injection(id, result);
                 let admission = result.and_then(|payload| match payload {
                     Payload::Mesh(mesh) => {
                         renderer.begin_mesh_upload(id, mesh)?;
@@ -370,6 +465,19 @@ impl Resources {
             .max(start.elapsed().as_secs_f64() * 1000.);
         self.start(renderer, audio)
     }
+    /// D1 (lab builds only): the first worker result of each requested kind becomes an error, so
+    /// the fault takes the real degrade path.
+    fn lab_injection<T>(&self, id: &str, result: Result<T>) -> Result<T> {
+        let Some(faults) = &self.degrade else {
+            return result;
+        };
+        if result.is_ok()
+            && presentation_faults::lock(faults).take_injection(&self.assets[id].kind, id)
+        {
+            return Err("lab_injected".into());
+        }
+        result
+    }
     fn settle_device(
         &mut self,
         ticket: Ticket,
@@ -382,6 +490,26 @@ impl Resources {
         if result.is_err() {
             self.ui_images.remove(id);
         }
+        if self.degrade.is_some()
+            && let Err(error) = &result
+        {
+            let transient =
+                error == "Cancelled" || error == crate::native_audio::AUDIO_CAPACITY_ERROR;
+            if !transient && matches!(renderer.status(), RenderStatus::Lost { .. }) {
+                // A loss is not the resource's fault: queue it again; the host re-admits (L8).
+                self.ledger.settle(&ticket, Err(error.clone()))?;
+                // A cancelled or released ticket is no longer failed: nothing to queue again.
+                let _ = self.ledger.retry(&ticket.request.id);
+                return self.reconcile(renderer, audio, true);
+            }
+            if !transient {
+                let (id, kind, error) = (id.clone(), kind.clone(), error.clone());
+                self.ledger.settle(&ticket, Err(error.clone()))?;
+                self.degrade(&id, &kind, &error)?;
+                return self.reconcile(renderer, audio, true);
+            }
+        }
+        let (id, kind) = (&ticket.request.id, &self.assets[&ticket.request.id].kind);
         let result = result.map(|()| {
             (
                 0,
@@ -537,7 +665,7 @@ impl Resources {
     }
 }
 /// Only an explicit capacity rejection is recoverable without new content.
-#[cfg(any(feature = "native", test))]
+#[cfg(any(feature = "native", feature = "mobile", test))]
 fn reserve_audio_retry(error: Option<&str>, decoded: u64, available: &mut u64) -> bool {
     if error != Some(crate::native_audio::AUDIO_CAPACITY_ERROR) || decoded > *available {
         return false;
@@ -646,5 +774,355 @@ mod registry_tests {
                 .any(|entity| entity.components.contains_key("game.arena.actor_state@1"))
         );
         assert!(declared_assets(simulation.engine()).unwrap().is_empty());
+    }
+}
+
+/// EI-591/EI-607: a mixer cue clip that is not sounding must be owned and loaded by the mobile
+/// host's ownership order (own_engine, own_initial_audio, own_audio, poll) and stay resident, so
+/// a cue played later has its clip.
+#[cfg(all(test, feature = "mobile"))]
+mod mobile_audio_ownership_tests {
+    use super::*;
+    use engine_core::EngineBuilder;
+    use engine_features::{AudioPlayOptions, FeaturesPlugin, play_cue};
+    use presentation_faults::Shared as Faults;
+    use sha2::{Digest, Sha256};
+
+    const MIXER: &str = "ca000000-0000-4000-8000-000000000001";
+
+    fn wav() -> Vec<u8> {
+        let samples = vec![0_i16; 8000];
+        let mut bytes = Vec::new();
+        bytes.extend(b"RIFF");
+        bytes.extend((36 + samples.len() as u32 * 2).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16_u32.to_le_bytes());
+        bytes.extend(1_u16.to_le_bytes());
+        bytes.extend(1_u16.to_le_bytes());
+        bytes.extend(8000_u32.to_le_bytes());
+        bytes.extend(16000_u32.to_le_bytes());
+        bytes.extend(2_u16.to_le_bytes());
+        bytes.extend(16_u16.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend((samples.len() as u32 * 2).to_le_bytes());
+        bytes.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+        bytes
+    }
+    fn package(root: &std::path::Path, clip: &[u8], id: &str) -> VerifiedPackage {
+        let player = root.join("player");
+        std::fs::create_dir_all(player.join("assets")).unwrap();
+        let sha = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        let path = format!("assets/{id}.wav");
+        let index = serde_json::to_vec(
+            &json!([{"asset_id":id,"kind":"audio","path":path,"bytes":clip.len()}]),
+        )
+        .unwrap();
+        let files = [
+            ("scene.json", b"{}".to_vec()),
+            ("export-manifest.json", b"{}".to_vec()),
+            ("assets.index.json", index),
+            (path.as_str(), clip.to_vec()),
+        ];
+        let mut payloads = Vec::new();
+        for (name, bytes) in &files {
+            std::fs::write(player.join(name), bytes).unwrap();
+            payloads.push(json!({"path":name,"bytes":bytes.len(),"sha256":sha(bytes)}));
+        }
+        std::fs::write(
+            root.join("desktop.json"),
+            serde_json::to_vec(&json!({"format":"engine-desktop","version":1,"app_id":"com.engine.audio-own","app_name":"Audio Own","app_version":"1.0.0","backend":"native","width":390,"height":844,"payloads":payloads})).unwrap(),
+        )
+        .unwrap();
+        crate::verify_native_package(&root.join("desktop.json"), &player).unwrap()
+    }
+    fn settle(resources: &mut Resources, renderer: &mut SceneRenderer, audio: &mut NativeAudio) {
+        for _ in 0..5000 {
+            resources.poll(renderer, audio).unwrap();
+            if resources.ready("active").unwrap() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("resources never became ready");
+    }
+
+    /// A package of arbitrary indexed payloads: `(kind, bytes)`; each id is its payload's digest.
+    fn package_of(root: &std::path::Path, assets: &[(&str, &[u8])]) -> VerifiedPackage {
+        let player = root.join("player");
+        std::fs::create_dir_all(player.join("assets")).unwrap();
+        let sha = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        let mut index = Vec::new();
+        let mut files = vec![
+            ("scene.json".to_string(), b"{}".to_vec()),
+            ("export-manifest.json".to_string(), b"{}".to_vec()),
+        ];
+        for (kind, bytes) in assets {
+            let id = sha(bytes);
+            let extension = match *kind {
+                "mesh" => "glb",
+                "texture" => "png",
+                "audio" => "wav",
+                "material_program" => "material",
+                _ => "instances",
+            };
+            let path = format!("assets/{id}.{extension}");
+            index.push(json!({"asset_id":id,"kind":kind,"path":path,"bytes":bytes.len()}));
+            files.push((path, bytes.to_vec()));
+        }
+        files.push((
+            "assets.index.json".to_string(),
+            serde_json::to_vec(&index).unwrap(),
+        ));
+        let mut payloads = Vec::new();
+        for (name, bytes) in &files {
+            std::fs::write(player.join(name), bytes).unwrap();
+            payloads.push(json!({"path":name,"bytes":bytes.len(),"sha256":sha(bytes)}));
+        }
+        std::fs::write(
+            root.join("desktop.json"),
+            serde_json::to_vec(&json!({"format":"engine-desktop","version":1,"app_id":"com.engine.degrade","app_name":"Degrade","app_version":"1.0.0","backend":"native","width":390,"height":844,"payloads":payloads})).unwrap(),
+        )
+        .unwrap();
+        crate::verify_native_package(&root.join("desktop.json"), &player).unwrap()
+    }
+    fn id_of(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+    fn faults_of(faults: &Faults) -> Vec<(String, String, String)> {
+        presentation_faults::lock(faults).report_json()["presentation_faults"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                let text = |key: &str| e[key].as_str().unwrap().to_owned();
+                (text("id"), text("kind"), text("reason"))
+            })
+            .collect()
+    }
+    fn mixer_engine(clip: &str) -> Engine {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        let mut scene = engine_legacy::sample_scene();
+        scene.entities.clear();
+        scene.entities.insert(
+            MIXER.into(),
+            serde_json::from_value(json!({
+                "label":"Mixer","parent":null,"components":{"engine.audio_mixer@1":{
+                    "buses":{"master":{"gain":1.0}},
+                    "cues":{"ping":{"bus":"master","variants":[{"asset":clip,"duration_ticks":60}]}}
+                }}
+            }))
+            .unwrap(),
+        );
+        builder.build(scene, 1).unwrap()
+    }
+
+    #[test]
+    fn degrade_mode_records_missing_and_corrupt_assets() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let clip = wav();
+        let (mesh, table) = (b"not a glb".as_slice(), b"not a table".as_slice());
+        let package = package_of(
+            &root,
+            &[("mesh", mesh), ("instance_table", table), ("audio", &clip)],
+        );
+        let faults = presentation_faults::shared();
+        let mut resources = Resources::new_degrading(package, faults.clone()).unwrap();
+        let mut renderer =
+            pollster::block_on(SceneRenderer::create_native_offscreen([64, 64])).unwrap();
+        let mut audio = NativeAudio::open().unwrap();
+        let absent = "f".repeat(64);
+        let ids = [id_of(mesh), id_of(table), id_of(&clip), absent.clone()];
+        resources
+            .own_ids("active", ids.iter().cloned().collect(), 0)
+            .unwrap();
+        // The id the package does not hold is recorded at ownership; the clip still loads.
+        assert_eq!(resources.ledger.ids("active").len(), 3);
+        settle(&mut resources, &mut renderer, &mut audio);
+        let recorded = faults_of(&faults);
+        assert_eq!(recorded.len(), 3, "{recorded:?}");
+        for (id, kind) in [
+            (&ids[0], "mesh"),
+            (&ids[1], "instance_table"),
+            (&absent, "unknown"),
+        ] {
+            let hits: Vec<_> = recorded.iter().filter(|r| &r.0 == id).collect();
+            assert_eq!(hits.len(), 1, "{id} recorded once");
+            assert_eq!(hits[0].1, kind);
+        }
+        assert!(recorded.iter().any(|r| r.2 == "missing_from_package"));
+        assert_eq!(
+            resources.ledger.ids("active"),
+            BTreeSet::from([ids[2].clone()])
+        );
+        // Nothing records twice, and the degraded ids are never requested again.
+        resources
+            .own_ids("active", ids.iter().cloned().collect(), 0)
+            .unwrap();
+        settle(&mut resources, &mut renderer, &mut audio);
+        assert_eq!(faults_of(&faults).len(), 3);
+        assert!(resources.loads.get(&ids[0]).copied().unwrap_or(0) <= 1);
+    }
+
+    #[test]
+    fn degrade_mode_constructor_records_bad_audio_and_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (bad_clip, bad_program) = (b"not audio".as_slice(), b"not a program".as_slice());
+        let package = package_of(
+            &root,
+            &[("audio", bad_clip), ("material_program", bad_program)],
+        );
+        let faults = presentation_faults::shared();
+        let mut resources = Resources::new_degrading(package, faults.clone()).unwrap();
+        let ids = [id_of(bad_clip), id_of(bad_program)];
+        let recorded = faults_of(&faults);
+        assert_eq!(recorded.len(), 2, "{recorded:?}");
+        assert!(recorded.iter().any(|r| r.0 == ids[0] && r.1 == "audio"));
+        assert!(
+            recorded
+                .iter()
+                .any(|r| r.0 == ids[1] && r.1 == "material_program")
+        );
+        // The assets stay indexed but are never owned: no panic on `audio_reservations[id]`.
+        resources
+            .own_ids("active", ids.iter().cloned().collect(), 0)
+            .unwrap();
+        assert!(resources.ledger.ids("active").is_empty());
+        // A voice whose clip degraded at construction is skipped by the lenient required set.
+        let engine = mixer_engine(&ids[0]);
+        let renderer =
+            pollster::block_on(SceneRenderer::create_native_offscreen([64, 64])).unwrap();
+        let audio = NativeAudio::open().unwrap();
+        resources.own_engine("active", &engine, &renderer).unwrap();
+        resources.own_initial_audio("active", &engine).unwrap();
+        resources.own_audio(&engine, &audio).unwrap();
+        assert!(resources.ledger.ids("active").is_empty());
+        assert_eq!(faults_of(&faults).len(), 2);
+    }
+
+    #[test]
+    fn fail_closed_mode_keeps_todays_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (bad_clip, mesh) = (b"not audio".as_slice(), b"not a glb".as_slice());
+        let package = package_of(&root.join("a"), &[("audio", bad_clip)]);
+        let closed = Resources::new(package)
+            .err()
+            .expect("a bad audio header fails the constructor");
+        let faults = presentation_faults::shared();
+        let package = package_of(&root.join("b"), &[("audio", bad_clip)]);
+        Resources::new_degrading(package, faults.clone()).unwrap();
+        assert_eq!(
+            faults_of(&faults)[0].2,
+            closed,
+            "the same error, now recorded"
+        );
+        // A missing id and a payload that fails decode stay fatal without degrade mode.
+        let package = package_of(&root.join("c"), &[("mesh", mesh)]);
+        let mut resources = Resources::new(package).unwrap();
+        let absent = "f".repeat(64);
+        assert_eq!(
+            resources
+                .own_ids("active", BTreeSet::from([absent.clone()]), 0)
+                .unwrap_err(),
+            format!("Resource missing from package: {absent}")
+        );
+        let mut renderer =
+            pollster::block_on(SceneRenderer::create_native_offscreen([64, 64])).unwrap();
+        let mut audio = NativeAudio::open().unwrap();
+        resources
+            .own_ids("active", BTreeSet::from([id_of(mesh)]), 0)
+            .unwrap();
+        let mut error = None;
+        for _ in 0..5000 {
+            resources.poll(&mut renderer, &mut audio).unwrap();
+            if let Err(e) = resources.ready("active") {
+                error = Some(e);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(
+            error.as_deref(),
+            Some("glb_size_or_header at : Expected a self-contained GLB of at most 64 MiB"),
+            "a mesh that fails decode faults the closed host with today's decoder error"
+        );
+    }
+
+    #[test]
+    fn transients_are_not_faults() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let clip = wav();
+        let package = package_of(&root, &[("audio", &clip)]);
+        let faults = presentation_faults::shared();
+        let mut resources = Resources::new_degrading(package, faults.clone()).unwrap();
+        let mut renderer =
+            pollster::block_on(SceneRenderer::create_native_offscreen([64, 64])).unwrap();
+        let mut audio = NativeAudio::open().unwrap();
+        let id = id_of(&clip);
+        resources
+            .own_ids("active", BTreeSet::from([id.clone()]), 0)
+            .unwrap();
+        for error in ["Cancelled", crate::native_audio::AUDIO_CAPACITY_ERROR] {
+            let ticket = resources.ledger.reserve_next().unwrap().unwrap();
+            resources
+                .settle_device(ticket, Err(error.into()), &mut renderer, &mut audio)
+                .unwrap();
+            assert!(faults_of(&faults).is_empty(), "{error} is not a fault");
+            assert!(resources.ledger.ids("active").contains(&id), "still owned");
+            resources.ledger.retry(&id).unwrap();
+        }
+    }
+
+    #[test]
+    fn idle_cue_variants_are_owned_and_a_later_cue_plays() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let clip = wav();
+        let id = format!("{:x}", Sha256::digest(&clip));
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        let mut scene = engine_legacy::sample_scene();
+        scene.entities.clear();
+        scene.entities.insert(
+            MIXER.into(),
+            serde_json::from_value(json!({
+                "label":"Mixer","parent":null,"components":{"engine.audio_mixer@1":{
+                    "buses":{"master":{"gain":1.0}},
+                    "cues":{"ping":{"bus":"master","variants":[{"asset":id,"duration_ticks":60}]}}
+                }}
+            }))
+            .unwrap(),
+        );
+        let engine = builder.build(scene, 1).unwrap();
+        let mut renderer =
+            pollster::block_on(SceneRenderer::create_native_offscreen([64, 64])).unwrap();
+        let mut audio = NativeAudio::open().unwrap();
+
+        // The mobile order: own_engine, own_initial_audio, then readiness waits for the clip.
+        let mut resources = Resources::new(package(&root.join("own"), &clip, &id)).unwrap();
+        resources.own_engine("active", &engine, &renderer).unwrap();
+        resources.own_initial_audio("active", &engine).unwrap();
+        settle(&mut resources, &mut renderer, &mut audio);
+        audio.validate_world(engine.world(), 1. / 60.).unwrap();
+
+        // Later turns: own_engine re-owns "active" without the cue; own_audio keeps it resident.
+        resources.own_engine("active", &engine, &renderer).unwrap();
+        resources.own_audio(&engine, &audio).unwrap();
+        resources.start(&mut renderer, &mut audio).unwrap();
+        settle(&mut resources, &mut renderer, &mut audio);
+        let playing = engine
+            .edited_candidate(|world| {
+                play_cue(world, MIXER, "ping", AudioPlayOptions::default()).map(|_| ())
+            })
+            .unwrap();
+        resources.own_engine("active", &playing, &renderer).unwrap();
+        resources.own_audio(&playing, &audio).unwrap();
+        resources.start(&mut renderer, &mut audio).unwrap();
+        settle(&mut resources, &mut renderer, &mut audio);
+        audio.sync(playing.world(), 1. / 60., false).unwrap();
     }
 }

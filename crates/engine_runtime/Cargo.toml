@@ -1,5 +1,6 @@
 [package]
 name = "engine_runtime"
+autotests = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -27,3 +28,7 @@ sha2.workspace = true
 engine_platform = { workspace = true }
 
 wasm-bindgen.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

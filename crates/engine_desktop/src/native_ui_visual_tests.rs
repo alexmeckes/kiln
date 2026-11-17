@@ -178,6 +178,73 @@ fn shaped_font_and_nine_slice_paint_without_advancing_the_world() {
 }
 
 #[test]
+fn placeholder_image_paints_nothing_and_keeps_layout() {
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let scene=serde_json::from_value(json!({"schema_version":1,"id":"d4000000-0000-4000-8000-000000000000","label":"Placeholder fixture","entities":{
+        ID:{"label":"Panel","parent":null,"components":{UI:{"text":"office","rect":[8,8,200,100]},UI_TEXT:{},UI_STYLE:{"overrides":{"normal":{"background":[0,0,0,1]}}},UI_IMAGE:{"texture":"a".repeat(64),"size":[4,4],"source":[0,0,4,4],"insets":[1,1,1,1],"tint":[1,0.5,1,0.5]}}}
+    }})).unwrap();
+    let engine = builder.build(scene, 1).unwrap();
+    let real = BTreeMap::from([(
+        "a".repeat(64),
+        std::sync::Arc::new(NativeUiImage {
+            width: 4,
+            height: 4,
+            rgba: [0, 200, 0, 255].repeat(16),
+        }),
+    )]);
+    let placeholder = BTreeMap::from([(
+        "a".repeat(64),
+        std::sync::Arc::new(NativeUiImage::placeholder()),
+    )]);
+    let mut ui = NativeUi::new();
+    let with_image = ui
+        .render_with_images(engine.world(), 320, 180, &real)
+        .unwrap();
+    let mut ui = NativeUi::new();
+    let degraded = ui
+        .render_with_images(engine.world(), 320, 180, &placeholder)
+        .unwrap();
+    assert_eq!(
+        with_image.layout, degraded.layout,
+        "layout and hit rects are unchanged"
+    );
+    let offset = (10 * 320 + 10) * 4;
+    assert_eq!(&with_image.rgba[offset..offset + 4], &[0, 50, 0, 255]);
+    assert_eq!(
+        &degraded.rgba[offset..offset + 4],
+        &[0, 0, 0, 255],
+        "background shows"
+    );
+}
+
+#[test]
+fn degraded_bitmap_font_atlas_paints_nothing_and_does_not_fault() {
+    const ATLAS: &str = "acc334cff17808fd40f11032eeb504c588acb22340101e2ebb46f655ae307c8e";
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let scene=serde_json::from_value(json!({"schema_version":1,"id":"d4000000-0000-4000-8000-000000000000","label":"Bitmap fixture","entities":{
+        FONT:{"label":"Font","parent":null,"components":{UI_BITMAP_FONT:{"name":"Fixture","texture":ATLAS,"size":[16,8],"line_height":6,"baseline":5,
+            "glyphs":[{"char":" ","source":[0,0,0,0],"offset":[0,0],"advance":2},{"char":"A","source":[0,0,3,5],"offset":[0,-5],"advance":4}],
+            "kerning":[],"fallback":" ","license":"Fixture authored for engine tests"}}},
+        ID:{"label":"Label","parent":null,"components":{UI:{"kind":"text","text":"A","rect":[4,4,40,12]},UI_TEXT:{"bitmap":{"font":FONT,"scale":2},"line_height":1.0}}}
+    }})).unwrap();
+    let engine = builder.build(scene, 1).unwrap();
+    let placeholder = BTreeMap::from([(
+        ATLAS.to_owned(),
+        std::sync::Arc::new(NativeUiImage::placeholder()),
+    )]);
+    let mut ui = NativeUi::new();
+    let painted = ui
+        .render_with_images(engine.world(), 64, 32, &placeholder)
+        .expect("a degraded atlas must not fault the handle");
+    assert!(
+        painted.rgba.iter().all(|&byte| byte == 0),
+        "no glyph pixels"
+    );
+}
+
+#[test]
 fn touch_widget_release_commits_and_cancellation_does_not() {
     let mut engine = engine(json!({"kind":"toggle","initial":false}));
     let mut ui = NativeUi::new();

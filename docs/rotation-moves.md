@@ -105,7 +105,7 @@ expires pending work. No new save subsystem or automatic resume operation exists
 ## Verification
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo test -p engine_runtime --test rotation_move --locked
+CARGO_BUILD_JOBS=2 cargo test -p engine_runtime --test it --locked -- rotation_move::
 node crates/engine_runtime/examples/verify_rotation_move.mjs NEW_OUTPUT_DIRECTORY
 ```
 

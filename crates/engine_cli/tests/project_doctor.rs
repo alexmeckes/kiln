@@ -59,6 +59,20 @@ fn check(project: &Project) -> Value {
 fn findings(report: &Value) -> &Vec<Value> {
     report["findings"].as_array().unwrap()
 }
+/// Findings without live measurements: `build_storage_low` reports the free bytes of the disk
+/// the test runs on, which moves between two doctor calls. The finding, its code, message and
+/// expected minimum stay compared; only the live `actual` (the finding's own field and its copy
+/// in `details`) is dropped on both sides.
+fn stable_findings(report: &Value) -> Value {
+    let mut findings = report["findings"].clone();
+    for finding in findings.as_array_mut().unwrap() {
+        if finding["code"] == "build_storage_low" {
+            finding["actual"] = Value::Null;
+            finding["details"]["actual"] = Value::Null;
+        }
+    }
+    findings
+}
 fn content_findings(report: &Value) -> Vec<&Value> {
     findings(report)
         .iter()
@@ -247,6 +261,7 @@ fn cli_mcp_and_http_share_failed_report_semantics() {
     )
     .unwrap();
     let direct = check(&Project::open(root).unwrap());
+    let expected = stable_findings(&direct);
     let output = Command::new(env!("CARGO_BIN_EXE_engine"))
         .args(["doctor", "--project"])
         .arg(root)
@@ -256,7 +271,7 @@ fn cli_mcp_and_http_share_failed_report_semantics() {
     assert!(!output.status.success());
     assert_eq!(cli["ok"], true);
     assert_eq!(cli["result"]["passed"], false);
-    assert_eq!(cli["result"]["findings"], direct["findings"]);
+    assert_eq!(stable_findings(&cli["result"]), expected);
     let mut bridge = Command::new(env!("CARGO_BIN_EXE_engine"))
         .args(["project-operation", "--project"])
         .arg(root)
@@ -269,14 +284,14 @@ fn cli_mcp_and_http_share_failed_report_semantics() {
     let bridge_output = bridge.wait_with_output().unwrap();
     assert!(bridge_output.status.success());
     let bridge_report: Value = serde_json::from_slice(&bridge_output.stdout).unwrap();
-    assert_eq!(bridge_report["result"]["findings"], direct["findings"]);
+    assert_eq!(stable_findings(&bridge_report["result"]), expected);
     let mut adapter = McpAdapter::new(root, &root.join("web")).unwrap();
     adapter.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
     adapter.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let mcp = adapter.handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"engine_doctor","arguments":{"request":{}}}})).unwrap();
     assert_eq!(
-        mcp["result"]["structuredContent"]["result"]["findings"],
-        direct["findings"]
+        stable_findings(&mcp["result"]["structuredContent"]["result"]),
+        expected
     );
     let service = ProjectService::bind(root, &root.join("web"), 0).unwrap();
     let address = service.address();
@@ -292,7 +307,7 @@ fn cli_mcp_and_http_share_failed_report_semantics() {
     let (headers, body) = response.split_once("\r\n\r\n").unwrap();
     assert!(headers.contains("200 OK"));
     let http: Value = serde_json::from_str(body).unwrap();
-    assert_eq!(http["result"]["findings"], direct["findings"]);
+    assert_eq!(stable_findings(&http["result"]), expected);
 }
 
 #[test]

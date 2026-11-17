@@ -843,18 +843,19 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
         "{:?}",
         inputs.boundary.fallback_reasons
     );
-    // Mobile hosts consume the desktop runtime. Once authoring is promoted,
-    // its CLI dependency on the platform host also belongs to the closure.
+    // Mobile hosts consume desktop, so only desktop's actual outgoing edges
+    // follow that promotion. CLI-only dependencies must not join the closure.
+    // Desktop now directly consumes the platform host; that real edge remains
+    // conservatively promoted (the broader I12 boundary is tracked as EI-492).
     let mut promotions = inputs.boundary.promotions;
     promotions.sort();
     assert_eq!(
         promotions,
         [
             "authoring_dependency:sdk/crates/engine_android:engine_desktop",
-            "authoring_dependency:sdk/crates/engine_cli:engine_desktop",
             "authoring_dependency:sdk/crates/engine_ios:engine_desktop",
             "authoring_dependency:sdk/crates/engine_ios_scene:engine_desktop",
-            "host_dependency:sdk/crates/engine_cli:engine_platform_host",
+            "host_dependency:sdk/crates/engine_desktop:engine_platform_host",
             "renderer_dependency:sdk/crates/engine_desktop:engine_render",
         ]
     );
@@ -1097,4 +1098,22 @@ fn web_bindings_change_the_package_without_invalidating_game_saves() {
         before.identities.presentation,
         after.identities.presentation
     );
+}
+
+#[test]
+fn native_play_observation_preserves_dev_and_release_profiles() {
+    let fixture = Fixture::new();
+    let manifest = fixture.manifest();
+    for profile in [BuildProfile::Dev, BuildProfile::Release] {
+        let observed =
+            NativeObservation::resolve_profile(&fixture.root, &manifest, profile).unwrap();
+        assert_eq!(
+            previous(&observed.inputs),
+            previous(&observe(&fixture.root, &manifest, profile).unwrap())
+        );
+        observed.verify().unwrap();
+        fixture.project("game/src/changed.rs", "pub fn changed() {}");
+        assert_eq!(observed.verify().unwrap_err().code, "build_inputs_changed");
+        fs::remove_file(fixture.root.join("game/src/changed.rs")).unwrap();
+    }
 }

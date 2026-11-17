@@ -2158,7 +2158,7 @@ are insufficient to claim an overall tick improvement.
 
 ```sh
 cargo run -p engine_model --example asset_reference_validation_bench --locked
-cargo test -p engine_model --test asset_references --locked
+cargo test -p engine_model --test it --locked -- asset_references::
 ```
 
 ### Character query setup (2026-10-20)
@@ -2421,3 +2421,51 @@ checkpoint hashes and movement outcomes. Native/Wasm replay covers 360 boundarie
 cancellation, destruction and five cold JSON saves per case. Congestion remains
 a movement-policy limitation; arrival counts are reported rather than hidden
 behind passing replay checks.
+
+## Release validation policy — 2026-11-09
+
+Complete-world validation and restore validation were about 88% of the game slice's
+dev-profile tick (desktop M4 Pro, `tests/advance.scenario.json`, p95 10.06-10.26 ms;
+world validation 7.3-7.4 ms, restore validation 1.7 ms). Release builds now run the
+[periodic validation policy](validation-policy.md): Full at forced points and
+component-local checks of each step's writes between them. Full itself is unchanged;
+this is not the incremental validation of October (above), which tried to make Full
+cheaper and regressed.
+
+Method: `engine profile` on the slice scenario extended to 600 ticks (seed 17, 5 runs,
+1 warm-up) on a `--profile release` game build, once on the base engine (Full), and
+on the candidate under Full and under `"validation": {"periodic": 300}`; the report's
+`validation_policy` object records the Full-step share, the reasons, the changed
+values per step and the cost of world-swap steps. The measured table is
+`docs/validation-policy-acceptance.json`. Under the policy the skipped phases record
+0 ms and `component_validation` is a new phase; Full ticks keep today's cost.
+
+
+## Dirty-row presentation — 2026-11-09
+
+Presentation was about 3% of the slice's dev-profile tick before the release
+validation policy and becomes a visible share after it: the full build decomposed
+349 world matrices and rebuilt 349 rows per tick while about 40 joints and their
+skinned mesh animate. `engine_core` now recomputes only dirty rows at each step
+(CONT-5, [engine contracts](engine-contracts.md#presentation)); clean rows are the
+rows computed earlier, bit for bit. Nothing is cached across a validation result:
+this caches presentation rows only, and debug builds still run the full build after
+every step and compare.
+
+Method: `engine profile` on the release-built slice, 600 ticks, seed 17. Desktop, in
+three sessions on the same CONT-5 code: three rounds, each
+`"validation": {"periodic": 300}` with `"presentation": "per_tick"` (the full
+build), the same with the default `dirty_rows`, and
+`dirty_rows` under Full; each row records the one-minute load average of a shared
+machine. The before rows are the pre-tick-diet engine under Full and PX-18b under
+the periodic policy, from PX-18b's own run. AVD: the `hk_pixel8` headless profile
+(`device-profile.py --validation`, neutral input), one row under Full and one under
+`periodic:300`, beside PX-18c's before and after rows, in four sessions on the same
+CONT-5 code; each row records the one-minute load average and the lab threshold
+verdict next to the functional pass. Emulator numbers are comparative, not device
+acceptance. The report's `presentation` object records the mean dirty rows per step
+and every full pass with its reason. The table's `identities` compare the state and
+snapshot digests with the before rows, and `target_met` states which sides meet the
+target. The measured table is `docs/presentation-on-demand-acceptance.json`, with
+repo-relative sources under the CONT-5 evidence folder (target: tick p95 under 1 ms on
+desktop release and on the AVD).

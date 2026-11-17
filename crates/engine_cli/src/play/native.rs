@@ -1,11 +1,14 @@
-//! Native launch reuses the existing exporter/player. One owned package is kept
-//! per active project; interrupted packaging is retired under the same lease.
+//! Native launch reuses the desktop packager and player. An independent project
+//! builds only what the window runs (see `toolchain::native_play`). One owned
+//! package is kept per active project; interrupted packaging is retired under
+//! the same lease.
 use super::PlayOptions;
 use crate::{
     CliError,
-    export::{DesktopBackend, ExportOptions, ExportTarget},
+    export::{self, DesktopBackend, ExportOptions, ExportTarget},
     project::Project,
     store::digest,
+    toolchain::{self, BuildProfile, native_play},
 };
 use serde_json::{Value, json};
 use std::{
@@ -179,6 +182,51 @@ fn development_id(root: &Path) -> String {
     )
 }
 
+/// Dev play keeps its own default save identity: checkpoint saves bind to the
+/// simulation identity, which includes the profile, so a dev save would be
+/// rejected by a release session sharing its directory.
+pub(super) fn default_app_id(root: &Path, profile: BuildProfile) -> String {
+    match profile {
+        BuildProfile::Release => development_id(root),
+        BuildProfile::Dev => format!("{}.dev", development_id(root)),
+    }
+}
+
+/// The player refuses `..` and symbolic links in its save directory, and only
+/// after the whole build. Resolve the path against `cwd` here instead, before
+/// any build: the nearest existing ancestor is canonicalised, which applies `..`
+/// and symlinks as the filesystem does, and the not-yet-created remainder (the
+/// player creates it) may not itself contain `.` or `..`.
+pub(super) fn resolve_data_dir(path: &Path, cwd: &Path) -> Result<PathBuf, CliError> {
+    let invalid = |message: &str| {
+        CliError::new(
+            "invalid_play_options",
+            message.to_owned(),
+            json!({"data_dir":path}),
+        )
+    };
+    let absolute = cwd.join(path);
+    let mut existing = absolute.as_path();
+    let mut missing = Vec::new();
+    // A dangling link exists here and is refused by `canonicalize` below.
+    while fs::symlink_metadata(existing).is_err() {
+        let name = existing.file_name().ok_or_else(|| {
+            invalid("--data-dir must be an existing directory followed by new names, without `..`")
+        })?;
+        missing.push(name);
+        existing = existing.parent().ok_or_else(|| {
+            invalid("--data-dir must be an existing directory followed by new names, without `..`")
+        })?;
+    }
+    let mut resolved = fs::canonicalize(existing).map_err(|e| CliError::io(existing, e))?;
+    if !resolved.is_dir() {
+        return Err(invalid("--data-dir must be a directory"));
+    }
+    // `file_name` is `None` for `..` and `.`, so those already failed above.
+    resolved.extend(missing.iter().rev());
+    Ok(resolved)
+}
+
 pub(super) fn run(
     root: &Path,
     scene: &str,
@@ -197,10 +245,20 @@ pub(super) fn run(
             ));
         }
     };
+    let profile = options.profile.unwrap_or_default();
+    let data_dir = options
+        .data_dir
+        .as_deref()
+        .map(|path| {
+            std::env::current_dir()
+                .map_err(|e| CliError::io(Path::new("."), e))
+                .and_then(|cwd| resolve_data_dir(path, &cwd))
+        })
+        .transpose()?;
     let app_id = options
         .app_id
         .clone()
-        .unwrap_or_else(|| development_id(root));
+        .unwrap_or_else(|| default_app_id(root, profile));
     let settings = ExportOptions {
         target,
         backend: DesktopBackend::Native,
@@ -208,13 +266,52 @@ pub(super) fn run(
         app_name: options.app_name.clone(),
         ..Default::default()
     };
+    let project = Project::open(root)?;
+    // Reject malformed app metadata before any build.
+    let config = export::desktop_config(&project, &settings)?;
     let mut cache = Cache::acquire(root)?;
     let output = cache.path.join("package");
     eprintln!(
         "{}",
-        json!({"event":"play_preparing","target":"native","project":root,"scene":scene,"build_profile":"release","app_id":app_id,"preview":"preserved"})
+        json!({"event":"play_preparing","target":"native","project":root,"scene":scene,"build_profile":profile,"app_id":app_id,"preview":"preserved"})
     );
-    let package = Project::open(root)?.export_with_options(scene, web, &output, settings)?;
+    let (package, worker) = if toolchain::has_manifest(root) {
+        // The window runs the native factory: build its worker and player for
+        // this profile and nothing else (no Wasm, no release publication).
+        let sdk = toolchain::manifest(root)?.1.engine_path;
+        let (build, selection) = native_play::native_play_build(root, profile)?;
+        let expected = build.expected();
+        let package = export::package_desktop(
+            &project,
+            &output,
+            target,
+            config,
+            |_, player| {
+                // The build guard keeps the worker artifact in place until it has staged.
+                let _selection = selection;
+                native_play::stage_content(root, &build, scene, player)
+            },
+            |project| {
+                toolchain::build_native_player(project.root(), &sdk, profile, Some(&expected))
+            },
+        )?;
+        let worker = json!({"cargo_output":build.cargo_output,"timings_ms":build.timings_ms});
+        (package, worker)
+    } else {
+        let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let package = export::package_desktop(
+            &project,
+            &output,
+            target,
+            config,
+            |project, player| project.export_web_payload(scene, web, player),
+            |project| toolchain::build_native_player(project.root(), &sdk, profile, None),
+        )?;
+        (package, Value::Null)
+    };
+    // Compiler accounting for both native builds: `compiled_artifacts` is zero
+    // when an unchanged relaunch reused the caches.
+    let build = json!({"profile":profile,"worker":worker,"player_cargo_output":package["manifest"]["shell_build"]["cargo_output"]});
     let relative = package["manifest"]["executable"].as_str().ok_or_else(|| {
         CliError::new(
             "play_package",
@@ -228,7 +325,7 @@ pub(super) fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
-    if let Some(path) = &options.data_dir {
+    if let Some(path) = &data_dir {
         command.arg("--data-dir").arg(path);
     }
     if let Some(path) = &options.script {
@@ -240,7 +337,7 @@ pub(super) fn run(
     let mut child = cache.spawn(&mut command)?;
     eprintln!(
         "{}",
-        json!({"event":"play_started","target":"native","pid":child.id(),"project":root,"scene":scene,"app_id":app_id,"launch_path":package["launch_path"],"studio_included":false,"hint":"Close the game window to finish. F5 saves; F9 loads paused; Escape pauses/resumes."})
+        json!({"event":"play_started","target":"native","pid":child.id(),"project":root,"scene":scene,"app_id":app_id,"build":build,"launch_path":package["launch_path"],"studio_included":false,"hint":"Close the game window to finish. F5 saves; F9 loads paused; Escape pauses/resumes."})
     );
     let status = match child.wait() {
         Ok(status) => status,
@@ -258,7 +355,7 @@ pub(super) fn run(
         ));
     }
     Ok(
-        json!({"played":true,"target":"native","app_id":app_id,"package":output,"cache":"one_owned_package","selected_preview":"preserved"}),
+        json!({"played":true,"target":"native","build_profile":profile,"app_id":app_id,"package":output,"cache":"one_owned_package","selected_preview":"preserved"}),
     )
 }
 

@@ -18,8 +18,13 @@ use std::{
 };
 use uuid::Uuid;
 mod android;
+pub(crate) mod disclosures;
 mod ios;
+mod modules;
 mod native_check;
+mod notices;
+pub(crate) mod platform;
+mod release_manifest;
 pub(crate) mod web_platform;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
@@ -119,6 +124,82 @@ impl IosPlatform {
     }
 }
 
+/// Host packaging route of an export. `Dev` is the development packager; the
+/// others render the engine host templates. `App`, `Archive` and `Ipa` are iOS
+/// kinds and `Aab` and `Project` are Android's; a kind on the wrong target is refused.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageKind {
+    #[default]
+    Dev,
+    App,
+    Archive,
+    Ipa,
+    Aab,
+    /// The rendered Gradle project of an Android template, stopped before Gradle (MH-04b).
+    Project,
+}
+
+/// Release channel of a template package. v0 serves `Lab` and `Internal`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseChannel {
+    #[default]
+    Lab,
+    Panel,
+    Internal,
+    Store,
+}
+
+impl PackageKind {
+    fn is_dev(&self) -> bool {
+        *self == Self::Dev
+    }
+}
+impl ReleaseChannel {
+    fn is_lab(&self) -> bool {
+        *self == Self::Lab
+    }
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Lab => "lab",
+            Self::Panel => "panel",
+            Self::Internal => "internal",
+            Self::Store => "store",
+        }
+    }
+}
+
+/// Android activity orientation lock (`--orientation`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    Portrait,
+    Landscape,
+}
+
+impl Orientation {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Portrait => "portrait",
+            Self::Landscape => "landscape",
+        }
+    }
+}
+
+/// The mobile restore policy (`--restore`, MH-07): the source of `DesktopConfig.restore`;
+/// `release.toml` `[channels] restore` fills it and a disagreeing flag is refused (REL-5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreOption {
+    Exact,
+    #[value(name = "progress_only")]
+    ProgressOnly,
+}
+
+/// Largest store build number (Android `versionCode`, iOS `CFBundleVersion`).
+const MAX_BUILD_NUMBER: u64 = 2_100_000_000;
+
 /// Transport-independent export settings. Omitted settings preserve web exports.
 #[derive(Clone, Debug, Default, Args, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -132,6 +213,40 @@ pub struct ExportOptions {
     /// iOS destination: simulator (default) or unsigned arm64 device app.
     #[arg(long, value_enum)]
     pub ios_platform: Option<IosPlatform>,
+    /// Host packaging route: `dev` (default) is the development packager; the
+    /// others render the engine host templates (`hosts/native-ios`, `hosts/native-android`).
+    #[arg(long, value_enum, default_value = "dev")]
+    #[serde(skip_serializing_if = "PackageKind::is_dev")]
+    pub package: PackageKind,
+    /// Release channel of a template package. `lab` carries lab-only modules and
+    /// development signing; `panel`, `internal` and `store` use store signing from named secrets.
+    #[arg(long, value_enum, default_value = "lab")]
+    #[serde(skip_serializing_if = "ReleaseChannel::is_lab")]
+    pub channel: ReleaseChannel,
+    /// Store build number of a template package (iOS `CFBundleVersion`, Android
+    /// `versionCode`), 1 to 2,100,000,000; planned by `engine-release plan` (REL-3).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_number: Option<u64>,
+    /// Android only: lock the activity to `portrait` or `landscape`.
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<Orientation>,
+    /// Android only: directory of launcher icon PNGs (`icon.png` for the dev
+    /// route; `foreground.png`, `monochrome.png` and `background.txt` for aab).
+    #[arg(long, value_name = "DIR")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<PathBuf>,
+    /// Android only: the restore policy, `exact` (default: continue the exact checkpoint when
+    /// compatible) or `progress_only` (always restore durable progress).
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restore: Option<RestoreOption>,
+    /// Android only: render the lab build type with `debuggable false` (`--package aab --channel
+    /// lab`). Lab reports are then pulled from external files, not with `run-as`.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_debuggable: bool,
     #[arg(long)]
     pub app_name: Option<String>,
     /// Stable reverse-DNS identity for packaged saves, for example com.example.game.
@@ -167,6 +282,13 @@ pub fn options_schema() -> Value {
         "target":{"type":"string","enum":["web","macos","windows","android","ios"],"default":"web"},
         "shell":{"type":"string","enum":["dev","ship"],"default":"dev","description":"Web only. ship writes the shipping player: no development navigation, playtest or progress panels."},
         "ios_platform":{"type":"string","enum":["simulator","device"],"description":"iOS only; defaults to simulator. Device app is unsigned."},
+        "package":{"type":"string","enum":["dev","app","archive","ipa","aab","project"],"default":"dev","description":"Host packaging route. dev is the development packager; aab renders the Android Gradle template (android only); project writes the rendered Gradle project with both variants (lab and internal) and stops before Gradle (android only)."},
+        "channel":{"type":"string","enum":["lab","panel","internal","store"],"default":"lab","description":"Release channel of a template package."},
+        "build_number":{"type":"integer","minimum":1,"maximum":2100000000,"description":"Store build number of a template package (Android versionCode). Refused on --package dev; default 1."},
+        "orientation":{"type":"string","enum":["portrait","landscape"],"description":"Android only: lock the activity orientation."},
+        "restore":{"type":"string","enum":["exact","progress_only"],"description":"Android only: the mobile restore policy. exact (default) continues the exact checkpoint when compatible; progress_only always restores durable progress."},
+        "no_debuggable":{"type":"boolean","default":false,"description":"Android only, with package aab and channel lab: render the lab build type with debuggable false. Lab reports are pulled from external files."},
+        "icon":{"type":"string","description":"Android only: directory of launcher icon PNGs (project-relative over MCP and HTTP; the CLI accepts any path). Dev route reads icon.png (192-1024 px square); aab and project read foreground.png and monochrome.png (432-1024 px square) and background.txt (#RRGGBB)."},
         "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
         "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for packaged apps: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
         "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},
@@ -174,6 +296,18 @@ pub fn options_schema() -> Value {
         "width":{"type":"integer","minimum":320,"maximum":8192,"default":1280},
         "height":{"type":"integer","minimum":240,"maximum":8192,"default":720}
     }})
+}
+
+/// JSON Schemas of `engine.release@1`, `engine.module@1` and `engine.declared-disclosures@1`.
+pub(crate) fn release_schemas() -> Value {
+    release_manifest::schemas()
+}
+
+/// `engine android-gradle-warmup`: the one online build that fills the Gradle cache.
+pub fn android_gradle_warmup() -> Result<Value, CliError> {
+    let sdk = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .map_err(|error| CliError::io(Path::new(env!("CARGO_MANIFEST_DIR")), error))?;
+    android::warm_gradle_cache(&sdk)
 }
 
 pub(crate) fn mcp_properties(path: Value) -> Value {
@@ -189,7 +323,7 @@ impl Project {
         relative: &str,
         web: &Path,
         output: &Path,
-        options: ExportOptions,
+        mut options: ExportOptions,
     ) -> Result<Value, CliError> {
         // Cheap rejection precedes dispatch: unsupported targets and existing
         // output never trigger an expensive application or shell build.
@@ -218,7 +352,29 @@ impl Project {
             ));
         }
 
+        validate_packaging(&options)?;
+
+        // `release/release.toml` supplies the identity of a template package; a flag that
+        // disagrees with it is refused here, before anything is built.
+        let release = if options.target == ExportTarget::Android
+            && matches!(options.package, PackageKind::Aab | PackageKind::Project)
+        {
+            release_manifest::load(self.root())?.map(|(release, _)| release)
+        } else {
+            None
+        };
+        if let Some(release) = &release {
+            release.apply_identity(&mut options)?;
+        }
+
         require_fresh_output(output)?;
+        // An independent project's export is dispatched to its own toolchain, whose worker
+        // starts with a cargo build; the release refusals (release.toml, history freeze, module
+        // merge, declared disclosures) therefore run here first.
+        if release.is_some() && crate::toolchain::has_manifest(self.root()) {
+            let sdk = crate::toolchain::manifest(self.root())?.1.engine_path;
+            android::preflight(self, release.as_ref(), options.channel, &sdk)?;
+        }
         let desktop = if options.target == ExportTarget::Web {
             if options.app_name.is_some()
                 || options.app_id.is_some()
@@ -266,18 +422,26 @@ impl Project {
         }
         if options.target == ExportTarget::Android {
             android::validate_id(&config.app_id)?;
-            return android::package(self, relative, web, output, config, &sdk);
+            let request = android::Request {
+                options: &options,
+                release: release.as_ref(),
+            };
+            return android::package(self, relative, web, output, config, &sdk, &request);
         }
         package_desktop(
             self,
-            relative,
-            web,
             output,
             options.target,
             config,
+            |project, player| project.export_web_payload(relative, web, player),
             |project| {
                 if options.backend == DesktopBackend::Native {
-                    crate::toolchain::build_native_player(project.root(), &sdk)
+                    crate::toolchain::build_native_player(
+                        project.root(),
+                        &sdk,
+                        crate::toolchain::BuildProfile::Release,
+                        None,
+                    )
                 } else {
                     crate::toolchain::build_shell(project.root(), &sdk)
                 }
@@ -286,7 +450,84 @@ impl Project {
     }
 }
 
-fn desktop_config(
+/// Cheap rejection of packaging flags on targets that cannot honour them, before
+/// any build starts. Later packages add kinds; none renames these.
+fn validate_packaging(options: &ExportOptions) -> Result<(), CliError> {
+    let served = match (options.package, options.target) {
+        (PackageKind::Dev, _) => true,
+        (PackageKind::Aab | PackageKind::Project, ExportTarget::Android) => true,
+        (PackageKind::App | PackageKind::Archive | PackageKind::Ipa, ExportTarget::Ios) => {
+            return Err(CliError::new(
+                "package_unsupported",
+                "iOS template packaging is not available in this engine build",
+                json!({"package":options.package,"target":options.target}),
+            ));
+        }
+        _ => false,
+    };
+    if !served {
+        return Err(CliError::new(
+            "package_unsupported",
+            "This packaging route does not exist for the export target",
+            json!({"package":options.package,"target":options.target}),
+        ));
+    }
+    if options.no_debuggable
+        && !(options.package == PackageKind::Aab
+            && options.channel == ReleaseChannel::Lab
+            && options.target == ExportTarget::Android)
+    {
+        return Err(CliError::new(
+            "debuggable_channel",
+            "--no-debuggable requires --target android --package aab --channel lab",
+            json!({"package":options.package,"channel":options.channel,"target":options.target}),
+        ));
+    }
+    if options.target != ExportTarget::Android
+        && (options.orientation.is_some() || options.icon.is_some() || options.restore.is_some())
+    {
+        return Err(CliError::new(
+            "invalid_export_options",
+            "--orientation, --icon and --restore require --target android",
+            json!({"target":options.target}),
+        ));
+    }
+    if options.package.is_dev() {
+        if options.build_number.is_some() || !options.channel.is_lab() {
+            return Err(CliError::new(
+                "invalid_export_options",
+                "--channel and --build-number require a template --package",
+                json!({"package":options.package}),
+            ));
+        }
+        return Ok(());
+    }
+    if options.package == PackageKind::Project
+        && !matches!(
+            options.channel,
+            ReleaseChannel::Lab | ReleaseChannel::Internal
+        )
+    {
+        return Err(CliError::new(
+            "channel_unsupported",
+            "--package project serves the lab and internal channels",
+            json!({"channel":options.channel}),
+        ));
+    }
+    if options
+        .build_number
+        .is_some_and(|n| !(1..=MAX_BUILD_NUMBER).contains(&n))
+    {
+        return Err(CliError::new(
+            "invalid_export_options",
+            "--build-number must be 1 to 2100000000",
+            json!({"build_number":options.build_number}),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn desktop_config(
     project: &Project,
     options: &ExportOptions,
 ) -> Result<engine_desktop::DesktopConfig, CliError> {
@@ -327,6 +568,11 @@ fn desktop_config(
         },
         width: options.width.unwrap_or(1280),
         height: options.height.unwrap_or(720),
+        ui_raster: engine_desktop::UiRaster::default(),
+        restore: match options.restore {
+            Some(RestoreOption::ProgressOnly) => engine_desktop::RestorePolicy::ProgressOnly,
+            Some(RestoreOption::Exact) | None => engine_desktop::RestorePolicy::Exact,
+        },
         payloads: Vec::new(),
     };
     // Payload membership is checked after staging. Validate metadata here using
@@ -386,13 +632,16 @@ fn require_fresh_output(output: &Path) -> Result<(), CliError> {
     }
 }
 
-fn package_desktop(
+/// Packages one desktop player. `stage_payload` admits the content into the
+/// package's `player` directory and returns its export (`manifest`); export
+/// stages the web payload, native play stages content only. The final source
+/// check follows the profile that export's `application_build` names.
+pub(crate) fn package_desktop(
     project: &Project,
-    relative: &str,
-    web: &Path,
     output: &Path,
     target: ExportTarget,
     mut config: engine_desktop::DesktopConfig,
+    stage_payload: impl FnOnce(&Project, &Path) -> Result<Value, CliError>,
     build_shell: impl FnOnce(&Project) -> Result<Value, CliError>,
 ) -> Result<Value, CliError> {
     let parent = output
@@ -426,8 +675,8 @@ fn package_desktop(
         fs::create_dir_all(&resources_path)
             .map_err(|error| CliError::io(&resources_path, error))?;
         let player = resources_path.join("player");
-        let web_export = project.export_web_payload(relative, web, &player)?;
-        // export_web_payload has returned and dropped its authored guard. Cargo
+        let web_export = stage_payload(project, &player)?;
+        // Staging has returned and dropped its authored guard. Cargo
         // runs against this private immutable snapshot, never under scene locks.
         let mut shell = build_shell(project)?;
         if config.backend == engine_desktop::RendererBackend::Native {
@@ -441,7 +690,9 @@ fn package_desktop(
                 shell.clone(),
             )
         })?);
-        let bytes = read_bounded(&source, 128 * 1024 * 1024)?;
+        let profile = serde_json::from_value(shell["profile"].clone()).unwrap_or_default();
+        let executable_limit = crate::toolchain::executable_limit(profile);
+        let bytes = read_bounded(&source, executable_limit)?;
         if shell["sha256"] != digest(&bytes) {
             return Err(CliError::new(
                 "desktop_build_changed",
@@ -481,7 +732,10 @@ fn package_desktop(
         if let Some(expected) = web_export["manifest"]["application_build"]["source_hash"].as_str()
         {
             let status = crate::toolchain::status(project.root())?;
-            let current = &status["retained_profiles"]["release"]["current_source_hash"];
+            let profile = web_export["manifest"]["application_build"]["profile"]
+                .as_str()
+                .unwrap_or("release");
+            let current = &status["retained_profiles"][profile]["current_source_hash"];
             if current.as_str() != Some(expected) {
                 return Err(CliError::new(
                     "build_inputs_changed",
@@ -490,7 +744,7 @@ fn package_desktop(
                 ));
             }
         }
-        let payloads = payload_index(&staging)?;
+        let payloads = package_index(&staging, Some((&executable, executable_limit)))?;
         // The package records stable build evidence, not this machine's private
         // Cargo cache location. The delivered executable has its own relative
         // manifest address and payload hash below.
@@ -548,6 +802,7 @@ fn prepare_native_content(player: &Path, web_export: &Value) -> Result<(), CliEr
             "world.json",
             "export-manifest.json",
             "CREDITS.md",
+            "platform.json",
         ]
         .contains(&entry.file_name().to_string_lossy().as_ref())
         {
@@ -581,10 +836,32 @@ fn prepare_native_content(player: &Path, web_export: &Value) -> Result<(), CliEr
     Ok(())
 }
 
+/// Per-file bound for every package file except the player executable, and the
+/// bound on `player/` content (`docs/desktop-exports.md`).
+const PAYLOAD_FILE_LIMIT: u64 = 128 * 1024 * 1024;
+const PLAYER_CONTENT_LIMIT: u64 = 256 * 1024 * 1024;
+
 fn payload_index(root: &Path) -> Result<Vec<engine_desktop::DesktopPayload>, CliError> {
+    package_index(root, None)
+}
+
+/// Indexes every file under `root`. `executable` names the player executable,
+/// relative to `root`, and its profile's read bound
+/// (`crate::toolchain::executable_limit`); the whole package may then hold that
+/// executable plus the player content bound. Without it every file keeps the
+/// payload bound and the total stays 384 MiB.
+fn package_index(
+    root: &Path,
+    executable: Option<(&Path, u64)>,
+) -> Result<Vec<engine_desktop::DesktopPayload>, CliError> {
+    struct Bounds {
+        executable: Option<(PathBuf, u64)>,
+        total: u64,
+    }
     fn visit(
         root: &Path,
         directory: &Path,
+        bounds: &Bounds,
         files: &mut Vec<engine_desktop::DesktopPayload>,
         bytes: &mut u64,
     ) -> Result<(), CliError> {
@@ -605,24 +882,24 @@ fn payload_index(root: &Path) -> Result<Vec<engine_desktop::DesktopPayload>, Cli
                 ));
             }
             if kind.is_dir() {
-                visit(root, &entry.path(), files, bytes)?;
+                visit(root, &entry.path(), bounds, files, bytes)?;
             } else {
-                let content = read_bounded(&entry.path(), 128 * 1024 * 1024)?;
+                let path = entry.path();
+                let maximum = match &bounds.executable {
+                    Some((executable, limit)) if *executable == path => *limit,
+                    _ => PAYLOAD_FILE_LIMIT,
+                };
+                let content = read_bounded(&path, maximum)?;
                 *bytes = bytes.saturating_add(content.len() as u64);
-                if files.len() >= 4096 || *bytes > 384 * 1024 * 1024 {
+                if files.len() >= 4096 || *bytes > bounds.total {
                     return Err(CliError::new(
                         "size_limit",
                         "Desktop package exceeds its bounded file or byte limit",
-                        json!({"maximum_files":4096,"maximum_bytes":384 * 1024 * 1024}),
+                        json!({"maximum_files":4096,"maximum_bytes":bounds.total}),
                     ));
                 }
                 files.push(engine_desktop::DesktopPayload {
-                    path: portable_path(
-                        entry
-                            .path()
-                            .strip_prefix(root)
-                            .expect("walked payload root"),
-                    ),
+                    path: portable_path(path.strip_prefix(root).expect("walked payload root")),
                     sha256: digest(&content),
                     bytes: content.len() as u64,
                 });
@@ -630,8 +907,12 @@ fn payload_index(root: &Path) -> Result<Vec<engine_desktop::DesktopPayload>, Cli
         }
         Ok(())
     }
+    let bounds = Bounds {
+        total: PLAYER_CONTENT_LIMIT + executable.map_or(PAYLOAD_FILE_LIMIT, |(_, limit)| limit),
+        executable: executable.map(|(path, limit)| (root.join(path), limit)),
+    };
     let mut files = Vec::new();
-    visit(root, root, &mut files, &mut 0)?;
+    visit(root, root, &bounds, &mut files, &mut 0)?;
     Ok(files)
 }
 
@@ -819,6 +1100,19 @@ mod tests {
             options_schema()["properties"]["shell"]["enum"],
             json!(["dev", "ship"])
         );
+        let kinds: Vec<String> = options_schema()["properties"]["package"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|kind| kind.as_str().unwrap().to_string())
+            .collect();
+        for kind in PackageKind::value_variants() {
+            let name = serde_json::to_value(kind).unwrap();
+            assert!(
+                kinds.contains(&name.as_str().unwrap().to_string()),
+                "package schema omits {name}"
+            );
+        }
 
         let (_directory, project, web) = fixture();
         let output = project.root().join("exports/game");
@@ -1026,6 +1320,154 @@ mod tests {
     }
 
     #[test]
+    fn packaging_flags_are_refused_on_the_wrong_target_before_any_build() {
+        let code = |options: ExportOptions| validate_packaging(&options).unwrap_err().code;
+        let with = |target, package, channel, build_number| ExportOptions {
+            target,
+            package,
+            channel,
+            build_number,
+            ..ExportOptions::default()
+        };
+        let lab = ReleaseChannel::Lab;
+        assert!(
+            validate_packaging(&with(ExportTarget::Android, PackageKind::Aab, lab, Some(7)))
+                .is_ok()
+        );
+        assert!(
+            validate_packaging(&with(ExportTarget::Android, PackageKind::Dev, lab, None)).is_ok()
+        );
+        assert!(
+            validate_packaging(&with(
+                ExportTarget::Android,
+                PackageKind::Project,
+                ReleaseChannel::Internal,
+                Some(7)
+            ))
+            .is_ok()
+        );
+        for package in [PackageKind::Aab, PackageKind::Project, PackageKind::App] {
+            assert_eq!(
+                code(with(ExportTarget::Web, package, lab, None)),
+                "package_unsupported"
+            );
+        }
+        for package in [PackageKind::Aab, PackageKind::Project, PackageKind::Ipa] {
+            assert_eq!(
+                code(with(ExportTarget::Ios, package, lab, None)),
+                "package_unsupported"
+            );
+        }
+        assert_eq!(
+            code(with(ExportTarget::Android, PackageKind::Archive, lab, None)),
+            "package_unsupported"
+        );
+        for channel in [ReleaseChannel::Panel, ReleaseChannel::Store] {
+            assert!(
+                validate_packaging(&with(
+                    ExportTarget::Android,
+                    PackageKind::Aab,
+                    channel,
+                    None
+                ))
+                .is_ok()
+            );
+            assert_eq!(
+                code(with(
+                    ExportTarget::Android,
+                    PackageKind::Project,
+                    channel,
+                    None
+                )),
+                "channel_unsupported"
+            );
+        }
+        // --no-debuggable: only `--target android --package aab --channel lab`.
+        let nd = |target, package, channel| {
+            let mut options = with(target, package, channel, None);
+            options.no_debuggable = true;
+            options
+        };
+        assert!(validate_packaging(&nd(ExportTarget::Android, PackageKind::Aab, lab)).is_ok());
+        for options in [
+            nd(
+                ExportTarget::Android,
+                PackageKind::Aab,
+                ReleaseChannel::Store,
+            ),
+            nd(ExportTarget::Android, PackageKind::Project, lab),
+            nd(ExportTarget::Android, PackageKind::Dev, lab),
+            nd(ExportTarget::Web, PackageKind::Dev, lab),
+        ] {
+            assert_eq!(code(options), "debuggable_channel");
+        }
+        assert_eq!(
+            code(with(ExportTarget::Android, PackageKind::Dev, lab, Some(2))),
+            "invalid_export_options"
+        );
+        assert_eq!(
+            code(with(ExportTarget::Android, PackageKind::Aab, lab, Some(0))),
+            "invalid_export_options"
+        );
+        assert_eq!(
+            code(with(
+                ExportTarget::Android,
+                PackageKind::Aab,
+                lab,
+                Some(MAX_BUILD_NUMBER + 1)
+            )),
+            "invalid_export_options"
+        );
+        // The Android-only flags pass on both Android routes and nowhere else.
+        let flagged = |target, package| ExportOptions {
+            orientation: Some(Orientation::Portrait),
+            icon: Some("icons".into()),
+            ..with(target, package, lab, None)
+        };
+        for package in [PackageKind::Dev, PackageKind::Aab] {
+            assert!(validate_packaging(&flagged(ExportTarget::Android, package)).is_ok());
+        }
+        for target in [ExportTarget::Web, ExportTarget::Ios, ExportTarget::Macos] {
+            assert_eq!(
+                code(flagged(target, PackageKind::Dev)),
+                "invalid_export_options"
+            );
+            for only in [
+                (Some(Orientation::Landscape), None),
+                (None, Some("icons".into())),
+            ] {
+                let options = ExportOptions {
+                    orientation: only.0,
+                    icon: only.1,
+                    ..ExportOptions {
+                        target,
+                        ..ExportOptions::default()
+                    }
+                };
+                assert_eq!(code(options), "invalid_export_options");
+            }
+        }
+        // --restore is Android only too, with the same error.
+        for restore in [RestoreOption::Exact, RestoreOption::ProgressOnly] {
+            let android = ExportOptions {
+                restore: Some(restore),
+                ..with(ExportTarget::Android, PackageKind::Aab, lab, None)
+            };
+            assert!(validate_packaging(&android).is_ok());
+            let ios = ExportOptions {
+                restore: Some(restore),
+                ..with(ExportTarget::Ios, PackageKind::Dev, lab, None)
+            };
+            assert_eq!(code(ios), "invalid_export_options");
+        }
+        // Defaults keep a development request's bytes.
+        let defaults = serde_json::to_value(ExportOptions::default()).unwrap();
+        for key in ["package", "orientation", "icon", "restore", "no_debuggable"] {
+            assert_eq!(defaults.get(key), None, "{key}");
+        }
+    }
+
+    #[test]
     fn unsupported_host_and_existing_output_are_cheap_rejections() {
         let (_directory, project, web) = fixture();
         let target = if cfg!(target_os = "macos") {
@@ -1065,7 +1507,7 @@ mod tests {
             let config = desktop_config(&project, &options(target)).unwrap();
             let source = project.root().join("fixture-shell");
             fs::write(&source, "layout fixture; not a native executable").unwrap();
-            let value = package_desktop(&project, "scene.json", &web, &output, target, config, |project| {
+            let value = package_desktop(&project, &output, target, config, |project, player| project.export_web_payload("scene.json", &web, player), |project| {
                 // The compiler callback must not inherit the web export's source
                 // guard. A separate thread can acquire the shared reader lock.
                 let peer = project.clone();
@@ -1152,17 +1594,53 @@ mod tests {
     }
 
     #[test]
+    fn dev_player_over_the_payload_bound_packages_and_release_refuses_it() {
+        use crate::toolchain::BuildProfile;
+        // A real game's dev player is over 128 MiB (Hoardkeeper's is 164 MB).
+        let size = PAYLOAD_FILE_LIMIT + 1;
+        let sha256 = digest(&vec![0; size as usize]);
+        for profile in [BuildProfile::Dev, BuildProfile::Release] {
+            let (_directory, project, web) = fixture();
+            let output = project.root().join("exports/game");
+            let config = desktop_config(&project, &options(ExportTarget::Macos)).unwrap();
+            let source = project.root().join("fixture-shell");
+            fs::File::create(&source).unwrap().set_len(size).unwrap();
+            let result = package_desktop(
+                &project,
+                &output,
+                ExportTarget::Macos,
+                config,
+                |project, player| project.export_web_payload("scene.json", &web, player),
+                |_| Ok(json!({"executable":source,"sha256":sha256,"profile":profile})),
+            );
+            if profile == BuildProfile::Release {
+                assert_eq!(result.unwrap_err().code, "size_limit");
+                assert!(!output.exists());
+                continue;
+            }
+            let manifest = result.unwrap()["manifest"].clone();
+            let executable = manifest["payloads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|payload| payload["path"] == manifest["executable"])
+                .unwrap();
+            assert_eq!(executable["bytes"], size);
+            assert_eq!(executable["sha256"], sha256);
+        }
+    }
+
+    #[test]
     fn failed_shell_build_cleans_private_stage_and_does_not_publish() {
         let (_directory, project, web) = fixture();
         let output = project.root().join("exports/game");
         let config = desktop_config(&project, &options(ExportTarget::Windows)).unwrap();
         let error = package_desktop(
             &project,
-            "scene.json",
-            &web,
             &output,
             ExportTarget::Windows,
             config,
+            |project, player| project.export_web_payload("scene.json", &web, player),
             |_| {
                 Err(CliError::new(
                     "fixture_failure",

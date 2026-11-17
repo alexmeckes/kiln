@@ -3,4 +3,4 @@ name = "Platform Fixture"
 entry_scene = "scenes/main.scene.json"
 game_crate = "game"
 engine_path = "../.."
-tests = ["tests/launch.scenario.json"]
+tests = ["tests/launch.scenario.json", "tests/platform-session.resolved.scenario.json", "tests/reward.resolved.scenario.json"]

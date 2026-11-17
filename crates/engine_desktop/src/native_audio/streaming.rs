@@ -87,8 +87,9 @@ fn required(
     clips: &BTreeMap<String, Arc<Clip>>,
     world: &EngineWorld,
     fixed_dt: f64,
+    skips: &mut Skips,
 ) -> Result<BTreeSet<String>, String> {
-    let frame = prepare(clips, world, fixed_dt, false)?;
+    let frame = prepare_with(clips, world, fixed_dt, false, 48000, skips)?;
     let mut ids = BTreeSet::new();
     for id in world.query::<AudioSource>() {
         ids.insert(world.get::<AudioSource>(&id).unwrap().asset.clone());
@@ -110,7 +111,16 @@ impl NativeAudioAssets {
         world: &EngineWorld,
         fixed_dt: f64,
     ) -> Result<BTreeSet<String>, String> {
-        required(&self.clips, world, fixed_dt)
+        required(&self.clips, world, fixed_dt, &mut Skips::strict())
+    }
+    /// F5: like `required_assets`, but a voice whose clip has no metadata (it degraded at
+    /// construction) is skipped. The ids it names stay in the result for the caller to drop.
+    pub fn required_assets_lenient(
+        &self,
+        world: &EngineWorld,
+        fixed_dt: f64,
+    ) -> Result<BTreeSet<String>, String> {
+        required(&self.clips, world, fixed_dt, &mut Skips::lenient())
     }
     /// Startup verifies every dependency, including dormant segments; later
     /// workers must still recheck immutable packaged hashes before publication.

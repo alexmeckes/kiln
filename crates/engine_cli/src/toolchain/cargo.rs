@@ -153,6 +153,18 @@ impl CargoArtifacts {
     }
 }
 
+/// Give a Cargo child its private target directory as an argument. Compiler
+/// caches such as sccache key on every `CARGO_*` variable rustc inherits but
+/// ignore output paths in arguments, so an environment variable would stop any
+/// crate from sharing across projects. Only crates free of target paths share:
+/// `docs/build-storage.md` records the two that remain.
+pub(super) fn target_dir(command: &mut Process, directory: &Path) {
+    command
+        .arg("--target-dir")
+        .arg(directory)
+        .env_remove("CARGO_TARGET_DIR");
+}
+
 pub(super) fn run_cargo(
     root: &Path,
     args: &[&str],
@@ -166,10 +178,11 @@ pub(super) fn run_cargo(
     command
         .arg(crate::toolchain::prerequisites::rust_selector())
         .args(args)
-        .args(["--profile", profile.name()])
+        .args(["--profile", profile.name()]);
+    target_dir(&mut command, &target_directory(root));
+    command
         .arg("--message-format=json")
         .current_dir(root)
-        .env("CARGO_TARGET_DIR", target_directory(root))
         .env("ENGINE_PROJECT_BUILD_ID", identity)
         .env("ENGINE_PROJECT_AUTHORING_ID", authoring_identity)
         .envs(profile.environment());
@@ -437,6 +450,20 @@ mod tests {
             .args(["-c", "test -z \"$ENGINE_BUILD_CACHE_SOURCE\""])
             .env(super::super::cache_seed::SOURCE_VARIABLE, "/private/donor");
         run_command(command, &mut Vec::new(), CargoPhase::NativeBuild).unwrap();
+    }
+
+    #[test]
+    fn target_dir_is_an_argument_and_replaces_an_inherited_variable() {
+        let mut command = Process::new("cargo");
+        command.env("CARGO_TARGET_DIR", "/elsewhere");
+        target_dir(&mut command, Path::new("/private/target"));
+        let args = command.get_args().collect::<Vec<_>>();
+        assert_eq!(args, ["--target-dir", "/private/target"]);
+        let variable = command
+            .get_envs()
+            .find(|(key, _)| *key == "CARGO_TARGET_DIR")
+            .expect("the inherited variable is explicitly removed");
+        assert_eq!(variable.1, None);
     }
 
     #[test]

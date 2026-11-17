@@ -115,7 +115,7 @@ identity requirements; this is not cross-version save migration.
 ## Verification
 
 ```sh
-cargo test --locked -p engine_runtime --test slide_test --test kinematic_commands --test kinematic_sweeps --test motion_test --test recovery_test
+cargo test --locked -p engine_runtime --test it -- slide_test:: kinematic_commands:: kinematic_sweeps:: motion_test:: recovery_test::
 node crates/engine_runtime/examples/verify_slide_test.mjs test-results/slide-proof
 ```
 

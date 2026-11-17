@@ -343,8 +343,8 @@ transforms, rotated stamps, one-way rigid-body contacts, concave tile polygons,
 moving tile bodies, automatic grid-navigation generation, or background chunks.
 
 ```sh
-cargo test -p engine_features --test tiles --test terrain --locked
-cargo test -p engine_cli --test tiles --locked
+cargo test -p engine_features --test it --locked -- tiles:: terrain::
+cargo test -p engine_cli --test it --locked -- tiles::
 node scripts/check-terrain-course.mjs NEW_OUTPUT_DIRECTORY
 node scripts/check-mechanics-course.mjs NEW_OUTPUT_DIRECTORY
 ```

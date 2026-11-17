@@ -177,15 +177,20 @@ admission rules. `actions` is a per-tick array of input states, for example:
 ```
 
 The actual action names come from the selected game catalog. Omitted frames use
-empty input. Experiments allow at most 10,000 ticks, with no more action frames
-than ticks. Capture defaults to zero ticks, seed 1 and label `Progress`. Verify
+empty input. Experiments allow at most 100,000 ticks, with no more action frames
+than ticks (10,000 over HTTP, matching `transport_limits.simulation_ticks`; HTTP
+refuses more with `tick_limit`). A request must still fit the 4 MiB request limit,
+so omit trailing empty frames. Capture defaults to zero ticks, seed 1 and label `Progress`. Verify
 uses the save's seed. Both return `passed`, `save_json`, `state_hash`, actual tick
 and requested tick count inside their named result field. Check `passed` as well
 as transport `ok`. Full checkpoints are not included.
 
 All source locks are released before migration, resume, startup, capture or tick
 callbacks. Native game code remains trusted and can block; these operations do
-not add debugger-style external deadlines. Successful output is capped at 4 MiB;
+not add debugger-style external deadlines. A capture or verify plays at the
+worker's tick rate, so a 100,000-tick call can take tens of minutes on a loaded
+host, and over MCP it holds the MCP session for that time (an MCP client's tool
+timeout may give up while the worker keeps running). Successful output is capped at 4 MiB;
 errors are capped at 64 KiB with original byte count and digest when truncated.
 The request limit is 4 MiB and each embedded progress envelope remains limited
 to 1 MiB.
@@ -212,6 +217,10 @@ be presented as exact continuation of an old checkpoint.
 
 ## Browser and desktop slots
 
+The mobile hosts restore progress at launch without a panel: see
+[saves across updates](mobile-exports.md#saves-across-updates) for the Android restore order
+and its `auto`/`previous` slots.
+
 Studio and the standalone player share `ProgressPanel` and `ProgressSlots`.
 Inspect a named slot before saving or loading it. An empty slot has an explicit
 null revision; an existing slot has the SHA256 of its exact JSON bytes. A write
@@ -236,7 +245,7 @@ with explicit two-sided review. It does not add arbitrary progress-file upload/d
 
 ```sh
 cargo test -p engine_core --test progress --test progress_sections --locked
-cargo test -p engine_cli --test progress --locked
+cargo test -p engine_cli --test it --locked -- progress::
 node crates/engine_core/examples/verify_progress.mjs
 node scripts/check-progress-storage.mjs
 node scripts/check-progress-admission.mjs

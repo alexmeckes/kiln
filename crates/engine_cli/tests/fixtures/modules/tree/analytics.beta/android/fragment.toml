@@ -1,0 +1,13 @@
+gradle = ["org.example.fixture:analytics-core:2.0.0"]
+gradle_plugins = [{ id = "org.example.plugin", version = "1.2.3" }]
+manifest_application = [
+  '<meta-data android:name="shared.flag" android:value="on"/>',
+  '<meta-data android:name="beta.package" android:value="${applicationId}"/>',
+]
+permissions = ["android.permission.INTERNET", "com.example.fixture.permission.BETA"]
+proguard = "proguard.pro"
+sources = ["src/main/kotlin/com/example/beta/Module.kt"]
+register = "com.example.beta.Module"
+
+[disclosures]
+data_types = [{ type = "crash_logs", purpose = ["app_functionality"], linked = false, tracking = "none" }]

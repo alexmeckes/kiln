@@ -79,6 +79,7 @@ fn changed_during_resolution(path: &Path) -> CliError {
 
 pub(in crate::toolchain) struct NativeObservation {
     pub(in crate::toolchain) inputs: BuildInputs,
+    profile: BuildProfile,
     root: PathBuf,
     sdk: PathBuf,
     paths: DependencyPaths,
@@ -90,6 +91,14 @@ impl NativeObservation {
         root: &Path,
         manifest: &Manifest,
     ) -> Result<Self, CliError> {
+        Self::resolve_profile(root, manifest, BuildProfile::Dev)
+    }
+
+    pub(in crate::toolchain) fn resolve_profile(
+        root: &Path,
+        manifest: &Manifest,
+        profile: BuildProfile,
+    ) -> Result<Self, CliError> {
         let (root, sdk) = observation_roots(root, manifest)?;
         let mut paths = DependencyPaths::default();
         let sources = resolve_sources(
@@ -100,11 +109,12 @@ impl NativeObservation {
                 plan: Some(&mut paths),
             },
         )?;
-        let mut environment = environment(BuildProfile::Dev);
+        let mut environment = environment(profile);
         manifest.build.normalize(&mut environment);
-        let inputs = sources.with_environment(BuildProfile::Dev, environment.clone());
+        let inputs = sources.with_environment(profile, environment.clone());
         Ok(Self {
             inputs,
+            profile,
             root,
             sdk,
             paths,
@@ -117,7 +127,7 @@ impl NativeObservation {
     }
 
     pub(in crate::toolchain) fn verify(&self) -> Result<(), CliError> {
-        let mut env = environment(BuildProfile::Dev);
+        let mut env = environment(self.profile);
         self.inputs.build_settings.normalize(&mut env);
         if env != self.environment {
             return Err(self.changed("build environment"));

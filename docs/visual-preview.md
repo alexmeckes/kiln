@@ -115,7 +115,7 @@ runtime/revision guards, busy/recording checks, rollback and submission receipts
 The native desktop host does not yet expose a visual tuning interface.
 
 ```sh
-cargo test -p engine_features --test visual_preview --test ui_world_view --locked
+cargo test -p engine_features --test it --locked -- visual_preview:: ui_world_view::
 npm run test:host
 node scripts/check-visual-preview.mjs \
   --fixture test-results/EXISTING_SCENARIO_FEEDBACK_OUTPUT \

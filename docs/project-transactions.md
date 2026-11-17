@@ -191,8 +191,8 @@ This is cooperative atomic visibility, not a filesystem-wide atomic rename. Read
 
 ```sh
 cargo test -p engine_cli --lib transaction --locked
-cargo test -p engine_cli --test transaction_transports --locked
-cargo test -p engine_cli --test worlds --locked
+cargo test -p engine_cli --test it --locked -- transaction_transports::
+cargo test -p engine_cli --test it --locked -- worlds::
 cargo clippy -p engine_cli --all-targets --locked -- -D warnings
 ```
 

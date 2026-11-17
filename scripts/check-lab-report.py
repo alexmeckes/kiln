@@ -80,7 +80,8 @@ def frames_section(c, report):
         above = sum(n for edge, n in zip(edges, counts) if edge >= threshold) / frames['count']
         c.need(frames['share_over_2x_target'] <= above + 1e-9, f'frames.share_over_2x_target {frames["share_over_2x_target"]} exceeds the histogram share {above:.6f}')
     c.section('frames', f'count={frames["count"]} p50={i["p50"]} p95={i["p95"]} p99={i["p99"]} max={i["max"]} ms, stalls_over_100ms={frames["stalls_over_100ms"]}, '
-              f'share_over_2x_target={frames["share_over_2x_target"]:.4f}, target {frames["target_ms"]} ms, warm-up {frames["warmup_excluded_s"]} s excluded')
+              f'share_over_2x_target={frames["share_over_2x_target"]:.4f}, target {frames["target_ms"]} ms, warm-up {frames["warmup_excluded_s"]} s excluded, '
+              f'skipped={frames.get("skipped", 0)} pacing={report["host"].get("pacing", "auto")}')
 
 
 def ticks_section(c, report):
@@ -191,8 +192,9 @@ def frames_bin_section(c, report, directory):
     starts = [r[0] for r in records]
     c.need(starts == sorted(starts), 'frames.bin records must be in time order')
     c.need(all(r[3] & ~0xF == 0 for r in records), 'frames.bin has flag bits above 3 (spikes.md §3.6 defines bits 0-3)')
-    # spikes.md §3.3: the interval is the time between consecutive frame-callback starts, with
-    # nothing subtracted. A record's own previous callback is the previous record's.
+    # spikes.md §3.3: the interval is the time between consecutive presented-frame starts, with
+    # nothing subtracted. A record's interval runs from the previous record, which is the previous
+    # presented frame: a callback the pacer or the host skips writes no record (EN-34).
     off = [i for i in range(1, len(records)) if records[i][1] > 0 and records[i][1] != (starts[i] - starts[i - 1]) // 1000]
     c.need(not off, f'{len(off)} frames.bin intervals are not start-to-start (first: record {off[0] if off else 0}, interval_us '
            f'{records[off[0]][1] if off else 0}, start delta {(starts[off[0]] - starts[off[0] - 1]) // 1000 if off else 0} us)')

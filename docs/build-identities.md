@@ -95,12 +95,27 @@ Direct `cargo` commands remain outside this engine policy.
 
 The orchestrator sets the Cargo process environment and a `build.jobs` command-line
 configuration override. Explicit Cargo `[env]` declarations can still set a
-build script's environment; those configuration files remain fingerprinted. The
-actual job limit stays pinned. Cargo documents the [configuration precedence](https://doc.rust-lang.org/cargo/reference/config.html#command-line-overrides).
-Jobs remain part of identity because build scripts can observe execution settings.
+build script's environment; those configuration files remain fingerprinted. Unless
+`ENGINE_BUILD_JOBS` is set, the actual job limit stays pinned to the project
+setting. Cargo documents the [configuration precedence](https://doc.rust-lang.org/cargo/reference/config.html#command-line-overrides).
+The project's jobs remain part of identity because build scripts can observe
+execution settings (`CARGO_BUILD_JOBS`).
 Changing the project setting conservatively invalidates native and Wasm builds;
 other compiler flags, profile settings, Cargo configuration and dependency locks
 remain guarded. This is not a hermetic compiler environment.
+
+`ENGINE_BUILD_JOBS=N` (an integer from 1 through 64) in the engine process
+environment runs every engine-managed Cargo child of that command with `N` jobs
+instead: the child's `build.jobs` configuration, and so the `NUM_JOBS` that
+Cargo and build scripts see, is `N`. It is an execution setting, not an input.
+The child's `CARGO_BUILD_JOBS`, `build_settings.jobs`, the identity environment,
+the desktop player fingerprint, freshness and checkpoints all keep following the
+project setting, so the same project stays fresh with the same `build_id` and
+identities, and a build script that records `NUM_JOBS` can differ from one built
+without the override. Unset means the project setting exactly. An invalid value
+(`0`, above 64, not an integer, empty) fails before compilation with
+`invalid_build_jobs`. Use it for interactive launches on an otherwise quiet
+machine; never in lane proofs or any run whose output is evidence.
 
 Freshness reports include bounded `invalidation.changed_inputs` file rows and
 `invalidation.configuration_changes` rows naming compiler/profile/policy keys.
@@ -292,6 +307,8 @@ bindings, wrappers and unpromoted authoring crates. If a game or a promoted
 authoring crate depends on the driver, the scanner includes it in `simulation`
 and records `host_dependency:<edge>`. Its `Cargo.toml` stays simulation input
 like every manifest.
+
+The CLI and desktop crate share an authoring hash. The scanner follows each crate’s actual outgoing dependencies when promoting code into simulation. A mobile adapter that consumes desktop therefore does not pull CLI-only platform-driver dependencies into checkpoint identity.
 
 The scanner inspects local Cargo manifests, including inherited workspace,
 target, dev and build dependency declarations. Literal Rust includes and explicit

@@ -1,6 +1,6 @@
 //! Transport-independent named-input execution and state assertions.
 use crate::{CliError, project::Project, store::SceneStore, wire_value};
-use engine_core::InputState;
+use engine_core::{InputState, ValidationPolicy};
 use engine_runtime::Simulation;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
@@ -8,10 +8,12 @@ use std::sync::Arc;
 
 pub(crate) mod device;
 mod numeric;
+pub(crate) mod platform;
 mod preparation;
 mod response;
 mod ui;
 pub use numeric::NumericMode;
+pub use platform::PlatformScenario;
 pub use response::ScenarioResponse;
 pub use ui::UiObservation;
 
@@ -44,6 +46,10 @@ pub struct ScenarioRequest {
     /// Opt-in browser recording. Exact checkpoints retain normal compatibility guards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playtest: Option<PlaytestScenario>,
+    /// The mock platform host around every input frame. The result carries the resolved
+    /// tape; assertions, continuation and parity run on it (`docs/scenario-inputs.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<PlatformScenario>,
     /// Output selection never changes execution, assertions or continuation checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ScenarioResponse>,
@@ -174,6 +180,9 @@ pub(crate) struct PreparedScenario {
     pub request: ScenarioRequest,
     source: Arc<ScenarioSource>,
     metadata: Value,
+    /// Validation policy of every scene engine this scenario starts (`Full` unless a
+    /// native feedback request opted in). Never part of the request or its identity.
+    validation: ValidationPolicy,
 }
 
 pub(crate) enum ScenarioSource {
@@ -205,6 +214,7 @@ pub(crate) fn validate_request(request: &ScenarioRequest) -> Result<(), CliError
             json!({}),
         ));
     }
+    platform::validate(request)?;
     device::validate_tape(
         request.device_inputs.as_deref(),
         &request.actions,
@@ -328,7 +338,12 @@ impl PreparedScenario {
             request,
             source: Arc::new(source),
             metadata,
+            validation: ValidationPolicy::Full,
         })
+    }
+
+    pub(crate) fn set_validation(&mut self, policy: ValidationPolicy) {
+        self.validation = policy;
     }
 
     pub fn start(&self) -> Result<ScenarioRun, CliError> {
@@ -352,6 +367,15 @@ impl PreparedScenario {
                     .map_err(|error| CliError::new(&error.code, error.message, error.details))?,
             )),
         };
+        let mut runtime = runtime;
+        if self.validation != ValidationPolicy::Full
+            && let ScenarioRuntime::Scene(simulation) = &mut runtime
+        {
+            simulation
+                .engine_mut()
+                .set_validation_policy(self.validation)
+                .map_err(crate::runtime_error)?;
+        }
         let mut run = ScenarioRun {
             project: self.project.clone(),
             runtime,
@@ -390,6 +414,11 @@ impl PreparedScenario {
         &self,
         observer: &mut impl FnMut(u32, &ScenarioRuntime) -> Result<(), CliError>,
     ) -> Result<Value, CliError> {
+        // Every scenario caller converges here. The mock pass runs on its own run; the
+        // observer, UI observations, assertions and continuation belong to the resolved run.
+        if let Some(platform) = &self.request.platform {
+            return platform::execute(self, platform, observer);
+        }
         let mut run = self.start()?;
         let mut continuation: Option<ScenarioRun> = None;
         let mut save = Value::Null;
@@ -451,6 +480,12 @@ impl PreparedScenario {
                 if !restored.step(input) {
                     break;
                 }
+            }
+        }
+        if self.validation != ValidationPolicy::Full {
+            run.close_validation();
+            if let Some(restored) = &mut continuation {
+                restored.close_validation();
             }
         }
         let mut result = run.finish(&self.request)?;
@@ -648,6 +683,21 @@ impl ScenarioRun {
                 self.fault = Some(error);
                 false
             }
+        }
+    }
+
+    /// Complete-world check of a non-Full scene run before its result is read: the last
+    /// steps after a forced point saw only component-local checks. A failure is the
+    /// run's fault, as a faulting step records it. Full runs never call this.
+    pub(crate) fn close_validation(&mut self) {
+        if self.fault.is_some() {
+            return;
+        }
+        if let ScenarioRuntime::Scene(simulation) = &mut self.runtime
+            && simulation.engine().validation_policy() != ValidationPolicy::Full
+            && let Err(error) = simulation.engine_mut().validate_full()
+        {
+            self.fault = Some(Value::String(error));
         }
     }
 
@@ -1003,6 +1053,7 @@ pub fn request_schema() -> Value {
         "JSON pointer into the complete live UI layout report, e.g. /elements/<uuid>/text/plain_text, /elements/<uuid>/visible, /elements/<uuid>/clip or /elements/<uuid>/interactive"
     );
     schema["properties"]["ui_observations"] = ui::request_schema(assertions);
+    schema["properties"]["platform"] = platform::schema();
     schema
 }
 
@@ -1077,5 +1128,181 @@ mod tests {
             &json!(9_007_199_254_740_993u64),
             &json!(9_007_199_254_740_992u64)
         ));
+    }
+
+    #[derive(engine_core::Component, Clone, Serialize, Deserialize)]
+    struct TailLink {
+        target: String,
+    }
+    const TAIL_LINK: &str = "test.en32_tail_link@1";
+    const TAIL_A: &str = "a3200000-0000-4000-8000-000000000001";
+    const TAIL_B: &str = "a3200000-0000-4000-8000-000000000002";
+    const TAIL_BAD: &str = "a3200000-0000-4000-8000-0000000000ff";
+    static TAIL_WRITE_AT: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(u64::MAX);
+
+    fn tail_driver(
+        world: &mut engine_core::EngineWorld,
+        ctx: &engine_core::TickContext,
+    ) -> Result<(), String> {
+        if TAIL_WRITE_AT.load(std::sync::atomic::Ordering::SeqCst) == ctx.tick {
+            world.get_mut::<TailLink>(TAIL_A).unwrap().target = TAIL_BAD.into();
+        }
+        Ok(())
+    }
+    fn tail_links(scene: &engine_model::Scene) -> Vec<engine_model::Diagnostic> {
+        scene
+            .entities
+            .iter()
+            .filter_map(|(id, entity)| {
+                let target = entity.components.get(TAIL_LINK)?["target"].as_str()?;
+                (!scene.entities.contains_key(target))
+                    .then(|| engine_model::Diagnostic::new("test_link", id.as_str(), "Missing"))
+            })
+            .collect()
+    }
+    /// A scene run whose only cross-entity rule (a link target must exist) is checked by
+    /// the scene validator, which periodic validation runs only at forced points.
+    fn tail_run(policy: ValidationPolicy, write_at: u64) -> (ScenarioRun, tempfile::TempDir) {
+        TAIL_WRITE_AT.store(write_at, std::sync::atomic::Ordering::SeqCst);
+        let mut builder = engine_core::EngineBuilder::new();
+        builder
+            .register_component::<TailLink>(TAIL_LINK, json!({}), |_| Ok(()))
+            .unwrap();
+        builder
+            .model_registry_mut()
+            .register_scene_validator("test.en32_tail_links", tail_links)
+            .unwrap();
+        builder
+            .add_system(
+                engine_core::SystemDescriptor::new("test.en32_tail"),
+                tail_driver,
+            )
+            .unwrap();
+        let entity = |components: Value| {
+            let mut components = components.as_object().unwrap().clone();
+            components.insert(
+                "engine.transform3d@1".into(),
+                json!(engine_core::Transform::default()),
+            );
+            serde_json::from_value::<engine_model::EntityDef>(
+                json!({"label":"Tail","parent":null,"components":components}),
+            )
+            .unwrap()
+        };
+        let scene = engine_model::Scene {
+            schema_version: 1,
+            id: "a3200000-0000-4000-8000-000000000000".into(),
+            label: "Tail".into(),
+            entities: [
+                (TAIL_A.into(), entity(json!({TAIL_LINK:{"target":TAIL_B}}))),
+                (TAIL_B.into(), entity(json!({}))),
+            ]
+            .into(),
+        };
+        let mut simulation = Simulation::from_builder(builder, scene, 7).unwrap();
+        simulation
+            .engine_mut()
+            .set_validation_policy(policy)
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let run = ScenarioRun {
+            project: Project::open(directory.path()).unwrap(),
+            runtime: ScenarioRuntime::Scene(Box::new(simulation)),
+            metadata: json!({}),
+            fault: None,
+            ui_observations: vec![],
+            ui_start_boundary: 0,
+        };
+        (run, directory)
+    }
+    fn tail_fault(run: &ScenarioRun) -> Option<String> {
+        let ScenarioRuntime::Scene(simulation) = &run.runtime else {
+            unreachable!()
+        };
+        simulation.engine().snapshot().unwrap().fault
+    }
+
+    #[test]
+    fn periodic_tail_violation_fails_the_run() {
+        let periodic = ValidationPolicy::Periodic { every: 7 };
+        // 10 steps (ticks 0..=9): not a multiple of 7, the write lands after the forced step.
+        let (mut run, _directory) = tail_run(periodic, 8);
+        for _ in 0..10 {
+            assert!(run.step(InputState::default()));
+        }
+        assert!(run.fault.is_none(), "the periodic tail is unvalidated");
+        run.close_validation();
+        assert!(run.fault.is_some());
+        assert!(tail_fault(&run).is_some());
+        // Full faults at the write tick.
+        let (mut run, _directory) = tail_run(ValidationPolicy::Full, 8);
+        let completed = (0..10)
+            .take_while(|_| run.step(InputState::default()))
+            .count();
+        assert_eq!(completed, 8);
+        assert!(run.fault.is_some());
+        // A clean periodic run passes the closing check and leaves the schedule synced.
+        let (mut run, _directory) = tail_run(periodic, u64::MAX);
+        for _ in 0..10 {
+            assert!(run.step(InputState::default()));
+        }
+        run.close_validation();
+        assert!(run.fault.is_none());
+        let ScenarioRuntime::Scene(simulation) = &run.runtime else {
+            unreachable!()
+        };
+        // `validate_full` leaves the step-call counter alone (the schedule never depends on
+        // save timing); it records the check at the current tick.
+        let receipt = simulation.engine().validation_receipt();
+        assert_eq!(receipt.last_full_tick, simulation.engine().tick());
+        assert_eq!(receipt.last_reason, engine_core::ForcedValidation::Explicit);
+    }
+
+    #[test]
+    fn periodic_policy_reaches_start_and_continuation() {
+        let directory = tempfile::tempdir().unwrap();
+        let scene =
+            json!({"schema_version":1,"id":uuid::Uuid::new_v4(),"label":"Policy","entities":{}});
+        std::fs::write(
+            directory.path().join("main.scene.json"),
+            serde_json::to_vec(&scene).unwrap(),
+        )
+        .unwrap();
+        let project = Project::open(directory.path()).unwrap();
+        let checkpoint = Simulation::new(serde_json::from_value(scene).unwrap(), 9)
+            .unwrap()
+            .try_checkpoint()
+            .unwrap();
+        let policy = ValidationPolicy::Periodic { every: 7 };
+        for playtest in [None, Some(json!({"checkpoint":checkpoint}))] {
+            let mut request = json!({"path":"main.scene.json","ticks":2,"seed":9,
+                "actions":[{"actions":{}},{"actions":{}}],
+                "assertions":[{"path":"/tick","op":"eq","value":2}]});
+            if let Some(playtest) = playtest {
+                request["playtest"] = playtest;
+            }
+            let mut prepared =
+                PreparedScenario::observe(&project, serde_json::from_value(request).unwrap())
+                    .unwrap();
+            let policy_of = |run: &ScenarioRun| {
+                let ScenarioRuntime::Scene(simulation) = &run.runtime else {
+                    unreachable!()
+                };
+                simulation.engine().validation_policy()
+            };
+            assert_eq!(
+                policy_of(&prepared.start().unwrap()),
+                ValidationPolicy::Full
+            );
+            prepared.set_validation(policy);
+            let run = prepared.start().unwrap();
+            assert_eq!(policy_of(&run), policy);
+            let (_, continued) = run.runtime.saved_continuation().unwrap();
+            let ScenarioRuntime::Scene(simulation) = &continued else {
+                unreachable!()
+            };
+            assert_eq!(simulation.engine().validation_policy(), policy);
+        }
     }
 }

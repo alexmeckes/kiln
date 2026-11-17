@@ -341,3 +341,41 @@ fn live_scope_replacement_does_not_reuse_scope_history() {
         None
     );
 }
+
+fn back_scope(s: &mut Scene, modal: bool, back: &str) {
+    s.entities.get_mut(&id(2)).unwrap().components.insert(
+        UI_FOCUS_SCOPE.into(),
+        serde_json::json!({"modal":modal,"back_action":back}),
+    );
+}
+#[test]
+fn back_action_is_modal_only_registered_and_absent_when_unset() {
+    let mut s = fixture();
+    back_scope(&mut s, false, "test");
+    let mut builder = engine_core::EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder
+        .register_action("test", "Focus fixture action", -1., 1.)
+        .unwrap();
+    assert!(builder.build(s.clone(), 17).is_err());
+    back_scope(&mut s, true, "missing");
+    let mut builder = engine_core::EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder
+        .register_action("test", "Focus fixture action", -1., 1.)
+        .unwrap();
+    assert!(
+        builder
+            .build(s.clone(), 17)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("unregistered back action")
+    );
+    back_scope(&mut s, true, "test");
+    assert!(live(s).world().has_action("test"));
+    let json = serde_json::to_value(UiFocusScope::default()).unwrap();
+    assert!(json.get("back_action").is_none());
+    let back: UiFocusScope = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(serde_json::to_value(back).unwrap(), json);
+}

@@ -13,13 +13,16 @@
 //! `PlayerRuntime::step` (`step_profiled` reads a clock and nothing else), and the checkpoint hash
 //! recorded every 600 ticks only reads. The API takes plain times, sizes and enums, no winit types,
 //! so the raw-layer iOS host (`native/mobile_scene.rs`) calls the same hooks at the same events.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 use super::Platform;
+use super::lab_profile;
 use crate::{
     Result, VerifiedPackage,
     lab_core::{
-        self, CHECKPOINT_EVERY_TICKS, FaultKind, LabMode, LabRequest, Lifecycle, ReportBuilder,
-        ReportInfo,
+        self, CHECKPOINT_EVERY_TICKS, FaultKind, LabMode, LabPacing, LabRequest, Lifecycle,
+        ReportBuilder, ReportInfo,
     },
+    lab_tape::InputTape,
     native::PlayerRuntime,
     native_ui::TouchPhase,
 };
@@ -74,6 +77,25 @@ pub(crate) fn post_overlay(event: OverlayEvent) {
     }
 }
 
+/// The lab request and directory for the winit adapter: the Android intent extra `engine.lab` and
+/// the app's external files directory, or the iOS `ENGINE_LAB` variable and `Documents/engine-lab`.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(super) fn intake(platform: &Platform) -> (Option<String>, Option<PathBuf>) {
+    (device::request(platform), device::lab_dir(platform))
+}
+
+/// `intake` for the scene-lifecycle iOS host (`native/mobile_scene.rs`), which has no winit
+/// `Platform`. A scene that disconnects and reconnects starts a second host in the same process;
+/// only the first opens the lab, so the second does not wipe the first run's outputs.
+#[cfg(target_os = "ios")]
+pub(crate) fn intake_scene() -> (Option<String>, Option<PathBuf>) {
+    static OPENED: AtomicBool = AtomicBool::new(false);
+    if OPENED.swap(true, Ordering::Relaxed) {
+        return (None, None);
+    }
+    (device::request_env(), device::lab_dir_home())
+}
+
 /// The start of a timed host phase. Taking one reads no clock when the lab is off.
 #[derive(Clone, Copy)]
 pub(crate) struct Stamp(Option<Instant>);
@@ -93,27 +115,19 @@ impl Lab {
     }
 
     /// Read the request, open the lab directory, check pushed files, start the 1 Hz sampler.
-    /// A request that cannot run is refused: it writes a complete report whose `error` names the
-    /// cause, and `run_headless` then ends the launch.
-    pub(super) fn open(platform: &Platform, package: &VerifiedPackage) -> Self {
-        Self::open_with(
-            device::request(platform),
-            || device::lab_dir(platform),
-            package,
-        )
-    }
-
-    /// `open` for the scene-lifecycle iOS host (`native/mobile_scene.rs`), which has no winit
-    /// `Platform`: the iOS request and directory never read one. A scene that disconnects and
-    /// reconnects starts a second host in the same process; only the first opens the lab, so the
-    /// second does not wipe the first run's outputs.
-    #[cfg(target_os = "ios")]
-    pub(crate) fn open_scene(package: &VerifiedPackage) -> Self {
-        static OPENED: AtomicBool = AtomicBool::new(false);
-        if OPENED.swap(true, Ordering::Relaxed) {
+    /// `request` and `lab_dir` are `EhConfig.lab_request` and `lab_dir` (D5); the winit adapter
+    /// reads them with `intake`. A request that cannot run is refused: it writes a complete report
+    /// whose `error` names the cause, and `run_headless` then ends the launch.
+    pub fn open(
+        request: Option<String>,
+        lab_dir: Option<PathBuf>,
+        package: &VerifiedPackage,
+    ) -> Self {
+        // REL-5: store builds compile the lab out; no request is read and nothing is written.
+        if !cfg!(feature = "lab") {
             return Self::inactive();
         }
-        Self::open_with(device::request_env(), device::lab_dir_home, package)
+        Self::open_with(request, || lab_dir, package)
     }
 
     fn open_with(
@@ -163,9 +177,17 @@ impl Lab {
         }
     }
 
-    /// `Some` ends the launch before the event loop: a refused request, or `headless_profile`,
-    /// which SPK-3 implements here (no devices are opened in that mode).
-    pub fn run_headless(&mut self) -> Option<Result<()>> {
+    /// BETA-E5: the kinds the request asks to fail on purpose (empty without one).
+    pub fn presentation_fault_kinds(&self) -> Vec<String> {
+        self.state
+            .as_deref()
+            .and_then(|state| state.core.request().presentation_faults.clone())
+            .unwrap_or_default()
+    }
+
+    /// `Some` ends the launch before the event loop: a refused request, or `headless_profile`
+    /// (`lab_profile.rs`), which opens no device. The report is complete when this returns.
+    pub fn run_headless(&mut self, package: &VerifiedPackage) -> Option<Result<()>> {
         if let Some(code) = self.refusal.take() {
             return Some(Err(code));
         }
@@ -173,10 +195,7 @@ impl Lab {
         if state.mode != LabMode::HeadlessProfile {
             return None;
         }
-        let error = "headless_profile_unavailable".to_string();
-        state.core.set_error(error.clone());
-        state.finish(false);
-        Some(Err(error))
+        Some(state.run_headless_profile(package))
     }
 
     /// Start of `frame()`. `elapsed` and `accumulator` are what the loop adds to and reads from
@@ -216,10 +235,30 @@ impl Lab {
         }
     }
 
+    /// Right after `devices.input.sample`. While the request names a tape, the input for run tick
+    /// `n` (tick 0 is the first tick stepped after the lab run starts; `tick` is the simulation
+    /// tick about to be stepped) is the tape's `input_at(n)` and the sampled touches are dropped;
+    /// without one, `sampled` is returned unchanged. The trace records what is stepped.
+    pub fn tape_input(&mut self, tick: u64, sampled: InputState) -> InputState {
+        match self.recording_mut() {
+            Some(State {
+                tape: Some(tape),
+                tape_origin,
+                ..
+            }) => tape.input_at(tick.saturating_sub(*tape_origin.get_or_insert(tick))),
+            _ => sampled,
+        }
+    }
+
     /// The existing per-tick trace condition: soaks skip the trace unless a tape is requested.
     pub fn trace_inputs(&self) -> bool {
         self.recording()
             .is_none_or(|state| state.mode != LabMode::Soak)
+    }
+
+    /// A lab run is recording (`EH_STATE_KEEP_SCREEN_ON`, D3).
+    pub fn active(&self) -> bool {
+        self.recording().is_some()
     }
 
     pub fn stamp(&self) -> Stamp {
@@ -233,15 +272,22 @@ impl Lab {
         }
     }
 
-    /// End of a completed frame. `accumulator` is the loop's accumulator after its ticks. `gpu`
-    /// returns the renderer's capabilities JSON; it is called once, for the adapter name.
-    pub fn frame_end(&mut self, accumulator: f64, gpu: impl FnOnce() -> String) {
+    /// H15: end of a callback. `accumulator` is the loop's accumulator after its ticks. A
+    /// `presented` frame writes a record; a callback the pacer skipped writes none and is no
+    /// interval, but its time and ticks count (EN-34). `gpu` returns the renderer's capabilities
+    /// JSON; it is called once, on a presented frame, for the adapter name. A run can end on
+    /// either kind.
+    pub fn frame_end(&mut self, accumulator: f64, presented: bool, gpu: impl FnOnce() -> String) {
         let Some(state) = self.recording_mut() else {
             return;
         };
         let t = state.now_ns();
-        state.core.frame_end(t, accumulator);
-        if !state.core.has_gpu() {
+        if presented {
+            state.core.frame_end(t, accumulator);
+        } else {
+            state.core.frame_skipped(t, accumulator);
+        }
+        if presented && !state.core.has_gpu() {
             let capabilities: Value = serde_json::from_str(&gpu()).unwrap_or(Value::Null);
             let adapter = capabilities["adapter"].as_str().unwrap_or("unknown");
             state.core.set_gpu(adapter.to_owned());
@@ -255,9 +301,25 @@ impl Lab {
         }
     }
 
+    /// H7: the loop's tick accumulator cap for this callback, in seconds.
+    pub fn tick_cap(&mut self, cap_s: f64) {
+        if let Some(state) = self.recording_mut() {
+            state.core.set_tick_cap(cap_s);
+        }
+    }
+
+    /// H17: the run requested `pacing: active`, so the host hints `ActivityMode::Active` while it
+    /// records. Tape input never counts as a touch.
+    pub fn pins_active(&self) -> bool {
+        self.recording()
+            .is_some_and(|state| state.core.request().pacing() == LabPacing::Active)
+    }
+
     /// A touch reached the host (arrival time is now).
     pub fn touch(&mut self, phase: TouchPhase) {
+        // While a tape plays, live touches reach no simulation input, so they have no latency.
         if let Some(state) = self.recording_mut()
+            && state.tape.is_none()
             && matches!(phase, TouchPhase::Started)
         {
             let t = state.now_ns();
@@ -377,15 +439,23 @@ struct State {
     done: bool,
     /// The final report of a run that ended normally, written by the next hook call.
     pending_final: Option<Value>,
+    /// The request's tape and the simulation tick it started at (`tape_input`).
+    tape: Option<InputTape>,
+    tape_origin: Option<u64>,
     /// Set when the run ends; `report()` consumes it to write `full-report.json` once.
     full_report_armed: Cell<bool>,
 }
 
 impl State {
     fn start(dir: PathBuf, request: LabRequest, package: &VerifiedPackage) -> Result<Self> {
-        if let Some(trace) = &request.trace {
-            lab_core::verify_input_file(&dir, &trace.path, &trace.tape, "tape")?;
-        }
+        let tape = request
+            .trace
+            .as_ref()
+            .map(|trace| {
+                let bytes = lab_core::verify_input_file(&dir, &trace.path, &trace.tape, "tape")?;
+                InputTape::parse(&bytes).map_err(|error| format!("tape_invalid: {error}"))
+            })
+            .transpose()?;
         if let Some(scenario) = &request.scenario {
             lab_core::verify_input_file(&dir, &scenario.path, &scenario.sha256, "scenario")?;
         }
@@ -426,11 +496,48 @@ impl State {
             binary_sha256,
             done: false,
             pending_final: None,
+            tape,
+            tape_origin: None,
             full_report_armed: Cell::new(false),
         };
         state.next_report_ns = state.interval_ns;
         state.write_report_now();
         Ok(state)
+    }
+
+    /// The phone-side `engine profile`: every measured tick feeds `phases_ms` and the tick count,
+    /// the outcome becomes the report's `headless` object, and the complete report ends the run.
+    fn run_headless_profile(&mut self, package: &VerifiedPackage) -> Result<()> {
+        let scenario = self
+            .core
+            .request()
+            .scenario
+            .clone()
+            .ok_or("scenario_missing")?;
+        let validation = self.core.request().validation;
+        let core = &mut self.core;
+        let outcome = lab_profile::run(&self.dir, &scenario, package, validation, |profile| {
+            core.add_profile(profile);
+            core.tick_done(0, 0, false, true);
+        });
+        match outcome {
+            Ok(outcome) => {
+                let headless = outcome.to_json();
+                if let Err(error) = lab_core::write_headless_full_report(&self.dir, &headless) {
+                    eprintln!("engine-lab: {error}");
+                }
+                self.core.set_headless(headless);
+                self.event(Lifecycle::RunComplete, 0);
+                self.finish(false);
+                Ok(())
+            }
+            Err(error) => {
+                self.core.set_error(error.clone());
+                self.event(Lifecycle::Fault, 0);
+                self.finish(false);
+                Err(error)
+            }
+        }
     }
 
     fn drain_overlay(&mut self) {
@@ -455,26 +562,13 @@ impl State {
         self.core.add_lifecycle(t, event, tick);
     }
 
-    /// `PlayerRuntime::step` with a clock: the chunk-page check, then the engine or the world
-    /// session's `step_profiled`.
+    /// `PlayerRuntime::step` with a clock: `step_profiled` runs the same body (EI-058).
     fn step(&mut self, runtime: &mut PlayerRuntime, input: InputState) -> Result<()> {
-        if engine_features::needs_chunk_pages(runtime.engine().world())? {
-            return Err("Native runtime requires page admission before stepping".into());
-        }
         let reflects_input = input.actions.values().any(|value| *value != 0.);
         let start = self.now_ns();
         let t0 = self.t0;
         let mut clock = move || t0.elapsed().as_secs_f64() * 1000.;
-        let (result, profile) = match runtime {
-            PlayerRuntime::Scene(scene) => scene.engine_mut().step_profiled(input, &mut clock),
-            PlayerRuntime::World(world) => {
-                let (result, profile) = world.step_profiled(input, &mut clock);
-                (
-                    result.map_err(|e| e.to_string()),
-                    profile.tick.unwrap_or_default(),
-                )
-            }
-        };
+        let (result, profile) = runtime.step_profiled(input, &mut clock);
         let end = self.now_ns();
         self.core.add_profile(&profile);
         self.core
@@ -1086,6 +1180,40 @@ mod device {
 
     pub fn binary_path() -> Option<PathBuf> {
         std::env::current_exe().ok()
+    }
+}
+
+/// Any other host (the macOS embed driver): no request source, no phone sensors.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod device {
+    use std::path::PathBuf;
+
+    pub const MEMORY_KIND: &str = "none";
+    pub const THERMAL_API: &str = "none";
+
+    pub fn describe() -> (String, String, u32) {
+        ("desktop".into(), std::env::consts::OS.into(), 4096)
+    }
+    pub fn process_age_ms() -> Option<f64> {
+        None
+    }
+    pub fn memory_mb() -> Option<f64> {
+        None
+    }
+    pub fn thermal_available() -> bool {
+        false
+    }
+    pub struct Thermal;
+    impl Thermal {
+        pub fn open() -> Option<Self> {
+            None
+        }
+        pub fn read(&self) -> Option<&'static str> {
+            None
+        }
+    }
+    pub fn binary_path() -> Option<PathBuf> {
+        None
     }
 }
 

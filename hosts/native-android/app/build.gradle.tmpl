@@ -1,0 +1,114 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+{{#if plugins_app}}
+{{plugins_app}}
+{{/if}}
+}
+
+android {
+    namespace 'engine.host'
+    compileSdk {{compile_sdk}}
+    buildToolsVersion '{{build_tools}}'
+    ndkVersion '{{ndk}}'
+
+    defaultConfig {
+        applicationId '{{app_id}}'
+        minSdk {{min_sdk}}
+        targetSdk {{target_sdk}}
+        versionCode {{version_code}}
+        versionName '{{version_name}}'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        ndk {
+            abiFilters 'arm64-v8a'
+            debugSymbolLevel 'FULL'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // Native libraries are stored uncompressed and 16 KB aligned.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+    // Every asset is stored uncompressed; the host reads them through AAssetManager.
+    androidResources {
+        noCompress ''
+    }
+
+    // lintVital would resolve com.android.tools.lint:lint-gradle from Google Maven inside
+    // bundleInternal. The warm-up builds only the lab variant and never caches it, so the
+    // offline internal export would fail. The host is a few hundred lines of Kotlin.
+    lint {
+        checkReleaseBuilds false
+    }
+
+{{#if lab}}
+    // `connectedLabAndroidTest` runs the instrumented tests against the lab build.
+    testBuildType 'lab'
+
+{{/if}}
+    signingConfigs {
+{{#if lab}}
+        // Development key of the exporting project, as for the development APK. Export leaves a
+        // copy in the project (lab.keystore) so the project builds and tests offline by itself.
+        lab {
+            storeFile file(System.getenv('ENGINE_ANDROID_LAB_KEYSTORE') ?: "$rootDir/lab.keystore")
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+{{/if}}
+{{#if internal}}
+        // The upload key is read from the environment only; nothing is written to a file.
+        {{release_block}} {
+            // A project export (`--package project`) configures without the key and fails only when :app:bundleInternal needs it.
+            storeFile System.getenv('ENGINE_ANDROID_UPLOAD_KEYSTORE') ? file(System.getenv('ENGINE_ANDROID_UPLOAD_KEYSTORE')) : null
+            storePassword System.getenv('ENGINE_ANDROID_UPLOAD_STORE_PASSWORD')
+            keyAlias System.getenv('ENGINE_ANDROID_UPLOAD_KEY_ALIAS')
+            keyPassword System.getenv('ENGINE_ANDROID_UPLOAD_KEY_PASSWORD')
+        }
+{{/if}}
+    }
+
+    buildTypes {
+{{#if lab}}
+        lab {
+            debuggable {{lab_debuggable}}
+            minifyEnabled false
+            proguardFiles 'proguard-rules.pro'{{proguard_extra}}
+            signingConfig signingConfigs.lab
+            manifestPlaceholders = [engineDevDiagnostics: 'true']
+            // engine-services has the stock debug and release variants only.
+            matchingFallbacks = ['debug']
+        }
+{{/if}}
+{{#if internal}}
+        {{release_block}} {
+            debuggable false
+            minifyEnabled false
+            proguardFiles 'proguard-rules.pro'{{proguard_extra}}
+            signingConfig {{release_signing}}
+            manifestPlaceholders = [engineDevDiagnostics: 'false']
+            matchingFallbacks = ['release']
+        }
+{{/if}}
+    }
+}
+
+dependencies {
+    implementation project(':engine-services')
+    implementation 'androidx.activity:activity:{{activity}}'
+    implementation 'androidx.core:core:{{core}}'
+    implementation 'androidx.core:core-splashscreen:{{core_splashscreen}}'
+{{#if dependencies}}
+{{dependencies}}
+{{/if}}
+    androidTestImplementation 'androidx.test:runner:{{test_runner}}'
+    androidTestImplementation 'androidx.test.ext:junit:{{test_ext_junit}}'
+}

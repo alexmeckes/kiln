@@ -265,7 +265,13 @@ pub(crate) fn present(
         .component::<UiElement>(id, UI)?
         .ok_or("Collection UI missing")?;
     let mut layout = Cow::Owned(UiLayout::default());
-    let visual = crate::ui_visual::resolve_style(source, id, &mut ui, &mut layout)?;
+    let visual = crate::ui_visual::resolve_style(
+        source,
+        id,
+        &mut ui,
+        &mut layout,
+        &mut crate::ui_visual::UiThemes::new(),
+    )?;
     let mut options = source
         .component::<UiText>(id, UI_TEXT)?
         .map(Cow::into_owned)
@@ -295,7 +301,7 @@ pub(crate) fn present(
     let bitmap_font = options
         .bitmap
         .as_ref()
-        .map(|b| crate::ui_bitmap_font::read(source, &b.font))
+        .map(|b| crate::ui_bitmap_font::PreparedBitmapFont::read(source, &b.font))
         .transpose()?;
     let mut glyphs = 0usize;
     let mut paint_cell = |cell: &mut UiCollectionCell,
@@ -395,7 +401,7 @@ pub(crate) fn present(
                 continue;
             }
             let report = if let Some(bitmap) = &bitmap_font {
-                measure_bitmap_text(&options, label, paint.color.unwrap(), rect[2], bitmap)?
+                bitmap.measure(&options, label, paint.color.unwrap(), rect[2])?
             } else if let Some((hash, bytes)) = &font {
                 measure_shaped_text(
                     &options,

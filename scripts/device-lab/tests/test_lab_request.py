@@ -100,6 +100,24 @@ class RequestSchema(unittest.TestCase):
         del value['mode']
         self.assertIn('$: missing "mode"', L.request_problems(value))
 
+    def test_validation_field(self):
+        headless = dict(mode='headless_profile', scenario={'sha256': SHA, 'path': 'scenarios/a.json'})
+        for good in ('full', {'periodic': 1}, {'periodic': 300}, {'periodic': 600}):
+            self.assertEqual(L.request_problems(request(validation=good, **headless)), [], good)
+        for bad in ('periodic', 'Full', {'periodic': 0}, {'periodic': 601}, {'periodic': 300, 'x': 1}, {'periodic': '300'}, {}, 300, None):
+            self.assertNotEqual(L.request_problems(request(validation=bad, **headless)), [], bad)
+        self.assertEqual(L.request_problems(request(validation='full')), [])        # Full is the default everywhere
+        self.assertNotEqual(L.request_problems(request(validation={'periodic': 300})), [])  # periodic only in headless_profile
+
+    def test_presentation_faults_field(self):
+        for good in (['mesh'], ['mesh', 'texture', 'audio', 'material_program', 'instance_table']):
+            self.assertEqual(L.request_problems(request(presentation_faults=good)), [], good)
+            self.assertEqual(L.request_problems(request(mode='play', presentation_faults=good)), [], good)
+        for bad in ([], ['font'], ['mesh', 'mesh'], 'mesh', ['mesh', 'texture', 'audio', 'material_program', 'instance_table', 'mesh']):
+            self.assertNotEqual(L.request_problems(request(presentation_faults=bad)), [], bad)
+        self.assertNotEqual(L.request_problems(request(mode='fault', fault={'panic_after_s': 5}, presentation_faults=['mesh'])), [])
+        self.assertNotEqual(L.request_problems(request(mode='headless_profile', scenario={'sha256': SHA, 'path': 'scenarios/a.json'}, presentation_faults=['mesh'])), [])
+
     def test_checker_keeps_json_types_apart(self):
         schema = {'type': 'object', 'properties': {'flag': {'const': True}, 'scale': {'enum': [0.5, 1.0]}, 'n': {'type': 'integer'}}}
         self.assertEqual(L.validate({'flag': True, 'scale': 1, 'n': 3}, schema), [])
@@ -137,12 +155,53 @@ class BuildAndLaunch(unittest.TestCase):
         built = json.loads(out.read_text())
         self.assertEqual(built['trace'], {'tape': L.sha256_file(tape), 'path': 'tapes/w64-soak.json'})
         self.assertEqual(built['host'], {'render_scale': 0.5})
+        self.assertNotIn('validation', built)
+        self.assertNotIn('presentation_faults', built)
+        code, _, _ = self.build('--mode', 'play', '--duration-s', '60', '--run-id', 'pf', '--presentation-faults', 'mesh,audio', '--out', str(out))
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.read_text())['presentation_faults'], ['mesh', 'audio'])
+        code, _, err = self.build('--mode', 'play', '--duration-s', '60', '--run-id', 'pf', '--presentation-faults', 'mesh,mesh', '--out', str(out))
+        self.assertEqual(code, 1)
+        scenario = self.dir / 'headless-60-1.json'
+        scenario.write_text('{}')
+        for flag, expected in (('full', None), ('periodic:300', {'periodic': 300})):
+            code, _, _ = self.build('--mode', 'headless_profile', '--duration-s', '60', '--run-id', 'hp', '--scenario', str(scenario), '--validation', flag, '--out', str(out))
+            self.assertEqual(code, 0, flag)
+            self.assertEqual(json.loads(out.read_text()).get('validation'), expected)
+        for argv in (['--validation', 'periodic:0'], ['--validation', 'periodic:601'], ['--validation', 'periodic'], ['--validation', 'periodic:300', '--mode', 'play']):
+            args = ['--mode', 'headless_profile', '--scenario', str(scenario)] if '--mode' not in argv else []
+            code, _, err = self.build('--duration-s', '60', '--run-id', 'hp', '--out', str(self.dir / 'bad2.json'), *args, *argv)
+            self.assertEqual(code, 1, argv)
+            self.assertIn('lab_request:', err)
         for argv in (['--mode', 'play', '--duration-s', '0'], ['--mode', 'fault', '--duration-s', '60'], ['--mode', 'play', '--duration-s', '60', '--fault-abort-after-s', '3'],
                      ['--mode', 'play', '--duration-s', '60', '--scenario', str(tape)]):
             code, _, err = self.build('--run-id', 'x', '--out', str(self.dir / 'bad.json'), *argv)
             self.assertEqual(code, 1, argv)
             self.assertIn('lab_request:', err)
         self.assertFalse((self.dir / 'bad.json').exists())
+
+    def test_pacing_field(self):
+        # EN-34: `pacing` is allowed only in play and soak; any value elsewhere is refused (the parser
+        # refuses only `active` there, since `auto` is the same as absent and the writers omit it).
+        for mode in ('play', 'soak'):
+            for value in ('active', 'auto'):
+                self.assertEqual(L.request_problems(request(mode=mode, pacing=value)), [], (mode, value))
+        scenario = {'sha256': SHA, 'path': 'scenarios/a.json'}
+        for bad in (request(mode='headless_profile', scenario=scenario, pacing='active'),
+                    request(mode='fault', fault={'panic_after_s': 5}, pacing='active'), request(pacing='idle')):
+            self.assertNotEqual(L.request_problems(bad), [], bad)
+        out = self.dir / 'p.json'
+        code, _, _ = self.build('--mode', 'soak', '--duration-s', '80', '--run-id', 'pin', '--pacing', 'active', '--out', str(out))
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.read_text())['pacing'], 'active')
+        for argv in ([], ['--pacing', 'auto']):
+            code, _, _ = self.build('--mode', 'soak', '--duration-s', '80', '--run-id', 'pin', '--out', str(out), *argv)
+            self.assertEqual(code, 0, argv)
+            self.assertNotIn('pacing', json.loads(out.read_text()), argv)
+        code, _, err = self.build('--mode', 'fault', '--duration-s', '60', '--fault-panic-after-s', '5', '--run-id', 'pin', '--pacing', 'active',
+                                  '--out', str(self.dir / 'bad.json'))
+        self.assertEqual(code, 1)
+        self.assertIn('lab_request:', err)
 
     def launch(self, platform, device, app='com.engine.mobilefixture', request_file=None, push=()):
         argv = ['launch', '--platform', platform, '--device', device, '--app', app, '--request', str(request_file or self.request_file()), '--dry-run']
@@ -189,6 +248,30 @@ class BuildAndLaunch(unittest.TestCase):
         code, _, err = self.launch('android', 'emulator-5554', request_file=path, push=[other])
         self.assertEqual(code, 1)
         self.assertIn('neither the request', err)
+
+    def test_android_lab_directories_are_ones_the_app_can_enter(self):
+        """EI-697: on a fresh install the shell creates engine-lab and scenarios/ as shell 2770, which
+        the app cannot enter; the script makes each directory the shell owns 2777 before the pushes."""
+        scenario = self.dir / 'headless-600-17.json'
+        scenario.write_text('scenario')
+        path = self.dir / 'headless.json'
+        path.write_text(json.dumps(request(mode='headless_profile', duration_s=60,
+                                           scenario={'sha256': L.sha256_file(scenario), 'path': 'scenarios/headless-600-17.json'})))
+        code, out, _ = self.launch('android', 'emulator-5554', request_file=path, push=[scenario])
+        self.assertEqual(code, 0)
+        self.assertLess(out.index('create the lab directories'), out.index('push scenarios/headless-600-17.json'))
+        self.assertNotIn('shell mkdir -p /sdcard/Android/data/com.engine.mobilefixture/files/engine-lab/scenarios\n', out)
+        base = self.dir / 'Android/data/app/files/engine-lab'
+        (base.parent / 'stale').mkdir(parents=True)
+        script = L.android_lab_dirs(str(base), ['scenarios/a.json', 'tapes/b.json', 'scenarios/c.json'])
+        self.assertEqual(subprocess.run(['sh', '-c', script]).returncode, 0)
+        for directory in (base, base / 'scenarios', base / 'tapes'):
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o777, directory)
+        self.assertEqual(subprocess.run(['sh', '-c', script]).returncode, 0, 'a second launch finds the directories')
+        blocked = self.dir / 'file'
+        blocked.write_text('not a directory')
+        self.assertNotEqual(subprocess.run(['sh', '-c', L.android_lab_dirs(f'{blocked}/engine-lab', ['tapes/t.json'])],
+                                           stderr=subprocess.DEVNULL).returncode, 0)
 
     def test_only_allowlisted_apps_and_valid_request_files(self):
         code, _, err = self.launch('android', 'emulator-5554', app='com.example.bank')

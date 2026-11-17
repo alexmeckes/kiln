@@ -4,6 +4,7 @@ use engine_core::{Component, EngineBuilder};
 use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::{borrow::Cow, cell::OnceCell};
 pub const UI_BITMAP_FONT: &str = "engine.ui_bitmap_font@1";
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -119,26 +120,74 @@ pub fn validate_ui_bitmap_font(font: &UiBitmapFont) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn read(
-    source: crate::ui_source::UiSource<'_>,
-    id: &str,
-) -> Result<UiBitmapFont, String> {
-    let font = match source {
-        crate::ui_source::UiSource::Scene(s) => serde_json::from_value(
-            s.entities
-                .get(id)
-                .and_then(|e| e.components.get(UI_BITMAP_FONT))
-                .ok_or("Bitmap font entity missing")?
-                .clone(),
-        )
-        .map_err(|e| e.to_string())?,
-        crate::ui_source::UiSource::World(w) => w
-            .get::<UiBitmapFont>(id)
-            .ok_or("Bitmap font entity missing")?
-            .clone(),
-    };
-    validate_ui_bitmap_font(&font)?;
-    Ok(font)
+/// A font decoded and validated once for one UI read. Only the report's `font`
+/// label needs the canonical hash, so it is computed on first use.
+pub(crate) struct PreparedBitmapFont<'a> {
+    font: Cow<'a, UiBitmapFont>,
+    pub(crate) hash: OnceCell<String>,
+}
+impl<'a> PreparedBitmapFont<'a> {
+    pub(crate) fn read(source: crate::ui_source::UiSource<'a>, id: &str) -> Result<Self, String> {
+        let font = match source {
+            crate::ui_source::UiSource::Scene(s) => Cow::Owned(
+                UiBitmapFont::deserialize(
+                    s.entities
+                        .get(id)
+                        .and_then(|e| e.components.get(UI_BITMAP_FONT))
+                        .ok_or("Bitmap font entity missing")?,
+                )
+                .map_err(|e| e.to_string())?,
+            ),
+            crate::ui_source::UiSource::World(w) => Cow::Borrowed(
+                w.get::<UiBitmapFont>(id)
+                    .ok_or("Bitmap font entity missing")?,
+            ),
+        };
+        validate_ui_bitmap_font(&font)?;
+        Ok(Self {
+            font,
+            hash: OnceCell::new(),
+        })
+    }
+    pub(crate) fn font(&self) -> &UiBitmapFont {
+        &self.font
+    }
+    /// `bitmap:<sha256 of the canonical component>`, hashed at most once.
+    pub(crate) fn label(&self) -> Result<String, String> {
+        if let Some(hash) = self.hash.get() {
+            return Ok(label(hash));
+        }
+        let hash = font_hash(&self.font)?;
+        Ok(label(self.hash.get_or_init(|| hash)))
+    }
+    /// Size and glyph layout only: `report.font` stays empty.
+    pub(crate) fn measure_size(
+        &self,
+        text: &UiText,
+        plain: &str,
+        color: [f32; 4],
+        width: f32,
+    ) -> Result<UiTextReport, String> {
+        crate::validate_ui_text(text)?;
+        bitmap_layout(text, plain, color, width, &self.font)
+    }
+    pub(crate) fn measure(
+        &self,
+        text: &UiText,
+        plain: &str,
+        color: [f32; 4],
+        width: f32,
+    ) -> Result<UiTextReport, String> {
+        let mut report = self.measure_size(text, plain, color, width)?;
+        report.font = self.label()?;
+        Ok(report)
+    }
+}
+fn label(hash: &str) -> String {
+    format!("bitmap:{hash}")
+}
+fn font_hash(font: &UiBitmapFont) -> Result<String, String> {
+    engine_core::canonical_hash(&serde_json::to_value(font).map_err(|e| e.to_string())?)
 }
 pub fn measure_bitmap_text(
     text: &UiText,
@@ -149,6 +198,17 @@ pub fn measure_bitmap_text(
 ) -> Result<UiTextReport, String> {
     crate::validate_ui_text(text)?;
     validate_ui_bitmap_font(font)?;
+    let mut report = bitmap_layout(text, plain, color, width, font)?;
+    report.font = label(&font_hash(font)?);
+    Ok(report)
+}
+fn bitmap_layout(
+    text: &UiText,
+    plain: &str,
+    color: [f32; 4],
+    width: f32,
+    font: &UiBitmapFont,
+) -> Result<UiTextReport, String> {
     let options = text
         .bitmap
         .as_ref()
@@ -310,8 +370,6 @@ pub fn measure_bitmap_text(
     if glyphs.len() > 8192 {
         return Err("Bitmap text exceeds 8192 glyphs".into());
     }
-    let hash =
-        engine_core::canonical_hash(&serde_json::to_value(font).map_err(|e| e.to_string())?)?;
     Ok(UiTextReport {
         bitmap: Some(UiBitmapTextReport {
             font: options.font.clone(),
@@ -321,7 +379,7 @@ pub fn measure_bitmap_text(
             glyphs,
         }),
         shaped: None,
-        font: format!("bitmap:{hash}"),
+        font: String::new(),
         plain_text: logical,
         size: [used, lines.len() as f32 * pitch],
         unwrapped_width: unwrapped,

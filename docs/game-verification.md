@@ -251,6 +251,12 @@ engine verify --project /tmp/my-fixture --mode iteration \
   --owned-fixture --cache-retention-hours 2 --output /tmp/fixture-check-1
 ```
 
+Once fixture ownership is admitted, artifact cleanup runs after child processes and
+verification locks are released, on success, failure, timeout and interruption.
+A valid failure lease preserves the warm cache while cleanup still checks the
+remaining artifacts. Reports include cleanup failures without replacing the original
+gameplay failure. Rejected ownership never authorizes cleanup.
+
 `--owned-fixture` refuses SDK/Git checkouts. It cleans that project's generated
 compiler cache on success, preserving publications, reports, authored files and
 saves. Its teardown uses the POSIX offline cleaner and requires `flock` and `lsof`;
@@ -420,6 +426,15 @@ build/export publication guards remain authoritative. Keep source quiescent whil
 running acceptance. Hidden/generated directories are excluded from the additional
 content inventory; the engine independently tracks its declared build inputs.
 
+The source guard also skips the tool-output directories `target/`, `node_modules/`,
+`exports/`, `dist/`, `pkg/` and `test-results/`, and project discovery skips
+`test-results/` as well, so logs and data files (for example `.log`, `.json`, `.txt`,
+`.png`) may be written under `test-results/` while verify runs. Code-bearing files
+(`.rs`, `.toml`, `.lock`, `.js`, `.mjs`, `.css`, `.html`, `.wgsl`) and symlinks there are
+still build inputs and fail verify. Scenes and `engine.toml` inputs placed under these
+directories are neither discovered as authored content nor guarded. A reused `--output`
+is refused as `verification_output_exists` before anything runs.
+
 ## Project configuration and UI checks
 
 The command automatically reads authored `verification.json` if present. `--config`
@@ -471,6 +486,8 @@ save through JSON and loads the native save into Wasm, checks both restored stat
 immediately, then replays the same remaining input frames. Every final snapshot
 must match exactly; there are no ignored fields or numeric tolerances. First
 mismatch paths and both snapshots are retained on failure.
+
+A scenario with a `platform` section runs its mock host natively only: parity and save continuation replay the native result's `resolved_request` (the same scenario with the mock's messages merged into `actions`), and the verifier retains it as `case-N-resolved-request.json`. See [scenario inputs](scenario-inputs.md#platform-section).
 
 Scene and world-session scenarios are supported, including admitted travel.
 At least one declared case must continue after its checkpoint. Choose additional

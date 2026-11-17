@@ -8,14 +8,15 @@
 //! writer. Timing never enters simulation state: nothing here touches an `Engine`, and the caller
 //! passes every timestamp in (nanoseconds since the run started), so tests drive a fake clock.
 //!
-//! Report definitions (spikes.md §3.3): frame intervals are start-to-start times of consecutive
-//! frame callbacks; the first `WARMUP_S` seconds after `interactive` are excluded from
-//! `frames.*`; `phases_ms` cover every tick and frame of the run; `ticks.expected` is
-//! `round(60 * active_s)` where `active_s` sums the elapsed time of frames whose tick accumulator
-//! was running (focused, devices admitted), so a clamped accumulator shows up as discards, not as
-//! missing time.
+//! Report definitions (spikes.md §3.3, EN-34): frame intervals are start-to-start times of
+//! consecutive **presented** frames. A callback the pacer or the host skips writes no record and
+//! is no interval. The first `WARMUP_S` seconds after `interactive` are excluded from `frames.*`;
+//! `phases_ms` cover every tick and frame of the run; `ticks.expected` is `round(60 * active_s)`
+//! where `active_s` sums the elapsed time of every callback whose tick accumulator was running
+//! (focused, devices admitted), skipped ones included, so a clamped accumulator shows up as
+//! discards, not as missing time.
 use crate::Result;
-use engine_core::TickProfile;
+use engine_core::{TickProfile, ValidationPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
@@ -30,7 +31,8 @@ pub const MAX_ERROR_CHARS: usize = 1024;
 pub const MAX_INPUT_FILE_BYTES: u64 = 2 * 1024 * 1024;
 pub const RING_FRAMES: usize = 36_000;
 pub const FRAME_RECORD_BYTES: usize = 64;
-/// 60 fps. The host has no pacer yet (MH-08), so the target is fixed.
+/// The pacer's Active rate with no quality-profile cap (60 fps). DL-PERF frame rows are judged on
+/// `pacing: active` runs (docs/device-lab.md).
 pub const TARGET_MS: f64 = 16.7;
 pub const WARMUP_S: u64 = 10;
 pub const STALL_US: u32 = 100_000;
@@ -87,6 +89,28 @@ impl LabMode {
     }
 }
 
+/// The request's `pacing` (EN-34). `auto` is the app's own pacing; `active` holds the frame pacer
+/// Active while the run records (`play` and `soak` only), through the same H17 activity hint a
+/// game's `engine.presentation_activity@1` `active` hint uses.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LabPacing {
+    #[default]
+    Auto,
+    Active,
+}
+impl LabPacing {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Active => "active",
+        }
+    }
+}
+fn is_auto_pacing(pacing: &LabPacing) -> bool {
+    *pacing == LabPacing::Auto
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LabTrace {
@@ -132,6 +156,29 @@ pub struct LabRequest {
     pub fault: Option<LabFault>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<LabHost>,
+    /// Validation policy of the measured runs of `headless_profile` (`docs/validation-policy.md`).
+    /// Absent is `"full"`; the 1 to 600 bound is `ValidationPolicy`'s own deserialization check.
+    #[serde(default, skip_serializing_if = "is_full_validation")]
+    pub validation: ValidationPolicy,
+    /// D1, lab builds only: kinds of package resource whose first loaded instance the mobile host
+    /// fails on purpose (`presentation_faults`, BETA-E5). Only `play` and `soak` take it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation_faults: Option<Vec<String>>,
+    /// EN-34: `active` holds the pacer Active while the run records. Absent is `auto`, and an
+    /// `auto` request serializes without the key.
+    #[serde(default, skip_serializing_if = "is_auto_pacing")]
+    pub pacing: LabPacing,
+}
+/// The resource kinds a lab request can inject a presentation fault for.
+pub const PRESENTATION_FAULT_KINDS: [&str; 5] = [
+    "mesh",
+    "texture",
+    "audio",
+    "material_program",
+    "instance_table",
+];
+fn is_full_validation(policy: &ValidationPolicy) -> bool {
+    *policy == ValidationPolicy::Full
 }
 fn default_report_interval_ms() -> u32 {
     1_000
@@ -213,6 +260,29 @@ impl LabRequest {
             (Some(_), false) => return Err("fault is only valid in fault mode".into()),
             (None, false) => {}
         }
+        if self.validation != ValidationPolicy::Full && self.mode != LabMode::HeadlessProfile {
+            return Err("validation is only valid in headless_profile".into());
+        }
+        if let Some(kinds) = &self.presentation_faults {
+            if !matches!(self.mode, LabMode::Play | LabMode::Soak) {
+                return Err("presentation_faults is only valid in play and soak".into());
+            }
+            if !(1..=5).contains(&kinds.len()) {
+                return Err("presentation_faults must list 1 to 5 kinds".into());
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for kind in kinds {
+                if !PRESENTATION_FAULT_KINDS.contains(&kind.as_str()) {
+                    return Err(format!("presentation_faults: unknown kind {kind}"));
+                }
+                if !seen.insert(kind) {
+                    return Err(format!("presentation_faults: duplicate kind {kind}"));
+                }
+            }
+        }
+        if self.pacing == LabPacing::Active && !matches!(self.mode, LabMode::Play | LabMode::Soak) {
+            return Err("pacing is only valid in play and soak".into());
+        }
         if let Some(host) = &self.host
             && host.render_scale != 1.0
             && host.render_scale != 0.5
@@ -223,6 +293,9 @@ impl LabRequest {
     }
     pub fn render_scale(&self) -> f64 {
         self.host.as_ref().map_or(1.0, |h| h.render_scale)
+    }
+    pub fn pacing(&self) -> LabPacing {
+        self.pacing
     }
     /// Stand-in for a request that failed validation, so its refusal report still has a run id.
     pub fn refused(run_id: Option<&str>) -> Self {
@@ -242,6 +315,9 @@ impl LabRequest {
             scenario: None,
             fault: None,
             host: None,
+            validation: ValidationPolicy::Full,
+            presentation_faults: None,
+            pacing: LabPacing::Auto,
         }
     }
     /// The injected fault and its delay in seconds, if any.
@@ -255,7 +331,7 @@ impl LabRequest {
     }
 }
 
-fn check_sha256(value: &str, field: &str) -> Result<()> {
+pub(crate) fn check_sha256(value: &str, field: &str) -> Result<()> {
     if value.len() == 64
         && value
             .bytes()
@@ -267,7 +343,7 @@ fn check_sha256(value: &str, field: &str) -> Result<()> {
     }
 }
 /// `<directory>/<name>.json` with `name` 1 to 64 characters of `[A-Za-z0-9_-]`.
-fn check_relative(path: &str, directory: &str, field: &str) -> Result<()> {
+pub(crate) fn check_relative(path: &str, directory: &str, field: &str) -> Result<()> {
     let name = path
         .strip_prefix(directory)
         .and_then(|rest| rest.strip_prefix('/'))
@@ -463,7 +539,8 @@ pub mod flag {
     pub const UI_DIRTY: u16 = 1;
     /// A lifecycle event happened since the previous frame record.
     pub const LIFECYCLE: u16 = 1 << 1;
-    /// The tick accumulator was clamped at 4 ticks and time was discarded.
+    /// The tick accumulator was clamped at the frame's tick cap and time was discarded, by this
+    /// frame or by a callback the pacer skipped since the previous record (EN-34).
     pub const OVERLOAD_DISCARD: u16 = 1 << 2;
     /// `gpu_us` is valid. Never set in the spike.
     pub const GPU_TIMESTAMP: u16 = 1 << 3;
@@ -647,6 +724,8 @@ struct Frame {
     interval_ns: u64,
     elapsed_s: f64,
     acc_before: f64,
+    /// The loop's tick accumulator cap in seconds (H7: `pacing.tick_cap(t) * DT`).
+    cap_s: f64,
     ticks: u16,
     tick_us: u64,
     phase_us: [u64; 3],
@@ -690,6 +769,10 @@ pub struct ReportBuilder {
     histogram: [u64; 12],
     stalls: u64,
     over_2x: u64,
+    /// Callbacks the pacer skipped after the warm-up (`frames.skipped`).
+    skipped: u64,
+    /// `OVERLOAD_DISCARD` of a skipped callback, carried to the next record.
+    carry_flags: u16,
     // ticks
     ticks_completed: u64,
     active_ns: u64,
@@ -713,6 +796,7 @@ pub struct ReportBuilder {
     saves: Vec<Value>,
     overlays: Vec<Overlay>,
     checkpoints: Vec<(u64, String)>,
+    headless: Option<Value>,
     error: Option<String>,
 }
 
@@ -733,6 +817,8 @@ impl ReportBuilder {
             histogram: [0; 12],
             stalls: 0,
             over_2x: 0,
+            skipped: 0,
+            carry_flags: 0,
             ticks_completed: 0,
             active_ns: 0,
             overload_discards: 0,
@@ -753,11 +839,16 @@ impl ReportBuilder {
             saves: Vec::new(),
             overlays: Vec::new(),
             checkpoints: Vec::new(),
+            headless: None,
             error: None,
         }
     }
     pub fn request(&self) -> &LabRequest {
         &self.request
+    }
+    /// The `headless` object of a `headless_profile` run (spikes.md §3.5).
+    pub fn set_headless(&mut self, headless: Value) {
+        self.headless = Some(headless);
     }
     pub fn set_gpu(&mut self, adapter: String) {
         self.info.gpu = Some(adapter);
@@ -796,14 +887,16 @@ impl ReportBuilder {
     // -- frames ---------------------------------------------------------------------------
 
     /// Start of a frame callback. `elapsed_s` and `accumulator_s` are what the loop is about to
-    /// add to and read from its tick accumulator.
+    /// add to and read from its tick accumulator. A callback that never reaches `frame_end` (the
+    /// host skipped it: inactive, obscured, resources not ready) writes no record and does not
+    /// move the interval origin, so every record's interval is the time since the previous
+    /// record's start.
     pub fn frame_begin(&mut self, t_ns: u64, elapsed_s: f64, accumulator_s: f64) {
         self.settle();
         self.last_ns = self.last_ns.max(t_ns);
         let interval_ns = self
             .prev_start_ns
             .map_or(0, |previous| t_ns.saturating_sub(previous));
-        self.prev_start_ns = Some(t_ns);
         if self.first_frame_pending {
             self.first_frame_pending = false;
             self.push_lifecycle(t_ns, Lifecycle::FirstFrame, self.tick);
@@ -813,8 +906,16 @@ impl ReportBuilder {
             interval_ns,
             elapsed_s,
             acc_before: accumulator_s,
+            cap_s: 4. * DT,
             ..Frame::default()
         });
+    }
+    /// H7: the loop's accumulator cap for the current frame, in seconds. Without one (4 ticks) a
+    /// frame keeps `frame_begin`'s cap; a no-op between frames.
+    pub fn set_tick_cap(&mut self, cap_s: f64) {
+        if let Some(frame) = &mut self.cur {
+            frame.cap_s = cap_s;
+        }
     }
     /// One tick's profile: `tick.total` and `phase.*`, and this frame's tick columns.
     pub fn add_profile(&mut self, profile: &TickProfile) {
@@ -889,10 +990,10 @@ impl ReportBuilder {
         let Some(mut frame) = self.cur.take() else {
             return;
         };
-        let running = frame.ticks > 0
-            || (accumulator_s > 0.
-                && accumulator_s == (frame.acc_before + frame.elapsed_s).min(4. * DT));
+        self.prev_start_ns = Some(frame.start_ns);
+        let running = Self::running(&frame, accumulator_s);
         self.account(&mut frame, running);
+        frame.flags |= std::mem::take(&mut self.carry_flags);
         if self.lifecycle_since_frame {
             self.lifecycle_since_frame = false;
             frame.flags |= flag::LIFECYCLE;
@@ -935,6 +1036,32 @@ impl ReportBuilder {
             overlay.frames_after_dismiss = overlay.frames_after_dismiss.saturating_add(1);
         }
     }
+    /// End of a callback whose draw the pacer skipped (EN-34). Its time, ticks and any discard
+    /// count like a presented frame's, but it writes no record and is no interval: the next
+    /// record's interval still runs from the previous presented frame's start. A discard it made
+    /// sets `OVERLOAD_DISCARD` on the next record.
+    pub fn frame_skipped(&mut self, t_ns: u64, accumulator_s: f64) {
+        self.last_ns = self.last_ns.max(t_ns);
+        let Some(mut frame) = self.cur.take() else {
+            return;
+        };
+        let running = Self::running(&frame, accumulator_s);
+        self.account(&mut frame, running);
+        self.carry_flags |= frame.flags & flag::OVERLOAD_DISCARD;
+        if self
+            .interactive_ns
+            .is_some_and(|at| frame.start_ns >= at + WARMUP_S * 1_000_000_000)
+        {
+            self.skipped += 1;
+        }
+    }
+    /// A frame that ran ticks, or whose accumulator holds exactly what it admitted (up to the
+    /// cap), was focused with devices admitted.
+    fn running(frame: &Frame, accumulator_s: f64) -> bool {
+        frame.ticks > 0
+            || (accumulator_s > 0.
+                && accumulator_s == (frame.acc_before + frame.elapsed_s).min(frame.cap_s))
+    }
     /// Store one frame record and, past the warm-up, count its interval.
     pub fn add_frame(&mut self, record: &FrameRecord) {
         self.ring.push(*record);
@@ -968,7 +1095,7 @@ impl ReportBuilder {
             return;
         }
         self.active_ns += (frame.elapsed_s * 1e9) as u64;
-        let discarded = frame.acc_before + frame.elapsed_s - 4. * DT;
+        let discarded = frame.acc_before + frame.elapsed_s - frame.cap_s;
         if discarded > 1e-9 {
             self.overload_discards += 1;
             self.discarded_ms += discarded * 1000.;
@@ -1007,13 +1134,24 @@ impl ReportBuilder {
     pub fn add_lifecycle(&mut self, t_ns: u64, event: Lifecycle, tick: u64) {
         self.last_ns = self.last_ns.max(t_ns);
         self.tick = tick;
-        // Devices are rebuilt or lost: the next interval would span the gap, and a held touch
-        // never survives it.
+        // Devices are rebuilt or lost, or focus changed (L3: INACTIVE renders one frame, then
+        // stops): the next interval would span a frozen-time gap, and a held touch never survives
+        // it. A focus change can arrive inside a frame (after `frame_begin`); that frame keeps its
+        // record, so only the device events settle it.
         if matches!(
             event,
             Lifecycle::Suspended | Lifecycle::Resumed | Lifecycle::SurfaceLost
         ) {
             self.settle();
+        }
+        if matches!(
+            event,
+            Lifecycle::Suspended
+                | Lifecycle::Resumed
+                | Lifecycle::SurfaceLost
+                | Lifecycle::Focused
+                | Lifecycle::Unfocused
+        ) {
             self.prev_start_ns = None;
             self.pending_touches.clear();
         }
@@ -1149,6 +1287,7 @@ impl ReportBuilder {
             "host": {
                 "kind": "native", "render_scale": self.request.render_scale(),
                 "render_scale_applied": self.info.render_scale_applied,
+                "pacing": self.request.pacing().as_str(),
             },
             "clock": {
                 "run_started_ms_since_process_start": self.info.process_age_ms.map(r1),
@@ -1171,6 +1310,7 @@ impl ReportBuilder {
                 "share_over_2x_target": if count == 0 { 0. } else { self.over_2x as f64 / count as f64 },
                 "target_ms": TARGET_MS,
                 "warmup_excluded_s": WARMUP_S,
+                "skipped": self.skipped,
             },
             "ticks": {
                 "completed": self.ticks_completed,
@@ -1199,7 +1339,7 @@ impl ReportBuilder {
             },
             "overlay": overlay,
             "checkpoints": self.checkpoints.iter().map(|(tick, hash)| json!({"tick": tick, "hash": hash})).collect::<Vec<_>>(),
-            "headless": null,
+            "headless": self.headless,
         })
     }
 }
@@ -1246,6 +1386,15 @@ pub fn write_atomic_bytes(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
         let _ = directory.sync_all();
     }
     Ok(())
+}
+/// `dir/full-report.json` of a `headless_profile` run. A headless run has no host runtime to
+/// report, so the full-state report is the run's own `headless` object. It is written before the
+/// final `report.json`, so a puller that sees `complete: true` finds it (`check-lab-report.py`
+/// requires it for every run that completed).
+pub fn write_headless_full_report(dir: &Path, headless: &Value) -> Result<()> {
+    let bytes = serde_json::to_vec(&json!({"mode": "headless_profile", "headless": headless}))
+        .map_err(|e| e.to_string())?;
+    write_atomic_bytes(dir, "full-report.json", &bytes)
 }
 /// `dir/report.json`, at most 4 MiB.
 pub fn write_atomic(dir: &Path, report: &Value) -> Result<()> {
@@ -1382,6 +1531,92 @@ mod tests {
             });
             start += *interval as u64 * 1000;
         }
+    }
+
+    #[test]
+    fn presentation_faults_field() {
+        let parse = |extra: Value| LabRequest::parse(&request(extra));
+        let ok = parse(json!({"mode": "play", "presentation_faults": ["mesh", "audio"]})).unwrap();
+        assert_eq!(
+            ok.presentation_faults,
+            Some(vec!["mesh".to_owned(), "audio".to_owned()])
+        );
+        assert!(
+            parse(json!({"presentation_faults": ["instance_table"]})).is_ok(),
+            "soak"
+        );
+        assert!(
+            LabRequest::parse(&request(json!({})))
+                .unwrap()
+                .presentation_faults
+                .is_none()
+        );
+        for bad in [
+            json!(["font"]),
+            json!(["mesh", "mesh"]),
+            json!([]),
+            json!([
+                "mesh",
+                "texture",
+                "audio",
+                "material_program",
+                "instance_table",
+                "mesh"
+            ]),
+        ] {
+            assert!(parse(json!({"presentation_faults": bad})).is_err());
+        }
+        assert!(
+            parse(json!({"mode": "fault", "fault": {"panic_after_s": 5}, "presentation_faults": ["mesh"]})).is_err()
+        );
+        let scenario = json!({"path": "scenarios/s.json", "sha256": "a".repeat(64)});
+        assert!(
+            parse(json!({"mode": "headless_profile", "scenario": scenario, "presentation_faults": ["mesh"]}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn headless_validation_field() {
+        let scenario = json!({"path": "scenarios/s.json", "sha256": "a".repeat(64)});
+        let headless = |validation: Option<Value>| {
+            let mut extra = json!({"mode": "headless_profile", "scenario": scenario});
+            if let Some(validation) = validation {
+                extra["validation"] = validation;
+            }
+            LabRequest::parse(&request(extra))
+        };
+        assert_eq!(
+            headless(None).unwrap().validation,
+            ValidationPolicy::Full,
+            "absent is Full"
+        );
+        assert_eq!(
+            headless(Some(json!("full"))).unwrap().validation,
+            ValidationPolicy::Full
+        );
+        assert_eq!(
+            headless(Some(json!({"periodic": 300}))).unwrap().validation,
+            ValidationPolicy::Periodic { every: 300 }
+        );
+        assert!(headless(Some(json!({"periodic": 0}))).is_err());
+        assert!(headless(Some(json!({"periodic": 601}))).is_err());
+        assert!(headless(Some(json!({"periodic": 5, "extra": 1}))).is_err());
+        assert!(
+            LabRequest::parse(&request(json!({"validation": {"periodic": 300}}))).is_err(),
+            "refused in play and every other mode"
+        );
+        let full = headless(Some(json!({"periodic": 300}))).unwrap();
+        assert_eq!(
+            serde_json::to_value(&full).unwrap()["validation"],
+            json!({"periodic": 300})
+        );
+        assert!(
+            serde_json::to_value(headless(None).unwrap())
+                .unwrap()
+                .get("validation")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1687,6 +1922,205 @@ mod tests {
         assert_eq!(last.phase_us[slot::SYSTEMS], 1000);
     }
 
+    /// EI-535: a callback the host skips (inactive, obscured) calls `frame_begin` and never
+    /// `frame_end`; the next record's interval still runs from the previous record's start.
+    #[test]
+    fn skipped_callback_keeps_intervals_start_to_start() {
+        let mut b = builder();
+        b.frame_begin(1_000_000, DT, 0.);
+        b.frame_end(1_500_000, 0.);
+        b.frame_begin(60_000_000, DT, 0.); // skipped: no frame_end
+        b.frame_begin(72_000_000, DT, 0.);
+        b.frame_end(72_500_000, 0.);
+        b.frame_begin(88_000_000, DT, 0.);
+        b.frame_end(88_500_000, 0.);
+        let frames = b.frames_bin();
+        assert_start_to_start(&frames);
+        let records: Vec<_> = frames
+            .as_chunks::<FRAME_RECORD_BYTES>()
+            .0
+            .iter()
+            .map(FrameRecord::from_le_bytes)
+            .collect();
+        let intervals: Vec<_> = records.iter().map(|r| r.interval_us).collect();
+        assert_eq!(intervals, [0, 71_000, 16_000]);
+    }
+
+    /// L3: INACTIVE renders one frame, then skips callbacks until focus returns. The first record
+    /// after the spell starts a new interval chain instead of counting the gap as a stall.
+    #[test]
+    fn inactive_spell_is_not_a_counted_interval() {
+        let mut b = builder();
+        b.interactive_ns = Some(0);
+        let ms = |ms: f64| (ms * 1e6) as u64;
+        let w = WARMUP_S * 1_000_000_000;
+        for start in [w, w + ms(16.)] {
+            b.frame_begin(start, DT, 0.);
+            b.frame_end(start + ms(1.), 0.);
+        }
+        b.add_lifecycle(w + ms(20.), Lifecycle::Unfocused, 0);
+        b.frame_begin(w + ms(32.), DT, 0.); // INACTIVE: the one frame
+        b.frame_end(w + ms(33.), 0.);
+        b.frame_begin(w + ms(48.), DT, 0.); // skipped: no frame_end
+        b.add_lifecycle(w + ms(5000.), Lifecycle::Focused, 0);
+        for start in [w + ms(5010.), w + ms(5026.)] {
+            b.frame_begin(start, DT, 0.);
+            b.frame_end(start + ms(1.), 0.);
+        }
+        let frames = b.frames_bin();
+        assert_start_to_start(&frames);
+        let intervals: Vec<_> = frames
+            .as_chunks::<FRAME_RECORD_BYTES>()
+            .0
+            .iter()
+            .map(|r| FrameRecord::from_le_bytes(r).interval_us)
+            .collect();
+        assert_eq!(intervals, [0, 16_000, 0, 0, 16_000]);
+        assert_eq!((b.frames_counted(), b.stalls, b.over_2x), (2, 0, 0));
+    }
+
+    /// EI-836: a callback the pacer skips (MH-08's every-callback model runs H15 on it) is no
+    /// frame. Here every second 60 Hz callback is skipped, as at Idle 30 on a 60 Hz panel: the
+    /// records and intervals are the presented frames', while time, ticks and a discard made by a
+    /// skipped callback still count.
+    #[test]
+    fn ei836_a_paced_skip_is_not_a_frame() {
+        let mut b = builder();
+        b.interactive_ns = Some(0);
+        let w = WARMUP_S * 1_000_000_000;
+        let overloaded = 41;
+        for i in 0..120u64 {
+            let start = w + i * 16_667_000;
+            let acc_before = if i == overloaded { 3.5 * DT } else { 0. };
+            b.frame_begin(start, DT, acc_before);
+            b.add_profile(&profile(0.4, 0.1));
+            b.tick_done(start + 10, start + 400_000, false, true);
+            if i % 2 == 0 {
+                b.add_host_time(HostPhase::Render, 2_000_000);
+                b.frame_end(start + 3_000_000, 0.);
+            } else {
+                b.frame_skipped(start + 1_000_000, 0.);
+            }
+        }
+        let frames = b.frames_bin();
+        assert_eq!(frames.len(), 60 * FRAME_RECORD_BYTES);
+        assert_start_to_start(&frames);
+        let records: Vec<_> = frames
+            .as_chunks::<FRAME_RECORD_BYTES>()
+            .0
+            .iter()
+            .map(FrameRecord::from_le_bytes)
+            .collect();
+        for record in &records[1..] {
+            assert!(
+                matches!(record.interval_us, 33_333 | 33_334),
+                "interval {} at {} ns",
+                record.interval_us,
+                record.start_ns
+            );
+        }
+        assert!(records.iter().all(|r| r.phase_us[slot::RENDER] > 0));
+        let report = b.build(false);
+        let f = &report["frames"];
+        assert_eq!(
+            (f["count"].as_u64(), f["skipped"].as_u64()),
+            (Some(59), Some(60))
+        );
+        assert_eq!(f["share_over_2x_target"], 0.);
+        let ticks = &report["ticks"];
+        assert_eq!(ticks["completed"], 120);
+        let active_s = report["clock"]["active_s"].as_f64().unwrap();
+        assert_eq!(active_s, r3(120. * DT));
+        assert_eq!(ticks["expected"], (60. * active_s).round() as u64);
+        assert_eq!(ticks["overload_discards"], 1);
+        let flagged: Vec<_> = records
+            .iter()
+            .map(|r| r.flags & flag::OVERLOAD_DISCARD != 0)
+            .collect();
+        assert_eq!(flagged.iter().filter(|f| **f).count(), 1);
+        // The overloaded skip is callback 41; the next record, the 22nd, is callback 42's.
+        assert!(flagged[21]);
+    }
+
+    /// EI-836 part 3: H7 clamps at the pacer's tick cap (5 ticks at 20 fps), so the lab tests for
+    /// a discard against the cap the frame reported, and 4 ticks without one.
+    #[test]
+    fn ei836_discards_use_the_frames_tick_cap() {
+        let mut b = builder();
+        let ms = |ms: u64| ms * 1_000_000;
+        let frame = |b: &mut ReportBuilder, start: u64, elapsed: f64, cap: Option<f64>, ticks| {
+            b.frame_begin(start, elapsed, 0.5 * DT);
+            if let Some(cap) = cap {
+                b.set_tick_cap(cap);
+            }
+            for _ in 0..ticks {
+                b.add_profile(&profile(0.4, 0.1));
+                b.tick_done(start, start + 400_000, false, true);
+            }
+            b.frame_end(start + ms(2), 0.);
+        };
+        // 4.5 ticks under a 5-tick cap: 4 ticks, nothing discarded.
+        frame(&mut b, ms(100), 4. * DT, Some(5. * DT), 4);
+        assert_eq!(b.overload_discards, 0);
+        // 5.5 ticks under a 5-tick cap: half a tick discarded.
+        frame(&mut b, ms(200), 5. * DT, Some(5. * DT), 5);
+        assert_eq!(b.overload_discards, 1);
+        assert!(
+            (b.discarded_ms - 0.5 * DT * 1000.).abs() < 1e-9,
+            "{}",
+            b.discarded_ms
+        );
+        assert_eq!(b.build(false)["ticks"]["discarded_ms"], 8.333);
+        // 4.5 ticks without a reported cap: the 4-tick cap, half a tick discarded.
+        frame(&mut b, ms(300), 4. * DT, None, 4);
+        assert_eq!(b.overload_discards, 2);
+        let flags: Vec<_> = b
+            .frames_bin()
+            .as_chunks::<FRAME_RECORD_BYTES>()
+            .0
+            .iter()
+            .map(|r| FrameRecord::from_le_bytes(r).flags & flag::OVERLOAD_DISCARD != 0)
+            .collect();
+        assert_eq!(flags, [false, true, true]);
+    }
+
+    /// EN-34's request field. Names no new item, so it compiles on main, where it fails: main
+    /// refuses the unknown `pacing` field.
+    #[test]
+    fn ei836_request_pacing_field() {
+        let parse = |extra: Value| LabRequest::parse(&request(extra));
+        for mode in ["soak", "play"] {
+            let parsed = parse(json!({"mode": mode, "pacing": "active"})).unwrap();
+            assert_eq!(serde_json::to_value(&parsed).unwrap()["pacing"], "active");
+        }
+        for extra in [json!({"pacing": "auto"}), json!({})] {
+            let parsed = parse(extra).unwrap();
+            assert!(
+                serde_json::to_value(&parsed)
+                    .unwrap()
+                    .get("pacing")
+                    .is_none()
+            );
+        }
+        let scenario = json!({"path": "scenarios/s.json", "sha256": "a".repeat(64)});
+        for bad in [
+            json!({"mode": "headless_profile", "scenario": scenario, "pacing": "active"}),
+            json!({"mode": "fault", "fault": {"panic_after_s": 5}, "pacing": "active"}),
+            json!({"pacing": "idle"}),
+        ] {
+            assert!(parse(bad.clone()).is_err(), "{bad}");
+        }
+        let active = parse(json!({"pacing": "active"})).unwrap();
+        let report = ReportBuilder::new(&active, ReportInfo::default()).build(false);
+        assert_eq!(
+            (&report["host"]["pacing"], &report["frames"]["skipped"]),
+            (&json!("active"), &json!(0))
+        );
+        let auto = parse(json!({})).unwrap();
+        let report = ReportBuilder::new(&auto, ReportInfo::default()).build(false);
+        assert_eq!(report["host"]["pacing"], "auto");
+    }
+
     #[test]
     fn touch_latency_overlay_and_lifecycle() {
         let mut b = builder();
@@ -1821,6 +2255,31 @@ mod tests {
         assert!(write_atomic_bytes(&dir.path().join("missing"), "report.json", b"{}").is_err());
         // The 4 MiB bound is enforced before anything is written.
         assert!(write_atomic(dir.path(), &json!({"pad": "x".repeat(MAX_REPORT_BYTES)})).is_err());
+    }
+
+    #[test]
+    fn a_completed_headless_run_leaves_the_files_the_checker_requires() {
+        // check-lab-report.py wants frames.bin and full-report.json next to every complete report.
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = builder();
+        let headless = json!({"ticks": 600, "runs": 3, "passed": true});
+        b.set_headless(headless.clone());
+        write_headless_full_report(dir.path(), &headless).unwrap();
+        write_atomic_bytes(dir.path(), "frames.bin", &b.frames_bin()).unwrap();
+        write_atomic(dir.path(), &b.build(true)).unwrap();
+        let mut names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["frames.bin", "full-report.json", "report.json"]);
+        let full: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("full-report.json")).unwrap())
+                .unwrap();
+        assert_eq!(full["headless"], headless);
+        let report: Value =
+            serde_json::from_slice(&fs::read(dir.path().join("report.json")).unwrap()).unwrap();
+        assert_eq!(report["headless"], headless);
     }
 
     #[test]
@@ -2004,6 +2463,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fault.fault_plan(), Some((FaultKind::Panic, 5)));
+        // `lab_request.py build --mode headless_profile --scenario headless-60-1.json --validation periodic:300`.
+        let periodic = LabRequest::from_base64url(
+            "eyJmb3JtYXQiOiJlbmdpbmUubGFiLXJlcXVlc3RAMSIsInJ1bl9pZCI6InB4MThjLXBlcmlvZGljIiwibW9kZSI6ImhlYWRsZXNzX3Byb2ZpbGUiLCJkdXJhdGlvbl9zIjo2MCwic2NlbmFyaW8iOnsic2hhMjU2IjoiY2EzZDE2M2JhYjA1NTM4MTgyNzIyNjE0MDU2OGYzYmVmN2VhYWMxODdjZWJkNzY4NzhlMGI2M2U5ZTQ0MjM1NiIsInBhdGgiOiJzY2VuYXJpb3MvaGVhZGxlc3MtNjAtMS5qc29uIn0sInZhbGlkYXRpb24iOnsicGVyaW9kaWMiOjMwMH19",
+        )
+        .unwrap();
+        assert_eq!(
+            (periodic.mode, periodic.validation),
+            (
+                LabMode::HeadlessProfile,
+                ValidationPolicy::Periodic { every: 300 }
+            )
+        );
     }
 
     /// A synthetic 12 s run with every section filled, fully deterministic. The report and

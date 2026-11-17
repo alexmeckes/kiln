@@ -126,7 +126,7 @@ motion. The reusable physical request and bridge fixtures cover invalid input,
 wall sliding, turning, state corruption, and exact native/Wasm save continuation.
 
 ```sh
-cargo test -p engine_physics --test character_motion --test root_motion_character --locked
+cargo test -p engine_physics --test it --locked -- character_motion:: root_motion_character::
 node crates/engine_physics/examples/verify_character_motion.mjs
 node crates/engine_physics/examples/verify_root_motion_character.mjs
 node scripts/check-engine-lab.mjs

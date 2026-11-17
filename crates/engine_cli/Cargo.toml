@@ -1,5 +1,6 @@
 [package]
 name = "engine_cli"
+autotests = false
 version.workspace = true
 edition.workspace = true
 publish = false
@@ -15,6 +16,7 @@ default = ["physics2d", "bundled-arena"]
 native-capture = ["engine_desktop/capture"]
 
 [dependencies]
+engine_platform.workspace = true
 engine_platform_host.workspace = true
 engine_legacy.workspace = true
 engine_assets.workspace = true
@@ -50,3 +52,15 @@ sha2 = { workspace = true, features = ["asm"] }
 [dev-dependencies]
 engine_legacy = { workspace = true, features = ["arena-schema"] }
 bevy_ecs.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+[[test]]
+name = "platform_identity"
+path = "tests/platform_identity.rs"
+
+[[test]]
+name = "project_service"
+path = "tests/project_service.rs"

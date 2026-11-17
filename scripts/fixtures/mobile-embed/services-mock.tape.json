@@ -1,0 +1,356 @@
+{
+ "format": "engine.embed-tape@1",
+ "surface": {
+  "width_px": 780,
+  "height_px": 1688,
+  "scale": 2.0
+ },
+ "platform_mock": "services-mock.policy.json",
+ "entropy": "6d683039612d7365727669636573aa00",
+ "steps": [
+  {
+   "op": "prepare"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "insets",
+   "safe": [
+    0,
+    94,
+    0,
+    68
+   ],
+   "gesture": [
+    0,
+    0,
+    0,
+    68
+   ]
+  },
+  {
+   "op": "attach"
+  },
+  {
+   "op": "clock",
+   "utc_ms": 1793000000000,
+   "monotonic_ms": 5000,
+   "utc_offset_min": -420,
+   "boot_id": "c0ffee00-0000-4000-8000-000000000000"
+  },
+  {
+   "op": "lifecycle",
+   "state": 0
+  },
+  {
+   "op": "frames",
+   "count": 120,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "snapshot",
+   "name": "initial"
+  },
+  {
+   "op": "touch",
+   "id": 1,
+   "phase": 0,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "frames",
+   "count": 30,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "touch",
+   "id": 1,
+   "phase": 2,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "frames",
+   "count": 240,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "snapshot",
+   "name": "touched"
+  },
+  {
+   "op": "touch",
+   "id": 2,
+   "phase": 0,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "frames",
+   "count": 2,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "touch",
+   "id": 2,
+   "phase": 2,
+   "x_px": 190,
+   "y_px": 494
+  },
+  {
+   "op": "frames",
+   "count": 3,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "lifecycle",
+   "state": 1
+  },
+  {
+   "op": "lifecycle",
+   "state": 3
+  },
+  {
+   "op": "detach"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "snapshot",
+   "name": "background"
+  },
+  {
+   "op": "attach"
+  },
+  {
+   "op": "lifecycle",
+   "state": 0
+  },
+  {
+   "op": "frames",
+   "count": 60,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "snapshot",
+   "name": "resumed"
+  },
+  {
+   "op": "lifecycle",
+   "state": 1
+  },
+  {
+   "op": "lifecycle",
+   "state": 3
+  },
+  {
+   "op": "snapshot",
+   "name": "saved"
+  },
+  {
+   "op": "destroy"
+  },
+  {
+   "op": "prepare"
+  },
+  {
+   "op": "poll"
+  },
+  {
+   "op": "attach"
+  },
+  {
+   "op": "lifecycle",
+   "state": 0
+  },
+  {
+   "op": "frames",
+   "count": 30,
+   "dt_s": 0.0167
+  },
+  {
+   "op": "snapshot",
+   "name": "relaunched"
+  }
+ ]
+}

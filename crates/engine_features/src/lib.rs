@@ -45,6 +45,7 @@ pub mod paths;
 pub mod perception;
 pub use perception::*;
 pub mod prefab;
+pub mod presentation_activity;
 pub mod rig;
 pub mod root_motion;
 pub use motion_warp::*;

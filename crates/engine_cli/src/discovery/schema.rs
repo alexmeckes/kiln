@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 pub fn request_schema() -> Value {
     let kind = json!({"type":"string","enum":[
-        "component","resource","action","system","startup","operation","recipe","numeric_type"
+        "component","resource","action","system","startup","operation","recipe","numeric_type","host_channel","extension"
     ]});
     let hash = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
     let cursor = json!({

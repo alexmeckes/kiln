@@ -2,8 +2,8 @@
 //! `crash_windows.rs`. Include with `#[path = "support/grants.rs"] mod grants;` beside
 //! `mod support;` and `mod probe;`.
 #![allow(dead_code)]
-use crate::probe;
-use crate::support::{self, INSTANCE, SESSION};
+use super::probe;
+use super::support::{self, INSTANCE, SESSION};
 use engine_core::progress::ProgressSave;
 use engine_core::{Engine, InputMessage};
 use engine_platform::api;

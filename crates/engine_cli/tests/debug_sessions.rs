@@ -25,7 +25,7 @@ fn uuid() -> String {
 fn start(root: &std::path::Path) -> Value {
     let reply = call(
         root,
-        json!({"operation":"start","request_id":uuid(),"path":"main.scene.json"}),
+        json!({"operation":"start","timeout_ms":10000,"request_id":uuid(),"path":"main.scene.json"}),
     );
     assert_eq!(reply["ok"], true, "{reply}");
     reply["result"].clone()
@@ -38,7 +38,8 @@ fn durable_steps_retry_once_restore_invalidates_guards_and_replay_matches() {
     let root = fixture();
     let initial = start(root.path());
     let id = initial["identity"]["session_id"].clone();
-    let step = json!({"operation":"step","control":control(&initial,0,0),"ticks":3});
+    let step =
+        json!({"operation":"step","timeout_ms":10000,"control":control(&initial,0,0),"ticks":3});
     let result = call(root.path(), step.clone());
     assert_eq!(result["ok"], true, "{result}");
     assert_eq!(result["result"]["identity"]["tick"], 3);
@@ -49,7 +50,10 @@ fn durable_steps_retry_once_restore_invalidates_guards_and_replay_matches() {
         call(root.path(), changed)["error"]["code"],
         "request_id_conflict"
     );
-    let replay = call(root.path(), json!({"operation":"replay","session_id":id}));
+    let replay = call(
+        root.path(),
+        json!({"operation":"replay","timeout_ms":10000,"session_id":id}),
+    );
     assert_eq!(replay["result"]["passed"], true, "{replay}");
     let restored = call(
         root.path(),
@@ -58,7 +62,7 @@ fn durable_steps_retry_once_restore_invalidates_guards_and_replay_matches() {
     assert_eq!(restored["result"]["identity"]["generation"], 1);
     let stale = call(
         root.path(),
-        json!({"operation":"step","control":control(&initial,0,0),"ticks":1}),
+        json!({"operation":"step","timeout_ms":10000,"control":control(&initial,0,0),"ticks":1}),
     );
     assert_eq!(stale["error"]["code"], "stale_control");
     let query = call(
@@ -79,7 +83,7 @@ fn assertions_stop_at_first_failure_and_bundle_keeps_original_scene() {
     let id = initial["identity"]["session_id"].clone();
     let result = call(
         root.path(),
-        json!({"operation":"step","control":control(&initial,0,0),"ticks":10,"assertions":[{"path":"/tick","op":"lte","value":2}],"watch":["/tick"]}),
+        json!({"operation":"step","timeout_ms":10000,"control":control(&initial,0,0),"ticks":10,"assertions":[{"path":"/tick","op":"lte","value":2}],"watch":["/tick"]}),
     );
     assert_eq!(result["result"]["passed"], false, "{result}");
     assert_eq!(result["result"]["last_failure"]["first_failing_tick"], 3);
@@ -112,14 +116,14 @@ fn controller_and_session_isolation_are_enforced() {
     assert_eq!(
         call(
             root.path(),
-            json!({"operation":"step","control":wrong,"ticks":1})
+            json!({"operation":"step","timeout_ms":10000,"control":wrong,"ticks":1})
         )["error"]["code"],
         "debug_controller"
     );
     assert_eq!(
         call(
             root.path(),
-            json!({"operation":"step","control":control(&a,0,0),"ticks":2})
+            json!({"operation":"step","timeout_ms":10000,"control":control(&a,0,0),"ticks":2})
         )["result"]["identity"]["tick"],
         2
     );
@@ -167,13 +171,13 @@ fn legacy_scene_request_digest_and_records_remain_readable() {
     assert_eq!(status["result"]["identity"]["mode"], "scene");
     let result = call(
         root.path(),
-        json!({"operation":"step","control":control(&initial,0,0),"ticks":1}),
+        json!({"operation":"step","timeout_ms":10000,"control":control(&initial,0,0),"ticks":1}),
     );
     assert_eq!(result["result"]["identity"]["tick"], 1, "{result}");
     let historical_watch = call(
         root.path(),
         json!({
-            "operation":"step","control":control(&initial,1,0),"ticks":1,
+            "operation":"step","timeout_ms":10000,"control":control(&initial,1,0),"ticks":1,
             "system_watch":{"selectors":[{"kind":"component","entity":"10000000-0000-4000-8000-000000000002","component":"engine.transform3d@1"}]}
         }),
     );
@@ -204,14 +208,14 @@ fn generic_campaign_start_pins_all_sources_and_queries_complete_session() {
     .unwrap();
     let reply = call(
         root.path(),
-        json!({"operation":"start","mode":"session","request_id":uuid(),"path":"main.scene.json"}),
+        json!({"operation":"start","timeout_ms":10000,"mode":"session","request_id":uuid(),"path":"main.scene.json"}),
     );
     assert_eq!(reply["ok"], true, "{reply}");
     let initial = &reply["result"];
     assert_eq!(initial["identity"]["scene_revision_count"], 2);
     let result = call(
         root.path(),
-        json!({"operation":"step","control":control(initial,0,0),"ticks":2}),
+        json!({"operation":"step","timeout_ms":10000,"control":control(initial,0,0),"ticks":2}),
     );
     assert_eq!(result["result"]["passed"], true, "{result}");
     let id = &initial["identity"]["session_id"];
@@ -223,7 +227,10 @@ fn generic_campaign_start_pins_all_sources_and_queries_complete_session() {
     assert_eq!(query["result"]["fields"][0]["value"], 2);
     assert_eq!(query["result"]["fields"][1]["value"], 2);
     assert_eq!(
-        call(root.path(), json!({"operation":"replay","session_id":id}))["result"]["passed"],
+        call(
+            root.path(),
+            json!({"operation":"replay","timeout_ms":10000,"session_id":id})
+        )["result"]["passed"],
         true
     );
 }
@@ -250,7 +257,7 @@ fn stale_application_admission_never_builds_or_refreshes_publication_metadata() 
     fs::write(&status, &bytes).unwrap();
     let response = call(
         root,
-        json!({"operation":"start","mode":"session","request_id":uuid(),"path":"main.scene.json"}),
+        json!({"operation":"start","timeout_ms":10000,"mode":"session","request_id":uuid(),"path":"main.scene.json"}),
     );
     assert_eq!(
         response["error"]["code"], "debug_build_required",
@@ -267,8 +274,7 @@ fn system_watch_is_opt_in_guarded_and_preserves_complete_checkpoint_and_replay()
     let plain = start(root.path());
     let watched = start(root.path());
     let config = json!({"selectors":[{"kind":"component","entity":"10000000-0000-4000-8000-000000000002","component":"engine.transform3d@1","pointer":"/translation/0"}]});
-    let mut request =
-        json!({"operation":"step","control":control(&watched,0,0),"ticks":3,"system_watch":config});
+    let mut request = json!({"operation":"step","timeout_ms":10000,"control":control(&watched,0,0),"ticks":3,"system_watch":config});
     let observed = call(root.path(), request.clone());
     assert_eq!(observed["result"]["passed"], true, "{observed}");
     assert_eq!(call(root.path(), request.clone()), observed);
@@ -279,7 +285,7 @@ fn system_watch_is_opt_in_guarded_and_preserves_complete_checkpoint_and_replay()
     );
     let ordinary = call(
         root.path(),
-        json!({"operation":"step","control":control(&plain,0,0),"ticks":3}),
+        json!({"operation":"step","timeout_ms":10000,"control":control(&plain,0,0),"ticks":3}),
     );
     assert_eq!(ordinary["result"]["passed"], true, "{ordinary}");
     let mut bundles = Vec::new();
@@ -292,7 +298,10 @@ fn system_watch_is_opt_in_guarded_and_preserves_complete_checkpoint_and_replay()
         .unwrap();
         bundles.push(bundle);
         assert_eq!(
-            call(root.path(), json!({"operation":"replay","session_id":id}))["result"]["passed"],
+            call(
+                root.path(),
+                json!({"operation":"replay","timeout_ms":10000,"session_id":id})
+            )["result"]["passed"],
             true
         );
     }
@@ -328,7 +337,7 @@ fn system_watch_is_opt_in_guarded_and_preserves_complete_checkpoint_and_replay()
 fn invalid_system_watch_does_not_admit_or_execute_a_step() {
     let root = fixture();
     let initial = start(root.path());
-    let mut request = json!({"operation":"step","control":control(&initial,0,0),"ticks":1,"system_watch":{"selectors":[]}});
+    let mut request = json!({"operation":"step","timeout_ms":10000,"control":control(&initial,0,0),"ticks":1,"system_watch":{"selectors":[]}});
     let rejected = call(root.path(), request.clone());
     assert_eq!(
         rejected["error"]["code"], "invalid_system_watch",
@@ -339,7 +348,7 @@ fn invalid_system_watch_does_not_admit_or_execute_a_step() {
     let result = call(root.path(), request);
     assert_eq!(result["result"]["passed"], true, "{result}");
     let id = &initial["identity"]["session_id"];
-    let invalid_registration = json!({"operation":"step","control":control(&initial,1,0),"ticks":1,"system_watch":{"selectors":[{"kind":"resource","resource":"unregistered.value@1"}]}});
+    let invalid_registration = json!({"operation":"step","timeout_ms":10000,"control":control(&initial,1,0),"ticks":1,"system_watch":{"selectors":[{"kind":"resource","resource":"unregistered.value@1"}]}});
     let rejected = call(root.path(), invalid_registration);
     assert_eq!(
         rejected["error"]["code"], "invalid_system_watch",
@@ -350,7 +359,7 @@ fn invalid_system_watch_does_not_admit_or_execute_a_step() {
     assert_eq!(status["result"]["identity"], result["result"]["identity"]);
     let continued = call(
         root.path(),
-        json!({"operation":"step","control":control(&initial,1,0),"ticks":1}),
+        json!({"operation":"step","timeout_ms":10000,"control":control(&initial,1,0),"ticks":1}),
     );
     assert_eq!(continued["result"]["passed"], true, "{continued}");
 }

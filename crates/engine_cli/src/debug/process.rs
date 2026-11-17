@@ -175,7 +175,7 @@ pub(crate) fn invoke_json<T: serde::Serialize>(
                 return Err(CliError::new(
                     "debug_timeout",
                     "Game worker exceeded its deadline and was terminated; last committed state is intact",
-                    json!({"timeout_ms":timeout_ms}),
+                    json!({"timeout_ms":timeout_ms,"maximum_timeout_ms":maximum_timeout_ms}),
                 ));
             }
             Err(e) => {
@@ -453,7 +453,10 @@ mod tests {
         };
         let started = Instant::now();
         let result = invoke(&executable, &digest(bytes), &request, 100);
-        assert_eq!(result.unwrap_err().code, "debug_timeout");
+        let error = result.unwrap_err();
+        assert_eq!(error.code, "debug_timeout");
+        assert_eq!(error.details["timeout_ms"], 100);
+        assert_eq!(error.details["maximum_timeout_ms"], 10000);
         assert!(started.elapsed() < Duration::from_secs(2));
     }
     #[test]

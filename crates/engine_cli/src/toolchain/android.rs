@@ -5,17 +5,62 @@ use super::{
 };
 use crate::{
     CliError,
+    export::{PackageKind, ReleaseChannel},
     store::{digest, read_bounded},
 };
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 const TRIPLE: &str = "aarch64-linux-android";
+/// Play requires 16 KB page-aligned native libraries for API 35+ targets.
+const PAGE_SIZE_LINK_ARG: &str = "-C link-arg=-Wl,-z,max-page-size=16384";
+/// Rust flags of every Android build: the caller's target flags plus the 16 KB link
+/// argument (added once).
+fn android_rustflags(existing: Option<&str>) -> String {
+    let existing = existing.map(str::trim).unwrap_or_default();
+    if existing.contains("max-page-size=16384") {
+        existing.to_string()
+    } else if existing.is_empty() {
+        PAGE_SIZE_LINK_ARG.to_string()
+    } else {
+        format!("{existing} {PAGE_SIZE_LINK_ARG}")
+    }
+}
 fn error(message: impl Into<String>) -> CliError {
     CliError::new("android_build", message, json!({}))
 }
 
-fn android_manifest(native: &str) -> Result<String, CliError> {
+/// W2: the generated wrapper's whole source. The macro defines the twenty `engine_host_*` symbols
+/// and `JNI_OnLoad` (and, while the winit host exists, the `android_main` of the development APK).
+const WRAPPER_SOURCE: &str = "engine_desktop::engine_host_exports!(Some(game::application));\n";
+
+/// The `engine_desktop` features of an Android library (REL-5, D1, D3): the development package
+/// and a lab-channel template package carry the `lab` feature; every other channel compiles the
+/// lab and the D1 report out. `--package project` follows its `--channel`: the one library serves
+/// both rendered variants.
+pub(crate) fn features(package: PackageKind, channel: ReleaseChannel) -> &'static [&'static str] {
+    if package == PackageKind::Dev || channel == ReleaseChannel::Lab {
+        &["mobile", "lab"]
+    } else {
+        &["mobile"]
+    }
+}
+
+fn android_manifest(native: &str, features: &[&str]) -> Result<String, CliError> {
     let mut manifest: toml::Value = toml::from_str(native).map_err(|e| error(e.to_string()))?;
+    // W3, A11: a Rust panic must become the ABI's `panic` fault, so the profile keeps unwinding.
+    // Export refuses `abort` and never rewrites the profile.
+    let panic = manifest
+        .get("profile")
+        .and_then(|profile| profile.get("release"))
+        .and_then(|release| release.get("panic"))
+        .and_then(toml::Value::as_str);
+    if panic == Some("abort") {
+        return Err(CliError::new(
+            "android_panic_abort",
+            "The release profile sets panic = \"abort\"; the Android host needs panic = \"unwind\" to report faults",
+            json!({"profile":"release","panic":"abort"}),
+        ));
+    }
     let table = manifest
         .as_table_mut()
         .ok_or_else(|| error("Invalid wrapper manifest"))?;
@@ -28,10 +73,20 @@ fn android_manifest(native: &str) -> Result<String, CliError> {
         .map_err(|e| error(e.to_string()))?,
     );
     desktop::use_mobile_host(&mut manifest)?;
+    if features.contains(&"lab") {
+        manifest["dependencies"]["engine_desktop"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push("lab".into());
+    }
     toml::to_string(&manifest).map_err(|e| error(e.to_string()))
 }
 
-pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, CliError> {
+pub(crate) fn build_android_player(
+    project: &Path,
+    sdk: &Path,
+    features: &[&str],
+) -> Result<Value, CliError> {
     let project = fs::canonicalize(project).map_err(|e| CliError::io(project, e))?;
     let sdk = fs::canonicalize(sdk).map_err(|e| CliError::io(sdk, e))?;
     let ndk = std::env::var_os("ANDROID_NDK_HOME")
@@ -76,11 +131,12 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
         ));
     }
     let directory = if independent {
-        let manifest = android_manifest(&desktop::native_wrapper_manifest(&project, &sdk)?)?;
+        let manifest =
+            android_manifest(&desktop::native_wrapper_manifest(&project, &sdk)?, features)?;
         let directory = project.join(".engine/android-player");
         fs::create_dir_all(directory.join("src")).map_err(|e| CliError::io(&directory, e))?;
         crate::store::atomic_write(&directory.join("Cargo.toml"), manifest.as_bytes())?;
-        crate::store::atomic_write(&directory.join("src/lib.rs"),b"#[unsafe(no_mangle)]\nfn android_main(app:engine_desktop::native::mobile::AndroidApp){engine_desktop::native::mobile::android_entry(app,Some(game::application));}\n")?;
+        crate::store::atomic_write(&directory.join("src/lib.rs"), WRAPPER_SOURCE.as_bytes())?;
         let original = read_bounded(&project.join("Cargo.lock"), 4 * 1024 * 1024)?;
         crate::store::atomic_write(&directory.join("Cargo.lock"), &original)?;
         let mut metadata = Command::new("cargo");
@@ -121,10 +177,12 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
     ]);
     if !independent {
         command.args(["-p", "engine_android"]);
+        if features.contains(&"lab") {
+            command.args(["--features", "lab"]);
+        }
     }
     command
         .current_dir(&directory)
-        .env("CARGO_TARGET_DIR", &target)
         .env(
             "ENGINE_PROJECT_BUILD_ID",
             release["identities"]["simulation"].as_str().unwrap_or(""),
@@ -139,7 +197,16 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
             "CXX_aarch64_linux_android",
             bin.join("aarch64-linux-android26-clang++"),
         )
-        .env("AR_aarch64_linux_android", bin.join("llvm-ar"));
+        .env("AR_aarch64_linux_android", bin.join("llvm-ar"))
+        .env(
+            "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS",
+            android_rustflags(
+                std::env::var("CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS")
+                    .ok()
+                    .as_deref(),
+            ),
+        );
+    super::cargo::target_dir(&mut command, &target);
     settings.apply(&mut command);
     let mut diagnostics = Vec::new();
     let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
@@ -168,6 +235,8 @@ pub(crate) fn package_android_apk(
     project: &Path,
     output: &Path,
     library: &Path,
+    orientation: Option<&str>,
+    icon: Option<&Path>,
 ) -> Result<(), CliError> {
     let mut command = Command::new("python3");
     command
@@ -180,6 +249,12 @@ pub(crate) fn package_android_apk(
         .arg(output.join("game.apk"))
         .arg("--keystore")
         .arg(project.join(".engine/android-debug.keystore"));
+    if let Some(orientation) = orientation {
+        command.args(["--orientation", orientation]);
+    }
+    if let Some(icon) = icon {
+        command.arg("--icon").arg(icon);
+    }
     run_command(command, &mut Vec::new(), CargoPhase::DesktopBuild)?;
     Ok(())
 }
@@ -187,6 +262,63 @@ pub(crate) fn package_android_apk(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sixteen_kb_link_argument_merges_with_existing_target_flags() {
+        assert_eq!(android_rustflags(None), PAGE_SIZE_LINK_ARG);
+        assert_eq!(
+            android_rustflags(Some("-C opt-level=3 ")),
+            format!("-C opt-level=3 {PAGE_SIZE_LINK_ARG}")
+        );
+        let merged = android_rustflags(Some("-C opt-level=3"));
+        assert_eq!(android_rustflags(Some(&merged)), merged);
+    }
+    const ABORT_MANIFEST: &str = r#"
+[package]
+name="engine_native_application"
+version="0.1.0"
+[[bin]]
+name="engine-native"
+path="src/main.rs"
+[dependencies]
+game={path="/selected/game"}
+engine_desktop={path="/sdk/crates/engine_desktop",features=["native"],default-features=false}
+[profile.release]
+panic="abort"
+"#;
+
+    #[test]
+    fn android_wrapper_exports_abi_and_jni_onload() {
+        // The wrapper source is exactly the macro call (W2); the macro emits the ABI symbols and
+        // JNI_OnLoad (checked against the built library by hosts/abi/check_abi.py --library).
+        assert_eq!(
+            WRAPPER_SOURCE,
+            "engine_desktop::engine_host_exports!(Some(game::application));\n"
+        );
+        let macro_source = include_str!("../../../engine_desktop/src/native/mobile/ffi.rs");
+        let jni_source = include_str!("../../../engine_desktop/src/native/mobile/jni.rs");
+        assert!(macro_source.contains("$crate::__engine_host_jni!($factory);"));
+        assert!(jni_source.contains("pub extern \"system\" fn JNI_OnLoad"));
+        let manifest = android_manifest(
+            ABORT_MANIFEST.replace("abort", "unwind").as_str(),
+            &["mobile"],
+        )
+        .unwrap();
+        let parsed: toml::Value = toml::from_str(&manifest).unwrap();
+        assert_eq!(parsed["lib"]["name"].as_str(), Some("engine_android"));
+        assert_eq!(parsed["lib"]["crate-type"][0].as_str(), Some("cdylib"));
+        assert_eq!(
+            parsed["profile"]["release"]["panic"].as_str(),
+            Some("unwind")
+        );
+        assert_eq!(
+            parsed["dependencies"]["engine_desktop"]["features"][0].as_str(),
+            Some("mobile")
+        );
+        // W3: panic = "abort" is refused, not rewritten.
+        let refused = android_manifest(ABORT_MANIFEST, &["mobile"]).unwrap_err();
+        assert_eq!(refused.code, "android_panic_abort");
+    }
+
     #[test]
     fn android_wrapper_preserves_game_features_profiles_and_patches() {
         let native = r#"
@@ -210,7 +342,8 @@ opt-level=2
 patched={path="/selected/patched"}
 "#;
         let before: toml::Value = toml::from_str(native).unwrap();
-        let after: toml::Value = toml::from_str(&android_manifest(native).unwrap()).unwrap();
+        let after: toml::Value =
+            toml::from_str(&android_manifest(native, &["mobile", "lab"]).unwrap()).unwrap();
         assert!(after.get("bin").is_none());
         assert_eq!(after["lib"]["name"].as_str(), Some("engine_android"));
         assert_eq!(
@@ -224,16 +357,28 @@ patched={path="/selected/patched"}
         for key in ["workspace", "features", "profile", "patch"] {
             assert_eq!(after[key], before[key]);
         }
-        assert_eq!(
-            after["dependencies"]["engine_desktop"]["features"]
-                .as_array()
-                .unwrap()[0]
-                .as_str(),
-            Some("mobile")
-        );
-        assert_eq!(
-            after["dependencies"]["engine_desktop"]["features"][1].as_str(),
-            Some("physics2d")
-        );
+        let features: Vec<_> = after["dependencies"]["engine_desktop"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|feature| feature.as_str().unwrap())
+            .collect();
+        assert_eq!(features, ["mobile", "physics2d", "lab"]);
+    }
+
+    #[test]
+    fn lab_feature_follows_package_and_channel() {
+        use ReleaseChannel::{Internal, Lab, Panel, Store};
+        let lab = &["mobile", "lab"][..];
+        let store = &["mobile"][..];
+        for channel in [Lab, Internal, Panel, Store] {
+            assert_eq!(features(PackageKind::Dev, channel), lab, "dev {channel:?}");
+        }
+        for package in [PackageKind::Aab, PackageKind::Project] {
+            assert_eq!(features(package, Lab), lab);
+            for channel in [Internal, Panel, Store] {
+                assert_eq!(features(package, channel), store, "{package:?} {channel:?}");
+            }
+        }
     }
 }

@@ -39,6 +39,7 @@ from build_storage import finish_proof
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'mobile'))
 from fixture_ids import resolve  # noqa: E402
+import launcher  # noqa: E402
 
 TAP_PERIOD_S = 0.5
 WAIT_S = 90  # how long one step waits for the app's report
@@ -58,6 +59,19 @@ def count_crashes(logcat, app):
     return sum(1 for line in logcat.splitlines() if pattern.search(line))
 
 
+def presentation_fault_problems(reports):
+    """BETA-E5 decision 9: a clean run reports zero presentation faults, so degrade never masks a broken
+    export. At most 6 lines. A report without the key is not from a build that has F5."""
+    problems = []
+    for name, report in reports.items():
+        faults = report.get('presentation_faults')
+        if not isinstance(faults, list):
+            problems.append(f'{name}: the report has no presentation_faults list')
+        else:
+            problems.extend(f'{name}: {entry.get("kind")} {entry.get("id")} {entry.get("reason")}' for entry in faults)
+    return problems[:6]
+
+
 def explain(error):
     """str(error), plus what the failed command printed on stderr."""
     said = getattr(error, 'stderr', None)
@@ -73,13 +87,14 @@ def main():
     parser.add_argument('--serial', required=True)
     parser.add_argument('--app-id', default='com.engine.mobilefixture')
     parser.add_argument('--touch-span-s', type=float, default=1.0)
+    parser.add_argument('--expect-page-size', type=int, help='fail unless the device reports this getconf PAGE_SIZE (16384 on a 16 KB image)')
     args = parser.parse_args()
     if not 0 < args.touch_span_s <= 300:
         raise ValueError('--touch-span-s must be above 0 and at most 300')
     app = resolve(args.app_id)  # refuses any id that is not an allowlisted fixture
     out = args.output.resolve()
     manifest = json.loads((out / 'export/export-manifest.json').read_text())
-    if manifest['package_kind'] != 'android_player':
+    if manifest['package_kind'] not in ('android_player', 'android_apk'):
         raise ValueError('Expected an Android export')
     if manifest['app_id'] != app:
         raise ValueError(f'Acceptance requires the dedicated {app} app ID, not {manifest["app_id"]}')
@@ -128,6 +143,13 @@ def main():
         summary = {key: last.get(key) for key in ('error', 'frames', 'presented_frames', 'tick', 'focused', 'touch_events', 'action_samples', 'resumes')} if last else None
         raise TimeoutError(f'{name}: {summary}')
 
+    def host_state():
+        """`files/saves/mobile-host.json` (MH-07), or {} while it is missing or being replaced."""
+        try:
+            return json.loads(adb('shell', 'run-as', app, 'cat', 'files/saves/mobile-host.json'))
+        except (subprocess.CalledProcessError, json.JSONDecodeError):
+            return {}
+
     def prop(name):
         return adb('shell', 'getprop', name).strip()
 
@@ -143,6 +165,8 @@ def main():
             report['page_size'] = int(adb('shell', 'getconf', 'PAGE_SIZE').strip())
         except (subprocess.CalledProcessError, ValueError):
             report['page_size'] = None
+        if args.expect_page_size and report['page_size'] != args.expect_page_size:
+            raise AssertionError(f"page size is {report['page_size']}, expected {args.expect_page_size}")
         gles = re.search(r'^GLES: (.+)$', adb('shell', 'dumpsys', 'SurfaceFlinger'), re.MULTILINE)
         report['gpu'] = gles.group(1).strip() if gles else None
         report['emulator'] = prop('ro.kernel.qemu') == '1'
@@ -167,18 +191,23 @@ def main():
         # for arbitrary user applications as a side effect of verification.
         adb('shell', 'pm', 'clear', app)
         report['stage'] = 'initial'
-        adb('shell', 'am', 'start', '-n', app + '/android.app.NativeActivity')
+        activity = launcher.component(args.adb, args.serial, app)  # EngineActivity on the template route, NativeActivity on the development APK
+        adb('shell', 'am', 'start', '-n', activity)
         initial = wait_report(lambda r: (r.get('presented_frames') or 0) >= 1 and r.get('focused'), 'initial')
         report['stage'] = 'touched'
         scale = initial['viewport']['scale']
         windows = adb('shell', 'dumpsys', 'window', 'windows')
-        section = windows.split(app + '/android.app.NativeActivity}:', 1)[1].split('\n  Window #', 1)[0]
+        section = windows.split(activity + '}:', 1)[1].split('\n  Window #', 1)[0]
         frame = re.search(r'Frames:.*? frame=\[(-?\d+),(-?\d+)\]', section)
         if frame is None:
             raise AssertionError('Cannot locate the actual app surface origin')
         left, top = map(int, frame.groups())
         report['surface_origin'] = [left, top]
-        x, y = round(95 * scale + left), round(200 * scale + top)
+        # The UI lays out inside the content rectangle (surface pixels), not the whole surface: on the Gradle route
+        # the host reports the system-bar and cutout insets of the edge-to-edge window (EI-627).
+        rect = initial['viewport']['content_rect']
+        report['content_origin'] = rect[:2]
+        x, y = round(95 * scale + left + rect[0]), round(200 * scale + top + rect[1])
         if args.touch_span_s <= 1:
             adb('shell', 'input', 'swipe', x, y, x, y, round(args.touch_span_s * 1000))
         else:
@@ -192,12 +221,13 @@ def main():
         report['stage'] = 'background'
         adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
         background = wait_report(lambda r: not r.get('focused') and r.get('renderer') is None, 'background')
+        background_exact = host_state().get('generations', {}).get('exact', 0)
         time.sleep(1)
         background_advance = read_report()['tick'] - background['tick']
         if background_advance != 0:
             raise AssertionError('Background advanced simulation')
         report['stage'] = 'resumed'
-        adb('shell', 'am', 'start', '-n', app + '/android.app.NativeActivity')
+        adb('shell', 'am', 'start', '-n', activity)
         resumed = wait_report(lambda r: r.get('resumes', 0) > initial['resumes'] and (r.get('presented_frames') or 0) >= 1 and r.get('focused') and r['tick'] > background['tick'], 'resumed')
         if resumed['action_samples'] != background['action_samples']:
             raise AssertionError('Held touch survived suspension')
@@ -205,11 +235,23 @@ def main():
         adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
         saved = wait_report(lambda r: not r.get('focused') and r.get('renderer') is None and r['tick'] >= resumed['tick'], 'saved')
         report['stage'] = 'relaunched'
+        # The exit save is asynchronous (MH-07): wait up to 10 s for it to land before the kill (Fable M7).
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            state = host_state()
+            if state.get('last_exit') == 'background_saved' and state.get('generations', {}).get('exact', 0) > background_exact:
+                break
+            time.sleep(0.25)
+        else:
+            raise TimeoutError(f'saved: the exit save did not land within 10 s: {host_state()}')
         adb('shell', 'am', 'force-stop', app)
-        adb('shell', 'am', 'start', '-n', app + '/android.app.NativeActivity')
+        adb('shell', 'am', 'start', '-n', activity)
         relaunched = wait_report(lambda r: r.get('loaded_save') and (r.get('presented_frames') or 0) >= 1 and r.get('focused'), 'relaunched')
         if relaunched['restored_checkpoint_hash'] != saved['checkpoint_hash']:
             raise AssertionError('Relaunch did not restore the exact saved checkpoint')
+        faulted = presentation_fault_problems({'initial': initial, 'touched': moved, 'background': background, 'resumed': resumed, 'saved': saved, 'relaunched': relaunched})
+        if faulted:
+            raise AssertionError('presentation faults in a clean run: ' + '; '.join(faulted))
         report.update(passed=True, trace_frames=len(background['input_frames']), background_advance_ticks=background_advance, restore_exact=True, faults=0, initial_tick=initial['tick'], background_tick=background['tick'], resumed_tick=resumed['tick'], saved_tick=saved['tick'], restored_checkpoint_hash=relaunched['restored_checkpoint_hash'], touch_events=moved['touch_events'], action_samples=moved['action_samples'])
     except BaseException as error:
         report['error'] = explain(error)

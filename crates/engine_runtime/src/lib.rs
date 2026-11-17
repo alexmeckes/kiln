@@ -17,8 +17,10 @@ pub mod compatibility;
 pub use compatibility::{InputFrame, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
+pub mod frame_pacer;
 pub mod network;
 pub mod presentation;
+pub mod profile_stats;
 pub mod progress;
 pub mod recipes;
 pub mod session;
@@ -40,6 +42,11 @@ pub fn install_application(factory: ApplicationFactory) -> Result<(), String> {
 }
 pub fn has_application() -> bool {
     APPLICATION.with(|slot| slot.get().is_some())
+}
+/// The factory installed on this thread, if any. Unlike [`application_catalog`] it never
+/// falls back to the bundled registry.
+pub fn installed_application() -> Option<ApplicationFactory> {
+    APPLICATION.with(|slot| slot.get())
 }
 fn application_builder() -> Result<Option<EngineBuilder>, String> {
     APPLICATION.with(|slot| slot.get().map(|factory| factory()).transpose())

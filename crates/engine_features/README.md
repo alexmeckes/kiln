@@ -68,9 +68,9 @@ Run commands from the repository root. Select the affected target first; the
 [scripts guide](../../scripts/README.md) define broader checks and prerequisites.
 
 ```sh
-cargo test -p engine_features --test behavior --locked
+cargo test -p engine_features --test it --locked -- behavior::
 node crates/engine_features/examples/verify_behavior.mjs
-cargo test -p engine_features --test ui_widgets --test ui_layout --test ui_world_view --locked
+cargo test -p engine_features --test it --locked -- ui_widgets:: ui_layout:: ui_world_view::
 node crates/engine_features/examples/verify_ui_widgets.mjs
 node scripts/check-ui-widgets-host.mjs
 ```

@@ -3,7 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 
-EXCLUDED = {"target", "node_modules", "exports", "dist", "pkg", "__pycache__"}
+EXCLUDED = {"target", "node_modules", "exports", "dist", "pkg", "test-results", "__pycache__"}
 
 class Failure(Exception):
     def __init__(self, code, message, **details):
@@ -32,5 +32,3 @@ def require_same(before, after):
     if changed:
         raise Failure("inputs_changed", "Inputs changed during verification; finish edits and rerun into a new output directory",
                       changed_paths=changed[:32], changed_count=len(changed))
-
-

@@ -90,7 +90,7 @@ both survive save/restore. Incompatible simulation/catalog builds retain the
 existing checkpoint compatibility rules.
 
 ```sh
-CARGO_BUILD_JOBS=2 cargo test --locked -p engine_runtime --test contact_motion
+CARGO_BUILD_JOBS=2 cargo test --locked -p engine_runtime --test it -- contact_motion::
 node crates/engine_runtime/examples/verify_contact_motion.mjs NEW_OUTPUT_DIRECTORY
 ```
 

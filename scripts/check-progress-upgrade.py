@@ -10,12 +10,11 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import time
 
-ROOT = Path(__file__).resolve().parent.parent
+from progress_upgrade_fixture import GAMES, ROOT, copy_project, progress_sources
 
 
 def main():
@@ -24,7 +23,7 @@ def main():
     if not __debug__:
         raise SystemExit("Run this acceptance harness without Python -O or -OO")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--game", choices=["action-game", "tactics-game"], required=True)
+    parser.add_argument("--game", choices=GAMES, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
         "--reuse",
@@ -55,24 +54,8 @@ def main():
     else:
         output.mkdir(parents=True, exist_ok=False)
         marker.write_text(json.dumps(identity))
-    shutil.copytree(
-        source,
-        project,
-        dirs_exist_ok=args.reuse,
-        ignore=shutil.ignore_patterns(
-            ".engine", "target", "exports", "test-results", ".DS_Store"
-        ),
-    )
-    manifest = project / "engine.toml"
-    manifest.write_text(re.sub(r'engine_path = "[^"]+"', 'engine_path = ' + json.dumps(str(ROOT)), manifest.read_text()))
-    for cargo in project.rglob("Cargo.toml"):
-        text = cargo.read_text()
-        text = re.sub(r'path = "../../../crates/([^"]+)"', lambda match: 'path = ' + json.dumps(str(ROOT / "crates" / match[1])), text)
-        cargo.write_text(text)
-    progress_source = project / "game/src/progress.rs"
-    version_two = progress_source.read_text()
-    fixture = "signal" if args.game == "action-game" else "tactics"
-    version_one = version_two.split("pub fn register(builder:")[0] + (ROOT / f"scripts/fixtures/progress/{fixture}-v1.rs").read_text()
+    copy_project(args.game, project, reuse=args.reuse)
+    progress_source, version_one, version_two = progress_sources(args.game, project)
     progress_source.write_text(version_one)
     scenario = json.loads((project / "tests/campaign.scenario.json").read_text())
     scene_path = scenario["path"]

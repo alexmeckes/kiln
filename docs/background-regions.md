@@ -75,7 +75,7 @@ validation. Runtime candidate failures remain isolated. The engine does not
 sandbox malicious callbacks or prove that custom stepping is associative; a
 custom model must define how partial entry flushes affect its own semantics.
 
-Run `cargo test -p engine_runtime --test background_regions --locked` and
+Run `cargo test -p engine_runtime --test it --locked -- background_regions::` and
 `node scripts/check-background-regions.mjs NEW_OUTPUT`. The tiny shared fixture
 compares exact native/Wasm snapshots and saves, including pending cadence,
 loaded revision guards, pause, cancellation, archived re-entry and layer changes.

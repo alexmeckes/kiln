@@ -1,0 +1,78 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'engine.host'
+    compileSdk 36
+    buildToolsVersion '36.1.0'
+    ndkVersion '29.0.14206865'
+
+    defaultConfig {
+        applicationId 'com.engine.mobilefixture'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        ndk {
+            abiFilters 'arm64-v8a'
+            debugSymbolLevel 'FULL'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // Native libraries are stored uncompressed and 16 KB aligned.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+    // Every asset is stored uncompressed; the host reads them through AAssetManager.
+    androidResources {
+        noCompress ''
+    }
+
+    // lintVital would resolve com.android.tools.lint:lint-gradle from Google Maven inside
+    // bundleInternal. The warm-up builds only the lab variant and never caches it, so the
+    // offline internal export would fail. The host is a few hundred lines of Kotlin.
+    lint {
+        checkReleaseBuilds false
+    }
+
+    signingConfigs {
+        // The upload key is read from the environment only; nothing is written to a file.
+        create('store') {
+            // A project export (`--package project`) configures without the key and fails only when :app:bundleInternal needs it.
+            storeFile System.getenv('ENGINE_ANDROID_UPLOAD_KEYSTORE') ? file(System.getenv('ENGINE_ANDROID_UPLOAD_KEYSTORE')) : null
+            storePassword System.getenv('ENGINE_ANDROID_UPLOAD_STORE_PASSWORD')
+            keyAlias System.getenv('ENGINE_ANDROID_UPLOAD_KEY_ALIAS')
+            keyPassword System.getenv('ENGINE_ANDROID_UPLOAD_KEY_PASSWORD')
+        }
+    }
+
+    buildTypes {
+        create('store') {
+            debuggable false
+            minifyEnabled false
+            proguardFiles 'proguard-rules.pro'
+            signingConfig signingConfigs.getByName('store')
+            manifestPlaceholders = [engineDevDiagnostics: 'false']
+            matchingFallbacks = ['release']
+        }
+    }
+}
+
+dependencies {
+    implementation project(':engine-services')
+    implementation 'androidx.activity:activity:1.8.1'
+    implementation 'androidx.core:core:1.15.0'
+    implementation 'androidx.core:core-splashscreen:1.0.1'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}

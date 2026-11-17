@@ -130,7 +130,7 @@ installed. Runtime state is separate from authored scene components; previews
 without this plugin continue using the ordinary authored camera.
 
 ```sh
-cargo test -p engine_features --test camera_composition --test rig_camera --locked
+cargo test -p engine_features --test it --locked -- camera_composition:: rig_camera::
 node crates/engine_features/examples/verify_camera_composition.mjs NEW_DIRECTORY
 node scripts/check-follow-camera-browser.mjs --output NEW_DIRECTORY
 ```

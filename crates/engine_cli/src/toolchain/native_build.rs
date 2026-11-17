@@ -3,7 +3,9 @@ use super::{
     BuildProfile, BuildSelectionGuard, artifact_path,
     cargo::{self, CargoPhase},
     identity::NativeObservation,
-    manifest, prerequisites, require_unchanged_inputs,
+    manifest, prerequisites,
+    progress::PhaseProgress,
+    require_unchanged_inputs,
 };
 use crate::{CliError, project::Project, store::file_digest};
 use serde_json::{Value, json};
@@ -37,6 +39,16 @@ pub(super) enum NativeUse {
     Feedback,
     Capture,
     Authoring,
+    Play(BuildProfile),
+}
+
+/// Native play reconciles the lock before observing source identity and keeps its profile.
+pub(super) fn prepare_profile(
+    project: &Project,
+    profile: BuildProfile,
+    selection: BuildSelectionGuard,
+) -> Result<PreparedNativeBuild, CliError> {
+    prepare_with_guard(project, None, selection, NativeUse::Play(profile))
 }
 
 pub(super) fn prepare_with_guard(
@@ -45,25 +57,35 @@ pub(super) fn prepare_with_guard(
     selection: BuildSelectionGuard,
     purpose: NativeUse,
 ) -> Result<PreparedNativeBuild, CliError> {
+    let profile = match purpose {
+        NativeUse::Play(profile) => profile,
+        _ => BuildProfile::Dev,
+    };
+    let play = matches!(purpose, NativeUse::Play(_));
     let (root, manifest) = manifest(project.root())?;
     // Reject stale observed work before Cargo can compile a newer application.
     if let Some(expected) = expected_source {
-        require_unchanged_inputs(&root, &manifest, BuildProfile::Dev, expected)?;
+        require_unchanged_inputs(&root, &manifest, profile, expected)?;
     }
-    // These are independent observations of the locked project. Both must
-    // succeed before Cargo receives the identity derived from the source bytes.
-    let ((graph, resolution_ms), (sources, mut integrity_ms)) = independent_reads(
-        || {
-            let started = Instant::now();
-            let graph = locked_dependencies(&root, &manifest)?;
-            Ok((graph, started.elapsed().as_secs_f64() * 1000.))
-        },
-        || {
-            let started = Instant::now();
-            let sources = NativeObservation::resolve(&root, &manifest)?;
-            Ok((sources, started.elapsed().as_secs_f64() * 1000.))
-        },
-    )?;
+    let resolve_dependencies = || {
+        let started = Instant::now();
+        let _phase = play.then(|| PhaseProgress::start("dependency_resolution"));
+        let graph = dependencies(&root, &manifest, !play)?;
+        Ok((graph, started.elapsed().as_secs_f64() * 1000.))
+    };
+    let observe = || {
+        let started = Instant::now();
+        let _phase = play.then(|| PhaseProgress::start("source_observation"));
+        let sources = NativeObservation::resolve_profile(&root, &manifest, profile)?;
+        Ok((sources, started.elapsed().as_secs_f64() * 1000.))
+    };
+    // Play may reconcile Cargo.lock, so its source observation must follow resolution.
+    // Locked feedback can perform these independent reads concurrently.
+    let ((graph, resolution_ms), (sources, mut integrity_ms)) = if play {
+        (resolve_dependencies()?, observe()?)
+    } else {
+        independent_reads(resolve_dependencies, observe)?
+    };
     let inputs = &sources.inputs;
     if expected_source.is_some_and(|expected| inputs.source_hash != expected) {
         return Err(CliError::new(
@@ -103,7 +125,7 @@ pub(super) fn prepare_with_guard(
         &root,
         &manifest,
         inputs,
-        BuildProfile::Dev,
+        profile,
         &graph,
         super::cache_seed::SeedTargets::Host,
     );
@@ -120,7 +142,7 @@ pub(super) fn prepare_with_guard(
         &inputs.identities.simulation,
         &inputs.identities.authoring,
         &mut diagnostics,
-        BuildProfile::Dev,
+        profile,
         CargoPhase::NativeBuild,
     )?;
     let native_ms = compile_started.elapsed().as_secs_f64() * 1000.;
@@ -204,16 +226,20 @@ impl NativeArtifact {
     }
 }
 
-fn locked_dependencies(
+fn dependencies(
     root: &std::path::Path,
     manifest: &super::Manifest,
+    locked: bool,
 ) -> Result<Value, CliError> {
     let mut command = Command::new("cargo");
     command
         .arg(prerequisites::rust_selector())
-        .args(["metadata", "--locked", "--format-version", "1"])
+        .args(["metadata", "--format-version", "1"])
         .env_remove(super::cache_seed::SOURCE_VARIABLE)
         .current_dir(root);
+    if locked {
+        command.arg("--locked");
+    }
     manifest.build.apply(&mut command);
     super::physics_selection::build_features(manifest, CargoPhase::NativeBuild, &mut command)?;
     let metadata = command
