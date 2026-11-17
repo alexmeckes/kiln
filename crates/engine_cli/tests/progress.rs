@@ -390,7 +390,7 @@ fn malformed_saves_preparation_hashes_and_execution_bounds_fail_without_source_w
     let error=call(&project,json!({"action":"verify","path":"main.scene.json","guards":observed["guards"],"save_json":save,"preparation_hash":"stale"})).unwrap_err();
     assert_eq!(error.code, "progress_preparation_conflict");
     for extra in [
-        json!({"ticks":10001}),
+        json!({"ticks":engine_cli::progress::MAX_TICKS + 1}),
         json!({"ticks":0,"actions":[{"actions":{}}]}),
         json!({"seed":4294967296_u64}),
     ] {
@@ -404,6 +404,79 @@ fn malformed_saves_preparation_hashes_and_execution_bounds_fail_without_source_w
     }
     assert_eq!(STARTUPS.with(Cell::get), 0);
     assert!(prepared["preparation"]["preparation_hash"].is_string());
+}
+
+#[test]
+fn ei178_progress_plays_past_the_old_tick_limit() {
+    use engine_cli::progress::MAX_TICKS;
+    engine_runtime::install_application(application).unwrap();
+    let (_directory, project) = fixture();
+    let observed = catalog(&project, "main.scene.json");
+    assert_eq!(observed["limits"]["max_ticks"], 100000);
+    let schema = engine_cli::progress::request_schema();
+    for operation in ["capture", "verify"] {
+        let item = schema["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["properties"]["action"]["const"] == operation)
+            .unwrap();
+        assert_eq!(item["properties"]["ticks"]["maximum"], 100000);
+        assert_eq!(item["properties"]["actions"]["maxItems"], 100000);
+    }
+    let capture = call(
+        &project,
+        json!({"action":"capture","path":"main.scene.json","guards":observed["guards"],
+            "ticks":10001,"actions":[{"actions":{"complete":1}}]}),
+    )
+    .unwrap();
+    assert_eq!(capture["capture"]["passed"], true);
+    assert_eq!(capture["capture"]["tick"], 10001);
+    assert_eq!(capture["capture"]["requested_ticks"], 10001);
+    let save = capture["capture"]["save_json"].as_str().unwrap();
+    let saved: Value = serde_json::from_str(save).unwrap();
+    assert_eq!(saved["data"], json!({"completed":1}));
+    let prepared = call(
+        &project,
+        json!({"action":"prepare","path":"main.scene.json","guards":observed["guards"],"save_json":save}),
+    )
+    .unwrap();
+    let verification = call(
+        &project,
+        json!({"action":"verify","path":"main.scene.json","guards":observed["guards"],"save_json":save,
+            "preparation_hash":prepared["preparation"]["preparation_hash"],"ticks":10001}),
+    )
+    .unwrap();
+    assert_eq!(verification["verification"]["passed"], true);
+    assert_eq!(verification["verification"]["requested_ticks"], 10001);
+    let error = call(
+        &project,
+        json!({"action":"capture","path":"main.scene.json","guards":observed["guards"],"ticks":MAX_TICKS + 1}),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "progress_limit");
+    assert_eq!(error.details["evidence"]["limits"]["max_ticks"], 100000);
+}
+
+#[test]
+fn ei178_http_progress_keeps_the_10000_tick_cap() {
+    engine_runtime::install_application(application).unwrap();
+    let (_directory, project) = fixture();
+    let observed = catalog(&project, "main.scene.json");
+    let over = http(
+        project.root(),
+        &json!({"action":"capture","path":"main.scene.json","guards":observed["guards"],"ticks":10001}),
+        Some(application),
+    );
+    assert_eq!(over["ok"], false);
+    assert_eq!(over["error"]["code"], "tick_limit");
+    assert_eq!(over["error"]["details"]["maximum"], 10000);
+    let at = http(
+        project.root(),
+        &json!({"action":"capture","path":"main.scene.json","guards":observed["guards"],"ticks":10000}),
+        Some(application),
+    );
+    assert_eq!(at["ok"], true);
 }
 
 #[test]

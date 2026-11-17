@@ -415,6 +415,16 @@ impl ProjectService {
             ("POST", "/api/progress") => {
                 let body: crate::progress::ProgressRequest =
                     read_json_bounded(request, crate::progress::MAX_REQUEST_BYTES as u64)?;
+                if let crate::progress::ProgressRequest::Capture { ticks, .. }
+                | crate::progress::ProgressRequest::Verify { ticks, .. } = &body
+                    && *ticks > 10000
+                {
+                    return Err(CliError::new(
+                        "tick_limit",
+                        "HTTP progress experiments are limited to 10000 ticks",
+                        json!({"maximum":10000}),
+                    ));
+                }
                 Ok(Reply::Json(self.project.progress(body)?))
             }
             ("POST", "/api/profile") => {

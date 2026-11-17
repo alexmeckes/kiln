@@ -126,7 +126,7 @@ def acceptance():
     assert 'hold' in schema['scenario_schema']['properties']['actions']['items']['properties']
     for item in schema['progress_schema']['oneOf']:
         if item['properties']['action']['const'] in ['capture', 'verify']:
-            assert item['properties']['actions']['maxItems'] == 10_000
+            assert item['properties']['actions']['maxItems'] == 100_000
             assert 'hold' not in item['properties']['actions']['items']['properties']
     with tempfile.TemporaryDirectory(prefix='engine-debug-watch-') as directory:
         root = Path(directory)
