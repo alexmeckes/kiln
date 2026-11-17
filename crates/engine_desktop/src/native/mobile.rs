@@ -65,8 +65,10 @@ const UNPRESENTED_WAIT: Duration = Duration::from_micros(16_667);
 /// When the dev route asks winit for its next callback. winit Android polls with a zero timeout
 /// while a redraw is pending, so `WaitUntil` alone never bounds the loop; only the swapchain's
 /// Fifo present does. A callback that presented is followed at once (Fifo keeps the Active
-/// cadence at the display's); any other callback (a pacing Skip, INACTIVE after its frame, a
-/// frame still loading) holds the next request about 1/60 s, or the loop would re-run H1-H17
+/// cadence at the display's), and so is one that returned at a resource readiness wait (EN-35):
+/// loading advances one bounded step per callback, so a hold there would stretch the load by
+/// about 1/60 s a step. Any other callback (a pacing Skip, INACTIVE after its frame, a callback
+/// with nothing to do) holds the next request about 1/60 s, or the loop would re-run H1-H17
 /// back to back between rendered frames.
 #[derive(Default)]
 #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
@@ -82,8 +84,8 @@ enum Redraw {
 #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 impl RedrawCadence {
     /// After each `host.frame`, at the time it returned.
-    fn after_frame(&mut self, now: Instant, presented: bool) {
-        self.not_before = (!presented).then(|| now + UNPRESENTED_WAIT);
+    fn after_frame(&mut self, now: Instant, presented: bool, loading: bool) {
+        self.not_before = (!presented && !loading).then(|| now + UNPRESENTED_WAIT);
     }
     /// `Now` once the hold has passed (or none was set); otherwise the deadline to wait for.
     fn next(&mut self, now: Instant) -> Redraw {
@@ -329,8 +331,11 @@ impl ApplicationHandler for MobilePlayer {
                 WindowEvent::RedrawRequested => {
                     self.sync_insets()?;
                     self.host.frame(self.start.elapsed().as_secs_f64())?;
-                    self.cadence
-                        .after_frame(Instant::now(), self.host.frame_presented());
+                    self.cadence.after_frame(
+                        Instant::now(),
+                        self.host.frame_presented(),
+                        self.host.frame_loading(),
+                    );
                 }
                 _ => {}
             }
@@ -419,7 +424,7 @@ mod tests {
                 Redraw::Now => {
                     callbacks += 1;
                     now += Duration::from_millis(1);
-                    cadence.after_frame(now, false);
+                    cadence.after_frame(now, false, false);
                 }
                 Redraw::At(at) => {
                     assert!(at > now);
@@ -437,12 +442,43 @@ mod tests {
     fn presented_callbacks_redraw_at_once_and_early_wakes_keep_the_hold() {
         let now = Instant::now();
         let mut cadence = RedrawCadence::default();
-        cadence.after_frame(now, true);
+        cadence.after_frame(now, true, false);
         assert_eq!(cadence.next(now), Redraw::Now);
-        cadence.after_frame(now, false);
+        cadence.after_frame(now, false, false);
         let at = now + super::UNPRESENTED_WAIT;
         assert_eq!(cadence.next(now + Duration::from_millis(5)), Redraw::At(at));
         assert_eq!(cadence.next(at), Redraw::Now);
         assert_eq!(cadence.next(at), Redraw::Now);
+    }
+
+    /// EN-35 (EI-868): a callback that returned at a resource readiness wait is the load itself,
+    /// so it is followed at once, as before MH-08; the same callbacks without the flag keep R1's
+    /// bound.
+    #[test]
+    fn ei868_loading_callbacks_follow_at_once() {
+        let count = |loading: bool| {
+            let start = Instant::now();
+            let mut now = start;
+            let mut cadence = RedrawCadence::default();
+            let mut callbacks = 0;
+            while now < start + Duration::from_secs(1) {
+                match cadence.next(now) {
+                    Redraw::Now => {
+                        callbacks += 1;
+                        now += Duration::from_millis(1);
+                        cadence.after_frame(now, false, loading);
+                    }
+                    Redraw::At(at) => {
+                        assert!(at > now);
+                        now = at;
+                    }
+                }
+            }
+            callbacks
+        };
+        let loading = count(true);
+        assert!(loading >= 900, "{loading} loading callbacks");
+        let held = count(false);
+        assert!((55..=61).contains(&held), "{held} held callbacks");
     }
 }

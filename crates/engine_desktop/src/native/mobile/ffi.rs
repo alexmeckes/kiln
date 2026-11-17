@@ -1255,6 +1255,17 @@ pub unsafe fn debug_report(host: *mut EngineHost) -> Option<serde_json::Value> {
     }
 }
 
+/// Test hook (not part of the ABI): whether the latest frame returned at a resource readiness
+/// wait (EN-35), which the dev route follows at once.
+#[doc(hidden)]
+pub unsafe fn debug_frame_loading(host: *mut EngineHost) -> Option<bool> {
+    // SAFETY: a live handle on its engine thread.
+    match unsafe { &(*host).state } {
+        State::Live(host) => Some(host.frame_loading()),
+        _ => None,
+    }
+}
+
 /// Test hook (not part of the ABI, Rust-only, absent from the header): destroy the live renderer's
 /// GPU device, which `RenderStatus` reports as `Lost` from then on.
 #[doc(hidden)]
