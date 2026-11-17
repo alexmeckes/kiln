@@ -180,6 +180,29 @@ class BuildAndLaunch(unittest.TestCase):
             self.assertIn('lab_request:', err)
         self.assertFalse((self.dir / 'bad.json').exists())
 
+    def test_pacing_field(self):
+        # EN-34: `pacing` is allowed only in play and soak; any value elsewhere is refused (the parser
+        # refuses only `active` there, since `auto` is the same as absent and the writers omit it).
+        for mode in ('play', 'soak'):
+            for value in ('active', 'auto'):
+                self.assertEqual(L.request_problems(request(mode=mode, pacing=value)), [], (mode, value))
+        scenario = {'sha256': SHA, 'path': 'scenarios/a.json'}
+        for bad in (request(mode='headless_profile', scenario=scenario, pacing='active'),
+                    request(mode='fault', fault={'panic_after_s': 5}, pacing='active'), request(pacing='idle')):
+            self.assertNotEqual(L.request_problems(bad), [], bad)
+        out = self.dir / 'p.json'
+        code, _, _ = self.build('--mode', 'soak', '--duration-s', '80', '--run-id', 'pin', '--pacing', 'active', '--out', str(out))
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.read_text())['pacing'], 'active')
+        for argv in ([], ['--pacing', 'auto']):
+            code, _, _ = self.build('--mode', 'soak', '--duration-s', '80', '--run-id', 'pin', '--out', str(out), *argv)
+            self.assertEqual(code, 0, argv)
+            self.assertNotIn('pacing', json.loads(out.read_text()), argv)
+        code, _, err = self.build('--mode', 'fault', '--duration-s', '60', '--fault-panic-after-s', '5', '--run-id', 'pin', '--pacing', 'active',
+                                  '--out', str(self.dir / 'bad.json'))
+        self.assertEqual(code, 1)
+        self.assertIn('lab_request:', err)
+
     def launch(self, platform, device, app='com.engine.mobilefixture', request_file=None, push=()):
         argv = ['launch', '--platform', platform, '--device', device, '--app', app, '--request', str(request_file or self.request_file()), '--dry-run']
         for item in push:

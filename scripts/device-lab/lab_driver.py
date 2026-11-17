@@ -66,11 +66,13 @@ def prepare_out(out):
 
 
 def write_request(path, run_id, mode, duration_s, tape=None, scenario=None, render_scale=None, report_interval_ms=None,
-                  validation=None):
+                  validation=None, pacing=None):
     """Build, validate and write an `engine.lab-request@1`; returns the request dict.
 
     `tape` and `scenario` are (local file, relative path in the lab directory) pairs. `validation` is
-    the request's value (`"full"` or `{"periodic": N}`); None and `"full"` leave the field out."""
+    the request's value (`"full"` or `{"periodic": N}`); None and `"full"` leave the field out.
+    `pacing` `'active'` writes the field (EN-34: the pacer held Active while the run records); None
+    and `'auto'` leave it out."""
     request = {'format': 'engine.lab-request@1', 'run_id': run_id, 'mode': mode, 'duration_s': duration_s}
     if report_interval_ms is not None:
         request['report_interval_ms'] = report_interval_ms
@@ -82,6 +84,8 @@ def write_request(path, run_id, mode, duration_s, tape=None, scenario=None, rend
         request['host'] = {'render_scale': render_scale}
     if validation not in (None, 'full'):
         request['validation'] = validation
+    if pacing not in (None, 'auto'):
+        request['pacing'] = pacing
     problems = L.request_problems(request)
     if problems:
         raise DriverError('invalid lab request:\n  ' + '\n  '.join(problems))

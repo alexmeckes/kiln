@@ -19,8 +19,8 @@ use super::lab_profile;
 use crate::{
     Result, VerifiedPackage,
     lab_core::{
-        self, CHECKPOINT_EVERY_TICKS, FaultKind, LabMode, LabRequest, Lifecycle, ReportBuilder,
-        ReportInfo,
+        self, CHECKPOINT_EVERY_TICKS, FaultKind, LabMode, LabPacing, LabRequest, Lifecycle,
+        ReportBuilder, ReportInfo,
     },
     lab_tape::InputTape,
     native::PlayerRuntime,
@@ -272,15 +272,22 @@ impl Lab {
         }
     }
 
-    /// End of a completed frame. `accumulator` is the loop's accumulator after its ticks. `gpu`
-    /// returns the renderer's capabilities JSON; it is called once, for the adapter name.
-    pub fn frame_end(&mut self, accumulator: f64, gpu: impl FnOnce() -> String) {
+    /// H15: end of a callback. `accumulator` is the loop's accumulator after its ticks. A
+    /// `presented` frame writes a record; a callback the pacer skipped writes none and is no
+    /// interval, but its time and ticks count (EN-34). `gpu` returns the renderer's capabilities
+    /// JSON; it is called once, on a presented frame, for the adapter name. A run can end on
+    /// either kind.
+    pub fn frame_end(&mut self, accumulator: f64, presented: bool, gpu: impl FnOnce() -> String) {
         let Some(state) = self.recording_mut() else {
             return;
         };
         let t = state.now_ns();
-        state.core.frame_end(t, accumulator);
-        if !state.core.has_gpu() {
+        if presented {
+            state.core.frame_end(t, accumulator);
+        } else {
+            state.core.frame_skipped(t, accumulator);
+        }
+        if presented && !state.core.has_gpu() {
             let capabilities: Value = serde_json::from_str(&gpu()).unwrap_or(Value::Null);
             let adapter = capabilities["adapter"].as_str().unwrap_or("unknown");
             state.core.set_gpu(adapter.to_owned());
@@ -292,6 +299,20 @@ impl Lab {
             state.next_report_ns = t + state.interval_ns;
             state.write_report();
         }
+    }
+
+    /// H7: the loop's tick accumulator cap for this callback, in seconds.
+    pub fn tick_cap(&mut self, cap_s: f64) {
+        if let Some(state) = self.recording_mut() {
+            state.core.set_tick_cap(cap_s);
+        }
+    }
+
+    /// H17: the run requested `pacing: active`, so the host hints `ActivityMode::Active` while it
+    /// records. Tape input never counts as a touch.
+    pub fn pins_active(&self) -> bool {
+        self.recording()
+            .is_some_and(|state| state.core.request().pacing() == LabPacing::Active)
     }
 
     /// A touch reached the host (arrival time is now).

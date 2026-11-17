@@ -3,7 +3,7 @@
 
     lab_request.py build --mode M --duration-s N --run-id ID [--report-interval-ms N] [--trace TAPE]
                          [--scenario FILE] [--fault-panic-after-s N | --fault-abort-after-s N]
-                         [--render-scale 1|0.5] --out request.json
+                         [--render-scale 1|0.5] [--pacing auto|active] --out request.json
     lab_request.py launch --platform android|ios-device|ios-sim --device ID --app APP
                           --request request.json [--push FILE ...] [--dry-run]
 
@@ -213,6 +213,8 @@ def build_request(args):
         request['validation'] = validation
     if args.presentation_faults is not None:
         request['presentation_faults'] = args.presentation_faults.split(',')
+    if args.pacing == 'active':
+        request['pacing'] = 'active'
     return request
 
 
@@ -427,6 +429,7 @@ def parser():
     b.add_argument('--render-scale', type=float, choices=(1.0, 0.5))
     b.add_argument('--validation', default='full', help='full or periodic:N (headless_profile only; default full, omitted from the request)')
     b.add_argument('--presentation-faults', metavar='K1,K2', help='kinds to fail on purpose (mesh, texture, audio, material_program, instance_table; lab builds, play and soak only)')
+    b.add_argument('--pacing', choices=('auto', 'active'), default='auto', help='active holds the frame pacer Active while the run records (play and soak only); auto (default) is left out of the request')
     b.add_argument('--out', required=True)
     b.set_defaults(run=build)
     l = commands.add_parser('launch', help='push tapes, print and run the launch command')
